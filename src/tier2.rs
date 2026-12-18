@@ -36,11 +36,22 @@ pub const CTRL_EXPORT: &str = "offscript.tier2.ctrl";
 pub const UID_EXPORT: &str = "offscript.tier2.uid";
 pub const HOOK_EXPORT: &str = "offscript.tier2.hook";
 pub const ENTRY_EXPORT: &str = "offscript.tier2.entry";
+pub const CODE_EXPORT_PREFIX: &str = "offscript.tier2.code";
 pub const OWNER_IMPORT_MODULE: &str = "offscript-tier2-owner";
 
 /// Export name of candidate `cand_idx` inside a coalesced multi-function Tier-2 module.
 pub fn entry_export_name(cand_idx: u32) -> String {
     format!("{ENTRY_EXPORT}.{cand_idx}")
+}
+
+/// Export name of code table index `code_idx` inside a coalesced / cross-unit Tier-2 module.
+pub fn code_export_name(code_idx: u32) -> String {
+    format!("{CODE_EXPORT_PREFIX}.{code_idx}")
+}
+
+/// Per-unit import module name for multi-unit Tier-2 Super-Modules.
+pub fn owner_import_module_for(unit_uid: u64) -> String {
+    format!("{OWNER_IMPORT_MODULE}-{unit_uid:016x}")
 }
 
 /// Maximum coalesced `.cwasm` batch installations per unit per prototype epoch.
@@ -78,7 +89,7 @@ const NARROW_SHAPE_WORD_MAX: i32 = 61_439;
 const CALL_PROPS_MASK: i32 = !(255 ^ crate::call_protocol::PLAIN);
 const CALL_FLIP_BITS: i32 = 1 | crate::call_protocol::AGNOSTIC;
 
-const SIDECAR_MAGIC: &[u8; 8] = b"FST2TPL1";
+const SIDECAR_MAGIC: &[u8; 8] = b"FST2TPL2";
 
 thread_local! {
     static COMPILE_SCOPE_DEPTH: Cell<u32> = const { Cell::new(0) };
@@ -172,6 +183,7 @@ pub struct Tier2Telemetry {
     pub cache_hits: AtomicU64,
     pub background_compiles: AtomicU64,
     pub coalesced_batches: AtomicU64,
+    pub super_modules: AtomicU64,
     pub specialized_installs: AtomicU64,
     pub specialized_prop_sites: AtomicU64,
     pub hoisted_receiver_reads: AtomicU64,
@@ -187,6 +199,7 @@ pub fn global_telemetry() -> &'static Tier2Telemetry {
         cache_hits: AtomicU64::new(0),
         background_compiles: AtomicU64::new(0),
         coalesced_batches: AtomicU64::new(0),
+        super_modules: AtomicU64::new(0),
         specialized_installs: AtomicU64::new(0),
         specialized_prop_sites: AtomicU64::new(0),
         hoisted_receiver_reads: AtomicU64::new(0),
@@ -217,6 +230,7 @@ pub struct CallSiteMeta {
 #[derive(Clone, Debug)]
 pub struct SmallCalleeTemplate {
     pub code_idx: i32,
+    pub is_wide: bool,
     pub name: String,
     pub params: Vec<(Option<Name>, T)>,
     pub results: Vec<T>,
@@ -228,6 +242,7 @@ pub struct SmallCalleeTemplate {
 pub struct Tier2CandidateTemplate {
     pub cand_idx: u32,
     pub code_idx: u32,
+    pub is_wide: bool,
     pub func_name: String,
     pub params: Vec<(Option<Name>, T)>,
     pub results: Vec<T>,
@@ -247,6 +262,7 @@ pub enum OwnerLinkKind {
     /// Split/dynamic unit linked against `(rt_inst, owner_inst)`.
     SplitUnit {
         runtime_namespace: String,
+        runtime_types_len: usize,
         runtime_functions: BTreeMap<String, String>,
         runtime_globals: BTreeMap<String, String>,
         runtime_tables: BTreeMap<String, (usize, String)>,
@@ -271,11 +287,12 @@ pub struct Tier2UnitTemplates {
     pub owner_functions: BTreeMap<String, String>,
     /// Globals exported from the owner module as `"offscript.tier2.g.<bare>"` -> import type WAT.
     pub owner_globals: BTreeMap<String, String>,
-    /// Small `PLAIN` scalar bodies in the same module eligible for direct cloning/inlining.
+    /// Small `PLAIN` scalar/wide bodies in the same module eligible for direct cloning/inlining.
     pub small_callees: BTreeMap<i32, SmallCalleeTemplate>,
-    /// Other Tier-2 candidates in the same module (`$fs_scalar_body_*` -> `code_idx`), rewritten to
-    /// indirect `$fs_scalar_code_table` calls (except self-recursion inside Tier-2).
-    pub sibling_candidates: BTreeMap<String, i32>,
+    /// Other Tier-2 candidates in the same module (`$fs_scalar_body_*` -> `(code_idx, is_wide)`),
+    /// rewritten to indirect `$fs_scalar_code_table` / `$fs_wide_code_table` calls (or direct
+    /// calls inside a coalesced / fused Super-Module).
+    pub sibling_candidates: BTreeMap<String, (i32, bool)>,
     pub candidates: Vec<Tier2CandidateTemplate>,
     pub estimated_bytes: usize,
 }
@@ -675,6 +692,7 @@ pub fn harvest_candidate_feedback(
 
 struct ScannedCandidate {
     code_idx: u32,
+    is_wide: bool,
     func_name: String,
     insn_count: usize,
     prop_sites: Vec<(u32, PropSiteKind)>,
@@ -699,7 +717,44 @@ fn classify_dynamic_call_arity(callee: &str) -> Option<u8> {
         "$fs_call_scalar1" | "$fs_unit_callback1" => Some(1),
         "$fs_call_scalar2" | "$fs_unit_callback2" => Some(2),
         "$fs_call_scalar3" | "$fs_unit_callback3" => Some(3),
+        "$fs_call_scalar" => Some(4),
+        "$fs_call_wide8" => Some(8),
         _ => None,
+    }
+}
+
+#[inline]
+fn arity_slot(arity: u8) -> usize {
+    match arity {
+        0..=4 => arity as usize,
+        8 => 5,
+        _ => unreachable!("unsupported dynamic call arity {arity}"),
+    }
+}
+
+#[inline]
+fn tier1_call_helper_name(arity: u8) -> &'static str {
+    match arity {
+        0 => "$fs_t1_call_scalar0",
+        1 => "$fs_t1_call_scalar1",
+        2 => "$fs_t1_call_scalar2",
+        3 => "$fs_t1_call_scalar3",
+        4 => "$fs_t1_call_scalar4",
+        8 => "$fs_t1_call_wide8",
+        _ => unreachable!("unsupported dynamic call arity {arity}"),
+    }
+}
+
+#[inline]
+fn fallback_call_helper_name(arity: u8) -> &'static str {
+    match arity {
+        0 => "$fs_call_scalar0",
+        1 => "$fs_call_scalar1",
+        2 => "$fs_call_scalar2",
+        3 => "$fs_call_scalar3",
+        4 => "$fs_call_scalar",
+        8 => "$fs_call_wide8",
+        _ => unreachable!("unsupported dynamic call arity {arity}"),
     }
 }
 
@@ -790,7 +845,7 @@ fn rewrite_tier1_dynamic_calls(
     list: &mut Vec<W>,
     next_cell_addr: &mut u32,
     recorded: &mut Vec<CallSiteMeta>,
-    used_arities: &mut [bool; 4],
+    used_arities: &mut [bool; 6],
 ) {
     let mut out = Vec::with_capacity(list.len() + 8);
     for insn in std::mem::take(list) {
@@ -889,9 +944,9 @@ fn rewrite_tier1_dynamic_calls(
                     cell_addr: addr,
                     arity,
                 });
-                used_arities[arity as usize] = true;
+                used_arities[arity_slot(arity)] = true;
                 out.push(W::I32Const(addr as i32));
-                out.push(W::call(format!("$fs_t1_call_scalar{arity}")));
+                out.push(W::call(tier1_call_helper_name(arity)));
             }
             other => out.push(other),
         }
@@ -901,24 +956,32 @@ fn rewrite_tier1_dynamic_calls(
 
 fn rewrite_direct_calls_to_candidates(
     list: &mut Vec<W>,
-    targets: &BTreeMap<String, i32>,
-    keep_direct: Option<&HashSet<String>>,
+    targets: &BTreeMap<String, (i32, bool)>,
+    direct_renames: Option<&HashMap<String, String>>,
 ) {
     let mut i = 0;
     while i < list.len() {
         match &list[i] {
             W::Call(callee) => {
                 let name = callee.as_str();
-                if !keep_direct.is_some_and(|s| s.contains(name))
-                    && let Some(&code_idx) = targets.get(name)
-                {
+                if let Some(new_name) = direct_renames.and_then(|m| m.get(name)) {
+                    list[i] = W::Call(new_name.as_str().into());
+                    i += 1;
+                    continue;
+                }
+                if let Some(&(code_idx, is_wide)) = targets.get(name) {
+                    let (tbl, sig) = if is_wide {
+                        ("$fs_wide_code_table", "$fs_wide_signature")
+                    } else {
+                        ("$fs_scalar_code_table", "$fs_scalar_signature")
+                    };
                     list.splice(
                         i..=i,
                         [
                             W::I32Const(code_idx),
                             W::CallIndirect {
-                                table: "$fs_scalar_code_table".into(),
-                                signature: "$fs_scalar_signature".into(),
+                                table: tbl.into(),
+                                signature: sig.into(),
                             },
                         ],
                     );
@@ -928,20 +991,28 @@ fn rewrite_direct_calls_to_candidates(
             }
             W::ReturnCall(callee) => {
                 let name = callee.as_str();
-                if !keep_direct.is_some_and(|s| s.contains(name))
-                    && let Some(&code_idx) = targets.get(name)
-                {
+                if let Some(new_name) = direct_renames.and_then(|m| m.get(name)) {
+                    list[i] = W::ReturnCall(new_name.as_str().into());
+                    i += 1;
+                    continue;
+                }
+                if let Some(&(code_idx, is_wide)) = targets.get(name) {
+                    let (tbl, sig) = if is_wide {
+                        ("$fs_wide_code_table", "$fs_wide_signature")
+                    } else {
+                        ("$fs_scalar_code_table", "$fs_scalar_signature")
+                    };
                     let raw = format!(
-                        "i32.const {code_idx} return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)"
+                        "i32.const {code_idx} return_call_indirect {tbl} (type {sig})"
                     );
-                    list[i] = W::Identifier(raw.into());
+                    list[i] = W::Identifier(raw);
                     i += 1;
                     continue;
                 }
             }
             _ => {
                 crate::late_cleanup::for_each_list(&list[i], |nested| {
-                    rewrite_direct_calls_to_candidates(nested, targets, keep_direct);
+                    rewrite_direct_calls_to_candidates(nested, targets, direct_renames);
                 });
             }
         }
@@ -953,7 +1024,7 @@ fn install_tier1_helpers(
     module: &mut WatModule,
     ctrl_addr: u32,
     threshold: u32,
-    used_arities: [bool; 4],
+    used_arities: [bool; 6],
 ) {
     // 1. `$fs_tier2_bump($cand: i32, $pbase: i32, $plens: i32, $cbase: i32)`
     let cand_base = ctrl_addr + CTRL_CANDS_OFFSET;
@@ -1000,25 +1071,57 @@ fn install_tier1_helpers(
         ),
     );
 
-    // 2. `$fs_t1_call_scalar{0..3}` recording `[c0, c1]` linear-memory call-IC cells
-    // while performing inline same-realm `PLAIN` scalar table dispatch.
-    let arg_names = ["$a0", "$a1", "$a2", "$a3"];
-    for (arity, used) in used_arities.into_iter().enumerate() {
+    // 2. `$fs_t1_call_scalar{0..4}` and `$fs_t1_call_wide8` recording `[c0, c1]` linear-memory
+    // call-IC cells while performing inline same-realm `PLAIN` scalar/wide table dispatch.
+    let arg_names = ["$a0", "$a1", "$a2", "$a3", "$a4", "$a5", "$a6", "$a7"];
+    let plain = crate::call_protocol::PLAIN;
+    for (slot, used) in used_arities.into_iter().enumerate() {
         if !used {
             continue;
         }
+        let arity: u8 = if slot == 5 { 8 } else { slot as u8 };
+        let helper_bare = tier1_call_helper_name(arity).trim_start_matches('$');
+        let fallback_fn = fallback_call_helper_name(arity);
         let mut params = vec![("$func", T::Anyref), ("$this", T::Anyref)];
-        params.extend(arg_names[..arity].iter().map(|&n| (n, T::Anyref)));
+        let arg_slots = arity as usize;
+        params.extend(arg_names[..arg_slots].iter().map(|&n| (n, T::Anyref)));
+        if arity >= 4 {
+            params.push(("$count", T::I32));
+            params.push(("$meta", T::Anyref));
+        }
         params.push(("$cell", T::I32));
-        let actuals: String = arg_names[..arity]
+
+        let actuals: String = arg_names[..arg_slots]
             .iter()
             .map(|n| format!("local.get {n} "))
             .collect();
-        let padding = "ref.null any ".repeat(4 - arity);
-        let plain = crate::call_protocol::PLAIN;
+        let (table_args, table_name, sig_name, fallback_tail) = if arity <= 3 {
+            let padding = "ref.null any ".repeat(4 - arg_slots);
+            (
+                format!("{actuals}{padding}i32.const {arity} ref.null any"),
+                "$fs_scalar_code_table",
+                "$fs_scalar_signature",
+                format!("{actuals}return_call {fallback_fn}"),
+            )
+        } else if arity == 4 {
+            (
+                format!("{actuals}local.get $count local.get $meta"),
+                "$fs_scalar_code_table",
+                "$fs_scalar_signature",
+                format!("{actuals}local.get $count local.get $meta return_call {fallback_fn}"),
+            )
+        } else {
+            (
+                format!("{actuals}local.get $count local.get $meta"),
+                "$fs_wide_code_table",
+                "$fs_wide_signature",
+                format!("{actuals}local.get $count local.get $meta return_call {fallback_fn}"),
+            )
+        };
+
         crate::ecmascript::raw(
             module,
-            &format!("fs_t1_call_scalar{arity}"),
+            helper_bare,
             &params,
             Some(T::Anyref),
             &[
@@ -1064,15 +1167,36 @@ fn install_tier1_helpers(
                    local.get $f struct.get $Function $scope
                    local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
                    if (result anyref) local.get $f struct.get $Function $this else local.get $this end
-                   {actuals}{padding}i32.const {arity} ref.null any
+                   {table_args}
                    local.get $code global.set $fs_scalar_code
-                   local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
+                   local.get $code return_call_indirect {table_name} (type {sig_name})
                  end
                  local.get $cell i32.const -1 i32.store
-                 local.get $func local.get $this {actuals}return_call $fs_call_scalar{arity}"
+                 local.get $func local.get $this {fallback_tail}"
             ),
         );
     }
+}
+
+fn body_has_slot_ops(list: &[W]) -> bool {
+    for insn in list {
+        if matches!(
+            insn,
+            W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_)
+        ) {
+            return true;
+        }
+        let mut found = false;
+        crate::late_cleanup::for_each_list(insn, |nested| {
+            if !found && body_has_slot_ops(nested) {
+                found = true;
+            }
+        });
+        if found {
+            return true;
+        }
+    }
+    false
 }
 
 fn select_candidates(
@@ -1083,77 +1207,90 @@ fn select_candidates(
     if module.unit_data_base.is_some() || module.unit_table_base.is_some() {
         return Vec::new();
     }
-    let Some(scalar_table) = module
-        .function_tables
-        .get(NameText::new("$fs_scalar_code_table"))
-    else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
-    for (rel_idx, entry_name) in scalar_table.functions.iter().enumerate() {
-        let bare = entry_name.trim_start_matches('$');
-        if bare.is_empty() || bare == "fs_scalar_fallback" || !bare.starts_with("fs_scalar_body_")
-        {
+    let mut seen_codes = HashSet::new();
+
+    for (table_key, expected_params, is_wide) in [
+        ("$fs_scalar_code_table", 8usize, false),
+        ("$fs_wide_code_table", 12usize, true),
+    ] {
+        let Some(tbl) = module.function_tables.get(NameText::new(table_key)) else {
             continue;
-        }
-        if module.is_frozen(bare) {
-            continue;
-        }
-        if let Some(allowed) = allowed_base_names {
-            let origin = bare.strip_prefix("fs_scalar_body_").unwrap_or(bare);
-            if !allowed.contains(origin) && !allowed.contains(&format!("${origin}")) {
+        };
+        for (rel_idx, entry_name) in tbl.functions.iter().enumerate() {
+            let Ok(code_idx) = u32::try_from(table_base + rel_idx) else {
+                continue;
+            };
+            if seen_codes.contains(&code_idx) {
                 continue;
             }
-        }
-        let Some(func) = module.get_function_exact(bare) else {
-            continue;
-        };
-        if func.params.len() != 8 || func.results.len() != 1 {
-            continue;
-        }
-        let body = func.body.borrow();
-        let insn_count = tarnik_ast::instruction_count(&body);
-        if !(16..=20_000).contains(&insn_count) {
-            continue;
-        }
-        let mut prop_sites = Vec::new();
-        let mut call_count = 0usize;
-        let mut unsupported = false;
-        scan_body_sites(&body, &mut prop_sites, &mut call_count, &mut unsupported);
-        if unsupported || prop_sites.len() + call_count < 2 {
-            continue;
-        }
-        prop_sites.sort_unstable_by_key(|&(addr, _)| addr);
-        prop_sites.dedup_by_key(|(addr, _)| *addr);
-        let (prop_base, prop_bytes) = if let (Some(&(first, _)), Some(&(last, _))) =
-            (prop_sites.first(), prop_sites.last())
-        {
-            let span = last.saturating_sub(first).saturating_add(32);
-            if span > 32_768 {
+            let bare = entry_name.trim_start_matches('$');
+            if bare.is_empty()
+                || bare == "fs_scalar_fallback"
+                || bare == "fs_wide_fallback"
+                || bare == "fs_wide_narrow"
+                || !bare.starts_with("fs_scalar_body_")
+            {
                 continue;
             }
-            (first, span as u16)
-        } else {
-            (0, 0)
-        };
-        let Ok(code_idx) = u32::try_from(table_base + rel_idx) else {
-            continue;
-        };
-        found.push(ScannedCandidate {
-            code_idx,
-            func_name: bare.to_owned(),
-            insn_count,
-            prop_sites,
-            prop_base,
-            prop_bytes,
-            call_count,
-        });
+            if module.is_frozen(bare) {
+                continue;
+            }
+            if let Some(allowed) = allowed_base_names {
+                let origin = bare.strip_prefix("fs_scalar_body_").unwrap_or(bare);
+                if !allowed.contains(origin) && !allowed.contains(&format!("${origin}")) {
+                    continue;
+                }
+            }
+            let Some(func) = module.get_function_exact(bare) else {
+                continue;
+            };
+            if func.params.len() != expected_params || func.results.len() != 1 {
+                continue;
+            }
+            let body = func.body.borrow();
+            let insn_count = tarnik_ast::instruction_count(&body);
+            if !(16..=20_000).contains(&insn_count) {
+                continue;
+            }
+            let mut prop_sites = Vec::new();
+            let mut call_count = 0usize;
+            let mut unsupported = false;
+            scan_body_sites(&body, &mut prop_sites, &mut call_count, &mut unsupported);
+            if unsupported || prop_sites.len() + call_count < 2 {
+                continue;
+            }
+            prop_sites.sort_unstable_by_key(|&(addr, _)| addr);
+            prop_sites.dedup_by_key(|(addr, _)| *addr);
+            let (prop_base, prop_bytes) = if let (Some(&(first, _)), Some(&(last, _))) =
+                (prop_sites.first(), prop_sites.last())
+            {
+                let span = last.saturating_sub(first).saturating_add(32);
+                if span > 32_768 {
+                    continue;
+                }
+                (first, span as u16)
+            } else {
+                (0, 0)
+            };
+            seen_codes.insert(code_idx);
+            found.push(ScannedCandidate {
+                code_idx,
+                is_wide,
+                func_name: bare.to_owned(),
+                insn_count,
+                prop_sites,
+                prop_base,
+                prop_bytes,
+                call_count,
+            });
+        }
     }
     if found.len() > MAX_TIER2_CANDIDATES {
         found.sort_by_key(|c| std::cmp::Reverse(c.prop_sites.len() * 2 + c.call_count * 3));
         found.truncate(MAX_TIER2_CANDIDATES);
-        found.sort_by_key(|c| c.code_idx);
     }
+    found.sort_by_key(|c| c.code_idx);
     found
 }
 
@@ -1164,51 +1301,64 @@ fn collect_small_callees(
     is_plain_candidate: impl Fn(&WatFunction) -> bool,
 ) -> BTreeMap<i32, SmallCalleeTemplate> {
     let mut map = BTreeMap::new();
-    let Some(scalar_table) = module
-        .function_tables
-        .get(NameText::new("$fs_scalar_code_table"))
-    else {
-        return map;
-    };
-    for (rel_idx, entry_name) in scalar_table.functions.iter().enumerate() {
-        let Ok(code_u32) = u32::try_from(table_base + rel_idx) else {
+    for (table_key, expected_params, is_wide) in [
+        ("$fs_scalar_code_table", 8usize, false),
+        ("$fs_wide_code_table", 12usize, true),
+    ] {
+        let Some(tbl) = module.function_tables.get(NameText::new(table_key)) else {
             continue;
         };
-        if candidate_codes.contains(&code_u32) {
-            continue;
-        }
-        let bare = entry_name.trim_start_matches('$');
-        if bare.is_empty()
-            || bare == "fs_scalar_fallback"
-            || !bare.starts_with("fs_scalar_body_")
-            || module.is_frozen(bare)
-        {
-            continue;
-        }
-        let Some(func) = module.get_function_exact(bare) else {
-            continue;
-        };
-        if func.params.len() != 8 || func.results.len() != 1 || !is_plain_candidate(func) {
-            continue;
-        }
-        let insns = tarnik_ast::instruction_count(&func.body.borrow());
-        if !(1..=60).contains(&insns) {
-            continue;
-        }
-        let cloned_list = tarnik_ast::deep_clone_instructions(&func.body.borrow());
-        map.insert(
-            code_u32 as i32,
-            SmallCalleeTemplate {
-                code_idx: code_u32 as i32,
-                name: bare.to_owned(),
-                params: func.params.clone(),
-                results: func.results.clone(),
-                locals: func.locals.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                body: CompactInstructions::from_list(cloned_list),
-            },
-        );
-        if map.len() >= 64 {
-            break;
+        for (rel_idx, entry_name) in tbl.functions.iter().enumerate() {
+            if map.len() >= 64 {
+                return map;
+            }
+            let Ok(code_u32) = u32::try_from(table_base + rel_idx) else {
+                continue;
+            };
+            if candidate_codes.contains(&code_u32) || map.contains_key(&(code_u32 as i32)) {
+                continue;
+            }
+            let bare = entry_name.trim_start_matches('$');
+            if bare.is_empty()
+                || bare == "fs_scalar_fallback"
+                || bare == "fs_wide_fallback"
+                || bare == "fs_wide_narrow"
+                || !bare.starts_with("fs_scalar_body_")
+                || module.is_frozen(bare)
+            {
+                continue;
+            }
+            let Some(func) = module.get_function_exact(bare) else {
+                continue;
+            };
+            if func.params.len() != expected_params
+                || func.results.len() != 1
+                || !is_plain_candidate(func)
+            {
+                continue;
+            }
+            let borrowed_body = func.body.borrow();
+            let insns = tarnik_ast::instruction_count(&borrowed_body);
+            if !(1..=80).contains(&insns) || body_has_slot_ops(&borrowed_body) {
+                continue;
+            }
+            let cloned_list = tarnik_ast::deep_clone_instructions(&borrowed_body);
+            map.insert(
+                code_u32 as i32,
+                SmallCalleeTemplate {
+                    code_idx: code_u32 as i32,
+                    is_wide,
+                    name: bare.to_owned(),
+                    params: func.params.clone(),
+                    results: func.results.clone(),
+                    locals: func
+                        .locals
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                    body: CompactInstructions::from_list(cloned_list),
+                },
+            );
         }
     }
     map
@@ -1239,21 +1389,30 @@ fn compute_unit_uid(
     table_base: usize,
     ctrl_addr: u32,
     cands: &[ScannedCandidate],
+    small_callees: &BTreeMap<i32, SmallCalleeTemplate>,
 ) -> u64 {
     let mut h = Sha256::new();
-    h.update(b"offscript-tier2-unit-uid-v1\0");
+    h.update(b"offscript-tier2-unit-uid-v2\0");
     h.update([u8::from(is_whole)]);
     h.update(scope_tag.as_bytes());
     h.update((table_base as u64).to_le_bytes());
     h.update(ctrl_addr.to_le_bytes());
     for c in cands {
         h.update(c.code_idx.to_le_bytes());
+        h.update([u8::from(c.is_wide)]);
         h.update((c.func_name.len() as u32).to_le_bytes());
         h.update(c.func_name.as_bytes());
         h.update((c.insn_count as u32).to_le_bytes());
         h.update(c.prop_base.to_le_bytes());
         h.update(c.prop_bytes.to_le_bytes());
         h.update((c.call_count as u32).to_le_bytes());
+    }
+    h.update([0xff]);
+    for (&code, sc) in small_callees {
+        h.update(code.to_le_bytes());
+        h.update([u8::from(sc.is_wide)]);
+        h.update((sc.name.len() as u32).to_le_bytes());
+        h.update(sc.name.as_bytes());
     }
     let digest = h.finalize();
     let raw = u64::from_le_bytes(digest[..8].try_into().unwrap());
@@ -1274,7 +1433,9 @@ pub(crate) fn instrument_split_unit(
         return Ok(sites_end);
     }
     let scanned = select_candidates(module, table_base, None);
-    if scanned.is_empty() {
+    let candidate_codes: HashSet<u32> = scanned.iter().map(|c| c.code_idx).collect();
+    let small_callees = collect_small_callees(module, table_base, &candidate_codes, |_| true);
+    if scanned.is_empty() && small_callees.is_empty() {
         return Ok(sites_end);
     }
 
@@ -1289,14 +1450,18 @@ pub(crate) fn instrument_split_unit(
         .context("tier2 sites_end overflow")?;
     let _ = i32::try_from(new_sites_end).context("tier2 linear memory > 2 GiB")?;
 
-    let unit_uid = compute_unit_uid(false, &manifest.id, table_base, ctrl_addr, &scanned);
-    let candidate_codes: HashSet<u32> = scanned.iter().map(|c| c.code_idx).collect();
-    let sibling_candidates: BTreeMap<String, i32> = scanned
+    let unit_uid = compute_unit_uid(
+        false,
+        &manifest.id,
+        table_base,
+        ctrl_addr,
+        &scanned,
+        &small_callees,
+    );
+    let sibling_candidates: BTreeMap<String, (i32, bool)> = scanned
         .iter()
-        .map(|c| (format!("${}", c.func_name), c.code_idx as i32))
+        .map(|c| (format!("${}", c.func_name), (c.code_idx as i32, c.is_wide)))
         .collect();
-
-    let small_callees = collect_small_callees(module, table_base, &candidate_codes, |_| true);
 
     // Snapshot candidate templates BEFORE Tier-1 injects heat prologues or call wrappers,
     // and collect all referenced identifiers so unit-private items get `"offscript.tier2.*"` exports.
@@ -1315,7 +1480,7 @@ pub(crate) fn instrument_split_unit(
     }
 
     let mut next_call_addr = ctrl_addr + CTRL_CANDS_OFFSET + (scanned.len() as u32) * 8;
-    let mut used_arities = [false; 4];
+    let mut used_arities = [false; 6];
     let mut templates = Vec::with_capacity(scanned.len());
     let threshold = heat_threshold();
 
@@ -1381,6 +1546,7 @@ pub(crate) fn instrument_split_unit(
             templates.push(Tier2CandidateTemplate {
                 cand_idx,
                 code_idx: sc.code_idx,
+                is_wide: sc.is_wide,
                 func_name: sc.func_name.clone(),
                 params,
                 results,
@@ -1397,13 +1563,19 @@ pub(crate) fn instrument_split_unit(
         }
     }
 
-    // Rewrite intra-unit direct calls to Tier-2 candidates (including Tier-1 self-recursion!)
-    // to go through `$fs_scalar_code_table`, so table swaps take effect immediately for all callers.
-    for func in module.functions_mut() {
-        rewrite_direct_calls_to_candidates(&mut func.body.borrow_mut(), &sibling_candidates, None);
-    }
+    if !scanned.is_empty() {
+        // Rewrite intra-unit direct calls to Tier-2 candidates (including Tier-1 self-recursion!)
+        // to go through `$fs_scalar_code_table` / `$fs_wide_code_table`, so table swaps take effect immediately.
+        for func in module.functions_mut() {
+            rewrite_direct_calls_to_candidates(
+                &mut func.body.borrow_mut(),
+                &sibling_candidates,
+                None,
+            );
+        }
 
-    install_tier1_helpers(module, ctrl_addr, threshold, used_arities);
+        install_tier1_helpers(module, ctrl_addr, threshold, used_arities);
+    }
 
     // Export control block globals (`offscript.tier2.ctrl`, `offscript.tier2.uid`).
     module.globals.insert(
@@ -1449,6 +1621,8 @@ pub(crate) fn instrument_split_unit(
         "$fs_call_scalar1",
         "$fs_call_scalar2",
         "$fs_call_scalar3",
+        "$fs_call_scalar",
+        "$fs_call_wide8",
     ] {
         all_func_refs.insert(helper.to_owned());
         all_named.insert(helper.to_owned());
@@ -1463,6 +1637,8 @@ pub(crate) fn instrument_split_unit(
     ] {
         all_named.insert(gname.to_owned());
     }
+    all_named.insert("$fs_scalar_code_table".to_owned());
+    all_named.insert("$fs_wide_code_table".to_owned());
 
     for fname in &all_func_refs {
         let bare = fname.trim_start_matches('$');
@@ -1498,6 +1674,7 @@ pub(crate) fn instrument_split_unit(
         }
     }
 
+    let runtime_types_len = manifest.types.len();
     let mut types = manifest.types.clone();
     let rt_type_names: HashSet<&str> = manifest
         .types
@@ -1523,6 +1700,7 @@ pub(crate) fn instrument_split_unit(
         ctrl_addr,
         link: OwnerLinkKind::SplitUnit {
             runtime_namespace: manifest.namespace(),
+            runtime_types_len,
             runtime_functions,
             runtime_globals,
             runtime_tables,
@@ -1591,17 +1769,16 @@ pub(crate) fn instrument_whole_module(
         .map(|(n, _, _)| n.as_str())
         .collect::<Vec<_>>()
         .join(",");
-    let unit_uid = compute_unit_uid(true, &scope_tag, 0, ctrl_addr, &scanned);
-
     let candidate_codes: HashSet<u32> = scanned.iter().map(|c| c.code_idx).collect();
-    let sibling_candidates: BTreeMap<String, i32> = scanned
+    let sibling_candidates: BTreeMap<String, (i32, bool)> = scanned
         .iter()
-        .map(|c| (format!("${}", c.func_name), c.code_idx as i32))
+        .map(|c| (format!("${}", c.func_name), (c.code_idx as i32, c.is_wide)))
         .collect();
     let small_callees = collect_small_callees(module, 0, &candidate_codes, |f| {
         let origin = f.name.strip_prefix("fs_scalar_body_").unwrap_or(&f.name);
         program_set.contains(origin)
     });
+    let unit_uid = compute_unit_uid(true, &scope_tag, 0, ctrl_addr, &scanned, &small_callees);
 
     let frame_sites = translator.source_table.frame_sites();
     let mut all_named = crate::units::FunctionNames::default();
@@ -1620,7 +1797,7 @@ pub(crate) fn instrument_whole_module(
     }
 
     let mut next_call_addr = ctrl_addr + CTRL_CANDS_OFFSET + (scanned.len() as u32) * 8;
-    let mut used_arities = [false; 4];
+    let mut used_arities = [false; 6];
     let mut templates = Vec::with_capacity(scanned.len());
     let threshold = heat_threshold();
 
@@ -1685,6 +1862,7 @@ pub(crate) fn instrument_whole_module(
             templates.push(Tier2CandidateTemplate {
                 cand_idx,
                 code_idx: sc.code_idx,
+                is_wide: sc.is_wide,
                 func_name: sc.func_name.clone(),
                 params,
                 results,
@@ -1744,6 +1922,8 @@ pub(crate) fn instrument_whole_module(
         "$fs_call_scalar1",
         "$fs_call_scalar2",
         "$fs_call_scalar3",
+        "$fs_call_scalar",
+        "$fs_call_wide8",
     ] {
         all_func_refs.insert(helper.to_owned());
         all_named.insert(helper.to_owned());
@@ -2234,6 +2414,12 @@ impl LocalHelperNeeds {
 
     fn record_call(&mut self, callee: &mut Name, is_split_unit: bool) {
         match callee.as_str() {
+            "$fs_t1_call_scalar0" => *callee = "$fs_call_scalar0".into(),
+            "$fs_t1_call_scalar1" => *callee = "$fs_call_scalar1".into(),
+            "$fs_t1_call_scalar2" => *callee = "$fs_call_scalar2".into(),
+            "$fs_t1_call_scalar3" => *callee = "$fs_call_scalar3".into(),
+            "$fs_t1_call_scalar4" => *callee = "$fs_call_scalar".into(),
+            "$fs_t1_call_wide8" => *callee = "$fs_call_wide8".into(),
             "$fs_unit_read_at" => {
                 if is_split_unit {
                     self.unit_read = true;
@@ -2312,10 +2498,11 @@ impl LocalHelperNeeds {
 }
 
 struct Specializer<'a> {
-    unit: &'a Tier2UnitTemplates,
+    u_ord: usize,
     is_split_unit: bool,
     cand_idx: u32,
-    batch_code_to_func: &'a HashMap<i32, String>,
+    batch_code_to_func: &'a HashMap<i32, (String, bool)>,
+    all_small_callees: &'a HashMap<i32, (&'a Arc<Tier2UnitTemplates>, &'a SmallCalleeTemplate)>,
     feedback: &'a Tier2Feedback,
     call_feedback_map: HashMap<usize, &'a CallFeedbackEntry>,
     hot_receivers: HashSet<Name>,
@@ -2594,7 +2781,10 @@ impl<'a> Specializer<'a> {
                         if ord < 64
                             && let Some(&fb_entry) = self.call_feedback_map.get(&ord)
                         {
-                            let helper_name = format!("fs_t2_call_site_{}_{ord}", self.cand_idx);
+                            let helper_name = format!(
+                                "fs_t2_call_site_u{}_{}_{ord}",
+                                self.u_ord, self.cand_idx
+                            );
                             self.specialized_call_helpers.push((
                                 helper_name.clone(),
                                 arity,
@@ -3156,50 +3346,86 @@ impl<'a> Specializer<'a> {
         arity: u8,
         entry: &CallFeedbackEntry,
     ) -> WatFunction {
-        let arg_names = ["$a0", "$a1", "$a2", "$a3"];
+        let arg_names = ["$a0", "$a1", "$a2", "$a3", "$a4", "$a5", "$a6", "$a7"];
+        let arg_slots = arity as usize;
         let mut f = WatFunction::new(helper_name);
         f.add_param("$func", &T::Anyref);
         f.add_param("$this", &T::Anyref);
-        for &a in &arg_names[..arity as usize] {
+        for &a in &arg_names[..arg_slots] {
             f.add_param(a, &T::Anyref);
+        }
+        if arity >= 4 {
+            f.add_param("$count", &T::I32);
+            f.add_param("$meta", &T::Anyref);
         }
         f.add_result(T::Anyref);
         f.add_local_exact("$fn_ref", T::r#ref("$Function"));
         f.add_local_exact("$code", T::I32);
         f.add_local_exact("$flags", T::I32);
 
-        let actuals: String = arg_names[..arity as usize]
-            .iter()
-            .map(|n| format!("local.get {n} "))
-            .collect();
-        let padding = "ref.null any ".repeat(4 - arity as usize);
-        let plain = crate::call_protocol::PLAIN;
-
-        let dispatch_for = |code: i32, cloned_callees: &mut BTreeSet<i32>| -> String {
-            if let Some(batch_fn) = self.batch_code_to_func.get(&code) {
-                format!(
-                    "local.get $fn_ref struct.get $Function $scope
-                     local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
-                     if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end
-                     {actuals}{padding}i32.const {arity} ref.null any
-                     return_call {batch_fn}"
-                )
-            } else if self.unit.small_callees.contains_key(&code) {
-                cloned_callees.insert(code);
-                format!(
-                    "local.get $fn_ref struct.get $Function $scope
-                     local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
-                     if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end
-                     {actuals}{padding}i32.const {arity} ref.null any
-                     return_call $fs_t2_cloned_callee_{code}"
+        let emit_direct_args = |target_is_wide: bool| -> String {
+            if arity <= 3 {
+                let target_slots = if target_is_wide { 8 } else { 4 };
+                let actuals: String = arg_names[..arg_slots]
+                    .iter()
+                    .map(|n| format!("local.get {n} "))
+                    .collect();
+                let padding = "ref.null any ".repeat(target_slots - arg_slots);
+                format!("{actuals}{padding}i32.const {arity} ref.null any")
+            } else if arity == 4 {
+                if target_is_wide {
+                    String::from(
+                        "local.get $a0 local.get $a1 local.get $a2 local.get $a3 \
+                         ref.null any ref.null any ref.null any ref.null any \
+                         local.get $count local.get $meta",
+                    )
+                } else {
+                    String::from(
+                        "local.get $a0 local.get $a1 local.get $a2 local.get $a3 \
+                         local.get $count local.get $meta",
+                    )
+                }
+            } else if target_is_wide {
+                String::from(
+                    "local.get $a0 local.get $a1 local.get $a2 local.get $a3 \
+                     local.get $a4 local.get $a5 local.get $a6 local.get $a7 \
+                     local.get $count local.get $meta",
                 )
             } else {
+                String::from(
+                    "local.get $a0 local.get $a1 local.get $a2 local.get $a3 \
+                     local.get $count local.get $meta",
+                )
+            }
+        };
+
+        let plain = crate::call_protocol::PLAIN;
+        let batch_code_to_func = self.batch_code_to_func;
+        let all_small_callees = self.all_small_callees;
+
+        let dispatch_for = |code: i32, cloned_callees: &mut BTreeSet<i32>| -> String {
+            let prefix = "local.get $fn_ref struct.get $Function $scope \
+                          local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or \
+                          if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end";
+            if let Some((batch_fn, target_is_wide)) = batch_code_to_func.get(&code) {
+                let d_args = emit_direct_args(*target_is_wide);
+                format!("{prefix} {d_args} return_call {batch_fn}")
+            } else if let Some((_, small_tpl)) = all_small_callees.get(&code) {
+                cloned_callees.insert(code);
+                let d_args = emit_direct_args(small_tpl.is_wide);
+                format!("{prefix} {d_args} return_call $fs_t2_cloned_callee_{code}")
+            } else if arity == 8 {
+                let d_args = emit_direct_args(true);
                 format!(
-                    "local.get $fn_ref struct.get $Function $scope
-                     local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
-                     if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end
-                     {actuals}{padding}i32.const {arity} ref.null any
-                     i32.const {code} global.set $fs_scalar_code
+                    "{prefix} {d_args} \
+                     i32.const {code} global.set $fs_scalar_code \
+                     i32.const {code} return_call_indirect $fs_wide_code_table (type $fs_wide_signature)"
+                )
+            } else {
+                let d_args = emit_direct_args(false);
+                format!(
+                    "{prefix} {d_args} \
+                     i32.const {code} global.set $fs_scalar_code \
                      i32.const {code} return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)"
                 )
             }
@@ -3213,6 +3439,17 @@ impl<'a> Specializer<'a> {
                 format!("local.get $code i32.const {c1} i32.eq if {d1} end")
             }
             None => String::new(),
+        };
+
+        let actuals: String = arg_names[..arg_slots]
+            .iter()
+            .map(|n| format!("local.get {n} "))
+            .collect();
+        let fallback_fn = fallback_call_helper_name(arity);
+        let fallback_tail = if arity >= 4 {
+            format!("{actuals}local.get $count local.get $meta return_call {fallback_fn}")
+        } else {
+            format!("{actuals}return_call {fallback_fn}")
         };
 
         let body = format!(
@@ -3230,7 +3467,7 @@ impl<'a> Specializer<'a> {
                end
                {arm1}
              end
-             local.get $func local.get $this {actuals}return_call $fs_call_scalar{arity}"
+             local.get $func local.get $this {fallback_tail}"
         );
         f.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
         f
@@ -3310,6 +3547,344 @@ fn used_type_groups(types: &[(Vec<String>, String)], named: &mut BTreeSet<String
     }
 }
 
+#[inline]
+fn is_wat_id_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-./:<=>?@\\^_`|~".contains(&b)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatIdentMode {
+    Normal,
+    SkipOne,
+    SkipAllUntilDelim,
+    StructTypeThenField,
+}
+
+fn rename_wat_text(raw: &str, rename_map: &HashMap<String, String>) -> String {
+    if rename_map.is_empty() || !raw.contains('$') {
+        return raw.to_owned();
+    }
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + 32);
+    let mut i = 0usize;
+    let mut mode = WatIdentMode::Normal;
+
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            let start = i;
+            i += 1;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            out.push_str(&raw[start..i]);
+            continue;
+        }
+        if b == b';' && i + 1 < len && bytes[i + 1] == b';' {
+            let start = i;
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push_str(&raw[start..i]);
+            continue;
+        }
+        if b == b'(' && i + 1 < len && bytes[i + 1] == b';' {
+            let start = i;
+            i += 2;
+            let mut depth = 1u32;
+            while i < len && depth > 0 {
+                if i + 1 < len && bytes[i] == b'(' && bytes[i + 1] == b';' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < len && bytes[i] == b';' && bytes[i + 1] == b')' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&raw[start..i]);
+            continue;
+        }
+        if b == b'"' {
+            mode = WatIdentMode::Normal;
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&raw[start..i]);
+            continue;
+        }
+        if b == b'(' || b == b')' {
+            mode = WatIdentMode::Normal;
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'$' {
+            let start = i;
+            i += 1;
+            while i < len && is_wat_id_char(bytes[i]) {
+                i += 1;
+            }
+            let tok = &raw[start..i];
+            match mode {
+                WatIdentMode::Normal => {
+                    if let Some(rep) = rename_map.get(tok) {
+                        out.push_str(rep);
+                    } else {
+                        out.push_str(tok);
+                    }
+                }
+                WatIdentMode::SkipOne => {
+                    out.push_str(tok);
+                    mode = WatIdentMode::Normal;
+                }
+                WatIdentMode::SkipAllUntilDelim => {
+                    out.push_str(tok);
+                }
+                WatIdentMode::StructTypeThenField => {
+                    if let Some(rep) = rename_map.get(tok) {
+                        out.push_str(rep);
+                    } else {
+                        out.push_str(tok);
+                    }
+                    mode = WatIdentMode::SkipOne;
+                }
+            }
+            continue;
+        }
+        if is_wat_id_char(b) {
+            let start = i;
+            i += 1;
+            while i < len && is_wat_id_char(bytes[i]) {
+                i += 1;
+            }
+            let kw = &raw[start..i];
+            out.push_str(kw);
+            mode = match kw {
+                "field" | "local" | "local.get" | "local.set" | "local.tee" | "param"
+                | "block" | "loop" | "if" | "else" | "end" | "try" | "br" | "br_if"
+                | "br_on_null" | "br_on_non_null" | "br_on_cast" | "br_on_cast_fail" => {
+                    WatIdentMode::SkipOne
+                }
+                "br_table" => WatIdentMode::SkipAllUntilDelim,
+                "struct.get" | "struct.get_s" | "struct.get_u" | "struct.set" => {
+                    WatIdentMode::StructTypeThenField
+                }
+                _ => WatIdentMode::Normal,
+            };
+            continue;
+        }
+        mode = WatIdentMode::Normal;
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn rename_name_in_place(name: &mut Name, map: &HashMap<String, String>) {
+    if let Some(rep) = map.get(name.as_str()) {
+        *name = Name::from(rep.as_str());
+    }
+}
+
+fn rename_signature(sig: &mut Signature, map: &HashMap<String, String>) {
+    for (_pname, pty) in &mut sig.params {
+        rename_wasm_type(pty, map);
+    }
+    if let Some(rty) = &mut sig.result {
+        rename_wasm_type(rty, map);
+    }
+}
+
+fn rename_wasm_type(ty: &mut T, map: &HashMap<String, String>) {
+    match ty {
+        T::I32
+        | T::I64
+        | T::F32
+        | T::F64
+        | T::I8
+        | T::I16
+        | T::I31Ref
+        | T::Anyref
+        | T::NullRef => {}
+        T::Ref(n, _) => rename_name_in_place(n, map),
+        T::Array { ty: elem, .. } => rename_wasm_type(elem, map),
+        T::Struct(fields) => {
+            for f in fields {
+                // Never rename struct field names (`f.name`), only field types!
+                rename_wasm_type(&mut f.ty, map);
+            }
+        }
+        T::Func { name, signature } => {
+            if let Some(n) = name {
+                rename_name_in_place(n, map);
+            }
+            rename_signature(signature, map);
+        }
+        T::Tag { name, signature } => {
+            rename_name_in_place(name, map);
+            rename_signature(signature, map);
+        }
+        T::Results(list) => {
+            let mut vec = list.to_vec();
+            for item in &mut vec {
+                rename_wasm_type(item, map);
+            }
+            *list = vec.into_boxed_slice();
+        }
+    }
+}
+
+fn rename_wat_list(list: &mut [W], map: &HashMap<String, String>) {
+    for insn in list {
+        match insn {
+            W::Local { ty, .. } => rename_wasm_type(ty, map),
+            W::GlobalGet(n) | W::GlobalSet(n) => rename_name_in_place(n, map),
+            W::LocalGet(_)
+            | W::LocalSet(_)
+            | W::LocalTee(_)
+            | W::LocalGetSlot(_)
+            | W::LocalSetSlot(_)
+            | W::LocalTeeSlot(_)
+            | W::Br(_)
+            | W::BrIf(_) => {}
+            W::Call(n)
+            | W::CallRef(n)
+            | W::ReturnCall(n)
+            | W::RefFunc(n)
+            | W::Ref(n)
+            | W::Type(n)
+            | W::Throw(n) => rename_name_in_place(n, map),
+            W::CallIndirect { table, signature } => {
+                rename_name_in_place(table, map);
+                rename_name_in_place(signature, map);
+            }
+            W::StructNew(ty)
+            | W::ArrayNew(ty)
+            | W::ArrayNewFixed(ty, _)
+            | W::ArrayGet(ty)
+            | W::ArrayGetU(ty)
+            | W::ArraySet(ty)
+            | W::ArrayFill(ty) => rename_name_in_place(ty, map),
+            W::StructGet(ty, _field) | W::StructSet(ty, _field) => {
+                // Rename ONLY `ty`, NEVER `_field`!
+                rename_name_in_place(ty, map);
+            }
+            W::ArrayCopy(ty_a, ty_b) => {
+                rename_name_in_place(ty_a, map);
+                rename_name_in_place(ty_b, map);
+            }
+            W::RefNull(t) | W::RefCast(t) | W::RefTest(t) => rename_wasm_type(t, map),
+            W::Block {
+                signature,
+                instructions,
+                ..
+            } => {
+                rename_signature(signature, map);
+                rename_wat_list(&mut instructions.borrow_mut(), map);
+            }
+            W::Loop { instructions, .. } => {
+                rename_wat_list(&mut instructions.borrow_mut(), map);
+            }
+            W::If { then, r#else } => {
+                rename_wat_list(&mut then.borrow_mut(), map);
+                if let Some(arm) = r#else {
+                    rename_wat_list(&mut arm.borrow_mut(), map);
+                }
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                rename_wat_list(&mut try_block.borrow_mut(), map);
+                for (tag, arm) in catches {
+                    rename_name_in_place(tag, map);
+                    rename_wat_list(&mut arm.borrow_mut(), map);
+                }
+                if let Some(ca) = catch_all {
+                    rename_wat_list(&mut ca.borrow_mut(), map);
+                }
+            }
+            W::Identifier(raw) => {
+                if raw.contains('$') {
+                    *raw = rename_wat_text(raw, map);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn rename_wat_function(f: &mut WatFunction, map: &HashMap<String, String>) {
+    if map.is_empty() {
+        return;
+    }
+    for (_pname, pty) in &mut f.params {
+        rename_wasm_type(pty, map);
+    }
+    for rty in &mut f.results {
+        rename_wasm_type(rty, map);
+    }
+    for lty in f.locals.values_mut() {
+        rename_wasm_type(lty, map);
+    }
+    rename_wat_list(&mut f.body.borrow_mut(), map);
+}
+
+fn normalize_list_helpers(
+    list: &mut Vec<W>,
+    helpers: &mut LocalHelperNeeds,
+    is_split_unit: bool,
+) {
+    let mut i = 0;
+    while i < list.len() {
+        if i >= 1
+            && matches!(list[i - 1], W::I32Const(_))
+            && let W::Call(ref callee) = list[i]
+            && matches!(
+                callee.as_str(),
+                "$fs_t1_call_scalar0"
+                    | "$fs_t1_call_scalar1"
+                    | "$fs_t1_call_scalar2"
+                    | "$fs_t1_call_scalar3"
+                    | "$fs_t1_call_scalar4"
+                    | "$fs_t1_call_wide8"
+            )
+        {
+            list.remove(i - 1);
+            i -= 1;
+            if let W::Call(ref mut c) = list[i] {
+                helpers.record_call(c, is_split_unit);
+            }
+            i += 1;
+            continue;
+        }
+        match &mut list[i] {
+            W::Call(callee) | W::ReturnCall(callee) => {
+                helpers.record_call(callee, is_split_unit);
+            }
+            other => crate::late_cleanup::for_each_list(other, |nested| {
+                normalize_list_helpers(nested, helpers, is_split_unit);
+            }),
+        }
+        i += 1;
+    }
+}
+
 /// Compile a specialized standalone Tier-2 `.wasm` module for `(unit, cand, feedback)`.
 pub fn specialize_candidate_wasm(
     unit: &Tier2UnitTemplates,
@@ -3326,37 +3901,286 @@ pub fn specialize_candidate_wasm(
     specialize_unit_batch_wasm(unit, &entries)
 }
 
-/// Compile a coalesced multi-function Tier-2 `.wasm` module for all hot candidates
-/// in `entries` (`cand_idx -> Tier2Feedback`) of `unit`:
-/// - Co-hot sibling candidates live in one shared Wasmtime `Instance` (`1` `vmctx`)
-///   and call each other via direct Wasm `call` / `return_call` (enabling Cranelift
-///   cross-sibling inlining with zero `$fs_scalar_code_table` indirection).
-/// - Cloned small callees (`$fs_t2_cloned_callee_*`), Wasm GC canonical type groups,
-///   and (`SplitUnit`) unit-local inline IC & callback leaves (`$fs_unit_read_at`,
-///   `$fs_unit_method_at`, `$fs_unit_split_at`, `$fs_unit_store_at`,
-///   `$fs_unit_store_other_shape`, `$fs_unit_callback0..3`) are emitted once and
-///   shared across every function in the coalesced module.
+/// Compile a coalesced single-unit Tier-2 `.wasm` module for all hot candidates
+/// in `entries` (`cand_idx -> Tier2Feedback`) of `unit`.
 pub fn specialize_unit_batch_wasm(
     unit: &Tier2UnitTemplates,
     entries: &BTreeMap<u32, Tier2Feedback>,
 ) -> Result<Vec<u8>> {
     ensure!(!entries.is_empty(), "empty Tier-2 batch");
-    let is_split_unit = matches!(unit.link, OwnerLinkKind::SplitUnit { .. });
+    let unit_arc = lookup_unit_templates(unit.unit_uid)
+        .unwrap_or_else(|| Arc::new(unit.clone()));
+    specialize_super_batch_wasm(&[(unit_arc, entries.clone())], &[])
+}
 
-    let mut batch_direct_names: HashSet<String> = HashSet::with_capacity(entries.len());
-    let mut batch_code_to_func: HashMap<i32, String> = HashMap::with_capacity(entries.len());
-    for &cand_idx in entries.keys() {
-        let cand = unit
-            .candidate(cand_idx)
-            .context("missing tier2 candidate in batch")?;
-        let dollar = format!("${}", cand.func_name);
-        batch_direct_names.insert(dollar.clone());
-        batch_code_to_func.insert(cand.code_idx as i32, dollar);
+/// Compile a fused Cross-Unit Super-Module Tier-2 `.wasm` across `1..=N` units:
+/// - Fuses hot functions across multiple ES modules / dynamic `SplitUnit`s into ONE
+///   shared Wasmtime `Instance` (`1` `vmctx`) with direct Wasm `call` / `return_call`
+///   across package boundaries (`app.mjs` <-> `preact-render-to-string` <-> `preact`)!
+/// - Supports both `0..=4`-arg narrow bodies (`$fs_scalar_code_table`) and `5..=8`-arg
+///   wide bodies (`$fs_wide_code_table`), bypassing `$fs_wide_entry_*` / `$fs_wide_narrow`
+///   adapters on cross-width direct calls.
+/// - Disambiguates unit-private Wasm GC types, globals, and helper imports as
+///   `$t2u{u_ord}_{bare}`, linking each owner's state from `"offscript-tier2-owner-<uid>"`.
+pub fn specialize_super_batch_wasm(
+    units_entries: &[(Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)],
+    extra_registered_units: &[Arc<Tier2UnitTemplates>],
+) -> Result<Vec<u8>> {
+    ensure!(!units_entries.is_empty(), "empty Tier-2 super-batch");
+
+    let mut active_units_map: BTreeMap<u64, (Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)> =
+        BTreeMap::new();
+    for (u, entries) in units_entries {
+        if entries.is_empty() {
+            continue;
+        }
+        let slot = active_units_map
+            .entry(u.unit_uid)
+            .or_insert_with(|| (u.clone(), BTreeMap::new()));
+        for (&cid, fb) in entries {
+            slot.1.insert(cid, fb.clone());
+        }
+    }
+    ensure!(!active_units_map.is_empty(), "empty Tier-2 super-batch entries");
+    let active_units: Vec<(Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)> =
+        active_units_map.into_values().collect();
+
+    let is_whole_module = active_units.len() == 1
+        && matches!(active_units[0].0.link, OwnerLinkKind::WholeModule { .. });
+    if !is_whole_module {
+        for (u, _) in &active_units {
+            ensure!(
+                matches!(u.link, OwnerLinkKind::SplitUnit { .. }),
+                "cannot mix WholeModule in multi-unit Tier-2 Super-Module"
+            );
+        }
+    }
+    let is_split_unit = !is_whole_module;
+    let expected_rt_ns: Option<String> = match &active_units[0].0.link {
+        OwnerLinkKind::SplitUnit {
+            runtime_namespace, ..
+        } => Some(runtime_namespace.clone()),
+        OwnerLinkKind::WholeModule { .. } => None,
+    };
+    if let Some(ref ns) = expected_rt_ns {
+        for (u, _) in &active_units {
+            if let OwnerLinkKind::SplitUnit {
+                runtime_namespace, ..
+            } = &u.link
+            {
+                ensure!(
+                    runtime_namespace == ns,
+                    "mismatched runtime_namespace in Tier-2 Super-Module ({runtime_namespace} != {ns})"
+                );
+            }
+        }
     }
 
-    let mut defined_fns: Vec<WatFunction> = Vec::with_capacity(entries.len() * 2 + 8);
-    let mut batch_exports: Vec<(String, String)> = Vec::with_capacity(entries.len() + 1);
-    let mut frame_map: HashMap<&str, ((u64, u32), u32)> = HashMap::with_capacity(entries.len());
+    // 1. Map every active candidate `code_idx` -> `("$fs_t2_entry_{code_idx}", is_wide)`.
+    let mut batch_code_to_func: HashMap<i32, (String, bool)> = HashMap::new();
+    for (u, entries) in &active_units {
+        for &cand_idx in entries.keys() {
+            let cand = u
+                .candidate(cand_idx)
+                .context("missing tier2 candidate in super-batch")?;
+            let entry_fn = format!("fs_t2_entry_{}", cand.code_idx);
+            batch_code_to_func.insert(cand.code_idx as i32, (format!("${entry_fn}"), cand.is_wide));
+        }
+    }
+
+    // 2. Collect `all_small_callees` across `active_units` AND `extra_registered_units`
+    //    (excluding any `code_idx` that is itself an active candidate in `batch_code_to_func`).
+    let mut all_small_callees: HashMap<i32, (&Arc<Tier2UnitTemplates>, &SmallCalleeTemplate)> =
+        HashMap::new();
+    for (u, _) in &active_units {
+        for (&code, tpl) in &u.small_callees {
+            if !batch_code_to_func.contains_key(&code) {
+                all_small_callees.entry(code).or_insert((u, tpl));
+            }
+        }
+    }
+    if let Some(ref ns) = expected_rt_ns {
+        for u in extra_registered_units {
+            if let OwnerLinkKind::SplitUnit {
+                runtime_namespace, ..
+            } = &u.link
+                && runtime_namespace == ns
+            {
+                for (&code, tpl) in &u.small_callees {
+                    if !batch_code_to_func.contains_key(&code) {
+                        all_small_callees.entry(code).or_insert((u, tpl));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Determine exact sorted set of participating units (contributing >= 1 candidate or >= 1 cloned callee).
+    let mut participating_map: BTreeMap<u64, Arc<Tier2UnitTemplates>> = BTreeMap::new();
+    for (u, entries) in &active_units {
+        participating_map.insert(u.unit_uid, u.clone());
+        for (&cand_idx, fb) in entries {
+            let cand = u
+                .candidate(cand_idx)
+                .context("missing tier2 candidate")?;
+            let max_ord = cand.call_sites.len().min(64);
+            for cs in &fb.call_sites {
+                if (cs.ordinal as usize) < max_ord {
+                    for code in [Some(cs.primary_code), cs.secondary_code]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if !batch_code_to_func.contains_key(&code)
+                            && let Some(&(owner_u, _)) = all_small_callees.get(&code)
+                        {
+                            participating_map
+                                .entry(owner_u.unit_uid)
+                                .or_insert_with(|| (*owner_u).clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let participating_units: Vec<Arc<Tier2UnitTemplates>> =
+        participating_map.into_values().collect();
+    let uid_to_ord: HashMap<u64, usize> = participating_units
+        .iter()
+        .enumerate()
+        .map(|(ord, u)| (u.unit_uid, ord))
+        .collect();
+    let single_participating_unit = participating_units.len() == 1;
+
+    // 4. Build per-unit WAT identifier disambiguation maps (`$t2u{u_ord}_{bare}`),
+    //    `super_types`, per-owner imports, and unioned `runtime` imports.
+    let mut rename_maps: Vec<HashMap<String, String>> =
+        vec![HashMap::new(); participating_units.len()];
+    let mut super_types: Vec<(Vec<String>, String)> = Vec::new();
+    // Renamed `$t2u{u_ord}_{bare}` -> `(owner_import_module, orig_bare, renamed_decl)`
+    let mut super_owner_functions: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let mut super_owner_globals: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let mut union_rt_functions: BTreeMap<String, String> = BTreeMap::new();
+    let mut union_rt_globals: BTreeMap<String, String> = BTreeMap::new();
+    let mut union_rt_tables: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut union_rt_tags: BTreeMap<String, String> = BTreeMap::new();
+    let mut union_non_collecting: BTreeSet<String> = BTreeSet::new();
+
+    if is_split_unit {
+        if let OwnerLinkKind::SplitUnit {
+            runtime_types_len: u0_rt_len,
+            ..
+        } = &participating_units[0].link
+        {
+            super_types.extend_from_slice(&participating_units[0].types[..*u0_rt_len]);
+        }
+
+        for (u_ord, u) in participating_units.iter().enumerate() {
+            let OwnerLinkKind::SplitUnit {
+                runtime_types_len,
+                runtime_functions,
+                runtime_globals,
+                runtime_tables,
+                runtime_tags,
+                non_collecting,
+                ..
+            } = &u.link
+            else {
+                bail!("expected SplitUnit in participating_units");
+            };
+
+            for (k, v) in runtime_functions {
+                union_rt_functions.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            for (k, v) in runtime_globals {
+                union_rt_globals.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            for (k, (len, sig)) in runtime_tables {
+                let entry = union_rt_tables
+                    .entry(k.clone())
+                    .or_insert_with(|| (*len, sig.clone()));
+                entry.0 = entry.0.max(*len);
+            }
+            for (k, v) in runtime_tags {
+                union_rt_tags.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            for nc in non_collecting {
+                union_non_collecting.insert(nc.clone());
+            }
+
+            let mut rmap: HashMap<String, String> = HashMap::new();
+            for (ns, _) in &u.types[*runtime_types_len..] {
+                for tname in ns {
+                    let bare = tname.trim_start_matches('$');
+                    rmap.insert(tname.clone(), format!("$t2u{u_ord}_{bare}"));
+                }
+            }
+            for gname in u.owner_globals.keys() {
+                let bare = gname.trim_start_matches('$');
+                rmap.insert(gname.clone(), format!("$t2u{u_ord}_{bare}"));
+            }
+            for fname in u.owner_functions.keys() {
+                if !is_tier2_local_unit_leaf(fname.as_str()) {
+                    let bare = fname.trim_start_matches('$');
+                    rmap.insert(fname.clone(), format!("$t2u{u_ord}_{bare}"));
+                }
+            }
+
+            let owner_mod = if single_participating_unit {
+                OWNER_IMPORT_MODULE.to_owned()
+            } else {
+                owner_import_module_for(u.unit_uid)
+            };
+
+            for (ns, txt) in &u.types[*runtime_types_len..] {
+                let renamed_ns: Vec<String> = ns
+                    .iter()
+                    .map(|n| rmap.get(n).cloned().unwrap_or_else(|| n.clone()))
+                    .collect();
+                let renamed_txt = rename_wat_text(txt, &rmap);
+                super_types.push((renamed_ns, renamed_txt));
+            }
+            for (gname, gdecl) in &u.owner_globals {
+                let orig_bare = gname.trim_start_matches('$').to_owned();
+                let renamed_g = rmap.get(gname).cloned().unwrap_or_else(|| gname.clone());
+                let renamed_decl = rename_wat_text(gdecl, &rmap);
+                super_owner_globals.insert(renamed_g, (owner_mod.clone(), orig_bare, renamed_decl));
+            }
+            for (fname, fdecl) in &u.owner_functions {
+                if !is_tier2_local_unit_leaf(fname.as_str()) {
+                    let orig_bare = fname.trim_start_matches('$').to_owned();
+                    let renamed_f = rmap.get(fname).cloned().unwrap_or_else(|| fname.clone());
+                    let renamed_decl = rename_wat_text(fdecl, &rmap);
+                    super_owner_functions.insert(
+                        renamed_f,
+                        (owner_mod.clone(), orig_bare, renamed_decl),
+                    );
+                }
+            }
+
+            rename_maps[u_ord] = rmap;
+        }
+    } else {
+        super_types = active_units[0].0.types.clone();
+    }
+
+    // Build per-unit direct-call rename maps (`$fs_scalar_body_*` -> `$fs_t2_entry_{code_idx}`)
+    // for sibling candidates that are part of this Super-Module batch.
+    let mut unit_direct_renames: Vec<HashMap<String, String>> =
+        Vec::with_capacity(participating_units.len());
+    for u in &participating_units {
+        let mut dmap = HashMap::new();
+        for (sib_name, &(sib_code, _)) in &u.sibling_candidates {
+            if let Some((entry_dollar_name, _)) = batch_code_to_func.get(&sib_code) {
+                dmap.insert(sib_name.clone(), entry_dollar_name.clone());
+            }
+        }
+        unit_direct_renames.push(dmap);
+    }
+
+    // 5. Specialize every candidate across all active units.
+    let mut defined_fns: Vec<WatFunction> = Vec::new();
+    let mut batch_exports: Vec<(String, String)> = Vec::new();
+    let mut owned_frames: Vec<(String, ((u64, u32), u32))> = Vec::new();
     let mut all_cloned_callees: BTreeSet<i32> = BTreeSet::new();
     let mut all_local_helpers = LocalHelperNeeds::default();
     let mut total_prop_sites = 0u64;
@@ -3364,151 +4188,144 @@ pub fn specialize_unit_batch_wasm(
     let mut total_negative_reads = 0u64;
     let mut total_call_sites = 0u64;
 
-    for (&cand_idx, feedback) in entries {
-        let cand = unit
-            .candidate(cand_idx)
-            .context("missing tier2 candidate")?;
-        let mut body = cand.body.clone().into_list();
+    let is_single_active_unit = units_entries.len() == 1 && active_units.len() == 1;
 
-        // Keep direct intra-unit calls to BOTH self AND every co-hot sibling in this
-        // coalesced batch as direct Wasm `call` / `return_call`, rewriting only calls
-        // to outside candidates through `$fs_scalar_code_table`.
-        rewrite_direct_calls_to_candidates(
-            &mut body,
-            &unit.sibling_candidates,
-            Some(&batch_direct_names),
-        );
+    for (unit, entries) in &active_units {
+        let u_ord = uid_to_ord[&unit.unit_uid];
+        let rmap = &rename_maps[u_ord];
+        let dmap = &unit_direct_renames[u_ord];
 
-        let mut recv_counts = HashMap::new();
-        count_repeated_local_receivers(&body, &feedback.prop_sites, &mut recv_counts);
-        let hot_receivers: HashSet<Name> = recv_counts
-            .into_iter()
-            .filter_map(|(k, c)| (c >= 2).then_some(k))
-            .collect();
+        for (&cand_idx, feedback) in entries {
+            let cand = unit
+                .candidate(cand_idx)
+                .context("missing tier2 candidate")?;
+            let mut body = cand.body.clone().into_list();
 
-        let call_feedback_map: HashMap<usize, &CallFeedbackEntry> = feedback
-            .call_sites
-            .iter()
-            .map(|e| (e.ordinal as usize, e))
-            .collect();
+            rewrite_direct_calls_to_candidates(&mut body, &unit.sibling_candidates, Some(dmap));
 
-        let mut spec = Specializer {
-            unit,
-            is_split_unit,
-            cand_idx,
-            batch_code_to_func: &batch_code_to_func,
-            feedback,
-            call_feedback_map,
-            hot_receivers,
-            site_label_seq: 0,
-            call_ordinal: 0,
-            needs_t2_target: false,
-            needs_t2_obj: false,
-            needs_t2_holder: false,
-            needs_t2_shape: false,
-            needs_t2_val: false,
-            needs_t2_res_f: false,
-            needs_t2_vals: [false, false],
-            local_helpers: LocalHelperNeeds::default(),
-            specialized_call_helpers: Vec::new(),
-            cloned_callees: BTreeSet::new(),
-            stat_prop_sites: 0,
-            stat_hoisted_reads: 0,
-            stat_negative_reads: 0,
-            stat_call_sites: 0,
-        };
+            let mut recv_counts = HashMap::new();
+            count_repeated_local_receivers(&body, &feedback.prop_sites, &mut recv_counts);
+            let hot_receivers: HashSet<Name> = recv_counts
+                .into_iter()
+                .filter_map(|(k, c)| (c >= 2).then_some(k))
+                .collect();
 
-        let mut root_cache = ReceiverCacheState::default();
-        spec.rewrite_list(&mut body, &mut root_cache);
-        if root_cache.has_any() && !list_ends_with_terminator(&body) {
-            root_cache.flush_all(&mut body);
-        }
+            let call_feedback_map: HashMap<usize, &CallFeedbackEntry> = feedback
+                .call_sites
+                .iter()
+                .map(|e| (e.ordinal as usize, e))
+                .collect();
 
-        let mut main_fn = WatFunction::new(cand.func_name.clone());
-        main_fn.params = cand.params.clone();
-        main_fn.results = cand.results.clone();
-        for (ln, lty) in &cand.locals {
-            main_fn.add_local_exact(ln.clone(), lty.clone());
-        }
-        if spec.needs_t2_target {
-            main_fn.add_local_exact("$fs_t2_target", T::Anyref);
-        }
-        if spec.needs_t2_obj {
-            main_fn.add_local_exact("$fs_t2_obj", T::ref_null("$Object"));
-        }
-        if spec.needs_t2_holder {
-            main_fn.add_local_exact("$fs_t2_holder", T::ref_null("$Object"));
-        }
-        if spec.needs_t2_shape {
-            main_fn.add_local_exact("$fs_t2_shape", T::I32);
-        }
-        if spec.needs_t2_val {
-            main_fn.add_local_exact("$fs_t2_val", T::Anyref);
-        }
-        if spec.needs_t2_res_f {
-            main_fn.add_local_exact("$fs_t2_res_f", T::F64);
-        }
-        for s in 0..2 {
-            if spec.needs_t2_vals[s] {
-                main_fn.add_local_exact(vals_local(s), T::ref_null("$PropertyValuesArray"));
+            let mut spec = Specializer {
+                u_ord,
+                is_split_unit,
+                cand_idx,
+                batch_code_to_func: &batch_code_to_func,
+                all_small_callees: &all_small_callees,
+                feedback,
+                call_feedback_map,
+                hot_receivers,
+                site_label_seq: 0,
+                call_ordinal: 0,
+                needs_t2_target: false,
+                needs_t2_obj: false,
+                needs_t2_holder: false,
+                needs_t2_shape: false,
+                needs_t2_val: false,
+                needs_t2_res_f: false,
+                needs_t2_vals: [false, false],
+                local_helpers: LocalHelperNeeds::default(),
+                specialized_call_helpers: Vec::new(),
+                cloned_callees: BTreeSet::new(),
+                stat_prop_sites: 0,
+                stat_hoisted_reads: 0,
+                stat_negative_reads: 0,
+                stat_call_sites: 0,
+            };
+
+            let mut root_cache = ReceiverCacheState::default();
+            spec.rewrite_list(&mut body, &mut root_cache);
+            if root_cache.has_any() && !list_ends_with_terminator(&body) {
+                root_cache.flush_all(&mut body);
             }
-        }
-        main_fn.set_body(body);
-        defined_fns.push(main_fn);
 
-        batch_exports.push((entry_export_name(cand_idx), cand.func_name.clone()));
-        if let Some((ref base_name, site)) = cand.frame_site {
-            frame_map.insert(base_name.as_str(), site);
-        }
+            let entry_fn_name = format!("fs_t2_entry_{}", cand.code_idx);
+            let mut main_fn = WatFunction::new(entry_fn_name.clone());
+            main_fn.params = cand.params.clone();
+            main_fn.results = cand.results.clone();
+            for (ln, lty) in &cand.locals {
+                main_fn.add_local_exact(ln.clone(), lty.clone());
+            }
+            if spec.needs_t2_target {
+                main_fn.add_local_exact("$fs_t2_target", T::Anyref);
+            }
+            if spec.needs_t2_obj {
+                main_fn.add_local_exact("$fs_t2_obj", T::ref_null("$Object"));
+            }
+            if spec.needs_t2_holder {
+                main_fn.add_local_exact("$fs_t2_holder", T::ref_null("$Object"));
+            }
+            if spec.needs_t2_shape {
+                main_fn.add_local_exact("$fs_t2_shape", T::I32);
+            }
+            if spec.needs_t2_val {
+                main_fn.add_local_exact("$fs_t2_val", T::Anyref);
+            }
+            if spec.needs_t2_res_f {
+                main_fn.add_local_exact("$fs_t2_res_f", T::F64);
+            }
+            for s in 0..2 {
+                if spec.needs_t2_vals[s] {
+                    main_fn.add_local_exact(vals_local(s), T::ref_null("$PropertyValuesArray"));
+                }
+            }
+            main_fn.set_body(body);
+            rename_wat_function(&mut main_fn, rmap);
+            defined_fns.push(main_fn);
 
-        let call_helpers = std::mem::take(&mut spec.specialized_call_helpers);
-        for (hname, arity, fb_entry) in &call_helpers {
-            let hfn = spec.build_call_site_helper(hname, *arity, fb_entry);
-            defined_fns.push(hfn);
-        }
+            batch_exports.push((code_export_name(cand.code_idx), entry_fn_name.clone()));
+            if is_single_active_unit {
+                batch_exports.push((entry_export_name(cand_idx), entry_fn_name.clone()));
+            }
+            if let Some((_, site)) = cand.frame_site {
+                owned_frames.push((entry_fn_name, site));
+            }
 
-        all_cloned_callees.extend(spec.cloned_callees.iter().copied());
-        all_local_helpers.merge(spec.local_helpers);
-        total_prop_sites += spec.stat_prop_sites;
-        total_hoisted_reads += spec.stat_hoisted_reads;
-        total_negative_reads += spec.stat_negative_reads;
-        total_call_sites += spec.stat_call_sites;
+            let call_helpers = std::mem::take(&mut spec.specialized_call_helpers);
+            for (hname, arity, fb_entry) in &call_helpers {
+                let mut hfn = spec.build_call_site_helper(hname, *arity, fb_entry);
+                rename_wat_function(&mut hfn, rmap);
+                defined_fns.push(hfn);
+            }
+
+            all_cloned_callees.extend(spec.cloned_callees.iter().copied());
+            all_local_helpers.merge(spec.local_helpers);
+            total_prop_sites += spec.stat_prop_sites;
+            total_hoisted_reads += spec.stat_hoisted_reads;
+            total_negative_reads += spec.stat_negative_reads;
+            total_call_sites += spec.stat_call_sites;
+        }
     }
 
-    if batch_exports.len() == 1 {
+    if is_single_active_unit && active_units[0].1.len() == 1 {
         let fn_name = batch_exports[0].1.clone();
         batch_exports.push((ENTRY_EXPORT.to_owned(), fn_name));
     }
 
-    fn normalize_list_helpers(
-        list: &mut Vec<W>,
-        helpers: &mut LocalHelperNeeds,
-        is_split_unit: bool,
-    ) {
-        for insn in list.iter_mut() {
-            match insn {
-                W::Call(callee) | W::ReturnCall(callee) => {
-                    helpers.record_call(callee, is_split_unit);
-                }
-                _ => crate::late_cleanup::for_each_list(insn, |nested| {
-                    normalize_list_helpers(nested, helpers, is_split_unit);
-                }),
-            }
-        }
-    }
-
+    // 6. Emit cloned cross-unit & intra-unit `SmallCalleeTemplate`s (`fs_t2_cloned_callee_{code}`).
     let mut emitted_clones: BTreeSet<i32> = BTreeSet::new();
     while let Some(&code) = all_cloned_callees
         .iter()
         .find(|c| !emitted_clones.contains(c))
     {
         emitted_clones.insert(code);
-        if let Some(tpl) = unit.small_callees.get(&code) {
+        if let Some((owner_u, tpl)) = all_small_callees.get(&code) {
+            let owner_ord = uid_to_ord[&owner_u.unit_uid];
             let mut cbody = tpl.body.clone().into_list();
             rewrite_direct_calls_to_candidates(
                 &mut cbody,
-                &unit.sibling_candidates,
-                Some(&batch_direct_names),
+                &owner_u.sibling_candidates,
+                Some(&unit_direct_renames[owner_ord]),
             );
             normalize_list_helpers(&mut cbody, &mut all_local_helpers, is_split_unit);
             let mut cf = WatFunction::new(format!("fs_t2_cloned_callee_{code}"));
@@ -3518,10 +4335,12 @@ pub fn specialize_unit_batch_wasm(
                 cf.add_local_exact(ln.clone(), lty.clone());
             }
             cf.set_body(cbody);
+            rename_wat_function(&mut cf, &rename_maps[owner_ord]);
             defined_fns.push(cf);
         }
     }
 
+    // 7. Emit shared unit-local IC/callback/budget/length leaves ONCE across the entire Super-Module.
     if all_local_helpers.budget {
         defined_fns.extend(build_local_budget_functions());
     }
@@ -3560,6 +4379,7 @@ pub fn specialize_unit_batch_wasm(
         }
     }
 
+    // 8. Emit imports (`runtime` + per-owner `"offscript-tier2-owner[-<uid>]"`), used types, and exports.
     let defined_set: HashSet<String> = defined_fns
         .iter()
         .map(|f| format!("${}", f.name))
@@ -3578,117 +4398,111 @@ pub fn specialize_unit_batch_wasm(
     let mut non_collecting_indices: Vec<u32> = Vec::new();
     let mut imported_func_idx = 0u32;
 
-    match &unit.link {
-        OwnerLinkKind::SplitUnit {
-            runtime_namespace,
-            runtime_functions,
-            runtime_globals,
-            runtime_tables,
-            runtime_tags,
-            non_collecting,
-        } => {
-            let _ = writeln!(
-                imports,
-                "(import \"{runtime_namespace}\" \"memory\" (memory $memory 1))"
-            );
-            for name in &sorted_names {
-                if !defined_set.contains(name) && func_uses.contains(name) {
-                    if let Some(imp_decl) = runtime_functions.get(name) {
-                        let _ = writeln!(
-                            imports,
-                            "(import \"{runtime_namespace}\" \"func/{}\" {imp_decl})",
-                            &name[1..]
-                        );
-                        if non_collecting.contains(name) {
-                            non_collecting_indices.push(imported_func_idx);
-                        }
-                        imported_func_idx += 1;
-                    } else if let Some(imp_decl) = unit.owner_functions.get(name) {
-                        let _ = writeln!(
-                            imports,
-                            "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}f.{}\" {imp_decl})",
-                            &name[1..]
-                        );
-                        imported_func_idx += 1;
+    if is_split_unit {
+        let runtime_namespace = expected_rt_ns.as_deref().unwrap();
+        let _ = writeln!(
+            imports,
+            "(import \"{runtime_namespace}\" \"memory\" (memory $memory 1))"
+        );
+        for name in &sorted_names {
+            if !defined_set.contains(name) && func_uses.contains(name) {
+                if let Some(imp_decl) = union_rt_functions.get(name) {
+                    let _ = writeln!(
+                        imports,
+                        "(import \"{runtime_namespace}\" \"func/{}\" {imp_decl})",
+                        &name[1..]
+                    );
+                    if union_non_collecting.contains(name) {
+                        non_collecting_indices.push(imported_func_idx);
                     }
-                }
-                if let Some(imp_decl) = runtime_globals.get(name) {
-                    let _ = writeln!(
-                        imports,
-                        "(import \"{runtime_namespace}\" \"global/{}\" {imp_decl})",
-                        &name[1..]
-                    );
-                } else if let Some(imp_decl) = unit.owner_globals.get(name) {
-                    let _ = writeln!(
-                        imports,
-                        "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}g.{}\" {imp_decl})",
-                        &name[1..]
-                    );
-                }
-                if let Some((len, sig)) = runtime_tables.get(name) {
-                    let _ = writeln!(
-                        imports,
-                        "(import \"{runtime_namespace}\" \"table/{}\" (table {name} {len} (ref null {sig})))",
-                        &name[1..]
-                    );
-                }
-                if let Some(tag_ty) = runtime_tags.get(name) {
-                    let _ = writeln!(
-                        imports,
-                        "(import \"{runtime_namespace}\" \"tag/{}\" (tag {name} (type {tag_ty})))",
-                        &name[1..]
-                    );
-                }
-            }
-        }
-        OwnerLinkKind::WholeModule { tables, tags } => {
-            let _ = writeln!(
-                imports,
-                "(import \"{OWNER_IMPORT_MODULE}\" \"memory\" (memory $memory 1))"
-            );
-            for name in &sorted_names {
-                if !defined_set.contains(name)
-                    && func_uses.contains(name)
-                    && let Some(imp_decl) = unit.owner_functions.get(name)
+                    imported_func_idx += 1;
+                } else if let Some((owner_mod, orig_bare, renamed_decl)) =
+                    super_owner_functions.get(name)
                 {
                     let _ = writeln!(
                         imports,
-                        "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}f.{}\" {imp_decl})",
-                        &name[1..]
+                        "(import \"{owner_mod}\" \"{EXPORT_PREFIX}f.{orig_bare}\" {renamed_decl})"
                     );
+                    imported_func_idx += 1;
                 }
-                if let Some(imp_decl) = unit.owner_globals.get(name) {
-                    let _ = writeln!(
-                        imports,
-                        "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}g.{}\" {imp_decl})",
-                        &name[1..]
-                    );
-                }
-                if let Some((len, sig)) = tables.get(name) {
-                    let _ = writeln!(
-                        imports,
-                        "(import \"{OWNER_IMPORT_MODULE}\" \"table/{}\" (table {name} {len} (ref null {sig})))",
-                        &name[1..]
-                    );
-                }
-                if let Some(tag_ty) = tags.get(name) {
-                    let _ = writeln!(
-                        imports,
-                        "(import \"{OWNER_IMPORT_MODULE}\" \"tag/{}\" (tag {name} (type {tag_ty})))",
-                        &name[1..]
-                    );
-                }
+            }
+            if let Some(imp_decl) = union_rt_globals.get(name) {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{runtime_namespace}\" \"global/{}\" {imp_decl})",
+                    &name[1..]
+                );
+            } else if let Some((owner_mod, orig_bare, renamed_decl)) =
+                super_owner_globals.get(name)
+            {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{owner_mod}\" \"{EXPORT_PREFIX}g.{orig_bare}\" {renamed_decl})"
+                );
+            }
+            if let Some((len, sig)) = union_rt_tables.get(name) {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{runtime_namespace}\" \"table/{}\" (table {name} {len} (ref null {sig})))",
+                    &name[1..]
+                );
+            }
+            if let Some(tag_ty) = union_rt_tags.get(name) {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{runtime_namespace}\" \"tag/{}\" (tag {name} (type {tag_ty})))",
+                    &name[1..]
+                );
+            }
+        }
+    } else if let OwnerLinkKind::WholeModule { tables, tags } = &active_units[0].0.link {
+        let unit = &active_units[0].0;
+        let _ = writeln!(
+            imports,
+            "(import \"{OWNER_IMPORT_MODULE}\" \"memory\" (memory $memory 1))"
+        );
+        for name in &sorted_names {
+            if !defined_set.contains(name)
+                && func_uses.contains(name)
+                && let Some(imp_decl) = unit.owner_functions.get(name)
+            {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}f.{}\" {imp_decl})",
+                    &name[1..]
+                );
+            }
+            if let Some(imp_decl) = unit.owner_globals.get(name) {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{OWNER_IMPORT_MODULE}\" \"{EXPORT_PREFIX}g.{}\" {imp_decl})",
+                    &name[1..]
+                );
+            }
+            if let Some((len, sig)) = tables.get(name) {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{OWNER_IMPORT_MODULE}\" \"table/{}\" (table {name} {len} (ref null {sig})))",
+                    &name[1..]
+                );
+            }
+            if let Some(tag_ty) = tags.get(name) {
+                let _ = writeln!(
+                    imports,
+                    "(import \"{OWNER_IMPORT_MODULE}\" \"tag/{}\" (tag {name} (type {tag_ty})))",
+                    &name[1..]
+                );
             }
         }
     }
 
     let mut type_roots: BTreeSet<String> = named_set.into_iter().collect();
     crate::units::identifiers(&imports, &mut type_roots);
-    let used_types = used_type_groups(&unit.types, &mut type_roots);
+    let used_types = used_type_groups(&super_types, &mut type_roots);
 
     let mut declarations = String::from("(module\n");
     declarations.push_str(&imports);
-    for (idx, (_, text)) in unit.types.iter().enumerate() {
+    for (idx, (_, text)) in super_types.iter().enumerate() {
         if used_types[idx] {
             declarations.push_str(text);
         }
@@ -3712,6 +4526,10 @@ pub fn specialize_unit_batch_wasm(
         }
     };
 
+    let frame_map: HashMap<&str, ((u64, u32), u32)> = owned_frames
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
     wasm = crate::wasm_names::prune(wasm)?;
     wasm = crate::wasm_names::locate_frames(wasm, &frame_map)?;
 
@@ -3732,6 +4550,11 @@ pub fn specialize_unit_batch_wasm(
     global_telemetry()
         .coalesced_batches
         .fetch_add(1, Ordering::Relaxed);
+    if participating_units.len() > 1 {
+        global_telemetry()
+            .super_modules
+            .fetch_add(1, Ordering::Relaxed);
+    }
     global_telemetry()
         .specialized_prop_sites
         .fetch_add(total_prop_sites, Ordering::Relaxed);
@@ -3762,18 +4585,24 @@ pub struct Tier2BatchCacheKey {
 pub type Tier2CacheKey = Tier2BatchCacheKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CompiledTier2Entry {
+pub struct Tier2BatchEntry {
+    pub unit_uid: u64,
     pub cand_idx: u32,
     pub code_idx: u32,
+    pub is_wide: bool,
     pub depends_on_watch_epoch: bool,
 }
+
+pub type CompiledTier2Entry = Tier2BatchEntry;
 
 #[derive(Clone, Debug)]
 pub struct CompiledTier2Batch {
     pub watch_epoch: i32,
-    pub entries: Vec<CompiledTier2Entry>,
+    pub entries: Vec<Tier2BatchEntry>,
     pub bytes: Arc<[u8]>,
 }
+
+pub type Tier2Batch = CompiledTier2Batch;
 
 #[derive(Default)]
 struct BoundedArtifactCache {
@@ -3825,6 +4654,12 @@ pub struct RawCandidateWindow<'a> {
     pub call_window: &'a [u8],
 }
 
+#[derive(Clone, Debug)]
+pub struct RawSuperUnitWindow<'a> {
+    pub unit_uid: u64,
+    pub candidates: Vec<RawCandidateWindow<'a>>,
+}
+
 fn collect_direct_callees_in_list(list: &[W], out: &mut HashSet<String>) {
     for insn in list {
         match insn {
@@ -3859,6 +4694,8 @@ fn is_tier2_local_unit_leaf(name: &str) -> bool {
             | "$fs_unit_callback3"
             | "$fs_unit_call_enter"
             | "$fs_unit_call_leave"
+            | "$fs_local_call_enter"
+            | "$fs_local_call_leave"
     )
 }
 
@@ -3943,6 +4780,261 @@ pub fn select_profitable_unit_batch(
     (!out.is_empty()).then_some(out)
 }
 
+struct HarvestedSuperCand {
+    unit: Arc<Tier2UnitTemplates>,
+    code_idx: i32,
+    func_dollar_name: String,
+    fb: Tier2Feedback,
+    direct_callees: HashSet<String>,
+    owner_imports: u32,
+    raw_prop_or_call_sites: usize,
+    score: u32,
+}
+
+fn super_cand_calls(caller: &HarvestedSuperCand, callee: &HarvestedSuperCand) -> bool {
+    (caller.unit.unit_uid == callee.unit.unit_uid
+        && caller.direct_callees.contains(&callee.func_dollar_name))
+        || caller.fb.call_sites.iter().any(|cs| {
+            cs.primary_code == callee.code_idx || cs.secondary_code == Some(callee.code_idx)
+        })
+}
+
+/// Harvest feedback across multiple hot units (`raw_units`) and registered modules
+/// (`registered_unit_uids`), score cross-unit call & property IC profitability, and
+/// compute a bidirectional call-graph closure for Super-Module Tier-2 fusion.
+pub fn select_profitable_super_batch(
+    watch_epoch: i32,
+    raw_units: &[RawSuperUnitWindow<'_>],
+    registered_unit_uids: &[u64],
+) -> Option<Vec<(Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)>> {
+    if raw_units.is_empty() {
+        return None;
+    }
+
+    let mut resolved_raw_units: Vec<(&RawSuperUnitWindow<'_>, Arc<Tier2UnitTemplates>)> =
+        Vec::with_capacity(raw_units.len());
+    let mut expected_split_ns: Option<String> = None;
+    let mut whole_uid: Option<u64> = None;
+
+    for raw_u in raw_units {
+        let Some(tpl) = lookup_unit_templates(raw_u.unit_uid) else {
+            continue;
+        };
+        match &tpl.link {
+            OwnerLinkKind::WholeModule { .. } => {
+                if resolved_raw_units.is_empty() {
+                    whole_uid = Some(tpl.unit_uid);
+                    resolved_raw_units.push((raw_u, tpl));
+                } else if whole_uid == Some(tpl.unit_uid) {
+                    resolved_raw_units.push((raw_u, tpl));
+                }
+            }
+            OwnerLinkKind::SplitUnit {
+                runtime_namespace, ..
+            } => {
+                if whole_uid.is_some() {
+                    continue;
+                }
+                match &expected_split_ns {
+                    None => {
+                        expected_split_ns = Some(runtime_namespace.clone());
+                        resolved_raw_units.push((raw_u, tpl));
+                    }
+                    Some(ns) if ns == runtime_namespace => {
+                        resolved_raw_units.push((raw_u, tpl));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    if resolved_raw_units.is_empty() {
+        return None;
+    }
+
+    let is_split = whole_uid.is_none();
+    let mut harvested_map: BTreeMap<(u64, u32), HarvestedSuperCand> = BTreeMap::new();
+    let mut hot_code_owner: HashMap<i32, (u64, u32)> = HashMap::new();
+    let mut small_code_owner: HashMap<i32, u64> = HashMap::new();
+
+    for &(raw_u, ref unit) in &resolved_raw_units {
+        for &sc_code in unit.small_callees.keys() {
+            small_code_owner.entry(sc_code).or_insert(unit.unit_uid);
+        }
+        for raw_c in &raw_u.candidates {
+            let Some(cand) = unit.candidate(raw_c.cand_idx) else {
+                continue;
+            };
+            let fb = harvest_candidate_feedback(
+                cand,
+                watch_epoch,
+                raw_c.prop_window,
+                raw_c.call_window,
+            );
+            if fb.is_empty() {
+                continue;
+            }
+            let body_list = cand.body.clone().into_list();
+            let mut direct_callees = HashSet::new();
+            collect_direct_callees_in_list(&body_list, &mut direct_callees);
+            let owner_imports = if is_split && !unit.owner_functions.is_empty() {
+                direct_callees
+                    .iter()
+                    .filter(|n| {
+                        !is_tier2_local_unit_leaf(n.as_str())
+                            && unit.owner_functions.contains_key(n.as_str())
+                    })
+                    .count() as u32
+            } else {
+                0
+            };
+            let raw_prop_or_call_sites = fb.prop_sites.len() + fb.call_sites.len();
+            let code_i32 = cand.code_idx as i32;
+            hot_code_owner.insert(code_i32, (unit.unit_uid, raw_c.cand_idx));
+            harvested_map.insert(
+                (unit.unit_uid, raw_c.cand_idx),
+                HarvestedSuperCand {
+                    unit: unit.clone(),
+                    code_idx: code_i32,
+                    func_dollar_name: format!("${}", cand.func_name),
+                    fb,
+                    direct_callees,
+                    owner_imports,
+                    raw_prop_or_call_sites,
+                    score: 0,
+                },
+            );
+        }
+    }
+
+    if harvested_map.is_empty() {
+        return None;
+    }
+
+    if let Some(ref ns) = expected_split_ns {
+        for &uid in registered_unit_uids {
+            if let Some(tpl) = lookup_unit_templates(uid)
+                && let OwnerLinkKind::SplitUnit {
+                    runtime_namespace, ..
+                } = &tpl.link
+                && runtime_namespace == ns
+            {
+                for &sc_code in tpl.small_callees.keys() {
+                    small_code_owner.entry(sc_code).or_insert(tpl.unit_uid);
+                }
+            }
+        }
+    }
+
+    for hc in harvested_map.values_mut() {
+        let unit_uid = hc.unit.unit_uid;
+        let mut score = 0u32;
+        let mut mono_own_sites = 0u32;
+        for pfb in hc.fb.prop_sites.values() {
+            match pfb {
+                SiteFeedback::OwnData { secondaries, .. } => {
+                    if !secondaries.is_empty() {
+                        score += 4;
+                    } else {
+                        mono_own_sites += 1;
+                    }
+                }
+                SiteFeedback::NegativeAbsence { .. } | SiteFeedback::InheritedData { .. } => {
+                    score += 4;
+                }
+            }
+        }
+        if mono_own_sites >= 3 {
+            score += (mono_own_sites - 2).min(2);
+        }
+        for c in &hc.fb.call_sites {
+            let codes = [Some(c.primary_code), c.secondary_code];
+            let has_cross_unit = codes.into_iter().flatten().any(|code| {
+                hot_code_owner
+                    .get(&code)
+                    .is_some_and(|&(u, _)| u != unit_uid)
+                    || small_code_owner.get(&code).is_some_and(|&u| u != unit_uid)
+            });
+            let has_same_small = codes
+                .into_iter()
+                .flatten()
+                .any(|code| small_code_owner.get(&code) == Some(&unit_uid));
+            let has_same_hot = codes.into_iter().flatten().any(|code| {
+                hot_code_owner
+                    .get(&code)
+                    .is_some_and(|&(u, _)| u == unit_uid)
+            });
+            if has_cross_unit {
+                score += 5;
+            } else if has_same_small || c.secondary_code.is_some() {
+                score += 4;
+            } else if has_same_hot {
+                score += 3;
+            }
+        }
+        score = score.saturating_sub(hc.owner_imports * 2);
+        hc.score = score;
+    }
+
+    let min_anchor_score = if is_split { 6 } else { 4 };
+    let mut admitted: BTreeSet<(u64, u32)> = BTreeSet::new();
+    let mut max_anchor_score = 0u32;
+    for (&key, hc) in &harvested_map {
+        if hc.score >= min_anchor_score {
+            admitted.insert(key);
+            max_anchor_score = max_anchor_score.max(hc.score);
+        }
+    }
+    if admitted.is_empty() {
+        return None;
+    }
+
+    // Bidirectional cross-unit fixed-point closure (downward + upward).
+    if harvested_map.len() > admitted.len() {
+        loop {
+            let mut newly_admitted: Vec<(u64, u32)> = Vec::new();
+            for (&key_b, hc_b) in &harvested_map {
+                if admitted.contains(&key_b)
+                    || hc_b.owner_imports > 2
+                    || hc_b.raw_prop_or_call_sites == 0
+                {
+                    continue;
+                }
+                let connected = admitted.iter().any(|key_a| {
+                    let hc_a = &harvested_map[key_a];
+                    super_cand_calls(hc_a, hc_b) || super_cand_calls(hc_b, hc_a)
+                });
+                if connected {
+                    newly_admitted.push(key_b);
+                }
+            }
+            if newly_admitted.is_empty() {
+                break;
+            }
+            admitted.extend(newly_admitted);
+        }
+    }
+
+    let distinct_units: BTreeSet<u64> = admitted.iter().map(|&(u, _)| u).collect();
+    let total_admitted_score: u32 = admitted.iter().map(|k| harvested_map[k].score).sum();
+    if distinct_units.len() > 1 && max_anchor_score < 8 && total_admitted_score < 10 {
+        return None;
+    }
+
+    let mut grouped: BTreeMap<u64, (Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)> =
+        BTreeMap::new();
+    for (key, hc) in harvested_map {
+        if admitted.contains(&key) {
+            let entry = grouped
+                .entry(key.0)
+                .or_insert_with(|| (hc.unit, BTreeMap::new()));
+            entry.1.insert(key.1, hc.fb);
+        }
+    }
+
+    (!grouped.is_empty()).then(|| grouped.into_values().collect())
+}
+
 pub fn compute_batch_digest(entries: &BTreeMap<u32, Tier2Feedback>) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"offscript-live-tier2-batch-v2\0");
@@ -3954,11 +5046,45 @@ pub fn compute_batch_digest(entries: &BTreeMap<u32, Tier2Feedback>) -> [u8; 32] 
     h.finalize().into()
 }
 
+pub fn compute_super_batch_digest(
+    selected_units: &[(Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)],
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"offscript-live-tier2-super-batch-v1\0");
+    h.update((selected_units.len() as u32).to_le_bytes());
+    for (unit, entries) in selected_units {
+        h.update(unit.unit_uid.to_le_bytes());
+        h.update((entries.len() as u32).to_le_bytes());
+        for (&cand_idx, fb) in entries {
+            h.update(cand_idx.to_le_bytes());
+            h.update(fb.digest());
+        }
+    }
+    h.finalize().into()
+}
+
+fn compute_super_uid_hash(
+    selected_units: &[(Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)],
+) -> u64 {
+    if selected_units.len() == 1 {
+        return selected_units[0].0.unit_uid;
+    }
+    let mut h = Sha256::new();
+    h.update(b"offscript-tier2-super-uid-v1\0");
+    h.update((selected_units.len() as u32).to_le_bytes());
+    for (unit, _) in selected_units {
+        h.update(unit.unit_uid.to_le_bytes());
+    }
+    let d = h.finalize();
+    let raw = u64::from_le_bytes(d[..8].try_into().unwrap());
+    if raw == 0 { 1 } else { raw }
+}
+
 struct BgJob {
     key: Tier2BatchCacheKey,
-    unit: Arc<Tier2UnitTemplates>,
+    units_entries: Vec<(Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)>,
+    extra_registered_units: Vec<Arc<Tier2UnitTemplates>>,
     watch_epoch: i32,
-    entries: BTreeMap<u32, Tier2Feedback>,
     precompile: PrecompileFn,
 }
 
@@ -4023,19 +5149,23 @@ fn bg_pool() -> &'static Arc<Tier2BgPool> {
 
 fn run_bg_job(pool: &Tier2BgPool, job: BgJob) {
     let res = (|| -> Result<CompiledTier2Batch> {
-        let mut compiled_entries = Vec::with_capacity(job.entries.len());
-        for (&cand_idx, fb) in &job.entries {
-            let cand = job
-                .unit
-                .candidate(cand_idx)
-                .context("missing tier2 candidate")?;
-            compiled_entries.push(CompiledTier2Entry {
-                cand_idx,
-                code_idx: cand.code_idx,
-                depends_on_watch_epoch: fb.depends_on_watch_epoch,
-            });
+        let total_cands: usize = job.units_entries.iter().map(|(_, e)| e.len()).sum();
+        let mut compiled_entries = Vec::with_capacity(total_cands);
+        for (unit, entries) in &job.units_entries {
+            for (&cand_idx, fb) in entries {
+                let cand = unit
+                    .candidate(cand_idx)
+                    .context("missing tier2 candidate")?;
+                compiled_entries.push(Tier2BatchEntry {
+                    unit_uid: unit.unit_uid,
+                    cand_idx,
+                    code_idx: cand.code_idx,
+                    is_wide: cand.is_wide,
+                    depends_on_watch_epoch: fb.depends_on_watch_epoch,
+                });
+            }
         }
-        let wasm = specialize_unit_batch_wasm(&job.unit, &job.entries)?;
+        let wasm = specialize_super_batch_wasm(&job.units_entries, &job.extra_registered_units)?;
         let compiled = (job.precompile)(&wasm)?;
         Ok(CompiledTier2Batch {
             watch_epoch: job.watch_epoch,
@@ -4076,33 +5206,13 @@ pub enum SubmitBatchOutcome {
     Skipped,
 }
 
-/// Submit a coalesced unit-level Tier-2 specialization request across `raw_candidates`.
-/// Never blocks on Cranelift compilation (returns `Ready` on cache hit or `Pending` in `< 2 µs`).
-pub fn submit_tier2_batch_job(
-    profile: u64,
-    unit_uid: u64,
+fn dispatch_or_cache_bg_job(
+    key: Tier2BatchCacheKey,
+    units_entries: Vec<(Arc<Tier2UnitTemplates>, BTreeMap<u32, Tier2Feedback>)>,
+    extra_registered_units: Vec<Arc<Tier2UnitTemplates>>,
     watch_epoch: i32,
-    raw_candidates: &[RawCandidateWindow<'_>],
     precompile: PrecompileFn,
 ) -> SubmitBatchOutcome {
-    if raw_candidates.is_empty() {
-        return SubmitBatchOutcome::Skipped;
-    }
-    global_telemetry()
-        .feedback_submissions
-        .fetch_add(1, Ordering::Relaxed);
-    let Some(unit) = lookup_unit_templates(unit_uid) else {
-        return SubmitBatchOutcome::Skipped;
-    };
-    let Some(entries) = select_profitable_unit_batch(&unit, watch_epoch, raw_candidates) else {
-        return SubmitBatchOutcome::Skipped;
-    };
-
-    let key = Tier2BatchCacheKey {
-        profile,
-        unit_uid,
-        batch_digest: compute_batch_digest(&entries),
-    };
     if let Some(hit) = artifact_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -4134,9 +5244,9 @@ pub fn submit_tier2_batch_job(
 
     let job = BgJob {
         key,
-        unit,
+        units_entries,
+        extra_registered_units,
         watch_epoch,
-        entries,
         precompile,
     };
 
@@ -4166,6 +5276,108 @@ pub fn submit_tier2_batch_job(
             None => SubmitBatchOutcome::Skipped,
         }
     }
+}
+
+/// Submit a coalesced unit-level Tier-2 specialization request across `raw_candidates`.
+/// Never blocks on Cranelift compilation (returns `Ready` on cache hit or `Pending` in `< 2 µs`).
+pub fn submit_tier2_batch_job(
+    profile: u64,
+    unit_uid: u64,
+    watch_epoch: i32,
+    raw_candidates: &[RawCandidateWindow<'_>],
+    precompile: PrecompileFn,
+) -> SubmitBatchOutcome {
+    if raw_candidates.is_empty() {
+        return SubmitBatchOutcome::Skipped;
+    }
+    global_telemetry()
+        .feedback_submissions
+        .fetch_add(1, Ordering::Relaxed);
+    let Some(unit) = lookup_unit_templates(unit_uid) else {
+        return SubmitBatchOutcome::Skipped;
+    };
+    let Some(entries) = select_profitable_unit_batch(&unit, watch_epoch, raw_candidates) else {
+        return SubmitBatchOutcome::Skipped;
+    };
+
+    let key = Tier2BatchCacheKey {
+        profile,
+        unit_uid,
+        batch_digest: compute_batch_digest(&entries),
+    };
+    dispatch_or_cache_bg_job(
+        key,
+        vec![(unit, entries)],
+        Vec::new(),
+        watch_epoch,
+        precompile,
+    )
+}
+
+/// Submit a cross-unit Super-Module Tier-2 specialization request across `raw_units`
+/// and `registered_unit_uids`, sharing the bounded 16 MiB `BoundedArtifactCache` and `Tier2BgPool`.
+pub fn submit_tier2_super_job(
+    profile: u64,
+    watch_epoch: i32,
+    raw_units: &[RawSuperUnitWindow<'_>],
+    registered_unit_uids: &[u64],
+    precompile: PrecompileFn,
+) -> SubmitBatchOutcome {
+    if raw_units.iter().all(|u| u.candidates.is_empty()) {
+        return SubmitBatchOutcome::Skipped;
+    }
+    global_telemetry()
+        .feedback_submissions
+        .fetch_add(1, Ordering::Relaxed);
+    let Some(selected_units) =
+        select_profitable_super_batch(watch_epoch, raw_units, registered_unit_uids)
+    else {
+        return SubmitBatchOutcome::Skipped;
+    };
+
+    let active_uids: HashSet<u64> = selected_units.iter().map(|(u, _)| u.unit_uid).collect();
+    let expected_ns = selected_units.first().and_then(|(u, _)| match &u.link {
+        OwnerLinkKind::SplitUnit {
+            runtime_namespace, ..
+        } => Some(runtime_namespace.as_str()),
+        OwnerLinkKind::WholeModule { .. } => None,
+    });
+    let mut extra_map: BTreeMap<u64, Arc<Tier2UnitTemplates>> = BTreeMap::new();
+    if let Some(ns) = expected_ns {
+        for uid in registered_unit_uids
+            .iter()
+            .copied()
+            .chain(raw_units.iter().map(|ru| ru.unit_uid))
+        {
+            if !active_uids.contains(&uid)
+                && !extra_map.contains_key(&uid)
+                && let Some(tpl) = lookup_unit_templates(uid)
+                && matches!(
+                    &tpl.link,
+                    OwnerLinkKind::SplitUnit {
+                        runtime_namespace,
+                        ..
+                    } if runtime_namespace == ns
+                )
+            {
+                extra_map.insert(uid, tpl);
+            }
+        }
+    }
+    let extra_registered_units: Vec<Arc<Tier2UnitTemplates>> = extra_map.into_values().collect();
+
+    let key = Tier2BatchCacheKey {
+        profile,
+        unit_uid: compute_super_uid_hash(&selected_units),
+        batch_digest: compute_super_batch_digest(&selected_units),
+    };
+    dispatch_or_cache_bg_job(
+        key,
+        selected_units,
+        extra_registered_units,
+        watch_epoch,
+        precompile,
+    )
 }
 
 pub enum PollBatchOutcome {
@@ -4220,6 +5432,7 @@ struct HostTier2State {
     memory: wasmtime::Memory,
     watch_epoch_global: Option<wasmtime::Global>,
     scalar_table: wasmtime::Table,
+    wide_table: Option<wasmtime::Table>,
     epoch_deps: u32,
     hot_set: Vec<HostRawCandDesc>,
     dirty: bool,
@@ -4252,6 +5465,7 @@ pub(crate) fn enable_host_whole(
     let Some(scalar_table) = instance.get_table(&mut *store, "table/fs_scalar_code_table") else {
         return Ok(());
     };
+    let wide_table = instance.get_table(&mut *store, "table/fs_wide_code_table");
     let watch_epoch_global = instance.get_global(&mut *store, "global/fs_watch_epoch");
     let Some(ctrl_addr) = ctrl_g.get(&mut *store).i32().map(|v| v as u32) else {
         return Ok(());
@@ -4278,6 +5492,7 @@ pub(crate) fn enable_host_whole(
         memory,
         watch_epoch_global,
         scalar_table,
+        wide_table,
         epoch_deps: 0,
         hot_set: Vec::new(),
         dirty: false,
@@ -4305,6 +5520,7 @@ fn poll_host_whole_turn(
 ) -> wasmtime::Result<()> {
     let mut batch_to_install: Option<CompiledTier2Batch> = None;
     let scalar_table;
+    let wide_table;
     let engine = caller.engine().clone();
 
     {
@@ -4313,6 +5529,7 @@ fn poll_host_whole_turn(
         let memory = st.memory;
         let epoch_global = st.watch_epoch_global;
         scalar_table = st.scalar_table;
+        wide_table = st.wide_table;
 
         // Fast steady-state return: 0 epoch deps, 0 in-flight/dirty batches, empty ring (`< 10 ns`).
         let (ring_w_init, ring_r_init) = {
@@ -4357,11 +5574,18 @@ fn poll_host_whole_turn(
                 st.epoch_deps = st.epoch_deps.saturating_sub(dec_deps);
                 for (cand_idx, tier1_fn) in reset_cands {
                     if let (Some(cand), Some(f)) = (tpl.candidate(cand_idx), tier1_fn) {
-                        let _ = scalar_table.set(
-                            &mut *caller,
-                            u64::from(cand.code_idx),
-                            wasmtime::Ref::Func(Some(f)),
-                        );
+                        let target_tbl = if cand.is_wide {
+                            wide_table
+                        } else {
+                            Some(scalar_table)
+                        };
+                        if let Some(tbl) = target_tbl {
+                            let _ = tbl.set(
+                                &mut *caller,
+                                u64::from(cand.code_idx),
+                                wasmtime::Ref::Func(Some(f)),
+                            );
+                        }
                     }
                     let c_off = ctrl + (CTRL_CANDS_OFFSET as usize) + (cand_idx as usize) * 8;
                     if let Some(slice) = memory.data_mut(&mut *caller).get_mut(c_off..c_off + 8) {
@@ -4500,18 +5724,29 @@ fn poll_host_whole_turn(
             return Ok(());
         };
 
-        let mut swapped: Vec<(CompiledTier2Entry, Option<wasmtime::Func>)> =
+        let mut swapped: Vec<(Tier2BatchEntry, Option<wasmtime::Func>)> =
             Vec::with_capacity(batch.entries.len());
         for entry in &batch.entries {
-            let exp_name = entry_export_name(entry.cand_idx);
-            let Some(entry_fn) = t2_inst.get_func(&mut *caller, &exp_name) else {
+            let code_exp = code_export_name(entry.code_idx);
+            let entry_fn = t2_inst
+                .get_func(&mut *caller, &code_exp)
+                .or_else(|| t2_inst.get_func(&mut *caller, &entry_export_name(entry.cand_idx)));
+            let Some(entry_fn) = entry_fn else {
                 continue;
             };
-            let prev_fn = match scalar_table.get(&mut *caller, u64::from(entry.code_idx)) {
+            let target_table = if entry.is_wide {
+                let Some(wt) = wide_table else {
+                    continue;
+                };
+                wt
+            } else {
+                scalar_table
+            };
+            let prev_fn = match target_table.get(&mut *caller, u64::from(entry.code_idx)) {
                 Some(wasmtime::Ref::Func(f)) => f,
                 _ => None,
             };
-            if scalar_table
+            if target_table
                 .set(
                     &mut *caller,
                     u64::from(entry.code_idx),
@@ -4597,13 +5832,15 @@ pub fn save_templates_sidecar(unit_uid: u64) -> Result<Option<Vec<u8>>> {
     codec::write_str_map(&mut out, &tpl.owner_functions);
     codec::write_str_map(&mut out, &tpl.owner_globals);
     codec::write_u32(&mut out, tpl.sibling_candidates.len() as u32);
-    for (k, &v) in &tpl.sibling_candidates {
+    for (k, &(code_i32, is_wide)) in &tpl.sibling_candidates {
         codec::write_str(&mut out, k);
-        codec::write_i32(&mut out, v);
+        codec::write_i32(&mut out, code_i32);
+        out.push(u8::from(is_wide));
     }
     codec::write_u32(&mut out, tpl.small_callees.len() as u32);
     for (&code, sc) in &tpl.small_callees {
         codec::write_i32(&mut out, code);
+        out.push(u8::from(sc.is_wide));
         codec::write_str(&mut out, &sc.name);
         codec::write_params(&mut out, &sc.params);
         codec::write_types(&mut out, &sc.results);
@@ -4615,6 +5852,7 @@ pub fn save_templates_sidecar(unit_uid: u64) -> Result<Option<Vec<u8>>> {
     for c in &tpl.candidates {
         codec::write_u32(&mut out, c.cand_idx);
         codec::write_u32(&mut out, c.code_idx);
+        out.push(u8::from(c.is_wide));
         codec::write_str(&mut out, &c.func_name);
         codec::write_params(&mut out, &c.params);
         codec::write_types(&mut out, &c.results);
@@ -4694,12 +5932,16 @@ pub fn load_templates_sidecar(bytes: &[u8]) -> Result<u64> {
     let sib_count = cur.u32()? as usize;
     let mut sibling_candidates = BTreeMap::new();
     for _ in 0..sib_count {
-        sibling_candidates.insert(cur.str()?, cur.i32()?);
+        let k = cur.str()?;
+        let code_i32 = cur.i32()?;
+        let is_wide = cur.u8()? != 0;
+        sibling_candidates.insert(k, (code_i32, is_wide));
     }
     let sc_count = cur.u32()? as usize;
     let mut small_callees = BTreeMap::new();
     for _ in 0..sc_count {
         let code = cur.i32()?;
+        let is_wide = cur.u8()? != 0;
         let name = cur.str()?;
         let params = cur.params()?;
         let results = cur.types()?;
@@ -4709,6 +5951,7 @@ pub fn load_templates_sidecar(bytes: &[u8]) -> Result<u64> {
             code,
             SmallCalleeTemplate {
                 code_idx: code,
+                is_wide,
                 name,
                 params,
                 results,
@@ -4722,6 +5965,7 @@ pub fn load_templates_sidecar(bytes: &[u8]) -> Result<u64> {
     for _ in 0..c_count {
         let cand_idx = cur.u32()?;
         let code_idx = cur.u32()?;
+        let is_wide = cur.u8()? != 0;
         let func_name = cur.str()?;
         let params = cur.params()?;
         let results = cur.types()?;
@@ -4759,6 +6003,7 @@ pub fn load_templates_sidecar(bytes: &[u8]) -> Result<u64> {
         candidates.push(Tier2CandidateTemplate {
             cand_idx,
             code_idx,
+            is_wide,
             func_name,
             params,
             results,
@@ -5843,9 +7088,11 @@ serve(function (req) {
                 },
                 CompiledTier2Batch {
                     watch_epoch: 0,
-                    entries: vec![CompiledTier2Entry {
+                    entries: vec![Tier2BatchEntry {
+                        unit_uid: 99,
                         cand_idx: i,
                         code_idx: i,
+                        is_wide: false,
                         depends_on_watch_epoch: false,
                     }],
                     bytes: payload.clone(),
@@ -5967,5 +7214,908 @@ globalThis.__runCoalesce = function () {
         )
         .expect("coalesced multi-function Tier-2 wasm must validate and Cranelift-compile cleanly");
         assert!(!cwasm.is_empty());
+    }
+
+    #[test]
+    fn tier2_fuses_cross_unit_super_module_with_wide_calls_and_cross_package_inlining() {
+        #[derive(Clone)]
+        struct LinkedTestMod {
+            key: String,
+            unit_uid: u64,
+            ctrl_addr: u32,
+            instance: wasmtime::Instance,
+        }
+
+        fn rt_get_i32(
+            caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+            rt: wasmtime::Instance,
+            name: &str,
+        ) -> i32 {
+            rt.get_global(&mut *caller, name)
+                .unwrap_or_else(|| panic!("missing runtime global {name}"))
+                .get(&mut *caller)
+                .i32()
+                .expect("expected i32 global")
+        }
+
+        fn rt_set_i32(
+            caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+            rt: wasmtime::Instance,
+            name: &str,
+            val: u32,
+        ) {
+            rt.get_global(&mut *caller, name)
+                .unwrap_or_else(|| panic!("missing runtime global {name}"))
+                .set(&mut *caller, wasmtime::Val::I32(val as i32))
+                .expect("set runtime i32 global");
+        }
+
+        fn rt_read_u32(bytes: &[u8], off: usize) -> u32 {
+            u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+        }
+
+        fn rt_ensure_arena(
+            caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+            rt: wasmtime::Instance,
+            memory: wasmtime::Memory,
+            bytes: usize,
+        ) -> u32 {
+            let need = ((bytes as u32).wrapping_add(7)) & !7;
+            let cur_start = (rt_get_i32(caller, rt, "global/fs_arena_start") as u32 + 7) & !7;
+            let cur_end = rt_get_i32(caller, rt, "global/fs_arena_end") as u32;
+            if cur_start != 0 && cur_end >= cur_start && (cur_end - cur_start) >= need {
+                rt_set_i32(caller, rt, "global/fs_arena_start", cur_start);
+                return cur_start;
+            }
+            let pages = u64::from(need.div_ceil(65_536).max(2));
+            let prev_pages = memory.grow(&mut *caller, pages).expect("grow arena memory") as u32;
+            let new_start = prev_pages * 65_536;
+            let new_end = (prev_pages + pages as u32) * 65_536;
+            rt_set_i32(caller, rt, "global/fs_arena_start", new_start);
+            rt_set_i32(caller, rt, "global/fs_arena_end", new_end);
+            new_start
+        }
+
+        fn rt_alloc_arena(
+            caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+            rt: wasmtime::Instance,
+            memory: wasmtime::Memory,
+            bytes: usize,
+        ) -> u32 {
+            let start = rt_ensure_arena(caller, rt, memory, bytes);
+            let end = rt_get_i32(caller, rt, "global/fs_arena_end") as u32;
+            let aligned = ((bytes as u32).wrapping_add(7)) & !7;
+            rt_set_i32(caller, rt, "global/fs_arena_start", start + aligned);
+            assert!(start + aligned <= end);
+            start
+        }
+
+        fn rt_fnv_utf16(bytes: &[u8]) -> u32 {
+            bytes.chunks_exact(2).fold(0x811c_9dc5_u32, |hash, pair| {
+                let unit = u16::from_le_bytes([pair[0], pair[1]]);
+                (hash ^ u32::from(unit)).wrapping_mul(16_777_619)
+            })
+        }
+
+        fn rt_insert_name_index(
+            data: &mut [u8],
+            index: usize,
+            slots: usize,
+            offset: u32,
+            u16_len: u32,
+            hash: u32,
+        ) {
+            let mut slot = ((u64::from(hash) * slots as u64) >> 32) as usize;
+            for _ in 0..slots {
+                let at = index + slot * 8;
+                if data[at..at + 4] == [0, 0, 0, 0] {
+                    data[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+                    data[at + 4..at + 8].copy_from_slice(&u16_len.to_le_bytes());
+                    return;
+                }
+                slot = if slot + 1 == slots { 0 } else { slot + 1 };
+            }
+            panic!("unit name index full");
+        }
+
+        fn rt_register_names(
+            caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+            rt: wasmtime::Instance,
+            memory: wasmtime::Memory,
+            names: &[(u32, Vec<u8>)],
+        ) {
+            if names.is_empty() {
+                return;
+            }
+            let mut table = rt_get_i32(caller, rt, "global/fs_unit_names") as usize;
+            let first = if table == 0 {
+                0usize
+            } else {
+                rt_read_u32(memory.data(&*caller), table) as usize
+            };
+            let count = first + names.len();
+            if rt_get_i32(caller, rt, "global/fs_unit_data_start") == 0 {
+                rt_set_i32(caller, rt, "global/fs_unit_data_start", names[0].0);
+            }
+            let capacity = rt_get_i32(caller, rt, "global/fs_unit_names_capacity") as usize;
+            if table == 0 || capacity < count {
+                let new_cap = (count * 2).max(64);
+                let moved = rt_alloc_arena(caller, rt, memory, 4 + new_cap * 8) as usize;
+                rt_set_i32(caller, rt, "global/fs_unit_names_capacity", new_cap as u32);
+                if first != 0 {
+                    memory
+                        .data_mut(&mut *caller)
+                        .copy_within(table + 4..table + 4 + first * 8, moved + 4);
+                }
+                rt_set_i32(caller, rt, "global/fs_unit_names", moved as u32);
+                table = moved;
+            }
+            {
+                let data = memory.data_mut(&mut *caller);
+                for (i, (off, bytes)) in names.iter().enumerate() {
+                    let at = table + 4 + (first + i) * 8;
+                    data[at..at + 4].copy_from_slice(&off.to_le_bytes());
+                    data[at + 4..at + 8].copy_from_slice(&((bytes.len() / 2) as u32).to_le_bytes());
+                }
+                data[table..table + 4].copy_from_slice(&(count as u32).to_le_bytes());
+            }
+            let size = rt_get_i32(caller, rt, "global/fs_unit_index_size") as usize;
+            if size == 0 && rt_get_i32(caller, rt, "global/fs_string_index_size") == 0 {
+                return;
+            }
+            let slots = (count * 4).max(64);
+            let index = rt_alloc_arena(caller, rt, memory, slots * 8) as usize;
+            memory.data_mut(&mut *caller)[index..index + slots * 8].fill(0);
+            rt_set_i32(caller, rt, "global/fs_unit_index_offset", index as u32);
+            rt_set_i32(caller, rt, "global/fs_unit_index_size", slots as u32);
+            {
+                let data = memory.data_mut(&mut *caller);
+                for i in 0..count {
+                    let offset = rt_read_u32(data, table + 4 + i * 8);
+                    let u16_len = rt_read_u32(data, table + 8 + i * 8);
+                    let s = offset as usize;
+                    let hash = rt_fnv_utf16(&data[s..s + (u16_len as usize) * 2]);
+                    rt_insert_name_index(data, index, slots, offset, u16_len, hash);
+                }
+            }
+            rt_set_i32(caller, rt, "global/fs_unit_index_count", count as u32);
+        }
+
+        // 1. Define 3 separate ES module packages (`pkg:vnode`, `pkg:ssr`, `pkg:app`):
+        //    - `pkg:vnode`: 1-param `isVNode(x)` small callee + 5-param wide `createVNode(t, p, k, r, o)`
+        //      + unit-private string/object/global literals (`VNODE_BRAND`, object literal site).
+        //    - `pkg:ssr`: 8-param wide recursive `renderTree(node, ctx, svg, sel, parent, asyncMode, opts, hooks)`
+        //      calling `isVNode(node)` + `node.type(node.props)` + watched negative-absence `node.__c`.
+        //    - `pkg:app`: `Card(props)` calling `createVNode` with 5 args (`$fs_call_wide8`),
+        //      `Badge(props)` calling `createVNode` with 3 and 4 args (cross-width!),
+        //      `formatSummary(a, b, c, d)` (4-arg `$fs_call_scalar`), and `runSsr(mode)` calling
+        //      `renderTree` with 8 args (`$fs_call_wide8`).
+        let boot_js = r##"
+const SOURCES = {
+  "pkg:vnode": `
+    const VNODE_BRAND = "vn";
+
+    export function isVNode(x) {
+      return x !== null && x !== undefined && x._vnodeTag === VNODE_BRAND;
+    }
+
+    export function createVNode(t, p, k, r, o) {
+      const hasP = p !== null && p !== undefined;
+      const keyVal = k !== undefined && k !== null ? k : (hasP ? p.key : null);
+      const refVal = r !== undefined && r !== null ? r : (hasP ? p.ref : null);
+      const varVal = hasP ? p.variant : undefined;
+      const optTag = o !== undefined && o !== null ? o.tag : "plain";
+      return {
+        _vnodeTag: VNODE_BRAND,
+        type: t,
+        props: p,
+        key: keyVal,
+        ref: refVal,
+        variant: varVal,
+        opt: optTag,
+      };
+    }
+  `,
+  "pkg:ssr": `
+    import { isVNode } from "pkg:vnode";
+
+    const SSR_SEP = "|";
+
+    export function renderTree(node, ctx, svg, sel, parent, asyncMode, opts, hooks) {
+      if (!isVNode(node)) {
+        return String(node);
+      }
+      const cached = node.__c;
+      const prefix = ctx.prefix;
+      const modeName = opts !== undefined && opts !== null ? opts.mode : "def";
+      const t = node.type;
+      if (typeof t === "function") {
+        const sub = t(node.props);
+        return renderTree(sub, ctx, svg, sel, node, asyncMode, opts, hooks);
+      }
+      const props = node.props;
+      const inner = props.children !== undefined
+        ? renderTree(props.children, ctx, svg, sel, node, asyncMode, opts, hooks)
+        : String(props.text);
+      const cacheStr = cached === undefined ? "miss" : ("hit:" + String(cached));
+      const varStr = node.variant === undefined ? "-" : String(node.variant);
+      return prefix + "<" + String(t) + ":" + String(node.key) + ":" + String(node.opt) + ":" + varStr + ":" + String(svg) + ":" + modeName + SSR_SEP + cacheStr + ">" + inner + "</" + String(t) + ">";
+    }
+  `,
+  "pkg:app": `
+    import { createVNode } from "pkg:vnode";
+    import { renderTree } from "pkg:ssr";
+
+    const APP_TAG = "app";
+
+    export function formatSummary(html, ctx, opts, turnIdx) {
+      if (APP_TAG === "") return html;
+      return ctx.prefix + opts.mode + turnIdx + html;
+    }
+
+    export function Badge(props) {
+      const label = props.label;
+      const count = props.count;
+      const badgeKind = props.kind;
+      if (badgeKind === "bold") {
+        return createVNode("b", { text: label + "=" + String(count), count: count }, "kb", "rb");
+      }
+      return createVNode("span", { text: label + ":" + String(count), variant: "pill", extra: 1 }, "ks");
+    }
+
+    export function Card(props) {
+      const title = props.title;
+      const count = props.count;
+      const kind = props.kind;
+      const badge = createVNode(Badge, { label: title, count: count, kind: kind }, "kbadge", null, { tag: "sub" });
+      return createVNode("div", { title: title, count: count, children: badge }, "kcard", null, { tag: "root" });
+    }
+
+    export function AlertCard(props) {
+      return createVNode("section", { text: "ALERT:" + String(props.title), variant: "warn", extra: 2 }, "kalert", null, { tag: "alert" });
+    }
+
+    export function runSsr(mode) {
+      const hooks = { fmt: formatSummary };
+      if (mode === "warm_a") {
+        const ctx = { prefix: "P:" };
+        const opts = { mode: "ssr" };
+        const root = createVNode(Card, { title: "item", count: 10, kind: "pill" }, "kroot", null, { tag: "entry" });
+        const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+        return hooks.fmt(html, ctx, opts, 10);
+      }
+      if (mode === "warm_b") {
+        const ctx = { alt: 1, prefix: "P:" };
+        const opts = { extra: true, mode: "ssr" };
+        const root = createVNode(Card, { kind: "bold", title: "item", count: 21, flag: 1 }, "kroot", null, { tag: "entry" });
+        const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+        return hooks.fmt(html, ctx, opts, 21);
+      }
+      const ctx = { prefix: "P:" };
+      const opts = { mode: "ssr" };
+      if (mode === "single") {
+        const root = createVNode(Card, { title: "hello", count: 7, kind: "pill" }, "kroot", null, { tag: "entry" });
+        const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+        return hooks.fmt(html, ctx, opts, 1);
+      }
+      if (mode === "reorder") {
+        const rCtx = { z: 0, prefix: "R:" };
+        const rOpts = { z: 2, mode: "reo" };
+        const root = createVNode(Card, { extra: 9, kind: "bold", count: 42, title: "flip" }, "kflip", null, { z: 1, tag: "reo" });
+        const html = renderTree(root, rCtx, true, null, null, false, rOpts, hooks);
+        return hooks.fmt(html, rCtx, rOpts, 2);
+      }
+      if (mode === "delete") {
+        const p = { title: "del", count: 5, kind: "pill" };
+        delete p.kind;
+        const root = createVNode(Card, p, "kdel", null, { tag: "del" });
+        return renderTree(root, ctx, false, null, null, false, opts, hooks);
+      }
+      if (mode === "getter") {
+        let hits = 0;
+        const p = { title: "base", count: 9, kind: "pill" };
+        Object.defineProperty(p, "title", {
+          get() { hits++; return "dyn-get"; },
+          configurable: true,
+        });
+        const root = createVNode(Card, p, "kget", null, { tag: "get" });
+        return renderTree(root, ctx, false, null, null, false, opts, hooks) + "|hits=" + String(hits);
+      }
+      if (mode === "third_callee") {
+        const root = createVNode(AlertCard, { title: "fire" }, "k3", null, { tag: "t3" });
+        return renderTree(root, ctx, false, null, null, false, opts, hooks);
+      }
+      if (mode === "arity_mismatch") {
+        const v2 = createVNode("i", { text: "short" });
+        return renderTree(v2, ctx, false, null);
+      }
+      if (mode === "proto_epoch") {
+        Object.defineProperty(Object.prototype, "__c", {
+          get() { return "proto-hit"; },
+          configurable: true,
+        });
+        try {
+          const root = createVNode(Card, { title: "ep", count: 3, kind: "pill" }, "kep", null, { tag: "ep" });
+          return renderTree(root, ctx, false, null, null, false, opts, hooks);
+        } finally {
+          delete Object.prototype.__c;
+        }
+      }
+      return "unknown:" + String(mode);
+    }
+
+    globalThis.__superRun = runSsr;
+  `
+};
+
+const hostCompile = __es.module_set_compile(function (kind, a, b) {
+  const op = kind & 0xff;
+  if (op === 6) return hostCompile(6, a, b);
+  if (op === 7) {
+    if (__es.module_map[b] !== undefined) return b;
+    return hostCompile(6, b, SOURCES[b]);
+  }
+  return hostCompile(kind, a, b);
+});
+__es.module_link_entry("pkg:app", SOURCES["pkg:app"]);
+__es.module_evaluate_entry();
+__es.module_check();
+"##;
+
+        let warm_js = r#"
+var lastWarm = "";
+for (var i = 0; i < 90; i++) {
+  lastWarm = globalThis.__superRun(i % 2 === 0 ? "warm_a" : "warm_b");
+}
+print(lastWarm);
+"#;
+
+        let page_scripts = [
+            boot_js,
+            warm_js,
+            r#"print(globalThis.__superRun("single"));"#,
+            r#"print(globalThis.__superRun("reorder"));"#,
+            r#"print(globalThis.__superRun("delete"));"#,
+            r#"print(globalThis.__superRun("getter"));"#,
+            r#"print(globalThis.__superRun("third_callee"));"#,
+            r#"print(globalThis.__superRun("arity_mismatch"));"#,
+            r#"print(globalThis.__superRun("proto_epoch"));"#,
+        ];
+
+        let options = crate::JavascriptOptions::default();
+        let linked_rt = crate::units::testing::linked(crate::units::Variant::Script, options);
+        let engine = crate::units::testing::engine().clone();
+        let page_wasm = crate::units::on_compiler_thread(|| {
+            let rt = crate::units::runtime_metadata(crate::units::Variant::Script, options)?;
+            Ok(rt.compile_page(&page_scripts)?.wasm)
+        })
+        .expect("compile bootstrap page unit");
+        let page_mod = wasmtime::Module::new(&engine, &page_wasm).expect("page module");
+        let linker = crate::host::linker(&engine).expect("host linker");
+        let mut store = wasmtime::Store::new(&engine, crate::host::Host::default());
+        crate::host::configure_gc_heap(&mut store);
+        let (runtime_inst, page_inst) =
+            crate::units::instantiate(&mut store, &linker, &linked_rt.module, &page_mod)
+                .expect("instantiate runtime + page");
+
+        let memory = runtime_inst
+            .get_memory(&mut store, "memory")
+            .expect("runtime memory");
+        let linked_mods: Arc<Mutex<Vec<LinkedTestMod>>> = Arc::new(Mutex::new(Vec::new()));
+        let names_gen = Arc::new(AtomicU64::new(1));
+
+        {
+            let linked_mods_cl = linked_mods.clone();
+            let names_gen_cl = names_gen.clone();
+            let dyn_compiler = wasmtime::Func::wrap(
+                &mut store,
+                move |mut caller: wasmtime::Caller<'_, crate::host::Host>,
+                      kind: i32,
+                      at: i32,
+                      plen: i32,
+                      blen: i32|
+                      -> wasmtime::Result<Option<wasmtime::Func>> {
+                    if kind == -2 {
+                        return Ok(runtime_inst.get_func(&mut caller, "func/fs_realm_supported"));
+                    }
+                    let dkind = crate::units::DynamicKind::from_i32(kind & 0xff)
+                        .expect("valid dynamic kind");
+                    assert_eq!(dkind, crate::units::DynamicKind::Module);
+
+                    let (mod_key, mod_src, names_arc) = {
+                        let data = memory.data(&caller);
+                        let p_start = at as usize;
+                        let p_end = p_start + (plen as usize) * 2;
+                        let b_end = p_end + (blen as usize) * 2;
+                        let decode = |s: &[u8]| -> String {
+                            let u: Vec<u16> = s
+                                .chunks_exact(2)
+                                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                                .collect();
+                            String::from_utf16(&u).expect("valid utf16 dynamic source")
+                        };
+                        let key_str = decode(&data[p_start..p_end]);
+                        let src_str = decode(&data[p_end..b_end]);
+
+                        let tbl = {
+                            let g = runtime_inst
+                                .get_global(&mut caller, "global/fs_unit_names")
+                                .unwrap();
+                            g.get(&mut caller).i32().unwrap() as usize
+                        };
+                        let data = memory.data(&caller);
+                        let mut existing = Vec::new();
+                        if tbl != 0 {
+                            let cnt = rt_read_u32(data, tbl) as usize;
+                            existing.reserve(cnt);
+                            for i in 0..cnt {
+                                let off = rt_read_u32(data, tbl + 4 + i * 8);
+                                let ulen = rt_read_u32(data, tbl + 8 + i * 8) as usize;
+                                existing.push((
+                                    off,
+                                    data[off as usize..off as usize + ulen * 2].to_vec(),
+                                ));
+                            }
+                        }
+                        (key_str, src_str, Arc::from(existing))
+                    };
+
+                    let table_length = runtime_inst
+                        .get_table(&mut caller, "table/fs_js_code_table")
+                        .expect("js code table")
+                        .size(&caller) as usize;
+                    let reserve = 64 * 1024 + mod_src.len() * 4;
+                    let data_start = rt_ensure_arena(&mut caller, runtime_inst, memory, reserve);
+                    let cur_gen = names_gen_cl.fetch_add(1, Ordering::Relaxed);
+
+                    let req = crate::units::DynamicRequest {
+                        kind: crate::units::DynamicKind::Module,
+                        strict_caller: false,
+                        in_function: false,
+                        in_parameters: false,
+                        in_derived_constructor: false,
+                        in_field_initializer: false,
+                        has_new_target: false,
+                        in_method: false,
+                        in_class: false,
+                        in_with: false,
+                        in_parameter_expressions: false,
+                        parameters: mod_key.clone(),
+                        body: mod_src,
+                        names: names_arc,
+                        names_key: (999_999, cur_gen),
+                        data_start,
+                        names_start: None,
+                        table_length,
+                        param_feedback: Default::default(),
+                        script_call_feedback: Default::default(),
+                    };
+
+                    let unit = crate::units::on_compiler_thread(move || {
+                        let _scope = CompileScope::enter();
+                        let rt = crate::units::runtime_metadata(
+                            crate::units::Variant::Script,
+                            options,
+                        )?;
+                        rt.compile_dynamic(&req)
+                            .map_err(|e| anyhow::anyhow!("{e:?}"))
+                    })
+                    .expect("compile dynamic ES module SplitUnit with Tier-2 instrumentation");
+
+                    let used_aligned = ((unit.data.len() as u32).wrapping_add(7)) & !7;
+                    let arena_end = rt_get_i32(&mut caller, runtime_inst, "global/fs_arena_end") as u32;
+                    assert!(data_start + used_aligned <= arena_end);
+                    rt_set_i32(
+                        &mut caller,
+                        runtime_inst,
+                        "global/fs_arena_start",
+                        data_start + used_aligned,
+                    );
+                    memory
+                        .write(&mut caller, data_start as usize, &unit.data)
+                        .expect("write dynamic module data");
+                    rt_register_names(&mut caller, runtime_inst, memory, &unit.names);
+
+                    let unit_mod = wasmtime::Module::new(caller.engine(), &unit.wasm)
+                        .expect("compile dynamic ES module Wasm");
+                    let mut imports = Vec::with_capacity(unit_mod.imports().len());
+                    for imp in unit_mod.imports() {
+                        let ext = runtime_inst
+                            .get_export(&mut caller, imp.name())
+                            .unwrap_or_else(|| panic!("runtime missing export {}", imp.name()));
+                        imports.push(ext);
+                    }
+                    let owner_inst = wasmtime::Instance::new(&mut caller, &unit_mod, &imports)
+                        .expect("instantiate dynamic ES module");
+
+                    let unit_uid = owner_inst
+                        .get_global(&mut caller, UID_EXPORT)
+                        .expect("SplitUnit offscript.tier2.uid export")
+                        .get(&mut caller)
+                        .i64()
+                        .unwrap() as u64;
+                    let ctrl_addr = owner_inst
+                        .get_global(&mut caller, CTRL_EXPORT)
+                        .expect("SplitUnit offscript.tier2.ctrl export")
+                        .get(&mut caller)
+                        .i32()
+                        .unwrap() as u32;
+
+                    linked_mods_cl
+                        .lock()
+                        .unwrap()
+                        .push(LinkedTestMod {
+                            key: mod_key,
+                            unit_uid,
+                            ctrl_addr,
+                            instance: owner_inst,
+                        });
+
+                    Ok(owner_inst.get_func(&mut caller, "offscript.dynamic"))
+                },
+            );
+            runtime_inst
+                .get_global(&mut store, "global/fs_dynamic_compiler")
+                .expect("fs_dynamic_compiler global")
+                .set(&mut store, wasmtime::Val::FuncRef(Some(dyn_compiler)))
+                .expect("install test dynamic module compiler");
+        }
+
+        page_inst
+            .get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)
+            .expect("PAGE_START")
+            .call(&mut store, ())
+            .expect("start runtime");
+        let page_script_fn = page_inst
+            .get_typed_func::<i32, i32>(&mut store, crate::units::PAGE_SCRIPT)
+            .expect("PAGE_SCRIPT");
+
+        let run_step = |store: &mut wasmtime::Store<crate::host::Host>, idx: i32| -> String {
+            store.data_mut().stdout.clear();
+            let failed = page_script_fn
+                .call(&mut *store, idx)
+                .unwrap_or_else(|e| panic!("page script {idx} trapped: {e:#}"));
+            assert_eq!(
+                failed,
+                0,
+                "page script {idx} threw JS error: {}",
+                String::from_utf8_lossy(&store.data().stdout)
+            );
+            String::from_utf8(std::mem::take(&mut store.data_mut().stdout))
+                .expect("utf8 stdout")
+                .trim_end_matches('\n')
+                .to_owned()
+        };
+
+        // Link & evaluate the 3 separate dynamic ES module SplitUnits (`pkg:app`, `pkg:vnode`, `pkg:ssr`).
+        let _ = run_step(&mut store, 0);
+        let mods = linked_mods.lock().unwrap().clone();
+        assert_eq!(mods.len(), 3, "expected 3 distinct dynamic ES module SplitUnits");
+        let vnode_mod = mods.iter().find(|m| m.key == "pkg:vnode").expect("pkg:vnode");
+        let ssr_mod = mods.iter().find(|m| m.key == "pkg:ssr").expect("pkg:ssr");
+        let app_mod = mods.iter().find(|m| m.key == "pkg:app").expect("pkg:app");
+
+        let vnode_tpl = lookup_unit_templates(vnode_mod.unit_uid).expect("vnode templates");
+        let ssr_tpl = lookup_unit_templates(ssr_mod.unit_uid).expect("ssr templates");
+        let app_tpl = lookup_unit_templates(app_mod.unit_uid).expect("app templates");
+        assert!(
+            vnode_tpl.candidates.iter().any(|c| c.is_wide),
+            "expected 5-param createVNode to be a wide candidate in $fs_wide_code_table"
+        );
+        assert!(
+            !vnode_tpl.small_callees.is_empty(),
+            "expected 1-param isVNode to be a SmallCalleeTemplate in pkg:vnode"
+        );
+        assert!(
+            ssr_tpl.candidates.iter().any(|c| c.is_wide),
+            "expected 8-param renderTree to be a wide candidate in $fs_wide_code_table"
+        );
+        assert!(
+            app_tpl.candidates.len() >= 3,
+            "expected Card, Badge, and runSsr candidates in pkg:app"
+        );
+
+        // Warm all 3 units so linear-memory property ICs, arity-1/3/4/8 dynamic call-ICs,
+        // and Tier-2 heat rings populate naturally!
+        let warm_tier1 = run_step(&mut store, 1);
+        assert_eq!(
+            warm_tier1,
+            "P:ssr21P:<div:kcard:root:-:false:ssr|miss>P:<b:kb:plain:-:false:ssr|miss>item=21</b></div>",
+            "unexpected warm_tier1={warm_tier1}"
+        );
+
+        // 2. Harvest IC + call-IC feedback from linear memory across all 3 units into
+        //    `select_profitable_super_batch` and `specialize_super_batch_wasm`.
+        let watch_epoch = runtime_inst
+            .get_global(&mut store, "global/fs_watch_epoch")
+            .and_then(|g| g.get(&mut store).i32())
+            .unwrap_or(0);
+        let registered_uids = [vnode_mod.unit_uid, ssr_mod.unit_uid, app_mod.unit_uid];
+
+        let (selected, super_wasm, submitted_batch) = {
+            let mem_bytes = memory.data(&store);
+            let mut raw_units: Vec<RawSuperUnitWindow<'_>> = Vec::with_capacity(3);
+            for m in [&vnode_mod, &ssr_mod, &app_mod] {
+                let ctrl = m.ctrl_addr as usize;
+                let ring_w = read_i32_le(mem_bytes, ctrl).unwrap_or(0) as u32;
+                let mut ring_r = read_i32_le(mem_bytes, ctrl + 4).unwrap_or(0) as u32;
+                assert!(
+                    ring_w > ring_r,
+                    "expected hot candidates in linear-memory ring for {}",
+                    m.key
+                );
+                let mut cands = Vec::new();
+                while ring_r != ring_w {
+                    let slot = ctrl
+                        + (CTRL_HEADER_BYTES as usize)
+                        + ((ring_r & RING_MASK) as usize) * 16;
+                    let c_idx = read_i32_le(mem_bytes, slot).unwrap_or(-1);
+                    let pb = read_i32_le(mem_bytes, slot + 4).unwrap_or(0) as usize;
+                    let plens = read_i32_le(mem_bytes, slot + 8).unwrap_or(0) as u32;
+                    let cb = read_i32_le(mem_bytes, slot + 12).unwrap_or(0) as usize;
+                    let pl = (plens & 0xffff) as usize;
+                    let cl = (plens >> 16) as usize;
+                    if c_idx >= 0 {
+                        cands.push(RawCandidateWindow {
+                            cand_idx: c_idx as u32,
+                            prop_window: &mem_bytes[pb..pb + pl],
+                            call_window: &mem_bytes[cb..cb + cl],
+                        });
+                    }
+                    ring_r = ring_r.wrapping_add(1);
+                }
+                raw_units.push(RawSuperUnitWindow {
+                    unit_uid: m.unit_uid,
+                    candidates: cands,
+                });
+            }
+
+            let selected = select_profitable_super_batch(watch_epoch, &raw_units, &registered_uids)
+                .expect("expected profitable 3-unit cross-package Super-Module batch");
+            assert_eq!(
+                selected.len(),
+                3,
+                "bidirectional call-graph closure must fuse all 3 ES module units"
+            );
+
+            let prev_super = global_telemetry().super_modules.load(Ordering::Relaxed);
+            let super_wasm = specialize_super_batch_wasm(&selected, &[])
+                .expect("compile fused cross-unit Super-Module Tier-2 Wasm");
+            assert!(
+                global_telemetry().super_modules.load(Ordering::Relaxed) > prev_super,
+                "expected Tier2Telemetry::super_modules to increment"
+            );
+
+            // Also verify `submit_tier2_super_job` + `poll_tier2_batch_job` + 0 ms cache hit!
+            let eng_cl = engine.clone();
+            let precompile: PrecompileFn = Arc::new(move |w: &[u8]| {
+                let cw = eng_cl
+                    .precompile_module(w)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                Ok(cw.into())
+            });
+            let test_profile = 0x55aa_0000_0000_0001u64;
+            let batch = match submit_tier2_super_job(
+                test_profile,
+                watch_epoch,
+                &raw_units,
+                &registered_uids,
+                precompile.clone(),
+            ) {
+                SubmitBatchOutcome::Ready(b) => b,
+                SubmitBatchOutcome::Pending(key) => {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    loop {
+                        match poll_tier2_batch_job(&key) {
+                            PollBatchOutcome::Ready(b) => break b,
+                            PollBatchOutcome::Pending => {
+                                assert!(std::time::Instant::now() < deadline, "super job timed out");
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            PollBatchOutcome::Failed => panic!("background super job failed"),
+                        }
+                    }
+                }
+                SubmitBatchOutcome::Skipped => panic!("expected super job submission, got Skipped"),
+            };
+            let prev_hits = global_telemetry().cache_hits.load(Ordering::Relaxed);
+            match submit_tier2_super_job(
+                test_profile,
+                watch_epoch,
+                &raw_units,
+                &registered_uids,
+                precompile,
+            ) {
+                SubmitBatchOutcome::Ready(_) => {}
+                _ => panic!("second worker submission must hit BoundedArtifactCache in 0 ms"),
+            }
+            assert!(global_telemetry().cache_hits.load(Ordering::Relaxed) > prev_hits);
+
+            (selected, super_wasm, batch)
+        };
+
+        // 3. Disassemble with `wasmprinter::print_bytes` and verify exports, direct cross-unit
+        //    calls (zero indirect table calls for fused targets), and per-owner imports!
+        let super_wat =
+            wasmprinter::print_bytes(&super_wasm).expect("disassemble fused Super-Module Wasm");
+
+        let mut expected_codes = Vec::new();
+        for (u, entries) in &selected {
+            let owner_mod_name = owner_import_module_for(u.unit_uid);
+            assert!(
+                super_wat.contains(&format!("\"{owner_mod_name}\"")),
+                "expected per-owner import module {owner_mod_name} in Super-Module WAT"
+            );
+            for &c_idx in entries.keys() {
+                let cand = u.candidate(c_idx).unwrap();
+                expected_codes.push((u.unit_uid, cand.code_idx, cand.is_wide));
+                let exp = code_export_name(cand.code_idx);
+                assert!(
+                    super_wat.contains(&format!("\"{exp}\"")),
+                    "missing fused export {exp} for unit {:016x} cand {c_idx}",
+                    u.unit_uid
+                );
+            }
+        }
+        assert!(
+            expected_codes.iter().any(|&(_, _, w)| w)
+                && expected_codes.iter().any(|&(_, _, w)| !w),
+            "expected both wide ($fs_wide_code_table) and scalar ($fs_scalar_code_table) fused entries"
+        );
+        assert_eq!(submitted_batch.entries.len(), expected_codes.len());
+        assert!(
+            submitted_batch.entries.iter().any(|e| e.is_wide)
+                && submitted_batch.entries.iter().any(|e| !e.is_wide)
+        );
+        assert!(
+            submitted_batch.entries.iter().any(|e| e.depends_on_watch_epoch),
+            "expected watched NegativeAbsence epoch dependency on fused entries"
+        );
+        // Verify cross-unit calls emit direct `call` / `return_call` with ZERO indirect table
+        // calls for any fused candidate or cloned cross-package small callee:
+        // - `"table/fs_wide_code_table"` is not even imported because 100% of wide calls
+        //   (`createVNode` in `pkg:vnode` and recursive `renderTree` in `pkg:ssr`) are direct!
+        // - No `i32.const <code_idx>` table-slot operand precedes `call_indirect` / `return_call_indirect`.
+        assert!(
+            !super_wat.contains("\"table/fs_wide_code_table\""),
+            "fused wide targets must use direct call/return_call without importing fs_wide_code_table"
+        );
+        let direct_tail_calls = super_wat.matches("return_call ").count();
+        assert!(
+            direct_tail_calls >= 20,
+            "expected direct return_call across fused cross-unit call-site helpers (direct_return_call={direct_tail_calls})"
+        );
+        let mut fused_target_codes: HashSet<u32> =
+            expected_codes.iter().map(|&(_, code, _)| code).collect();
+        for tpl in [&vnode_tpl, &ssr_tpl, &app_tpl] {
+            for &sc_code in tpl.small_callees.keys() {
+                if let Ok(cu32) = u32::try_from(sc_code) {
+                    fused_target_codes.insert(cu32);
+                }
+            }
+        }
+        assert!(fused_target_codes.len() >= 6);
+        let wat_lines: Vec<&str> = super_wat.lines().map(str::trim).collect();
+        for w in wat_lines.windows(2) {
+            if (w[1].starts_with("call_indirect") || w[1].starts_with("return_call_indirect"))
+                && let Some(num_str) = w[0].strip_prefix("i32.const ")
+                && let Ok(code_u32) = num_str.trim().parse::<u32>()
+            {
+                assert!(
+                    !fused_target_codes.contains(&code_u32),
+                    "fused target code_idx={code_u32} must emit direct call/return_call, not indirect table call: {} -> {}",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+
+        // 4a. Validate & compile to bare-metal `.cwasm` via `precompile_dynamic_cwasm`!
+        let bare_cwasm = crate::unikernel_dynamic::precompile_dynamic_cwasm(
+            &super_wasm,
+            options,
+            2 * 1024 * 1024,
+            &crate::unikernel_dynamic::DynamicTelemetry::default(),
+        )
+        .expect("fused 3-unit Super-Module Wasm must Cranelift-compile to bare-metal .cwasm");
+        assert!(!bare_cwasm.is_empty());
+
+        // 4b. Capture exact pre-swap Tier-1 oracle results across normal & adversarial modes.
+        let pre_single = run_step(&mut store, 2);
+        let pre_reorder = run_step(&mut store, 3);
+        let pre_delete = run_step(&mut store, 4);
+        let pre_getter = run_step(&mut store, 5);
+        let pre_third = run_step(&mut store, 6);
+        let pre_arity = run_step(&mut store, 7);
+        assert!(pre_single.contains("hello:7") && pre_single.contains("|miss>"));
+        assert!(pre_reorder.contains("flip=42") && pre_reorder.contains("R:reo2"));
+        assert!(pre_delete.contains("del:5") && pre_delete.contains(":pill:"));
+        assert!(pre_getter.contains("dyn-get:9") && pre_getter.ends_with("|hits=1"));
+        assert!(pre_third.contains("<section:kalert:alert:warn:false:ssr|miss>ALERT:fire</section>"));
+        assert!(
+            pre_arity.contains("<i:undefined:plain:-:false:def|miss>short</i>"),
+            "unexpected pre_arity={pre_arity}"
+        );
+
+        // 4c. Instantiate the fused Super-Module in the live Wasmtime `Store` against `runtime_inst`
+        //     + the 3 owner `Instance`s, and swap BOTH `table/fs_scalar_code_table` and `table/fs_wide_code_table`!
+        let owner_by_mod_name: HashMap<String, wasmtime::Instance> = [vnode_mod, ssr_mod, app_mod]
+            .into_iter()
+            .map(|m| (owner_import_module_for(m.unit_uid), m.instance))
+            .collect();
+
+        let super_host_mod =
+            unsafe { wasmtime::Module::deserialize(&engine, &submitted_batch.bytes) }
+                .expect("deserialize precompiled Super-Module on host engine");
+        let mut super_imports = Vec::with_capacity(super_host_mod.imports().len());
+        for imp in super_host_mod.imports() {
+            let provider = if let Some(&owner_inst) = owner_by_mod_name.get(imp.module()) {
+                owner_inst
+            } else {
+                runtime_inst
+            };
+            let ext = provider.get_export(&mut store, imp.name()).unwrap_or_else(|| {
+                panic!(
+                    "missing import {}::{} when linking Super-Module",
+                    imp.module(),
+                    imp.name()
+                )
+            });
+            super_imports.push(ext);
+        }
+        let super_inst = wasmtime::Instance::new(&mut store, &super_host_mod, &super_imports)
+            .expect("instantiate fused 3-unit Super-Module in live Store");
+
+        let scalar_table = runtime_inst
+            .get_table(&mut store, "table/fs_scalar_code_table")
+            .expect("table/fs_scalar_code_table");
+        let wide_table = runtime_inst
+            .get_table(&mut store, "table/fs_wide_code_table")
+            .expect("table/fs_wide_code_table");
+
+        let mut saved_tier1_slots: Vec<(bool, u32, Option<wasmtime::Func>)> = Vec::new();
+        for entry in &submitted_batch.entries {
+            let exp_name = code_export_name(entry.code_idx);
+            let t2_fn = super_inst
+                .get_func(&mut store, &exp_name)
+                .unwrap_or_else(|| panic!("Super-Module missing export {exp_name}"));
+            let tbl = if entry.is_wide { wide_table } else { scalar_table };
+            let prev = match tbl.get(&mut store, u64::from(entry.code_idx)) {
+                Some(wasmtime::Ref::Func(f)) => f,
+                _ => None,
+            };
+            tbl.set(
+                &mut store,
+                u64::from(entry.code_idx),
+                wasmtime::Ref::Func(Some(t2_fn)),
+            )
+            .expect("swap code table slot to Super-Module entry");
+            saved_tier1_slots.push((entry.is_wide, entry.code_idx, prev));
+        }
+        assert!(saved_tier1_slots.len() >= 5);
+
+        // 4d. Execute live Super-Module and verify identical JS outputs before & after swap
+        //     AND across all adversarial shape / getter / delete / 3rd-callee / arity-mismatch / epoch deopts!
+        assert_eq!(run_step(&mut store, 1), warm_tier1, "warm loop after Super-Module swap");
+        assert_eq!(run_step(&mut store, 2), pre_single, "single after Super-Module swap");
+        assert_eq!(run_step(&mut store, 3), pre_reorder, "shape reorder deopt on Super-Module");
+        assert_eq!(run_step(&mut store, 4), pre_delete, "property delete deopt on Super-Module");
+        assert_eq!(run_step(&mut store, 5), pre_getter, "accessor getter deopt on Super-Module");
+        assert_eq!(run_step(&mut store, 6), pre_third, "3rd-callee call-IC miss on Super-Module");
+        assert_eq!(run_step(&mut store, 7), pre_arity, "wide arity-mismatch call on Super-Module");
+
+        let post_proto = run_step(&mut store, 8);
+        assert!(
+            post_proto.contains("|hit:proto-hit>"),
+            "Super-Module watched NegativeAbsence guard must deopt on Object.prototype.__c: {post_proto}"
+        );
+        // Restore Tier-1 table slots and verify `proto_epoch` produces the exact same string!
+        for (is_wide, code_idx, prev_fn) in saved_tier1_slots {
+            let tbl = if is_wide { wide_table } else { scalar_table };
+            tbl.set(&mut store, u64::from(code_idx), wasmtime::Ref::Func(prev_fn))
+                .expect("restore Tier-1 table slot");
+        }
+        let tier1_proto = run_step(&mut store, 8);
+        assert_eq!(post_proto, tier1_proto, "proto_epoch parity vs Tier-1");
     }
 }
