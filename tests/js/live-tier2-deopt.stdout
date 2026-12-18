@@ -7,3 +7,15 @@ third-callee: 17|sub|undef|null|s
 non-callable-typeerror: true
 proto-getter: 9|watched|val:from-proto|null|w
 proto-deleted: 9|restored|undef|null|r
+quad4-warm: 237|qmiss
+quad4-shape-miss: 43|qmiss
+quad4-wrong-arity: 708|qmiss/19|qmiss
+quad4-third-callee: 26|qmiss
+quad4-typeerror: true
+wide8-warm: W8:span:pill:wmiss:261||W8:span:pill:wmiss:164
+wide8-shape-miss: sec:reo:wmiss:17||sec:reo:wmiss:17
+wide8-wrong-arity: ar:short:wmiss:-90|W8:ar:short:wmiss:28|N2:ar:9||N2:ar:9
+wide8-third-callee: W7:t3:42||W7:t3:48
+wide8-typeerror: true
+wide8-proto-getter: W8:div:card:whit:wide-proto:128||W8:div:card:whit:wide-proto:31
+wide8-proto-deleted: W8:div:card:wmiss:128||W8:div:card:wmiss:31

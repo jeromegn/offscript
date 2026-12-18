@@ -448,9 +448,7 @@ impl Tier2Feedback {
                 }
             }
         }
-        if mono_own_sites >= 3 {
-            score += (mono_own_sites - 2).min(2);
-        }
+        score += mono_hoist_score(mono_own_sites);
         for c in &self.call_sites {
             let primary_cloned = unit.small_callees.contains_key(&c.primary_code);
             let secondary_cloned = c
@@ -469,16 +467,20 @@ impl Tier2Feedback {
         }
         if is_split && score > 0 && !unit.owner_functions.is_empty() {
             let body_list = cand.body.clone().into_list();
-            let mut callees = HashSet::new();
-            collect_direct_callees_in_list(&body_list, &mut callees);
-            let owner_imports = callees
-                .iter()
-                .filter(|n| {
-                    !is_tier2_local_unit_leaf(n.as_str())
-                        && unit.owner_functions.contains_key(n.as_str())
-                })
-                .count() as u32;
-            score = score.saturating_sub(owner_imports * 2);
+            let (mut out_calls, mut loop_calls) = (0u32, 0u32);
+            let mut uniq_owners = HashSet::new();
+            count_owner_calls_with(
+                &body_list,
+                &|s| unit.owner_functions.contains_key(s),
+                false,
+                &mut out_calls,
+                &mut loop_calls,
+                &mut uniq_owners,
+            );
+            let penalty = loop_calls
+                .saturating_mul(6)
+                .saturating_add((uniq_owners.len() as u32).saturating_mul(2));
+            score = score.saturating_sub(penalty);
         }
         score
     }
@@ -1119,9 +1121,46 @@ fn install_tier1_helpers(
             )
         };
 
+        let meta_guard = if arity >= 4 {
+            "local.get $meta ref.is_null i32.eqz br_if $miss "
+        } else {
+            ""
+        };
+
+        let slow_bare = if arity >= 4 {
+            let slow_name = if arity == 4 {
+                "fs_t1_ic_scalar4"
+            } else {
+                "fs_t1_ic_wide8"
+            };
+            // Tiny 6-op Cranelift-inlinable fast-bypass frontend for stack-spilling
+            // 4-arg (9-param) and 5..8-arg (13-param) calls: once `[$cell] == -1`
+            // (non-`PLAIN` / builtin / `arguments` callee such as `Preact.h` or
+            // `Array.prototype.map`), the caller branches directly to `{fallback_fn}`
+            // without a second stack-frame spill/copy!
+            crate::ecmascript::raw(
+                module,
+                helper_bare,
+                &params,
+                Some(T::Anyref),
+                &[],
+                &format!(
+                    "local.get $cell i32.load i32.const 0 i32.lt_s
+                     if
+                       local.get $func local.get $this {fallback_tail}
+                     end
+                     local.get $func local.get $this {actuals}local.get $count local.get $meta local.get $cell
+                     return_call ${slow_name}"
+                ),
+            );
+            slow_name
+        } else {
+            helper_bare
+        };
+
         crate::ecmascript::raw(
             module,
-            helper_bare,
+            slow_bare,
             &params,
             Some(T::Anyref),
             &[
@@ -1134,7 +1173,7 @@ fn install_tier1_helpers(
             ],
             &format!(
                 "block $miss
-                   (block $typed (result (ref $Function))
+                   {meta_guard}(block $typed (result (ref $Function))
                      local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
                    local.tee $f struct.get $Function $strict global.get $fs_realm_tag i32.xor
                    local.tee $flags i32.const {CALL_PROPS_MASK} i32.and i32.const {plain} i32.ne br_if $miss
@@ -1171,7 +1210,10 @@ fn install_tier1_helpers(
                    local.get $code global.set $fs_scalar_code
                    local.get $code return_call_indirect {table_name} (type {sig_name})
                  end
-                 local.get $cell i32.const -1 i32.store
+                 local.get $cell i32.load i32.const 0 i32.ge_s
+                 if
+                   local.get $cell i32.const -1 i32.store
+                 end
                  local.get $func local.get $this {fallback_tail}"
             ),
         );
@@ -1432,7 +1474,8 @@ pub(crate) fn instrument_split_unit(
     if !enabled() {
         return Ok(sites_end);
     }
-    let scanned = select_candidates(module, table_base, None);
+    let mut scanned = select_candidates(module, table_base, None);
+    filter_admissible_split_candidates(module, manifest, &mut scanned);
     let candidate_codes: HashSet<u32> = scanned.iter().map(|c| c.code_idx).collect();
     let small_callees = collect_small_callees(module, table_base, &candidate_codes, |_| true);
     if scanned.is_empty() && small_callees.is_empty() {
@@ -3452,9 +3495,14 @@ impl<'a> Specializer<'a> {
             format!("{actuals}return_call {fallback_fn}")
         };
 
+        let meta_guard = if arity >= 4 {
+            "local.get $meta ref.is_null i32.eqz br_if $miss "
+        } else {
+            ""
+        };
         let body = format!(
             "block $miss
-               (block $typed (result (ref $Function))
+               {meta_guard}(block $typed (result (ref $Function))
                  local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
                local.tee $fn_ref struct.get $Function $strict global.get $fs_realm_tag i32.xor
                local.tee $flags i32.const {CALL_PROPS_MASK} i32.and i32.const {plain} i32.ne br_if $miss
@@ -4780,13 +4828,146 @@ pub fn select_profitable_unit_batch(
     (!out.is_empty()).then_some(out)
 }
 
+#[inline]
+fn mono_hoist_score(mono_own_sites: u32) -> u32 {
+    if mono_own_sites >= 3 {
+        (mono_own_sites - 2).min(2)
+    } else {
+        0
+    }
+}
+
+fn filter_admissible_split_candidates(
+    module: &WatModule,
+    manifest: &crate::units::Manifest,
+    scanned: &mut Vec<ScannedCandidate>,
+) {
+    if scanned.is_empty() {
+        return;
+    }
+    for _pass in 0..2 {
+        let cand_names: HashSet<String> = scanned
+            .iter()
+            .map(|c| format!("${}", c.func_name))
+            .collect();
+        let is_owner = |fname: &str| -> bool {
+            let bare = fname.trim_start_matches('$');
+            !is_self_contained_helper(bare)
+                && !is_tier2_local_unit_leaf(fname)
+                && !cand_names.contains(fname)
+                && manifest.functions.get(fname).is_none()
+                && module.get_function_exact(bare).is_some()
+                && !module.is_frozen(bare)
+        };
+        let prev_len = scanned.len();
+        scanned.retain(|sc| {
+            let Some(func) = module.get_function_exact(&sc.func_name) else {
+                return false;
+            };
+            let body = func.body.borrow();
+            let (mut out_calls, mut loop_calls) = (0u32, 0u32);
+            let mut uniq_owners = HashSet::new();
+            count_owner_calls_with(
+                &body,
+                &is_owner,
+                false,
+                &mut out_calls,
+                &mut loop_calls,
+                &mut uniq_owners,
+            );
+            let uniq_cnt = uniq_owners.len() as u32;
+            let penalty = loop_calls
+                .saturating_mul(6)
+                .saturating_add(uniq_cnt.saturating_mul(2));
+            let max_possible_score = (sc.prop_sites.len() as u32)
+                .saturating_mul(4)
+                .saturating_add((sc.call_count as u32).saturating_mul(5));
+            let can_anchor = max_possible_score >= penalty.saturating_add(6);
+            let can_close = loop_calls == 0
+                && uniq_cnt <= 6
+                && out_calls <= 20
+                && (sc.prop_sites.len() + sc.call_count) > 0;
+            loop_calls < 6 && uniq_cnt < 12 && (can_anchor || can_close)
+        });
+        if scanned.len() == prev_len || scanned.is_empty() {
+            break;
+        }
+    }
+}
+
+fn count_owner_calls_with(
+    list: &[W],
+    is_owner: &impl Fn(&str) -> bool,
+    in_loop: bool,
+    out_calls: &mut u32,
+    loop_calls: &mut u32,
+    uniq_owners: &mut HashSet<String>,
+) {
+    for insn in list {
+        match insn {
+            W::Call(n) | W::ReturnCall(n) => {
+                let s = n.as_str();
+                if !is_tier2_local_unit_leaf(s) && is_owner(s) {
+                    uniq_owners.insert(s.to_owned());
+                    if in_loop {
+                        *loop_calls += 1;
+                    } else {
+                        *out_calls += 1;
+                    }
+                }
+            }
+            W::Identifier(raw) => {
+                let mut words =
+                    raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
+                while let Some(w) = words.next() {
+                    if matches!(w, "call" | "return_call")
+                        && let Some(s) = words.next()
+                        && !is_tier2_local_unit_leaf(s)
+                        && is_owner(s)
+                    {
+                        uniq_owners.insert(s.to_owned());
+                        if in_loop {
+                            *loop_calls += 1;
+                        } else {
+                            *out_calls += 1;
+                        }
+                    }
+                }
+            }
+            W::Loop { instructions, .. } => {
+                count_owner_calls_with(
+                    &instructions.borrow(),
+                    is_owner,
+                    true,
+                    out_calls,
+                    loop_calls,
+                    uniq_owners,
+                );
+            }
+            _ => crate::late_cleanup::for_each_list(insn, |nested| {
+                count_owner_calls_with(
+                    nested,
+                    is_owner,
+                    in_loop,
+                    out_calls,
+                    loop_calls,
+                    uniq_owners,
+                );
+            }),
+        }
+    }
+}
+
 struct HarvestedSuperCand {
     unit: Arc<Tier2UnitTemplates>,
     code_idx: i32,
     func_dollar_name: String,
     fb: Tier2Feedback,
     direct_callees: HashSet<String>,
-    owner_imports: u32,
+    out_owner_calls: u32,
+    uniq_owner_callees: u32,
+    loop_owner_calls: u32,
+    owner_call_penalty: u32,
     raw_prop_or_call_sites: usize,
     score: u32,
 }
@@ -4877,17 +5058,22 @@ pub fn select_profitable_super_batch(
             let body_list = cand.body.clone().into_list();
             let mut direct_callees = HashSet::new();
             collect_direct_callees_in_list(&body_list, &mut direct_callees);
-            let owner_imports = if is_split && !unit.owner_functions.is_empty() {
-                direct_callees
-                    .iter()
-                    .filter(|n| {
-                        !is_tier2_local_unit_leaf(n.as_str())
-                            && unit.owner_functions.contains_key(n.as_str())
-                    })
-                    .count() as u32
-            } else {
-                0
-            };
+            let (mut out_owner_calls, mut loop_owner_calls) = (0u32, 0u32);
+            let mut uniq_owners = HashSet::new();
+            if is_split && !unit.owner_functions.is_empty() {
+                count_owner_calls_with(
+                    &body_list,
+                    &|s| unit.owner_functions.contains_key(s),
+                    false,
+                    &mut out_owner_calls,
+                    &mut loop_owner_calls,
+                    &mut uniq_owners,
+                );
+            }
+            let uniq_owner_callees = uniq_owners.len() as u32;
+            let owner_call_penalty = loop_owner_calls
+                .saturating_mul(6)
+                .saturating_add(uniq_owner_callees.saturating_mul(2));
             let raw_prop_or_call_sites = fb.prop_sites.len() + fb.call_sites.len();
             let code_i32 = cand.code_idx as i32;
             hot_code_owner.insert(code_i32, (unit.unit_uid, raw_c.cand_idx));
@@ -4899,7 +5085,10 @@ pub fn select_profitable_super_batch(
                     func_dollar_name: format!("${}", cand.func_name),
                     fb,
                     direct_callees,
-                    owner_imports,
+                    out_owner_calls,
+                    uniq_owner_callees,
+                    loop_owner_calls,
+                    owner_call_penalty,
                     raw_prop_or_call_sites,
                     score: 0,
                 },
@@ -4926,57 +5115,76 @@ pub fn select_profitable_super_batch(
         }
     }
 
-    for hc in harvested_map.values_mut() {
-        let unit_uid = hc.unit.unit_uid;
-        let mut score = 0u32;
-        let mut mono_own_sites = 0u32;
-        for pfb in hc.fb.prop_sites.values() {
-            match pfb {
-                SiteFeedback::OwnData { secondaries, .. } => {
-                    if !secondaries.is_empty() {
+    let min_anchor_score = if is_split { 6 } else { 4 };
+
+    // Fixed-point scoring: a cross-unit or intra-unit hot call target (`hot_code_owner`)
+    // only yields a direct-call fusion benefit if that target can actually be admitted
+    // (either as an anchor `score >= min_anchor_score` or through bounded owner-call closure).
+    let mut viable_hot_codes: HashSet<i32> = hot_code_owner.keys().copied().collect();
+    for _pass in 0..3 {
+        let mut next_viable: HashSet<i32> = HashSet::with_capacity(viable_hot_codes.len());
+        for hc in harvested_map.values_mut() {
+            let unit_uid = hc.unit.unit_uid;
+            let mut score = 0u32;
+            let mut mono_own_sites = 0u32;
+            for pfb in hc.fb.prop_sites.values() {
+                match pfb {
+                    SiteFeedback::OwnData { secondaries, .. } => {
+                        if !secondaries.is_empty() {
+                            score += 4;
+                        } else {
+                            mono_own_sites += 1;
+                        }
+                    }
+                    SiteFeedback::NegativeAbsence { .. } | SiteFeedback::InheritedData { .. } => {
                         score += 4;
-                    } else {
-                        mono_own_sites += 1;
                     }
                 }
-                SiteFeedback::NegativeAbsence { .. } | SiteFeedback::InheritedData { .. } => {
+            }
+            score += mono_hoist_score(mono_own_sites);
+            for c in &hc.fb.call_sites {
+                let codes = [Some(c.primary_code), c.secondary_code];
+                let has_cross_unit = codes.into_iter().flatten().any(|code| {
+                    small_code_owner.get(&code).is_some_and(|&u| u != unit_uid)
+                        || (viable_hot_codes.contains(&code)
+                            && hot_code_owner
+                                .get(&code)
+                                .is_some_and(|&(u, _)| u != unit_uid))
+                });
+                let has_same_small = codes
+                    .into_iter()
+                    .flatten()
+                    .any(|code| small_code_owner.get(&code) == Some(&unit_uid));
+                let has_same_hot = codes.into_iter().flatten().any(|code| {
+                    viable_hot_codes.contains(&code)
+                        && hot_code_owner
+                            .get(&code)
+                            .is_some_and(|&(u, _)| u == unit_uid)
+                });
+                if has_cross_unit {
+                    score += 5;
+                } else if has_same_small || c.secondary_code.is_some() {
                     score += 4;
+                } else if has_same_hot {
+                    score += 1;
                 }
             }
-        }
-        if mono_own_sites >= 3 {
-            score += (mono_own_sites - 2).min(2);
-        }
-        for c in &hc.fb.call_sites {
-            let codes = [Some(c.primary_code), c.secondary_code];
-            let has_cross_unit = codes.into_iter().flatten().any(|code| {
-                hot_code_owner
-                    .get(&code)
-                    .is_some_and(|&(u, _)| u != unit_uid)
-                    || small_code_owner.get(&code).is_some_and(|&u| u != unit_uid)
-            });
-            let has_same_small = codes
-                .into_iter()
-                .flatten()
-                .any(|code| small_code_owner.get(&code) == Some(&unit_uid));
-            let has_same_hot = codes.into_iter().flatten().any(|code| {
-                hot_code_owner
-                    .get(&code)
-                    .is_some_and(|&(u, _)| u == unit_uid)
-            });
-            if has_cross_unit {
-                score += 5;
-            } else if has_same_small || c.secondary_code.is_some() {
-                score += 4;
-            } else if has_same_hot {
-                score += 3;
+            score = score.saturating_sub(hc.owner_call_penalty);
+            hc.score = score;
+            if score >= min_anchor_score
+                || (hc.loop_owner_calls == 0
+                    && hc.uniq_owner_callees <= 6
+                    && hc.out_owner_calls <= 20
+                    && hc.raw_prop_or_call_sites > 0)
+            {
+                next_viable.insert(hc.code_idx);
             }
         }
-        score = score.saturating_sub(hc.owner_imports * 2);
-        hc.score = score;
+        if next_viable.len() == viable_hot_codes.len() {
+            break;
+        }
+        viable_hot_codes = next_viable;
     }
-
-    let min_anchor_score = if is_split { 6 } else { 4 };
     let mut admitted: BTreeSet<(u64, u32)> = BTreeSet::new();
     let mut max_anchor_score = 0u32;
     for (&key, hc) in &harvested_map {
@@ -4989,22 +5197,31 @@ pub fn select_profitable_super_batch(
         return None;
     }
 
-    // Bidirectional cross-unit fixed-point closure (downward + upward).
+    // Bidirectional cross-unit fixed-point closure (downward + upward):
+    // Only pull connected siblings/cross-unit helpers that have zero loop owner calls,
+    // bounded owner call footprint, and either downward reachability from an admitted
+    // caller (`uniq <= 6, out <= 20`) or upward reachability with net score `>= 2` (`uniq <= 4`).
     if harvested_map.len() > admitted.len() {
         loop {
             let mut newly_admitted: Vec<(u64, u32)> = Vec::new();
             for (&key_b, hc_b) in &harvested_map {
                 if admitted.contains(&key_b)
-                    || hc_b.owner_imports > 2
+                    || hc_b.loop_owner_calls > 0
+                    || hc_b.uniq_owner_callees > 6
+                    || hc_b.out_owner_calls > 20
                     || hc_b.raw_prop_or_call_sites == 0
                 {
                     continue;
                 }
-                let connected = admitted.iter().any(|key_a| {
-                    let hc_a = &harvested_map[key_a];
-                    super_cand_calls(hc_a, hc_b) || super_cand_calls(hc_b, hc_a)
-                });
-                if connected {
+                let downward = admitted
+                    .iter()
+                    .any(|key_a| super_cand_calls(&harvested_map[key_a], hc_b));
+                let upward = !downward
+                    && hc_b.uniq_owner_callees <= 4
+                    && admitted
+                        .iter()
+                        .any(|key_a| super_cand_calls(hc_b, &harvested_map[key_a]));
+                if downward || (upward && hc_b.score >= 2) {
                     newly_admitted.push(key_b);
                 }
             }
@@ -5323,8 +5540,30 @@ pub fn submit_tier2_super_job(
     registered_unit_uids: &[u64],
     precompile: PrecompileFn,
 ) -> SubmitBatchOutcome {
+    submit_tier2_super_job_dedup(
+        profile,
+        watch_epoch,
+        raw_units,
+        registered_unit_uids,
+        None,
+        precompile,
+    )
+    .1
+}
+
+/// Like [`submit_tier2_super_job`], but skips re-emitting an already-installed
+/// `(watch_epoch, Tier2BatchCacheKey)` for the calling VM on Wave-2 re-harvests
+/// and returns `(Some(key), outcome)` when a profitable batch was selected.
+pub fn submit_tier2_super_job_dedup(
+    profile: u64,
+    watch_epoch: i32,
+    raw_units: &[RawSuperUnitWindow<'_>],
+    registered_unit_uids: &[u64],
+    already_installed: Option<(i32, Tier2BatchCacheKey)>,
+    precompile: PrecompileFn,
+) -> (Option<Tier2BatchCacheKey>, SubmitBatchOutcome) {
     if raw_units.iter().all(|u| u.candidates.is_empty()) {
-        return SubmitBatchOutcome::Skipped;
+        return (None, SubmitBatchOutcome::Skipped);
     }
     global_telemetry()
         .feedback_submissions
@@ -5332,8 +5571,17 @@ pub fn submit_tier2_super_job(
     let Some(selected_units) =
         select_profitable_super_batch(watch_epoch, raw_units, registered_unit_uids)
     else {
-        return SubmitBatchOutcome::Skipped;
+        return (None, SubmitBatchOutcome::Skipped);
     };
+
+    let key = Tier2BatchCacheKey {
+        profile,
+        unit_uid: compute_super_uid_hash(&selected_units),
+        batch_digest: compute_super_batch_digest(&selected_units),
+    };
+    if already_installed == Some((watch_epoch, key)) {
+        return (None, SubmitBatchOutcome::Skipped);
+    }
 
     let active_uids: HashSet<u64> = selected_units.iter().map(|(u, _)| u.unit_uid).collect();
     let expected_ns = selected_units.first().and_then(|(u, _)| match &u.link {
@@ -5366,18 +5614,14 @@ pub fn submit_tier2_super_job(
     }
     let extra_registered_units: Vec<Arc<Tier2UnitTemplates>> = extra_map.into_values().collect();
 
-    let key = Tier2BatchCacheKey {
-        profile,
-        unit_uid: compute_super_uid_hash(&selected_units),
-        batch_digest: compute_super_batch_digest(&selected_units),
-    };
-    dispatch_or_cache_bg_job(
+    let outcome = dispatch_or_cache_bg_job(
         key,
         selected_units,
         extra_registered_units,
         watch_epoch,
         precompile,
-    )
+    );
+    (Some(key), outcome)
 }
 
 pub enum PollBatchOutcome {
@@ -7206,14 +7450,17 @@ globalThis.__runCoalesce = function () {
         );
 
         // 3. Validate & Cranelift-compile (`Inlining::Yes`) the coalesced `.wasm` to bare-metal `.cwasm`!
-        let cwasm = crate::unikernel_dynamic::precompile_dynamic_cwasm(
-            &coalesced_wasm,
-            crate::JavascriptOptions::default(),
-            2 * 1024 * 1024,
-            &crate::unikernel_dynamic::DynamicTelemetry::default(),
-        )
-        .expect("coalesced multi-function Tier-2 wasm must validate and Cranelift-compile cleanly");
-        assert!(!cwasm.is_empty());
+        #[cfg(feature = "unikernel-vm")]
+        {
+            let cwasm = crate::unikernel_dynamic::precompile_dynamic_cwasm(
+                &coalesced_wasm,
+                crate::JavascriptOptions::default(),
+                2 * 1024 * 1024,
+                &crate::unikernel_dynamic::DynamicTelemetry::default(),
+            )
+            .expect("coalesced multi-function Tier-2 wasm must validate and Cranelift-compile cleanly");
+            assert!(!cwasm.is_empty());
+        }
     }
 
     #[test]
@@ -8011,14 +8258,17 @@ print(lastWarm);
         }
 
         // 4a. Validate & compile to bare-metal `.cwasm` via `precompile_dynamic_cwasm`!
-        let bare_cwasm = crate::unikernel_dynamic::precompile_dynamic_cwasm(
-            &super_wasm,
-            options,
-            2 * 1024 * 1024,
-            &crate::unikernel_dynamic::DynamicTelemetry::default(),
-        )
-        .expect("fused 3-unit Super-Module Wasm must Cranelift-compile to bare-metal .cwasm");
-        assert!(!bare_cwasm.is_empty());
+        #[cfg(feature = "unikernel-vm")]
+        {
+            let bare_cwasm = crate::unikernel_dynamic::precompile_dynamic_cwasm(
+                &super_wasm,
+                options,
+                2 * 1024 * 1024,
+                &crate::unikernel_dynamic::DynamicTelemetry::default(),
+            )
+            .expect("fused 3-unit Super-Module Wasm must Cranelift-compile to bare-metal .cwasm");
+            assert!(!bare_cwasm.is_empty());
+        }
 
         // 4b. Capture exact pre-swap Tier-1 oracle results across normal & adversarial modes.
         let pre_single = run_step(&mut store, 2);

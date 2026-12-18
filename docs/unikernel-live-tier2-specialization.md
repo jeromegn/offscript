@@ -242,22 +242,144 @@ cache hits**.
   - `offscript vm serve --whole-program app.mjs`: **`26,655.9 req/s`** (`141.0 µs` VM) on `/ssr?category=compute`, **`163,305.5 req/s`** (`15.9 µs` VM) on `POST /json`, and **`272,301.7 req/s`** (`6.8 µs` VM) on `/fixed`.
   - `density_bench 100 4 4`: **`12.2 µs/VM`** amortized `L0+L1` restore, **`22.2 KiB/VM`** idle `PrivDirty` (`0 KiB/VM` guest compiler RSS), **`769,231 req/s`** warm steady-state turns (`p50 = 3 µs`, `p99 = 10 µs`), **`13 µs`** cross-tenant hot-swap `p50`, and `0 / 0 / 0` leaked `/dev/offscript-ring` VMs/pages.
 
+## Cross-Unit Super-Module Tier-2 & 5..8-Argument Wide Call Specialization
+
+In multi-package `Split L0+L1` ES module applications (`vnode` + `ssr` + `app`),
+per-unit Tier-2 batching still stopped at package `vmctx` boundaries and at the
+4-argument `$fs_scalar_code_table` ABI ceiling (`<= 8` Wasm parameters). Cross-Unit
+Super-Module Tier-2 fuses hot functions across multiple dynamically linked ES
+modules—and across both `$fs_scalar_code_table` (`0..4` JS args) and
+`$fs_wide_code_table` (`5..8` JS args)—into **one** Wasmtime `Instance` (`1`
+`vmctx`) so Cranelift (`Inlining::Yes`) inlines directly across ES module package
+boundaries.
+
+1. **`$fs_wide_code_table` 12-parameter candidate bodies & arity-4/8 call-ICs (`src/tier2.rs`).**
+   - `select_candidates` and `collect_small_callees` scan both `$fs_scalar_code_table`
+     (8 Wasm params) and `$fs_wide_code_table` (12 Wasm params, `is_wide = true`,
+     sidecar format `FST2TPL2`). Intra-unit direct calls to wide candidates rewrite
+     to `call_indirect` / `return_call_indirect $fs_wide_code_table (type
+     $fs_wide_signature)` so table swaps activate immediately.
+   - `rewrite_tier1_dynamic_calls` and `install_tier1_helpers` extend linear-memory
+     `[c0, c1]` call-IC cells to 4-argument `$fs_call_scalar` (`$fs_t1_call_scalar4`)
+     and 5..8-argument `$fs_call_wide8` (`$fs_t1_call_wide8`). Both wide/4-arg
+     helpers emit a 6-instruction Cranelift-inlinable `[$cell] < 0` fast-bypass
+     frontend ahead of `$fs_t1_ic_scalar4` / `$fs_t1_ic_wide8` (plus a non-null
+     `$meta` guard and one-shot `-1` miss latching) so non-`PLAIN` / builtin call
+     sites (`Preact.h`, `Array.prototype.map`, `Function.prototype.call`) incur zero
+     repeated stack-frame spills or dirty linear-memory writes in Tier-1.
+   - In Tier-2 (`Specializer::build_call_site_helper`), specialized arity `0..4` and
+     arity `8` call sites adapt arguments across narrow (`8`-param) and wide
+     (`12`-param) targets automatically (padding missing slots with `ref.null any` or
+     forwarding explicit `$count`) and emit direct `return_call $fs_t2_entry_{code}`
+     or `return_call $fs_t2_cloned_callee_{code}` across package boundaries.
+
+2. **Multi-unit WAT disambiguation (`$t2u{ord}_*`) & single-`vmctx` fusion (`specialize_super_batch_wasm`).**
+   - Unit-private GC/function types (`types[runtime_types_len..]`), owner globals,
+     and non-leaf `owner_functions` in participating unit `ord` are alpha-renamed to
+     `$t2u{ord}_{bare}` via `rename_wat_function` / `rename_wat_text`, eliminating
+     cross-unit WAT symbol collisions while sharing canonical runtime types (`0..runtime_types_len`).
+   - Multi-unit Super-Modules import each owner's helpers from its dedicated module
+     namespace `"offscript-tier2-owner-{unit_uid:016x}"` (`owner_import_module_for`),
+     union all `runtime` imports (`memory`, functions, globals, tables, tags, and
+     `non_collecting` GC safepoint metadata), export each specialized entry as
+     `"offscript.tier2.code.{code_idx}"`, clone cross-package `SmallCalleeTemplate`s
+     (`<= 80` Wasm ops, 8- or 12-param) from any registered unit in the same runtime
+     namespace, and emit shared unit-local IC/callback/budget/length leaves once per
+     Super-Module.
+
+3. **`REQ_SUB_SUBMIT_SUPER_TIER2`, 2-wave quiescent guest scheduler & dual-table rollback (`crates/unikernel-host/src/dynamic.rs`, `src/unikernel_dynamic.rs`).**
+   - `poll_live_tier2` drains all non-empty unit rings into per-unit `hot_set`s and
+     schedules up to `MAX_SUPER_BATCH_WAVES = 2` cross-unit harvests per VM lifecycle:
+     - **Wave 1 (`tier2_super_waves == 0`):** submits immediately on the first hot
+       ring drain (`REQ_SUB_SUBMIT_SUPER_TIER2`, `HOST_OP_DYNAMIC_COMPILE` sub-op `5`,
+       uploading `[registered_unit_uids, hot_unit_windows]`).
+     - **Wave 2 (`tier2_super_waves == 1`):** waits for full module-graph quiescence
+       (`tier2_turns_since_reset >= 72` and `tier2_quiet_turns >= 8`) before
+       harvesting late-warming routes/units. `OffscriptDynamicBackend` tracks
+       `tier2_installed_super: Option<(i32, Tier2BatchCacheKey)>` (scrubbed on
+       `reset_state`) so Wave-2 re-harvests whose profitable selection matches Wave 1
+       return `ACTION_TIER2_SKIP` immediately (`0` duplicate `.cwasm` IPC transfers,
+       `0` duplicate `W^X` `DynamicCodeBuffer` or `Instance` allocations).
+   - Ready super-batches encode 17-byte `[unit_uid: u64, cand_idx: u32, code_idx: u32,
+     flags: u8]` descriptors (`bit 0 = depends_on_watch_epoch`, `bit 1 = is_wide`,
+     delivered inline via `ACTION_TIER2_READY` or via `REQ_SUB_POLL_TIER2` under the
+     `unit_uid == 0` multi-owner sentinel).
+   - `install_guest_tier2_super_cwasm` links each `"offscript-tier2-owner-{uid:016x}"`
+     import against its live `GuestTier2Unit.instance`, atomically swaps both
+     `table/fs_scalar_code_table` and `table/fs_wide_code_table`, and preserves
+     `existing.tier1_func` across Wave-2 upgrades so `$fs_watch_epoch` invalidation
+     reverts every affected scalar and wide slot directly back to original Tier-1.
+
+4. **Proactive owner-call cost model (`AGENTS.md`: `filter_admissible_split_candidates` & `select_profitable_super_batch`).**
+   - `count_owner_calls_with` scans `W::Call`, `W::ReturnCall`, and raw `call` /
+     `return_call` tokens for unit-private `owner_functions` (excluding self-contained
+     unit-local IC leaves), charging `owner_call_penalty = loop_owner_calls * 6 +
+     uniq_owner_callees * 2`.
+   - At compile time, `filter_admissible_split_candidates` skips Tier-1 heat rings,
+     `call_indirect` rewrites, and call-IC wrappers on `SplitUnit` functions that are
+     statically un-admissible (`loop_owner_calls >= 6`, `uniq_owner_callees >= 12`,
+     or failing both `max_possible_score >= penalty + 6` and closure bounds),
+     keeping monolithic framework dispatchers (`preact-render-to-string`'s
+     `_renderToString`, `Hono` router loops, `Zod` schema loops, and `arguments`-using
+     `Preact.h`) on unobstructed direct Tier-1 calls.
+   - At harvest time, `select_profitable_super_batch` runs a 3-pass `viable_hot_codes`
+     fixed point (`+5` cross-unit direct/cloned call, `+4` polymorphic/watched-absence/
+     watched-inherited/same-unit small or bimorphic call, `+1` same-unit hot call,
+     up to `+2` monomorphic hoist score, minus `owner_call_penalty`) followed by a
+     bidirectional cross-unit call-graph closure (`loop_owner_calls == 0`,
+     `uniq_owner_callees <= 6`, `out_owner_calls <= 20`). On 3-package ES module SSR
+     (`vnode.mjs` + `ssr.mjs` + `app.mjs`), all 3 units fuse into `super_modules = 1`;
+     on unmodified 30-unit `app.mjs` (`Hono` + `Preact` + `Zod`, where `Preact.h` uses
+     `arguments` and `_renderToString` invokes components through `Function.prototype.call`),
+     the cost model cleanly specializes only profitable watched-absence/polymorphic
+     units (`super_modules = 0`, `1` background compile) without admitting unprofitable
+     cross-`vmctx` wrappers.
+
+### 5. Cross-Unit Super-Module & Wide-Call Bare-Metal `/dev/offscript-ring` A/B Results
+
+3 interleaved repetitions (`TIER2=0` vs `TIER2=1`, prewarmed `L0+L1` caches, server
+pinned to `taskset -c 12` for `1W` / `12-15` for `4W`, `http-bench` pinned to
+`6-11`, `1.5 s` warmup + `2.5 s` timed load, `perf stat` user-space `insns/req` on
+`1W`; `0` errors across all trials):
+
+| Case / Workload (`Split L0+L1`) | Workers | Route | Tier-1 `req/s` (`VM µs`) | Live Tier-2 `req/s` (`VM µs`) | Δ `req/s` | `insns/req` (`T1 → T2`) | `super` / `bg` / `hits` / `inst` | Sites (`prop` / `neg` / `hoist` / `call`) | Load PSS (`T1 → T2 MiB`) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| `poly_ssr.js` (5-arg wide `h`) | `1W` (`c=16`) | `/ssr?category=compute` | `29,119.7` (`24.6`) | **`32,909.8` (`20.4`)** | **`+13.0%` (`-17.1%` VM)** | **`531,067 → 437,543` (`-93.5K`, `-17.6%`)** | `0 / 1 / 0 / 1` | `11 / 2 / 1 / 1` | `110.3 → 112.7` |
+| `poly_ssr.js` (5-arg wide `h`) | `4W` (`c=64`) | `/ssr?category=compute` | `117,908.5` (`25.4`) | **`133,484.3` (`21.3`, peak `134,445`)** | **`+13.2%` (`-16.1%` VM)** | — | `0 / 1 / 3 / 4` | `11 / 2 / 1 / 1` | `130.2 → 135.2` |
+| `poly_ssr.js` | `4W` (`c=64`) | `/fixed` | `353,645.9` (`3.1`) | `353,289.1` (`3.2`) | `-0.1%` | — | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | `128.7 → 131.4` |
+| **3-ESM `super_esm` (`vnode` + `ssr` + `app`)** | `1W` (`c=16`) | `/ssr` | `17,367.8` (`46.9`) | **`18,828.2` (`42.8`, peak `18,973`)** | **`+8.4%` (`-8.7%` VM)** | **`876,051 → 771,767` (`-104.3K`, `-11.9%`)** | **`1 / 1 / 0 / 2`** | **`12 / 3 / 1 / 2`** | `110.2 → 113.3` |
+| **3-ESM `super_esm` (`vnode` + `ssr` + `app`)** | `4W` (`c=64`) | `/ssr` | `68,429.2` (`49.1`) | **`74,716.5` (`44.1`, peak `75,338`)** | **`+9.2%` (`-10.2%` VM)** | — | **`1 / 1 / 3 / 8`** | **`12 / 3 / 1 / 2`** | `130.5 → 135.2` |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `1W` (`c=16`) | `/ssr?category=compute` | `5,283.9` (`177.3`) | **`5,306.6` (`176.5`, peak `5,320`)** | **`+0.4%`** | **`2,304,201 → 2,284,168` (`-20.0K`)** | `0 / 1 / 0 / 1` | `8 / 7 / 0 / 0` | **`135.2 → 148.4`** |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `/ssr?category=compute` | `20,597.0` (`182.6`) | **`20,736.9` (`181.9`)** | **`+0.7%`** | — | `0 / 1 / 3 / 4` | `8 / 7 / 0 / 0` | `165.3 → 180.2` |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `POST /json` | `83,842.8` (`37.4`, peak `90,434`) | **`83,845.2` (`37.3`, peak `89,829`)** | **`+0.0%`** | — | `0 / 1 / 3 / 4` | `8 / 1 / 2 / 1` | **`156.1 → 170.8`** |
+| 30-Unit `app.mjs` (Hono + Preact + Zod) | `4W` (`c=64`) | `/fixed` | `138,723.8` (`19.0`) | **`140,792.0` (`18.8`)** | **`+1.5%`** | — | `0 / 0 / 0 / 0` | `0 / 0 / 0 / 0` | **`154.2 → 167.1`** |
+
+- **`4W --whole-program` `app.mjs` (`c=128`) & 100-VM `density_bench 100 4 4` Sanity:**
+  - `offscript vm serve --whole-program app.mjs`: **`24,697.6 req/s`** (`151.4 µs` VM, `113.8 MiB` PSS) on `/ssr?category=compute`, **`151,941.0 req/s`** (`17.1 µs` VM, `95.3 MiB` PSS) on `POST /json`, and **`248,995.4 req/s`** (`7.6 µs` VM, `93.8 MiB` PSS) on `/fixed`.
+  - `OFFSCRIPT_UNIKERNEL_BACKEND=ring density_bench 100 4 4`: **`10.0 µs/VM`** amortized `L0+L1` restore (`1.00 ms` across 100 VMs, `0` idle OS threads), **`22.1 KiB/VM`** idle & post-reclaim `PrivDirty` (`15.8 µs/VM` reclaim, `0 KiB/VM` guest compiler RSS), **`621,118 req/s`** warm steady-state turns (`p50 = 3 µs`, `p99 = 12 µs`), **`14 µs`** zero-`mmap` hot-swap `p50` (`57 µs` swap+req `p50`), and `0 / 0 / 0` `/sys/module/offscript_ring/parameters/{vms,pinned_pages,table_pages}`.
+
 ## Validation Summary
 
-- `tier2::tests` & `unikernel_dynamic::tests::unikernel_live_tier2_*` (`--lib`
-  on `/dev/offscript-ring`): **`4/4` passed** (`tier2_sidecar_roundtrip_and_bounded_cache_eviction`,
+- `tier2` (`7/7`) & `unikernel_dynamic::tests` (`8/8`) (`--lib --features unikernel-vm,http`
+  on `/dev/offscript-ring`): all passed, including
+  `tier2_fuses_cross_unit_super_module_with_wide_calls_and_cross_package_inlining`,
+  `unikernel_tier2_super_batch_multi_owner_linker_2wave_quiescence_and_wide_table_swap`,
+  `unikernel_live_tier2_cross_unit_super_module_3esm_wide_and_scalar_end_to_end`,
   `tier2_coalesces_multi_candidate_unit_with_direct_sibling_calls_and_local_ic_leaves`,
-  `host_live_tier2_*`, and `unikernel_live_tier2_*`), including Cranelift
-  `.cwasm` validation of coalesced multi-function `SplitUnit` modules with
-  unit-local IC leaves, all 7 adversarial deoptimization invariants (shape
-  reorder, `delete`, accessor `get`, mid-call callee shape mutation, 3rd
-  dynamic callee + non-callable `TypeError`, `Object.prototype`
-  `$fs_watch_epoch` invalidation + revert), Worker-1 `0 ms` `.cwasm` cache hit,
-  `reset_to_template` cross-tenant isolation, sidecar codec roundtrip,
-  `BoundedArtifactCache` 16 MiB eviction cap, and `0 B` guest frame HWM growth
-  across 10,000 live HTTP turns.
-- `tests/js/live-tier2-deopt.js` & `tests/js/scalar-object-literals.js` (`--test js_regressions`, `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`): **`26/26` passed**.
-- `crates/unikernel-vmm --lib` (`ring` & `ring-emu`) + `http_binary_streaming`: **`63/63` + `63/63` + `4/4` passed**.
+  `tier2_sidecar_roundtrip_and_bounded_cache_eviction`, `host_live_tier2_*`, and
+  `unikernel_live_tier2_*` (verifying 3-ESM Wave-1 + quiescent Wave-2 fusion,
+  `$t2u{ord}_*` WAT disambiguation, zero indirect `$fs_wide_code_table` calls across
+  fused 5..8-arg targets, Worker-1 `0 ms` cache hits, dual scalar+wide table
+  `$fs_watch_epoch` rollback, `reset_to_template` tenant isolation, and 10,000-turn
+  bounded memory).
+- `tests/js/live-tier2-deopt.js` (`--test js_regressions`, `OFFSCRIPT_AGENT_TEST_OPTIMIZED=1`):
+  **`28/28` passed** (covering 0..3-arg, 4-arg `$fs_call_scalar`, and 5..8-arg
+  `$fs_call_wide8` / `$fs_wide_code_table` specialization, arity-mismatch calls,
+  3rd-callee megamorphic fallback, non-callable `TypeError`, shape reorder, `delete`,
+  accessor `get`, mid-call shape mutation, and `Object.prototype` `$fs_watch_epoch`
+  deoptimization).
+- `crates/unikernel-vmm --lib` (`ring` & `ring-emu`) + `http_binary_streaming` + `unikernel_vm::`:
+  **`63/63` + `63/63` + `4/4` + `21/21` passed**.
 - `scripts/agent-test262.sh` (`OFFSCRIPT_AGENT_TEST_OPTIMIZED=1` on
   `language/expressions/property-accessors` and `language/expressions/call`, both
   default and `OFFSCRIPT_LIVE_TIER2=1 OFFSCRIPT_TIER2_THRESHOLD=4`): **zero

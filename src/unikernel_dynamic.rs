@@ -412,6 +412,7 @@ pub struct OffscriptDynamicBackend {
     emitted_tier0_ids: HashSet<u32>,
     tier2_in_flight: Vec<(u64, crate::tier2::Tier2BatchCacheKey)>,
     tier2_super_in_flight: Option<crate::tier2::Tier2BatchCacheKey>,
+    tier2_installed_super: Option<(i32, crate::tier2::Tier2BatchCacheKey)>,
 }
 
 impl OffscriptDynamicBackend {
@@ -442,6 +443,7 @@ impl OffscriptDynamicBackend {
             emitted_tier0_ids: HashSet::new(),
             tier2_in_flight: Vec::new(),
             tier2_super_in_flight: None,
+            tier2_installed_super: None,
         }
     }
 
@@ -1150,11 +1152,17 @@ impl OffscriptDynamicBackend {
         out.extend_from_slice(&batch.watch_epoch.to_le_bytes());
         out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
         for entry in entries {
-            // LANE-A-HOOK: use `entry.unit_uid` (if != 0) and `entry.is_wide` bit (0x02) once Lane A merges.
-            let entry_unit_uid = unit_uid_default;
+            let entry_unit_uid = if entry.unit_uid != 0 {
+                entry.unit_uid
+            } else {
+                unit_uid_default
+            };
             let mut flags = 0u8;
             if entry.depends_on_watch_epoch {
                 flags |= 0x01;
+            }
+            if entry.is_wide {
+                flags |= 0x02;
             }
             out.extend_from_slice(&entry_unit_uid.to_le_bytes());
             out.extend_from_slice(&entry.cand_idx.to_le_bytes());
@@ -1204,7 +1212,7 @@ impl OffscriptDynamicBackend {
             registered_unit_uids.push(uid);
         }
 
-        let mut hot_units: Vec<(u64, Vec<crate::tier2::RawCandidateWindow<'_>>)> =
+        let mut raw_units: Vec<crate::tier2::RawSuperUnitWindow<'_>> =
             Vec::with_capacity(hot_unit_count);
         for _ in 0..hot_unit_count {
             let (Ok(unit_uid), Ok(cand_count)) = (cur.read_u64(), cur.read_u32()) else {
@@ -1237,10 +1245,13 @@ impl OffscriptDynamicBackend {
                 }
             }
             if !raw_cands.is_empty() {
-                hot_units.push((unit_uid, raw_cands));
+                raw_units.push(crate::tier2::RawSuperUnitWindow {
+                    unit_uid,
+                    candidates: raw_cands,
+                });
             }
         }
-        if hot_units.is_empty() {
+        if raw_units.is_empty() {
             return Ok(vec![ACTION_TIER2_SKIP]);
         }
 
@@ -1253,38 +1264,34 @@ impl OffscriptDynamicBackend {
             Ok(cwasm.into())
         });
 
-        // LANE-A-HOOK: submit_tier2_super_job
-        // Plug `crate::tier2::submit_tier2_super_job(profile, &registered_unit_uids, &hot_units, watch_epoch, precompile)`
-        // in directly here once Lane A merges. Before Lane A merges, prioritize hot units by
-        // descending candidate count and route through `submit_tier2_batch_job`.
-        let _ = &registered_unit_uids;
-        hot_units.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
-        for (unit_uid, raw_cands) in &hot_units {
-            match crate::tier2::submit_tier2_batch_job(
-                profile,
-                *unit_uid,
-                watch_epoch,
-                raw_cands,
-                precompile.clone(),
-            ) {
-                crate::tier2::SubmitBatchOutcome::Ready(batch) => {
-                    self.telemetry
-                        .tier2_cache_hits
-                        .fetch_add(1, Ordering::Relaxed);
-                    let mut out =
-                        Vec::with_capacity(13 + batch.entries.len() * 17 + batch.bytes.len());
-                    out.push(ACTION_TIER2_READY);
-                    Self::encode_tier2_super_batch_payload(&mut out, *unit_uid, &batch);
-                    return Ok(out);
+        let (sel_key, outcome) = crate::tier2::submit_tier2_super_job_dedup(
+            profile,
+            watch_epoch,
+            &raw_units,
+            &registered_unit_uids,
+            self.tier2_installed_super,
+            precompile,
+        );
+        match outcome {
+            crate::tier2::SubmitBatchOutcome::Ready(batch) => {
+                if let Some(k) = sel_key {
+                    self.tier2_installed_super = Some((watch_epoch, k));
                 }
-                crate::tier2::SubmitBatchOutcome::Pending(key) => {
-                    self.tier2_super_in_flight = Some(key);
-                    return Ok(vec![ACTION_TIER2_PENDING]);
-                }
-                crate::tier2::SubmitBatchOutcome::Skipped => {}
+                self.telemetry
+                    .tier2_cache_hits
+                    .fetch_add(1, Ordering::Relaxed);
+                let mut out =
+                    Vec::with_capacity(13 + batch.entries.len() * 17 + batch.bytes.len());
+                out.push(ACTION_TIER2_READY);
+                Self::encode_tier2_super_batch_payload(&mut out, 0, &batch);
+                Ok(out)
             }
+            crate::tier2::SubmitBatchOutcome::Pending(key) => {
+                self.tier2_super_in_flight = Some(key);
+                Ok(vec![ACTION_TIER2_PENDING])
+            }
+            crate::tier2::SubmitBatchOutcome::Skipped => Ok(vec![ACTION_TIER2_SKIP]),
         }
-        Ok(vec![ACTION_TIER2_SKIP])
     }
 
     fn handle_submit_tier2(
@@ -1378,6 +1385,7 @@ impl OffscriptDynamicBackend {
             match crate::tier2::poll_tier2_batch_job(&super_key) {
                 crate::tier2::PollBatchOutcome::Ready(batch) => {
                     self.tier2_super_in_flight = None;
+                    self.tier2_installed_super = Some((batch.watch_epoch, super_key));
                     self.telemetry
                         .tier2_compiles
                         .fetch_add(1, Ordering::Relaxed);
@@ -1524,6 +1532,7 @@ impl OffscriptDynamicBackend {
         self.emitted_tier0_ids.clear();
         self.tier2_in_flight.clear();
         self.tier2_super_in_flight = None;
+        self.tier2_installed_super = None;
         self.lazy_next = self
             .main_lazy_program
             .as_ref()
@@ -2809,11 +2818,22 @@ export default {
 
             let dummy_batch = crate::tier2::CompiledTier2Batch {
                 watch_epoch: 7,
-                entries: vec![crate::tier2::CompiledTier2Entry {
-                    cand_idx: 3,
-                    code_idx: 42,
-                    depends_on_watch_epoch: true,
-                }],
+                entries: vec![
+                    crate::tier2::CompiledTier2Entry {
+                        unit_uid: 0,
+                        cand_idx: 3,
+                        code_idx: 42,
+                        is_wide: false,
+                        depends_on_watch_epoch: true,
+                    },
+                    crate::tier2::CompiledTier2Entry {
+                        unit_uid: 0x1122_3344_5566_7788,
+                        cand_idx: 9,
+                        code_idx: 99,
+                        is_wide: true,
+                        depends_on_watch_epoch: true,
+                    },
+                ],
                 bytes: Arc::from(&b"cwasm"[..]),
             };
             let mut encoded = Vec::new();
@@ -2822,11 +2842,11 @@ export default {
                 0xdead_beef_cafe_babe,
                 &dummy_batch,
             );
-            assert_eq!(written, 1);
-            // 4 (watch_epoch) + 4 (count=1) + 17 (entry) + 4 (cwasm_len=5) + 5 = 34 B
-            assert_eq!(encoded.len(), 34);
+            assert_eq!(written, 2);
+            // 4 (watch_epoch) + 4 (count=2) + 2*17 (entries) + 4 (cwasm_len=5) + 5 = 51 B
+            assert_eq!(encoded.len(), 51);
             assert_eq!(i32::from_le_bytes(encoded[0..4].try_into().unwrap()), 7);
-            assert_eq!(u32::from_le_bytes(encoded[4..8].try_into().unwrap()), 1);
+            assert_eq!(u32::from_le_bytes(encoded[4..8].try_into().unwrap()), 2);
             assert_eq!(
                 u64::from_le_bytes(encoded[8..16].try_into().unwrap()),
                 0xdead_beef_cafe_babe
@@ -2834,8 +2854,15 @@ export default {
             assert_eq!(u32::from_le_bytes(encoded[16..20].try_into().unwrap()), 3);
             assert_eq!(u32::from_le_bytes(encoded[20..24].try_into().unwrap()), 42);
             assert_eq!(encoded[24], 0x01);
-            assert_eq!(u32::from_le_bytes(encoded[25..29].try_into().unwrap()), 5);
-            assert_eq!(&encoded[29..34], b"cwasm");
+            assert_eq!(
+                u64::from_le_bytes(encoded[25..33].try_into().unwrap()),
+                0x1122_3344_5566_7788
+            );
+            assert_eq!(u32::from_le_bytes(encoded[33..37].try_into().unwrap()), 9);
+            assert_eq!(u32::from_le_bytes(encoded[37..41].try_into().unwrap()), 99);
+            assert_eq!(encoded[41], 0x03);
+            assert_eq!(u32::from_le_bytes(encoded[42..46].try_into().unwrap()), 5);
+            assert_eq!(&encoded[46..51], b"cwasm");
         }
 
         // 2. End-to-end Ring-0 guest verification of:
@@ -3270,5 +3297,476 @@ export default {
         );
 
         let _ = vm.shutdown();
+    }
+
+    #[test]
+    fn unikernel_live_tier2_cross_unit_super_module_3esm_wide_and_scalar_end_to_end() {
+        let dir = test_cache_dir().join("live_ring_super_module_3esm_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        fs::write(
+            dir.join("vnode.mjs"),
+            r#"
+const VNODE_BRAND = "vn";
+
+export function isVNode(x) {
+    return x !== null && x !== undefined && x._vnodeTag === VNODE_BRAND;
+}
+
+export function createVNode(t, p, k, r, o) {
+    const hasP = p !== null && p !== undefined;
+    const keyVal = k !== undefined && k !== null ? k : (hasP ? p.key : null);
+    const refVal = r !== undefined && r !== null ? r : (hasP ? p.ref : null);
+    const varVal = hasP ? p.variant : undefined;
+    const optTag = o !== undefined && o !== null ? o.tag : "plain";
+    return {
+        _vnodeTag: VNODE_BRAND,
+        type: t,
+        props: p,
+        key: keyVal,
+        ref: refVal,
+        variant: varVal,
+        opt: optTag,
+    };
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("ssr.mjs"),
+            r#"
+import { isVNode } from "./vnode.mjs";
+
+const SSR_SEP = "|";
+
+export function renderTree(node, ctx, svg, sel, parent, asyncMode, opts, hooks) {
+    if (!isVNode(node)) {
+        return String(node);
+    }
+    const cached = node.__c;
+    const prefix = ctx.prefix;
+    const modeName = opts !== undefined && opts !== null ? opts.mode : "def";
+    const t = node.type;
+    if (typeof t === "function") {
+        const sub = t(node.props);
+        return renderTree(sub, ctx, svg, sel, node, asyncMode, opts, hooks);
+    }
+    const props = node.props;
+    const inner = props.children !== undefined
+        ? renderTree(props.children, ctx, svg, sel, node, asyncMode, opts, hooks)
+        : String(props.text);
+    const cacheStr = cached === undefined ? "miss" : ("hit:" + String(cached));
+    const varStr = node.variant === undefined ? "-" : String(node.variant);
+    return prefix + "<" + String(t) + ":" + String(node.key) + ":" + String(node.opt) + ":" + varStr + ":" + String(svg) + ":" + modeName + SSR_SEP + cacheStr + ">" + inner + "</" + String(t) + ">";
+}
+"#,
+        )
+        .unwrap();
+
+        let app_mjs = dir.join("app.mjs");
+        fs::write(
+            &app_mjs,
+            r#"
+import { createVNode } from "./vnode.mjs";
+import { renderTree } from "./ssr.mjs";
+
+let tenantTag = "clean";
+
+export function formatSummary(html, ctx, opts, turnIdx) {
+    return ctx.prefix + opts.mode + turnIdx + html;
+}
+
+export function Badge(props) {
+    const label = props.label;
+    const count = props.count;
+    const badgeKind = props.kind;
+    if (badgeKind === "bold") {
+        return createVNode("b", { text: label + "=" + String(count), count: count }, "kb", "rb");
+    }
+    return createVNode("span", { text: label + ":" + String(count), variant: "pill", extra: 1 }, "ks");
+}
+
+export function Card(props) {
+    const title = props.title;
+    const count = props.count;
+    const kind = props.kind;
+    const badge = createVNode(Badge, { label: title, count: count, kind: kind }, "kbadge", null, { tag: "sub" });
+    return createVNode("div", { title: title, count: count, children: badge }, "kcard", null, { tag: "root" });
+}
+
+export function AlertCard(props) {
+    return createVNode("section", { text: "ALERT:" + String(props.title), variant: "warn", extra: 2 }, "kalert", null, { tag: "alert" });
+}
+
+export function Banner(props) {
+    const title = props.title;
+    const level = props.level;
+    const ext = props.__banner_ext;
+    const tagStr = ext === undefined ? level : (level + "+" + String(ext));
+    return createVNode("header", { text: title + "@" + tagStr, variant: tagStr, level: level }, "kbanner", null, { tag: "hdr" });
+}
+
+export function runWave1Step(i, hooks) {
+    if ((i & 1) === 0) {
+        const ctx = { prefix: "P:" };
+        const opts = { mode: "ssr" };
+        const root = createVNode(Card, { title: "item", count: i, kind: "pill" }, "kroot", null, { tag: "entry" });
+        const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+        return hooks.fmt(html, ctx, opts, i);
+    }
+    const ctx = { alt: 1, prefix: "P:" };
+    const opts = { extra: true, mode: "ssr" };
+    const root = createVNode(Card, { kind: "bold", title: "item", count: i, flag: 1 }, "kroot", null, { tag: "entry" });
+    const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+    return hooks.fmt(html, ctx, opts, i);
+}
+
+export function renderWave2Step(label, n, altShape, hooks) {
+    const ctx = { prefix: "W2:" };
+    const opts = { mode: "wave2" };
+    const bProps = altShape
+        ? { alt: 1, level: "hi", title: label + n }
+        : { title: label + n, level: "lo" };
+    const root = createVNode(Banner, bProps, "kw2", null, { tag: "w2root" });
+    const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+    return hooks.fmt(html, ctx, opts, n);
+}
+
+export default {
+    fetch(req) {
+        const mode = new URL(req.url).searchParams.get("mode") || "check";
+        const hooks = { fmt: formatSummary };
+        if (mode === "warm_wave1") {
+            let last = "";
+            for (let i = 0; i < 70; i++) {
+                last = runWave1Step(i, hooks);
+            }
+            return new Response(last);
+        }
+        if (mode === "heat_wave2") {
+            let last = "";
+            for (let i = 0; i < 72; i++) {
+                last = renderWave2Step("b", i, (i & 1) === 1, hooks);
+            }
+            return new Response(last);
+        }
+        const ctx = { prefix: "P:" };
+        const opts = { mode: "ssr" };
+        if (mode === "check") {
+            const root = createVNode(Card, { title: "hello", count: 7, kind: "pill" }, "kroot", null, { tag: "entry" });
+            const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+            return new Response(hooks.fmt(html, ctx, opts, 1));
+        }
+        if (mode === "check_wave2") {
+            return new Response(renderWave2Step("live", 5, false, hooks));
+        }
+        if (mode === "reorder") {
+            const rCtx = { z: 0, prefix: "R:" };
+            const rOpts = { z: 2, mode: "reo" };
+            const root = createVNode(Card, { extra: 9, kind: "bold", count: 42, title: "flip" }, "kflip", null, { z: 1, tag: "reo" });
+            const html = renderTree(root, rCtx, true, null, null, false, rOpts, hooks);
+            return new Response(hooks.fmt(html, rCtx, rOpts, 2));
+        }
+        if (mode === "delete") {
+            const p = { title: "del", count: 5, kind: "pill" };
+            delete p.kind;
+            const root = createVNode(Card, p, "kdel", null, { tag: "del" });
+            return new Response(renderTree(root, ctx, false, null, null, false, opts, hooks));
+        }
+        if (mode === "getter") {
+            let hits = 0;
+            const p = { title: "base", count: 9, kind: "pill" };
+            Object.defineProperty(p, "title", {
+                get() { hits++; return "dyn-get"; },
+                configurable: true,
+            });
+            const root = createVNode(Card, p, "kget", null, { tag: "get" });
+            return new Response(renderTree(root, ctx, false, null, null, false, opts, hooks) + "|hits=" + String(hits));
+        }
+        if (mode === "third_callee") {
+            const root = createVNode(AlertCard, { title: "fire" }, "k3", null, { tag: "t3" });
+            return new Response(renderTree(root, ctx, false, null, null, false, opts, hooks));
+        }
+        if (mode === "arity_mismatch") {
+            const v2 = createVNode("i", { text: "short" });
+            return new Response(renderTree(v2, ctx, false, null));
+        }
+        if (mode === "type_error") {
+            try {
+                const badHooks = { fmt: 424242 };
+                runWave1Step(2, badHooks);
+                return new Response("no-err");
+            } catch (e) {
+                return new Response("typeerr:" + String(e instanceof TypeError));
+            }
+        }
+        if (mode === "proto_mutate") {
+            tenantTag = "TENANT_DIRTY";
+            Object.defineProperty(Object.prototype, "__c", {
+                get() { return "proto-live"; },
+                configurable: true,
+            });
+            const root = createVNode(Card, { title: "ep", count: 3, kind: "pill" }, "kep", null, { tag: "ep" });
+            const cHtml = renderTree(root, ctx, false, null, null, false, opts, hooks);
+            const w2Html = renderWave2Step("epw", 9, false, hooks);
+            return new Response(cHtml + "||" + w2Html);
+        }
+        if (mode === "post_proto_check") {
+            const root = createVNode(Card, { title: "post", count: 4, kind: "bold" }, "kpost", null, { tag: "post" });
+            const whileProto = renderTree(root, ctx, false, null, null, false, opts, hooks);
+            delete Object.prototype.__c;
+            const afterDel = renderTree(root, ctx, false, null, null, false, opts, hooks);
+            const w2After = renderWave2Step("postw", 11, true, hooks);
+            return new Response(tenantTag + "||" + whileProto + "||" + afterDel + "||" + w2After);
+        }
+        if (mode === "clean_check") {
+            const root = createVNode(Card, { title: "rst", count: 1, kind: "pill" }, "krst", null, { tag: "rst" });
+            const html = renderTree(root, ctx, false, null, null, false, opts, hooks);
+            return new Response(tenantTag + "||" + html);
+        }
+        return new Response("unknown:" + mode);
+    }
+};
+"#,
+        )
+        .unwrap();
+
+        let snap_path = dir.join("app_super.uksnap");
+        create_snapshot(&SnapshotOptions {
+            input: app_mjs,
+            output: snap_path.clone(),
+            mode_js: false,
+            force_http: true,
+            cache_dir: Some(test_cache_dir().clone()),
+            unikernel_elf: None,
+        })
+        .expect("capture L1 snapshot for 3-ESM Super-Module test");
+
+        let bundle = crate::unikernel_vm::UksnapBundle::read_from_file(&snap_path).unwrap();
+        let cache = load_or_prewarm(
+            &PrewarmOptions {
+                cache_dir: Some(test_cache_dir().clone()),
+                unikernel_elf: None,
+            },
+            None,
+        )
+        .unwrap();
+        let template =
+            MaterializedSnapshot::from_layers(&cache.l0_layer, &[&bundle.l1_layer]).unwrap();
+        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().unwrap();
+
+        let super_before = crate::tier2::global_telemetry()
+            .super_modules
+            .load(Ordering::Relaxed);
+        let installs_before = crate::tier2::global_telemetry()
+            .specialized_installs
+            .load(Ordering::Relaxed);
+
+        let mut vm0 = WarmVm::restore_from_layers(
+            &kvm,
+            &cache.kernel,
+            &template,
+            &[],
+            Some(&bundle.unit_cwasm),
+            [21, 43, 65, 87],
+            1,
+        )
+        .unwrap();
+        let tel0 = Arc::new(DynamicTelemetry::default());
+        vm0.set_dynamic_backend(Some(Box::new(OffscriptDynamicBackend::new(
+            DynamicBackendConfig {
+                options: crate::JavascriptOptions::default(),
+                gc_heap_initial_bytes: bundle.meta.gc_heap_initial_bytes,
+                eval_tier0: true,
+                eval_tier_threshold: 1000,
+                main_lazy_program: None,
+                module_base_dir: Some(dir.clone()),
+                telemetry: tel0.clone(),
+            },
+        ))));
+
+        let send = |vm: &mut WarmVm, turns: &mut u32, query: &str| -> String {
+            *turns += 1;
+            let req = format!("{{\"m\":\"GET\",\"u\":\"http://127.0.0.1/?mode={query}\",\"h\":[]}}\n");
+            vm.serve_request(req.as_bytes()).unwrap().response
+        };
+        let mut vm0_turns = 0u32;
+
+        // Capture exact Tier-1 baseline outputs on Turn 1 (before Tier-2 activates on Turn >= 2).
+        let tier1_check = send(&mut vm0, &mut vm0_turns, "check");
+        assert!(
+            tier1_check.ends_with(
+                "P:ssr1P:<div:kcard:root:-:false:ssr|miss>P:<span:ks:plain:pill:false:ssr|miss>hello:7</span></div>"
+            ),
+            "tier1_check={tier1_check:?}"
+        );
+
+        // Warm Wave 1 across `vnode.mjs` (`createVNode` wide + `isVNode`), `ssr.mjs` (`renderTree` wide),
+        // and `app.mjs` (`Badge`, `Card`, `formatSummary`, `runWave1Step` scalar).
+        let w1_a = send(&mut vm0, &mut vm0_turns, "warm_wave1");
+        assert!(w1_a.contains("item=69</b></div>"), "w1_a={w1_a:?}");
+
+        let deadline_w1 = Instant::now() + std::time::Duration::from_secs(15);
+        while tel0.tier2_compiles.load(Ordering::Relaxed) == 0
+            && tel0.tier2_cache_hits.load(Ordering::Relaxed) == 0
+        {
+            assert!(
+                Instant::now() < deadline_w1,
+                "timed out waiting for Wave-1 3-unit Super-Module background compile"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let chk = send(&mut vm0, &mut vm0_turns, "check");
+            assert_eq!(chk, tier1_check);
+        }
+
+        let super_after_w1 = crate::tier2::global_telemetry()
+            .super_modules
+            .load(Ordering::Relaxed);
+        let installs_after_w1 = crate::tier2::global_telemetry()
+            .specialized_installs
+            .load(Ordering::Relaxed);
+        assert!(
+            super_after_w1 > super_before,
+            "expected global_telemetry().super_modules to increase after 3-ESM Wave-1 fusion ({super_before} -> {super_after_w1})"
+        );
+        assert!(
+            installs_after_w1 >= installs_before + 4,
+            "expected multi-unit wide + scalar entries installed in Wave 1 ({installs_before} -> {installs_after_w1})"
+        );
+        assert_eq!(send(&mut vm0, &mut vm0_turns, "check"), tier1_check);
+
+        // Sibling Worker 1: warms the same 3-unit Wave-1 graph -> MUST hit `BoundedArtifactCache`
+        // in 0 ms (`tier2_cache_hits >= 1`, `tier2_compiles == 0`) and install immediately!
+        {
+            let mut vm1 = WarmVm::restore_from_layers(
+                &kvm,
+                &cache.kernel,
+                &template,
+                &[],
+                Some(&bundle.unit_cwasm),
+                [91, 92, 93, 94],
+                2,
+            )
+            .unwrap();
+            let tel1 = Arc::new(DynamicTelemetry::default());
+            vm1.set_dynamic_backend(Some(Box::new(OffscriptDynamicBackend::new(
+                DynamicBackendConfig {
+                    options: crate::JavascriptOptions::default(),
+                    gc_heap_initial_bytes: bundle.meta.gc_heap_initial_bytes,
+                    eval_tier0: true,
+                    eval_tier_threshold: 1000,
+                    main_lazy_program: None,
+                    module_base_dir: Some(dir.clone()),
+                    telemetry: tel1.clone(),
+                },
+            ))));
+            let mut vm1_turns = 0u32;
+            let s_chk = send(&mut vm1, &mut vm1_turns, "check");
+            assert_eq!(s_chk, tier1_check);
+            let s_warm = send(&mut vm1, &mut vm1_turns, "warm_wave1");
+            assert_eq!(s_warm, w1_a);
+            assert!(
+                tel1.tier2_cache_hits.load(Ordering::Relaxed) >= 1,
+                "expected sibling worker vm1 to hit cached 3-unit Super-Module in 0 ms"
+            );
+            assert_eq!(
+                tel1.tier2_compiles.load(Ordering::Relaxed),
+                0,
+                "sibling worker vm1 must not recompile cached 3-unit Super-Module"
+            );
+            assert_eq!(send(&mut vm1, &mut vm1_turns, "check"), tier1_check);
+            let _ = vm1.shutdown();
+        }
+
+        // Wave 2 quiescence check on Worker 0:
+        // Heat `Banner` + `renderWave2Step` past 64 calls. Wave 2 MUST wait for quiescence
+        // (`turns_since_reset >= 72` & `quiet_turns >= 8`) before submitting and installing!
+        let compiles_after_w1 = tel0.tier2_compiles.load(Ordering::Relaxed);
+        let _ = send(&mut vm0, &mut vm0_turns, "heat_wave2");
+        let w2_expected = "W2:wave25W2:<header:kbanner:hdr:lo:false:wave2|miss>live5@lo</header>";
+        for _ in 0..4 {
+            let r = send(&mut vm0, &mut vm0_turns, "check_wave2");
+            assert!(r.ends_with(w2_expected), "pre-quiescence check_wave2={r:?}");
+        }
+        assert!(
+            vm0_turns < 70,
+            "expected pre-quiescence turn count < 70, got {vm0_turns}"
+        );
+        assert_eq!(
+            tel0.tier2_compiles.load(Ordering::Relaxed),
+            compiles_after_w1,
+            "Wave 2 must not compile before SUPER_WAVE2_MIN_TURNS (72)"
+        );
+
+        while vm0_turns < 76 {
+            let r = send(&mut vm0, &mut vm0_turns, "check_wave2");
+            assert!(r.ends_with(w2_expected));
+        }
+
+        let deadline_w2 = Instant::now() + std::time::Duration::from_secs(15);
+        while tel0.tier2_compiles.load(Ordering::Relaxed) <= compiles_after_w1 {
+            assert!(
+                Instant::now() < deadline_w2,
+                "timed out waiting for Wave-2 quiescent 3-unit Super-Module upgrade"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let r = send(&mut vm0, &mut vm0_turns, "check_wave2");
+            assert!(r.ends_with(w2_expected));
+        }
+        assert!(
+            crate::tier2::global_telemetry()
+                .super_modules
+                .load(Ordering::Relaxed)
+                > super_after_w1,
+            "expected Wave-2 Super-Module compile to increment global_telemetry().super_modules"
+        );
+
+        // Verify adversarial deopts across fused wide (`createVNode`, `renderTree`) and scalar entries!
+        for (query, expected_sub) in [
+            ("reorder", "R:reo2R:<div:kcard:root:-:true:reo|miss>R:<b:kb:plain:-:true:reo|miss>flip=42</b></div>"),
+            ("delete", "<span:ks:plain:pill:false:ssr|miss>del:5</span>"),
+            ("getter", "dyn-get:9</span></div>|hits=1"),
+            ("third_callee", "<section:kalert:alert:warn:false:ssr|miss>ALERT:fire</section>"),
+            ("arity_mismatch", "<i:undefined:plain:-:false:def|miss>short</i>"),
+            ("type_error", "typeerr:true"),
+        ] {
+            let rep = send(&mut vm0, &mut vm0_turns, query);
+            assert!(
+                rep.contains(expected_sub),
+                "mode={query}: expected {expected_sub:?} in {rep:?}"
+            );
+        }
+
+        // Mutate `Object.prototype.__c` -> inline `$fs_watch_epoch` guard in `ssr.mjs::renderTree`
+        // (`wide_table`) deopts immediately on that turn, AND `poll_live_tier2` Step 1 reverts
+        // BOTH `wide_table` and `scalar_table` across all 3 ES modules back to original Tier-1!
+        let proto_rep = send(&mut vm0, &mut vm0_turns, "proto_mutate");
+        assert!(
+            proto_rep.contains("|hit:proto-live>") && proto_rep.contains("epw9@lo"),
+            "expected immediate $fs_watch_epoch deopt on wide renderTree, got {proto_rep:?}"
+        );
+
+        let post_proto = send(&mut vm0, &mut vm0_turns, "post_proto_check");
+        assert!(
+            post_proto.contains("TENANT_DIRTY||")
+                && post_proto.contains("|hit:proto-live>")
+                && post_proto.contains("|miss>")
+                && post_proto.contains("postw11@hi"),
+            "expected clean Tier-1 execution after dual wide+scalar table rollback, got {post_proto:?}"
+        );
+
+        // `reset_to_template` rewinds guest memory, prototype state, and Tier-2 tables cleanly!
+        vm0.reset_to_template(&template, [33, 44, 55, 66])
+            .expect("reset_to_template after 3-ESM Super-Module Wave 1 + Wave 2 + epoch rollback");
+        let mut post_reset_turns = 0u32;
+        let clean_rep = send(&mut vm0, &mut post_reset_turns, "clean_check");
+        assert!(
+            clean_rep.contains("clean||") && clean_rep.contains("|miss>"),
+            "expected clean state after reset_to_template, got {clean_rep:?}"
+        );
+
+        let _ = vm0.shutdown();
     }
 }
