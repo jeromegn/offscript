@@ -174,8 +174,234 @@ pub(crate) fn install(module: &mut WatModule) {
     )));
     replace(module, not_equal);
     truthiness(module);
+    predicates(module);
     if let Some(loose) = module.get_function_mut("loose_equal") {
         loose.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(LOOSE_COMMON))]);
+    }
+}
+
+/// Compact WholeModule predicates matching `unit_predicate`'s fast tag-test
+/// order while preserving `fs_ordinary_callable` / `conformance::instrument`
+/// (`[[IsHTMLDDA]]` and custom `target.rs` `type_of` hooks).
+fn predicates(module: &mut WatModule) {
+    if module.get_function("ToBoolean").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "ToBoolean",
+            &[("$value", T::Anyref)],
+            Some(T::I31Ref),
+            &[],
+            "local.get $value call $cast_ref_to_i32_bool ref.i31",
+        );
+    }
+    if module.get_function("fs_is_immediate").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_is_immediate",
+            &[("$value", T::Anyref), ("$immediate", T::I32)],
+            Some(T::I32),
+            &[],
+            "block $other (result anyref)
+               local.get $value br_on_cast_fail $other anyref (ref i31)
+               i31.get_u local.get $immediate i32.eq return
+             end drop i32.const 0",
+        );
+    }
+    if module.get_function("is_null_or_undefined").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "is_null_or_undefined",
+            &[("$arg", T::Anyref)],
+            Some(T::I32),
+            &[],
+            "local.get $arg ref.is_null if i32.const 1 return end
+             block $heap (result anyref)
+               local.get $arg br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u i32.const 2 i32.eq return
+             end drop i32.const 0",
+        );
+    }
+    if module.get_function("is_boolean").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "is_boolean",
+            &[("$value", T::Anyref)],
+            Some(T::I32),
+            &[],
+            "block $other (result anyref)
+               local.get $value br_on_cast_fail $other anyref (ref i31)
+               i31.get_u i32.const 2 i32.lt_u return
+             end drop i32.const 0",
+        );
+    }
+    if module.get_function("is_string").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "is_string",
+            &[("$value", T::Anyref)],
+            Some(T::I32),
+            &[],
+            "local.get $value ref.test (ref $StaticString) if i32.const 1 return end
+             local.get $value ref.test (ref $String)",
+        );
+    }
+    if module.get_function("fs_loose_nullish").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_loose_nullish",
+            &[("$value", T::Anyref)],
+            Some(T::I32),
+            &[],
+            "local.get $value ref.is_null if i32.const 1 return end
+             block $heap (result anyref)
+               local.get $value br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u i32.const 2 i32.eq return
+             end drop
+             block $not_fn (result anyref)
+               local.get $value br_on_cast_fail $not_fn anyref (ref $Function)
+               call $fs_ordinary_callable i32.eqz
+               if local.get $value i32.const 2 ref.i31 call $loose_equal i31.get_u return end
+               i32.const 0 return
+             end drop i32.const 0",
+        );
+    }
+    if module.get_function("fs_typeof_is_function").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_typeof_is_function",
+            &[("$arg", T::Anyref)],
+            Some(T::I32),
+            &[],
+            "block $other (result anyref)
+               local.get $arg br_on_cast_fail $other anyref (ref $Function)
+               return_call $fs_ordinary_callable
+             end drop i32.const 0",
+        );
+    }
+    if module.get_function("fs_typeof_is_undefined").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_typeof_is_undefined",
+            &[("$arg", T::Anyref)],
+            Some(T::I32),
+            &[],
+            "local.get $arg ref.is_null if i32.const 1 return end
+             local.get $arg ref.test (ref $Object) if i32.const 0 return end
+             block $not_fn (result anyref)
+               local.get $arg br_on_cast_fail $not_fn anyref (ref $Function)
+               call $fs_ordinary_callable i32.eqz return
+             end drop i32.const 0",
+        );
+    }
+    if module.get_function("fs_typeof_is_object").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_typeof_is_object",
+            &[("$arg", T::Anyref)],
+            Some(T::I32),
+            &[],
+            "local.get $arg ref.test (ref $Object) if i32.const 1 return end
+             local.get $arg ref.is_null if i32.const 0 return end
+             block $heap (result anyref)
+               local.get $arg br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u i32.const 2 i32.eq return
+             end drop
+             local.get $arg ref.test (ref $Array) if i32.const 1 return end
+             local.get $arg ref.test (ref $StaticString) if i32.const 0 return end
+             local.get $arg ref.test (ref $String) if i32.const 0 return end
+             local.get $arg ref.test (ref $Number) if i32.const 0 return end
+             local.get $arg ref.test (ref $Function) if i32.const 0 return end
+             local.get $arg call $fs_typeof_kind i32.const 1 i32.eq",
+        );
+    }
+    if module.get_function("fs_typeof_is").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_typeof_is",
+            &[("$arg", T::Anyref), ("$kind", T::I32)],
+            Some(T::I32),
+            &[],
+            "local.get $kind i32.const 5 i32.eq if
+               block $not_fn5 (result anyref)
+                 local.get $arg br_on_cast_fail $not_fn5 anyref (ref $Function)
+                 return_call $fs_ordinary_callable
+               end drop i32.const 0 return
+             end
+             local.get $kind i32.const 4 i32.eq if
+               local.get $arg ref.test (ref $StaticString) if i32.const 1 return end
+               local.get $arg ref.test (ref $String) return
+             end
+             local.get $kind i32.const 1 i32.eq if
+               local.get $arg return_call $fs_typeof_is_object
+             end
+             local.get $kind i32.eqz if
+               local.get $arg return_call $fs_typeof_is_undefined
+             end
+             local.get $kind i32.const 3 i32.eq if local.get $arg ref.test (ref $Number) return end
+             local.get $kind i32.const 2 i32.eq if local.get $arg return_call $is_boolean end
+             local.get $kind i32.const 6 i32.eq if local.get $arg ref.test (ref $Symbol) return end
+             local.get $kind i32.const 7 i32.eq if local.get $arg ref.test (ref $BigInt) return end
+             i32.const 0",
+        );
+    }
+    if module.get_function("fs_typeof_kind").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_typeof_kind",
+            &[("$arg", T::Anyref)],
+            Some(T::I32),
+            &[("$imm", T::I32)],
+            "local.get $arg ref.is_null if i32.const 0 return end
+             block $heap (result anyref)
+               local.get $arg br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u local.tee $imm i32.const 2 i32.lt_u if i32.const 2 return end
+               local.get $imm i32.const 2 i32.eq return
+             end drop
+             local.get $arg ref.test (ref $Object) if i32.const 1 return end
+             local.get $arg ref.test (ref $StaticString) if i32.const 4 return end
+             local.get $arg ref.test (ref $String) if i32.const 4 return end
+             local.get $arg ref.test (ref $Number) if i32.const 3 return end
+             local.get $arg ref.test (ref $Array) if i32.const 1 return end
+             local.get $arg ref.test (ref $Function) if i32.const 5 return end
+             local.get $arg ref.test (ref $Symbol) if i32.const 6 return end
+             local.get $arg ref.test (ref $BigInt) if i32.const 7 return end
+             local.get $arg ref.test (ref $Promise) if i32.const 1 return end
+             local.get $arg ref.test (ref $ArgumentsObject) if i32.const 1 return end
+             local.get $arg ref.test (ref $Generator) if i32.const 1 return end
+             local.get $arg ref.test (ref $AsyncGenerator) if i32.const 1 return end
+             local.get $arg ref.test (ref $GlobalThis) if i32.const 1 return end
+             i32.const 0",
+        );
+    }
+    if module.get_function("fs_loose_equal_literal").is_some() {
+        crate::ecmascript::raw(
+            module,
+            "fs_loose_equal_literal",
+            &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)],
+            Some(T::I32),
+            &[("$lit", T::ref_null("$StaticString"))],
+            "block $not_static (result anyref)
+               local.get $value br_on_cast_fail $not_static anyref (ref $StaticString)
+               local.tee $lit struct.get $StaticString $length local.get $length i32.ne
+               if i32.const 0 return end
+               local.get $lit ref.as_non_null struct.get $StaticString $offset local.get $offset i32.eq
+               local.get $length i32.eqz i32.or
+               if i32.const 1 return end
+               local.get $lit ref.as_non_null struct.get $StaticString $offset local.get $offset local.get $length
+               return_call $fs_memory_equals
+             end drop
+             block $not_str (result anyref)
+               local.get $value br_on_cast_fail $not_str anyref (ref $String)
+               local.get $offset local.get $length return_call $fs_equal_literal
+             end drop
+             local.get $value ref.is_null if i32.const 0 return end
+             local.get $value ref.test (ref i31) if i32.const 0 return end
+             local.get $value ref.test (ref $Number) if i32.const 0 return end
+             local.get $value ref.test (ref $Symbol) if i32.const 0 return end
+             local.get $value ref.test (ref $BigInt) if i32.const 0 return end
+             local.get $value local.get $offset local.get $length call $new_static_string
+             call $loose_equal i31.get_u",
+        );
     }
 }
 
@@ -198,6 +424,8 @@ fn truthiness(module: &mut WatModule) {
              local.get $arg br_on_cast_fail $heap anyref (ref i31)
              i31.get_u i32.const -3 i32.and i32.const 0 i32.ne return
          end drop
+         local.get $arg call $fs_is_small_integer
+         if local.get $arg call $fs_small_integer_value i32.const 0 i32.ne return end
          local.get $arg ref.test (ref $Object) if i32.const 1 return end
          local.get $arg ref.test (ref $Array) if i32.const 1 return end
          local.get $arg ref.test (ref $Function) if i32.const 1 return end
@@ -571,6 +799,15 @@ pub(crate) fn branch_helper(module: &tarnik_ast::WatModule, original: &str) -> O
             .replace("ref.i31 return", "return")
             .replace("return_call $fs_equal_remaining", "call $fs_equal_remaining i31.get_u"))));
         f
+    } else if bare == "strict_equal" {
+        let mut f = WatFunction::new("");
+        f.add_param("$a", &T::Anyref);
+        f.add_param("$b", &T::Anyref);
+        f.add_local_exact("$n", T::F64);
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&LOCAL_EQUAL
+            .replace("ref.i31 return", "return")
+            .replace("return_call $fs_equal_remaining", "call $strict_equal i31.get_u"))));
+        f
     } else if bare.starts_with("fs_local_fs_pair_") || bare.starts_with("fs_local_fs_unboxed_") {
         let original = module.get_function(bare)?;
         if original.results != [T::I31Ref] { return None; }
@@ -596,16 +833,23 @@ pub(crate) fn branch_helper(module: &tarnik_ast::WatModule, original: &str) -> O
         f.set_body(body);
         f
     } else {
-        let op = match bare {
-            "less_than" => "lt", "less_than_or_equal" => "le",
-            "greater_than" => "gt", "greater_than_or_equal" => "ge",
+        let (op, iop) = match bare {
+            "less_than" => ("lt", "lt_s"),
+            "less_than_or_equal" => ("le", "le_s"),
+            "greater_than" => ("gt", "gt_s"),
+            "greater_than_or_equal" => ("ge", "ge_s"),
             _ => return None,
         };
         let mut f = WatFunction::new("");
         f.add_param("$a", &T::Anyref);
         f.add_param("$b", &T::Anyref);
         f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-            "block $slow
+            "local.get $a call $fs_is_small_integer
+             if
+               local.get $b call $fs_is_small_integer
+               if local.get $a call $fs_small_integer_value local.get $b call $fs_small_integer_value i32.{iop} return end
+             end
+             block $slow
                block $a_number (result (ref $Number))
                  local.get $a br_on_cast $a_number anyref (ref $Number) drop br $slow
                end struct.get $Number $value
