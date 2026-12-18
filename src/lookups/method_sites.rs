@@ -49,9 +49,12 @@ pub(super) fn watched_holder(holder: &str, anchor: &str, plan: &str, stale: &str
 }
 
 fn data_slot() -> &'static str {
-    "local.get $holder struct.get $PropertyMap $shape br_on_null $miss
+    "(block $shape_ok (result (ref $PropertyShape))
+       local.get $holder struct.get $PropertyMap $shape br_on_non_null $shape_ok
+       local.get $site i32.const 0 i32.store offset=24 br $miss)
      struct.get $PropertyShape $id
-     local.get $site i32.load offset=28 local.tee $plan i32.const 16 i32.shr_u i32.ne br_if $miss
+     local.get $site i32.load offset=28 local.tee $plan i32.const 16 i32.shr_u i32.ne
+     if local.get $site i32.const 0 i32.store offset=24 br $miss end
      local.get $holder struct.get $PropertyMap $values local.get $plan i32.const 65535 i32.and
      array.get $PropertyValuesArray return"
 }
@@ -105,7 +108,8 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
              local.tee $object struct.get $Object $value
              (block $ordinary (param anyref)
                br_on_null $ordinary
-               ref.test (ref $CollectionTable) br_if $ordinary
+               ref.test (ref $RegExpRecord) br_if $ordinary
+               local.get $object struct.get $Object $value ref.test (ref $CollectionTable) br_if $ordinary
                local.get $object struct.get $Object $value ref.test (ref $WeakCollection) i32.eqz br_if $miss)
              local.get $site i32.load16_s offset=26 local.set $anchor_id
              local.get $site i32.load offset=28 local.set $slot_word
@@ -127,6 +131,94 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
            local.get $target local.get $name local.get $site return_call {general})"
     ))));
     for op in tail("$fs_other_read_site") {
+        f.add_instruction(op);
+    }
+    f
+}
+
+// Compact own and depth-1 watched-prototype method leaf (~34 CLIF ops, only 3
+// WasmGC casts so it stays well under Wasmtime's 50-CLIF-op small-callee
+// inlining limit). Tail-calls `general` (imported or >50 CLIF ops so bottom-up
+// inlining never merges it into this leaf).
+pub(super) fn unit_method_entry(name: &str, general: &str) -> WatFunction {
+    let mut f = reader(name);
+    for (local, ty) in [
+        ("$holder", T::r#ref("$Object")),
+        ("$plan", T::I32),
+        ("$anchor_id", T::I32),
+    ] {
+        f.add_local_exact(local, ty);
+    }
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "(block $miss
+           (block $obj (result (ref $Object))
+             local.get $target br_on_cast $obj anyref (ref $Object) drop br $miss)
+           local.tee $holder struct.get $Object $value
+           (block $ordinary (param anyref)
+             br_on_null $ordinary
+             ref.test (ref $RegExpRecord) i32.eqz br_if $miss)
+           local.get $holder struct.get $PropertyMap $shape br_on_null $miss
+           struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get $site i32.load16_u offset=24 i32.ne br_if $miss
+           local.get $site i32.load16_s offset=26 local.set $anchor_id
+           local.get $site i32.load offset=28 local.set $plan
+           (block $held (result (ref $Object))
+             (block $anchor (result (ref $Object))
+               local.get $holder local.get $anchor_id i32.eqz br_if $held
+               struct.get $Object $own_prototype
+               br_on_cast $anchor anyref (ref $Object) drop br $miss)
+             local.tee $holder struct.get $PropertyMap $identity i32.const 536870911 i32.and
+             local.get $anchor_id i32.ne br_if $miss
+             local.get $plan i32.const 7 i32.shr_u global.get $fs_watch_epoch i32.ne
+             if
+               local.get $site i32.const 0 i32.store offset=24
+               local.get $site i32.const 0 i32.store offset=8
+               br $miss
+             end
+             local.get $plan i32.const 64 i32.and br_if $miss
+             local.get $holder)
+           struct.get $PropertyMap $values local.get $plan i32.const 63 i32.and
+           array.get $PropertyValuesArray return)",
+    )));
+    for op in tail(general) {
+        f.add_instruction(op);
+    }
+    f
+}
+
+// Fast Array/String method leaf (~35 CLIF ops, <= 3 WasmGC struct checks by
+// using the typed `(ref null $Object)` globals `$global_array_prototype` and
+// `$global_string_prototype`), staying under Wasmtime's small-callee limit.
+pub(super) fn unit_array_method_entry(name: &str, general: &str) -> WatFunction {
+    let mut f = reader(name);
+    for (local, ty) in [
+        ("$holder", T::r#ref("$Object")),
+        ("$array", T::r#ref("$Array")),
+        ("$plan", T::I32),
+    ] {
+        f.add_local_exact(local, ty);
+    }
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $miss
+           (block $held (result (ref $Object))
+             (block $array_case (result (ref $Array))
+               local.get $target br_on_cast $array_case anyref (ref $Array) drop
+               local.get $site i32.load offset=24 i32.const 131069 i32.ne br_if $miss
+               local.get $target ref.test (ref $String)
+               local.get $target ref.test (ref $StaticString) i32.or i32.eqz br_if $miss
+               global.get $global_string_prototype br_on_null $miss br $held)
+             local.tee $array struct.get $Array $properties ref.is_null i32.eqz br_if $miss
+             local.get $site i32.load offset=24 i32.const 131070 i32.ne br_if $miss
+             global.get $global_array_prototype br_on_null $miss local.set $holder
+             (block $proto_eq (result (ref null eq))
+               local.get $array struct.get $Array $own_prototype
+               br_on_cast $proto_eq anyref (ref null eq) drop br $miss)
+             local.get $holder ref.eq i32.eqz br_if $miss
+             local.get $holder)
+           local.set $holder {slot})",
+        slot = data_slot(),
+    ))));
+    for op in tail(general) {
         f.add_instruction(op);
     }
     f
@@ -293,7 +385,10 @@ pub(crate) fn interpreter_read(fallback: &str) -> String {
          local.get $pc i32.const 0 i32.store offset=13 br $miss");
     format!("block $property_done block $miss
         (block $plain (result (ref $Object)) local.get $acc br_on_cast $plain anyref (ref $Object) drop br $miss)
-        local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+        local.tee $prop_object struct.get $Object $value
+        (block $ordinary (param anyref)
+          br_on_null $ordinary
+          ref.test (ref $RegExpRecord) i32.eqz br_if $miss)
         local.get $prop_object struct.get $PropertyMap $shape br_on_null $miss
         struct.get $PropertyShape $id i32.const 1 i32.add
         local.get $pc i32.load16_u offset=29 i32.ne br_if $miss
@@ -356,7 +451,10 @@ pub(crate) fn inline_loop_calls(module: &mut WatModule) {
                     "local.get $fs_method_plan", "br $miss");
                 let proof = format!("(block $obj (result (ref $Object)) {target}
                     br_on_cast $obj anyref (ref $Object) drop br $miss)
-                    local.tee $fs_method_holder struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                    local.tee $fs_method_holder struct.get $Object $value
+                    (block $ordinary (param anyref)
+                      br_on_null $ordinary
+                      ref.test (ref $RegExpRecord) i32.eqz br_if $miss)
                     local.get $fs_method_holder struct.get $PropertyMap $shape br_on_null $miss
                     struct.get $PropertyShape $id i32.const 1 i32.add {site} i32.load16_u offset=24 i32.ne br_if $miss
                     {site} i32.load offset=28 local.set $fs_method_plan

@@ -22979,6 +22979,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_regexp_constructor: anyref = null;
         static mut fs_regexp_exec: anyref = null;
         static mut fs_regexp_string_iterator_prototype: anyref = null;
+        static mut fs_regexp_shape: Nullable<PropertyShape> = null;
+        static mut fs_regexp_prototype_shape: Nullable<PropertyShape> = null;
         // RegExp protector: the cells of %RegExp.prototype%'s exec, flags
         // and flag getters (fs_regexp_protect), each at its index in the
         // prototype's entries with its original value and getter. While they
@@ -23970,14 +23972,40 @@ pub fn generate_module() -> WatModule {
             return hits;
         }
 
+        fn fs_get_regexp_shape() -> Nullable<PropertyShape> {
+            let cached: Nullable<PropertyShape> = fs_regexp_shape;
+            if !ref_test!(cached, null) { return cached; }
+            if !fs_compact_properties_enabled || ref_test!(fs_empty_property_shape, null) { return null; }
+            let shape: Nullable<PropertyShape> = fs_property_transition_flags(
+                fs_empty_property_shape as PropertyShape,
+                data!("lastIndex"),
+                PROPERTY_WRITABLE,
+            );
+            fs_regexp_shape = shape;
+            return shape;
+        }
+
         // RegExpAlloc with %RegExp.prototype%, followed by the initialized
         // slots: the own lastIndex data property is writable only.
-        // A RegExp object: an entries-form map whose first entry is the own
-        // lastIndex (fs_regexp_last_index_cell, fs_regexp_fast_bits), built
-        // directly rather than by materializing an empty compact map and
-        // inserting the key (regular expression literals make one per
-        // evaluation).
+        // Uses a shared 1-property compact shape so inline method ICs and
+        // RegExp intrinsics can validate the layout in one shape pointer test.
         fn fs_regexp_from_record(record: anyref) -> Object {
+            let shape: Nullable<PropertyShape> = fs_get_regexp_shape();
+            if !ref_test!(shape, null) {
+                let values: PropertyValuesArray = [null; 1];
+                values[0] = new_number(0.0);
+                return Object {
+                    key_filter: 0,
+                    entries: fs_empty_property_entries,
+                    size: 1,
+                    interner: null,
+                    identity: 0,
+                    shape: shape,
+                    values: values,
+                    own_prototype: fs_regexp_prototype,
+                    value: record,
+                };
+            }
             let object: Object = create_object();
             object.own_prototype = fs_regexp_prototype;
             object.value = record;
@@ -24002,16 +24030,39 @@ pub fn generate_module() -> WatModule {
             // is lastIndex needs just the pinned exec cell, not the flag
             // getters that fs_regexp_fast_bits also checks.
             let own: PropertyMap = object;
-            if own.size == 1 && ref_test!(own.shape, null) && ref_test!(object.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
-                if (object.own_prototype as Object) == (fs_regexp_prototype as Object) {
-                    if fs_regexp_pinned_cell_intact(0) { return 1; }
+            let own_shape: Nullable<PropertyShape> = own.shape;
+            if !ref_test!(own_shape, null) {
+                let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                if !ref_test!(fast_shape, null) && (own_shape as PropertyShape) == (fast_shape as PropertyShape) {
+                    if ref_test!(object.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
+                        if (object.own_prototype as Object) == (fs_regexp_prototype as Object) {
+                            if fs_regexp_pinned_cell_intact(0) { return 1; }
+                        }
+                    }
                 }
+                if fs_compact_slot(own, data!("exec")) >= 0 { return 0; }
+            } else {
+                if own.size == 1 && ref_test!(object.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
+                    if (object.own_prototype as Object) == (fs_regexp_prototype as Object) {
+                        if fs_regexp_pinned_cell_intact(0) { return 1; }
+                    }
+                }
+                if !ref_test!(propertymap_get(object, data!("exec")), null) { return 0; }
             }
-            if !ref_test!(propertymap_get(object, data!("exec")), null) { return 0; }
             if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return 0; }
             let prototype: Object = object.own_prototype as Object;
             let intrinsic: Object = fs_regexp_prototype as Object;
             if !(prototype == intrinsic) { return 0; }
+            if !ref_test!(prototype.shape, null) {
+                let proto_map: PropertyMap = prototype;
+                let slot: i32 = fs_compact_slot(proto_map, data!("exec"));
+                if slot < 0 { return 0; }
+                if (fs_shape_flags(prototype.shape as PropertyShape, slot) & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+                let proto_values: PropertyValuesArray = prototype.values;
+                let found_val: anyref = proto_values[slot];
+                if !ref_test!(found_val, Function) || !ref_test!(fs_regexp_exec, Function) { return 0; }
+                return (found_val as Function) == (fs_regexp_exec as Function);
+            }
             let property: Nullable<Property> = propertymap_get(prototype, data!("exec"));
             if ref_test!(property, null) { return 0; }
             let found: Property = property as Property;
@@ -24382,6 +24433,17 @@ pub fn generate_module() -> WatModule {
         // RegExpAlloc's own lastIndex property for a constructed receiver.
         fn fs_regexp_alloc(object: anyref) {
             let target: Object = object as Object;
+            if target.size == 0 && !ref_test!(target.shape, null) {
+                let shape: Nullable<PropertyShape> = fs_get_regexp_shape();
+                if !ref_test!(shape, null) {
+                    let values: PropertyValuesArray = [null; 1];
+                    target.values = values;
+                    target.shape = shape;
+                    target.size = 1;
+                    if (target.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
+                    return;
+                }
+            }
             fs_materialize_propertymap(target);
             propertymap_set(target, data!("lastIndex"), Property { value: null, flags: PROPERTY_WRITABLE, key: 0 });
         }
@@ -24605,16 +24667,51 @@ pub fn generate_module() -> WatModule {
 
         // Get(R, "lastIndex") of a RegExp.
         fn fs_regexp_last_index(regexp: anyref) -> anyref {
+            let obj: Object = regexp as Object;
+            let shape: Nullable<PropertyShape> = obj.shape;
+            if !ref_test!(shape, null) {
+                let current_shape: PropertyShape = shape as PropertyShape;
+                let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                if !ref_test!(fast_shape, null) && current_shape == (fast_shape as PropertyShape) {
+                    let values: PropertyValuesArray = obj.values;
+                    return values[0];
+                }
+                let slot: i32 = fs_compact_slot(obj, data!("lastIndex"));
+                if slot >= 0 && (fs_shape_flags(current_shape, slot) & 24) == 0 {
+                    let values: PropertyValuesArray = obj.values;
+                    return values[slot];
+                }
+            }
             let cell: Nullable<Property> = fs_regexp_last_index_cell(regexp);
             if ref_test!(cell, null) { return get_property_value(regexp, data!("lastIndex")); }
             return (cell as Property).value;
+        }
+
+        fn fs_regexp_last_index_writable(regexp: anyref) -> i32 {
+            let obj: Object = regexp as Object;
+            let shape: Nullable<PropertyShape> = obj.shape;
+            if !ref_test!(shape, null) {
+                let current_shape: PropertyShape = shape as PropertyShape;
+                let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                if !ref_test!(fast_shape, null) && current_shape == (fast_shape as PropertyShape) {
+                    return 1;
+                }
+                let slot: i32 = fs_compact_slot(obj, data!("lastIndex"));
+                if slot >= 0 {
+                    return (fs_shape_flags(current_shape, slot) & 25) == PROPERTY_WRITABLE;
+                }
+                return 0;
+            }
+            let cell: Nullable<Property> = fs_regexp_last_index_cell(regexp);
+            if ref_test!(cell, null) { return 0; }
+            return ((cell as Property).flags & 25) == PROPERTY_WRITABLE;
         }
 
         // Set(R, "lastIndex", value, true). lastIndex is a nonconfigurable
         // own data property of every RegExp, so only writability can fail.
         // Storing +0 over +0 is skipped: it is unobservable.
         fn fs_regexp_set_last_index(regexp: anyref, value: f64) {
-            fs_regexp_set_last_index_cell(regexp as Object, fs_regexp_last_index_cell(regexp), value);
+            fs_regexp_set_last_index_cell(regexp as Object, null, value);
         }
 
         // RegExpBuiltinExec(R, S). The caller has checked R's [[RegExpMatcher]].
@@ -24629,10 +24726,7 @@ pub fn generate_module() -> WatModule {
         // Return the matched record and, when requested, publish its capture
         // pointer. Global and sticky runs always need the match end.
         fn fs_regexp_builtin_run_record(obj: Object, record: RegExpRecord, text: anyref, need_captures: i32) -> Nullable<RegExpRecord> {
-            let cell: Nullable<Property> = fs_regexp_last_index_cell(obj);
-            let last_val: anyref = null;
-            if ref_test!(cell, null) { last_val = get_property_value(obj, data!("lastIndex")); }
-            else { last_val = (cell as Property).value; }
+            let last_val: anyref = fs_regexp_last_index(obj);
             let numeric: i32 = ref_test!(last_val, Number);
             let last_index: f64 = 0.0;
             if !numeric {
@@ -24656,14 +24750,12 @@ pub fn generate_module() -> WatModule {
                     if num >= SAFE_INTEGER { last_index = SAFE_INTEGER; }
                     else { last_index = trunc!(num); }
                 }
-            } else {
-                cell = fs_regexp_last_index_cell(obj);
             }
             let length: i32 = 0;
             if ref_test!(text, String) { length = (text as String).length; }
             else { length = (text as StaticString).length; }
             if last_index > (length as f64) {
-                fs_regexp_set_last_index_cell(obj, cell, 0.0);
+                fs_regexp_set_last_index_cell(obj, null, 0.0);
                 return null;
             }
             let start: i32 = last_index as i32;
@@ -24677,21 +24769,56 @@ pub fn generate_module() -> WatModule {
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             if found < 0 { found = fs_regex_run_again(record, found, units, start, sticky); }
             if found == 0 {
-                fs_regexp_set_last_index_cell(obj, cell, 0.0);
+                fs_regexp_set_last_index_cell(obj, null, 0.0);
                 return null;
             }
             let caps: i32 = fs_regex_engine_captures();
             fs_regex_captures_pointer = caps;
-            fs_regexp_set_last_index_cell(obj, cell, fs_regex_memory::<i32>[caps + 4] as f64);
+            fs_regexp_set_last_index_cell(obj, null, fs_regex_memory::<i32>[caps + 4] as f64);
             return record;
         }
 
         fn fs_regexp_set_last_index_cell(obj: Object, cell: Nullable<Property>, value: f64) {
-            if ref_test!(cell, null) {
+            let shape: Nullable<PropertyShape> = obj.shape;
+            if !ref_test!(shape, null) {
+                let current_shape: PropertyShape = shape as PropertyShape;
+                let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                if !ref_test!(fast_shape, null) && current_shape == (fast_shape as PropertyShape) {
+                    let values: PropertyValuesArray = obj.values;
+                    if value == 0.0 {
+                        let current: anyref = values[0];
+                        if ref_test!(current, Number) {
+                            let held: f64 = (current as Number).value;
+                            if held == 0.0 && 1.0 / held > 0.0 { return; }
+                        }
+                    }
+                    values[0] = new_number(value);
+                    return;
+                }
+                let slot: i32 = fs_compact_slot(obj, data!("lastIndex"));
+                if slot >= 0 && (fs_shape_flags(current_shape, slot) & 24) == 0 {
+                    if (fs_shape_flags(current_shape, slot) & PROPERTY_WRITABLE) == 0 {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'lastIndex'")));
+                    }
+                    let values: PropertyValuesArray = obj.values;
+                    if value == 0.0 {
+                        let current: anyref = values[slot];
+                        if ref_test!(current, Number) {
+                            let held: f64 = (current as Number).value;
+                            if held == 0.0 && 1.0 / held > 0.0 { return; }
+                        }
+                    }
+                    values[slot] = new_number(value);
+                    return;
+                }
+            }
+            let resolved: Nullable<Property> = cell;
+            if ref_test!(resolved, null) { resolved = fs_regexp_last_index_cell(obj); }
+            if ref_test!(resolved, null) {
                 set_property_value(obj, data!("lastIndex"), new_number(value));
                 return;
             }
-            let property: Property = cell as Property;
+            let property: Property = resolved as Property;
             if (property.flags & PROPERTY_WRITABLE) == 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'lastIndex'")));
             }
@@ -24803,6 +24930,26 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_regexp_set_last_index_value(regexp: anyref, value: anyref) {
+            let obj: Object = regexp as Object;
+            let shape: Nullable<PropertyShape> = obj.shape;
+            if !ref_test!(shape, null) {
+                let current_shape: PropertyShape = shape as PropertyShape;
+                let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                if !ref_test!(fast_shape, null) && current_shape == (fast_shape as PropertyShape) {
+                    let values: PropertyValuesArray = obj.values;
+                    values[0] = value;
+                    return;
+                }
+                let slot: i32 = fs_compact_slot(obj, data!("lastIndex"));
+                if slot >= 0 && (fs_shape_flags(current_shape, slot) & 24) == 0 {
+                    if (fs_shape_flags(current_shape, slot) & PROPERTY_WRITABLE) == 0 {
+                        fs_regex_type_error(create_string_from_array("Cannot assign to read only property 'lastIndex'"));
+                    }
+                    let values: PropertyValuesArray = obj.values;
+                    values[slot] = value;
+                    return;
+                }
+            }
             let cell: Nullable<Property> = fs_regexp_last_index_cell(regexp);
             if ref_test!(cell, null) {
                 set_property_value(regexp, data!("lastIndex"), value);
@@ -24922,13 +25069,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(raw, String) {
                         if !ref_test!(raw, StaticString) { text = ToString(raw); }
                     }
-                    let builtin: i32 = 0;
-                    if obj.size == 1 && ref_test!(obj.shape, null) && ref_test!(obj.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
-                        if (obj.own_prototype as Object) == (fs_regexp_prototype as Object) {
-                            if fs_regexp_pinned_cell_intact(0) { builtin = 1; }
-                        }
-                    }
-                    if builtin == 0 { builtin = fs_regexp_exec_is_builtin(this); }
+                    let builtin: i32 = fs_regexp_exec_is_builtin(this);
                     if builtin != 0 {
                         // ToString may have reinitialized the receiver via compile().
                         let record: RegExpRecord = obj.value as RegExpRecord;
@@ -24946,18 +25087,7 @@ pub fn generate_module() -> WatModule {
                             if ref_test!(class, I32Array) {
                                 // Non-global, non-sticky exec ignores ToLength's result.
                                 // A Number makes this conversion unobservable.
-                                let last_is_num: i32 = 0;
-                                if ref_test!(obj.shape, null) && obj.size > 0 {
-                                    let entries: PropertyEntriesArray = obj.entries;
-                                    let first: Nullable<Property> = entries[0];
-                                    if !ref_test!(first, null) {
-                                        if (first as Property).key == data!("lastIndex") {
-                                            last_is_num = ref_test!((first as Property).value, Number);
-                                        }
-                                    }
-                                }
-                                if last_is_num == 0 { last_is_num = ref_test!(fs_regexp_last_index(this), Number); }
-                                if last_is_num != 0 {
+                                if ref_test!(fs_regexp_last_index(this), Number) {
                                     let found: i32 = fs_regex_ascii_scan(text, class as I32Array, 1);
                                     if found >= 0 { return new_boolean(found != 0); }
                                 }
@@ -25193,13 +25323,10 @@ pub fn generate_module() -> WatModule {
                 // below succeeds and the last restores the previous value,
                 // and the builtin exec starts at 0: one run from 0, without
                 // a match array or lastIndex writes.
-                let cell: Nullable<Property> = fs_regexp_last_index_cell(this);
-                if !ref_test!(cell, null) {
-                    if ((cell as Property).flags & PROPERTY_WRITABLE) != 0 {
-                        let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
-                        if fs_regex_run(record, text, 0, (bits & 128) != 0) == 0 { return new_number(-1 as f64); }
-                        return new_number(fs_regex_capture(0) as f64);
-                    }
+                if fs_regexp_last_index_writable(this) != 0 {
+                    let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
+                    if fs_regex_run(record, text, 0, (bits & 128) != 0) == 0 { return new_number(-1 as f64); }
+                    return new_number(fs_regex_capture(0) as f64);
                 }
             }
             let previous: anyref = get_property_value(this, data!("lastIndex"));
@@ -25928,18 +26055,48 @@ pub fn generate_module() -> WatModule {
         }
 
         // Pin the protector's cells once %RegExp.prototype% is installed.
-        // Any unexpected layout leaves the protector off.
+        // Keeps %RegExp.prototype% compact so fs_record_read_layout records
+        // watched prototype hits for RegExp method calls. Any unexpected
+        // layout leaves the protector off.
         fn fs_regexp_protect(prototype: Object) {
             fs_regexp_protector = 0;
+            fs_regexp_prototype_shape = null;
             let map: PropertyMap = prototype;
-            // This protector retains mutable descriptor identities. Materialize
-            // this intrinsic's map once when those records are requested.
-            fs_materialize_propertymap(map);
-            let entries: PropertyEntriesArray = map.entries;
-            let cells: AnyrefArray = [null; 10];
             let values: AnyrefArray = [null; 10];
             let getters: AnyrefArray = [null; 10];
             let indices: I32Array = [0; 10];
+            if !ref_test!(map.shape, null) {
+                let shape: PropertyShape = map.shape as PropertyShape;
+                let map_values: PropertyValuesArray = map.values;
+                let k: i32 = 0;
+                while k < 10 {
+                    let slot: i32 = fs_compact_slot(map, fs_regexp_pinned_key(k));
+                    if slot < 0 { return; }
+                    let flags: i32 = fs_shape_flags(shape, slot);
+                    let val: anyref = map_values[slot];
+                    indices[k] = slot;
+                    values[k] = val;
+                    if k == 0 {
+                        if (flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 || !ref_test!(val, Function) { return; }
+                    } else {
+                        if (flags & PROPERTY_IS_GETTER) == 0 || !ref_test!(val, AccessorMethod) { return; }
+                        let getter: Nullable<Function> = (val as AccessorMethod).get;
+                        if ref_test!(getter, null) { return; }
+                        getters[k] = getter;
+                    }
+                    k += 1;
+                }
+                if indices[0] != 1 { return; }
+                fs_regexp_pinned_cells = null;
+                fs_regexp_pinned_values = values;
+                fs_regexp_pinned_getters = getters;
+                fs_regexp_pinned_indices = indices;
+                fs_regexp_prototype_shape = shape;
+                fs_regexp_protector = 1;
+                return;
+            }
+            let entries: PropertyEntriesArray = map.entries;
+            let cells: AnyrefArray = [null; 10];
             let k: i32 = 0;
             while k < 10 {
                 let key: i32 = fs_regexp_pinned_key(k);
@@ -25979,6 +26136,30 @@ pub fn generate_module() -> WatModule {
         fn fs_regexp_prototype_intact() -> i32 {
             if fs_regexp_protector == 0 { return 0; }
             let map: PropertyMap = (fs_regexp_prototype as Object);
+            let pinned_shape: Nullable<PropertyShape> = fs_regexp_prototype_shape;
+            if !ref_test!(pinned_shape, null) {
+                if ref_test!(map.shape, null) { return 0; }
+                if !((map.shape as PropertyShape) == (pinned_shape as PropertyShape)) { return 0; }
+                let map_values: PropertyValuesArray = map.values;
+                let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
+                let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
+                let indices: I32Array = fs_regexp_pinned_indices as I32Array;
+                let exec_val: anyref = map_values[indices[0]];
+                if !ref_test!(exec_val, Function) { return 0; }
+                if !((exec_val as Function) == (values[0] as Function)) { return 0; }
+                let k: i32 = 1;
+                while k < 10 {
+                    let value: anyref = map_values[indices[k]];
+                    if !ref_test!(value, AccessorMethod) { return 0; }
+                    let accessor: AccessorMethod = value as AccessorMethod;
+                    if !(accessor == (values[k] as AccessorMethod)) { return 0; }
+                    let getter: Nullable<Function> = accessor.get;
+                    if ref_test!(getter, null) { return 0; }
+                    if !((getter as Function) == (getters[k] as Function)) { return 0; }
+                    k += 1;
+                }
+                return 1;
+            }
             if !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
             let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
@@ -26018,6 +26199,26 @@ pub fn generate_module() -> WatModule {
         fn fs_regexp_pinned_cell_intact(k: i32) -> i32 {
             if fs_regexp_protector == 0 { return 0; }
             let map: PropertyMap = (fs_regexp_prototype as Object);
+            let pinned_shape: Nullable<PropertyShape> = fs_regexp_prototype_shape;
+            if !ref_test!(pinned_shape, null) {
+                if ref_test!(map.shape, null) { return 0; }
+                if !((map.shape as PropertyShape) == (pinned_shape as PropertyShape)) { return 0; }
+                let map_values: PropertyValuesArray = map.values;
+                let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
+                let indices: I32Array = fs_regexp_pinned_indices as I32Array;
+                let value: anyref = map_values[indices[k]];
+                if k == 0 {
+                    if !ref_test!(value, Function) { return 0; }
+                    return (value as Function) == (values[0] as Function);
+                }
+                if !ref_test!(value, AccessorMethod) { return 0; }
+                let accessor: AccessorMethod = value as AccessorMethod;
+                if !(accessor == (values[k] as AccessorMethod)) { return 0; }
+                let getter: Nullable<Function> = accessor.get;
+                if ref_test!(getter, null) { return 0; }
+                let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
+                return (getter as Function) == (getters[k] as Function);
+            }
             if !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
             let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
@@ -26053,7 +26254,15 @@ pub fn generate_module() -> WatModule {
             if ref_test!(record, null) { return -1; }
             let object: Object = value as Object;
             let map: PropertyMap = object;
-            if map.size != 1 || !ref_test!(map.shape, null) { return -1; }
+            if map.size != 1 { return -1; }
+            let shape: Nullable<PropertyShape> = map.shape;
+            if !ref_test!(shape, null) {
+                let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                if ref_test!(fast_shape, null) || !((shape as PropertyShape) == (fast_shape as PropertyShape)) {
+                    let keys: I32Array = (shape as PropertyShape).keys;
+                    if keys[0] != data!("lastIndex") { return -1; }
+                }
+            }
             if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return -1; }
             if !((object.own_prototype as Object) == (fs_regexp_prototype as Object)) { return -1; }
             if fs_regexp_prototype_intact() == 0 { return -1; }
@@ -26075,7 +26284,7 @@ pub fn generate_module() -> WatModule {
         // The index of %RegExp.prototype%'s constructor entry, or -1.
         fn fs_regexp_constructor_position(prototype: Object) -> i32 {
             let own: PropertyMap = prototype;
-            if !ref_test!(own.shape, null) { return -1; }
+            if !ref_test!(own.shape, null) { return fs_compact_slot(own, data!("constructor")); }
             let own_entries: PropertyEntriesArray = own.entries;
             let index: i32 = 0;
             while index < own.size {
@@ -26137,9 +26346,16 @@ pub fn generate_module() -> WatModule {
             }
             let index: i32 = fs_regexp_constructor_position(prototype);
             if index < 0 { return; }
-            let own_entries: PropertyEntriesArray = prototype.entries;
-            let cell: anyref = own_entries[index];
-            fs_regexp_constructor_cell = cell;
+            if !ref_test!(prototype.shape, null) {
+                if (fs_shape_flags(prototype.shape as PropertyShape, index) & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return; }
+                let own_values: PropertyValuesArray = prototype.values;
+                if !fs_regex_is_same(own_values[index], constructor) { return; }
+                fs_regexp_constructor_cell = null;
+            } else {
+                let own_entries: PropertyEntriesArray = prototype.entries;
+                let cell: anyref = own_entries[index];
+                fs_regexp_constructor_cell = cell;
+            }
             fs_regexp_constructor_index = index;
             fs_regexp_symbol_maps = maps;
             fs_regexp_symbol_entries = entries;
@@ -26220,8 +26436,16 @@ pub fn generate_module() -> WatModule {
             if fs_regexp_own_symbols(regexp as Object) { return 0; }
             if fs_regexp_symbol_intact(5) == 0 || fs_regexp_symbol_intact(0) == 0 { return 0; }
             let map: PropertyMap = fs_regexp_prototype as Object;
-            if !ref_test!(map.shape, null) { return 0; }
+            let pinned_shape: Nullable<PropertyShape> = fs_regexp_prototype_shape;
             let index: i32 = fs_regexp_constructor_index;
+            if !ref_test!(pinned_shape, null) {
+                if ref_test!(map.shape, null) { return 0; }
+                if !((map.shape as PropertyShape) == (pinned_shape as PropertyShape)) { return 0; }
+                if index >= map.size { return 0; }
+                let map_values: PropertyValuesArray = map.values;
+                return fs_regex_is_same(map_values[index], fs_regexp_constructor);
+            }
+            if !ref_test!(map.shape, null) { return 0; }
             if index >= map.size { return 0; }
             let entries: PropertyEntriesArray = map.entries;
             let entry: Nullable<Property> = entries[index];
