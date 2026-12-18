@@ -1005,7 +1005,7 @@ fn compile_whole(
                         translator.module_constants.clear();
                         let before = translator.translated_functions.len();
                         let result = crate::oxc_module::translate(translator, &module.source, &module.key, lowered.len())
-                            .map(|facts| lowered.push(Lowered::new(translator, before, facts)))
+                            .map(|facts| lowered.push(Lowered::new(translator, before, facts, &module.source)))
                             .map_err(|error| anyhow::anyhow!("{}: {error}", module.key));
                         translator.module_vars.clear();
                         // A bundle's keys are relative to its entry's
@@ -1063,17 +1063,175 @@ fn compile_whole(
     })
 }
 
+/// Top-level binding facts without the module-wide `names == 1` filter,
+/// used with per-function `$Scope` shadowing analysis in `place_sites`.
+#[derive(Default)]
+struct TopBindingFacts {
+    all_constants: Vec<String>,
+    all_settled: Vec<String>,
+    private_mutable_vars: Vec<String>,
+    blocked_names: std::collections::HashSet<String>,
+}
+
+fn analyze_top_bindings(source: &str) -> TopBindingFacts {
+    #[derive(Default)]
+    struct NestedWrites {
+        depth: u32,
+        references: std::collections::HashSet<oxc_syntax::reference::ReferenceId>,
+    }
+    impl<'a> Visit<'a> for NestedWrites {
+        fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            self.depth += 1;
+            walk::walk_function(self, function, flags);
+            self.depth -= 1;
+        }
+        fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+            self.depth += 1;
+            walk::walk_arrow_function_expression(self, arrow);
+            self.depth -= 1;
+        }
+        fn visit_class(&mut self, class: &Class<'a>) {
+            self.depth += 1;
+            walk::walk_class(self, class);
+            self.depth -= 1;
+        }
+        fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+            if self.depth > 0 {
+                self.references.extend(identifier.reference_id.get());
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct SimpleWrites(std::collections::HashSet<oxc_syntax::reference::ReferenceId>);
+    impl<'a> Visit<'a> for SimpleWrites {
+        fn visit_assignment_expression(&mut self, expr: &AssignmentExpression<'a>) {
+            if let AssignmentTarget::AssignmentTargetIdentifier(id) = &expr.left {
+                self.0.extend(id.reference_id.get());
+            }
+            walk::walk_assignment_expression(self, expr);
+        }
+        fn visit_update_expression(&mut self, expr: &UpdateExpression<'a>) {
+            if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &expr.argument {
+                self.0.extend(id.reference_id.get());
+            }
+            walk::walk_update_expression(self, expr);
+        }
+    }
+
+    let arena = oxc_allocator::Allocator::default();
+    let context = crate::early_errors::Context::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
+        .with_options(crate::early_errors::options(context))
+        .parse();
+    if !parsed.diagnostics.is_empty() {
+        return TopBindingFacts::default();
+    }
+    let checked = crate::early_errors::semantics(context).build(&parsed.program);
+    if !checked.diagnostics.is_empty() {
+        return TopBindingFacts::default();
+    }
+    let scoping = checked.semantic.scoping();
+    let catalog = crate::function_catalog::FunctionCatalog::build(source, &parsed.program, scoping);
+    if catalog.functions.iter().any(|f| f.direct_eval) {
+        return TopBindingFacts::default();
+    }
+    let mut out = TopBindingFacts::default();
+    for id in catalog.class_inner_names() {
+        out.blocked_names.insert(catalog.name(id).to_owned());
+    }
+    for binding in &catalog.bindings {
+        if binding.scope != 0
+            && catalog
+                .scopes
+                .get(binding.scope as usize)
+                .is_some_and(|s| s.function == 0)
+        {
+            out.blocked_names.insert(catalog.name(binding.name).to_owned());
+        }
+    }
+    let mut nested = NestedWrites::default();
+    nested.visit_program(&parsed.program);
+    let mut simple_writes = SimpleWrites::default();
+    simple_writes.visit_program(&parsed.program);
+
+    let exported_locals: std::collections::HashSet<&str> = parsed
+        .module_record
+        .local_export_entries
+        .iter()
+        .filter_map(|entry| match &entry.local_name {
+            oxc_syntax::module_record::ExportLocalName::Name(n) => Some(n.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut top_var_symbols = std::collections::HashSet::new();
+    for stmt in &parsed.program.body {
+        if let Statement::VariableDeclaration(decl) = stmt
+            && decl.kind == VariableDeclarationKind::Var
+        {
+            for d in &decl.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &d.id
+                    && let Some(sym) = id.symbol_id.get()
+                {
+                    top_var_symbols.insert(sym);
+                }
+            }
+        }
+    }
+
+    for symbol in scoping.symbol_ids() {
+        let Some(binding) = catalog.bindings.get(symbol.index()) else { continue };
+        if binding.scope != 0 {
+            continue;
+        }
+        let name = scoping.symbol_name(symbol);
+        if out.blocked_names.contains(name) {
+            continue;
+        }
+        let flags = scoping.symbol_flags(symbol);
+        if flags.is_import() {
+            continue;
+        }
+        let writes: Vec<_> = scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .copied()
+            .filter(|&id| scoping.get_reference(id).is_write())
+            .collect();
+        if writes.is_empty()
+            && !flags.is_function_scoped_declaration()
+            && scoping.symbol_redeclarations(symbol).is_empty()
+        {
+            out.all_constants.push(name.to_owned());
+        } else if writes.iter().all(|id| !nested.references.contains(id)) {
+            out.all_settled.push(name.to_owned());
+        } else if top_var_symbols.contains(&symbol)
+            && !exported_locals.contains(name)
+            && scoping.symbol_redeclarations(symbol).is_empty()
+            && writes.iter().all(|id| simple_writes.0.contains(id))
+        {
+            out.private_mutable_vars.push(name.to_owned());
+        }
+    }
+    out
+}
+
 /// A module of a whole program as lowered (`compile_whole`): its functions,
 /// its never-written top-level bindings' keys
 /// (`WasmTranslator::module_constants`), its facts and their names' keys.
 struct Lowered {
     functions: Vec<String>,
+    top_fn: Option<String>,
     constants: std::collections::BTreeSet<i32>,
+    all_constants: std::collections::BTreeSet<i32>,
     facts: crate::oxc_module::ModuleFacts,
     /// The keys of its imports' local names, as `facts.imports`.
     imports: Vec<i32>,
+    unblocked_imports: std::collections::BTreeSet<i32>,
     /// The keys of `facts.settled`.
     settled: Vec<i32>,
+    all_settled: std::collections::BTreeSet<i32>,
+    private_mutable_vars: std::collections::BTreeSet<i32>,
     /// The keys of `facts.aliases`' bindings, with their built-ins.
     aliases: Vec<(i32, &'static str)>,
     /// The keys of `facts.top_settled`.
@@ -1081,21 +1239,72 @@ struct Lowered {
 }
 
 impl Lowered {
-    fn new(translator: &mut jawsm::WasmTranslator, before: usize, facts: crate::oxc_module::ModuleFacts) -> Self {
+    fn new(
+        translator: &mut jawsm::WasmTranslator,
+        before: usize,
+        facts: crate::oxc_module::ModuleFacts,
+        source: &str,
+    ) -> Self {
+        use tarnik_ast::WatInstruction as W;
+        let top_fn = translator.function_stack.last().and_then(|init| {
+            let body = init.body.borrow();
+            let tail = &body[body.len().saturating_sub(32)..];
+            let gen_pos = tail.iter().rposition(|w| {
+                matches!(
+                    w,
+                    W::Call(c) if c == "$fs_generator_function" || c == "$fs_async_generator_function"
+                )
+            })?;
+            tail[..gen_pos].iter().rev().find_map(|w| match w {
+                W::RefFunc(name) => Some(name.trim_start_matches('$').to_owned()),
+                _ => None,
+            })
+        });
+        let top_facts = analyze_top_bindings(source);
+        let existing_module_vars: std::collections::BTreeSet<i32> =
+            translator.module_vars.keys().copied().collect();
+        let constants = std::mem::take(&mut translator.module_constants);
         let mut key = |name: &str| {
             let symbol = translator.interner.get_or_intern(name);
             translator.add_identifier_symbol(symbol)
         };
-        let imports = facts.imports.iter().map(|import| key(&import.local)).collect();
+        let imports: Vec<i32> = facts.imports.iter().map(|import| key(&import.local)).collect();
+        let unblocked_imports = facts
+            .imports
+            .iter()
+            .zip(&imports)
+            .filter(|(imp, _)| !top_facts.blocked_names.contains(&imp.local))
+            .map(|(_, &k)| k)
+            .collect();
         let settled = facts.settled.iter().map(|name| key(name)).collect();
         let aliases = facts.aliases.iter().map(|(name, builtin)| (key(name), *builtin)).collect();
         let top_settled = facts.top_settled.iter().map(|name| key(name)).collect();
+        let mut all_constants = constants.clone();
+        for name in &top_facts.all_constants {
+            all_constants.insert(key(name));
+        }
+        let mut all_settled: std::collections::BTreeSet<i32> =
+            facts.settled.iter().map(|name| key(name)).collect();
+        for name in &top_facts.all_settled {
+            all_settled.insert(key(name));
+        }
+        let private_mutable_vars = top_facts
+            .private_mutable_vars
+            .iter()
+            .map(|name| key(name))
+            .filter(|k| !existing_module_vars.contains(k))
+            .collect();
         Self {
             functions: translator.translated_functions[before..].to_vec(),
-            constants: std::mem::take(&mut translator.module_constants),
+            top_fn,
+            constants,
+            all_constants,
             facts,
             imports,
+            unblocked_imports,
             settled,
+            all_settled,
+            private_mutable_vars,
             aliases,
             top_settled,
         }
@@ -1107,11 +1316,17 @@ impl Lowered {
 #[derive(Default)]
 struct Placement {
     functions: Vec<String>,
+    top_fn: Option<String>,
     constants: std::collections::BTreeSet<i32>,
+    all_constants: std::collections::BTreeSet<i32>,
     imports: std::collections::BTreeSet<i32>,
     settled: std::collections::BTreeSet<i32>,
+    all_settled: std::collections::BTreeSet<i32>,
     import_constants: std::collections::BTreeSet<i32>,
+    all_import_constants: std::collections::BTreeSet<i32>,
     import_settled: std::collections::BTreeSet<i32>,
+    all_import_settled: std::collections::BTreeSet<i32>,
+    private_mutable_vars: std::collections::BTreeSet<i32>,
 }
 
 std::thread_local! {
@@ -1148,6 +1363,408 @@ pub(crate) fn take_calls() -> Option<ModuleCalls> {
     CALLS.with(|pending| pending.borrow_mut().take())
 }
 
+fn collect_ref_funcs(list: &[tarnik_ast::WatInstruction], out: &mut Vec<String>) {
+    use tarnik_ast::WatInstruction as W;
+    for w in list {
+        if let W::RefFunc(name) = w {
+            out.push(name.trim_start_matches('$').to_owned());
+        }
+        crate::late_cleanup::for_each_list(w, |child| collect_ref_funcs(child, out));
+    }
+}
+
+fn key_from_insn(
+    w: &tarnik_ast::WatInstruction,
+    const_i32: &std::collections::BTreeMap<String, i32>,
+) -> Option<i32> {
+    use tarnik_ast::WatInstruction as W;
+    match w {
+        W::I32Const(n) => Some(*n),
+        W::GlobalGet(g) => const_i32.get(g.as_str()).copied(),
+        _ => None,
+    }
+}
+
+fn scan_declared_scope_keys(
+    list: &[tarnik_ast::WatInstruction],
+    const_i32: &std::collections::BTreeMap<String, i32>,
+    keys: &mut std::collections::BTreeSet<i32>,
+    opaque: &mut bool,
+) {
+    use tarnik_ast::WatInstruction as W;
+    for (i, w) in list.iter().enumerate() {
+        match w {
+            W::RefI31 if i > 0 => {
+                if let W::I32Const(packed) = list[i - 1]
+                    && packed >= 0
+                {
+                    keys.insert(packed >> 5);
+                }
+            }
+            W::GlobalGet(g) if g.starts_with("$fs_binding_metadata_") => {
+                let rest = &g["$fs_binding_metadata_".len()..];
+                if let Some((k_str, _)) = rest.split_once('_')
+                    && let Ok(k) = k_str.parse::<i32>()
+                {
+                    keys.insert(k);
+                }
+            }
+            W::Call(c)
+                if matches!(
+                    c.as_str(),
+                    "$declare_variable"
+                        | "$fs_declare_binding"
+                        | "$fs_predeclare_lexical"
+                        | "$fs_predeclare_local_lexical"
+                        | "$fs_predeclare_parameter"
+                        | "$fs_declare_body_var"
+                ) =>
+            {
+                let mut found = false;
+                for prev in &list[i.saturating_sub(6)..i] {
+                    if let Some(k) = key_from_insn(prev, const_i32)
+                        && k > 0
+                    {
+                        keys.insert(k);
+                        found = true;
+                    }
+                }
+                if !found {
+                    *opaque = true;
+                }
+            }
+            W::Identifier(raw) if raw.contains("declare_variable") || raw.contains("fs_declare") => {
+                *opaque = true;
+            }
+            _ => {}
+        }
+        crate::late_cleanup::for_each_list(w, |child| {
+            scan_declared_scope_keys(child, const_i32, keys, opaque);
+        });
+    }
+}
+
+fn is_pure_val_1(w: &tarnik_ast::WatInstruction) -> bool {
+    use tarnik_ast::WatInstruction as W;
+    matches!(w, W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_))
+}
+
+fn is_pure_val_slice(slice: &[tarnik_ast::WatInstruction]) -> bool {
+    use tarnik_ast::WatInstruction as W;
+    match slice {
+        [w] => is_pure_val_1(w),
+        [W::LocalGet(_) | W::GlobalGet(_) | W::F64Const(_) | W::I32Const(_), W::RefI31] => true,
+        [W::LocalGet(_) | W::GlobalGet(_) | W::F64Const(_) | W::I32Const(_), W::Call(c)] => {
+            matches!(c.as_str(), "$fs_box_number" | "$new_number")
+        }
+        _ => false,
+    }
+}
+
+fn list_mentions_var_call(
+    list: &[tarnik_ast::WatInstruction],
+    target_key: i32,
+    const_i32: &std::collections::BTreeMap<String, i32>,
+) -> bool {
+    use tarnik_ast::WatInstruction as W;
+    for (i, w) in list.iter().enumerate() {
+        if let W::Call(c) = w
+            && matches!(
+                c.as_str(),
+                "$get_variable"
+                    | "$get_variable_for_typeof"
+                    | "$fs_resolve_binding"
+                    | "$fs_get_binding_reference"
+                    | "$fs_put_binding_reference"
+                    | "$fs_delete_identifier"
+            )
+        {
+            for prev in &list[i.saturating_sub(5)..i] {
+                if key_from_insn(prev, const_i32) == Some(target_key) {
+                    return true;
+                }
+            }
+        }
+        let mut nested = false;
+        crate::late_cleanup::for_each_list(w, |child| {
+            nested |= list_mentions_var_call(child, target_key, const_i32);
+        });
+        if nested {
+            return true;
+        }
+    }
+    false
+}
+
+/// Pre-scan `list` to verify every single instruction touching `target_key`
+/// matches our exact direct-Wasm-global rewrite patterns.
+fn prescan_direct_var(
+    list: &[tarnik_ast::WatInstruction],
+    target_key: i32,
+    is_top: bool,
+    const_i32: &std::collections::BTreeMap<String, i32>,
+    saw_inner_use: &mut bool,
+) -> bool {
+    use tarnik_ast::WatInstruction as W;
+    for (i, w) in list.iter().enumerate() {
+        match w {
+            W::Call(c)
+                if matches!(
+                    c.as_str(),
+                    "$get_variable"
+                        | "$get_variable_for_typeof"
+                        | "$fs_resolve_binding"
+                        | "$fs_get_binding_reference"
+                ) =>
+            {
+                let hits_key = i >= 1 && key_from_insn(&list[i - 1], const_i32) == Some(target_key);
+                if hits_key {
+                    if i < 2 || !matches!(list[i - 2], W::LocalGet(_) | W::GlobalGet(_)) {
+                        return false;
+                    }
+                    if !is_top {
+                        *saw_inner_use = true;
+                    }
+                }
+            }
+            W::Call(c) if c == "$fs_put_binding_reference" => {
+                let window_start = i.saturating_sub(4);
+                let hit_at = (window_start..i)
+                    .rev()
+                    .find(|&at| key_from_insn(&list[at], const_i32) == Some(target_key));
+                if let Some(at) = hit_at {
+                    if at < 1
+                        || !matches!(list[at - 1], W::LocalGet(_))
+                        || !is_pure_val_slice(&list[at + 1..i])
+                    {
+                        return false;
+                    }
+                    if !is_top {
+                        *saw_inner_use = true;
+                    }
+                }
+            }
+            W::Call(c) if c == "$declare_variable" || c == "$fs_declare_binding" => {
+                let mentions = list[i.saturating_sub(7)..i].iter().any(|prev| match prev {
+                    W::I32Const(n) => *n == target_key || (*n >= 0 && (*n >> 5) == target_key),
+                    W::GlobalGet(g) => {
+                        const_i32.get(g.as_str()) == Some(&target_key)
+                            || g.strip_prefix("$fs_binding_metadata_")
+                                .and_then(|r| r.split_once('_'))
+                                .and_then(|(k, _)| k.parse::<i32>().ok())
+                                == Some(target_key)
+                    }
+                    _ => false,
+                });
+                if mentions {
+                    if !is_top {
+                        return false;
+                    }
+                    // Top-level `var` declaration: accept either VAR_WITHOUT_INITIALIZER (flags == 4)
+                    // or initialized `var` (flags == 0) with a pure 1-or-2-insn value.
+                    let meta_len = if c == "$declare_variable" {
+                        0
+                    } else if i >= 2 && matches!(list[i - 1], W::RefI31) {
+                        2
+                    } else {
+                        1
+                    };
+                    let Some(flags_idx) = i.checked_sub(1 + meta_len) else { return false };
+                    let Some(flags) = key_from_insn(&list[flags_idx], const_i32) else {
+                        return false;
+                    };
+                    if flags == 4 {
+                        // VAR_WITHOUT_INITIALIZER: value is ref.null any, global already starts null.
+                    } else if flags == 0 {
+                        let key_at = (flags_idx.saturating_sub(3)..flags_idx)
+                            .rev()
+                            .find(|&at| key_from_insn(&list[at], const_i32) == Some(target_key));
+                        let Some(at) = key_at else { return false };
+                        if !is_pure_val_slice(&list[at + 1..flags_idx]) {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+            }
+            W::Call(c)
+                if matches!(
+                    c.as_str(),
+                    "$fs_predeclare_lexical"
+                        | "$fs_predeclare_local_lexical"
+                        | "$fs_predeclare_parameter"
+                        | "$fs_declare_body_var"
+                        | "$fs_delete_identifier"
+                ) =>
+            {
+                if list[i.saturating_sub(5)..i]
+                    .iter()
+                    .any(|prev| key_from_insn(prev, const_i32) == Some(target_key))
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        let mut ok = true;
+        crate::late_cleanup::for_each_list(w, |child| {
+            if ok && !prescan_direct_var(child, target_key, is_top, const_i32, saw_inner_use) {
+                ok = false;
+            }
+        });
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn rewrite_direct_var(
+    list: &mut Vec<tarnik_ast::WatInstruction>,
+    target_key: i32,
+    global_name: &str,
+    is_top: bool,
+    const_i32: &std::collections::BTreeMap<String, i32>,
+) {
+    use tarnik_ast::WatInstruction as W;
+    let mut out = Vec::with_capacity(list.len());
+    for mut instruction in std::mem::take(list) {
+        crate::late_cleanup::for_each_list(&mut instruction, |child| {
+            rewrite_direct_var(child, target_key, global_name, is_top, const_i32);
+        });
+        match &instruction {
+            W::Call(c) if c == "$get_variable" || c == "$get_variable_for_typeof" => {
+                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key) {
+                    out.pop();
+                    out.pop();
+                    out.push(W::global_get(global_name));
+                    continue;
+                }
+            }
+            W::Call(c) if c == "$fs_resolve_binding" => {
+                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key) {
+                    out.pop();
+                    out.pop();
+                    out.push(W::global_get("$global_scope"));
+                    continue;
+                }
+            }
+            W::Call(c) if c == "$fs_get_binding_reference" => {
+                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key) {
+                    out.pop();
+                    out.pop();
+                    out.push(W::global_get(global_name));
+                    continue;
+                }
+            }
+            W::Call(c) if c == "$fs_put_binding_reference" => {
+                let start = out.len().saturating_sub(3);
+                let hit_at = (start..out.len())
+                    .rev()
+                    .find(|&at| key_from_insn(&out[at], const_i32) == Some(target_key));
+                if let Some(at) = hit_at
+                    && at >= 1
+                    && is_pure_val_slice(&out[at + 1..])
+                {
+                    let val_ops: Vec<W> = out.drain(at + 1..).collect();
+                    out.pop(); // key
+                    out.pop(); // local.get $reference
+                    out.extend(val_ops);
+                    out.push(W::global_set(global_name));
+                    continue;
+                }
+            }
+            W::Call(c) if is_top && (c == "$declare_variable" || c == "$fs_declare_binding") => {
+                let meta_len = if c == "$declare_variable" {
+                    0
+                } else if matches!(out.last(), Some(W::RefI31)) {
+                    2
+                } else {
+                    1
+                };
+                if let Some(flags_idx) = out.len().checked_sub(1 + meta_len)
+                    && key_from_insn(&out[flags_idx], const_i32) == Some(0)
+                {
+                    let key_at = (flags_idx.saturating_sub(3)..flags_idx)
+                        .rev()
+                        .find(|&at| key_from_insn(&out[at], const_i32) == Some(target_key));
+                    if let Some(at) = key_at
+                        && is_pure_val_slice(&out[at + 1..flags_idx])
+                    {
+                        let val_ops = out[at + 1..flags_idx].to_vec();
+                        out.push(instruction);
+                        out.extend(val_ops);
+                        out.push(W::global_set(global_name));
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push(instruction);
+    }
+    *list = out;
+}
+
+const MAX_INLINE_ESM_READS: usize = 450;
+
+fn inline_esm_constant_reads(
+    list: &mut Vec<tarnik_ast::WatInstruction>,
+    const_i32: &std::collections::BTreeMap<String, i32>,
+    sites_used: &mut usize,
+    label_id: &mut usize,
+) {
+    use tarnik_ast::WatInstruction as W;
+    let mut out = Vec::with_capacity(list.len());
+    for mut instruction in std::mem::take(list) {
+        crate::late_cleanup::for_each_list(&mut instruction, |child| {
+            inline_esm_constant_reads(child, const_i32, sites_used, label_id);
+        });
+        if *sites_used < MAX_INLINE_ESM_READS
+            && let W::Call(callee) = &instruction
+        {
+            if callee.starts_with(crate::module_sites::CONSTANT_PREFIX)
+                && out.len() >= 3
+                && let W::LocalGet(sc) = &out[out.len() - 3]
+                && let Some(k) = key_from_insn(&out[out.len() - 2], const_i32)
+                && let W::I32Const(cell) = out[out.len() - 1]
+            {
+                let sc = sc.to_string();
+                out.truncate(out.len() - 3);
+                *sites_used += 1;
+                *label_id += 1;
+                let id = *label_id;
+                out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                    "block $fs_mc_{id} (result anyref)
+                       global.get {callee}_value br_on_non_null $fs_mc_{id}
+                       local.get {sc} i32.const {k} i32.const {cell} call {callee}
+                     end"
+                ))));
+                continue;
+            }
+            if callee.starts_with(crate::module_sites::VAR_PREFIX)
+                && let Some(var_global) = callee.strip_suffix("_read")
+                && out.len() >= 2
+                && let W::LocalGet(sc) = &out[out.len() - 2]
+                && let Some(k) = key_from_insn(&out[out.len() - 1], const_i32)
+            {
+                let sc = sc.to_string();
+                out.truncate(out.len() - 2);
+                *sites_used += 1;
+                out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                    "global.get {var_global}_hit
+                     if (result anyref) global.get {var_global}
+                     else local.get {sc} i32.const {k} call {callee} end"
+                ))));
+                continue;
+            }
+        }
+        out.push(instruction);
+    }
+    *list = out;
+}
+
 /// At the point a unit places its module's variable sites (after the
 /// binding and numeric passes, before the call lowering moves bodies):
 /// the cells of each module of the whole program `compile_whole` is
@@ -1158,22 +1775,336 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
     let Some(placements) = PLACEMENTS.with(|pending| pending.borrow_mut().take()) else { return Ok(()) };
     let start = module.data_offset.checked_add(3).context("module variable site alignment overflow")? & !3;
     let mut next = start;
+    let const_i32 = crate::scope_storage::constants(module);
+    let all_defined: Vec<String> = module.functions().into_iter().map(|f| f.name.to_string()).collect();
+    let mut inline_read_sites = 0usize;
+
     for (index, placement) in placements.iter().enumerate() {
         let mut functions = placement.functions.clone();
+        let own_set: std::collections::HashSet<&str> = placement.functions.iter().map(String::as_str).collect();
         if !typed.is_empty() {
-            let own: std::collections::HashSet<&str> = placement.functions.iter().map(String::as_str).collect();
-            functions.extend(typed.iter()
-                .filter(|(function, _, _)| own.contains(function.trim_start_matches('$')))
-                .map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
+            functions.extend(
+                typed
+                    .iter()
+                    .filter(|(function, _, _)| own_set.contains(function.trim_start_matches('$')))
+                    .map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()),
+            );
         }
-        next = crate::module_sites::place_names(module, &functions, next, &crate::module_sites::Sites {
-            namespace: Some(index),
-            constants: Some(&placement.constants),
-            imports: Some(&placement.imports),
-            settled: Some(&placement.settled),
-            import_constants: Some(&placement.import_constants),
-            import_settled: Some(&placement.import_settled),
-        }, false)?;
+
+        // Identify the module's top-level generator wrapper & step function, plus
+        // any derived continuations or inner generator callbacks.
+        let mut top_set = std::collections::HashSet::<String>::new();
+        let mut top_async = false;
+        if let Some(top) = &placement.top_fn {
+            top_set.insert(top.clone());
+            if let Some(f) = module.get_function(top) {
+                let mut refs = Vec::new();
+                collect_ref_funcs(&f.body.borrow(), &mut refs);
+                for r in refs {
+                    top_set.insert(r);
+                }
+            }
+            for def in &all_defined {
+                if !top_set.contains(def)
+                    && crate::wasm_names::derived_base(def).is_some_and(|b| top_set.contains(b))
+                {
+                    top_set.insert(def.clone());
+                    top_async = true;
+                }
+            }
+        }
+
+        let mut all_m_funcs: Vec<String> = top_set.iter().cloned().collect();
+        for f in &functions {
+            if !top_set.contains(f) {
+                all_m_funcs.push(f.clone());
+            }
+        }
+        // Include inner generator step functions and async continuations.
+        let base_inner: std::collections::HashSet<String> = functions
+            .iter()
+            .filter(|f| !top_set.contains(*f))
+            .cloned()
+            .collect();
+        for def in &all_defined {
+            if !top_set.contains(def)
+                && !base_inner.contains(def)
+                && crate::wasm_names::derived_base(def).is_some_and(|b| base_inner.contains(b))
+            {
+                all_m_funcs.push(def.clone());
+                if !functions.contains(def) {
+                    functions.push(def.clone());
+                }
+            }
+        }
+        let mut idx_scan = 0;
+        while idx_scan < all_m_funcs.len() {
+            let cur = all_m_funcs[idx_scan].clone();
+            idx_scan += 1;
+            if top_set.contains(&cur) {
+                continue;
+            }
+            if let Some(func) = module.get_function(&cur) {
+                let mut refs = Vec::new();
+                collect_ref_funcs(&func.body.borrow(), &mut refs);
+                for r in refs {
+                    if !top_set.contains(&r)
+                        && !all_m_funcs.contains(&r)
+                        && r.starts_with("generator_")
+                    {
+                        all_m_funcs.push(r.clone());
+                        if !functions.contains(&r) {
+                            functions.push(r);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Build lexical parent map (`RefFunc` in parent -> child) and per-function
+        // `$Scope` declared keys across module `index`.
+        let m_set: std::collections::HashSet<&str> = all_m_funcs.iter().map(String::as_str).collect();
+        let mut parent_of = std::collections::HashMap::<String, String>::new();
+        for p in &all_m_funcs {
+            if let Some(func) = module.get_function(p) {
+                let mut refs = Vec::new();
+                collect_ref_funcs(&func.body.borrow(), &mut refs);
+                for child in refs {
+                    if child != *p && m_set.contains(child.as_str()) && !top_set.contains(&child) {
+                        parent_of.entry(child).or_insert_with(|| p.clone());
+                    }
+                }
+            }
+        }
+        for (orig, entry, _) in typed {
+            let orig_b = orig.trim_start_matches('$');
+            let entry_b = entry.trim_start_matches('$');
+            if m_set.contains(orig_b) {
+                parent_of.insert(entry_b.to_owned(), orig_b.to_owned());
+            }
+        }
+        for f in &all_m_funcs {
+            if !top_set.contains(f)
+                && let Some(base) = crate::wasm_names::derived_base(f)
+                && base != f
+                && m_set.contains(base)
+            {
+                parent_of.entry(f.clone()).or_insert_with(|| base.to_owned());
+            }
+        }
+
+        let mut declared_map =
+            std::collections::HashMap::<String, (std::collections::BTreeSet<i32>, bool)>::new();
+        for f in &all_m_funcs {
+            if top_set.contains(f) {
+                continue;
+            }
+            if let Some(func) = module.get_function(f) {
+                let mut keys = std::collections::BTreeSet::new();
+                let mut opaque = false;
+                scan_declared_scope_keys(&func.body.borrow(), &const_i32, &mut keys, &mut opaque);
+                declared_map.insert(f.clone(), (keys, opaque));
+            }
+        }
+
+        let shadowed_for = |f: &str| -> Option<std::collections::BTreeSet<i32>> {
+            if top_set.contains(f) || top_set.is_empty() {
+                return None;
+            }
+            let mut acc = std::collections::BTreeSet::new();
+            let mut cur = f;
+            for _ in 0..32 {
+                let (keys, opaque) = declared_map.get(cur)?;
+                if *opaque {
+                    return None;
+                }
+                acc.extend(keys.iter().copied());
+                let parent = parent_of.get(cur)?;
+                if top_set.contains(parent) {
+                    return Some(acc);
+                }
+                cur = parent;
+            }
+            None
+        };
+
+        let mut shadowed_cache =
+            std::collections::HashMap::<String, Option<std::collections::BTreeSet<i32>>>::new();
+        for f in &all_m_funcs {
+            if !top_set.contains(f) {
+                shadowed_cache.insert(f.clone(), shadowed_for(f));
+            }
+        }
+
+        // Promote unexported top-level mutable `var` bindings (e.g. Preact's VNode
+        // counter `++u`) to direct Wasm globals when 100% of reads/writes across the
+        // module are verified unshadowed and match direct global load/store shapes.
+        if !top_set.is_empty() && !top_async && !placement.private_mutable_vars.is_empty() {
+            for &var_key in &placement.private_mutable_vars {
+                let mut eligible = true;
+                let mut saw_inner = false;
+                for f in &all_m_funcs {
+                    let Some(func) = module.get_function(f) else {
+                        eligible = false;
+                        break;
+                    };
+                    let is_top = top_set.contains(f);
+                    if !is_top {
+                        match shadowed_cache.get(f).and_then(Option::as_ref) {
+                            Some(sh) if !sh.contains(&var_key) => {}
+                            _ => {
+                                if list_mentions_var_call(&func.body.borrow(), var_key, &const_i32)
+                                {
+                                    eligible = false;
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    if !prescan_direct_var(
+                        &func.body.borrow(),
+                        var_key,
+                        is_top,
+                        &const_i32,
+                        &mut saw_inner,
+                    ) {
+                        eligible = false;
+                        break;
+                    }
+                }
+                if eligible && saw_inner {
+                    let global_name = format!("$fs_esm_var_m{index}_{var_key}");
+                    module.globals.insert(
+                        global_name.as_str().into(),
+                        tarnik_ast::Global {
+                            name: global_name.as_str().into(),
+                            ty: tarnik_ast::WasmType::Anyref,
+                            mutable: true,
+                            init: vec![tarnik_ast::WatInstruction::ref_null_any()],
+                        },
+                    );
+                    for f in &all_m_funcs {
+                        let is_top = top_set.contains(f);
+                        if !is_top
+                            && !shadowed_cache
+                                .get(f)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|sh| !sh.contains(&var_key))
+                        {
+                            continue;
+                        }
+                        if let Some(func) = module.get_function_mut(f) {
+                            rewrite_direct_var(
+                                &mut func.body.borrow_mut(),
+                                var_key,
+                                &global_name,
+                                is_top,
+                                &const_i32,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Partition `functions` into:
+        // 1. conservative (top-level or unknown/opaque parent),
+        // 2. completely unshadowed inner functions (batched in one call),
+        // 3. partially shadowed inner functions (filtered per function).
+        let mut conservative_fns = Vec::new();
+        let mut unshadowed_fns = Vec::new();
+        let mut partial_fns = Vec::new();
+        for f in &functions {
+            match shadowed_cache.get(f).and_then(Option::as_ref) {
+                None => conservative_fns.push(f.clone()),
+                Some(sh) if sh.is_empty() => unshadowed_fns.push(f.clone()),
+                Some(sh) => partial_fns.push((f.clone(), sh.clone())),
+            }
+        }
+
+        if !conservative_fns.is_empty() {
+            next = crate::module_sites::place_names(
+                module,
+                &conservative_fns,
+                next,
+                &crate::module_sites::Sites {
+                    namespace: Some(index),
+                    constants: Some(&placement.constants),
+                    imports: Some(&placement.imports),
+                    settled: Some(&placement.settled),
+                    import_constants: Some(&placement.import_constants),
+                    import_settled: Some(&placement.import_settled),
+                },
+                false,
+            )?;
+        }
+        if !unshadowed_fns.is_empty() {
+            next = crate::module_sites::place_names(
+                module,
+                &unshadowed_fns,
+                next,
+                &crate::module_sites::Sites {
+                    namespace: Some(index),
+                    constants: Some(&placement.all_constants),
+                    imports: Some(&placement.imports),
+                    settled: Some(&placement.all_settled),
+                    import_constants: Some(&placement.all_import_constants),
+                    import_settled: Some(&placement.all_import_settled),
+                },
+                false,
+            )?;
+        }
+        for (f, sh) in partial_fns {
+            let filter = |base: &std::collections::BTreeSet<i32>,
+                          all: &std::collections::BTreeSet<i32>| {
+                all.iter()
+                    .copied()
+                    .filter(|k| base.contains(k) || !sh.contains(k))
+                    .collect::<std::collections::BTreeSet<i32>>()
+            };
+            let c = filter(&placement.constants, &placement.all_constants);
+            let imp = placement
+                .imports
+                .iter()
+                .copied()
+                .filter(|k| !sh.contains(k))
+                .collect::<std::collections::BTreeSet<i32>>();
+            let s = filter(&placement.settled, &placement.all_settled);
+            let ic = filter(&placement.import_constants, &placement.all_import_constants);
+            let is = filter(&placement.import_settled, &placement.all_import_settled);
+            next = crate::module_sites::place_names(
+                module,
+                std::slice::from_ref(&f),
+                next,
+                &crate::module_sites::Sites {
+                    namespace: Some(index),
+                    constants: Some(&c),
+                    imports: Some(&imp),
+                    settled: Some(&s),
+                    import_constants: Some(&ic),
+                    import_settled: Some(&is),
+                },
+                false,
+            )?;
+        }
+
+        // Inline `global.get + br_on_non_null` fast hits (+7 B, 0 locals) on
+        // `$fs_module_constant_*` and `$fs_module_var_*_read` in inner functions.
+        for f in &functions {
+            if top_set.contains(f) || inline_read_sites >= MAX_INLINE_ESM_READS {
+                continue;
+            }
+            if let Some(func) = module.get_function_mut(f) {
+                let mut label_id = 0usize;
+                inline_esm_constant_reads(
+                    &mut func.body.borrow_mut(),
+                    &const_i32,
+                    &mut inline_read_sites,
+                    &mut label_id,
+                );
+            }
+        }
     }
     module.data_offset = next;
     Ok(())
@@ -1306,13 +2237,16 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
     let mut calls = ModuleCalls::default();
     for (module, own) in lowered.iter().enumerate() {
         let (mut constants, mut settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let (mut all_constants, mut all_settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
         let mut imports = Vec::new();
         for (import, &key) in own.facts.imports.iter().zip(&own.imports) {
             let Some(exporter) = target(module, import.request) else { continue };
+            let unblocked = own.unblocked_imports.contains(&key);
             // A namespace import binding holds its module's one namespace
             // object once linked.
             let Some(name) = &import.name else {
                 if import.unique { constants.insert(key); }
+                if import.unique || unblocked { all_constants.insert(key); }
                 continue;
             };
             let resolution = resolve(exporter, name, &lowered, &target, &mut Vec::new(), &mut memo);
@@ -1323,13 +2257,18 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
             {
                 imports.push((key, defining, local.clone()));
             }
-            if !import.unique {
-                continue;
-            }
-            match resolution {
-                Resolution::Found(_, _, Stability::Constant) => { constants.insert(key); }
-                Resolution::Found(defining, _, Stability::Settled) if evaluated[defining] => { settled.insert(key); }
-                _ => {}
+            if import.unique || unblocked {
+                match resolution {
+                    Resolution::Found(_, _, Stability::Constant) => {
+                        if import.unique { constants.insert(key); }
+                        all_constants.insert(key);
+                    }
+                    Resolution::Found(defining, _, Stability::Settled) if evaluated[defining] => {
+                        if import.unique { settled.insert(key); }
+                        all_settled.insert(key);
+                    }
+                    _ => {}
+                }
             }
         }
         let index = u32::try_from(module).unwrap_or(u32::MAX);
@@ -1339,16 +2278,48 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
         let mut stable = own.constants.clone();
         stable.extend(own.top_settled.iter().copied());
         calls.stable.push(stable);
-        cached.push((constants, settled));
+        cached.push((constants, settled, all_constants, all_settled));
     }
-    let placements = lowered.into_iter().zip(cached).zip(evaluated).map(|((own, (import_constants, import_settled)), evaluated)| Placement {
-        functions: own.functions,
-        constants: own.constants,
-        imports: own.imports.into_iter().collect(),
-        settled: if evaluated { own.settled.into_iter().collect() } else { Default::default() },
-        import_constants,
-        import_settled,
-    }).collect();
+    let placements = lowered
+        .into_iter()
+        .zip(cached)
+        .zip(evaluated)
+        .map(
+            |(
+                (
+                    own,
+                    (
+                        import_constants,
+                        import_settled,
+                        all_import_constants,
+                        all_import_settled,
+                    ),
+                ),
+                evaluated,
+            )| Placement {
+                functions: own.functions,
+                top_fn: own.top_fn,
+                constants: own.constants,
+                all_constants: own.all_constants,
+                imports: own.imports.into_iter().collect(),
+                settled: if evaluated {
+                    own.settled.into_iter().collect()
+                } else {
+                    Default::default()
+                },
+                all_settled: if evaluated {
+                    own.all_settled
+                } else {
+                    Default::default()
+                },
+                import_constants,
+                all_import_constants,
+                import_settled,
+                all_import_settled,
+                private_mutable_vars: own.private_mutable_vars,
+            },
+        )
+        .collect();
     (placements, calls)
 }
 

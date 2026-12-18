@@ -53,6 +53,7 @@ pub(crate) struct Stats {
     pub invariant_locals: usize,
     pub invariant_sites: usize,
     pub receiver_reads: usize,
+    pub inline_guards: usize,
 }
 
 const FUNCTION_AT: &str = "fs_new_function_at";
@@ -550,17 +551,18 @@ pub(crate) fn check_markers(module: &WatModule) -> Result<()> {
 
 /// Called after truthiness cleanup, when a direct test is a canonical
 /// comparison followed by i31.get_u and a (possibly negated) branch.
-fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<String>) {
+fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<String>, whole: bool) {
     let mut fused = false;
     let mut at = 0;
     while at < list.len() {
-        for_each_list(&list[at], |child| branch_comparisons(child, used));
+        for_each_list(&list[at], |child| branch_comparisons(child, used, whole));
         if matches!(list[at], W::I31GetU) && at > 0 {
             let branch = at + 1 + usize::from(matches!(list.get(at + 1), Some(W::I32Eqz)));
             if matches!(list.get(branch), Some(W::BrIf(_) | W::If { .. }))
                 && let W::Call(name) = &list[at - 1]
                 && (matches!(name.as_str(), "$fs_local_strict_equal" | "$less_than" | "$less_than_or_equal"
                     | "$greater_than" | "$greater_than_or_equal")
+                    || (whole && name == "$strict_equal")
                     || ((name.starts_with("$fs_local_fs_unboxed_") || name.starts_with("$fs_local_fs_pair_"))
                         && comparison(name).is_some()))
             {
@@ -573,6 +575,386 @@ fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<S
         at += 1;
     }
     if fused { list.retain(|w| !matches!(w, W::Nop)); }
+}
+
+const MAX_MODULE_LOOP_GUARDS: usize = 320;
+const MAX_MODULE_FLAT_GUARDS: usize = 200;
+const MAX_FUNC_LOOP_GUARDS: usize = 64;
+const MAX_FUNC_FLAT_GUARDS: usize = 40;
+const GUARD_TMP: &str = "$fs_guard_tmp";
+const GUARD_LIT: &str = "$fs_guard_lit";
+
+#[derive(Default)]
+struct GuardBudget {
+    loop_sites: usize,
+    flat_sites: usize,
+}
+
+struct GuardContext<'a, 'f, 't> {
+    operands: &'a Operands<'f, 't>,
+    budget: &'a mut GuardBudget,
+    linked: bool,
+    fn_insns: usize,
+    fn_loop_sites: usize,
+    fn_flat_sites: usize,
+    gid: usize,
+    used_tmp: bool,
+    used_lit: bool,
+    has_typeof_fn: bool,
+    has_local_typeof_fn: bool,
+    has_stock_ordinary_callable: bool,
+    has_string_type: bool,
+    has_array_type: bool,
+    count: usize,
+}
+
+fn body_has_i32_const(list: &[W], target: i32) -> bool {
+    list.iter().any(|w| {
+        if matches!(w, W::I32Const(n) if *n == target) {
+            return true;
+        }
+        let mut hit = false;
+        for_each_list(w, |child| hit |= body_has_i32_const(child, target));
+        hit
+    })
+}
+
+fn instruction_count(list: &[W]) -> usize {
+    let mut n = list.len();
+    for w in list {
+        for_each_list(w, |child| n += instruction_count(child));
+    }
+    n
+}
+
+fn is_program_function(name: &str, program: Option<&std::collections::BTreeSet<String>>) -> bool {
+    if name.starts_with("fs_local_")
+        || name.starts_with("fs_call_scalar")
+        || name.starts_with("fs_unit_")
+        || name.starts_with("fs_branch_")
+        || name == FUNCTION_AT
+    {
+        return false;
+    }
+    let Some(set) = program else {
+        return true;
+    };
+    if set.is_empty() {
+        return false;
+    }
+    let mut base = name;
+    for tag in ["_split", "_nested"] {
+        if let Some((head, tail)) = base.rsplit_once(tag)
+            && !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit())
+        {
+            base = head;
+        }
+    }
+    base = base.strip_prefix("fs_wide_body_").unwrap_or(base);
+    set.contains(base)
+        || crate::wasm_names::derived_base(base).is_some_and(|derived| set.contains(derived))
+}
+
+impl GuardContext<'_, '_, '_> {
+    fn take_anyref_operand(&mut self, out: &mut Vec<W>) -> String {
+        if let Some(W::LocalGet(local)) = out.last()
+            && self.operands.type_of(&W::LocalGet(local.clone())) == Some(&WasmType::Anyref)
+        {
+            let Some(W::LocalGet(local)) = out.pop() else { unreachable!() };
+            return local.to_string();
+        }
+        out.push(W::local_set(GUARD_TMP));
+        self.used_tmp = true;
+        GUARD_TMP.to_owned()
+    }
+
+    fn allow_expand(&mut self, in_loop: bool) -> bool {
+        // Keep medium Whole callers below Wasmtime's 2,000-value Cranelift
+        // helper-inlining sum threshold (`spec_inline::MAX_CALLER_INSNS = 560`).
+        let (min_loop, min_flat) = if self.linked {
+            (81, 180)
+        } else {
+            (320, 560)
+        };
+        if in_loop {
+            if self.fn_insns >= min_loop
+                && self.budget.loop_sites < MAX_MODULE_LOOP_GUARDS
+                && self.fn_loop_sites < MAX_FUNC_LOOP_GUARDS
+            {
+                self.budget.loop_sites += 1;
+                self.fn_loop_sites += 1;
+                return true;
+            }
+            false
+        } else if self.fn_insns >= min_flat
+            && self.budget.flat_sites < MAX_MODULE_FLAT_GUARDS
+            && self.fn_flat_sites < MAX_FUNC_FLAT_GUARDS
+        {
+            self.budget.flat_sites += 1;
+            self.fn_flat_sites += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn emit_typeof_fn_guard(&mut self, out: &mut Vec<W>, x: &str, fn_callee: &str) {
+        if self.has_stock_ordinary_callable {
+            self.gid += 1;
+            let gid = self.gid;
+            out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                "block $fs_gf_d_{gid} (result i32)
+                   block $fs_gf_m_{gid} (result anyref)
+                     local.get {x} br_on_cast_fail $fs_gf_m_{gid} anyref (ref $Function)
+                     struct.get $Function $builtin i32.const 536870912 i32.and i32.eqz
+                     if i32.const 1 br $fs_gf_d_{gid} end
+                     local.get {x} call {fn_callee} br $fs_gf_d_{gid}
+                   end
+                   drop i32.const 0
+                 end"
+            ))));
+        } else {
+            out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                "local.get {x} ref.test (ref $Function)
+                 if (result i32) local.get {x} call {fn_callee} else i32.const 0 end"
+            ))));
+        }
+    }
+
+    fn pop_or_drop_pure(out: &mut Vec<W>) {
+        if matches!(out.last(), Some(W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_))) {
+            out.pop();
+        } else {
+            out.push(W::Drop);
+        }
+    }
+
+    fn rewrite(&mut self, list: &mut InstructionsList, in_loop: bool) {
+        let mut out = Vec::with_capacity(list.len());
+        for instruction in std::mem::take(list) {
+            let child_loop = in_loop || matches!(&instruction, W::Loop { .. });
+            for_each_list(&instruction, |child| self.rewrite(child, child_loop));
+
+            if let W::Call(callee) = &instruction {
+                let bare = callee.as_str().trim_start_matches('$');
+                let is_local = bare.starts_with("fs_local_");
+                let base = bare.strip_prefix("fs_local_").unwrap_or(bare);
+
+                // Zero-cost static non-null known-type folds (always shrink code).
+                if matches!(base, "cast_ref_to_i32_bool" | "fs_loose_nullish" | "fs_typeof_is_function")
+                    && let Some(prev) = out.last()
+                    && let Some(WasmType::Ref(ty, Nullable::False)) = self.operands.type_of(prev)
+                {
+                    let folded = match (base, ty.as_str()) {
+                        ("cast_ref_to_i32_bool", "$Object" | "$Array") => Some(1),
+                        ("fs_loose_nullish", "$Object" | "$Array" | "$StaticString" | "$String" | "$Number") => Some(0),
+                        ("fs_typeof_is_function", "$Object" | "$Array" | "$StaticString" | "$String" | "$Number") => Some(0),
+                        _ => None,
+                    };
+                    if let Some(val) = folded {
+                        Self::pop_or_drop_pure(&mut out);
+                        out.push(W::i32_const(val));
+                        self.count += 1;
+                        continue;
+                    }
+                }
+
+                match base {
+                    "fs_is_immediate" if matches!(out.last(), Some(W::I32Const(0..=2))) => {
+                        if let Some(prev) = out.get(out.len().wrapping_sub(2))
+                            && let Some(WasmType::Ref(ty, Nullable::False)) = self.operands.type_of(prev)
+                            && matches!(ty.as_str(), "$Object" | "$Array" | "$StaticString" | "$String" | "$Number")
+                        {
+                            out.pop();
+                            Self::pop_or_drop_pure(&mut out);
+                            out.push(W::i32_const(0));
+                            self.count += 1;
+                            continue;
+                        }
+                        if self.allow_expand(in_loop) {
+                            let Some(W::I32Const(imm)) = out.pop() else { unreachable!() };
+                            let x = self.take_anyref_operand(&mut out);
+                            self.gid += 1;
+                            let gid = self.gid;
+                            out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                                "block $fs_gi_d_{gid} (result i32)
+                                   block $fs_gi_m_{gid} (result anyref)
+                                     local.get {x} br_on_cast_fail $fs_gi_m_{gid} anyref (ref i31)
+                                     i31.get_u i32.const {imm} i32.eq br $fs_gi_d_{gid}
+                                   end
+                                   drop i32.const 0
+                                 end"
+                            ))));
+                            self.count += 1;
+                            continue;
+                        }
+                    }
+                    "fs_typeof_is_function" => {
+                        if self.allow_expand(in_loop) {
+                            let x = self.take_anyref_operand(&mut out);
+                            self.emit_typeof_fn_guard(&mut out, &x, callee);
+                            self.count += 1;
+                            continue;
+                        }
+                    }
+                    "fs_typeof_is"
+                        if matches!(out.last(), Some(W::I32Const(5)))
+                            && (self.has_typeof_fn || (is_local && self.has_local_typeof_fn)) =>
+                    {
+                        if self.allow_expand(in_loop) {
+                            out.pop();
+                            let fn_callee = if is_local && self.has_local_typeof_fn {
+                                "$fs_local_fs_typeof_is_function"
+                            } else {
+                                "$fs_typeof_is_function"
+                            };
+                            let x = self.take_anyref_operand(&mut out);
+                            self.emit_typeof_fn_guard(&mut out, &x, fn_callee);
+                            self.count += 1;
+                            continue;
+                        }
+                    }
+                    "fs_loose_nullish" => {
+                        if self.allow_expand(in_loop) {
+                            let x = self.take_anyref_operand(&mut out);
+                            self.gid += 1;
+                            let gid = self.gid;
+                            out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                                "block $fs_gn_d_{gid} (result i32)
+                                   block $fs_gn_u_{gid}
+                                     block $fs_gn_h_{gid} (result (ref any))
+                                       local.get {x} br_on_null $fs_gn_u_{gid}
+                                       br_on_cast_fail $fs_gn_h_{gid} (ref any) (ref i31)
+                                       i31.get_u i32.const 2 i32.eq br $fs_gn_d_{gid}
+                                     end
+                                     ref.test (ref $Function)
+                                     if (result i32) local.get {x} call {callee} else i32.const 0 end
+                                     br $fs_gn_d_{gid}
+                                   end
+                                   i32.const 1
+                                 end"
+                            ))));
+                            self.count += 1;
+                            continue;
+                        }
+                    }
+                    "cast_ref_to_i32_bool" => {
+                        if self.allow_expand(in_loop) {
+                            let x = self.take_anyref_operand(&mut out);
+                            self.gid += 1;
+                            let gid = self.gid;
+                            let body = if !self.linked && self.has_array_type && self.has_string_type {
+                                format!(
+                                    "block $fs_gb_d_{gid} (result i32)
+                                       block $fs_gb_u_{gid}
+                                         block $fs_gb_h_{gid} (result (ref any))
+                                           local.get {x} br_on_null $fs_gb_u_{gid}
+                                           br_on_cast_fail $fs_gb_h_{gid} (ref any) (ref i31)
+                                           i31.get_u i32.const -3 i32.and i32.const 0 i32.ne br $fs_gb_d_{gid}
+                                         end
+                                         ref.test (ref $Object)
+                                         if i32.const 1 br $fs_gb_d_{gid} end
+                                         local.get {x} ref.test (ref $Array)
+                                         if i32.const 1 br $fs_gb_d_{gid} end
+                                         block $fs_gb_s_{gid} (result anyref)
+                                           local.get {x} br_on_cast_fail $fs_gb_s_{gid} anyref (ref $StaticString)
+                                           struct.get $StaticString $length i32.const 0 i32.ne br $fs_gb_d_{gid}
+                                         end
+                                         block $fs_gb_t_{gid} (param anyref) (result anyref)
+                                           br_on_cast_fail $fs_gb_t_{gid} anyref (ref $String)
+                                           struct.get $String $length i32.const 0 i32.ne br $fs_gb_d_{gid}
+                                         end
+                                         drop local.get {x} call {callee} br $fs_gb_d_{gid}
+                                       end
+                                       i32.const 0
+                                     end"
+                                )
+                            } else {
+                                format!(
+                                    "block $fs_gb_d_{gid} (result i32)
+                                       block $fs_gb_u_{gid}
+                                         block $fs_gb_h_{gid} (result (ref any))
+                                           local.get {x} br_on_null $fs_gb_u_{gid}
+                                           br_on_cast_fail $fs_gb_h_{gid} (ref any) (ref i31)
+                                           i31.get_u i32.const -3 i32.and i32.const 0 i32.ne br $fs_gb_d_{gid}
+                                         end
+                                         ref.test (ref $Object)
+                                         if (result i32) i32.const 1 else local.get {x} call {callee} end
+                                         br $fs_gb_d_{gid}
+                                       end
+                                       i32.const 0
+                                     end"
+                                )
+                            };
+                            out.push(W::Identifier(crate::allocator::flat_body(&body)));
+                            self.count += 1;
+                            continue;
+                        }
+                    }
+                    "fs_equal_literal" | "fs_loose_equal_literal"
+                        if out.len() >= 2
+                            && matches!(
+                                &out[out.len() - 2..],
+                                [W::I32Const(_) | W::GlobalGet(_), W::I32Const(len)] if *len >= 0
+                            ) =>
+                    {
+                        if self.allow_expand(in_loop) {
+                            let Some(W::I32Const(len)) = out.pop() else { unreachable!() };
+                            let off_wat = match out.pop().unwrap() {
+                                W::I32Const(off) => format!("i32.const {off}"),
+                                W::GlobalGet(g) => format!("global.get {g}"),
+                                _ => unreachable!(),
+                            };
+                            let x = self.take_anyref_operand(&mut out);
+                            self.gid += 1;
+                            let gid = self.gid;
+                            if len == 0 && base == "fs_equal_literal" && self.has_string_type {
+                                out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                                    "block $fs_ge_d_{gid} (result i32)
+                                       block $fs_ge_m_{gid} (result anyref)
+                                         local.get {x} br_on_cast_fail $fs_ge_m_{gid} anyref (ref $StaticString)
+                                         struct.get $StaticString $length i32.eqz br $fs_ge_d_{gid}
+                                       end
+                                       ref.test (ref $String)
+                                       if (result i32) local.get {x} ref.cast (ref $String) struct.get $String $length i32.eqz else i32.const 0 end
+                                     end"
+                                ))));
+                            } else {
+                                self.used_lit = true;
+                                let match_check = if len == 0 {
+                                    format!("i32.const 1 br $fs_gs_d_{gid}")
+                                } else {
+                                    format!(
+                                        "local.get {GUARD_LIT} ref.as_non_null struct.get $StaticString $offset {off_wat} i32.eq
+                                         if i32.const 1 br $fs_gs_d_{gid} end"
+                                    )
+                                };
+                                out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                                    "block $fs_gs_d_{gid} (result i32)
+                                       block $fs_gs_m_{gid} (result anyref)
+                                         local.get {x} br_on_cast_fail $fs_gs_m_{gid} anyref (ref $StaticString)
+                                         local.set {GUARD_LIT}
+                                         local.get {GUARD_LIT} ref.as_non_null struct.get $StaticString $length i32.const {len} i32.ne
+                                         if i32.const 0 br $fs_gs_d_{gid} end
+                                         {match_check}
+                                         local.get {x}
+                                       end
+                                       drop local.get {x} {off_wat} i32.const {len} call {callee}
+                                     end"
+                                ))));
+                            }
+                            self.count += 1;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out.push(instruction);
+        }
+        *list = out;
+    }
 }
 
 /// Localized numeric/predicate helpers start out as private direct calls.
@@ -594,6 +976,13 @@ fn keep_referenced(list: &[W], dead: &mut std::collections::BTreeSet<String>) {
 }
 
 pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
+    run_with_program(module, None)
+}
+
+pub(crate) fn run_with_program(
+    module: &mut WatModule,
+    program: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Stats> {
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
     crate::class_self::run(module);
@@ -614,19 +1003,33 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     // changes a global or a type.
     let linked_predicates = module.get_function("fs_local_cast_ref_to_i32_bool").is_some()
         || module.own_function_values().any(|f| f.name.starts_with("fs_local_fs_") || f.name == "fs_local_strict_equal");
+    let has_typeof_fn = module.get_function("fs_typeof_is_function").is_some() || module.is_frozen("fs_typeof_is_function");
+    let has_local_typeof_fn = module.get_function("fs_local_fs_typeof_is_function").is_some();
+    let has_local_is_immediate = module.get_function("fs_local_fs_is_immediate").is_some();
+    let linked = module.is_frozen("new_number");
+    let has_stock_ordinary_callable = linked
+        || module
+            .get_function("fs_ordinary_callable")
+            .is_some_and(|f| body_has_i32_const(&f.body.borrow(), 536870912));
+    let can_branch_whole = !linked && module.get_function("fs_is_small_integer").is_some() && module.get_function("strict_equal").is_some();
     let mut branches = std::collections::BTreeSet::new();
     let globals = std::mem::take(&mut module.globals);
     let types = std::mem::take(&mut module.types);
     let named = NamedTypes { types: &types, index: Default::default() };
-    // A unit sees the runtime's functions without bodies and keeps its own
-    // copy of the test; a whole module has one for everything.
-    let linked = module.is_frozen("new_number");
+    let has_gc_types = named.get("$Object").is_some()
+        && named.get("$Function").is_some()
+        && named.get("$StaticString").is_some();
+    let has_string_type = named.get("$String").is_some();
+    let has_array_type = named.get("$Array").is_some();
+    let can_branch_whole = can_branch_whole && named.get("$Number").is_some() && named.get("$Object").is_some();
+    let mut guard_budget = GuardBudget::default();
     let invariant_test = if linked {
         crate::loop_invariants::UNIT_TEST
     } else {
         crate::loop_invariants::MODULE_TEST
     };
     for function in module.functions_mut() {
+        let is_prog = is_program_function(&function.name, program);
         let casts = narrow_casts(
             &mut function.body.borrow_mut(),
             &Operands { function_params: &function.params, locals: &function.locals, globals: &globals, types: &named },
@@ -651,10 +1054,49 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         stats.invariant_locals += invariants.locals;
         stats.invariant_sites += invariants.sites;
         if linked { stats.receiver_reads += crate::object_cse::run(function); }
-        if linked_predicates { branch_comparisons(&mut function.body.borrow_mut(), &mut branches); }
+        if linked_predicates || (can_branch_whole && is_prog) {
+            branch_comparisons(&mut function.body.borrow_mut(), &mut branches, can_branch_whole && is_prog);
+        }
         let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries.0 && !function.name.starts_with("fs_call_scalar"), scalar_entries.1 && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
+        if has_gc_types && is_prog {
+            let fn_insns = instruction_count(&function.body.borrow());
+            let (used_tmp, used_lit, guards) = {
+                let operands = Operands {
+                    function_params: &function.params,
+                    locals: &function.locals,
+                    globals: &globals,
+                    types: &named,
+                };
+                let mut ctx = GuardContext {
+                    operands: &operands,
+                    budget: &mut guard_budget,
+                    linked,
+                    fn_insns,
+                    fn_loop_sites: 0,
+                    fn_flat_sites: 0,
+                    gid: 0,
+                    used_tmp: false,
+                    used_lit: false,
+                    has_typeof_fn,
+                    has_local_typeof_fn,
+                    has_stock_ordinary_callable,
+                    has_string_type,
+                    has_array_type,
+                    count: 0,
+                };
+                ctx.rewrite(&mut function.body.borrow_mut(), false);
+                (ctx.used_tmp, ctx.used_lit, ctx.count)
+            };
+            if used_tmp {
+                function.add_local_exact(GUARD_TMP, WasmType::Anyref);
+            }
+            if used_lit {
+                function.add_local_exact(GUARD_LIT, WasmType::ref_null("$StaticString"));
+            }
+            stats.inline_guards += guards;
+        }
     }
     let mut dead = branches.iter().filter(|n| n.starts_with("$fs_local_")).cloned()
         .collect::<std::collections::BTreeSet<_>>();
@@ -662,6 +1104,9 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     // helper when it converted a comparison's result into a branch.
     if module.get_function("fs_local_cast_ref_to_i32_bool").is_some() {
         dead.insert("$fs_local_cast_ref_to_i32_bool".to_owned());
+    }
+    if has_local_is_immediate {
+        dead.insert("$fs_local_fs_is_immediate".to_owned());
     }
     for original in branches {
         let helper = crate::equality::branch_helper(module, &original)

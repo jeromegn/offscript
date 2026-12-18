@@ -1006,7 +1006,26 @@ fn finish_partition(
         crate::late_cleanup::check_markers(&module)?;
     }
     time("local slots", || crate::local_slots::run_final(&mut module));
-    let cleanup_stats = time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    let cleanup_program = match &partition {
+        Partition::Runtime(_) => Some(std::collections::BTreeSet::new()),
+        Partition::Whole => Some({
+            let mut program: std::collections::BTreeSet<String> = translator
+                .program_functions
+                .map(|start| translator.translated_functions[start..].to_vec())
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            for (function, entry, _) in typed_entries.iter().flatten() {
+                if program.contains(function.trim_start_matches('$')) {
+                    program.insert(entry.trim_start_matches('$').to_owned());
+                }
+            }
+            program
+        }),
+    };
+    let cleanup_stats = time("late cleanup", || {
+        crate::late_cleanup::run_with_program(&mut module, cleanup_program.as_ref())
+    })?;
     // After every pass that adds or moves code (docs/call-protocol.md).
     let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));
     time("shared call adapters", || crate::call_adapters::run(&mut module, matches!(partition, Partition::Runtime(_)), 0));
@@ -1057,6 +1076,14 @@ fn finish_partition(
     }
     if matches!(partition, Partition::Whole) && text_hook.is_none() {
         time("prune unreachable functions", || crate::native_runtime::prune(&mut module))?;
+        for name in ["fs_is_small_integer", "fs_small_integer_value"] {
+            let export = format!("func/{name}");
+            if module.get_function(name).is_some()
+                && !module.exports.iter().any(|(e, _, _)| e == &export)
+            {
+                module.add_export(export, "func", format!("${name}"));
+            }
+        }
     }
     if let Partition::Runtime(state) = &mut partition {
         // Units link against this runtime; its engines load on first use.
