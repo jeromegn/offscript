@@ -117,13 +117,13 @@ struct Emit {
     box_number: &'static str,
     /// The shared boxes of 0..255.
     small_numbers: bool,
-    /// Unit copies can read flat UTF-16 without importing fs_string_code.
-    flat_wide: bool,
+    /// Keep the primary leaf to 3 WasmGC casts ($Function, $String, $StringBytes)
+    /// so Cranelift always inlines it into JS loops; wide/literal tail-calls slow.
+    narrow_only: bool,
     /// The code indices of the intrinsic's built-ins, in its order.
     codes: Vec<usize>,
-    /// The key `lastIndex`, when the module has RegExp's fast scan
-    /// (`regexp_test`).
-    last_index: Option<usize>,
+    /// Whether the module has compact RegExp shape globals and ASCII scan.
+    regexp_test: bool,
 }
 
 impl Emit {
@@ -181,11 +181,11 @@ impl Emit {
     }
 }
 
-/// `$xN` truncated (ToIntegerOrInfinity, except that NaN and values outside
-/// i32 take the slow path) into `$iN`.
+/// `$xN` as an exact integer in `i32` range into `$iN` (including `-0.0 -> 0`);
+/// fractional values, NaN, infinities, and values outside `i32` branch to `$fs_slow`.
 fn integer(index: usize) -> String {
     format!(
-        "local.get $x{index} f64.trunc local.tee $x{index} i32.trunc_sat_f64_s local.tee $i{index}
+        "local.get $x{index} i32.trunc_sat_f64_s local.tee $i{index}
          f64.convert_i32_s local.get $x{index} f64.ne br_if $fs_slow "
     )
 }
@@ -286,46 +286,68 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                    if local.get $a0 call $is_null i32.eqz br_if $fs_slow end
                    local.get $a0 ref.null any call $fs_new_object return".into(),
         },
-        ("charCodeAt", 1) => {
-            let mut locals = string_locals();
-            locals.extend([("$i0", T::I32), ("$code", T::I32)]);
-            let wide = if emit.flat_wide { format!(
-                "block $fs_rope
-                   block $fs_chars (result (ref $StringChars))
-                     local.get $text struct.get $String $data
-                     br_on_cast $fs_chars anyref (ref $StringChars)
-                     drop br $fs_rope
-                   end
-                   local.get $text struct.get $String $info i32.const 536870911 i32.and
-                   local.get $i0 i32.add array.get_u $StringChars local.set $code
-                   {}
-                 end", emit.unsigned_result("$code")) } else { String::new() };
-            let string = format!(
-                "local.get $i0 local.get $text struct.get $String $length i32.ge_u br_if $fs_slow
-                 (block $fs_wide
-                   (block $fs_bytes (result (ref $StringBytes))
-                     local.get $text struct.get $String $data
-                     br_on_cast $fs_bytes anyref (ref $StringBytes)
-                     drop br $fs_wide)
-                   local.get $text struct.get $String $info i32.const 536870911 i32.and
-                   local.get $i0 i32.add array.get_u $StringBytes local.set $code
-                   {})
-                 {wide}
-                 local.get $text ref.as_non_null local.get $i0 call $fs_string_code local.set $code
-                 {}",
-                emit.unsigned_result("$code"),
-                emit.unsigned_result("$code"),
-            );
-            let literal = format!(
-                "local.get $i0 local.get $literal struct.get $StaticString $length i32.ge_u br_if $fs_slow
-                 local.get $literal struct.get $StaticString $offset
-                 local.get $i0 i32.const 1 i32.shl i32.add i32.load16_u local.set $code
-                 {}",
-                emit.unsigned_result("$code"),
-            );
+        ("charCodeAt", 1) if emit.narrow_only => {
+            let locals = vec![
+                ("$text", T::r#ref("$String")),
+                ("$i0", T::I32),
+                ("$code", T::I32),
+            ];
+            let finish = emit.unsigned_result("$code");
             Body {
                 locals,
-                text: format!("{}{}{}", emit.number(0), integer(0), receiver(&string, &literal)),
+                text: format!(
+                    "{}{}(block $fs_text (result (ref $String))
+                       local.get $this
+                       br_on_cast $fs_text anyref (ref $String)
+                       drop br $fs_slow)
+                     local.tee $text struct.get $String $length local.get $i0 i32.gt_u i32.eqz br_if $fs_slow
+                     (block $fs_bytes (result (ref $StringBytes))
+                       local.get $text struct.get $String $data
+                       br_on_cast $fs_bytes anyref (ref $StringBytes)
+                       drop br $fs_slow)
+                     local.get $text struct.get $String $info i32.const 536870911 i32.and
+                     local.get $i0 i32.add array.get_u $StringBytes local.set $code {finish}",
+                    emit.number(0),
+                    integer(0),
+                ),
+            }
+        }
+        ("charCodeAt", 1) => {
+            let locals = vec![
+                ("$text", T::r#ref("$String")),
+                ("$literal", T::r#ref("$StaticString")),
+                ("$i0", T::I32),
+                ("$code", T::I32),
+            ];
+            let finish = emit.unsigned_result("$code");
+            Body {
+                locals,
+                text: format!(
+                    "{}{}(block $fs_hit (result i32)
+                       (block $fs_literal (result (ref $StaticString))
+                         (block $fs_text (result (ref $String))
+                           local.get $this
+                           br_on_cast $fs_text anyref (ref $String)
+                           br_on_cast $fs_literal anyref (ref $StaticString)
+                           drop br $fs_slow)
+                         local.tee $text struct.get $String $length local.get $i0 i32.gt_u i32.eqz br_if $fs_slow
+                         (block $fs_chars (result (ref $StringChars))
+                           (block $fs_bytes (result (ref $StringBytes))
+                             local.get $text struct.get $String $data
+                             br_on_cast $fs_bytes anyref (ref $StringBytes)
+                             br_on_cast $fs_chars anyref (ref $StringChars)
+                             drop br $fs_slow)
+                           local.get $text struct.get $String $info i32.const 536870911 i32.and
+                           local.get $i0 i32.add array.get_u $StringBytes br $fs_hit)
+                         local.get $text struct.get $String $info i32.const 536870911 i32.and
+                         local.get $i0 i32.add array.get_u $StringChars br $fs_hit)
+                       local.tee $literal struct.get $StaticString $length local.get $i0 i32.gt_u i32.eqz br_if $fs_slow
+                       local.get $literal struct.get $StaticString $offset
+                       local.get $i0 i32.const 1 i32.shl i32.add i32.load16_u)
+                     local.set $code {finish}",
+                    emit.number(0),
+                    integer(0),
+                ),
             }
         }
         ("codePointAt", 1) if crate::native_ops::enabled("STRING") => {
@@ -503,20 +525,23 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
         // RegExp.prototype.test of a single-class pattern on a String
         // (fs_regexp_test_fast, which declines with -1 when the built-in
         // could observe anything or the pattern needs the engine).
-        ("test", 1) => Body {
+        ("test", 1) if emit.regexp_test => Body {
             locals: vec![
-                ("$found", T::I32),
                 ("$object", T::r#ref("$Object")),
+                ("$proto", T::r#ref("$Object")),
                 ("$record", T::r#ref("$RegExpRecord")),
                 ("$words", T::r#ref("$I32Array")),
-                ("$property", T::r#ref("$Property")),
+                ("$str", T::r#ref("$String")),
+                ("$bytes", T::r#ref("$StringBytes")),
+                ("$lit", T::r#ref("$StaticString")),
+                ("$lo", T::I64),
+                ("$hi", T::I64),
+                ("$p", T::I32),
+                ("$end", T::I32),
+                ("$c", T::I32),
+                ("$wlen", T::I32),
             ],
-            text: format!(
-                "{} local.tee $found i32.const 0 i32.lt_s br_if $fs_slow
-                 local.get $found ref.i31 {}",
-                regexp_test(emit.last_index?),
-                emit.other_result()
-            ),
+            text: regexp_test(emit.other_result()),
         },
         ("push", 1) => Body {
             locals: vec![("$i0", T::I32)],
@@ -639,34 +664,26 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
     Some(body)
 }
 
-/// The key `lastIndex` when the module has what `regexp_test` calls: the
-/// runtime's classified-set scan (src/ecmascript/regexp.rs) and the pinned
-/// %RegExp.prototype% cells.
-fn regexp_test_key(module: &WatModule) -> Option<usize> {
-    if module.get_function("fs_regex_ascii_scan").is_none()
-        || module.get_function("fs_regexp_pinned_cell_intact").is_none()
-        || !module.globals.contains_key("$fs_regexp_prototype")
-    {
-        return None;
-    }
-    let key: Vec<u8> = "lastIndex".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    module.data_offset_of(&key)
+fn regexp_test_ready(module: &WatModule) -> bool {
+    module.get_function("fs_regex_ascii_scan").is_some()
+        && module.globals.contains_key("$fs_regexp_shape")
+        && module.globals.contains_key("$fs_regexp_prototype")
+        && module.globals.contains_key("$fs_regexp_prototype_shape")
+        && module.globals.contains_key("$fs_regexp_exec")
 }
 
-/// RegExp.prototype.test(S) for `$this` and `$a0`, as RegExp_test's own fast
-/// path answers it: 1 or 0 on the stack, or -1 when the engine must run, or
-/// a branch to `$fs_slow` when the built-in could observe anything. That
-/// needs a String subject (ToString runs no code); a RegExp neither global
-/// nor sticky whose record holds a classified set (`names`); one own
-/// property, lastIndex, holding a Number (RegExpBuiltinExec's ToLength of it
-/// always runs, but then runs no code, and its result is unused); and the
-/// intrinsic %RegExp.prototype% as prototype, with its original exec (so
-/// RegExpExec calls the built-in exec).
-fn regexp_test(last_index: usize) -> String {
+/// RegExp.prototype.test(S) for `$this` and `$a0`: validates a canonical
+/// compact RegExp (`$fs_regexp_shape`) with a Number `lastIndex` and intact
+/// `%RegExp.prototype.exec%` (`$fs_regexp_prototype_shape` + slot 1), running
+/// an inline branchless 128-bit ASCII bitmap scan for 4- and 5-word classes on
+/// `$StringBytes` and `$StaticString` and delegating wider classes/UTF-16/ropes
+/// to `$fs_regex_ascii_scan`.
+fn regexp_test(other: &str) -> String {
     format!(
         "(block $fs_receiver (result (ref $Object))
            local.get $this br_on_cast $fs_receiver anyref (ref $Object) drop br $fs_slow)
-         local.set $object
+         local.tee $object struct.get $Object $shape br_on_null $fs_slow
+         global.get $fs_regexp_shape ref.eq i32.eqz br_if $fs_slow
          (block $fs_regexp (result (ref $RegExpRecord))
            local.get $object struct.get $Object $value
            br_on_cast $fs_regexp anyref (ref $RegExpRecord) drop br $fs_slow)
@@ -675,23 +692,87 @@ fn regexp_test(last_index: usize) -> String {
            local.get $record struct.get $RegExpRecord $names
            br_on_cast $fs_class anyref (ref $I32Array) drop br $fs_slow)
          local.set $words
-         local.get $a0 ref.test (ref $String)
-         local.get $a0 ref.test (ref $StaticString) i32.or i32.eqz br_if $fs_slow
-         local.get $object struct.get $Object $size i32.const 1 i32.ne br_if $fs_slow
-         local.get $object struct.get $Object $shape ref.is_null i32.eqz br_if $fs_slow
-         local.get $object struct.get $Object $entries i32.const 0 array.get $PropertyEntriesArray
-         br_on_null $fs_slow local.tee $property
-         struct.get $Property $key i32.const {last_index} i32.ne br_if $fs_slow
-         local.get $property struct.get $Property $value ref.test (ref $Number) i32.eqz br_if $fs_slow
+         local.get $object struct.get $PropertyMap $values i32.const 0 array.get $PropertyValuesArray
+         ref.test (ref $Number) i32.eqz br_if $fs_slow
          (block $fs_prototype (result (ref $Object))
            local.get $object struct.get $Object $own_prototype
            br_on_cast $fs_prototype anyref (ref $Object) drop br $fs_slow)
+         local.tee $proto
          (block $fs_intrinsic (result (ref $Object))
            global.get $fs_regexp_prototype
            br_on_cast $fs_intrinsic anyref (ref $Object) drop br $fs_slow)
          ref.eq i32.eqz br_if $fs_slow
-         i32.const 0 call $fs_regexp_pinned_cell_intact i32.eqz br_if $fs_slow
-         local.get $a0 local.get $words i32.const 1 call $fs_regex_ascii_scan"
+         local.get $proto struct.get $PropertyMap $shape
+         global.get $fs_regexp_prototype_shape ref.eq i32.eqz br_if $fs_slow
+         (block $fs_exec_val (result (ref $Function))
+           local.get $proto struct.get $PropertyMap $values i32.const 1 array.get $PropertyValuesArray
+           br_on_cast $fs_exec_val anyref (ref $Function) drop br $fs_slow)
+         (block $fs_exec_orig (result (ref $Function))
+           global.get $fs_regexp_exec
+           br_on_cast $fs_exec_orig anyref (ref $Function) drop br $fs_slow)
+         ref.eq i32.eqz br_if $fs_slow
+         (block $fs_call_scan
+           local.get $words array.len local.tee $wlen i32.const 5 i32.gt_u br_if $fs_call_scan
+           (block $fs_lit_case (result (ref $StaticString))
+             (block $fs_str_case (result (ref $String))
+               local.get $a0
+               br_on_cast $fs_str_case anyref (ref $String)
+               br_on_cast $fs_lit_case anyref (ref $StaticString)
+               drop br $fs_slow)
+             local.tee $str
+             (block $fs_bytes_ok (param (ref $String)) (result (ref $StringBytes))
+               struct.get $String $data
+               br_on_cast $fs_bytes_ok anyref (ref $StringBytes)
+               drop br $fs_call_scan)
+             local.set $bytes
+             local.get $words i32.const 0 array.get $I32Array i64.extend_i32_u
+             local.get $words i32.const 1 array.get $I32Array i64.extend_i32_u i64.const 32 i64.shl i64.or local.set $lo
+             local.get $words i32.const 2 array.get $I32Array i64.extend_i32_u
+             local.get $words i32.const 3 array.get $I32Array i64.extend_i32_u i64.const 32 i64.shl i64.or local.set $hi
+             local.get $str struct.get $String $info i32.const 536870911 i32.and local.tee $p
+             local.get $str struct.get $String $length i32.add local.set $end
+             (block $fs_none
+               (loop $fs_loop
+                 local.get $p local.get $end i32.ge_u br_if $fs_none
+                 local.get $bytes local.get $p array.get_u $StringBytes local.tee $c
+                 i32.const 128 i32.lt_u
+                 if
+                   local.get $hi local.get $lo local.get $c i32.const 64 i32.ge_u select
+                   local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz i32.eqz
+                   if i32.const 1 ref.i31 {other} end
+                 else
+                   local.get $wlen i32.const 5 i32.eq br_if $fs_call_scan
+                 end
+                 local.get $p i32.const 1 i32.add local.set $p
+                 br $fs_loop))
+             i32.const 0 ref.i31 {other})
+           local.set $lit
+           local.get $words i32.const 0 array.get $I32Array i64.extend_i32_u
+           local.get $words i32.const 1 array.get $I32Array i64.extend_i32_u i64.const 32 i64.shl i64.or local.set $lo
+           local.get $words i32.const 2 array.get $I32Array i64.extend_i32_u
+           local.get $words i32.const 3 array.get $I32Array i64.extend_i32_u i64.const 32 i64.shl i64.or local.set $hi
+           local.get $lit struct.get $StaticString $offset local.tee $p
+           local.get $lit struct.get $StaticString $length i32.const 1 i32.shl i32.add local.set $end
+           (block $fs_lit_none
+             (loop $fs_lit_loop
+               local.get $p local.get $end i32.ge_u br_if $fs_lit_none
+               local.get $p i32.load16_u local.tee $c
+               i32.const 128 i32.lt_u
+               if
+                 local.get $hi local.get $lo local.get $c i32.const 64 i32.ge_u select
+                 local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz i32.eqz
+                 if i32.const 1 ref.i31 {other} end
+               else
+                 local.get $wlen i32.const 5 i32.eq br_if $fs_call_scan
+               end
+               local.get $p i32.const 2 i32.add local.set $p
+               br $fs_lit_loop))
+           i32.const 0 ref.i31 {other})
+         local.get $a0 ref.test (ref $String)
+         local.get $a0 ref.test (ref $StaticString) i32.or i32.eqz br_if $fs_slow
+         local.get $a0 local.get $words i32.const 1 call $fs_regex_ascii_scan
+         local.tee $c i32.const 0 i32.lt_s br_if $fs_slow
+         local.get $c ref.i31 {other}"
     )
 }
 
@@ -811,7 +892,10 @@ fn lower_small_calls(module: &mut WatModule, entries: &[tarnik_ast::Name]) {
     }
     let code = |name: &str| entries.iter().position(|entry| entry == name);
     let methods = INTRINSICS.iter().filter(|intrinsic| {
-        matches!(intrinsic.method, "get" | "has" | "set" | "add" | "delete")
+        matches!(
+            intrinsic.method,
+            "get" | "has" | "set" | "add" | "delete" | "charCodeAt" | "codePointAt" | "charAt" | "test"
+        )
     });
     let mut classify = String::from(
         "block $miss block $function (result (ref $Function))
@@ -1168,7 +1252,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         "struct.new $Number"
     };
     let small_numbers = module.globals.contains_key("$fs_small_numbers");
-    let last_index = regexp_test_key(module);
+    let regexp_test = regexp_test_ready(module);
     for (intrinsic, name, variant) in variants() {
         let codes: Option<Vec<usize>> = intrinsic
             .builtins
@@ -1176,7 +1260,15 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             .map(|builtin| entries.iter().position(|entry| entry == builtin))
             .collect();
         let Some(codes) = codes else { continue };
-        let emit = Emit { variant, box_number, small_numbers, flat_wide: false, codes: codes.clone(), last_index };
+        let is_char_code = intrinsic.method == "charCodeAt";
+        let emit = Emit {
+            variant,
+            box_number,
+            small_numbers,
+            narrow_only: is_char_code,
+            codes: codes.clone(),
+            regexp_test,
+        };
         let Some(body) = fast(intrinsic, &emit) else { continue };
         let Some(stub) = module.get_function(name.trim_start_matches('$')) else { continue };
         ensure!(stub.params.len() == intrinsic.arity + 2, "intrinsic signature changed");
@@ -1186,35 +1278,73 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             module.add_function(crate::numeric_locals::integer_conversion_helper(module)?);
         }
         let mut function = signature(name, variant);
-        function.add_local_exact("$function", T::r#ref("$Function"));
+        let need_function_local = codes.len() > 1 || dispatches_itself(intrinsic) || intrinsic.method == "call";
+        if need_function_local {
+            function.add_local_exact("$function", T::r#ref("$Function"));
+        }
         for (local, ty) in body.locals {
             function.add_local_exact(local, ty);
         }
-        let mut check = codes
-            .iter()
-            .map(|code| format!("local.get $function struct.get $Function $func i32.const {code} i32.eq"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        check.push_str(&" i32.or".repeat(codes.len() - 1));
-        check.push_str(" i32.eqz br_if $fs_slow");
-        if dispatches_itself(intrinsic) {
-            check.clear();
-        }
+        let check = if dispatches_itself(intrinsic) {
+            "local.set $function".to_string()
+        } else if !need_function_local {
+            format!("struct.get $Function $func i32.const {} i32.ne br_if $fs_slow", codes[0])
+        } else {
+            let mut c = String::from("local.set $function\n");
+            c.push_str(&codes
+                .iter()
+                .map(|code| format!("local.get $function struct.get $Function $func i32.const {code} i32.eq"))
+                .collect::<Vec<_>>()
+                .join("\n"));
+            c.push_str(&" i32.or".repeat(codes.len() - 1));
+            c.push_str(" i32.eqz br_if $fs_slow");
+            c
+        };
+        let slow = if is_char_code {
+            let slow_name = format!("{}_slow", name.trim_start_matches('$'));
+            let full_emit = Emit { narrow_only: false, codes: codes.clone(), ..emit };
+            let full_body = fast(intrinsic, &full_emit).expect("charCodeAt full body");
+            let mut slow_fn = signature(&slow_name, variant);
+            for (local, ty) in full_body.locals {
+                slow_fn.add_local_exact(local, ty);
+            }
+            slow_fn.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+                "(block $fs_slow
+                   (block $fs_code (result (ref $Function))
+                     local.get $func br_on_cast $fs_code anyref (ref $Function)
+                     drop br $fs_slow)
+                   {check}
+                   {})
+                 {}",
+                full_body.text,
+                fallback(variant, box_number),
+            ))));
+            if let Some(existing) = module.get_function_mut(&slow_name) {
+                existing.replace(slow_fn);
+            } else {
+                module.add_function(slow_fn);
+            }
+            let arg = if variant.unboxed { "local.get $x0" } else { "local.get $a0" };
+            format!("local.get $func local.get $this {arg} return_call ${slow_name}")
+        } else {
+            fallback(variant, box_number)
+        };
         // One control instruction per line (crate::exceptions).
         function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "(block $fs_slow
                (block $fs_code (result (ref $Function))
                  local.get $func br_on_cast $fs_code anyref (ref $Function)
                  drop br $fs_slow)
-               local.set $function
                {check}
                {})
-             {}",
+             {slow}",
             body.text,
-            fallback(variant, box_number),
         ))));
         module.get_function_mut(name.trim_start_matches('$')).unwrap().replace(function);
         stats.lowered += 1;
+    }
+    if let Some(code) = entries.iter().position(|entry| entry == "$String_charCodeAt") {
+        fuse_char_code_at(module, code, box_number, small_numbers);
     }
     Ok(stats)
 }
@@ -1278,43 +1408,246 @@ pub(crate) fn localize_object_calls(module: &mut WatModule, entries: &crate::fun
 /// Unit-local primitive string intrinsics expose their guarded numeric path to
 /// Cranelift. The callee was read before the arguments, exactly as before;
 /// all misses tail-call the original variant with those same evaluated values.
+/// Fuse `[local.tee $recv; name; site; call $fs_*method_at; local.set $callee;
+/// <pure>; local.get $callee; local.get $recv; <pure arg>; call $fs_*charCodeAt_1*]`
+/// into one 3-cast helper (`$Function`, `$String`, `$StringBytes`) under
+/// Cranelift's 50-CLIF-op small-callee inlining threshold. Avoids testing the
+/// string receiver twice per character while preserving full lookup + call
+/// fallback on cold sites, StaticString, UTF-16, ropes, OOB, or prototype edits.
+fn fuse_char_code_at(module: &mut WatModule, code: usize, box_number: &'static str, small_numbers: bool) {
+    if !module.globals.contains_key("$global_string_prototype")
+        || module.get_function("fs_read_method_at").is_none()
+    {
+        return;
+    }
+    fn is_arg_temp(name: &str) -> bool {
+        name.strip_prefix("$arg")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('_') || rest.bytes().all(|b| b.is_ascii_digit()))
+    }
+    fn pure_op(w: &W, recv: &str, callee: &str) -> Option<(isize, isize)> {
+        match w {
+            W::LocalGet(l) if l.as_str() != callee => Some((0, 1)),
+            W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) => Some((0, 1)),
+            W::LocalSet(l) if l.as_str() != recv && l.as_str() != callee && is_arg_temp(l.as_str()) => Some((1, 0)),
+            W::LocalTee(l) if l.as_str() != recv && l.as_str() != callee && is_arg_temp(l.as_str()) => Some((1, 1)),
+            W::Drop => Some((1, 0)),
+            W::Nop => Some((0, 0)),
+            W::F64ConvertI32S | W::F64ConvertI32U | W::F64Neg | W::F64Floor | W::F64Trunc => Some((1, 1)),
+            W::F64Add | W::F64Sub | W::F64Mul | W::F64Div | W::I32Add | W::I32Sub | W::I32Mul | W::I32And | W::I32Or | W::I32Xor | W::I32Shl | W::I32ShrS | W::I32ShrU => Some((2, 1)),
+            _ => None,
+        }
+    }
+    fn check_pure(ops: &[W], recv: &str, callee: &str, expected: isize) -> bool {
+        let mut depth: isize = 0;
+        for op in ops {
+            let Some((pops, pushes)) = pure_op(op, recv, callee) else { return false };
+            if depth < pops {
+                return false;
+            }
+            depth = depth - pops + pushes;
+        }
+        depth == expected
+    }
+    fn target_variant(callee: &str) -> Option<(&'static str, &'static str, Variant)> {
+        let suffix = callee
+            .strip_prefix("$fs_native_fs_intrinsic_charCodeAt_1")
+            .or_else(|| callee.strip_prefix("$fs_intrinsic_charCodeAt_1"))?;
+        match suffix {
+            "" => Some(("$fs_fused_charCodeAt_1", "$fs_intrinsic_charCodeAt_1", Variant { arity: 1, unboxed: false, split: false })),
+            "_f64" => Some(("$fs_fused_charCodeAt_1_f64", "$fs_intrinsic_charCodeAt_1_f64", Variant { arity: 1, unboxed: true, split: false })),
+            "_split" => Some(("$fs_fused_charCodeAt_1_split", "$fs_intrinsic_charCodeAt_1_split", Variant { arity: 1, unboxed: false, split: true })),
+            "_f64_split" => Some(("$fs_fused_charCodeAt_1_f64_split", "$fs_intrinsic_charCodeAt_1_f64_split", Variant { arity: 1, unboxed: true, split: true })),
+            _ => None,
+        }
+    }
+    fn rewrite(list: &mut Vec<W>, used: &mut std::collections::BTreeMap<&'static str, (&'static str, Variant)>) {
+        let mut p = 0;
+        while p < list.len() {
+            let mut matched = None;
+            if p + 8 < list.len()
+                && let W::LocalTee(recv) = &list[p]
+                && matches!(&list[p + 1], W::I32Const(_) | W::GlobalGet(_))
+                && matches!(&list[p + 2], W::I32Const(_) | W::GlobalGet(_))
+                && matches!(&list[p + 3], W::Call(m) if matches!(m.as_str(),
+                    "$fs_read_method_at" | "$fs_local_string_method_at" | "$fs_native_string_method_at" | "$fs_unit_string_method_at"))
+                && let W::LocalSet(callee) = &list[p + 4]
+                && recv != callee
+            {
+                let limit = (p + 32).min(list.len());
+                for split_at in (p + 5)..limit.saturating_sub(2) {
+                    if matches!(&list[split_at], W::LocalGet(c) if c == callee)
+                        && matches!(&list[split_at + 1], W::LocalGet(r) if r == recv)
+                        && check_pure(&list[p + 5..split_at], recv.as_str(), callee.as_str(), 0)
+                    {
+                        for q in (split_at + 2)..limit {
+                            if let W::Call(call_name) = &list[q]
+                                && let Some((fused_name, orig_name, variant)) = target_variant(call_name.as_str())
+                                && check_pure(&list[split_at + 2..q], recv.as_str(), callee.as_str(), 1)
+                            {
+                                matched = Some((split_at, q, fused_name, orig_name, variant));
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some((split_at, q, fused_name, orig_name, variant)) = matched {
+                used.insert(fused_name, (orig_name, variant));
+                let recv_name = match &list[p] { W::LocalTee(r) => r.clone(), _ => unreachable!() };
+                let name_op = list[p + 1].clone();
+                let site_op = list[p + 2].clone();
+                let mid = list[p + 5..split_at].to_vec();
+                let arg_ops = list[split_at + 2..q].to_vec();
+                let mut rep = Vec::with_capacity(mid.len() + arg_ops.len() + 6);
+                rep.push(W::LocalSet(recv_name.clone()));
+                rep.extend(mid);
+                rep.push(W::LocalGet(recv_name));
+                rep.extend(arg_ops);
+                rep.push(name_op);
+                rep.push(site_op);
+                rep.push(W::call(fused_name));
+                let rep_len = rep.len();
+                list.splice(p..=q, rep);
+                p += rep_len;
+                continue;
+            }
+            for nested in tarnik_ast::rewrite::nested_lists(&list[p]) {
+                rewrite(&mut nested.borrow_mut(), used);
+            }
+            p += 1;
+        }
+    }
+    let mut used = std::collections::BTreeMap::new();
+    for f in module.functions_mut() {
+        if !f.name.starts_with("fs_intrinsic_") && !f.name.starts_with("fs_native_fs_intrinsic_") && !f.name.starts_with("fs_fused_") {
+            rewrite(&mut f.body.borrow_mut(), &mut used);
+        }
+    }
+    for (fused_name, (orig_name, variant)) in used {
+        if module.get_function(fused_name.trim_start_matches('$')).is_some() {
+            continue;
+        }
+        let mut f = WatFunction::new(fused_name.trim_start_matches('$'));
+        f.add_param("$this", &T::Anyref);
+        if variant.unboxed {
+            f.add_param("$x0", &T::F64);
+        } else {
+            f.add_param("$a0", &T::Anyref);
+        }
+        f.add_param("$name", &T::I32);
+        f.add_param("$site", &T::I32);
+        if variant.split {
+            f.results = vec![T::F64, T::Anyref];
+            f.add_local_exact("$fs_result", T::Anyref);
+        } else {
+            f.add_result(T::Anyref);
+        }
+        for (local, ty) in [
+            ("$proto", T::r#ref("$Object")),
+            ("$text", T::r#ref("$String")),
+            ("$plan", T::I32),
+            ("$i0", T::I32),
+            ("$code", T::I32),
+        ] {
+            f.add_local_exact(local, ty);
+        }
+        if !variant.unboxed {
+            f.add_local_exact("$x0", T::F64);
+        }
+        let emit = Emit {
+            variant,
+            box_number,
+            small_numbers,
+            narrow_only: true,
+            codes: vec![code],
+            regexp_test: false,
+        };
+        let finish = emit.unsigned_result("$code");
+        let arg = if variant.unboxed { "local.get $x0" } else { "local.get $a0" };
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "(block $fs_slow
+               local.get $site i32.load offset=24 i32.const 131069 i32.ne br_if $fs_slow
+               global.get $global_string_prototype br_on_null $fs_slow local.tee $proto
+               (block $fs_shape_ok (param (ref $Object)) (result (ref $PropertyShape))
+                 struct.get $PropertyMap $shape br_on_non_null $fs_shape_ok
+                 local.get $site i32.const 0 i32.store offset=24 br $fs_slow)
+               struct.get $PropertyShape $id
+               local.get $site i32.load offset=28 local.tee $plan i32.const 16 i32.shr_u i32.ne
+               if local.get $site i32.const 0 i32.store offset=24 br $fs_slow end
+               (block $fs_fn (result (ref $Function))
+                 local.get $proto struct.get $PropertyMap $values
+                 local.get $plan i32.const 65535 i32.and array.get $PropertyValuesArray
+                 br_on_cast $fs_fn anyref (ref $Function) drop br $fs_slow)
+               struct.get $Function $func i32.const {code} i32.ne br_if $fs_slow
+               {num}{idx}(block $fs_text (result (ref $String))
+                 local.get $this br_on_cast $fs_text anyref (ref $String) drop br $fs_slow)
+               local.tee $text struct.get $String $length local.get $i0 i32.gt_u i32.eqz br_if $fs_slow
+               (block $fs_bytes (result (ref $StringBytes))
+                 local.get $text struct.get $String $data
+                 br_on_cast $fs_bytes anyref (ref $StringBytes) drop br $fs_slow)
+               local.get $text struct.get $String $info i32.const 536870911 i32.and
+               local.get $i0 i32.add array.get_u $StringBytes local.set $code {finish})
+             local.get $this local.get $name local.get $site call $fs_read_method_at
+             local.get $this {arg} return_call {orig_name}",
+            num = emit.number(0),
+            idx = integer(0),
+        ))));
+        module.add_function(f);
+    }
+}
+
 pub(crate) fn localize_strings(module: &mut WatModule, entries: &crate::function_tables::RuntimeEntries) {
     if !crate::native_ops::enabled("STRING") { return; }
-    fn visit(list: &mut Vec<W>, looping: bool, used: &mut std::collections::BTreeSet<String>) {
+    let small_numbers = module.globals.contains_key("$fs_small_numbers");
+    if let Some(code) = entries.get("$String_charCodeAt") {
+        fuse_char_code_at(module, code as usize, "struct.new $Number", small_numbers);
+    }
+    let can_test = regexp_test_ready(module) && entries.get("$RegExp_test").is_some();
+    fn visit(list: &mut Vec<W>, looping: bool, can_test: bool, used: &mut std::collections::BTreeSet<String>) {
         for w in list {
             if let W::Call(name) = w {
-                // charCodeAt is also hot in straight-line tokenizer code
-                // (one call per token); the others pay off only in loops.
+                // charCodeAt and RegExp.prototype.test are hot in straight-line
+                // functions too (encodeEntities, tokenizers, validators).
                 if (looping && ["$fs_intrinsic_charAt_1", "$fs_intrinsic_codePointAt_1"].iter()
-                    .any(|prefix| name.starts_with(prefix))) || name.starts_with("$fs_intrinsic_charCodeAt_1") {
+                    .any(|prefix| name.starts_with(prefix)))
+                    || name.starts_with("$fs_intrinsic_charCodeAt_1")
+                    || (can_test && name.starts_with("$fs_intrinsic_test_1"))
+                {
                     used.insert(name.to_string());
                     *name = format!("$fs_native_{}", name.trim_start_matches('$')).into();
                 }
             } else {
                 let looping = looping || matches!(w, W::Loop { .. });
-                for l in tarnik_ast::rewrite::nested_lists(w) { visit(&mut l.borrow_mut(), looping, used); }
+                for l in tarnik_ast::rewrite::nested_lists(w) { visit(&mut l.borrow_mut(), looping, can_test, used); }
             }
         }
     }
     let mut used = std::collections::BTreeSet::new();
-    for f in module.functions_mut() { visit(&mut f.body.borrow_mut(), false, &mut used); }
+    for f in module.functions_mut() { visit(&mut f.body.borrow_mut(), false, can_test, &mut used); }
+    let small_numbers = module.globals.contains_key("$fs_small_numbers");
     for (intrinsic, name, variant) in variants().filter(|(_, name, _)| used.contains(*name)) {
         let codes: Option<Vec<usize>> = intrinsic.builtins.iter().map(|name| entries.get(name).map(|n| n as usize)).collect();
-        let codes = codes.expect("string intrinsic code entry");
-        let emit = Emit { variant, box_number: "struct.new $Number", small_numbers: false, flat_wide: true, codes: codes.clone(), last_index: None };
-        let body = fast(intrinsic, &emit).expect("string intrinsic body");
+        let codes = codes.expect("localized intrinsic code entry");
+        let emit = Emit {
+            variant,
+            box_number: "struct.new $Number",
+            small_numbers,
+            narrow_only: intrinsic.method == "charCodeAt",
+            codes: codes.clone(),
+            regexp_test: can_test,
+        };
+        let body = fast(intrinsic, &emit).expect("localized intrinsic body");
         let mut f = signature(&format!("$fs_native_{}", name.trim_start_matches('$')), variant);
-        f.add_local_exact("$function", T::r#ref("$Function"));
         for (local, ty) in body.locals { f.add_local_exact(local, ty); }
-        let check = format!("local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_slow", codes[0]);
+        let check = format!("struct.get $Function $func i32.const {} i32.ne br_if $fs_slow", codes[0]);
         let arguments = (0..variant.arity).map(|i| format!("local.get ${}{i}", if variant.unboxed { "x" } else { "a" })).collect::<Vec<_>>().join(" ");
         f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "block $fs_slow
-               block $fs_code (result (ref $Function))
+               (block $fs_code (result (ref $Function))
                  local.get $func br_on_cast $fs_code anyref (ref $Function)
-                 drop br $fs_slow
-               end
-               local.set $function {check} {}
+                 drop br $fs_slow)
+               {check} {}
              end
              local.get $func local.get $this {arguments} return_call {name}", body.text))));
         module.add_function(f);
