@@ -57,6 +57,10 @@ const REQ_SUB_EMIT_TIER0: u32 = 1;
 const REQ_SUB_COMPILE_LAZY: u32 = 2;
 const REQ_SUB_SUBMIT_TIER2: u32 = 3;
 const REQ_SUB_POLL_TIER2: u32 = 4;
+const REQ_SUB_SUBMIT_SUPER_TIER2: u32 = 5;
+
+const MAX_SUPER_BATCH_ENTRIES: u32 = 256;
+const MAX_REGISTERED_SUPER_UNITS: usize = 256;
 
 const ACTION_ERROR: u8 = 0;
 const ACTION_RESYNC_NAMES: u8 = 1;
@@ -407,6 +411,7 @@ pub struct OffscriptDynamicBackend {
     lazy_next: u32,
     emitted_tier0_ids: HashSet<u32>,
     tier2_in_flight: Vec<(u64, crate::tier2::Tier2BatchCacheKey)>,
+    tier2_super_in_flight: Option<crate::tier2::Tier2BatchCacheKey>,
 }
 
 impl OffscriptDynamicBackend {
@@ -436,6 +441,7 @@ impl OffscriptDynamicBackend {
             lazy_next: initial_lazy_next,
             emitted_tier0_ids: HashSet::new(),
             tier2_in_flight: Vec::new(),
+            tier2_super_in_flight: None,
         }
     }
 
@@ -1130,6 +1136,157 @@ impl OffscriptDynamicBackend {
         out.extend_from_slice(&batch.bytes);
     }
 
+    fn write_tier2_super_batch_bytes(
+        out: &mut Vec<u8>,
+        unit_uid_default: u64,
+        batch: &crate::tier2::CompiledTier2Batch,
+    ) -> usize {
+        let max_entries = MAX_SUPER_BATCH_ENTRIES as usize;
+        let entries = if batch.entries.len() > max_entries {
+            &batch.entries[..max_entries]
+        } else {
+            &batch.entries[..]
+        };
+        out.extend_from_slice(&batch.watch_epoch.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for entry in entries {
+            // LANE-A-HOOK: use `entry.unit_uid` (if != 0) and `entry.is_wide` bit (0x02) once Lane A merges.
+            let entry_unit_uid = unit_uid_default;
+            let mut flags = 0u8;
+            if entry.depends_on_watch_epoch {
+                flags |= 0x01;
+            }
+            out.extend_from_slice(&entry_unit_uid.to_le_bytes());
+            out.extend_from_slice(&entry.cand_idx.to_le_bytes());
+            out.extend_from_slice(&entry.code_idx.to_le_bytes());
+            out.push(flags);
+        }
+        out.extend_from_slice(&(batch.bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&batch.bytes);
+        entries.len()
+    }
+
+    fn encode_tier2_super_batch_payload(
+        out: &mut Vec<u8>,
+        unit_uid_default: u64,
+        batch: &crate::tier2::CompiledTier2Batch,
+    ) {
+        let written = Self::write_tier2_super_batch_bytes(out, unit_uid_default, batch);
+        crate::tier2::global_telemetry()
+            .specialized_installs
+            .fetch_add(written as u64, Ordering::Relaxed);
+    }
+
+    fn handle_submit_super_tier2(
+        &mut self,
+        req: &HostCallRequest,
+        req_bytes: &[u8],
+    ) -> Result<Vec<u8>> {
+        if !self.tier2_enabled {
+            return Ok(vec![ACTION_TIER2_SKIP]);
+        }
+        let watch_epoch = (req.arg0 & 0xffff_ffff) as u32 as i32;
+        let hot_unit_count = req.arg1 as usize;
+        let registered_unit_count = req.arg2 as usize;
+        if hot_unit_count == 0
+            || hot_unit_count > MAX_REGISTERED_SUPER_UNITS
+            || registered_unit_count > MAX_REGISTERED_SUPER_UNITS
+        {
+            return Ok(vec![ACTION_TIER2_SKIP]);
+        }
+
+        let mut cur = ReqCursor(req_bytes);
+        let mut registered_unit_uids = Vec::with_capacity(registered_unit_count);
+        for _ in 0..registered_unit_count {
+            let Ok(uid) = cur.read_u64() else {
+                return Ok(vec![ACTION_TIER2_SKIP]);
+            };
+            registered_unit_uids.push(uid);
+        }
+
+        let mut hot_units: Vec<(u64, Vec<crate::tier2::RawCandidateWindow<'_>>)> =
+            Vec::with_capacity(hot_unit_count);
+        for _ in 0..hot_unit_count {
+            let (Ok(unit_uid), Ok(cand_count)) = (cur.read_u64(), cur.read_u32()) else {
+                return Ok(vec![ACTION_TIER2_SKIP]);
+            };
+            let cand_count = cand_count as usize;
+            if cand_count > crate::tier2::MAX_TIER2_CANDIDATES * 4 {
+                return Ok(vec![ACTION_TIER2_SKIP]);
+            }
+            let mut raw_cands =
+                Vec::with_capacity(cand_count.min(crate::tier2::MAX_TIER2_CANDIDATES));
+            for i in 0..cand_count {
+                let Ok(hdr) = cur.read_bytes(8) else {
+                    return Ok(vec![ACTION_TIER2_SKIP]);
+                };
+                let cand_idx = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+                let prop_len = u16::from_le_bytes(hdr[4..6].try_into().unwrap()) as usize;
+                let call_len = u16::from_le_bytes(hdr[6..8].try_into().unwrap()) as usize;
+                let (Ok(prop_window), Ok(call_window)) =
+                    (cur.read_bytes(prop_len), cur.read_bytes(call_len))
+                else {
+                    return Ok(vec![ACTION_TIER2_SKIP]);
+                };
+                if i < crate::tier2::MAX_TIER2_CANDIDATES {
+                    raw_cands.push(crate::tier2::RawCandidateWindow {
+                        cand_idx,
+                        prop_window,
+                        call_window,
+                    });
+                }
+            }
+            if !raw_cands.is_empty() {
+                hot_units.push((unit_uid, raw_cands));
+            }
+        }
+        if hot_units.is_empty() {
+            return Ok(vec![ACTION_TIER2_SKIP]);
+        }
+
+        let profile = self.gc_heap_initial_bytes;
+        let precompile: crate::tier2::PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
+            let engine = unikernel_precompile_engine(profile)?;
+            let cwasm = engine
+                .precompile_module(wasm_bytes)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            Ok(cwasm.into())
+        });
+
+        // LANE-A-HOOK: submit_tier2_super_job
+        // Plug `crate::tier2::submit_tier2_super_job(profile, &registered_unit_uids, &hot_units, watch_epoch, precompile)`
+        // in directly here once Lane A merges. Before Lane A merges, prioritize hot units by
+        // descending candidate count and route through `submit_tier2_batch_job`.
+        let _ = &registered_unit_uids;
+        hot_units.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        for (unit_uid, raw_cands) in &hot_units {
+            match crate::tier2::submit_tier2_batch_job(
+                profile,
+                *unit_uid,
+                watch_epoch,
+                raw_cands,
+                precompile.clone(),
+            ) {
+                crate::tier2::SubmitBatchOutcome::Ready(batch) => {
+                    self.telemetry
+                        .tier2_cache_hits
+                        .fetch_add(1, Ordering::Relaxed);
+                    let mut out =
+                        Vec::with_capacity(13 + batch.entries.len() * 17 + batch.bytes.len());
+                    out.push(ACTION_TIER2_READY);
+                    Self::encode_tier2_super_batch_payload(&mut out, *unit_uid, &batch);
+                    return Ok(out);
+                }
+                crate::tier2::SubmitBatchOutcome::Pending(key) => {
+                    self.tier2_super_in_flight = Some(key);
+                    return Ok(vec![ACTION_TIER2_PENDING]);
+                }
+                crate::tier2::SubmitBatchOutcome::Skipped => {}
+            }
+        }
+        Ok(vec![ACTION_TIER2_SKIP])
+    }
+
     fn handle_submit_tier2(
         &mut self,
         req: &HostCallRequest,
@@ -1216,6 +1373,23 @@ impl OffscriptDynamicBackend {
     }
 
     fn handle_poll_tier2(&mut self) -> Result<Vec<u8>> {
+        let mut ready_super: Option<(u64, crate::tier2::CompiledTier2Batch)> = None;
+        if let Some(super_key) = self.tier2_super_in_flight {
+            match crate::tier2::poll_tier2_batch_job(&super_key) {
+                crate::tier2::PollBatchOutcome::Ready(batch) => {
+                    self.tier2_super_in_flight = None;
+                    self.telemetry
+                        .tier2_compiles
+                        .fetch_add(1, Ordering::Relaxed);
+                    ready_super = Some((super_key.unit_uid, batch));
+                }
+                crate::tier2::PollBatchOutcome::Pending => {}
+                crate::tier2::PollBatchOutcome::Failed => {
+                    self.tier2_super_in_flight = None;
+                }
+            }
+        }
+
         let mut ready = Vec::new();
         let mut remaining = Vec::with_capacity(self.tier2_in_flight.len());
         for (unit_uid, key) in self.tier2_in_flight.drain(..) {
@@ -1233,15 +1407,26 @@ impl OffscriptDynamicBackend {
             }
         }
         self.tier2_in_flight = remaining;
-        let still_pending = self.tier2_in_flight.len() as u32;
+
+        let still_pending =
+            (self.tier2_in_flight.len() + usize::from(self.tier2_super_in_flight.is_some())) as u32;
+        let ready_count = (ready.len() + usize::from(ready_super.is_some())) as u32;
+        let super_bytes = ready_super
+            .as_ref()
+            .map_or(0, |(_, b)| 20 + b.entries.len() * 17 + b.bytes.len());
         let ready_bytes: usize = ready
             .iter()
             .map(|(_, b)| 20 + b.entries.len() * 9 + b.bytes.len())
             .sum();
-        let mut out = Vec::with_capacity(9 + ready_bytes);
+        let mut out = Vec::with_capacity(9 + super_bytes + ready_bytes);
         out.push(ACTION_TIER2_POLL_RESULT);
         out.extend_from_slice(&still_pending.to_le_bytes());
-        out.extend_from_slice(&(ready.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(ready_count).to_le_bytes());
+        if let Some((default_uid, super_batch)) = ready_super {
+            // `unit_uid == 0` sentinel marks a multi-owner super-batch payload!
+            out.extend_from_slice(&0u64.to_le_bytes());
+            Self::encode_tier2_super_batch_payload(&mut out, default_uid, &super_batch);
+        }
         for (unit_uid, batch) in ready {
             out.extend_from_slice(&unit_uid.to_le_bytes());
             Self::encode_tier2_batch_payload(&mut out, &batch);
@@ -1281,6 +1466,7 @@ impl OffscriptDynamicBackend {
                     REQ_SUB_COMPILE_LAZY => self.handle_compile_lazy(req, req_bytes),
                     REQ_SUB_SUBMIT_TIER2 => self.handle_submit_tier2(req, req_bytes),
                     REQ_SUB_POLL_TIER2 => self.handle_poll_tier2(),
+                    REQ_SUB_SUBMIT_SUPER_TIER2 => self.handle_submit_super_tier2(req, req_bytes),
                     _ => Ok(encode_error(UNSUPPORTED)),
                 };
                 match res {
@@ -1337,6 +1523,7 @@ impl OffscriptDynamicBackend {
         self.lazy_scripts.clear();
         self.emitted_tier0_ids.clear();
         self.tier2_in_flight.clear();
+        self.tier2_super_in_flight = None;
         self.lazy_next = self
             .main_lazy_program
             .as_ref()
@@ -2592,5 +2779,496 @@ export default {
             hwm_at_3000, hwm_at_5000, hwm_at_10000
         );
         let _ = vm0.shutdown();
+    }
+
+    #[test]
+    fn unikernel_tier2_super_batch_multi_owner_linker_2wave_quiescence_and_wide_table_swap() {
+        // 1. Direct host wire-protocol sanity checks (`REQ_SUB_SUBMIT_SUPER_TIER2 = 5`,
+        //    17-byte entry layout, malformed payload bounds, and `reset_state`).
+        {
+            let mut backend = OffscriptDynamicBackend::new(DynamicBackendConfig::default());
+            // Truncated / empty / out-of-bounds super-batch payloads must cleanly return `ACTION_TIER2_SKIP`.
+            for (arg1, arg2, payload) in [
+                (0u64, 0u64, Vec::new()),
+                (1u64, 2u64, vec![0u8; 4]),
+                (500u64, 1u64, vec![0u8; 32]),
+                (1u64, 500u64, vec![0u8; 32]),
+            ] {
+                let req = HostCallRequest {
+                    op: HOST_OP_DYNAMIC_COMPILE,
+                    flags: REQ_SUB_SUBMIT_SUPER_TIER2,
+                    arg0: 1,
+                    arg1,
+                    arg2,
+                    ..Default::default()
+                };
+                let (resp, out) = backend.handle_call(&req, &payload);
+                assert_eq!(resp.status, 0);
+                assert_eq!(out, vec![ACTION_TIER2_SKIP]);
+            }
+
+            let dummy_batch = crate::tier2::CompiledTier2Batch {
+                watch_epoch: 7,
+                entries: vec![crate::tier2::CompiledTier2Entry {
+                    cand_idx: 3,
+                    code_idx: 42,
+                    depends_on_watch_epoch: true,
+                }],
+                bytes: Arc::from(&b"cwasm"[..]),
+            };
+            let mut encoded = Vec::new();
+            let written = OffscriptDynamicBackend::write_tier2_super_batch_bytes(
+                &mut encoded,
+                0xdead_beef_cafe_babe,
+                &dummy_batch,
+            );
+            assert_eq!(written, 1);
+            // 4 (watch_epoch) + 4 (count=1) + 17 (entry) + 4 (cwasm_len=5) + 5 = 34 B
+            assert_eq!(encoded.len(), 34);
+            assert_eq!(i32::from_le_bytes(encoded[0..4].try_into().unwrap()), 7);
+            assert_eq!(u32::from_le_bytes(encoded[4..8].try_into().unwrap()), 1);
+            assert_eq!(
+                u64::from_le_bytes(encoded[8..16].try_into().unwrap()),
+                0xdead_beef_cafe_babe
+            );
+            assert_eq!(u32::from_le_bytes(encoded[16..20].try_into().unwrap()), 3);
+            assert_eq!(u32::from_le_bytes(encoded[20..24].try_into().unwrap()), 42);
+            assert_eq!(encoded[24], 0x01);
+            assert_eq!(u32::from_le_bytes(encoded[25..29].try_into().unwrap()), 5);
+            assert_eq!(&encoded[29..34], b"cwasm");
+        }
+
+        // 2. End-to-end Ring-0 guest verification of:
+        //    - Multi-owner `offscript-tier2-owner-<hex_uid>` import linking across 2 ES modules
+        //    - `offscript.tier2.code.<code_idx>` export resolution
+        //    - Dual `table/fs_scalar_code_table` + `table/fs_wide_code_table` (`flags |= 0x02`) swap
+        //    - Wave 1 immediate submit + Wave 2 quiescent submit (`>= 72` turns & `>= 8` quiet turns)
+        //    - `ACTION_TIER2_PENDING` -> `REQ_SUB_POLL_TIER2` with `unit_uid == 0` super-batch sentinel
+        //    - `MAX_SUPER_BATCH_WAVES = 2` cap + ring drain after Wave 2
+        //    - Wave 1 -> Wave 2 preservation of `existing.tier1_func` and `$fs_watch_epoch` drift
+        //      rollback across BOTH `scalar_table` AND `wide_table`!
+        let dir = test_cache_dir().join("super_batch_multi_owner_wide_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        fs::write(
+            dir.join("mod_a.mjs"),
+            r#"
+export function scalarA(o, tagT1, _w1, _w2) {
+    const sum = o.x + o.y + (o.missing === undefined ? 0 : 1000);
+    return `${sum}:${tagT1}`;
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("mod_b.mjs"),
+            r#"
+export function triggerB1(o) {
+    return o.p + o.q + o.r;
+}
+export function wideSum5(a, b, c, d, e) {
+    return a + b + c + d + e;
+}
+export function triggerB2(o) {
+    return o.p * 2 + o.q + o.r;
+}
+export function triggerB3(o) {
+    return o.p + o.q * 2 + o.r;
+}
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            dir.join("mod_c.mjs"),
+            r#"
+export function markerC(o) {
+    return o.c1 + o.c2 + o.c3 + o.c4;
+}
+"#,
+        )
+        .unwrap();
+
+        let entry_mjs = dir.join("entry.mjs");
+        fs::write(
+            &entry_mjs,
+            r#"
+import { scalarA } from "./mod_a.mjs";
+import { triggerB1, wideSum5, triggerB2, triggerB3 } from "./mod_b.mjs";
+import { markerC } from "./mod_c.mjs";
+
+let wideIndirect = wideSum5;
+const _keepC = markerC;
+
+export default {
+    fetch(req) {
+        const mode = new URL(req.url).searchParams.get("mode") || "check";
+        if (mode === "warm_wave1") {
+            let last = "";
+            for (let i = 0; i < 40; i++) {
+                last = scalarA({ x: 10, y: 20 }, "tier1", "scalar-wave1", "scalar-wave2");
+                triggerB1({ p: 1, q: 2, r: 3 });
+            }
+            return new Response(last);
+        }
+        if (mode === "heat_wave2") {
+            let s = 0;
+            for (let i = 0; i < 70; i++) {
+                s += triggerB2({ p: 1, q: 2, r: 3 });
+            }
+            return new Response(String(s));
+        }
+        if (mode === "heat_wave3") {
+            let s = 0;
+            for (let i = 0; i < 70; i++) {
+                s += triggerB3({ p: 1, q: 2, r: 3 });
+            }
+            return new Response(String(s));
+        }
+        if (mode === "proto_mutate") {
+            Object.defineProperty(Object.prototype, "__super_proto_drift", {
+                get() { return 77; },
+                configurable: true,
+            });
+            return new Response("drifted");
+        }
+        const sRes = scalarA({ x: 10, y: 20 }, "tier1", "scalar-wave1", "scalar-wave2");
+        const wRes = wideIndirect(1, 2, 3, 4, 5, "wide-wave1", "wide-wave2");
+        return new Response(`${sRes}|${wRes}`);
+    }
+};
+"#,
+        )
+        .unwrap();
+
+        let snap_path = dir.join("entry.uksnap");
+        create_snapshot(&SnapshotOptions {
+            input: entry_mjs,
+            output: snap_path.clone(),
+            mode_js: false,
+            force_http: true,
+            cache_dir: Some(test_cache_dir().clone()),
+            unikernel_elf: None,
+        })
+        .expect("capture L1 snapshot for super-batch test");
+
+        let bundle = crate::unikernel_vm::UksnapBundle::read_from_file(&snap_path).unwrap();
+        let cache = load_or_prewarm(
+            &PrewarmOptions {
+                cache_dir: Some(test_cache_dir().clone()),
+                unikernel_elf: None,
+            },
+            None,
+        )
+        .unwrap();
+        let template =
+            MaterializedSnapshot::from_layers(&cache.l0_layer, &[&bundle.l1_layer]).unwrap();
+        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().unwrap();
+
+        struct SuperHarnessState {
+            super_submissions: Vec<(u32, usize, usize)>,
+            turn_counter: u32,
+            pending_wave2_payload: Option<Vec<u8>>,
+        }
+
+        struct SuperTestBackend {
+            inner: OffscriptDynamicBackend,
+            profile: u64,
+            state: Arc<Mutex<SuperHarnessState>>,
+        }
+
+        impl SuperTestBackend {
+            fn synthesize_multi_owner_super_cwasm(
+                &self,
+                registered_uids: &[u64],
+                wave: u8,
+            ) -> (u64, u32, u64, u32, Arc<[u8]>) {
+                let mut mod_a: Option<Arc<crate::tier2::Tier2UnitTemplates>> = None;
+                let mut mod_b: Option<Arc<crate::tier2::Tier2UnitTemplates>> = None;
+                let mut mod_c: Option<Arc<crate::tier2::Tier2UnitTemplates>> = None;
+                for &uid in registered_uids {
+                    if let Some(tpl) = crate::tier2::lookup_unit_templates(uid) {
+                        if tpl.candidates.len() == 1 && tpl.candidates[0].prop_sites.len() == 3 {
+                            mod_a = Some(tpl);
+                        } else if tpl.candidates.len() == 3 {
+                            mod_b = Some(tpl);
+                        } else if tpl.candidates.len() == 1
+                            && tpl.candidates[0].prop_sites.len() == 4
+                        {
+                            mod_c = Some(tpl);
+                        }
+                    }
+                }
+                let unit_a = mod_a.expect("locate mod_a Tier2UnitTemplates");
+                let unit_b = mod_b.expect("locate mod_b Tier2UnitTemplates");
+                let _unit_c = mod_c.expect("locate mod_c Tier2UnitTemplates");
+                let scalar_code_idx = unit_a.candidates[0].code_idx;
+                let wide_code_idx = unit_b
+                    .candidates
+                    .iter()
+                    .map(|c| c.code_idx)
+                    .max()
+                    .unwrap()
+                    + 1;
+
+                let scalar_arg = if wave == 1 { "$a2" } else { "$a3" };
+                let wide_arg = if wave == 1 { "$a5" } else { "$a6" };
+
+                let mut wat = String::from("(module\n");
+                wat.push_str(&format!(
+                    "(import \"offscript-tier2-owner-{:016x}\" \"offscript.tier2.uid\" (global $uid_a i64))\n",
+                    unit_a.unit_uid
+                ));
+                wat.push_str(&format!(
+                    "(import \"offscript-tier2-owner-{:016x}\" \"offscript.tier2.uid\" (global $uid_b i64))\n",
+                    unit_b.unit_uid
+                ));
+                for (_, ty_text) in &unit_b.types {
+                    wat.push_str(ty_text);
+                }
+                wat.push_str(&format!(
+                    r#"
+(func $t2_scalar (export "offscript.tier2.code.{scalar_code_idx}") (type $fs_scalar_signature)
+  (param $s (ref $Scope)) (param $this anyref)
+  (param $a0 anyref) (param $a1 anyref) (param $a2 anyref) (param $a3 anyref)
+  (param $cnt i32) (param $meta anyref) (result anyref)
+  (if (i64.ne (global.get $uid_a) (i64.const {uid_a})) (then (unreachable)))
+  (if (i64.ne (global.get $uid_b) (i64.const {uid_b})) (then (unreachable)))
+  (local.get {scalar_arg})
+)
+(func $t2_wide (export "offscript.tier2.code.{wide_code_idx}") (type $fs_wide_signature)
+  (param $s (ref $Scope)) (param $this anyref)
+  (param $a0 anyref) (param $a1 anyref) (param $a2 anyref) (param $a3 anyref)
+  (param $a4 anyref) (param $a5 anyref) (param $a6 anyref) (param $a7 anyref)
+  (param $cnt i32) (param $meta anyref) (result anyref)
+  (if (i64.ne (global.get $uid_a) (i64.const {uid_a})) (then (unreachable)))
+  (if (i64.ne (global.get $uid_b) (i64.const {uid_b})) (then (unreachable)))
+  (local.get {wide_arg})
+)
+)
+"#,
+                    uid_a = unit_a.unit_uid as i64,
+                    uid_b = unit_b.unit_uid as i64,
+                ));
+                let wasm = wat::parse_str(&wat).expect("assemble super WAT");
+                let engine = unikernel_precompile_engine(self.profile).unwrap();
+                let cwasm: Arc<[u8]> = engine.precompile_module(&wasm).unwrap().into();
+                (
+                    unit_a.unit_uid,
+                    scalar_code_idx,
+                    unit_b.unit_uid,
+                    wide_code_idx,
+                    cwasm,
+                )
+            }
+
+            fn build_super_payload(
+                watch_epoch: i32,
+                uid_a: u64,
+                scalar_code_idx: u32,
+                uid_b: u64,
+                wide_code_idx: u32,
+                cwasm: &[u8],
+            ) -> Vec<u8> {
+                let mut p = Vec::with_capacity(12 + 2 * 17 + cwasm.len());
+                p.extend_from_slice(&watch_epoch.to_le_bytes());
+                p.extend_from_slice(&2u32.to_le_bytes());
+                // Entry 0: `mod_a.mjs::scalarA` (`is_wide = false`, `depends_on_watch_epoch = true`)
+                p.extend_from_slice(&uid_a.to_le_bytes());
+                p.extend_from_slice(&0u32.to_le_bytes());
+                p.extend_from_slice(&scalar_code_idx.to_le_bytes());
+                p.push(0x01);
+                // Entry 1: `mod_b.mjs::wideSum5` (`is_wide = true` (0x02), `depends_on_watch_epoch = true` (0x01))
+                p.extend_from_slice(&uid_b.to_le_bytes());
+                p.extend_from_slice(&1u32.to_le_bytes());
+                p.extend_from_slice(&wide_code_idx.to_le_bytes());
+                p.push(0x03);
+                p.extend_from_slice(&(cwasm.len() as u32).to_le_bytes());
+                p.extend_from_slice(cwasm);
+                p
+            }
+        }
+
+        impl DynamicCompilerBackend for SuperTestBackend {
+            fn handle_dynamic_call(
+                &mut self,
+                req: &HostCallRequest,
+                req_bytes: &[u8],
+            ) -> (HostCallResponse, Vec<u8>) {
+                if req.op == HOST_OP_DYNAMIC_COMPILE && req.flags == REQ_SUB_SUBMIT_SUPER_TIER2 {
+                    let watch_epoch = (req.arg0 & 0xffff_ffff) as u32 as i32;
+                    let hot_units = req.arg1 as usize;
+                    let reg_units = req.arg2 as usize;
+                    let mut cur = ReqCursor(req_bytes);
+                    let mut reg_uids = Vec::with_capacity(reg_units);
+                    for _ in 0..reg_units {
+                        reg_uids.push(cur.read_u64().unwrap());
+                    }
+                    let mut st = self.state.lock().unwrap();
+                    let turn = st.turn_counter;
+                    st.super_submissions.push((turn, hot_units, reg_units));
+                    let wave = st.super_submissions.len() as u8;
+                    let (uid_a, sc_idx, uid_b, wd_idx, cwasm) =
+                        self.synthesize_multi_owner_super_cwasm(&reg_uids, wave);
+                    let super_payload = Self::build_super_payload(
+                        watch_epoch,
+                        uid_a,
+                        sc_idx,
+                        uid_b,
+                        wd_idx,
+                        &cwasm,
+                    );
+                    if wave == 1 {
+                        // Wave 1: test immediate `ACTION_TIER2_READY` installation!
+                        let mut out = Vec::with_capacity(1 + super_payload.len());
+                        out.push(ACTION_TIER2_READY);
+                        out.extend_from_slice(&super_payload);
+                        return (HostCallResponse { status: 0, ..Default::default() }, out);
+                    } else {
+                        // Wave 2: test `ACTION_TIER2_PENDING` -> `REQ_SUB_POLL_TIER2` with `unit_uid = 0` sentinel!
+                        st.pending_wave2_payload = Some(super_payload);
+                        return (
+                            HostCallResponse { status: 0, ..Default::default() },
+                            vec![ACTION_TIER2_PENDING],
+                        );
+                    }
+                }
+                if req.op == HOST_OP_DYNAMIC_COMPILE && req.flags == REQ_SUB_POLL_TIER2 {
+                    let mut st = self.state.lock().unwrap();
+                    if let Some(super_payload) = st.pending_wave2_payload.take() {
+                        let mut out = Vec::with_capacity(9 + 8 + super_payload.len());
+                        out.push(ACTION_TIER2_POLL_RESULT);
+                        out.extend_from_slice(&0u32.to_le_bytes()); // still_pending = 0
+                        out.extend_from_slice(&1u32.to_le_bytes()); // ready_count = 1
+                        out.extend_from_slice(&0u64.to_le_bytes()); // unit_uid = 0 sentinel!
+                        out.extend_from_slice(&super_payload);
+                        return (HostCallResponse { status: 0, ..Default::default() }, out);
+                    }
+                }
+                self.inner.handle_dynamic_call(req, req_bytes)
+            }
+
+            fn reset_vm_state(&mut self) {
+                self.inner.reset_vm_state();
+            }
+        }
+
+        let harness = Arc::new(Mutex::new(SuperHarnessState {
+            super_submissions: Vec::new(),
+            turn_counter: 0,
+            pending_wave2_payload: None,
+        }));
+        let mut vm = WarmVm::restore_from_layers(
+            &kvm,
+            &cache.kernel,
+            &template,
+            &[],
+            Some(&bundle.unit_cwasm),
+            [12, 34, 56, 78],
+            1,
+        )
+        .unwrap();
+        vm.set_dynamic_backend(Some(Box::new(SuperTestBackend {
+            inner: OffscriptDynamicBackend::new(DynamicBackendConfig {
+                gc_heap_initial_bytes: bundle.meta.gc_heap_initial_bytes,
+                module_base_dir: Some(dir.clone()),
+                ..Default::default()
+            }),
+            profile: bundle.meta.gc_heap_initial_bytes,
+            state: harness.clone(),
+        })));
+
+        let mut send_turn = |query: &str| -> String {
+            harness.lock().unwrap().turn_counter += 1;
+            let req = format!("{{\"m\":\"GET\",\"u\":\"http://127.0.0.1/?mode={query}\",\"h\":[]}}\n");
+            vm.serve_request(req.as_bytes()).unwrap().response
+        };
+
+        // Turn 1: baseline Tier-1 (`scalarA` -> "30:tier1", `wideSum5` -> "15")
+        let t1 = send_turn("check");
+        assert!(t1.ends_with("30:tier1|15"), "turn 1: {t1:?}");
+        assert_eq!(harness.lock().unwrap().super_submissions.len(), 0);
+
+        // Turns 2 & 3: warm `mod_a.mjs::scalarA` + `mod_b.mjs::triggerB1` past 64 calls ->
+        // Wave 1 MUST submit IMMEDIATELY on Turn 3 (`hot_units == 2`, `reg_units >= 3`)!
+        let _ = send_turn("warm_wave1");
+        let _ = send_turn("warm_wave1");
+        {
+            let st = harness.lock().unwrap();
+            assert_eq!(
+                st.super_submissions.len(),
+                1,
+                "Wave 1 must submit immediately once candidates cross 64 calls"
+            );
+            let (submit_turn, hot_u, reg_u) = st.super_submissions[0];
+            assert_eq!(submit_turn, 3);
+            assert!(hot_u >= 2, "expected both mod_a and mod_b hot in Wave 1, got {hot_u}");
+            assert!(reg_u >= 3, "expected entry + mod_a + mod_b registered, got {reg_u}");
+        }
+
+        // Turn 4: BOTH `scalar_table` (`mod_a`) AND `wide_table` (`mod_b`) must now execute Wave-1 `.cwasm`!
+        let t4 = send_turn("check");
+        assert!(
+            t4.ends_with("scalar-wave1|wide-wave1"),
+            "expected multi-owner Wave 1 scalar+wide swap, got {t4:?}"
+        );
+
+        // Turn 5: heat `triggerB2` past 64 calls -> marks `tier2_super_dirty = true`,
+        // MUST wait for Wave-2 quiescence (`turns_since_reset >= 72` AND `quiet_turns >= 8`)!
+        let _ = send_turn("heat_wave2");
+        while harness.lock().unwrap().turn_counter < 71 {
+            let r = send_turn("check");
+            assert!(r.ends_with("scalar-wave1|wide-wave1"));
+            assert_eq!(
+                harness.lock().unwrap().super_submissions.len(),
+                1,
+                "Wave 2 must NOT fire before SUPER_WAVE2_MIN_TURNS (72)"
+            );
+        }
+
+        // Turn 72 (`turns_since_reset == 72`, `quiet_turns >= 8`): Wave 2 submits and returns `ACTION_TIER2_PENDING`!
+        let r72 = send_turn("check");
+        assert!(r72.ends_with("scalar-wave1|wide-wave1"));
+        assert_eq!(
+            harness.lock().unwrap().super_submissions.len(),
+            2,
+            "Wave 2 must fire on turn 72 once quiescent"
+        );
+
+        // Sleep > 0.5 ms so `REQ_SUB_POLL_TIER2` polls and installs Wave 2 via `unit_uid == 0` sentinel!
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let _ = send_turn("check");
+        let r74 = send_turn("check");
+        assert!(
+            r74.ends_with("scalar-wave2|wide-wave2"),
+            "expected Wave 2 poll (unit_uid=0 sentinel) to upgrade scalar+wide tables, got {r74:?}"
+        );
+
+        // Heat `triggerB3` after Wave 2 and run 12 quiet turns -> capped at `MAX_SUPER_BATCH_WAVES = 2`!
+        let _ = send_turn("heat_wave3");
+        for _ in 0..12 {
+            let r = send_turn("check");
+            assert!(r.ends_with("scalar-wave2|wide-wave2"));
+        }
+        assert_eq!(
+            harness.lock().unwrap().super_submissions.len(),
+            2,
+            "must cap super-batch waves at MAX_SUPER_BATCH_WAVES = 2"
+        );
+
+        // Mutate `Object.prototype` -> `$fs_watch_epoch` advances -> `poll_live_tier2` Step 1
+        // MUST revert BOTH `scalar_table` AND `wide_table` back to original Tier-1 (`existing.tier1_func`
+        // preserved across Wave 1 -> Wave 2, NOT Wave 1!) and reset `tier2_super_waves = 0`!
+        let rm = send_turn("proto_mutate");
+        assert!(rm.ends_with("drifted"));
+        let post_drift = send_turn("check");
+        assert!(
+            post_drift.ends_with("30:tier1|15"),
+            "expected both scalar_table and wide_table to roll back to original Tier-1 (not Wave 1!), got {post_drift:?}"
+        );
+
+        let _ = vm.shutdown();
     }
 }
