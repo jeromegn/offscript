@@ -3791,6 +3791,7 @@ fn host_entry(name: &str) -> bool {
                 | "func/fs_regex_string_code"
                 | "func/fs_string_from_ascii_bytes"
                 | "func/fs_string_flat"
+                | "func/fs_rope_utf8_scratch"
                 | "func/fs_string_start"
                 | "func/fs_uint8array_new_buffer"
                 | "func/convert_static_string_to_string"

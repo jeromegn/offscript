@@ -1118,6 +1118,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_flatten_nodes: AnyrefArray = [];
         static mut fs_flatten_offsets: I32Array = [];
         static mut fs_utf8_rope_nodes: AnyrefArray = [];
+        static mut fs_egress_utf8_scratch: ArrayBufferBytes = [];
         // BigInt primitives are immutable and zero has no writable digits.
         static fs_zero_bigint: BigInt = BigInt { negative: 0, digits: [] };
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
@@ -53029,6 +53030,28 @@ pub fn generate_module() -> WatModule {
                 read += units;
             }
             return ((read as i64) << (32 as i64)) | (written as i64);
+        }
+        // Encode a 1-byte `StringRope` directly into the bounded 64 KiB
+        // `fs_egress_utf8_scratch` buffer without flattening the rope into a
+        // per-request GC `StringBytes` array. Returns the written UTF-8 byte
+        // count, or -1 when `val` is wider than 64 KiB or contains 2-byte leaves.
+        fn fs_rope_utf8_scratch(val: anyref) -> i32 {
+            if !ref_test!(val, String) { return -1; }
+            let text: String = val as String;
+            let raw_data: anyref = text.data;
+            if !ref_test!(raw_data, StringRope) { return -1; }
+            let rope: StringRope = raw_data as StringRope;
+            if (rope.info & 1) != 0 { return -1; }
+            let cap: i32 = 65536;
+            if text.length > cap { return -1; }
+            if (rope.info & 2) == 0 && text.length > 32768 {
+                if fs_codec_encoded_length(text) > cap { return -1; }
+            }
+            if len!(fs_egress_utf8_scratch) == 0 {
+                fs_egress_utf8_scratch = [0; 65536];
+            }
+            let counts: i64 = fs_codec_encode(text, fs_egress_utf8_scratch, 0, cap);
+            return counts as i32;
         }
         // The two own data properties have one immutable shape. As for
         // fs_iterator_result, share that metadata but allocate fresh values

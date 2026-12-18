@@ -1413,6 +1413,8 @@ fn is_self_contained_helper(bare: &str) -> bool {
             | "fs_local_call_leave"
             | "fs_unit_read_at"
             | "fs_unit_method_at"
+            | "fs_unit_array_method_at"
+            | "fs_unit_string_method_at"
             | "fs_unit_split_at"
             | "fs_unit_store_at"
             | "fs_unit_store_other_shape"
@@ -1674,6 +1676,8 @@ pub(crate) fn instrument_split_unit(
         "$fs_watch_epoch",
         "$fs_realm_tag",
         "$global_strict_mode",
+        "$global_array_prototype",
+        "$global_string_prototype",
         "$fs_scalar_code",
         "$fs_call_budget",
         "$fs_call_depth_exceeded_ref",
@@ -1975,6 +1979,8 @@ pub(crate) fn instrument_whole_module(
         "$fs_watch_epoch",
         "$fs_realm_tag",
         "$global_strict_mode",
+        "$global_array_prototype",
+        "$global_string_prototype",
         "$fs_scalar_code",
         "$fs_call_budget",
         "$fs_call_depth_exceeded_ref",
@@ -2434,6 +2440,8 @@ struct LocalHelperNeeds {
     length_split: bool,
     unit_read: bool,
     unit_method: bool,
+    unit_array_method: bool,
+    unit_string_method: bool,
     unit_split: bool,
     unit_store: bool,
     unit_store_other: bool,
@@ -2447,6 +2455,8 @@ impl LocalHelperNeeds {
         self.length_split |= other.length_split;
         self.unit_read |= other.unit_read;
         self.unit_method |= other.unit_method;
+        self.unit_array_method |= other.unit_array_method;
+        self.unit_string_method |= other.unit_string_method;
         self.unit_split |= other.unit_split;
         self.unit_store |= other.unit_store;
         self.unit_store_other |= other.unit_store_other;
@@ -2473,6 +2483,20 @@ impl LocalHelperNeeds {
             "$fs_unit_method_at" => {
                 if is_split_unit {
                     self.unit_method = true;
+                } else {
+                    *callee = "$fs_read_method_at".into();
+                }
+            }
+            "$fs_unit_array_method_at" => {
+                if is_split_unit {
+                    self.unit_array_method = true;
+                } else {
+                    *callee = "$fs_read_method_at".into();
+                }
+            }
+            "$fs_unit_string_method_at" => {
+                if is_split_unit {
+                    self.unit_string_method = true;
                 } else {
                     *callee = "$fs_read_method_at".into();
                 }
@@ -3121,7 +3145,10 @@ impl<'a> Specializer<'a> {
                            {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
                            drop br $t2_miss_{id})
                          local.tee $fs_t2_obj
-                         struct.get $Object $value ref.is_null i32.eqz br_if $t2_miss_{id}
+                         struct.get $Object $value
+                         (block $t2_ord_{id} (param anyref)
+                           br_on_null $t2_ord_{id}
+                           ref.test (ref $RegExpRecord) i32.eqz br_if $t2_miss_{id})
                          local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_miss_{id}
                          struct.get $PropertyShape $id i32.const 1 i32.add
                          i32.const {recv_shape_word} i32.ne br_if $t2_miss_{id}
@@ -4412,6 +4439,12 @@ pub fn specialize_super_batch_wasm(
     if all_local_helpers.unit_method {
         defined_fns.push(crate::lookups::tier2_local_read_entry(true, false));
     }
+    if all_local_helpers.unit_array_method {
+        defined_fns.push(crate::lookups::tier2_local_array_method_entry());
+    }
+    if all_local_helpers.unit_string_method {
+        defined_fns.push(crate::lookups::tier2_local_string_method_entry());
+    }
     if all_local_helpers.unit_split {
         defined_fns.push(crate::lookups::tier2_local_split_entry());
     }
@@ -4731,6 +4764,8 @@ fn is_tier2_local_unit_leaf(name: &str) -> bool {
         name,
         "$fs_unit_read_at"
             | "$fs_unit_method_at"
+            | "$fs_unit_array_method_at"
+            | "$fs_unit_string_method_at"
             | "$fs_unit_split_at"
             | "$fs_unit_store_at"
             | "$fs_unit_store_other_shape"

@@ -367,6 +367,7 @@ struct BulkStrings {
     bytes_pre: wasmtime::ArrayRefPre,
     bytes_ty: wasmtime::ArrayType,
     flat: wasmtime::Func,
+    rope_utf8: Option<(wasmtime::TypedFunc<Option<Rooted<AnyRef>>, i32>, wasmtime::Global)>,
     string_struct_ty: wasmtime::StructType,
     string_pre: Option<wasmtime::StructRefPre>,
     static_string_ty: Option<wasmtime::StructType>,
@@ -436,12 +437,17 @@ impl BulkStrings {
             })
             .filter(|t| t.fields().len() == 1);
         let memory = runtime.get_memory(&mut *store, "memory");
+        let rope_utf8 = runtime
+            .get_typed_func::<Option<Rooted<AnyRef>>, i32>(&mut *store, "func/fs_rope_utf8_scratch")
+            .ok()
+            .zip(runtime.get_global(&mut *store, "global/fs_egress_utf8_scratch"));
         let bytes_pre = wasmtime::ArrayRefPre::new(&mut *store, bytes_ty.clone());
         Some(Self {
             from_ascii,
             bytes_pre,
             bytes_ty,
             flat,
+            rope_utf8,
             string_struct_ty,
             string_pre,
             static_string_ty,
@@ -626,11 +632,37 @@ impl BulkStrings {
             return self.write_flat_array(scope, arr, info, length, sink);
         }
         // `StringRope`: walk shallow 1-byte ropes directly (surrogate-safe, 0 GC allocs);
-        // flatten deeper or 2-byte ropes once via JIT `fs_string_flat`.
+        // encode deeper 1-byte ropes iteratively into the runtime's reusable 64 KiB
+        // `fs_egress_utf8_scratch` buffer without flattening; fall back to `fs_string_flat`
+        // only for >64 KiB or 2-byte ropes.
         if let Some(rope) = data.and_then(|d| d.as_struct(&*scope).ok().flatten()) {
             let rope_info = rope.field(&mut *scope, 2)?.unwrap_i32();
-            if (rope_info & 1) == 0 && (rope_info >> 2) <= ROPE_DIRECT_MAX_DEPTH {
-                return self.write_shallow_one_byte_rope(scope, rope, sink);
+            if (rope_info & 1) == 0 {
+                if (rope_info >> 2) <= ROPE_DIRECT_MAX_DEPTH {
+                    return self.write_shallow_one_byte_rope(scope, rope, sink);
+                }
+                if let Some((ref encode_fn, ref scratch_global)) = self.rope_utf8 {
+                    let written = encode_fn.call(&mut *scope, Some(val))?;
+                    if written >= 0
+                        && let Some(arr) = scratch_global
+                            .get(&mut *scope)
+                            .anyref()
+                            .flatten()
+                            .and_then(|a| a.as_array(&*scope).ok().flatten())
+                    {
+                        let mut ok = true;
+                        if written > 0 {
+                            arr.with_i8_range(&mut *scope, 0..(written as u32), |b| {
+                                ok = sink.push_slice(b);
+                            })?;
+                        }
+                        return Ok(if ok {
+                            WriteResult::Written
+                        } else {
+                            WriteResult::Overflow
+                        });
+                    }
+                }
             }
         }
         let mut flat_out = [Val::AnyRef(None)];

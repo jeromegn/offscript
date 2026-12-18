@@ -249,9 +249,15 @@ fn install_utf8_encode(module: &mut WatModule) {
       local.get $n
     "#,
     );
+    let nodes_ty = module
+        .globals
+        .get("$fs_utf8_rope_nodes")
+        .map(|g| g.ty.clone())
+        .unwrap_or_else(|| T::r#ref("$AnyrefArray"));
     // UTF-8 size of a String or StaticString none of whose leaves is
-    // two-byte, or -1 when one is. Recurses into left children only; a rope's
-    // depth is bounded by concatenation (docs/strings.md).
+    // two-byte, or -1 when one is. Walks iteratively using the shared 64-slot
+    // `$fs_utf8_rope_nodes` stack (flattening subtrees deeper than 64) and
+    // clears popped slots so no GC references are retained.
     raw(
         module,
         "fs_http_utf8_narrow_size",
@@ -262,96 +268,166 @@ fn install_utf8_encode(module: &mut WatModule) {
             ("$data", T::Anyref),
             ("$rope", T::r#ref("$StringRope")),
             ("$literal", T::r#ref("$StaticString")),
+            ("$nodes", nodes_ty.clone()),
+            ("$top", T::I32),
             ("$part", T::I32),
             ("$size", T::I32),
         ],
         r#"
-      loop $walk
-        local.get $node ref.test (ref $StaticString)
-        if
-          local.get $node ref.cast (ref $StaticString) local.tee $literal struct.get $StaticString $offset
-          local.get $literal struct.get $StaticString $length call $fs_http_utf8_memory_extra local.tee $part
-          i32.const 0 i32.lt_s if i32.const -1 return end
-          local.get $size local.get $part i32.add local.get $literal struct.get $StaticString $length i32.add return
+      global.get $fs_utf8_rope_nodes local.tee $nodes array.len i32.eqz
+      if i32.const 64 array.new_default $AnyrefArray local.tee $nodes global.set $fs_utf8_rope_nodes end
+      block $fail
+        loop $walk
+          block $pop
+            local.get $node ref.test (ref $StaticString)
+            if
+              local.get $node ref.cast (ref $StaticString) local.tee $literal struct.get $StaticString $offset
+              local.get $literal struct.get $StaticString $length call $fs_http_utf8_memory_extra local.tee $part
+              i32.const 0 i32.lt_s br_if $fail
+              local.get $size local.get $part i32.add local.get $literal struct.get $StaticString $length i32.add local.set $size
+              br $pop
+            end
+            local.get $node ref.cast (ref $String) local.tee $text struct.get $String $data local.tee $data
+            ref.test (ref $StringRope)
+            if
+              local.get $data ref.cast (ref $StringRope) local.tee $rope struct.get $StringRope $info local.tee $part
+              i32.const 1 i32.and br_if $fail
+              local.get $part i32.const 2 i32.and
+              if
+                local.get $size local.get $text struct.get $String $length i32.add local.set $size
+                br $pop
+              end
+              local.get $top i32.const 64 i32.lt_u
+              if
+                local.get $nodes local.get $top local.get $rope struct.get $StringRope $right array.set $AnyrefArray
+                local.get $top i32.const 1 i32.add local.set $top
+                local.get $rope struct.get $StringRope $left local.set $node
+                br $walk
+              end
+              local.get $text call $fs_string_flatten local.set $data
+            end
+            local.get $data ref.test (ref $StringBytes) i32.eqz br_if $fail
+            local.get $size local.get $text struct.get $String $length i32.add local.set $size
+            local.get $text struct.get $String $info i32.const 536870912 i32.and br_if $pop
+            local.get $size
+            local.get $data ref.cast (ref $StringBytes)
+            local.get $text struct.get $String $info i32.const 536870911 i32.and
+            local.get $text struct.get $String $length call $fs_http_utf8_latin1_extra
+            i32.add local.set $size
+          end
+          local.get $top i32.eqz if local.get $size return end
+          local.get $top i32.const 1 i32.sub local.set $top
+          local.get $nodes local.get $top array.get $AnyrefArray local.set $node
+          local.get $nodes local.get $top ref.null any array.set $AnyrefArray
+          br $walk
         end
-        local.get $node ref.cast (ref $String) local.tee $text struct.get $String $data local.tee $data
-        ref.test (ref $StringRope)
-        if
-          local.get $data ref.cast (ref $StringRope) local.tee $rope struct.get $StringRope $info local.tee $part
-          i32.const 1 i32.and if i32.const -1 return end
-          local.get $part i32.const 2 i32.and
-          if local.get $size local.get $text struct.get $String $length i32.add return end
-          local.get $rope struct.get $StringRope $left call $fs_http_utf8_narrow_size local.tee $part
-          i32.const 0 i32.lt_s if i32.const -1 return end
-          local.get $size local.get $part i32.add local.set $size
-          local.get $rope struct.get $StringRope $right local.set $node br $walk
-        end
-        local.get $data ref.test (ref $StringBytes) i32.eqz if i32.const -1 return end
-        local.get $size local.get $text struct.get $String $length i32.add local.set $size
-        local.get $text struct.get $String $info i32.const 536870912 i32.and
-        if local.get $size return end
-        local.get $size
-        local.get $data ref.cast (ref $StringBytes)
-        local.get $text struct.get $String $info i32.const 536870911 i32.and
-        local.get $text struct.get $String $length call $fs_http_utf8_latin1_extra
-        i32.add return
       end
-      unreachable
+      block $clear_done loop $clear
+        local.get $top i32.eqz br_if $clear_done
+        local.get $top i32.const 1 i32.sub local.set $top
+        local.get $nodes local.get $top ref.null any array.set $AnyrefArray
+        br $clear
+      end end
+      i32.const -1
     "#,
     );
     // Write a node that fs_http_utf8_narrow_size accepted at `at`; the new `at`.
     raw(
         module,
         "fs_http_utf8_put_narrow",
-        &[("$out", T::r#ref("$fs_http_bytes")), ("$at", T::I32), ("$node", T::Anyref)],
+        &[
+            ("$out", T::r#ref("$fs_http_bytes")),
+            ("$at", T::I32),
+            ("$node", T::Anyref),
+            ("$ascii", T::I32),
+        ],
         Some(T::I32),
         &[
             ("$text", T::r#ref("$String")),
             ("$data", T::Anyref),
             ("$rope", T::r#ref("$StringRope")),
             ("$literal", T::r#ref("$StaticString")),
+            ("$nodes", nodes_ty),
+            ("$top", T::I32),
             ("$ptr", T::I32),
             ("$end", T::I32),
             ("$c", T::I32),
         ],
         r#"
+      global.get $fs_utf8_rope_nodes local.tee $nodes array.len i32.eqz
+      if i32.const 64 array.new_default $AnyrefArray local.tee $nodes global.set $fs_utf8_rope_nodes end
       loop $walk
-        local.get $node ref.test (ref $StaticString)
-        if
-          local.get $node ref.cast (ref $StaticString) local.tee $literal struct.get $StaticString $offset local.tee $ptr
-          local.get $literal struct.get $StaticString $length i32.const 1 i32.shl i32.add local.set $end
-          block $done loop $units
-            local.get $ptr local.get $end i32.ge_u br_if $done
-            local.get $ptr i32.load16_u local.tee $c i32.const 128 i32.lt_u
+        block $pop
+          local.get $node ref.test (ref $StaticString)
+          if
+            local.get $node ref.cast (ref $StaticString) local.tee $literal struct.get $StaticString $offset local.tee $ptr
+            local.get $literal struct.get $StaticString $length i32.const 1 i32.shl i32.add local.set $end
+            local.get $ascii
             if
-              local.get $out local.get $at local.get $c array.set $fs_http_bytes
-              local.get $at i32.const 1 i32.add local.set $at
-            else
-              local.get $out local.get $at local.get $c i32.const 6 i32.shr_u i32.const 192 i32.or array.set $fs_http_bytes
-              local.get $out local.get $at i32.const 1 i32.add local.get $c i32.const 63 i32.and i32.const 128 i32.or array.set $fs_http_bytes
-              local.get $at i32.const 2 i32.add local.set $at
+              block $a4_done loop $a4
+                local.get $ptr i32.const 8 i32.add local.get $end i32.gt_u br_if $a4_done
+                local.get $out local.get $at local.get $ptr i32.load16_u array.set $fs_http_bytes
+                local.get $out local.get $at i32.const 1 i32.add local.get $ptr i32.load16_u offset=2 array.set $fs_http_bytes
+                local.get $out local.get $at i32.const 2 i32.add local.get $ptr i32.load16_u offset=4 array.set $fs_http_bytes
+                local.get $out local.get $at i32.const 3 i32.add local.get $ptr i32.load16_u offset=6 array.set $fs_http_bytes
+                local.get $at i32.const 4 i32.add local.set $at
+                local.get $ptr i32.const 8 i32.add local.set $ptr
+                br $a4
+              end end
+              block $a1_done loop $a1
+                local.get $ptr local.get $end i32.ge_u br_if $a1_done
+                local.get $out local.get $at local.get $ptr i32.load16_u array.set $fs_http_bytes
+                local.get $at i32.const 1 i32.add local.set $at
+                local.get $ptr i32.const 2 i32.add local.set $ptr
+                br $a1
+              end end
+              br $pop
             end
-            local.get $ptr i32.const 2 i32.add local.set $ptr br $units
-          end end
-          local.get $at return
-        end
-        local.get $node ref.cast (ref $String) local.tee $text struct.get $String $data local.tee $data
-        ref.test (ref $StringRope)
-        if
-          local.get $data ref.cast (ref $StringRope) local.set $rope
-          local.get $out local.get $at local.get $rope struct.get $StringRope $left call $fs_http_utf8_put_narrow local.set $at
-          local.get $rope struct.get $StringRope $right local.set $node br $walk
-        end
-        local.get $text struct.get $String $info i32.const 536870912 i32.and
-        if
+            block $done loop $units
+              local.get $ptr local.get $end i32.ge_u br_if $done
+              local.get $ptr i32.load16_u local.tee $c i32.const 128 i32.lt_u
+              if
+                local.get $out local.get $at local.get $c array.set $fs_http_bytes
+                local.get $at i32.const 1 i32.add local.set $at
+              else
+                local.get $out local.get $at local.get $c i32.const 6 i32.shr_u i32.const 192 i32.or array.set $fs_http_bytes
+                local.get $out local.get $at i32.const 1 i32.add local.get $c i32.const 63 i32.and i32.const 128 i32.or array.set $fs_http_bytes
+                local.get $at i32.const 2 i32.add local.set $at
+              end
+              local.get $ptr i32.const 2 i32.add local.set $ptr br $units
+            end end
+            br $pop
+          end
+          local.get $node ref.cast (ref $String) local.tee $text struct.get $String $data local.tee $data
+          ref.test (ref $StringRope)
+          if
+            local.get $top i32.const 64 i32.lt_u
+            if
+              local.get $data ref.cast (ref $StringRope) local.set $rope
+              local.get $nodes local.get $top local.get $rope struct.get $StringRope $right array.set $AnyrefArray
+              local.get $top i32.const 1 i32.add local.set $top
+              local.get $rope struct.get $StringRope $left local.set $node
+              br $walk
+            end
+            local.get $text call $fs_string_flatten local.set $data
+          end
+          local.get $ascii local.get $text struct.get $String $info i32.const 536870912 i32.and i32.or
+          if
+            local.get $out local.get $at
+            local.get $data ref.cast (ref $StringBytes) local.get $text struct.get $String $info i32.const 536870911 i32.and
+            local.get $text struct.get $String $length array.copy $fs_http_bytes $StringBytes
+            local.get $at local.get $text struct.get $String $length i32.add local.set $at
+            br $pop
+          end
           local.get $out local.get $at
           local.get $data ref.cast (ref $StringBytes) local.get $text struct.get $String $info i32.const 536870911 i32.and
-          local.get $text struct.get $String $length array.copy $fs_http_bytes $StringBytes
-          local.get $at local.get $text struct.get $String $length i32.add return
+          local.get $text struct.get $String $length call $fs_http_utf8_put_latin1 local.set $at
         end
-        local.get $out local.get $at
-        local.get $data ref.cast (ref $StringBytes) local.get $text struct.get $String $info i32.const 536870911 i32.and
-        local.get $text struct.get $String $length call $fs_http_utf8_put_latin1 return
+        local.get $top i32.eqz if local.get $at return end
+        local.get $top i32.const 1 i32.sub local.set $top
+        local.get $nodes local.get $top array.get $AnyrefArray local.set $node
+        local.get $nodes local.get $top ref.null any array.set $AnyrefArray
+        br $walk
       end
       unreachable
     "#,
@@ -464,7 +540,7 @@ fn install_utf8_encode(module: &mut WatModule) {
           local.get $size i32.const 0 i32.ge_s
           if
             local.get $size array.new_default $fs_http_bytes local.tee $bytes
-            i32.const 0 local.get $text call $fs_http_utf8_put_narrow drop
+            i32.const 0 local.get $text local.get $info i32.const 2 i32.and call $fs_http_utf8_put_narrow drop
             local.get $bytes return
           end
         end

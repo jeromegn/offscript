@@ -530,6 +530,7 @@ pub(crate) fn export_vm_bridge_functions(module: &mut tarnik_ast::WatModule) {
         "fs_regex_string_code",
         "fs_string_from_ascii_bytes",
         "fs_string_flat",
+        "fs_rope_utf8_scratch",
         "fs_string_start",
         "fs_uint8array_new_buffer",
         "fs_promise_drain",
@@ -544,6 +545,15 @@ pub(crate) fn export_vm_bridge_functions(module: &mut tarnik_ast::WatModule) {
         {
             module.add_export(export_name, "func", wasm_name);
         }
+    }
+    if module.globals.contains_key("$fs_egress_utf8_scratch")
+        && !module.exports.iter().any(|(e, _, _)| e == "global/fs_egress_utf8_scratch")
+    {
+        module.add_export(
+            "global/fs_egress_utf8_scratch",
+            "global",
+            "$fs_egress_utf8_scratch",
+        );
     }
 }
 

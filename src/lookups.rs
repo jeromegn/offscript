@@ -1295,6 +1295,14 @@ pub(crate) fn tier2_local_read_entry(method: bool, typed_miss: bool) -> tarnik_a
     local_read_entry(false, typed_miss)
 }
 
+pub(crate) fn tier2_local_array_method_entry() -> tarnik_ast::WatFunction {
+    method_sites::unit_array_method_entry("fs_unit_array_method_at", "$fs_read_method_at")
+}
+
+pub(crate) fn tier2_local_string_method_entry() -> tarnik_ast::WatFunction {
+    string_method_named("fs_unit_string_method_at")
+}
+
 pub(crate) fn tier2_local_split_entry() -> tarnik_ast::WatFunction {
     local_split_entry()
 }
