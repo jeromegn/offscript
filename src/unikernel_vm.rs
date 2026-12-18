@@ -48,7 +48,10 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 //    `BulkStrings` exports & pre-L1 GC config, epilogue async/VmRequest fast paths).
 // 7: direct `Variant::Http` (`offscript.http.dispatch` + `FSQ2` -> Slot 4 `FSB1`)
 //    for `vm serve --whole-program`.
-const CACHE_FORMAT_VERSION: u32 = 8;
+// 8: live Tier-2 cross-unit super-module & wide-call specialization.
+// 9: ES module lazy `VmRequest`/`VmHeaders` graph check, deferred string/null
+//    `Response` stream/headers, and fused `VM_HTTP_EPILOGUE` egress.
+const CACHE_FORMAT_VERSION: u32 = 9;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -233,8 +236,10 @@ if (__offscript_vm_handler) (function() {
   const RequestCtor = Request, ResponseCtor = Response, HeadersCtor = Headers;
   const PromiseCtor = Promise, PromiseThen = Promise.prototype.then;
   const vmEgress = typeof __es.vm_egress === "function" ? __es.vm_egress : undefined;
-  if (vmEgress !== undefined) vmEgress(undefined, 2);
   const promiseState = __es.promise_state, promiseResult = __es.promise_result;
+  const newPromise = __es.promise_new, fulfill = __es.promise_fulfill;
+  const resolvePromise = __es.promise_resolve, rejectPromise = __es.promise_reject;
+  const performThen = __es.promise_perform_then;
   const drain = __fsDrain;
   const noop = function() {};
   const TEXT_500 = "500\ncontent-type\ttext/plain;charset=UTF-8\n\n";
@@ -243,18 +248,44 @@ if (__offscript_vm_handler) (function() {
   const PENDING = MARK + "P", BYTES = MARK + "B", EOF = MARK + "E", FAIL = MARK + "X";
   const U8 = Uint8Array, AB = ArrayBuffer, isView = ArrayBuffer.isView;
   const encoder = new TextEncoder();
+  const HDR_TOKEN = new U8(128);
+  (function() {
+    const extra = "!#$%&'*+-.^_`|~";
+    for (let i = 0; i < extra.length; i++) { const c = extra.charCodeAt(i); HDR_TOKEN[c] = c; }
+    for (let c = 48; c <= 57; c++) HDR_TOKEN[c] = c;
+    for (let c = 97; c <= 122; c++) HDR_TOKEN[c] = c;
+    for (let c = 65; c <= 90; c++) HDR_TOKEN[c] = c + 32;
+  })();
   // In-flight state of the one request turn (module_host is not re-entrant).
   let ingressBody = null, turn = null, pendingText = null, stream = null;
   // The reply (PENDING, or BYTES + head) of the request that ended a batch
   // turn, returned again by the `C` ingress that resumes it.
   let deferred = null, deferredFast = null;
 
+  function fulfilledPromise(v) { const p = newPromise(); fulfill(p, v); return p; }
+  function resolvedValPromise(v) {
+    const p = newPromise();
+    if ((typeof v !== "object" && typeof v !== "function") || v === null) fulfill(p, v);
+    else resolvePromise(p, v);
+    return p;
+  }
+  function rejectedValPromise(e) { const p = newPromise(); rejectPromise(p, e); return p; }
+
   function describe(e) { return (e && e.stack) ? String(e.stack) : String(e); }
+  function knownTextualCt(ct) {
+    return ct === "application/json" ||
+      ct === "text/plain;charset=UTF-8" || ct === "text/plain; charset=UTF-8" ||
+      ct === "text/html; charset=UTF-8" || ct === "text/html;charset=UTF-8" ||
+      ct === "application/json; charset=UTF-8" || ct === "application/json;charset=UTF-8" ||
+      ct === "text/html; charset=utf-8" || ct === "text/html;charset=utf-8" ||
+      ct === "text/plain; charset=utf-8" || ct === "text/plain;charset=utf-8" ||
+      ct === "application/json; charset=utf-8" || ct === "application/json;charset=utf-8" ||
+      ct === "application/javascript" || ct === "text/javascript";
+  }
   // Whether a body declared as `ct` is UTF-8 text (sent as a string), as
   // opposed to bytes of any kind or a live stream (sent as `Uint8Array`s).
   function textual(ct) {
-    if (ct === "application/json" || ct === "text/plain;charset=UTF-8" || ct === "text/html; charset=UTF-8" ||
-        ct === "text/plain; charset=UTF-8" || ct === "application/json; charset=UTF-8") return true;
+    if (knownTextualCt(ct)) return true;
     const c = ct.toLowerCase(), semi = c.indexOf(";");
     const essence = (semi < 0 ? c : c.slice(0, semi)).trim();
     if (essence === "text/event-stream" || essence.indexOf("ndjson") >= 0) return false;
@@ -293,18 +324,45 @@ if (__offscript_vm_handler) (function() {
     const e = raw.indexOf("\n\n", hs - 1);
     return e < 0 ? raw.length : e + 1;
   }
-  function headerPairs(raw, hs, he) {
-    const out = [];
+  function buildHeaders(raw, hs, he) {
+    const h = new HeadersCtor();
     let i = hs;
     while (i < he) {
       let nl = raw.indexOf("\n", i);
       if (nl < 0 || nl > he) nl = he;
       const tab = raw.indexOf("\t", i);
-      if (tab >= 0 && tab < nl) out.push([raw.slice(i, tab), raw.slice(tab + 1, nl)]);
-      else out.push([raw.slice(i, nl), ""]);
+      if (tab >= 0 && tab < nl) h.append(raw.slice(i, tab), raw.slice(tab + 1, nl));
+      else h.append(raw.slice(i, nl), "");
       i = nl + 1;
     }
-    return out;
+    return h;
+  }
+  function normHdrName(name) {
+    const s = typeof name === "string" ? name : "" + name;
+    const n = s.length;
+    if (n === 0) throw new TypeError("Invalid header name");
+    let upper = false;
+    for (let i = 0; i < n; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 128) throw new TypeError("Invalid header name");
+      const m = HDR_TOKEN[c];
+      if (m === 0) throw new TypeError("Invalid header name");
+      if (m !== c) upper = true;
+    }
+    return upper ? s.toLowerCase() : s;
+  }
+  function trimHdrSlice(raw, vs, ve) {
+    while (vs < ve) {
+      const c = raw.charCodeAt(vs);
+      if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+      vs++;
+    }
+    while (ve > vs) {
+      const c = raw.charCodeAt(ve - 1);
+      if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+      ve--;
+    }
+    return raw.slice(vs, ve);
   }
   function makeRequest(url, method, raw, hs, headers) {
     const he = headerEnd(raw, hs);
@@ -312,7 +370,7 @@ if (__offscript_vm_handler) (function() {
     if (method === "GET" && he === hs && headers === undefined) return new RequestCtor(url);
     const init = { method: method };
     if (headers !== undefined) init.headers = headers;
-    else if (he > hs) init.headers = headerPairs(raw, hs, he);
+    else if (he > hs) init.headers = buildHeaders(raw, hs, he);
     if (hasBody) init.body = raw.slice(he + 1);
     return new RequestCtor(url, init);
   }
@@ -324,25 +382,124 @@ if (__offscript_vm_handler) (function() {
     ingressBody = null;
     const hs = nl + 1, he = headerEnd(raw, hs);
     const init = { method: method };
-    if (he > hs) init.headers = headerPairs(raw, hs, he);
+    if (he > hs) init.headers = buildHeaders(raw, hs, he);
     if (body !== null && body.byteLength > 0 && method !== "GET" && method !== "HEAD") init.body = body;
     return new RequestCtor(url, init);
   }
 
+  // Lazy `Headers` view over `raw[hs..he]` (`name\tvalue\n` lines).
+  class VmHeaders {
+    #raw; #hs; #he; #real;
+    constructor(raw, hs, he) {
+      this.#raw = raw; this.#hs = hs; this.#he = he; this.#real = undefined;
+    }
+    static unwrap(h) { return h instanceof VmHeaders ? h.#materialize() : h; }
+    static bindReal(h, real) { if (h instanceof VmHeaders) { h.#real = real; h.#raw = undefined; } }
+    #materialize() {
+      let h = this.#real;
+      if (h === undefined) {
+        h = buildHeaders(this.#raw, this.#hs, this.#he);
+        this.#real = h;
+        this.#raw = undefined;
+      }
+      return h;
+    }
+    get(name) {
+      if (arguments.length === 0) throw new TypeError("Headers.get requires 1 argument");
+      if (this.#real !== undefined) return this.#real.get(name);
+      const key = normHdrName(name), klen = key.length;
+      const raw = this.#raw, he = this.#he;
+      let i = this.#hs, out = null;
+      while (i < he) {
+        let nl = raw.indexOf("\n", i);
+        if (nl < 0 || nl > he) nl = he;
+        if (i + klen < nl && raw.charCodeAt(i + klen) === 9) {
+          let match = true;
+          for (let j = 0; j < klen; j++) {
+            let rc = raw.charCodeAt(i + j);
+            if (rc >= 65 && rc <= 90) rc += 32;
+            if (rc !== key.charCodeAt(j)) { match = false; break; }
+          }
+          if (match) {
+            const val = trimHdrSlice(raw, i + klen + 1, nl);
+            out = out === null ? val : out + ", " + val;
+          }
+        }
+        i = nl + 1;
+      }
+      return out;
+    }
+    has(name) {
+      if (arguments.length === 0) throw new TypeError("Headers.has requires 1 argument");
+      if (this.#real !== undefined) return this.#real.has(name);
+      const key = normHdrName(name), klen = key.length;
+      const raw = this.#raw, he = this.#he;
+      let i = this.#hs;
+      while (i < he) {
+        let nl = raw.indexOf("\n", i);
+        if (nl < 0 || nl > he) nl = he;
+        if (i + klen < nl && raw.charCodeAt(i + klen) === 9) {
+          let match = true;
+          for (let j = 0; j < klen; j++) {
+            let rc = raw.charCodeAt(i + j);
+            if (rc >= 65 && rc <= 90) rc += 32;
+            if (rc !== key.charCodeAt(j)) { match = false; break; }
+          }
+          if (match) return true;
+        }
+        i = nl + 1;
+      }
+      return false;
+    }
+    append(name, value) { if (arguments.length < 2) throw new TypeError("Headers.append"); return this.#materialize().append(name, value); }
+    set(name, value) { if (arguments.length < 2) throw new TypeError("Headers.set"); return this.#materialize().set(name, value); }
+    delete(name) { if (arguments.length === 0) throw new TypeError("Headers.delete"); return this.#materialize().delete(name); }
+    getSetCookie() { return this.#materialize().getSetCookie(); }
+    forEach(cb, thisArg) { return this.#materialize().forEach(cb, thisArg); }
+    keys() { return this.#materialize().keys(); }
+    values() { return this.#materialize().values(); }
+    entries() { return this.#materialize().entries(); }
+  }
+  const hProto = VmHeaders.prototype;
+  Object.setPrototypeOf(hProto, HeadersCtor.prototype);
+  const hNames = Object.getOwnPropertyNames(hProto);
+  for (let i = 0; i < hNames.length; i++) {
+    const d = Object.getOwnPropertyDescriptor(hProto, hNames[i]);
+    if (hNames[i] === "constructor") d.value = HeadersCtor; else d.enumerable = true;
+    Object.defineProperty(hProto, hNames[i], d);
+  }
+  Object.defineProperty(hProto, Symbol.iterator, {
+    value: hProto.entries, writable: true, enumerable: false, configurable: true
+  });
+
   // Lazy `Request` view over one ingress string (`L` framing only).
   class VmRequest {
-    #raw; #method; #url; #hs; #headers; #real; #used;
-    constructor(raw, method, url, hs) {
-      this.#raw = raw; this.#method = method; this.#url = url; this.#hs = hs;
+    #raw; #method; #url; #hs; #he; #headers; #real; #used;
+    constructor(raw, method, url, hs, he) {
+      this.#raw = raw; this.#method = method; this.#url = url; this.#hs = hs; this.#he = he;
       this.#headers = undefined; this.#real = undefined; this.#used = false;
+    }
+    static unwrap(v) {
+      if (v instanceof VmRequest) {
+        try { return v.#request(); } catch (e) { return undefined; }
+      }
+      return undefined;
+    }
+    #end() {
+      let he = this.#he;
+      if (he < 0) { he = headerEnd(this.#raw, this.#hs); this.#he = he; }
+      return he;
     }
     #request() {
       let r = this.#real;
       if (r === undefined) {
-        r = makeRequest(this.#url, this.#method, this.#raw, this.#hs, this.#headers);
+        const curHdrs = this.#headers;
+        const realHdrs = curHdrs !== undefined ? VmHeaders.unwrap(curHdrs) : undefined;
+        r = makeRequest(this.#url, this.#method, this.#raw, this.#hs, realHdrs);
         if (this.#used) r.text().then(noop, noop);
         this.#real = r;
-        if (this.#headers === undefined) this.#headers = r.headers;
+        if (curHdrs === undefined) this.#headers = r.headers;
+        else VmHeaders.bindReal(curHdrs, r.headers);
         this.#raw = undefined;
       }
       return r;
@@ -352,8 +509,7 @@ if (__offscript_vm_handler) (function() {
     get headers() {
       let h = this.#headers;
       if (h === undefined) {
-        const raw = this.#raw, hs = this.#hs;
-        h = new HeadersCtor(headerPairs(raw, hs, headerEnd(raw, hs)));
+        h = new VmHeaders(this.#raw, this.#hs, this.#end());
         this.#headers = h;
       }
       return h;
@@ -375,20 +531,20 @@ if (__offscript_vm_handler) (function() {
     get isHistoryNavigation() { return this.#request().isHistoryNavigation; }
     text() {
       if (this.#real === undefined && !this.#used && this.#raw !== undefined) {
-        const raw = this.#raw, hs = this.#hs, he = headerEnd(raw, hs);
+        const raw = this.#raw, he = this.#end();
         const hasBody = he + 1 < raw.length && this.#method !== "GET" && this.#method !== "HEAD";
         if (hasBody) this.#used = true;
-        return PromiseCtor.resolve(hasBody ? raw.slice(he + 1) : "");
+        return fulfilledPromise(hasBody ? raw.slice(he + 1) : "");
       }
       return this.#request().text();
     }
     json() {
       if (this.#real === undefined && !this.#used && this.#raw !== undefined) {
-        const raw = this.#raw, hs = this.#hs, he = headerEnd(raw, hs);
+        const raw = this.#raw, he = this.#end();
         const hasBody = he + 1 < raw.length && this.#method !== "GET" && this.#method !== "HEAD";
         if (hasBody) this.#used = true;
         const body = hasBody ? raw.slice(he + 1) : "";
-        try { return PromiseCtor.resolve(JSON.parse(body)); } catch (e) { return PromiseCtor.reject(e); }
+        try { return resolvedValPromise(JSON.parse(body)); } catch (e) { return rejectedValPromise(e); }
       }
       return this.#request().json();
     }
@@ -406,6 +562,7 @@ if (__offscript_vm_handler) (function() {
     if (names[i] === "constructor") d.value = RequestCtor; else d.enumerable = true;
     Object.defineProperty(proto, names[i], d);
   }
+  if (vmEgress !== undefined) vmEgress([VmRequest.unwrap, textual], 2);
 
   // The method after the framing byte; the common ones as literals.
   function methodOf(raw, tab) {
@@ -421,7 +578,7 @@ if (__offscript_vm_handler) (function() {
     if (c0 === 76 || c0 === 69) {
       const tab = raw.indexOf("\t"), nl = raw.indexOf("\n");
       const method = methodOf(raw, tab), url = raw.slice(tab + 1, nl);
-      if (c0 === 76 && lazyRequests) return new VmRequest(raw, method, url, nl + 1);
+      if (c0 === 76 && lazyRequests) return new VmRequest(raw, method, url, nl + 1, -1);
       return makeRequest(url, method, raw, nl + 1, undefined);
     }
     // Legacy JSON framing: {"m":..,"u":..,"h":[[k,v]..]}\nBODY
@@ -443,55 +600,63 @@ if (__offscript_vm_handler) (function() {
   // Returns egress text, PENDING (text body still streaming in) or BYTES +
   // head (the body follows as `Uint8Array` chunks through op 103).
   function serialize(res, drained) {
-    const meta = vmEgress === undefined ? undefined : vmEgress(res, 0);
-    if (meta === undefined && !(res instanceof ResponseCtor)) {
+    const eg = vmEgress === undefined ? undefined : vmEgress(res, 3);
+    if (eg !== undefined) {
+      const status = eg[0], list = eg[1], bodyOrFlag = eg[2];
+      let head = status === 200 ? "200\n" : status + "\n";
+      for (let i = 0; i < list.length; i += 2) {
+        head += list[i] + "\t" + list[i + 1] + "\n";
+      }
+      if (typeof bodyOrFlag === "string") {
+        if (!drained) drain();
+        return head + "\n" + bodyOrFlag;
+      }
+      if (bodyOrFlag === null) {
+        const body = res.body;
+        if (!drained) drain();
+        if (body === null) return head + "\n";
+        stream = { reader: body.getReader(), p: undefined, watched: false };
+        return BYTES + head;
+      }
+      const p = res.text();
+      let st = promiseState(p);
+      if (st !== 1) {
+        performThen(p, undefined, undefined, undefined, undefined, undefined);
+        drain();
+        drained = true;
+        st = promiseState(p);
+        if (st === 0) { pendingText = { p: p, head: head }; return PENDING; }
+      }
+      if (!drained) drain();
+      if (st === 2) throw promiseResult(p);
+      return head + "\n" + promiseResult(p);
+    }
+    if (!(res instanceof ResponseCtor)) {
       const text = res === undefined || res === null ? "" : String(res);
+      if (!drained) drain();
       return "200\ncontent-type\ttext/plain;charset=UTF-8\n\n" + text;
     }
-    let status, head, ct = null;
-    if (meta !== undefined) {
-      // The sorted, combined list `Headers.forEach` walks: [name, value, ...].
-      status = meta[0];
-      head = status + "\n";
-      const list = meta[1];
-      for (let i = 0; i < list.length; i += 2) {
-        const k = list[i], v = list[i + 1];
-        head += k + "\t" + v + "\n";
-        if (k === "content-type") ct = v;
-      }
-    } else {
-      status = res.status;
-      head = status + "\n";
-      res.headers.forEach(function(v, k) {
-        head += k + "\t" + v + "\n";
-        if (k === "content-type") ct = v;
-      });
-    }
+    const status = res.status;
+    let head = status + "\n", ct = null;
+    res.headers.forEach(function(v, k) {
+      head += k + "\t" + v + "\n";
+      if (k === "content-type") ct = v;
+    });
     if (status === 204 || status === 304) {
       if (!drained) drain();
       return head + "\n";
     }
     if (ct === null || !textual(ct)) {
-      // Bytes (binary, undeclared or non-UTF-8 types) and live streams.
       const body = res.body;
       if (!drained) drain();
       if (body === null) return head + "\n";
       stream = { reader: body.getReader(), p: undefined, watched: false };
       return BYTES + head;
     }
-    if (meta !== undefined) {
-      const text = vmEgress(res, 1);
-      if (text !== undefined) {
-        if (!drained) drain();
-        return head + "\n" + text;
-      }
-    }
     const p = res.text();
     let st = promiseState(p);
     if (st !== 1) {
-      // Streaming or failed body: observe it, then settle it in a checkpoint
-      // (another one when the turn already ran its own) before yielding.
-      p.then(noop, noop);
+      performThen(p, undefined, undefined, undefined, undefined, undefined);
       drain();
       drained = true;
       st = promiseState(p);
@@ -506,14 +671,15 @@ if (__offscript_vm_handler) (function() {
     turn = null; pendingText = null;
     if (stream !== null) abandon();
     let res = handler(parseRequest(raw));
-    if (res && typeof res.then === "function") {
-      if (res instanceof PromiseCtor && res.then === PromiseThen) {
+    const then = (res !== null && (typeof res === "object" || typeof res === "function")) ? res.then : undefined;
+    if (typeof then === "function") {
+      if (then === PromiseThen && res instanceof PromiseCtor) {
         let st = promiseState(res);
         if (st === 1) {
           res = promiseResult(res);
           drain();
         } else {
-          res.then(noop, noop);
+          performThen(res, undefined, undefined, undefined, undefined, undefined);
           drain();
           st = promiseState(res);
           if (st === 1) {
@@ -522,9 +688,11 @@ if (__offscript_vm_handler) (function() {
             throw promiseResult(res);
           } else {
             const t = { val: undefined, err: undefined, settled: false, failed: false };
-            res.then(
+            performThen(
+              res,
               function(v) { t.val = v; t.settled = true; },
-              function(e) { t.err = e; t.failed = true; t.settled = true; }
+              function(e) { t.err = e; t.failed = true; t.settled = true; },
+              undefined, undefined, undefined
             );
             turn = t;
             return PENDING;
@@ -532,7 +700,8 @@ if (__offscript_vm_handler) (function() {
         }
       } else {
         const t = { val: undefined, err: undefined, settled: false, failed: false };
-        res.then(
+        then.call(
+          res,
           function(v) { t.val = v; t.settled = true; },
           function(e) { t.err = e; t.failed = true; t.settled = true; }
         );
@@ -648,7 +817,7 @@ if (__offscript_vm_handler) (function() {
     if (mc !== 0) {
       method = METHODS[mc];
       if (!hasHdrs && !hasBody && !isBin) {
-        if (isLazy && lazyRequests) return new VmRequest(raw, method, raw, raw.length);
+        if (isLazy && lazyRequests) return new VmRequest(raw, method, raw, raw.length, raw.length);
         return method === "GET" ? new RequestCtor(raw) : new RequestCtor(raw, { method: method });
       }
       const ulen = (op >>> 8) & 65535;
@@ -670,17 +839,20 @@ if (__offscript_vm_handler) (function() {
       const body = ingressBody;
       ingressBody = null;
       const init = { method: method };
-      if (hasHdrs) init.headers = headerPairs(raw, hs, raw.length);
+      if (hasHdrs) init.headers = buildHeaders(raw, hs, raw.length);
       if (body !== null && body.byteLength > 0 && method !== "GET" && method !== "HEAD") init.body = body;
       return new RequestCtor(url, init);
     }
-    if (isLazy && lazyRequests) return new VmRequest(raw, method, url, hs);
+    if (isLazy && lazyRequests) {
+      const he = hasBody ? (hasHdrs ? -1 : hs) : raw.length;
+      return new VmRequest(raw, method, url, hs, he);
+    }
     if (!hasHdrs && !hasBody) {
       return method === "GET" ? new RequestCtor(url) : new RequestCtor(url, { method: method });
     }
     const he = hasBody ? (hasHdrs ? headerEnd(raw, hs) : hs) : raw.length;
     const init = { method: method };
-    if (hasHdrs && he > hs) init.headers = headerPairs(raw, hs, he);
+    if (hasHdrs && he > hs) init.headers = buildHeaders(raw, hs, he);
     if (hasBody && he + 1 < raw.length && method !== "GET" && method !== "HEAD") {
       init.body = raw.slice(he + 1);
     }
@@ -690,28 +862,52 @@ if (__offscript_vm_handler) (function() {
   // Zero-rope fast response serializer returning `[status, headersList, bodyStr]`
   // (reusing `FAST_OUT`), `PENDING`, or `BYTES + head`, with 0 JS string concatenation.
   function serializeFast(res, drained) {
-    const meta = vmEgress === undefined ? undefined : vmEgress(res, 0);
-    if (meta === undefined && !(res instanceof ResponseCtor)) {
+    const eg = vmEgress === undefined ? undefined : vmEgress(res, 3);
+    if (eg !== undefined) {
+      const status = eg[0], list = eg[1], bodyOrFlag = eg[2];
+      if (typeof bodyOrFlag === "string") {
+        if (!drained) drain();
+        FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = bodyOrFlag;
+        return FAST_OUT;
+      }
+      if (bodyOrFlag === null) {
+        const body = res.body;
+        if (!drained) drain();
+        if (body === null) {
+          FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = "";
+          return FAST_OUT;
+        }
+        let head = (status === 200 ? "200\n" : status + "\n");
+        for (let i = 0; i < list.length; i += 2) head += list[i] + "\t" + list[i + 1] + "\n";
+        stream = { reader: body.getReader(), p: undefined, watched: false };
+        return BYTES + head;
+      }
+      const p = res.text();
+      let st = promiseState(p);
+      if (st !== 1) {
+        performThen(p, undefined, undefined, undefined, undefined, undefined);
+        drain();
+        drained = true;
+        st = promiseState(p);
+        if (st === 0) { pendingText = { p: p, status: status, list: list, head: null }; return PENDING; }
+      }
+      if (!drained) drain();
+      if (st === 2) throw promiseResult(p);
+      FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = promiseResult(p);
+      return FAST_OUT;
+    }
+    if (!(res instanceof ResponseCtor)) {
       const text = res === undefined || res === null ? "" : String(res);
       if (!drained) drain();
       FAST_OUT[0] = 200; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = text;
       return FAST_OUT;
     }
-    let status, list, ct = null;
-    if (meta !== undefined) {
-      status = meta[0];
-      list = meta[1];
-      for (let i = 0; i < list.length; i += 2) {
-        if (list[i] === "content-type") { ct = list[i + 1]; break; }
-      }
-    } else {
-      status = res.status;
-      list = [];
-      res.headers.forEach(function(v, k) {
-        list.push(k, v);
-        if (k === "content-type") ct = v;
-      });
-    }
+    const status = res.status, list = [];
+    let ct = null;
+    res.headers.forEach(function(v, k) {
+      list.push(k, v);
+      if (k === "content-type") ct = v;
+    });
     if (status === 204 || status === 304) {
       if (!drained) drain();
       FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = "";
@@ -729,18 +925,10 @@ if (__offscript_vm_handler) (function() {
       stream = { reader: body.getReader(), p: undefined, watched: false };
       return BYTES + head;
     }
-    if (meta !== undefined) {
-      const text = vmEgress(res, 1);
-      if (text !== undefined) {
-        if (!drained) drain();
-        FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = text;
-        return FAST_OUT;
-      }
-    }
     const p = res.text();
     let st = promiseState(p);
     if (st !== 1) {
-      p.then(noop, noop);
+      performThen(p, undefined, undefined, undefined, undefined, undefined);
       drain();
       drained = true;
       st = promiseState(p);
@@ -756,14 +944,15 @@ if (__offscript_vm_handler) (function() {
     turn = null; pendingText = null;
     if (stream !== null) abandon();
     let res = handler(parseFastRequest(op, raw));
-    if (res && typeof res.then === "function") {
-      if (res instanceof PromiseCtor && res.then === PromiseThen) {
+    const then = (res !== null && (typeof res === "object" || typeof res === "function")) ? res.then : undefined;
+    if (typeof then === "function") {
+      if (then === PromiseThen && res instanceof PromiseCtor) {
         let st = promiseState(res);
         if (st === 1) {
           res = promiseResult(res);
           drain();
         } else {
-          res.then(noop, noop);
+          performThen(res, undefined, undefined, undefined, undefined, undefined);
           drain();
           st = promiseState(res);
           if (st === 1) {
@@ -772,9 +961,11 @@ if (__offscript_vm_handler) (function() {
             throw promiseResult(res);
           } else {
             const t = { val: undefined, err: undefined, settled: false, failed: false };
-            res.then(
+            performThen(
+              res,
               function(v) { t.val = v; t.settled = true; },
-              function(e) { t.err = e; t.failed = true; t.settled = true; }
+              function(e) { t.err = e; t.failed = true; t.settled = true; },
+              undefined, undefined, undefined
             );
             turn = t;
             return PENDING;
@@ -782,7 +973,8 @@ if (__offscript_vm_handler) (function() {
         }
       } else {
         const t = { val: undefined, err: undefined, settled: false, failed: false };
-        res.then(
+        then.call(
+          res,
           function(v) { t.val = v; t.settled = true; },
           function(e) { t.err = e; t.failed = true; t.settled = true; }
         );
@@ -822,79 +1014,85 @@ if (__offscript_vm_handler) (function() {
   // Direct-to-Slot-4 text serializer for `batchFast`: avoids `Uint8Array`
   // byte-by-byte JS writes and avoids `NumberToString` on 200 OK.
   function serializeFastText(res, drained) {
-    const meta = vmEgress === undefined ? undefined : vmEgress(res, 0);
-    if (meta === undefined && !(res instanceof ResponseCtor)) {
+    const eg = vmEgress === undefined ? undefined : vmEgress(res, 3);
+    if (eg !== undefined) {
+      const status = eg[0], list = eg[1], bodyOrFlag = eg[2];
+      const hlen = list.length;
+      let head;
+      if (status === 200) {
+        if (hlen === 2 && list[0] === "content-type") {
+          const v0 = list[1];
+          if (v0 === "text/plain;charset=UTF-8") head = "200\ncontent-type\ttext/plain;charset=UTF-8\n";
+          else if (v0 === "application/json") head = "200\ncontent-type\tapplication/json\n";
+          else if (v0 === "text/html; charset=UTF-8") head = "200\ncontent-type\ttext/html; charset=UTF-8\n";
+          else head = "200\ncontent-type\t" + v0 + "\n";
+        } else if (hlen === 4 && list[0] === "content-type") {
+          const v0 = list[1];
+          if (v0 === "text/plain;charset=UTF-8") head = "200\ncontent-type\ttext/plain;charset=UTF-8\n" + list[2] + "\t" + list[3] + "\n";
+          else if (v0 === "application/json") head = "200\ncontent-type\tapplication/json\n" + list[2] + "\t" + list[3] + "\n";
+          else if (v0 === "text/html; charset=UTF-8") head = "200\ncontent-type\ttext/html; charset=UTF-8\n" + list[2] + "\t" + list[3] + "\n";
+          else head = "200\ncontent-type\t" + v0 + "\n" + list[2] + "\t" + list[3] + "\n";
+        } else if (hlen === 0) {
+          head = "200\n";
+        } else {
+          head = "200\n";
+          for (let i = 0; i < hlen; i += 2) head += list[i] + "\t" + list[i + 1] + "\n";
+        }
+      } else {
+        head = status + "\n";
+        for (let i = 0; i < hlen; i += 2) head += list[i] + "\t" + list[i + 1] + "\n";
+      }
+      if (typeof bodyOrFlag === "string") {
+        if (!drained) drain();
+        return head + "\n" + bodyOrFlag;
+      }
+      if (bodyOrFlag === null) {
+        const body = res.body;
+        if (!drained) drain();
+        if (body === null) return head + "\n";
+        stream = { reader: body.getReader(), p: undefined, watched: false };
+        return BYTES + head;
+      }
+      const p = res.text();
+      let st = promiseState(p);
+      if (st !== 1) {
+        performThen(p, undefined, undefined, undefined, undefined, undefined);
+        drain();
+        drained = true;
+        st = promiseState(p);
+        if (st === 0) { pendingText = { p: p, status: status, list: list, head: head }; return PENDING; }
+      }
+      if (!drained) drain();
+      if (st === 2) throw promiseResult(p);
+      return head + "\n" + promiseResult(p);
+    }
+    if (!(res instanceof ResponseCtor)) {
       const text = res === undefined || res === null ? "" : String(res);
       if (!drained) drain();
       return "200\ncontent-type\ttext/plain;charset=UTF-8\n\n" + text;
     }
-    let status, list, head, ct = null, ctOk = false;
-    if (meta !== undefined) {
-      status = meta[0];
-      list = meta[1];
-      const hlen = list.length;
-      if (status === 200 && hlen === 4 && list[0] === "content-type") {
-        const v0 = list[1];
-        ct = v0;
-        if (v0 === "text/plain;charset=UTF-8") {
-          ctOk = true;
-          head = "200\ncontent-type\ttext/plain;charset=UTF-8\n" + list[2] + "\t" + list[3] + "\n";
-        } else if (v0 === "application/json") {
-          ctOk = true;
-          head = "200\ncontent-type\tapplication/json\n" + list[2] + "\t" + list[3] + "\n";
-        } else if (v0 === "text/html; charset=UTF-8") {
-          ctOk = true;
-          head = "200\ncontent-type\ttext/html; charset=UTF-8\n" + list[2] + "\t" + list[3] + "\n";
-        } else {
-          head = "200\ncontent-type\t" + v0 + "\n" + list[2] + "\t" + list[3] + "\n";
-        }
-      } else if (status === 200 && hlen === 2 && list[0] === "content-type") {
-        const v0 = list[1];
-        ct = v0;
-        if (v0 === "text/plain;charset=UTF-8") { ctOk = true; head = "200\ncontent-type\ttext/plain;charset=UTF-8\n"; }
-        else if (v0 === "application/json") { ctOk = true; head = "200\ncontent-type\tapplication/json\n"; }
-        else if (v0 === "text/html; charset=UTF-8") { ctOk = true; head = "200\ncontent-type\ttext/html; charset=UTF-8\n"; }
-        else head = "200\ncontent-type\t" + v0 + "\n";
-      } else {
-        head = status === 200 ? "200\n" : status + "\n";
-        for (let i = 0; i < hlen; i += 2) {
-          const k = list[i], v = list[i + 1];
-          if (k === "content-type") ct = v;
-          head += k + "\t" + v + "\n";
-        }
-      }
-    } else {
-      status = res.status;
-      list = [];
-      head = status === 200 ? "200\n" : status + "\n";
-      res.headers.forEach(function(v, k) {
-        list.push(k, v);
-        if (k === "content-type") ct = v;
-        head += k + "\t" + v + "\n";
-      });
-    }
+    const status = res.status, list = [];
+    let head = status === 200 ? "200\n" : status + "\n", ct = null;
+    res.headers.forEach(function(v, k) {
+      list.push(k, v);
+      if (k === "content-type") ct = v;
+      head += k + "\t" + v + "\n";
+    });
     if (status === 204 || status === 304) {
       if (!drained) drain();
       return head + "\n";
     }
-    if (!ctOk && (ct === null || !textual(ct))) {
+    if (ct === null || !textual(ct)) {
       const body = res.body;
       if (!drained) drain();
       if (body === null) return head + "\n";
       stream = { reader: body.getReader(), p: undefined, watched: false };
       return BYTES + head;
     }
-    if (meta !== undefined) {
-      const text = vmEgress(res, 1);
-      if (text !== undefined) {
-        if (!drained) drain();
-        return head + "\n" + text;
-      }
-    }
     const p = res.text();
     let st = promiseState(p);
     if (st !== 1) {
-      p.then(noop, noop);
+      performThen(p, undefined, undefined, undefined, undefined, undefined);
       drain();
       drained = true;
       st = promiseState(p);
@@ -909,14 +1107,15 @@ if (__offscript_vm_handler) (function() {
     turn = null; pendingText = null;
     if (stream !== null) abandon();
     let res = handler(parseFastRequest(op, raw));
-    if (res && typeof res.then === "function") {
-      if (res instanceof PromiseCtor && res.then === PromiseThen) {
+    const then = (res !== null && (typeof res === "object" || typeof res === "function")) ? res.then : undefined;
+    if (typeof then === "function") {
+      if (then === PromiseThen && res instanceof PromiseCtor) {
         let st = promiseState(res);
         if (st === 1) {
           res = promiseResult(res);
           drain();
         } else {
-          res.then(noop, noop);
+          performThen(res, undefined, undefined, undefined, undefined, undefined);
           drain();
           st = promiseState(res);
           if (st === 1) {
@@ -925,9 +1124,11 @@ if (__offscript_vm_handler) (function() {
             throw promiseResult(res);
           } else {
             const t = { val: undefined, err: undefined, settled: false, failed: false };
-            res.then(
+            performThen(
+              res,
               function(v) { t.val = v; t.settled = true; },
-              function(e) { t.err = e; t.failed = true; t.settled = true; }
+              function(e) { t.err = e; t.failed = true; t.settled = true; },
+              undefined, undefined, undefined
             );
             turn = t;
             return PENDING;
@@ -935,7 +1136,8 @@ if (__offscript_vm_handler) (function() {
         }
       } else {
         const t = { val: undefined, err: undefined, settled: false, failed: false };
-        res.then(
+        then.call(
+          res,
           function(v) { t.val = v; t.settled = true; },
           function(e) { t.err = e; t.failed = true; t.settled = true; }
         );
@@ -1063,16 +1265,21 @@ if (__offscript_vm_handler) (function() {
     wr.headers.get("x-warm");
     wr.text().then(noop, noop);
     const w = "LGET\thttp://localhost/\nx-warm\t1\n\n";
-    const lazy = new VmRequest(w, "GET", "http://localhost/", w.indexOf("\n") + 1);
+    const lazy = new VmRequest(w, "GET", "http://localhost/", w.indexOf("\n") + 1, -1);
     lazy.headers.get("x-warm");
     lazy.signal;
     const wj = "LPOST\thttp://localhost/\n\n{\"w\":1}";
-    const lazyJ = new VmRequest(wj, "POST", "http://localhost/", wj.indexOf("\n") + 1);
+    const lazyJ = new VmRequest(wj, "POST", "http://localhost/", wj.indexOf("\n") + 1, -1);
     lazyJ.json().then(noop, noop);
     serialize(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
     serialize(new ResponseCtor("w", { status: 200, headers: { "x-warm": "1" } }), false);
     serializeFast(ResponseCtor.json({ warm: true }, { headers: { "x-warm": "1" } }), true);
     serializeFast(new ResponseCtor("w", { status: 200, headers: { "x-warm": "1" } }), false);
+    const wRes = new ResponseCtor("w", { status: 200, headers: { "Content-Type": "text/html; charset=UTF-8" } });
+    const wRes2 = new ResponseCtor(wRes.body, wRes);
+    wRes2.headers.set("x-warm", "1");
+    new ResponseCtor("w", { headers: wRes2.headers });
+    serializeFastText(wRes2, true);
     // Byte-body path: ArrayBuffer bodies, `res.body` readers and chunk reads.
     const wb = new RequestCtor("http://localhost/", { method: "POST", body: new AB(1) });
     wb.arrayBuffer().then(noop, noop);
@@ -2259,6 +2466,179 @@ fn lazy_request_safe(program: &oxc_ast::ast::Program<'_>) -> bool {
     guard.safe
 }
 
+/// Bounded local ES module import-graph check enabling `VmRequest` in `Split L0+L1`
+/// (`module_entry_unit`) and `VM_HTTP_EPILOGUE` module fallbacks.
+///
+/// Traverses static imports and re-exports across reachable local `.js`/`.mjs`
+/// files (up to 256 local modules, stopping at `node_modules` package boundaries
+/// where `web_fetch.js`'s `vmUnwrap` hook transparently materializes `VmRequest`
+/// if passed to `new Request(...)` or `fetch(...)`). Falls back to `false` on
+/// dynamic `import()`, `with`, `eval`/`Function`/`Reflect`/`structuredClone`,
+/// prototype/constructor reflection, or direct `Request` brand checks other
+/// than `x instanceof Request`.
+fn can_use_lazy_vm_request_for_module_entry(entry_path: &Path, entry_source: &str) -> bool {
+    use crate::modules::{node_cjs, node_resolve};
+    use oxc_ast::ast::*;
+    use oxc_ast_visit::{Visit, walk};
+    use std::collections::{HashSet, VecDeque};
+
+    const MAX_LOCAL_MODULES: usize = 256;
+
+    fn is_in_node_modules(path: &Path) -> bool {
+        path.components()
+            .any(|c| matches!(c, std::path::Component::Normal(n) if n == "node_modules"))
+    }
+
+    fn is_local_or_subpath_specifier(spec: &str) -> bool {
+        spec.starts_with("./")
+            || spec.starts_with("../")
+            || spec.starts_with('/')
+            || spec.starts_with('#')
+            || spec.starts_with("file://")
+    }
+
+    struct ModuleGuard {
+        safe: bool,
+    }
+    impl<'a> Visit<'a> for ModuleGuard {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if matches!(
+                id.name.as_str(),
+                "Request"
+                    | "fetch"
+                    | "eval"
+                    | "Function"
+                    | "globalThis"
+                    | "self"
+                    | "window"
+                    | "global"
+                    | "Reflect"
+                    | "structuredClone"
+                    | "require"
+            ) {
+                self.safe = false;
+            }
+        }
+        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+            if e.operator == BinaryOperator::Instanceof
+                && matches!(e.right.without_parentheses(), Expression::Identifier(id) if id.name == "Request")
+            {
+                self.visit_expression(&e.left);
+                return;
+            }
+            walk::walk_binary_expression(self, e);
+        }
+        fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+            if matches!(
+                m.property.name.as_str(),
+                "constructor" | "getPrototypeOf" | "__proto__"
+            ) {
+                self.safe = false;
+            }
+            walk::walk_static_member_expression(self, m);
+        }
+        fn visit_computed_member_expression(&mut self, m: &ComputedMemberExpression<'a>) {
+            if let Expression::StringLiteral(s) = m.expression.without_parentheses()
+                && matches!(
+                    s.value.as_str(),
+                    Some("constructor" | "getPrototypeOf" | "__proto__")
+                )
+            {
+                self.safe = false;
+            }
+            walk::walk_computed_member_expression(self, m);
+        }
+        fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+            self.safe = false;
+        }
+        fn visit_with_statement(&mut self, _: &WithStatement<'a>) {
+            self.safe = false;
+        }
+    }
+
+    let Ok(root) = fs::canonicalize(entry_path) else {
+        return false;
+    };
+    let resolver = node_resolve::Resolver::new();
+    let mut visited = HashSet::new();
+    visited.insert(root.clone());
+    let mut queue = VecDeque::new();
+    queue.push_back((root, Some(entry_source.to_owned())));
+
+    while let Some((mod_path, maybe_src)) = queue.pop_front() {
+        let src = match maybe_src {
+            Some(s) => s,
+            None => {
+                let Ok(s) = fs::read_to_string(&mod_path) else {
+                    return false;
+                };
+                s
+            }
+        };
+        if node_cjs::is_commonjs(&resolver, &mod_path, &src) {
+            return false;
+        }
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &src, SourceType::mjs()).parse();
+        if !parsed.diagnostics.is_empty() {
+            return false;
+        }
+        let mut guard = ModuleGuard { safe: true };
+        guard.visit_program(&parsed.program);
+        if !guard.safe {
+            return false;
+        }
+
+        for stmt in &parsed.program.body {
+            let (source, clause) = match stmt {
+                Statement::ImportDeclaration(d) => {
+                    if d.phase.is_some() {
+                        return false;
+                    }
+                    (&d.source, d.with_clause.as_deref())
+                }
+                Statement::ExportFromDeclaration(d) => (&d.source, d.with_clause.as_deref()),
+                Statement::ExportAllDeclaration(d) => (&d.source, d.with_clause.as_deref()),
+                _ => continue,
+            };
+            let attr_kind = crate::oxc_module::attributes(clause);
+            if attr_kind == 1 || attr_kind == 2 {
+                continue;
+            }
+            let Some(spec) = source.value.as_str() else {
+                return false;
+            };
+            if spec == "node:vm" || spec == "vm" {
+                return false;
+            }
+            if spec.starts_with("node:") {
+                continue;
+            }
+            let resolved = if let Some(fp) = spec.strip_prefix("file://") {
+                Some(PathBuf::from(fp))
+            } else {
+                match resolver.resolve(&mod_path, spec, node_resolve::Mode::Import) {
+                    Ok(Some(p)) => Some(p),
+                    _ if is_local_or_subpath_specifier(spec) => return false,
+                    _ => None,
+                }
+            };
+            if let Some(target_path) = resolved {
+                let Ok(canon) = fs::canonicalize(&target_path) else {
+                    return false;
+                };
+                if !is_in_node_modules(&canon) && visited.insert(canon.clone()) {
+                    if visited.len() > MAX_LOCAL_MODULES {
+                        return false;
+                    }
+                    queue.push_back((canon, None));
+                }
+            }
+        }
+    }
+    true
+}
+
 fn load_and_prepare_js_source(
     path: &Path,
     mode_js: bool,
@@ -2396,9 +2776,12 @@ fn module_entry_unit(
     scripts.push("__fsDrain();".to_owned());
     scripts.push("__es.module_check();".to_owned());
     if kind == HandlerKind::Http {
-        // Module code can reach `Request` through imports the scan cannot
-        // follow: requests are always real `Request`s.
-        scripts.push(VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", "false", 1));
+        let lazy = if can_use_lazy_vm_request_for_module_entry(&path, js) {
+            "true"
+        } else {
+            "false"
+        };
+        scripts.push(VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", lazy, 1));
     }
     Ok(Some((scripts, kind)))
 }
@@ -5486,9 +5869,14 @@ pub mod serve {
                 {
                     (artifact.wasm, HandlerKind::Http, true, paths)
                 } else if is_module {
+                    let lazy = if can_use_lazy_vm_request_for_module_entry(&canonical_input, &raw) {
+                        "true"
+                    } else {
+                        "false"
+                    };
                     let vm_prelude = format!("{VM_HTTP_PRELUDE}{VM_HTTP_MODULE_PRELUDE}");
                     let vm_epilogue =
-                        VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", "false", 1);
+                        VM_HTTP_EPILOGUE.replacen("__OFFSCRIPT_VM_LAZY_REQUEST__", lazy, 1);
                     let (artifact, paths) = crate::module_bundle::compile_whole_vm_module(
                         &canonical_input,
                         &vm_prelude,
@@ -9391,6 +9779,119 @@ export default {{
             let fb_stats = fb_srv.shutdown().await.unwrap();
             assert_eq!(fb_stats.errors, 0);
 
+            let _ = fs::remove_dir_all(&tmp);
+        });
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn esm_lazy_vmrequest_graph_check_and_split_serve() {
+        let cache = shared_test_cache();
+        let tmp = cache.dir.join("esm_lazy_vmrequest_tests");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let helper_mjs = tmp.join("helper.mjs");
+        fs::write(
+            &helper_mjs,
+            r#"
+export function inspectReq(req) {
+  return {
+    isReq: req instanceof Request,
+    method: req.method,
+    tag: req.headers.get("X-Tag"),
+    hasTag: req.headers.has("x-tag"),
+  };
+}
+"#,
+        )
+        .unwrap();
+
+        let app_mjs = tmp.join("app.mjs");
+        let app_src = r#"
+import { inspectReq } from "./helper.mjs";
+
+export default {
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === "/check") {
+      const info = inspectReq(req);
+      const body = await req.json();
+      const base = new Response(JSON.stringify({ info, sum: body.a + body.b }), {
+        headers: { "Content-Type": "application/json" },
+      });
+      const wrapped = new Response(base.body, base);
+      wrapped.headers.set("x-wrapped", "1");
+      return wrapped;
+    }
+    return new Response("esm-fixed");
+  }
+};
+"#;
+        fs::write(&app_mjs, app_src).unwrap();
+        assert!(
+            can_use_lazy_vm_request_for_module_entry(&app_mjs, app_src),
+            "clean local ES module graph with instanceof Request must enable lazy VmRequest"
+        );
+
+        let reflect_mjs = tmp.join("reflect.mjs");
+        let reflect_src = r#"
+import { inspectReq } from "./helper.mjs";
+export default (req) => new Response(String(Reflect.getPrototypeOf(req) === Request.prototype && inspectReq(req).isReq));
+"#;
+        fs::write(&reflect_mjs, reflect_src).unwrap();
+        assert!(
+            !can_use_lazy_vm_request_for_module_entry(&reflect_mjs, reflect_src),
+            "Reflect/Request.prototype reflection in local ES module graph must disable lazy VmRequest"
+        );
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let srv = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: app_mjs,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                cache_dir: Some(cache.dir.clone()),
+                queue_capacity: 64,
+                ..Default::default()
+            })
+            .await
+            .expect("starting Split L0+L1 ES module lazy VmRequest server");
+
+            let r1 = client
+                .get(format!("http://{}/fixed", srv.address))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r1.status(), 200);
+            assert_eq!(r1.text().await.unwrap(), "esm-fixed");
+
+            let r2 = client
+                .post(format!("http://{}/check", srv.address))
+                .header("x-tag", "  esm-fast  ")
+                .body(r#"{"a":19,"b":23}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r2.status(), 200);
+            assert_eq!(r2.headers().get("x-wrapped").unwrap(), "1");
+            assert_eq!(r2.headers().get("content-type").unwrap(), "application/json");
+            let j: serde_json::Value = serde_json::from_str(&r2.text().await.unwrap()).unwrap();
+            assert_eq!(j["info"]["isReq"], true);
+            assert_eq!(j["info"]["method"], "POST");
+            assert_eq!(j["info"]["tag"], "esm-fast");
+            assert_eq!(j["info"]["hasTag"], true);
+            assert_eq!(j["sum"], 42);
+
+            let stats = srv.shutdown().await.unwrap();
+            assert_eq!(stats.errors, 0);
             let _ = fs::remove_dir_all(&tmp);
         });
     }

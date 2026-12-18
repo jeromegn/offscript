@@ -3,19 +3,73 @@
 (function(){
 'use strict';
 const streamStateOp=__es.streams_state;let op;
-const create=Object.create, ownNames=Object.getOwnPropertyNames, getDescriptor=Object.getOwnPropertyDescriptor;
+const create=Object.create, getPrototype=Object.getPrototypeOf, ObjectProto=Object.prototype;
+const ownNames=Object.getOwnPropertyNames, getOwnSymbols=Object.getOwnPropertySymbols, getDescriptor=Object.getOwnPropertyDescriptor;
+const hasOwn=ObjectProto.hasOwnProperty;
 const defineIntrinsic=Object.defineProperty, setPrototype=Object.setPrototypeOf;
 const call0=__es.call0, call1=__es.call1, call2=__es.call2, index=__es.define_array_data_property;
 const newPromise=__es.promise_new, fulfill=__es.promise_fulfill, resolvePromise=__es.promise_resolve, rejectPromise=__es.promise_reject;
 const promiseResolve=__es.promise_resolve_intrinsic, performThen=__es.promise_perform_then;
 const abortOp=__es.streams_abort, parse=JSON.parse, stringify=JSON.stringify;
-const TypeErrorCtor=TypeError, RangeErrorCtor=RangeError;
-const tag=Symbol.toStringTag;
+const TypeErrorCtor=TypeError, RangeErrorCtor=RangeError, Uint8ArrayCtor=Uint8Array;
+const tag=Symbol.toStringTag, iteratorSymbol=Symbol.iterator;
 function define(o,k,d){setPrototype(d,null);return defineIntrinsic(o,k,d)}
+
+const TOKEN_LUT=new Uint8ArrayCtor(128);
+(function(){
+ const extra="!#$%&'*+-.^_`|~";
+ for(let i=0;i<extra.length;i++){const c=extra.charCodeAt(i);TOKEN_LUT[c]=c}
+ for(let c=48;c<=57;c++)TOKEN_LUT[c]=c;
+ for(let c=97;c<=122;c++)TOKEN_LUT[c]=c;
+ for(let c=65;c<=90;c++)TOKEN_LUT[c]=c+32;
+})();
+function fastHeaderName(s){
+ const n=s.length;
+ if(n===0)return undefined;
+ let upper=false;
+ for(let i=0;i<n;i++){
+  const c=s.charCodeAt(i);
+  if(c>=128)return undefined;
+  const m=TOKEN_LUT[c];
+  if(m===0)return undefined;
+  if(m!==c)upper=true;
+ }
+ return upper?s.toLowerCase():s;
+}
+function isHttpSpace(c){return c===32||c===9||c===10||c===13}
+function fastHeaderValue(s){
+ if(s==='text/html; charset=UTF-8'||s==='application/json'||s==='text/plain;charset=UTF-8'||
+    s==='text/plain; charset=UTF-8'||s==='application/json; charset=UTF-8')return s;
+ const n=s.length;
+ let start=0,end=n;
+ while(start<end){
+  const c=s.charCodeAt(start);
+  if(c>255)return undefined;
+  if(!isHttpSpace(c))break;
+  start++;
+ }
+ while(end>start){
+  const c=s.charCodeAt(end-1);
+  if(c>255)return undefined;
+  if(!isHttpSpace(c))break;
+  end--;
+ }
+ for(let i=start;i<end;i++){
+  const c=s.charCodeAt(i);
+  if(c>255||c===0||c===10||c===13)return undefined;
+ }
+ return start===0&&end===n?s:s.slice(start,end);
+}
+
 let classes;
 // Set by the VM HTTP bridge (`vmEgress(_, 2)`): string bodies turned into
-// streams keep their text for `vmEgress`.
-let vmStash=false;
+// streams keep their text for `vmEgress`, and `vmUnwrap` materializes lazy
+// `VmRequest` instances when passed to `Request` or `fetch`.
+let vmStash=false, vmUnwrap, vmTextual;
+const EMPTY_HDRS=[], TEXT_HDRS=['content-type','text/plain;charset=UTF-8'], JSON_HDRS=['content-type','application/json'], HTML_HDRS=['content-type','text/html; charset=UTF-8'];
+const vmOut=[200,EMPTY_HDRS,''];
+const EMPTY_REQ_INIT=create(null);EMPTY_REQ_INIT.present=false;
+
 function initialize(){
 if(classes!==undefined)return classes;
 const hostTransport=undefined;
@@ -27,40 +81,163 @@ const recordFields=['kind','url','urlRecord','scheme','method','headers','body',
 const cacheValues=['default','no-store','reload','no-cache','force-cache','only-if-cached'],credentialValues=['omit','same-origin','include'],modeValues=['navigate','same-origin','no-cors','cors'],redirectValues=['follow','error','manual'],priorityValues=['high','low','auto'],duplexValues=['half'];
 const policyValues=['','no-referrer','no-referrer-when-downgrade','origin','origin-when-cross-origin','same-origin','strict-origin','strict-origin-when-cross-origin','unsafe-url'];
 function rejected(e){const p=newPromise();rejectPromise(p,e);return p}
-function resolved(v){const p=newPromise();resolvePromise(p,v);return p}
+function resolved(v){const p=newPromise();if((typeof v!=='object'&&typeof v!=='function')||v===null)fulfill(p,v);else resolvePromise(p,v);return p}
 function chain(p,ok,bad){const q=newPromise();performThen(p,ok,bad,q,undefined,undefined);return q}
 function react(p,ok,bad){performThen(p,ok,bad,undefined,undefined,undefined)}
-function state(v,kind){const s=op(70,v,undefined);if(s===undefined||(kind!==undefined&&s.kind!==kind))op(47,'Incompatible Fetch receiver',undefined);return s}
-function probe(v){const s=op(70,v,undefined);return s}
+function probe(v){
+ let s=op(70,v,undefined);
+ if(s===undefined&&vmUnwrap!==undefined&&typeof v==='object'&&v!==null){const u=vmUnwrap(v);if(u!==undefined)s=op(70,u,undefined)}
+ return s;
+}
+function state(v,kind){const s=probe(v);if(s===undefined||(kind!==undefined&&s.kind!==kind))op(47,'Incompatible Fetch receiver',undefined);return s}
 function streamState(v){const s=streamStateOp(v,undefined);return s!==undefined&&s.kind==='readable'?s:undefined}
-let streamMethods;
+let streamMethods, ReadableProto, ByteControllerProto, retiredReader, HeadersProto, HeadersIter, ResponseProto;
 function streamMethod(n){if(streamMethods===undefined)streamMethods=create(null);if(streamMethods[n]===undefined)streamMethods[n]=op(16,n,undefined);return streamMethods[n]}
 function invokeStream(n,self,arg){return call1(streamMethod(n),self,arg)}
+function ensureStreamProtos(){
+ if(ReadableProto===undefined){
+  streamMethod(10);
+  ReadableProto=op(34,7,undefined).prototype;
+  ByteControllerProto=op(34,11,undefined).prototype;
+  retiredReader=create(null);
+  streamStateOp(retiredReader,{kind:'reader',stream:undefined,requests:{head:null,tail:null,total:0,count:0},closed:undefined});
+ }
+}
+function isNativeHeaders(h){
+ if(typeof h!=='object'||h===null)return false;
+ if(HeadersProto===undefined){
+  HeadersProto=getPrototype(op(0,undefined,0));
+  HeadersIter=HeadersProto[iteratorSymbol];
+ }
+ return getPrototype(h)===HeadersProto&&h[iteratorSymbol]===HeadersIter;
+}
+function lazyTextPull(controller){
+ const cs=streamStateOp(controller,undefined);
+ const text=cs.source;
+ cs.stream.lazyText=undefined;
+ cs.stream.vmText=undefined;
+ const inner=streamState(op(12,op(7,text,undefined),undefined)).c;
+ cs.pull=inner.pull;
+ cs.cancel=inner.cancel;
+ cs.source=inner.source;
+ return call1(inner.pull,inner.source,controller);
+}
+function makeLazyTextStream(text,isUsed){
+ ensureStreamProtos();
+ const stream=create(ReadableProto),controller=create(ByteControllerProto);
+ const s=streamStateOp(stream,{
+  kind:'readable',
+  status:isUsed?'closed':'readable',
+  error:undefined,
+  reader:isUsed?retiredReader:undefined,
+  disturbed:isUsed,
+  c:undefined,
+  lazyText:isUsed?undefined:text,
+  vmText:(!isUsed&&vmStash)?text:undefined
+ });
+ s.c=streamStateOp(controller,{
+  kind:'byteController',
+  object:controller,
+  stream:s,
+  bytes:true,
+  internal:true,
+  fetchRelease:undefined,
+  queue:{head:null,tail:null,total:0,count:0},
+  pending:{head:null,tail:null,total:0,count:0},
+  byob:null,
+  auto:undefined,
+  hwm:0,
+  size:undefined,
+  source:isUsed?undefined:text,
+  pull:isUsed?undefined:lazyTextPull,
+  cancel:undefined,
+  started:true,
+  pulling:false,
+  pullAgain:false,
+  closeRequested:false
+ });
+ return stream;
+}
+function retireLazyStream(ss){
+ ensureStreamProtos();
+ ss.lazyText=undefined;
+ ss.vmText=undefined;
+ ss.status='closed';
+ ss.disturbed=true;
+ ss.reader=retiredReader;
+ const c=ss.c;
+ c.pull=undefined;
+ c.cancel=undefined;
+ c.source=undefined;
+}
 function unusable(b){if(b===null)return false;if(b.stream!==undefined){const s=streamState(b.stream);return s.disturbed||s.reader!==undefined}return b.used}
 function used(b){return b!==null&&(b.stream!==undefined?streamState(b.stream).disturbed:b.used)}
 function body(source,stream,type){return {source:source,stream:stream,type:type,used:false,known:source!==undefined,length:undefined,fetchCell:undefined}}
 function bodyValue(v,limit=undefined){if(v===null||v===undefined||streamState(v)!==undefined)return v;return op(37,v,limit)}
 function extract(v,uploadLimit){
  if(v===null||v===undefined)return null;
- if(streamState(v)!==undefined){if(unusable(body(undefined,v,null)))op(47,'Body stream is disturbed or locked',undefined);return body(undefined,v,null)}
  if(typeof v==='string')return body(v,undefined,'text/plain;charset=UTF-8');
+ const ss=streamState(v);
+ if(ss!==undefined){if(ss.disturbed||ss.reader!==undefined)op(47,'Body stream is disturbed or locked',undefined);return body(undefined,v,null)}
  const blob=op(uploadLimit===undefined?7:93,v,uploadLimit);return body(blob,undefined,op(11,blob,undefined)||null);
 }
-function bodyStream(b){if(b===null)return null;if(b.stream===undefined){if(!b.used&&b.fetchCell!==undefined){const cell=b.fetchCell;b.stream=fetchStream(cell);b.source=undefined;cell.body=undefined;watchFetchStream(b.stream,cell);b.fetchCell=undefined;return b.stream}const text=b.source;b.stream=op(12,op(7,b.used?'':text,undefined),undefined);b.source=undefined;if(b.used){const ss=streamState(b.stream);invokeStream(10,ss.c.object,undefined);invokeStream(0,b.stream,undefined);ss.disturbed=true}else if(vmStash&&typeof text==='string')streamState(b.stream).vmText=text}return b.stream}
+function bodyStream(b){
+ if(b===null)return null;
+ if(b.stream===undefined){
+  if(!b.used&&b.fetchCell!==undefined){const cell=b.fetchCell;b.stream=fetchStream(cell);b.source=undefined;cell.body=undefined;watchFetchStream(b.stream,cell);b.fetchCell=undefined;return b.stream}
+  const src=b.source;
+  b.source=undefined;
+  if(typeof src==='string'){
+   b.stream=makeLazyTextStream(src,b.used);
+   return b.stream;
+  }
+  b.stream=op(12,op(7,b.used?'':src,undefined),undefined);
+  if(b.used){const ss=streamState(b.stream);invokeStream(10,ss.c.object,undefined);invokeStream(0,b.stream,undefined);ss.disturbed=true}
+ }
+ return b.stream;
+}
 function copyBody(b){if(b===null)return null;if(b.fetchCell!==undefined&&b.stream===undefined)bodyStream(b);if(unusable(b))op(47,'Body is disturbed or locked',undefined);if(b.stream===undefined){const clone=body(b.source,undefined,b.type);clone.length=b.length;clone.fetchCell=b.fetchCell;return clone;}const pair=op(41,b.stream,function(value){return op(42,value,undefined)});b.stream=pair[0];const clone=body(undefined,pair[1],b.type);clone.known=b.known;clone.length=b.length;clone.fetchCell=b.fetchCell;return clone}
-function mime(s){return op(2,s.headers,'content-type')}
+function ensureResponseHeaders(s){
+ let h=s.hdrs;
+ if(h===undefined){
+  h=op(0,undefined,4);
+  if(s.singleK!==undefined){op(3,h,[s.singleK,s.singleV]);s.singleK=undefined;s.singleV=undefined}
+  if(s.defaultCt!==undefined){op(3,h,['content-type',s.defaultCt]);s.defaultCt=undefined}
+  s.hdrs=h;
+ }
+ return h;
+}
+const responseStateProto=create(null);
+define(responseStateProto,'headers',{
+ get(){return ensureResponseHeaders(this)},
+ set(v){this.hdrs=v},
+ configurable:true
+});
+function mime(s){
+ if(s.kind===0)return op(2,s.headers,'content-type');
+ if(s.hdrs===undefined){
+  const m=s.singleK==='content-type'?s.singleV:s.defaultCt;
+  return m!==undefined?op(30,m,undefined):null;
+ }
+ return op(2,s.hdrs,'content-type');
+}
 function convert(source,kind,s){
- if(kind===0)return op(6,source,0);
+ if(kind===0)return op(6,typeof source==='string'?op(5,source,undefined):source,0);
  if(kind===1)return op(6,source,1);
  if(kind===2)return op(6,source,2);
  if(kind===3)return op(8,source,mime(s));
  if(kind===4)return op(10,op(6,source,2),mime(s));
- return call1(parse,undefined,op(6,source,0));
+ return call1(parse,undefined,op(6,typeof source==='string'?op(5,source,undefined):source,0));
 }
 function consume(self,kind){
  let s,b;
  try{s=state(self);b=s.body;if(b!==null&&!b.known&&b.stream===undefined&&b.fetchCell!==undefined)bodyStream(b);if(unusable(b))op(47,'Body is disturbed or locked',undefined);if(b===null)return resolved(convert('',kind,s));b.used=true;
   if(b.stream===undefined){const source=b.source;b.source=undefined;const cell=b.fetchCell;try{if(cell!==undefined&&cell.aborted)throw cell.error;return resolved(convert(source,kind,s))}finally{if(cell!==undefined){finishFetch(cell);b.fetchCell=undefined}}}
+  const ss=streamState(b.stream),lt=ss.lazyText;
+  if(lt!==undefined&&!ss.disturbed&&ss.reader===undefined&&ss.status==='readable'){
+   retireLazyStream(ss);
+   return resolved(convert(lt,kind,s));
+  }
  }catch(e){return rejected(e)}
  let builder=op(14,undefined,undefined);
  const promise=op(33,b.stream,function(chunk){op(14,builder,chunk)});
@@ -75,12 +252,26 @@ function installBody(proto){
  define(proto,'bodyUsed',{get:op(43,7,undefined),enumerable:true,configurable:true});
 }
 
-function initBody(s,value,uploadLimit=undefined){s.body=extract(value,uploadLimit);if(s.body!==null&&s.body.type!==null&&op(2,s.headers,'content-type')===null)op(3,s.headers,['content-type',s.body.type])}
+function initBody(s,value,uploadLimit=undefined){
+ s.body=extract(value,uploadLimit);
+ if(s.body!==null&&s.body.type!==null){
+  if(s.kind===1){
+   if(s.hdrs===undefined){
+    if(s.singleK!=='content-type')s.defaultCt=s.body.type;
+   }else if(op(2,s.hdrs,'content-type')===null){
+    op(3,s.hdrs,['content-type',s.body.type]);
+   }
+  }else if(op(2,s.headers,'content-type')===null){
+   op(3,s.headers,['content-type',s.body.type]);
+  }
+ }
+}
 function requestRecord(){return {kind:0,priority:0,url:'',urlRecord:undefined,scheme:'',method:'GET',headers:undefined,body:null,signal:undefined,mode:'cors',credentials:'same-origin',cache:'default',redirect:'follow',referrer:'about:client',referrerPolicy:'',integrity:'',keepalive:false,duplex:'half',destination:'',isReloadNavigation:false,isHistoryNavigation:false}}
 function copyRequest(s){const r=requestRecord();for(let i=0;i<recordFields.length;i++)r[recordFields[i]]=s[recordFields[i]];return r}
 function readRequestInit(init,directFetch){
+ if(init===undefined||init===null)return EMPTY_REQ_INIT;
  const d=op(44,init,undefined),o=create(null);o.present=false;if(d===undefined)return o;const names=initFields;
- for(let i=0;i<names.length;i++){const k=names[i],v=(d===undefined?undefined:d[k]);if(v===undefined)continue;o.present=true;
+ for(let i=0;i<names.length;i++){const k=names[i],v=d[k];if(v===undefined)continue;o.present=true;
   if(k==='cache')o[k]=op(45,v,cacheValues);
   else if(k==='credentials')o[k]=op(45,v,credentialValues);
   else if(k==='duplex')o[k]=op(45,v,duplexValues);
@@ -89,7 +280,7 @@ function readRequestInit(init,directFetch){
   else if(k==='redirect')o[k]=op(45,v,redirectValues);
   else if(k==='referrerPolicy')o[k]=op(45,v,policyValues);
   else if(k==='body'){if(hostTransport!==undefined&&v!==null&&streamState(v)===undefined){const n=op(95,undefined,undefined);if(n>=0)o.snapshotLimit=n}o[k]=directFetch&&typeof v==='string'?v:bodyValue(v,o.snapshotLimit)}
-  else if(k==='headers')o[k]=op(36,v,undefined);
+  else if(k==='headers'){if(!browserRules&&isNativeHeaders(v)){o.nativeHeaders=v}else o[k]=op(36,v,undefined)}
   else if(k==='signal'){if(v!==null)abortOp(2,v,undefined);o[k]=v}
   else if(k==='method')o[k]=op(18,v,undefined);
   else if(k==='referrer')o[k]=op(5,v,undefined);
@@ -112,7 +303,7 @@ class Request {
   if(o.priority!==undefined)s.priority=o.priority==='high'?2:o.priority==='low'?4:0;
   if(o.method!==undefined)s.method=op(19,o.method,undefined);
   if(s.mode==='no-cors'&&s.method!=='GET'&&s.method!=='HEAD'&&s.method!=='POST')op(47,'Method is not safelisted',undefined);
-  s.headers=o.headers!==undefined?op(35,o.headers,s.mode==='no-cors'?3:2):original!==undefined?op(28,original.headers,s.mode==='no-cors'?3:2):op(0,undefined,s.mode==='no-cors'?3:2);
+  s.headers=o.nativeHeaders!==undefined?op(28,o.nativeHeaders,s.mode==='no-cors'?3:2):o.headers!==undefined?op(35,o.headers,s.mode==='no-cors'?3:2):original!==undefined?op(28,original.headers,s.mode==='no-cors'?3:2):op(0,undefined,s.mode==='no-cors'?3:2);
   const signal=o.signal!==undefined?o.signal:original===undefined?null:original.signal;
   s.signal=bounded&&signal===null?undefined:op(17,signal,undefined);
   const supplied=o.body!==undefined&&o.body!==null;
@@ -142,22 +333,133 @@ class Request {
  }
  clone(){const s=state(this,0);const r=copyRequest(s);r.priority=s.priority;r.headers=op(28,s.headers,s.mode==='no-cors'?3:2);r.body=copyBody(s.body);r.signal=op(17,s.signal,undefined);const result=create(Request.prototype);op(70,result,r);return result}
 }
-function responseRecord(){return {kind:1,type:'default',url:'',redirected:false,status:200,statusText:'',headers:undefined,body:null}}
-function readResponseInit(init){const d=op(44,init,undefined),r=create(null);const headers=(d===undefined?undefined:d['headers']);if(headers!==undefined)r.headers=op(36,headers,undefined);const status=(d===undefined?undefined:d['status']);if(status!==undefined)r.status=op(22,status,undefined);const text=(d===undefined?undefined:d['statusText']);if(text!==undefined)r.statusText=op(18,text,undefined);return r}
-function responseInit(s,o){if(o.status!==undefined)s.status=o.status;if(o.statusText!==undefined)s.statusText=o.statusText;op(38,s.statusText,undefined);s.headers=o.headers===undefined?op(0,undefined,4):op(35,o.headers,4)}
+function responseRecord(){const s={kind:1,type:'default',url:'',redirected:false,status:200,statusText:'',hdrs:undefined,singleK:undefined,singleV:undefined,defaultCt:undefined,body:null};setPrototype(s,responseStateProto);return s}
+function applyResponseInit(s,init){
+ if(init===undefined||init===null){if(browserRules)s.hdrs=op(0,undefined,4);return}
+ if(!browserRules&&typeof init==='object'){
+  const is=op(70,init,undefined);
+  if(is!==undefined&&is.kind===1&&is.status>=200&&is.status<=599&&getPrototype(init)===ResponseProto&&
+     !call1(hasOwn,init,'headers')&&!call1(hasOwn,init,'status')&&!call1(hasOwn,init,'statusText')){
+   s.status=is.status;
+   s.statusText=is.statusText;
+   if(is.hdrs===undefined){
+    s.singleK=is.singleK;s.singleV=is.singleV;s.defaultCt=is.defaultCt;
+   }else{
+    s.hdrs=op(28,is.hdrs,4);
+   }
+   return;
+  }
+ }
+ const d=op(44,init,undefined);
+ if(d===undefined){if(browserRules)s.hdrs=op(0,undefined,4);return}
+ const headers=d['headers'];
+ let rawHdrs,copiedHdrs;
+ if(headers!==undefined){
+  if(!browserRules&&isNativeHeaders(headers)){
+   copiedHdrs=op(28,headers,4);
+  }else if(!browserRules&&typeof headers==='object'&&headers!==null&&getPrototype(headers)===ObjectProto&&
+           ObjectProto[iteratorSymbol]===undefined&&getOwnSymbols(headers).length===0){
+   let rawK,count=0;
+   for(const k in headers){
+    count++;
+    if(count===1)rawK=k;
+    else break;
+   }
+   if(count===1){
+    const v=headers[rawK];
+    const vs=typeof v==='string'?v:op(18,v,undefined);
+    const lk=(rawK==='Content-Type'||rawK==='content-type')?'content-type':fastHeaderName(rawK);
+    if(lk===undefined)op(47,'Invalid header name',undefined);
+    const cv=fastHeaderValue(vs);
+    if(cv===undefined)op(47,'Invalid header value',undefined);
+    s.singleK=lk;s.singleV=cv;
+   }else if(count>1){
+    rawHdrs=op(36,headers,undefined);
+   }
+  }else{
+   rawHdrs=op(36,headers,undefined);
+  }
+ }
+ const status=d['status'];
+ if(status!==undefined){
+  if(typeof status==='number'&&status>=0&&status<=65535&&(status|0)===status){
+   if(status<200||status>599)throw new RangeErrorCtor('Invalid response status');
+   s.status=status;
+  }else{
+   s.status=op(22,status,undefined);
+  }
+ }
+ const text=d['statusText'];
+ if(text!==undefined){
+  if(text===''||text==='OK'){
+   s.statusText=text;
+  }else{
+   const st=op(18,text,undefined);
+   op(38,st,undefined);
+   s.statusText=st;
+  }
+ }
+ if(copiedHdrs!==undefined)s.hdrs=copiedHdrs;
+ else if(rawHdrs!==undefined)s.hdrs=op(35,rawHdrs,4);
+ else if(browserRules)s.hdrs=op(0,undefined,4);
+}
 function nullStatus(n){return n===101||n===103||n===204||n===205||n===304}
 class Response {
- constructor(value=undefined,init=undefined){let limit;if(hostTransport!==undefined&&value!==null&&value!==undefined&&streamState(value)===undefined){const n=op(95,undefined,undefined);if(n>=0)limit=n}value=bodyValue(value,limit);const o=readResponseInit(init),s=responseRecord();responseInit(s,o);if(value!==null&&value!==undefined&&nullStatus(s.status))op(47,'Status cannot have a body',undefined);initBody(s,value,limit);op(70,this,s)}
- clone(){const s=state(this,1);const r=responseRecord();r.type=s.type;r.url=s.url;r.redirected=s.redirected;r.status=s.status;r.statusText=s.statusText;r.headers=op(28,s.headers,op(32,s.headers,undefined));r.body=copyBody(s.body);const result=create(Response.prototype);op(70,result,r);return result}
+ constructor(value=undefined,init=undefined){
+  let limit;
+  if(hostTransport!==undefined){
+   if(value!==null&&value!==undefined&&streamState(value)===undefined){const n=op(95,undefined,undefined);if(n>=0)limit=n}
+   value=bodyValue(value,limit);
+  }else if(value!==null&&value!==undefined&&typeof value!=='string'){
+   if(streamState(value)===undefined)value=op(37,value,undefined);
+  }
+  const s=responseRecord();
+  applyResponseInit(s,init);
+  if(value!==null&&value!==undefined&&nullStatus(s.status))op(47,'Status cannot have a body',undefined);
+  if(value!==null&&value!==undefined)initBody(s,value,limit);
+  op(70,this,s);
+ }
+ clone(){
+  const s=state(this,1),r=responseRecord();
+  r.type=s.type;r.url=s.url;r.redirected=s.redirected;r.status=s.status;r.statusText=s.statusText;
+  if(s.hdrs===undefined){
+   r.singleK=s.singleK;r.singleV=s.singleV;r.defaultCt=s.defaultCt;
+  }else{
+   r.hdrs=op(28,s.hdrs,op(32,s.hdrs,undefined));
+  }
+  r.body=copyBody(s.body);
+  const result=create(ResponseProto);op(70,result,r);return result;
+ }
  get ok(){const s=state(this,1);return s.status>=200&&s.status<=299}
- static error(){const s=responseRecord();s.type='error';s.status=0;s.headers=op(0,undefined,1);const result=create(Response.prototype);op(70,result,s);return result}
- static redirect(url,status=302){const input=op(5,url,undefined),n=op(31,status,undefined),u=op(hostTransport===undefined?20:88,input,undefined)[0];if(n!==301&&n!==302&&n!==303&&n!==307&&n!==308)throw new RangeErrorCtor('Invalid redirect status');const s=responseRecord();s.status=n;s.headers=op(0,undefined,0);op(3,s.headers,['location',u]);op(1,s.headers,1);const result=create(Response.prototype);op(70,result,s);return result}
- static json(data,init=undefined){if(arguments.length===0)op(47,'JSON data is required',undefined);const o=readResponseInit(init);const text=call1(stringify,undefined,data);if(text===undefined)op(47,'Data is not JSON serializable',undefined);const s=responseRecord();responseInit(s,o);if(nullStatus(s.status))op(47,'Status cannot have a body',undefined);s.body=body(text,undefined,'application/json');if(op(2,s.headers,'content-type')===null)op(3,s.headers,['content-type','application/json']);const result=create(Response.prototype);op(70,result,s);return result}
+ static error(){const s=responseRecord();s.type='error';s.status=0;s.hdrs=op(0,undefined,1);const result=create(ResponseProto);op(70,result,s);return result}
+ static redirect(url,status=302){const input=op(5,url,undefined),n=op(31,status,undefined),u=op(hostTransport===undefined?20:88,input,undefined)[0];if(n!==301&&n!==302&&n!==303&&n!==307&&n!==308)throw new RangeErrorCtor('Invalid redirect status');const s=responseRecord();s.status=n;const h=op(0,undefined,0);op(3,h,['location',u]);op(1,h,1);s.hdrs=h;const result=create(ResponseProto);op(70,result,s);return result}
+ static json(data,init=undefined){
+  if(arguments.length===0)op(47,'JSON data is required',undefined);
+  const s=responseRecord();
+  applyResponseInit(s,init);
+  const text=call1(stringify,undefined,data);
+  if(text===undefined)op(47,'Data is not JSON serializable',undefined);
+  if(nullStatus(s.status))op(47,'Status cannot have a body',undefined);
+  s.body=body(text,undefined,'application/json');
+  if(s.hdrs===undefined){
+   if(s.singleK!=='content-type')s.defaultCt='application/json';
+  }else if(op(2,s.hdrs,'content-type')===null){
+   op(3,s.hdrs,['content-type','application/json']);
+  }
+  const result=create(ResponseProto);op(70,result,s);return result;
+ }
 }
-installBody(Request.prototype);installBody(Response.prototype);
+ResponseProto=Response.prototype;
+installBody(Request.prototype);installBody(ResponseProto);
 function getters(proto,kind,names){for(let i=0;i<names.length;i++){const name=names[i],getter=function(){return state(this,kind)[name]};op(40,getter,undefined);define(getter,'name',{value:'get '+name,configurable:true});define(proto,name,{get:getter,enumerable:true,configurable:true})}}
 getters(Request.prototype,0,['method','url','headers','signal','destination','referrer','referrerPolicy','mode','credentials','cache','redirect','integrity','keepalive','duplex','isReloadNavigation','isHistoryNavigation']);
-getters(Response.prototype,1,['type','url','redirected','status','statusText','headers']);
+getters(ResponseProto,1,['type','url','redirected','status','statusText']);
+(function(){
+ const getter=function(){return ensureResponseHeaders(state(this,1))};
+ op(40,getter,undefined);
+ define(getter,'name',{value:'get headers',configurable:true});
+ define(ResponseProto,'headers',{get:getter,enumerable:true,configurable:true});
+})();
 function finishClass(C,name){define(C.prototype,tag,{value:name,configurable:true});for(let part=0;part<2;part++){const target=part===0?C:C.prototype;const names=ownNames(target);for(let i=0;i<names.length;i++){const key=names[i];if(key==='constructor'||key==='name'||key==='length'||key==='prototype')continue;const d=getDescriptor(target,key);d.enumerable=true;define(target,key,d)}}}
 finishClass(Request,'Request');finishClass(Response,'Response');
 let inflightKeepaliveBytes=0;
@@ -233,7 +535,7 @@ function fetchResponse(record,request,cell,local){
   else{s.body=body(op(7,value,undefined),undefined,null);cell.blob=s.body.source}
   s.body.fetchCell=cell;cell.body=s.body;
  }
- const response=create(Response.prototype);op(70,response,s);watchFetch(response,cell);return response;
+ const response=create(ResponseProto);op(70,response,s);watchFetch(response,cell);return response;
 }
 function networkError(cell,error){if(cell.aborted)return;if(cell.upload!==null)ignore(op(74,cell.upload,error));if(cell.promise!==undefined){const p=cell.promise;cell.promise=undefined;rejectPromise(p,new TypeErrorCtor(error===undefined?'Fetch network error':error))}finishFetch(cell)}
 function attachFetchResult(promise,cell){
@@ -262,7 +564,7 @@ function fetch(input,init=undefined){
    // Local records use owned immutable storage; do not copy it into a hook record.
    const response=responseRecord();response.type='basic';response.url=op(63,s.urlRecord,undefined);response.statusText='OK';response.headers=op(0,undefined,0);op(60,response.headers,['content-type',data[1]]);op(1,response.headers,1);
    if(s.method!=='HEAD'){response.body=body(bytes,undefined,null);response.body.fetchCell=cell;cell.body=response.body;cell.blob=bytes}else finishFetch(cell);
-   const value=create(Response.prototype);op(70,value,response);watchFetch(value,cell);cell.promise=undefined;resolvePromise(result,value);return result;
+   const value=create(ResponseProto);op(70,value,response);watchFetch(value,cell);cell.promise=undefined;resolvePromise(result,value);return result;
   }
   if(s.scheme==='blob'){
    if(s.method!=='GET')op(47,'Blob URLs require GET',undefined);const data=op(55,s.url,op(2,s.headers,'range'));
@@ -270,7 +572,7 @@ function fetch(input,init=undefined){
    const response=responseRecord();response.type='basic';response.url=op(63,s.urlRecord,undefined);response.status=data[4];response.statusText=data[4]===206?'Partial Content':'OK';response.headers=op(0,undefined,0);
    op(60,response.headers,['content-type',data[1]]);op(60,response.headers,['content-length',data[2]]);if(data[3]!==null)op(60,response.headers,['content-range',data[3]]);op(1,response.headers,1);
    const bytes=op(69,data[0],undefined);response.body=body(bytes,undefined,null);response.body.fetchCell=cell;cell.body=response.body;cell.blob=bytes;
-   const value=create(Response.prototype);op(70,value,response);watchFetch(value,cell);cell.promise=undefined;resolvePromise(result,value);return result;
+   const value=create(ResponseProto);op(70,value,response);watchFetch(value,cell);cell.promise=undefined;resolvePromise(result,value);return result;
   }
   if(s.scheme==='http'||s.scheme==='https'){
    if(op(62,s.urlRecord,undefined))op(47,'Fetch URL uses a blocked port',undefined);
@@ -293,23 +595,72 @@ function fetch(input,init=undefined){
  return result;
 }
 
+function responseHeaderList(s){
+ if(s.hdrs!==undefined)return op(4,s.hdrs,undefined);
+ const sk=s.singleK,dc=s.defaultCt;
+ if(sk===undefined){
+  return dc===undefined?EMPTY_HDRS:dc==='text/plain;charset=UTF-8'?TEXT_HDRS:dc==='application/json'?JSON_HDRS:['content-type',dc];
+ }
+ if(dc===undefined){
+  if(sk==='content-type'){
+   const sv=s.singleV;
+   if(sv==='text/html; charset=UTF-8')return HTML_HDRS;
+   if(sv==='application/json')return JSON_HDRS;
+   if(sv==='text/plain;charset=UTF-8')return TEXT_HDRS;
+  }
+  return [sk,s.singleV];
+ }
+ return sk<'content-type'?[sk,s.singleV,'content-type',dc]:['content-type',dc,sk,s.singleV];
+}
+function consumeKnownText(s){
+ const b=s.body;
+ if(b===null)return '';
+ if(b.fetchCell!==undefined)return undefined;
+ if(b.stream===undefined){
+  if(b.used||b.source===undefined)return undefined;
+  const src=b.source;b.source=undefined;b.used=true;
+  if(typeof src==='string')return src.length>0&&src.charCodeAt(0)===65279?src.slice(1):src;
+  return op(6,src,0);
+ }
+ const ss=streamState(b.stream),text=ss.vmText!==undefined?ss.vmText:ss.lazyText;
+ if(text===undefined||ss.disturbed||ss.reader!==undefined||ss.status!=='readable')return undefined;
+ retireLazyStream(ss);
+ return text.length>0&&text.charCodeAt(0)===65279?text.slice(1):text;
+}
+
 // The VM HTTP bridge's egress (`serialize` in src/unikernel_vm.rs), not used
 // by scripts' own Fetch calls. Phase 0: [status, sorted header list] of a
 // Response, undefined for anything else. Phase 1: consume a body whose text is
 // already known (a buffered source, or an untouched stream made from a string)
 // as text() would and return that text; undefined when it must be read.
-// Phase 2 (once, at `$init`): start keeping string bodies' text on the streams
-// made from them, so other programs never retain it.
+// Phase 2 (once, at `$init`): enable string-stream stashing and optional
+// `[unwrapVmRequest, textual]` hooks. Phase 3: single-call fused egress into
+// `vmOut = [status, headerList, textOrNullOrUndefined]` (`null` = byte stream,
+// `undefined` = async `res.text()` fallback).
 function vmEgress(v,phase){
- if(phase===2){vmStash=true;return undefined}
- const s=probe(v);if(s===undefined||s.kind!==1)return undefined;
- if(phase===0)return [s.status,op(4,s.headers,undefined)];
- const b=s.body;if(b===null)return '';
- if(b.fetchCell!==undefined)return undefined;
- let text;
- if(b.stream===undefined){if(b.used||b.source===undefined)return undefined;text=b.source;b.source=undefined;b.used=true}
- else{const ss=streamState(b.stream);text=ss.vmText;if(text===undefined||ss.disturbed||ss.reader!==undefined||ss.status!=='readable')return undefined;ss.vmText=undefined;invokeStream(10,ss.c.object,undefined);invokeStream(0,b.stream,undefined);ss.disturbed=true}
- return op(6,text,0);
+ if(phase===2){
+  vmStash=true;
+  if(typeof v==='function')vmUnwrap=v;
+  else if(v!==undefined&&v!==null){vmUnwrap=v[0];vmTextual=v[1]}
+  return undefined;
+ }
+ const s=op(70,v,undefined);
+ if(s===undefined||s.kind!==1)return undefined;
+ if(phase===3){
+  const status=s.status,list=responseHeaderList(s);
+  vmOut[0]=status;vmOut[1]=list;
+  if(status===204||status===304){vmOut[2]='';return vmOut}
+  let ct=null;
+  const hlen=list.length;
+  if(hlen===2){if(list[0]==='content-type')ct=list[1]}
+  else if(hlen===4){if(list[0]==='content-type')ct=list[1];else if(list[2]==='content-type')ct=list[3]}
+  else{for(let i=0;i<hlen;i+=2){if(list[i]==='content-type'){ct=list[i+1];break}}}
+  if(ct===null||!vmTextual(ct)){vmOut[2]=null;return vmOut}
+  vmOut[2]=consumeKnownText(s);
+  return vmOut;
+ }
+ if(phase===0)return [s.status,responseHeaderList(s)];
+ return consumeKnownText(s);
 }
 define(__es,'vm_egress',{value:vmEgress,writable:true,configurable:true});
 op(73,abandonFetch,undefined);op(40,fetch,undefined);classes=[Request,Response,fetch,consume,bodyAccess];setPrototype(classes,null);return classes;

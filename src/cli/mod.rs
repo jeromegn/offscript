@@ -43,7 +43,7 @@ Options:
   --runtime script|http   compile an HTTP program for serve (default: script).
   --no-type-hints         Do not use TypeScript types to guide code generation.
   --embed-source          Keep the program's text for Function.prototype.toString.
-  --gc-heap-mib N         Initial GC heap (run: 16, repl: 4, serve: 2); it can grow.
+  --gc-heap-mib N         Initial GC heap (run: 16, repl: 4, serve: 16); it can grow.
   --fuel N                Stop run after N units of work.
   --microtask-budget N    Throw once one microtask checkpoint has run N jobs.
   --max-call-depth N      Calls nested deeper throw a RangeError (default 1000; 0: none).
@@ -196,12 +196,11 @@ impl Options {
             // warm page four times (once fully) where 16 MiB collects once,
             // for 9-14% fewer instructions on short runs and 2-3% on long
             // ones, about 4 MiB more resident on a page and 7 MiB at peak on
-            // app-objects (docs/startup-faults.md). `repl` keeps 4 MiB (docs/
-            // memory.md); each HTTP session has its own heap, so `serve`
-            // keeps 2 MiB.
+            // app-objects (docs/startup-faults.md). `serve` also starts at
+            // 16 MiB (4 MiB nursery) to avoid old-gen MarkCompact thrashing
+            // under HTTP request load; `repl` keeps 4 MiB (docs/memory.md).
             heap: match command {
-                "serve" => 2 << 20,
-                "run" => offscript::precompiled::CLI_INITIAL_HEAP,
+                "run" | "serve" => offscript::precompiled::CLI_INITIAL_HEAP,
                 _ => 4 << 20,
             },
             fuel: None,
@@ -1101,4 +1100,36 @@ fn serve(options: Options) -> Result<()> {
             server.shutdown().await?;
             Ok(())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HELP, Options};
+
+    #[test]
+    fn serve_defaults_to_16_mib_gc_heap_and_accepts_override() {
+        assert!(HELP.contains("(run: 16, repl: 4, serve: 16)"));
+        let serve_default =
+            Options::parse("serve", ["app.js".to_owned()].into_iter()).expect("parse serve");
+        assert_eq!(serve_default.heap, 16 << 20);
+
+        let run_default =
+            Options::parse("run", ["app.js".to_owned()].into_iter()).expect("parse run");
+        assert_eq!(run_default.heap, 16 << 20);
+
+        let repl_default = Options::parse("repl", std::iter::empty()).expect("parse repl");
+        assert_eq!(repl_default.heap, 4 << 20);
+
+        let serve_override = Options::parse(
+            "serve",
+            [
+                "app.js".to_owned(),
+                "--gc-heap-mib".to_owned(),
+                "32".to_owned(),
+            ]
+            .into_iter(),
+        )
+        .expect("parse serve --gc-heap-mib 32");
+        assert_eq!(serve_override.heap, 32 << 20);
+    }
 }
