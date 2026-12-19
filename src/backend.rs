@@ -263,6 +263,26 @@ pub(crate) fn start_scripts_with_hints(
     start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, None, None, |_, _| {}, hints, Some(web_options))
 }
 
+/// Targets can add the host boundary after translation. Generate its private
+/// UTF-8 kernels even if no script can reach the public codec constructors.
+pub(crate) fn start_target_scripts(
+    sources: &[&str],
+    legacy_timers: bool,
+    source: usize,
+    hints: &crate::type_hints::TypeHints,
+    options: crate::JavascriptOptions,
+) -> Result<WasmTranslator> {
+    start_scripts_options(
+        sources,
+        options.optimize_forwarding && options.optimize_bindings,
+        options.optimize_call_arguments && options.optimize_function_tables,
+        legacy_timers, false, false, None, None, |_, _| {},
+        (!hints.is_empty()).then_some((source + 1, hints)),
+        Some(options),
+        crate::web_platform::bit(crate::web_platform::Group::Codecs),
+    )
+}
+
 /// `start_scripts_with_hook`, also lowering the async generator driver when
 /// `async_iteration` is set: the separately compiled runtime carries it for
 /// every unit, whether or not its own preludes use async iteration.
@@ -299,7 +319,7 @@ pub(crate) fn start_runtime_scripts(
         if installer_index == index.checked_sub(1) && installer_index.is_some() {
             translator.prelude_call = Some(crate::browser::typed::resolve);
         }
-    }, None, None)
+    }, None, None, 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -315,7 +335,7 @@ fn start_scripts_hinted(
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
     web_options: Option<crate::JavascriptOptions>,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, temporal, intl, before_script, hints, web_options)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, temporal, intl, before_script, hints, web_options, 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -331,6 +351,7 @@ fn start_scripts_options(
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
     web_options: Option<crate::JavascriptOptions>,
+    private_native: crate::web_platform::Mask,
 ) -> Result<WasmTranslator> {
     let texts: Vec<_> = std::iter::once(include_str!("../crates/wasm-runtime/prepend.js"))
         .chain(sources.iter().copied()).collect();
@@ -420,7 +441,7 @@ fn start_scripts_options(
     .then(|| texts.iter().enumerate().skip(1).find(|(_, source)| !is_runtime_source(source)).map_or(texts.len(), |(index, _)| index));
     drop(analysis);
     let mut module = crate::timings::time("generate runtime", || {
-        if select_web { crate::web_platform::generate_runtime(web_mask) } else { jawsm::wasm::generate_module() }
+        if select_web { crate::web_platform::generate_runtime(web_mask | private_native) } else { jawsm::wasm::generate_module() }
     });
     if select_web {
         crate::web_platform::prune_kernels(&mut module,web_mask);
@@ -722,7 +743,7 @@ fn finish_partition(
         if translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Console) == 0 {
             crate::web_platform::console_primitive_only(&mut translator.module);
         }
-        crate::text_codec::configure(&mut translator.module, options.text_codecs, crate::web_crypto::enabled(options,None))?;
+        crate::text_codec::configure(&mut translator.module, options.text_codecs, crate::web_crypto::enabled(options,None), false)?;
         crate::web_builtins::configure(&mut translator.module, options, None, false)?;
         crate::web_streams::configure(&mut translator.module, options.web_streams, options.text_codecs && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::TextStreams) != 0);
         crate::web_compression::configure(&mut translator.module,crate::web_compression::enabled(options,None));
@@ -741,7 +762,7 @@ fn finish_partition(
         crate::lookups::install_whole_site_paths(&mut module)?;
     }
     if !selected_web {
-        crate::text_codec::configure(&mut module, options.text_codecs && !compact_native, !compact_native && crate::web_crypto::enabled(options,None))?;
+        crate::text_codec::configure(&mut module, options.text_codecs && !compact_native, !compact_native && crate::web_crypto::enabled(options,None), false)?;
         crate::web_builtins::configure(&mut module, options, None, compact_native)?;
         crate::web_streams::configure(&mut module, options.web_streams && !compact_native, options.text_codecs);
         crate::web_compression::configure(&mut module,!compact_native && crate::web_compression::enabled(options,None));

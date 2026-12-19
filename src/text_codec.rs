@@ -217,17 +217,20 @@ pub(crate) fn ensure_bridge_kernels(module: &mut WatModule) {
     }
 }
 
-pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> Result<()> {
+pub(crate) fn configure(
+    module: &mut WatModule, enabled: bool, crypto: bool, pending_bridge: bool,
+) -> Result<()> {
     if module.get_function("fs_codec_text").is_none() {
         return Ok(());
     }
-    // A host boundary installed before this selection still calls its kernels.
-    let bridge = module.get_function("br_encode").is_some();
+    // Browser units install their boundary after selection. Like a boundary
+    // already installed by a custom target, it uses the shared HTTP decoder.
+    let bridge = pending_bridge || module.get_function("br_encode").is_some();
+    let http = bridge || module.get_function("fs_http_utf8_decode_impl").is_some();
     if !enabled && !crypto {
         // The optional VM response helper also calls fs_codec_encode and
         // fs_codec_encoded_length. Omit it with those kernels in a runtime
         // without codecs. The HTTP bridge has its own rope walker.
-        let http = module.get_function("fs_http_utf8_decode_impl").is_some();
         module.retain_functions(|f| {
             (!f.name.starts_with("fs_codec_") && f.name != "fs_rope_utf8_scratch")
                 || bridge && bridge_kernel(&f.name)
@@ -337,7 +340,6 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
             .add_instruction(W::call("$fs_codec_install"));
     } else {
         // WebCrypto's private JWK UTF-8 transport needs the kernels, not public codecs.
-        let http = module.get_function("fs_http_utf8_decode_impl").is_some();
         module.retain_functions(|f| {
             !f.name.starts_with("fs_codec_")
                 || bridge && bridge_kernel(&f.name)

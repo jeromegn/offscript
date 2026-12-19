@@ -135,10 +135,8 @@ impl Compiler {
             "type hints for script {hinted} of {}",
             sources.len()
         );
-        let translator = crate::backend::start_scripts_with_hints(
+        let translator = crate::backend::start_target_scripts(
             sources,
-            options.optimize_forwarding && options.optimize_bindings,
-            options.optimize_call_arguments && options.optimize_function_tables,
             direct_set_timeout,
             hinted,
             hints,

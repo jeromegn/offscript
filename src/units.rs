@@ -597,7 +597,12 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     // The runtime carries the async generator driver and its helpers, so
     // units may use async iteration.
     translator.has_async_iteration = true;
-    crate::text_codec::configure(&mut translator.module, options.text_codecs && variant != Variant::Test262, crate::web_crypto::enabled(options,Some(variant)))?;
+    crate::text_codec::configure(
+        &mut translator.module,
+        options.text_codecs && variant != Variant::Test262,
+        crate::web_crypto::enabled(options, Some(variant)),
+        variant == Variant::Browser,
+    )?;
     crate::web_builtins::configure(&mut translator.module, options, Some(variant), false)?;
     crate::web_streams::configure(&mut translator.module, options.web_streams && variant != Variant::Test262, options.text_codecs);
     crate::web_compression::configure(&mut translator.module, crate::web_compression::enabled(options, Some(variant)));
@@ -9725,16 +9730,18 @@ mod non_collecting_tests {
         // header without depending on ELF section order or private metadata.
         let at = bytes.windows(MARKER.len() + 2).position(|w|
             w[1] as usize == MARKER.len() && &w[2..] == MARKER.as_bytes()).unwrap();
-        // ABI 6/7 adds isolated author-GC layout metadata. The earlier
-        // exception-wrapper ABI 4/5 must now be rejected too.
-        assert!((6..=7).contains(&bytes[at]));
+        // ABI 8/9 requires the reserved null header for compiled type
+        // tests. Neither earlier layout supplies that guarantee.
+        assert!((8..=9).contains(&bytes[at]));
         // SAFETY: this is this engine's own trusted artifact. Only its engine
         // version tag is altered below; executable code and relocations stay
         // intact even if rejection were accidentally broken.
         assert!(unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.is_ok());
-        bytes[at] -= 2;
-        let error = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.err().unwrap();
-        assert!(format!("{error:#}").contains("mismatched version in engine section"));
+        for legacy in 0..8 {
+            bytes[at] = legacy;
+            let error = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.err().unwrap();
+            assert!(format!("{error:#}").contains("mismatched version in engine section"));
+        }
     }
 
     #[test]

@@ -47,11 +47,10 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_async_resume_value",
     "$pollables",
     "$symbols",
+    // Ordered primitive names are cached on the shared PropertyShape.
+    // Charge the enumeration budget only once per cached layout.
     "$fs_property_shape_hints",
     "$fs_literal_shapes",
-    // Ordered primitive names depend only on the Store's immutable layout.
-    // Charge the single enumeration budget once for each cached layout.
-    "$fs_shape_names",
     "$fs_function_strict_initial_shape",
     "$fs_function_sloppy_initial_shape",
     // Field-run cells and the allocation count are agent-wide. The cache
@@ -2860,7 +2859,7 @@ mod tests {
         }
     }
 
-    /// Without text codecs or WebCrypto the bridge defines its own kernels.
+    /// A private bridge still needs UTF-8 kernels when public codecs are disabled.
     #[test]
     fn bridge_utf8_transfer_without_codecs() {
         use wasmtime::Val;
@@ -2877,6 +2876,13 @@ mod tests {
         let decoded = f.text("plain ascii text");
         f.expose("__bridgeDecoded", decoded);
         f.script("if (__bridgeDecoded !== 'plain ascii text') throw new Error('decode');");
+        let mixed = f.text("café 日😀");
+        f.expose("__bridgeMixed", mixed);
+        f.script(r#"
+            if (__bridgeMixed !== "café 日😀") throw new Error("UTF-8 decode");
+            if (typeof TextEncoder !== "undefined" || typeof TextDecoder !== "undefined")
+                throw new Error("private bridge exposed text codecs");
+        "#);
     }
 
     /// Bridge transfer cost probe: instructions per byte for 16 KiB of HTML.
@@ -3563,13 +3569,13 @@ mod tests {
         // not in this list; the note enumerates those separate cases.
         for (table, metadata) in [
             ("$fs_field_caches", "$fs_field_cache_count"),
+            ("$fs_script_timer_turn", "$fs_script_in_turn"),
             ("$fs_jobs", "$fs_jobs_head"), ("$fs_jobs", "$fs_jobs_count"), ("$fs_jobs", "$fs_jobs_mask"),
             ("$fs_weak_generations", "$fs_weak_slot_count"), ("$fs_weak_free", "$fs_weak_free_count"),
             ("$fs_property_shape_hints", "$fs_property_shape_count"),
-            ("$fs_shape_names", "$fs_shape_names_budget"),
+            ("$fs_property_shape_hints", "$fs_shape_names_budget"),
             ("$fs_array_return_checked", "$fs_array_return_epoch"),
             ("$global_object_prototype", "$fs_json_protos"),
-            ("$fs_script_timer_turn", "$fs_script_in_turn"),
             ("$global_array_prototype", "$fs_json_protos_epoch"),
             ("$fs_holder_refs", "$fs_watch_epoch"),
             ("$fs_regex_held_refs", "$fs_regex_subject_slot"), ("$fs_regex_held_ints", "$fs_regex_held_clock"),
