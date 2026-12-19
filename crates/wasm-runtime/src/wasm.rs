@@ -39306,7 +39306,22 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // Only field declarations use this entry point. Instance methods
+        // and accessors have already been branded before field initialization.
+        // A zero state permits definition, whereas an ordinary write below
+        // requires a field that has already reached state one.
         fn fs_define_private_field(target: anyref, environment: PrivateEnvironment, slot: i32, value: anyref) {
+            let first: Nullable<PrivateBrandRecord> = fs_first_instance_brand(target, environment);
+            if !ref_test!(first, null) {
+                let fast: PrivateBrandRecord = first as PrivateBrandRecord;
+                let states: I32Array = fast.states;
+                if slot >= 0 && slot < len!(states) && states[slot] == 0 {
+                    let fields: PrivateValues = fast.values;
+                    fields[slot] = value;
+                    states[slot] = 1;
+                    return;
+                }
+            }
             let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
             if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
             let kind: i32 = (maybe_descriptor as PrivateElementDescriptor).kind;
@@ -39398,6 +39413,16 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_set_private_field(target: anyref, environment: PrivateEnvironment, slot: i32, value: anyref) -> anyref {
+            let first: Nullable<PrivateBrandRecord> = fs_first_instance_brand(target, environment);
+            if !ref_test!(first, null) {
+                let fast: PrivateBrandRecord = first as PrivateBrandRecord;
+                let states: I32Array = fast.states;
+                if slot >= 0 && slot < len!(states) && states[slot] == 1 {
+                    let fields: PrivateValues = fast.values;
+                    fields[slot] = value;
+                    return value;
+                }
+            }
             let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
             if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
             let descriptor: PrivateElementDescriptor = maybe_descriptor as PrivateElementDescriptor;

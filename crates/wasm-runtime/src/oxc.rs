@@ -1975,6 +1975,18 @@ impl WasmTranslator {
             }
             _ => false,
         });
+        // The class's own private names all resolve in the same immutable
+        // lexical environment, even if an initializer evaluates another class.
+        // Share that lookup only within this invocation of the initializer.
+        let shared_environment = (!is_static && own_private
+            && self.private_name_environments.last().is_some_and(|names| {
+                names.iter().filter(|(_, _, kind, _)| *kind == crate::PRIVATE_INSTANCE_FIELD).take(2).count() == 2
+            })).then(|| {
+                let local = self.current_function().add_local("$field_environment", WasmType::r#ref("$PrivateEnvironment"));
+                code.extend(self.private_environment_instructions(0));
+                code.push(W::local_set(&local));
+                local
+            });
         for (_, slot, kind, _) in self
             .private_name_environments
             .last()
@@ -2074,7 +2086,11 @@ impl WasmTranslator {
                 let (depth, slot) = self
                     .resolve_private_name(sym)
                     .expect("field private descriptor");
-                code.extend(self.private_environment_instructions(depth));
+                if let Some(environment) = shared_environment.as_ref().filter(|_| depth == 0) {
+                    code.push(W::local_get(environment));
+                } else {
+                    code.extend(self.private_environment_instructions(depth));
+                }
                 code.push(W::i32_const(slot));
             } else if field.computed {
                 let key = keys[keys.binary_search_by_key(&field.span.start, |(start, _)| *start).unwrap()].1;
@@ -6536,11 +6552,12 @@ pub(super) fn initialize_island_bindings(cursor: &mut tarnik_ast::cursor::Instru
     }
 }
 
-/// The first run of `this.name = value;` statements in a function body's
+/// The first multi-field run of `this.name = value;` in a function body's
 /// statement list (`oxc_field_run`), as (start, length): distinct names other
 /// than `__proto__`, and values that are parameters, literals, or `||`, `&&`,
 /// `??` and `?:` of those, so that no code runs between the stores. A run
-/// after other statements needs two stores. (0, 0) when there is none.
+/// of one leading store is used only if there is no longer run. (0, 0)
+/// when there is none.
 pub fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) -> (usize, usize) {
     let parameters: Vec<&str> = params.items.iter().filter_map(|item| match &item.pattern {
         BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
@@ -6558,27 +6575,29 @@ pub fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) ->
             _ => false,
         }
     }
-    let store = |statement: &Statement<'_>, names: &[&str]| -> Option<String> {
+    let store = |statement: &Statement<'_>, names: &[String]| -> Option<String> {
         let Statement::ExpressionStatement(s) = statement else { return None };
         let Expression::AssignmentExpression(a) = &s.expression else { return None };
         if a.operator != A::Assign { return None; }
         let AssignmentTarget::StaticMemberExpression(member) = &a.left else { return None };
         if !matches!(member.object, Expression::ThisExpression(_)) { return None; }
         let name = member.property.name.as_str();
-        (name != "__proto__" && !names.contains(&name) && names.len() < 16 && pure(&a.right, &parameters)).then(|| name.to_owned())
+        (name != "__proto__" && !names.iter().any(|seen| seen == name) && names.len() < 16 && pure(&a.right, &parameters)).then(|| name.to_owned())
     };
+    // Only one store sequence gets a cache. A lone leading field must
+    // not hide a longer sequence after a non-trivial initializer.
+    let mut leading = 0;
     let mut start = 0;
     while start < statements.len() {
         let mut names: Vec<String> = Vec::new();
-        while let Some(name) = statements.get(start + names.len()).and_then(|s| store(s, &names.iter().map(String::as_str).collect::<Vec<_>>())) {
+        while let Some(name) = statements.get(start + names.len()).and_then(|s| store(s, &names)) {
             names.push(name);
         }
-        if names.len() >= 2 || (start == 0 && !names.is_empty()) {
-            return (start, names.len());
-        }
+        if names.len() >= 2 { return (start, names.len()); }
+        if start == 0 { leading = names.len(); }
         start += names.len().max(1);
     }
-    (0, 0)
+    (0, leading)
 }
 
 /// A literal operand is pure and its UTF-16 data are already in the unit.
