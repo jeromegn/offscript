@@ -315,7 +315,7 @@ Run the gateway, storage and handoff tests with a matching KVM guest.
 
 ```sh
 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test \
-    --features unikernel-local-wal --lib -- unikernel_local_wal:: \
+    --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --lib -- unikernel_local_wal:: \
     unikernel_volume:: deploy_move_one_live_wal_volume_and_back \
     --include-ignored --skip measure_ --nocapture --test-threads=1
 ```

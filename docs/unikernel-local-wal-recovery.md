@@ -23,7 +23,7 @@ local override. The build log should list the local greff-wal directory.
 ```sh
 greff="$(realpath /data/blobtree-greff-recovery/crates/greff-wal)"
 scripts/agent-cargo.sh build --config "paths=['$greff']" \
-    --features unikernel-local-wal --bin offscript
+    --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --bin offscript
 ```
 
 ## Writer open

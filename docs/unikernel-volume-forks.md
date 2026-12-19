@@ -149,7 +149,7 @@ credentials or external services are required.
 
 ```sh
 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test \
-  --features unikernel-local-wal --lib -- unikernel_local_wal::fork_probe:: \
+  --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --lib -- unikernel_local_wal::fork_probe:: \
   --ignored --nocapture --test-threads=1
 ```
 

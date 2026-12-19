@@ -182,7 +182,7 @@ The package tests require a matching guest kernel and access to KVM.
 
 ```sh
 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test \
-  --features unikernel-local-wal --lib -- unikernel_local_wal:: \
+  --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --lib -- unikernel_local_wal:: \
   deploy_move_one_live_wal_volume_and_back \
   deploy_failed_flush_blocks_reload_and_fails_shutdown \
   deploy_failed_init_keeps_dirty_disk_until_flush \
@@ -255,7 +255,7 @@ the prototype, with no WAN or object-store service involved.
 
 ```sh
 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test \
-  --features unikernel-local-wal --lib -- unikernel_local_wal:: \
+  --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --lib -- unikernel_local_wal:: \
   --include-ignored --skip measure_ --nocapture --test-threads=1
 ```
 

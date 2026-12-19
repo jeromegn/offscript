@@ -1,0 +1,2 @@
+unikernel-local-wal = ["unikernel-vm", "http", "dep:greff-wal", "bytes/serde", "tokio/fs", "dep:futures-util",
+    "dep:async-trait", "dep:futures-core", "dep:bincode", "dep:crc-fast", "dep:memmap2", "dep:rustc-hash", "dep:tracing"]

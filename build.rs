@@ -89,6 +89,9 @@ fn source_identity() -> String {
 }
 
 fn main() {
+    // The private WAL manifest enables this feature. Keep its code checked
+    // for misspelled cfgs even in the public build, which omits the dependency.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"unikernel-local-wal\"))");
     println!(
         "cargo:rustc-env=OFFSCRIPT_HOST_TRIPLE={}",
         env::var("TARGET").unwrap()

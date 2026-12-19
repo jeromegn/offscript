@@ -8,11 +8,16 @@ the default.
 ## Try it on a fresh state directory
 
 Build in the Offscript worktree with access to the pinned Blobtree and SlateDB
-Git dependencies. Use a package that declares `--volume /nvme` and the usual
+Git dependencies. Cargo resolves optional dependencies even for the standard
+CLI, so this prototype has its own manifest and lockfile. The command below
+generates the manifest under `target/local-wal` from the current checkout.
+It uses the same sources and leaves the public manifest and lockfile intact.
+When changing dependency versions, update both the root lockfile and
+`scripts/local-wal/Cargo.lock`. Use a package that declares `--volume /nvme` and the usual
 guest kernel. For a package named `vaultwarden` the commands are
 
 ```sh
-scripts/agent-cargo.sh build --features unikernel-local-wal --bin offscript
+scripts/agent-cargo.sh build --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --bin offscript
 bin=target/test262/offscript
 state=$(mktemp -d)
 "$bin" vm volume create vaultwarden --local-wal --state-dir "$state" --size-mb 256
@@ -90,7 +95,7 @@ Run the local probe with
 
 ```sh
 OFFSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-cargo.sh test --lib \
-  --features unikernel-local-wal -- measure_volume_commits --ignored --nocapture
+  --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal -- measure_volume_commits --ignored --nocapture
 ```
 
 The baseline was `be14a4fc6` with the same probe added. Ten pairs alternated
@@ -300,8 +305,8 @@ additional coordination and access to its source data.
 ## Reproduce the timing and recovery checks
 
 ```sh
-scripts/agent-cargo.sh test --features unikernel-local-wal --lib -- unikernel_local_wal::
-scripts/agent-cargo.sh test --features unikernel-local-wal --lib -- \
+scripts/agent-cargo.sh test --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --lib -- unikernel_local_wal::
+scripts/agent-cargo.sh test --manifest-path "$(scripts/local-wal/manifest.sh)" --features unikernel-local-wal --lib -- \
     unikernel_local_wal::tests::measure_ --ignored --nocapture
 scripts/agent-cargo.sh test --manifest-path crates/unikernel-vmm/Cargo.toml \
     --lib -- nvme_emu:: nvme_overlay::
