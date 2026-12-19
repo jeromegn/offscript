@@ -11,6 +11,8 @@ for (var round = 0; round < 3; round++) {
   for (var i = 0; i < cases.length; i++) {
     var value = cases[i][0], text = cases[i][1];
     check('' + value, text, 'concatenation of ' + text);
+    check('temporary' + value, 'temporary' + text, 'prefixed number');
+    check(value + '界', text + '界', 'number with wide suffix');
     check(String(value), text, 'String of ' + text);
     check(`${value}`, text, 'template of ' + text);
     check(value.toString(), text, 'toString of ' + text);
@@ -31,6 +33,14 @@ var order = [];
 check('a' + { valueOf: function () { order.push('v'); return 3; } }, 'a3', 'object operand');
 check({ toString: function () { order.push('t'); return 'o'; }, valueOf: undefined } + 'b', 'ob', 'object left operand');
 check(order.join(), 'v,t', 'conversions');
+var marker = Symbol('key');
+function prefix(value) { return 'key' + value; }
+function suffix(value) { return value + 'key'; }
+for (var render of [prefix, suffix]) {
+  var rejected = false;
+  try { render(marker); } catch (e) { rejected = e instanceof TypeError; }
+  check(rejected, true, 'symbol concatenation');
+}
 var built = '';
 for (var j = 0; j < 100; j++) built += j;
 check(built.length, 190, 'appended integers');

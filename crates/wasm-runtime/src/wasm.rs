@@ -33705,11 +33705,18 @@ pub fn generate_module() -> WatModule {
         fn fs_string_concat2_slow(a: anyref, b: anyref) -> String {
             let a_str: i32 = ref_test!(a, String);
             if !a_str && !ref_test!(a, StaticString) {
+                // As in add, write integer digits into the result. Temporary
+                // keys need no separate decimal spelling in the store cache.
+                if ref_test!(a, Number) && (ref_test!(b, String) || ref_test!(b, StaticString)) {
+                    return fs_concat_number(b, a as Number, 0);
+                }
                 a = fs_add_empty_string(a);
                 a_str = ref_test!(a, String);
             }
             let b_str: i32 = ref_test!(b, String);
             if !b_str && !ref_test!(b, StaticString) {
+                // The left operand has already undergone any observable conversion.
+                if ref_test!(b, Number) { return fs_concat_number(a, b as Number, 1); }
                 b = fs_add_empty_string(b);
                 b_str = ref_test!(b, String);
             }
