@@ -31,6 +31,9 @@
 use anyhow::{Result, ensure};
 use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 
+#[path = "predicate_regions.rs"]
+mod predicate_regions;
+
 /// Empty runtime functions that only mark a position for a pass.
 pub(crate) const MARKERS: [&str; 4] = [
     "$arguments_declared",
@@ -826,6 +829,7 @@ struct GuardBudget {
     flat_sites: usize,
     mega_flat_sites: usize,
     esm_read_sites: usize,
+    length_sites: usize,
 }
 
 struct GuardContext<'a, 'f, 't> {
@@ -994,6 +998,17 @@ impl GuardContext<'_, '_, '_> {
                 let bare = callee.as_str().trim_start_matches('$');
                 let is_local = bare.starts_with("fs_local_");
                 let base = bare.strip_prefix("fs_local_").unwrap_or(bare);
+
+                if !self.linked && self.has_string_type && self.has_array_type
+                    && callee == "$fs_branch_strict_equal"
+                    && self.budget.length_sites < 48
+                    && predicate_regions::length_comparison(&mut out, self.gid)
+                {
+                    self.budget.length_sites += 1;
+                    self.gid += 1;
+                    self.count += 1;
+                    continue;
+                }
 
                 // Zero-cost static non-null known-type folds (always shrink code).
                 if matches!(base, "cast_ref_to_i32_bool" | "fs_loose_nullish" | "fs_typeof_is_function")
@@ -1416,6 +1431,7 @@ pub(crate) fn run_with_program(
             .get_function("fs_ordinary_callable")
             .is_some_and(|f| body_has_i32_const(&f.body.borrow(), 536870912));
     let can_branch_whole = !linked && module.get_function("fs_is_small_integer").is_some() && module.get_function("strict_equal").is_some();
+    let typeof_names = if can_branch_whole { predicate_regions::TypeNames::new(module) } else { None };
     let mut branches = std::collections::BTreeSet::new();
     let globals = std::mem::take(&mut module.globals);
     let types = std::mem::take(&mut module.types);
@@ -1452,6 +1468,7 @@ pub(crate) fn run_with_program(
             stats.new_target += 1;
         }
         if is_prog {
+            if let Some(names) = &typeof_names { names.run(function); }
             stats.boolean_tests += unbox_logical_booleans(function);
         }
         let booleans = boolean_locals(function);

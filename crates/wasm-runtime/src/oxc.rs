@@ -3137,6 +3137,47 @@ impl WasmTranslator {
         code.extend(cleanup);
         code
     }
+    // A string-only switch needs one type guard and one UTF-16 length
+    // read for the entire dispatch. Literal tests have no side effects.
+    // Only equal-length labels can match, so preserve their source order
+    // (including duplicates) and retain the original case indices for
+    // default and fallthrough. Mixed switches keep their ordered checks.
+    fn oxc_string_cases(
+        &mut self,
+        statement: &SwitchStatement<'_>,
+        discriminant: &str,
+        selected: &str,
+    ) -> Option<W> {
+        if !self.optimize_scalar_arguments || self.oxc_suspends()
+            || !(4..=128).contains(&statement.cases.len())
+            || !statement.cases.iter().all(|case| case.test.as_ref().is_none_or(
+                |test| matches!(test.get_inner_expression(), Expression::StringLiteral(_))))
+        {
+            return None;
+        }
+        let done = self.fresh_block_name();
+        let length = self.current_function().add_local("$switch_length", WasmType::I32);
+        let mut groups = std::collections::BTreeMap::<i32, InstructionsList>::new();
+        for (index, case) in statement.cases.iter().enumerate() {
+            let Some(test) = &case.test else { continue };
+            let Expression::StringLiteral(text) = test.get_inner_expression() else { unreachable!() };
+            let mut check = vec![W::local_get(discriminant)];
+            let length = self.oxc_equal_literal(&mut check, text);
+            check.push(W::r#if(vec![W::i32_const(index as i32), W::local_set(selected), W::br(&done)], None));
+            groups.entry(length).or_default().extend(check);
+        }
+        let mut code = vec![
+            W::local_get(discriminant), W::call("$is_string"), W::I32Eqz, W::br_if(&done),
+            W::local_get(discriminant), W::call("$fs_regex_string_length"), W::local_set(&length),
+        ];
+        for (len, mut matches) in groups {
+            // A miss in this group cannot match any other group.
+            matches.push(W::br(&done));
+            code.extend([W::local_get(&length), W::i32_const(len), W::I32Eq, W::r#if(matches, None)]);
+        }
+        Some(W::block(done, Signature::default(), code))
+    }
+
     fn oxc_switch(&mut self, statement: &SwitchStatement<'_>) -> InstructionsList {
         let resources = self.oxc_begin_resources(statement.cases.iter().flat_map(|c| c.consequent.iter()));
         let target = self.fresh_block_name();
@@ -3147,31 +3188,35 @@ impl WasmTranslator {
         let locals = self.current_function().locals.len();
         let (mut body, scope) = self.oxc_lexicals(statement.cases.iter().flat_map(|c| c.consequent.iter()), true);
         body.extend(self.oxc_block_entries(statement.cases.iter().flat_map(|c| c.consequent.iter())));
-        let mut default = None;
-        for (index, case) in statement.cases.iter().enumerate() {
-            if let Some(test) = &case.test {
-                // Coroutine transforms require an empty operand stack while
-                // evaluating a test; ordinary switches need no extra local.
-                let literal = matches!(test.get_inner_expression(), Expression::StringLiteral(_));
-                let (mut check, value) = if let Expression::StringLiteral(text) = test.get_inner_expression() {
-                    let mut check = vec![W::local_get(&discriminant)];
-                    self.oxc_equal_literal(&mut check, text);
-                    (check, None)
-                } else if self.oxc_suspends() {
-                    let value = self.current_function().add_local("$case_value", WasmType::Anyref);
-                    let mut check = self.oxc_expression(test);
-                    check.extend([W::local_set(&value), W::local_get(&discriminant), W::local_get(&value)]);
-                    (check, Some(value))
-                } else {
-                    let mut check = vec![W::local_get(&discriminant)];
-                    check.extend(self.oxc_expression(test));
-                    (check, None)
-                };
-                if !literal { check.extend([W::call("$strict_equal"), W::call("$cast_ref_to_i32_bool")]); }
-                check.push(W::r#if(vec![W::i32_const(index as i32), W::local_set(&selected)], None));
-                if let Some(value) = value { check.extend([W::ref_null_any(), W::local_set(value)]); }
-                body.extend([W::local_get(&selected), W::i32_const(-1), W::I32Eq, W::r#if(check, None)]);
-            } else { default = Some(index); }
+        let default = statement.cases.iter().position(|case| case.test.is_none());
+        if let Some(dispatch) = self.oxc_string_cases(statement, &discriminant, &selected) {
+            body.push(dispatch);
+        } else {
+            for (index, case) in statement.cases.iter().enumerate() {
+                if let Some(test) = &case.test {
+                    // Coroutine transforms require an empty operand stack while
+                    // evaluating a test; ordinary switches need no extra local.
+                    let literal = matches!(test.get_inner_expression(), Expression::StringLiteral(_));
+                    let (mut check, value) = if let Expression::StringLiteral(text) = test.get_inner_expression() {
+                        let mut check = vec![W::local_get(&discriminant)];
+                        self.oxc_equal_literal(&mut check, text);
+                        (check, None)
+                    } else if self.oxc_suspends() {
+                        let value = self.current_function().add_local("$case_value", WasmType::Anyref);
+                        let mut check = self.oxc_expression(test);
+                        check.extend([W::local_set(&value), W::local_get(&discriminant), W::local_get(&value)]);
+                        (check, Some(value))
+                    } else {
+                        let mut check = vec![W::local_get(&discriminant)];
+                        check.extend(self.oxc_expression(test));
+                        (check, None)
+                    };
+                    if !literal { check.extend([W::call("$strict_equal"), W::call("$cast_ref_to_i32_bool")]); }
+                    check.push(W::r#if(vec![W::i32_const(index as i32), W::local_set(&selected)], None));
+                    if let Some(value) = value { check.extend([W::ref_null_any(), W::local_set(value)]); }
+                    body.extend([W::local_get(&selected), W::i32_const(-1), W::I32Eq, W::r#if(check, None)]);
+                }
+            }
         }
         body.extend([W::ref_null_any(), W::local_set(discriminant)]);
         if let Some(default) = default {
@@ -4759,10 +4804,11 @@ impl WasmTranslator {
         code
     }
 
-    fn oxc_equal_literal(&mut self, code: &mut InstructionsList, text: &StringLiteral<'_>) {
+    fn oxc_equal_literal(&mut self, code: &mut InstructionsList, text: &StringLiteral<'_>) -> i32 {
         let units = text.value.encode_utf16().collect::<Vec<_>>();
         let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
         code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$fs_equal_literal")]);
+        length
     }
 
     pub(crate) fn oxc_units(&mut self, units: impl Iterator<Item = u16>) -> InstructionsList {
