@@ -590,7 +590,7 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
         // could observe anything or the pattern needs the engine).
         ("test", 1) if emit.regexp_test => Body {
             locals: regexp_locals(),
-            text: regexp_test(emit.other_result(), None, ""),
+            text: regexp_test(emit.other_result(), false, ""),
         },
         ("push", 1) => Body {
             locals: vec![("$i0", T::I32)],
@@ -738,8 +738,8 @@ fn regexp_locals() -> Vec<(&'static str, T)> {
 fn regexp_site(list: &mut Vec<W>, p: usize) -> bool {
     let [
         W::LocalTee(recv),
-        W::I32Const(_),
-        W::I32Const(_),
+        name,
+        site,
         W::Call(read),
         W::LocalSet(callee),
         W::LocalGet(value),
@@ -753,8 +753,13 @@ fn regexp_site(list: &mut Vec<W>, p: usize) -> bool {
     else {
         return false;
     };
+    // Relocated names and feedback cells are immutable i32 globals.
+    let address = |v: &W| matches!(v, W::I32Const(_))
+        || matches!(v, W::GlobalGet(n) if n.starts_with("$fs_unit_data_"));
     if call != "$fs_intrinsic_test_1"
         || read != "$fs_read_method_at"
+        || !address(name)
+        || !address(site)
         || f != callee
         || r != recv
         || a != arg
@@ -790,18 +795,18 @@ fn regexp_test_ready(module: &WatModule) -> bool {
 /// an inline branchless 128-bit ASCII bitmap scan for 4- and 5-word classes on
 /// `$StringBytes` and `$StaticString` and delegating wider classes/UTF-16/ropes
 /// to `$fs_regex_ascii_scan`.
-fn regexp_test(other: &str, test_method: Option<usize>, bind: &str) -> String {
+fn regexp_test(other: &str, test_method: bool, bind: &str) -> String {
     // fs_regexp_protect pins a shape with exec and all nine flag getters.
     // Validate the key as well as the current function in the expected slot
     // before eliding the separate prototype lookup. An accessor is never a Function.
-    let method = test_method.map(|code| format!(
+    let method = if test_method {
         "local.get $proto struct.get $PropertyMap $shape ref.as_non_null
          struct.get $PropertyShape $keys i32.const 2 array.get $I32Array local.get $name i32.ne br_if $fs_slow
          (block $fs_test (result (ref $Function))
            local.get $proto struct.get $PropertyMap $values i32.const 2 array.get $PropertyValuesArray
            br_on_cast $fs_test anyref (ref $Function) drop br $fs_slow)
-         struct.get $Function $func i32.const {code} i32.ne br_if $fs_slow"
-    )).unwrap_or_default();
+         struct.get $Function $func global.get $fs_test_builtin_code i32.ne br_if $fs_slow"
+    } else { "" };
     format!(
         "(block $fs_receiver (result (ref $Object))
            local.get $this br_on_cast $fs_receiver anyref (ref $Object) drop br $fs_slow)
@@ -903,7 +908,7 @@ fn regexp_test(other: &str, test_method: Option<usize>, bind: &str) -> String {
 
 // Keep the original method ABI at value sites. A branch that has a plan
 // passes it to the miss entry, which can bind it after the same checks.
-fn define_regexp_method(module: &mut WatModule, test: usize, planned: bool) {
+fn define_regexp_method(module: &mut WatModule, planned: bool) {
     let mut params = vec![("$this", T::Anyref), ("$name", T::I32), ("$site", T::I32), ("$a0", T::Anyref)];
     let (name, bind) = if planned {
         params.push(("$plan", T::r#ref(regexp_tests::PLAN)));
@@ -912,7 +917,7 @@ fn define_regexp_method(module: &mut WatModule, test: usize, planned: bool) {
     } else {
         ("fs_test_method", "")
     };
-    let scan = regexp_test("return", Some(test), bind);
+    let scan = regexp_test("return", true, bind);
     crate::ecmascript::raw(
         module, name, &params, Some(T::Anyref), &regexp_locals(),
         &format!("block $fs_slow {scan} end
@@ -1690,7 +1695,13 @@ fn fuse_string_methods(
         }
     }
     if used_test && let Some(test) = test_code {
-        define_regexp_method(module, test, false);
+        // The method and late branch probes share the same builtin id. A
+        // linked unit's own code table contains no runtime entries.
+        let name = "$fs_test_builtin_code";
+        module.globals.insert(name.into(), tarnik_ast::Global {
+            name: name.into(), ty: T::I32, mutable: false, init: vec![W::I32Const(test as i32)],
+        });
+        define_regexp_method(module, false);
     }
     for (fused_name, (orig_name, variant)) in used {
         if module.get_function(fused_name.trim_start_matches('$')).is_some() {
@@ -1768,10 +1779,11 @@ fn fuse_string_methods(
 pub(crate) fn localize_strings(module: &mut WatModule, entries: &crate::function_tables::RuntimeEntries) {
     if !crate::native_ops::enabled("STRING") { return; }
     let small_numbers = module.globals.contains_key("$fs_small_numbers");
+    let test = entries.get("$RegExp_test").filter(|_| regexp_test_ready(module));
+    let can_test = test.is_some();
     if let Some(code) = entries.get("$String_charCodeAt") {
-        fuse_string_methods(module, code as usize, "struct.new $Number", small_numbers, None);
+        fuse_string_methods(module, code as usize, "struct.new $Number", small_numbers, test.map(|n| n as usize));
     }
-    let can_test = regexp_test_ready(module) && entries.get("$RegExp_test").is_some();
     fn visit(list: &mut Vec<W>, looping: bool, can_test: bool, used: &mut std::collections::BTreeSet<String>) {
         for w in list {
             if let W::Call(name) = w {

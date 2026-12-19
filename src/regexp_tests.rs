@@ -25,7 +25,7 @@ fn site_name(index: usize) -> String {
     format!("$fs_test_plan_{index}")
 }
 
-fn define(module: &mut WatModule, test: usize) {
+fn define(module: &mut WatModule) {
     module.add_type(
         PLAN,
         T::Struct(
@@ -39,6 +39,37 @@ fn define(module: &mut WatModule, test: usize) {
                 .collect(),
         ),
     );
+    let linked = module.is_frozen("new_number") || module.unit_table_base.is_some();
+    if linked {
+        // The names table is sorted by address. Only an exact published
+        // (start, length) pair is guaranteed to outlive its starting unit.
+        crate::ecmascript::raw(
+            module, "fs_test_permanent",
+            &[("$lit", T::r#ref("$StaticString"))], Some(T::I32),
+            &[("$p", T::I32), ("$table", T::I32), ("$low", T::I32),
+              ("$high", T::I32), ("$mid", T::I32), ("$at", T::I32)],
+            "local.get $lit struct.get $StaticString $offset local.tee $p
+             global.get $data_offsets_offset i32.lt_u if i32.const 1 return end
+             global.get $fs_unit_names local.tee $table i32.eqz if i32.const 0 return end
+             local.get $table i32.load local.set $high
+             block $done loop $search
+               local.get $low local.get $high i32.ge_u br_if $done
+               local.get $low local.get $high i32.add i32.const 1 i32.shr_u local.tee $mid
+               i32.const 3 i32.shl local.get $table i32.add local.tee $at i32.load offset=4
+               local.get $p i32.eq
+               if local.get $at i32.load offset=8 local.get $lit struct.get $StaticString $length i32.eq return end
+               local.get $at i32.load offset=4 local.get $p i32.lt_u
+               if local.get $mid i32.const 1 i32.add local.set $low
+               else local.get $mid local.set $high end
+               br $search
+             end end i32.const 0",
+        );
+    }
+    let permanent = if linked {
+        "call $fs_test_permanent i32.eqz br_if $done"
+    } else {
+        "struct.get $StaticString $offset global.get $data_offsets_offset i32.ge_u br_if $done"
+    };
     // The original method guard has already checked the shape, keys, flags,
     // record class, and live test and exec values. Bind only a static pattern
     // from the main realm. An old plan can regain its stamp after an unrelated
@@ -68,12 +99,12 @@ fn define(module: &mut WatModule, test: usize) {
                  local.get $record struct.get $RegExpRecord $source ref.test (ref $StaticString) i32.eqz br_if $done
                  local.get $record struct.get $RegExpRecord $flags ref.test (ref $StaticString) i32.eqz br_if $done
                  local.get $record struct.get $RegExpRecord $source ref.cast (ref $StaticString)
-                 struct.get $StaticString $offset global.get $data_offsets_offset i32.ge_u br_if $done
+                 {permanent}
                  local.get $record struct.get $RegExpRecord $flags ref.cast (ref $StaticString)
                  struct.get $StaticString $length
                  if
                    local.get $record struct.get $RegExpRecord $flags ref.cast (ref $StaticString)
-                   struct.get $StaticString $offset global.get $data_offsets_offset i32.ge_u br_if $done
+                   {permanent}
                  end
                  local.get $object call $fs_watch_map local.tee $id i32.eqz br_if $done
                  local.get $proto call $fs_watch_map i32.eqz br_if $done
@@ -97,11 +128,12 @@ fn define(module: &mut WatModule, test: usize) {
              end"
         ),
     );
-    // Only addresses below this whole program's data index can be cached.
-    // Eval units can recycle their addresses after the last live string dies.
+    // Eval can reuse addresses after the last live string dies. Cache
+    // whole-program data and published names only. Linked units check
+    // membership on insertion, never on a hit.
     // Zero is an uninitialized stamp. The runtime starts at 1 and disables
     // watches permanently at -1. Only a positive epoch can enter a plan.
-    // Probe has no allocations, calls or observable writes. Return -1 on a
+    // Probe has no allocations, JS calls or observable writes. Return -1 on a
     // miss. The epoch protects structure, not overwrites. Always check the
     // current record (including compile()), lastIndex, exec, and test.
     crate::ecmascript::raw(
@@ -135,7 +167,7 @@ fn define(module: &mut WatModule, test: usize) {
                (block $method (result (ref $Function))
                  local.get $values i32.const 2 array.get $PropertyValuesArray
                  br_on_cast $method anyref (ref $Function) drop br $slow)
-               struct.get $Function $func i32.const {test} i32.ne br_if $slow
+               struct.get $Function $func global.get $fs_test_builtin_code i32.ne br_if $slow
                (block $literal (result (ref $StaticString))
                  (block $flat (result (ref $String))
                    local.get $text br_on_cast $flat anyref (ref $String)
@@ -149,8 +181,8 @@ fn define(module: &mut WatModule, test: usize) {
                  local.get $str struct.get $String $length i32.add local.set $end
                  {flat})
                local.set $lit
-               local.get $lit struct.get $StaticString $offset local.tee $p
-               global.get $data_offsets_offset i32.ge_u br_if $slow
+               local.get $lit struct.get $StaticString $offset local.set $p
+               {eligible}
                local.get $p local.get $lit struct.get $StaticString $length i32.const 1 i32.shl i32.add local.set $end
                local.get $plan struct.get $RegExpTestPlan $negative br_on_null $slow local.set $cache
                local.get $p i32.const 2 i32.shr_u local.get $end i32.xor i32.const 63 i32.and local.set $slot
@@ -160,12 +192,13 @@ fn define(module: &mut WatModule, test: usize) {
                {literal}
              end
              i32.const -1",
-             flat = scan(false), literal = scan(true),
+             eligible = if linked { "" } else { "local.get $p global.get $data_offsets_offset i32.ge_u br_if $slow" },
+             flat = scan(false, linked), literal = scan(true, linked),
         ),
     );
 }
 
-fn scan(literal: bool) -> String {
+fn scan(literal: bool, linked: bool) -> String {
     // A 4-word bitmap with a zero upper half cannot match a unit >= 64.
     // Keep that common narrow-string loop free of variable shifts for the
     // remaining units. Only complete negative scans populate the static table.
@@ -190,7 +223,11 @@ fn scan(literal: bool) -> String {
         (
             "local.get $p i32.load16_u",
             2,
-            "local.get $cache local.get $slot local.get $key array.set $I64Array",
+            if linked {
+                "local.get $lit call $fs_test_permanent if local.get $cache local.get $slot local.get $key array.set $I64Array end"
+            } else {
+                "local.get $cache local.get $slot local.get $key array.set $I64Array"
+            },
         )
     } else {
         (
@@ -220,28 +257,23 @@ fn scan(literal: bool) -> String {
 }
 
 pub(crate) struct Sites {
-    test: usize,
     count: usize,
     prefixes: std::collections::BTreeMap<String, Prefix>,
 }
 
 impl Sites {
     pub(crate) fn new(module: &WatModule) -> Option<Self> {
-        if module.is_frozen("new_number")
-            || module.unit_table_base.is_some()
+        if !module.globals.contains_key("$fs_test_builtin_code")
             || module.get_function("fs_test_method").is_none()
+            || ((module.is_frozen("new_number") || module.unit_table_base.is_some())
+                && !module.globals.contains_key("$fs_unit_names"))
             || module.get_function("fs_watch_map").is_none()
             || !module.globals.contains_key("$fs_watch_epoch")
             || !module.globals.contains_key("$data_offsets_offset")
         {
             return None;
         }
-        let table = module
-            .function_tables
-            .get(tarnik_ast::NameText::new("$fs_js_code_table"))?;
-        let test = table.functions.iter().position(|f| f == "$RegExp_test")?;
         Some(Self {
-            test,
             count: 0,
             prefixes: Default::default(),
         })
@@ -270,8 +302,8 @@ impl Sites {
             }
             let [
                 W::LocalTee(recv),
-                W::I32Const(name),
-                W::I32Const(site),
+                name @ (W::I32Const(_) | W::GlobalGet(_)),
+                site @ (W::I32Const(_) | W::GlobalGet(_)),
                 W::LocalGet(value),
                 W::LocalTee(arg),
             ] = &list[pos - 5..pos]
@@ -286,8 +318,19 @@ impl Sites {
                 after += 2;
             }
             let (end, invert) = match &list[after..] {
-                [W::Call(f), ..] if f == "$cast_ref_to_i32_bool" => (after + 1, false),
-                [W::I32Const(0), W::Call(f), ..] if f == "$fs_is_immediate" => (after + 2, true),
+                [W::Call(f), ..]
+                    if matches!(
+                        f.as_str(),
+                        "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool"
+                    ) =>
+                {
+                    (after + 1, false)
+                }
+                [W::I32Const(0), W::Call(f), ..]
+                    if matches!(f.as_str(), "$fs_is_immediate" | "$fs_local_fs_is_immediate") =>
+                {
+                    (after + 2, true)
+                }
                 _ => {
                     pos += 1;
                     continue;
@@ -306,8 +349,8 @@ impl Sites {
                 W::I32GeS,
                 W::br_if(DONE),
                 W::LocalGet(recv.clone()),
-                W::I32Const(*name),
-                W::I32Const(*site),
+                name.clone(),
+                site.clone(),
                 W::LocalGet(arg.clone()),
                 W::global_get(&plan),
             ];
@@ -337,8 +380,8 @@ impl Sites {
         if self.count == 0 {
             return;
         }
-        define(module, self.test);
-        super::define_regexp_method(module, self.test, true);
+        define(module);
+        super::define_regexp_method(module, true);
         self.prefixes
             .retain(|_, prefix| module.globals.contains_key(prefix.binding.as_str()));
         if !self.prefixes.is_empty() && module.globals.contains_key("$fs_call_budget") {
@@ -415,8 +458,8 @@ fn early_return(function: &WatFunction) -> Option<Prefix> {
     let condition = |code: &[W]| {
         let [
             W::LocalGet(s),
-            W::I32Const(_),
-            W::I32Const(_),
+            W::I32Const(_) | W::GlobalGet(_),
+            W::I32Const(_) | W::GlobalGet(_),
             W::Call(read),
             W::LocalSet(recv),
             W::Block {
@@ -469,7 +512,7 @@ fn early_return(function: &WatFunction) -> Option<Prefix> {
             W::GlobalGet(_),
             W::LocalGet(subject),
             W::I32Const(_),
-            W::I32Const(_),
+            W::I32Const(_) | W::GlobalGet(_),
             W::Call(len),
             W::Call(eq),
             tail @ ..,
@@ -477,21 +520,27 @@ fn early_return(function: &WatFunction) -> Option<Prefix> {
         | [
             W::LocalGet(subject),
             W::I32Const(_),
-            W::I32Const(_),
+            W::I32Const(_) | W::GlobalGet(_),
             W::Call(len),
             W::GlobalGet(_),
             W::Call(eq),
             tail @ ..,
         ] if subject == x
-            && len == crate::lookups::LENGTH_READ_AT
-            && eq == "$fs_branch_strict_equal" =>
+            && matches!(
+                len.as_str(),
+                crate::lookups::LENGTH_READ_AT | "$fs_unit_length_read_at"
+            )
+            && matches!(
+                eq.as_str(),
+                "$fs_branch_strict_equal" | "$fs_branch_fs_local_strict_equal"
+            ) =>
         {
             Some(tail)
         }
         [
             W::LocalGet(subject),
             W::I32Const(_),
-            W::I32Const(_),
+            W::I32Const(_) | W::GlobalGet(_),
             W::Call(len),
             W::F64Const(_),
             W::Call(eq),
@@ -500,6 +549,20 @@ fn early_return(function: &WatFunction) -> Option<Prefix> {
         ] if subject == x
             && len == crate::lookups::LENGTH_SPLIT_AT
             && eq == "$fs_pair_strict_equal_en_value" =>
+        {
+            Some(tail)
+        }
+        [
+            W::LocalGet(subject),
+            W::I32Const(_),
+            W::I32Const(_) | W::GlobalGet(_),
+            W::Call(len),
+            W::F64Const(_),
+            W::Call(eq),
+            tail @ ..,
+        ] if subject == x
+            && len == "$fs_unit_length_split_at"
+            && eq == "$fs_branch_fs_local_fs_pair_strict_equal_en_value" =>
         {
             Some(tail)
         }

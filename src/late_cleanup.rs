@@ -1597,6 +1597,11 @@ fn cleanup(
     if has_local_is_immediate {
         dead.insert("$fs_local_fs_is_immediate".to_owned());
     }
+    // A module may use every .test result as a branch. In that case
+    // only the planned miss helper is needed. Keep any value calls.
+    if regexp.is_some() {
+        dead.insert("$fs_test_method".to_owned());
+    }
     for original in branches {
         let helper = crate::equality::branch_helper(module, &original)
             .ok_or_else(|| anyhow::anyhow!("missing comparison body for {original}"))?;

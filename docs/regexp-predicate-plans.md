@@ -1,6 +1,6 @@
 # RegExp predicates on primitive strings
 
-A whole program can reuse a checked RegExp character class when a branch consumes the result of `receiver.test(text)`. The subject must already be a local. Effectful arguments keep their original evaluation order. A miss runs the ordinary method lookup and uses its original result conversion, including the distinction between a truthiness test and comparison with `false`.
+A whole program or linked unit can reuse a checked RegExp character class when a branch consumes the result of `receiver.test(text)`. The subject must already be a local. Effectful arguments keep their original evaluation order. A miss runs the ordinary method lookup and uses its original result conversion, including the distinction between a truthiness test and comparison with `false`.
 
 ## What a plan proves
 
@@ -12,12 +12,16 @@ A direct call can reuse this probe if its first branch simply returns its string
 
 ## Lifetime and memory
 
-There are at most 16 plans per whole module, one per eligible branch. Each can retain a static matcher, the initial realm's intrinsic prototype and the original `exec` function. The receiver is represented by a number. The plan does not retain subject strings, custom functions, last-index values or arbitrary pattern backing buffers.
+There are at most 16 plans per generated Wasm module, one per eligible branch. Each can retain a static matcher, the initial realm's intrinsic prototype and the original `exec` function. The receiver is represented by a number. The plan does not retain subject strings, custom functions, last-index values or arbitrary pattern backing buffers.
 
-A plan allocates a direct-mapped table only when it encounters a static subject. Its 64 entries hold the exact start and end offsets for 64 completed negative scans, consuming 512 bytes of payload. A collision causes another scan. Only addresses in the immutable whole-program data can hit because dynamic compilation can recycle memory after releasing an eval unit.
+A plan allocates a direct-mapped table only when it encounters a static subject. Its 64 entries hold the exact start and end offsets for 64 completed negative scans, consuming 512 bytes of payload. A collision causes another scan. Dynamic compilation can reuse addresses when an eval unit dies. Whole programs cache only immutable program data. Linked units also accept canonical names published in the runtime's ordered name table. On insertion a binary search verifies both the offset and length. An entry stays valid as the table grows or moves. Unpublished dynamic strings are still scanned, with no retained cache entry.
+
+A linked unit's function table excludes runtime builtins. The compiler copies the runtime's `RegExp.prototype.test` code index into an immutable unit global shared by the slow path and the probe. Relocated name and feedback-cell addresses stay in the unit's own globals. If every use became a branch, the linker discards the unused value-returning helper.
 
 ## Verification
 
-[The predicate regression](../tests/js/regexp-predicate-plan.js) exercises both branch senses, same-shape writes, non-string coercion, matcher replacement, prototype replacement, stateful flags, and narrow and wide text.
+[The predicate regression](../tests/js/regexp-predicate-plan.js) exercises both branch senses, same-shape writes, non-string coercion, matcher replacement, prototype replacement, stateful flags, and narrow and wide text. [The linked regression](../tests/js/regexp-predicate-linked.js) mixes value and branch calls, evaluates same-sized strings in separate units, and replaces a prototype method from eval.
 
 Five paired CPU-0 samples of the 4,000-minus-1,000 warmed Catalog renders measured 777,084 → 734,857 user instructions and 194,323 → 184,546 cycles per render. Both sides used the same compiler build with this pass disabled for the control. Allocation traffic held at 71,984 bytes per render. The 4,000-render module grew by 1,806 bytes. Reported resident GC memory rose from 5,615,616 to 5,709,824 bytes at the end of that run. The 4-product and 96-product HTML snapshots and 96 changing pages including escaped and non-ASCII text matched byte for byte.
+
+For linked Catalog SSR, five paired CPU-0 samples of the 16,000-minus-2,000 render delta measured 1,374,758 → 1,315,768 user instructions and 376,942 → 355,112 cycles per render. GC allocation stayed at 75,299 bytes per render. At 1,000 renders the six linked units totaled 420,184 → 427,082 Wasm bytes and the resident GC heap grew by 8 KiB. The renderer, changing pages, and six split VM HTTP fixtures produced identical output. An earlier build with the same probes but two additional unused helpers saved 3.2% of VM user instructions per request. Throughput varied too much to establish a change.
