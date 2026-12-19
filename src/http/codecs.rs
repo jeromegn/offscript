@@ -233,33 +233,38 @@ pub(super) fn install(module: &mut WatModule) {
 /// the end of a leaf forces flattening so a pair across two leaves encodes
 /// as one scalar. Lone surrogates become U+FFFD.
 fn install_utf8_encode(module: &mut WatModule) {
-    // Probe an ASCII run only after seeing two consecutive ASCII bytes.
-    // A dense Latin-1 input then needs no bulk scan per non-ASCII byte.
-    // Bytes from 0x80 among `count` one-byte units of `src` from `from`.
+    // Each Latin-1 unit with the high bit set needs one additional
+    // UTF-8 byte. Count four at a time, skipping long ASCII spans after
+    // an all-ASCII word. The final read never crosses the slice boundary.
     raw(
         module,
         "fs_http_utf8_latin1_extra",
         &[("$src", T::r#ref("$StringBytes")), ("$from", T::I32), ("$count", T::I32)],
         Some(T::I32),
-        &[("$end", T::I32), ("$n", T::I32)],
+        &[("$end", T::I32), ("$n", T::I32), ("$mask", T::I32)],
         r#"
       local.get $from local.get $count i32.add local.set $end
-      block $done loop $runs
-        local.get $from local.get $end i32.ge_u br_if $done
-        local.get $src local.get $from array.get_u $StringBytes i32.const 128 i32.ge_u
+      block $tail loop $groups
+        local.get $end local.get $from i32.sub i32.const 4 i32.lt_u br_if $tail
+        local.get $src local.get $from i32.const 0 i32.const 4 call $fs_codec_read_bytes
+        i32.const -2139062144 i32.and local.set $mask
+        local.get $from i32.const 4 i32.add local.set $from
+        local.get $mask
         if
-          local.get $n i32.const 1 i32.add local.set $n
+          local.get $n local.get $mask i32.popcnt i32.add local.set $n
         else
           local.get $end local.get $from i32.sub i32.const 16 i32.ge_u
           if
-            local.get $src local.get $from i32.const 1 i32.add array.get_u $StringBytes i32.const 128 i32.lt_u
-            if
-              local.get $src local.get $from i32.const 0 local.get $end local.get $from i32.sub call $fs_codec_ascii_gc
-              local.get $from i32.add local.set $from br $runs
-            end
+            local.get $src local.get $from i32.const 0 local.get $end local.get $from i32.sub call $fs_codec_ascii_gc
+            local.get $from i32.add local.set $from
           end
         end
-        local.get $from i32.const 1 i32.add local.set $from br $runs
+        br $groups
+      end end
+      block $done loop $bytes
+        local.get $from local.get $end i32.ge_u br_if $done
+        local.get $n local.get $src local.get $from array.get_u $StringBytes i32.const 7 i32.shr_u i32.add local.set $n
+        local.get $from i32.const 1 i32.add local.set $from br $bytes
       end end
       local.get $n
     "#,
@@ -684,6 +689,29 @@ fn install_utf8_encode(module: &mut WatModule) {
       local.get $n
     "#,
     );
+    // An exact allocation normally requires a counting pass. For a
+    // non-ASCII flat string, stage a bounded encoding and copy the live
+    // prefix into the exact output. Each UTF-16 unit contributes at most
+    // three bytes, including a lone surrogate.
+    raw(
+        module,
+        "fs_http_utf8_staged",
+        &[("$data", T::Anyref), ("$from", T::I32), ("$length", T::I32)],
+        Some(T::r#ref("$fs_http_bytes")),
+        &[
+            ("$scratch", T::r#ref("$StringBytes")),
+            ("$out", T::r#ref("$fs_http_bytes")),
+            ("$size", T::I32),
+        ],
+        r#"
+      local.get $length i32.const 2 i32.const 3 local.get $data ref.test (ref $StringBytes) select
+      i32.mul call $fs_codec_stage local.set $scratch
+      local.get $data local.get $from local.get $length local.get $scratch i32.const 0 call $fs_codec_fill_flat local.set $size
+      local.get $size array.new_default $fs_http_bytes local.tee $out i32.const 0
+      local.get $scratch i32.const 0 local.get $size array.copy $fs_http_bytes $StringBytes
+      local.get $out
+    "#,
+    );
     raw(
         module,
         "fs_http_utf8_encode",
@@ -716,6 +744,9 @@ fn install_utf8_encode(module: &mut WatModule) {
         local.get $text call $fs_string_flatten local.set $data
       end
       local.get $text struct.get $String $info local.tee $info i32.const 536870911 i32.and local.set $from
+      local.get $info i32.const 536870912 i32.and i32.eqz
+      local.get $length i32.const 48 i32.sub i32.const 4048 i32.le_u i32.and
+      if local.get $data local.get $from local.get $length call $fs_http_utf8_staged return end
       local.get $data ref.test (ref $StringBytes)
       if
         local.get $data ref.cast (ref $StringBytes) local.set $src

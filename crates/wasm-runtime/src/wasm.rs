@@ -54285,6 +54285,12 @@ pub fn generate_module() -> WatModule {
                 return ((count as i64) << (32 as i64)) | (count as i64);
             }
             let narrow: i32 = ref_test!(flat, StringBytes);
+            if ref_test!(storage, ArrayBufferBytes) {
+                if length <= capacity / 3 || (narrow && length <= capacity / 2) {
+                    let end: i32 = fs_codec_fill_flat(flat, start, length, storage as ArrayBufferBytes, offset);
+                    return ((length as i64) << (32 as i64)) | ((end - offset) as i64);
+                }
+            }
             let bytes: StringBytes = fs_empty_string_bytes;
             let chars: StringChars = fs_codec_empty_chars;
             if narrow { bytes = flat as StringBytes; } else { chars = flat as StringChars; }
@@ -54420,6 +54426,105 @@ pub fn generate_module() -> WatModule {
             fs_codec_result_shape = result.shape;
             return result;
         }
+        // Private storage shared by TextEncoder.encode and HTTP output.
+        // No JS runs between borrowing it and copying the exact result.
+        // Grow in three tiers, retaining at most 12 KiB per instance. Large
+        // requests keep their temporary private and never enlarge the pool.
+        static mut fs_codec_stage_bytes: StringBytes = [];
+        fn fs_codec_stage(capacity: i32) -> StringBytes {
+            if capacity > 12288 {
+                let temporary: StringBytes = [0; capacity];
+                return temporary;
+            }
+            let bytes: StringBytes = fs_codec_stage_bytes;
+            if len!(bytes) < capacity {
+                let next: i32 = 768;
+                if capacity > 768 { next = 3072; }
+                if capacity > 3072 { next = 12288; }
+                bytes = [0; next];
+                fs_codec_stage_bytes = bytes;
+            }
+            return bytes;
+        }
+
+        // The destination can accommodate the entire input. Its
+        // backing is always a GC byte array. Keep capacity checks, external
+        // memory and partial writes in the general path. Return the end.
+        fn fs_codec_fill_flat(input: anyref, start: i32, length: i32, out: ArrayBufferBytes, at: i32) -> i32 {
+            let i: i32 = start;
+            let end: i32 = start + length;
+            if ref_test!(input, StringBytes) {
+                let data: StringBytes = input as StringBytes;
+                while i < end {
+                    let b: i32 = data[i];
+                    if b < 128 {
+                        if end - i >= 16 {
+                            if data[i + 1] < 128 {
+                                let run: i32 = fs_codec_ascii_gc(input as ArrayBufferBytes, i, 0, end - i);
+                                array_copy(ArrayBufferBytes, StringBytes, out, at, data, i, run);
+                                i += run;
+                                at += run;
+                                continue;
+                            }
+                        }
+                        out[at] = b;
+                        at += 1;
+                    } else {
+                        fs_codec_write_bytes(out, at, 0x80c0 | (b >> 6) | ((b & 63) << 8), 2);
+                        at += 2;
+                    }
+                    i += 1;
+                }
+                return at;
+            }
+            let chars: StringChars = input as StringChars;
+            let probe: i32 = start;
+            if length < 32 { probe = end; }
+            while i < end {
+                let code: i32 = chars[i];
+                i += 1;
+                if code < 128 {
+                    if i >= probe && i < end {
+                        let run: i32 = fs_codec_ascii_chars(chars, i, 0, end - i);
+                        if run >= 3 {
+                            fs_codec_narrow_gc(out, at, chars, i - 1, run + 1);
+                            i += run;
+                            at += run + 1;
+                            continue;
+                        }
+                        probe = i + 32;
+                    }
+                    out[at] = code;
+                    at += 1;
+                    continue;
+                }
+                if code < 0x800 {
+                    fs_codec_write_bytes(out, at, 0x80c0 | (code >> 6) | ((code & 63) << 8), 2);
+                    at += 2;
+                    continue;
+                }
+                if (code & 0xf800) == 0xd800 {
+                    let low: i32 = 0;
+                    if code < 0xdc00 && i < end { low = chars[i]; }
+                    if (low & 0xfc00) == 0xdc00 {
+                        code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+                        i += 1;
+                    } else { code = 0xfffd; }
+                }
+                if code < 0x10000 {
+                    let word: i32 = 0x8080e0 | (code >> 12) | (((code >> 6) & 63) << 8) | ((code & 63) << 16);
+                    fs_codec_write_bytes(out, at, word, 3);
+                    at += 3;
+                } else {
+                    let word: i32 = (0xf0 | (code >> 18)) | ((0x80 | ((code >> 12) & 63)) << 8)
+                        | ((0x80 | ((code >> 6) & 63)) << 16) | ((0x80 | (code & 63)) << 24);
+                    fs_codec_write_bytes(out, at, word, 4);
+                    at += 4;
+                }
+            }
+            return at;
+        }
+
         fn fs_codec_encoder_encode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             fs_codec_encoder_this(this);
@@ -54458,10 +54563,9 @@ pub fn generate_module() -> WatModule {
             // final allocation. No excess capacity escapes through .buffer.
             let capacity: i32 = text.length * 3;
             if ref_test!(flat, StringBytes) { capacity = text.length * 2; }
-            let scratch: StringBytes = [0; capacity];
+            let scratch: StringBytes = fs_codec_stage(capacity);
             let raw: anyref = scratch;
-            let counts: i64 = fs_codec_encode(text, raw as ArrayBufferBytes, 0, capacity);
-            let length: i32 = counts as i32;
+            let length: i32 = fs_codec_fill_flat(flat, fs_string_start(text), text.length, raw as ArrayBufferBytes, 0);
             let buffer: Object = fs_typedarray_new_buffer(length, 0);
             fs_codec_copy_ascii((buffer.value as ArrayBufferRecord).storage, 0, scratch, 0, length);
             return fs_uint8array_wrap(buffer, 0, length, 0, global_uint8array_prototype);

@@ -236,6 +236,8 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
                     && matches!(
                         f.name.as_str(),
                         "fs_codec_utf8_kernel"
+                            | "fs_codec_stage"
+                            | "fs_codec_fill_flat"
                             | "fs_codec_ascii_gc"
                             | "fs_codec_ascii_memory"
                             | "fs_codec_ascii_chars"
@@ -247,9 +249,10 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
                             | "fs_codec_write_bytes"
                     )
         });
-        module
-            .globals
-            .retain(|name, _| !name.starts_with("$fs_codec_") && name != "$fs_egress_utf8_scratch");
+        module.globals.retain(|name, _| {
+            (!name.starts_with("$fs_codec_") && name != "$fs_egress_utf8_scratch")
+                || (http && name == "$fs_codec_stage_bytes")
+        });
         module.types.retain(|ty| match ty {
             TypeDefinition::Type(name, _) => !name.starts_with("$FsCodec"),
             TypeDefinition::Rec(_) => true,
@@ -332,10 +335,12 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
             .add_instruction(W::call("$fs_codec_install"));
     } else {
         // WebCrypto's private JWK UTF-8 transport needs the kernels, not public codecs.
+        let http = module.get_function("fs_http_utf8_decode_impl").is_some();
         module.retain_functions(|f| {
             !f.name.starts_with("fs_codec_")
                 || bridge && bridge_kernel(&f.name)
                 || buffer_transfer(&f.name)
+                || (http && f.name == "fs_codec_stage")
                 || matches!(
                     f.name.as_str(),
                     "fs_codec_error"
@@ -354,6 +359,7 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
                         | "fs_codec_copy_ascii"
                         | "fs_codec_encoded_length"
                         | "fs_codec_encode"
+                        | "fs_codec_fill_flat"
                         | "fs_codec_decoder_fail"
                         | "fs_codec_utf8_kernel"
                         | "fs_codec_utf8_kernel_storage0"
@@ -364,6 +370,7 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
         });
         module.globals.retain(|n, _| {
             !n.starts_with("$fs_codec_")
+                || (http && n == "$fs_codec_stage_bytes")
                 || matches!(
                     n.as_str(),
                     "$fs_codec_empty_chars" | "$fs_codec_texts" | "$fs_codec_lengths"
