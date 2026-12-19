@@ -32748,327 +32748,254 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
-        // Concatenate two strings or literals (each String or StaticString).
-        // An owner `text` of one-byte spare capacity (its info's sign bit)
-        // appending a literal or flat one-byte string fitting within spare
-        // capacity: the units go in place and the result takes ownership
-        // without general dispatch or wrapper hops. Null when it does not fit.
-        fn fs_string_append_short(text: String, right: anyref) -> Nullable<String> {
-            let data: anyref = text.data;
-            if !ref_test!(data, StringBytes) { return null; }
-            let bytes: StringBytes = data as StringBytes;
-            let length: i32 = text.length;
-            let cap: i32 = len!(bytes);
-            if ref_test!(right, StaticString) {
-                let literal: StaticString = right as StaticString;
-                let count: i32 = literal.length;
-                if count == 0 { return text; }
-                let end: i32 = length + count;
-                if end <= length || end > cap { return null; }
-                let ptr: i32 = literal.offset;
-                if count <= 4 {
-                    // Hold the at-most-four UTF-16 units until their combined
-                    // width is known. A wide suffix leaves the owner untouched.
-                    let c0: i32 = memory::<u16>[ptr];
-                    let c1: i32 = 0;
-                    let c2: i32 = 0;
-                    let c3: i32 = 0;
-                    if count >= 2 {
-                        c1 = memory::<u16>[ptr + 2];
-                        if count >= 3 {
-                            c2 = memory::<u16>[ptr + 4];
-                            if count == 4 { c3 = memory::<u16>[ptr + 6]; }
-                        }
-                    }
-                    let units: i32 = c0 | c1 | c2 | c3;
-                    if units >= 256 { return null; }
-                    bytes[length] = c0;
-                    if count >= 2 {
-                        bytes[length + 1] = c1;
-                        if count >= 3 {
-                            bytes[length + 2] = c2;
-                            if count == 4 { bytes[length + 3] = c3; }
-                        }
-                    }
-                    let info: i32 = text.info & FS_STRING_ASCII;
-                    text.info = info;
-                    if units >= 128 { info = 0; }
-                    return String { data: data, info: info | FS_STRING_OWNER, length: end };
+        // Cold-path leaf writer: copy `count` (> 0) one-byte units from
+        // `src[off..]` (`StringBytes`) or linear memory `off` (`StaticString`).
+        fn fs_put_narrow_leaf(out: StringBytes, at: i32, src: Nullable<StringBytes>, off: i32, count: i32) {
+            if ref_test!(src, null) {
+                if count == 1 { out[at] = memory::<u16>[off]; }
+                else if count == 2 {
+                    let units: i32 = memory[off];
+                    out[at] = units;
+                    out[at + 1] = units >> 16;
+                } else {
+                    fs_string_narrow_from_memory(out, at, off, count);
                 }
-                let rkind: i32 = fs_static_memory_kind(ptr, count);
-                if rkind >= 2 { return null; }
-                fs_string_narrow_from_memory(bytes, length, ptr, count);
-                let info: i32 = text.info & FS_STRING_ASCII;
-                text.info = info;
-                if rkind != 0 { info = 0; }
-                return String { data: data, info: info | FS_STRING_OWNER, length: end };
+                return;
             }
-            if !ref_test!(right, String) { return null; }
-            let piece: String = right as String;
-            let count: i32 = piece.length;
-            if count == 0 { return text; }
-            let end: i32 = length + count;
-            if end <= length || end > cap { return null; }
-            let source_data: anyref = piece.data;
-            if !ref_test!(source_data, StringBytes) { return null; }
-            let source: StringBytes = source_data as StringBytes;
-            let from: i32 = piece.info & FS_STRING_START;
-            if count <= 4 {
-                bytes[length] = source[from];
-                if count >= 2 {
-                    bytes[length + 1] = source[from + 1];
-                    if count >= 3 {
-                        bytes[length + 2] = source[from + 2];
-                        if count == 4 { bytes[length + 3] = source[from + 3]; }
-                    }
-                }
-            } else {
-                array_copy(StringBytes, StringBytes, bytes, length, source, from, count);
-            }
-            let info: i32 = text.info & FS_STRING_ASCII;
-            text.info = info;
-            if (piece.info & FS_STRING_ASCII) == 0 { info = 0; }
-            return String { data: data, info: info | FS_STRING_OWNER, length: end };
+            fs_bytes_put(out, at, src as StringBytes, off, count);
         }
 
-        fn fs_string_concat(left: anyref, right: anyref) -> String {
-            // An empty suffix (`text + ""` through a variable) returns the
-            // left operand before any owner or append work.
-            let right_string: i32 = ref_test!(right, String);
+        // Cold 2-part string concatenation for non-fast-path cases: wide
+        // strings, ropes, rope tail coalescing, fresh flat allocations when
+        // `left` does not own fitting slack, and rope construction.
+        fn fs_string_concat_known(left: anyref, left_string: i32, right: anyref, right_string: i32) -> String {
             let right_length: i32 = 0;
-            if right_string { right_length = (right as String).length; }
-            else { right_length = (right as StaticString).length; }
-            let left_string: i32 = ref_test!(left, String);
-            if right_length == 0 {
-                if left_string { return left as String; }
-                return convert_static_string_to_string(left as StaticString);
-            }
-            // `s += piece`: an owner of spare one-byte capacity appending in place.
-            let left_length: i32 = 0;
-            if left_string {
-                let text: String = left as String;
-                if text.info < 0 {
-                    let appended: Nullable<String> = fs_string_append_short(text, right);
-                    if !ref_test!(appended, null) { return appended as String; }
-                }
-                left_length = text.length;
-            } else { left_length = (left as StaticString).length; }
-            if left_length == 0 {
-                if right_string { return right as String; }
-                return convert_static_string_to_string(right as StaticString);
-            }
-            let total: i32 = left_length + right_length;
-            if total < 0 { fs_generated_string_limit(); }
             let right_kind: i32 = 0;
             let right_data: anyref = null;
+            let right_bytes: Nullable<StringBytes> = null;
+            let right_off: i32 = 0;
             let right_rope: i32 = 0;
             if right_string {
                 let rtext: String = right as String;
+                right_length = rtext.length;
+                if right_length == 0 {
+                    if left_string { return left as String; }
+                    return convert_static_string_to_string(left as StaticString);
+                }
                 right_data = rtext.data;
                 if ref_test!(right_data, StringBytes) {
-                    if (rtext.info & FS_STRING_ASCII) == 0 { right_kind = 1; }
+                    right_bytes = right_data as StringBytes;
+                    let rinfo: i32 = rtext.info;
+                    right_off = rinfo & FS_STRING_START;
+                    if (rinfo & FS_STRING_ASCII) == 0 { right_kind = 1; }
                 } else if ref_test!(right_data, StringRope) {
                     right_rope = 1;
                     let rrope: i32 = (right_data as StringRope).info;
                     if (rrope & 1) != 0 { right_kind = 2; }
                     else if (rrope & 2) == 0 { right_kind = 1; }
-                } else { right_kind = 2; }
+                } else {
+                    right_kind = 2;
+                }
             } else {
-                right_kind = fs_static_memory_kind((right as StaticString).offset, right_length);
+                let rlit: StaticString = right as StaticString;
+                right_length = rlit.length;
+                if right_length == 0 {
+                    if left_string { return left as String; }
+                    return convert_static_string_to_string(left as StaticString);
+                }
+                right_off = rlit.offset;
+                if right_length == 1 {
+                    let u: i32 = memory::<u16>[right_off];
+                    if u >= 256 { right_kind = 2; }
+                    else if u >= 128 { right_kind = 1; }
+                } else if right_length == 2 {
+                    let w: i32 = memory[right_off];
+                    if (w & -16711936) != 0 { right_kind = 2; }
+                    else if (w & -8323200) != 0 { right_kind = 1; }
+                } else {
+                    right_kind = fs_static_memory_kind(right_off, right_length);
+                }
             }
-            let left_rope: i32 = 0;
+            let left_length: i32 = 0;
             let left_data: anyref = null;
+            let left_info: i32 = 0;
+            let left_bytes: Nullable<StringBytes> = null;
+            let left_off: i32 = 0;
+            let left_rope: i32 = 0;
+            let left_kind: i32 = 0;
+            if left_string {
+                let ltext: String = left as String;
+                left_length = ltext.length;
+                if left_length == 0 {
+                    if right_string { return right as String; }
+                    return convert_static_string_to_string(right as StaticString);
+                }
+                left_info = ltext.info;
+                left_data = ltext.data;
+                if ref_test!(left_data, StringBytes) {
+                    left_bytes = left_data as StringBytes;
+                    left_off = left_info & FS_STRING_START;
+                    if (left_info & FS_STRING_ASCII) == 0 { left_kind = 1; }
+                } else if ref_test!(left_data, StringRope) {
+                    left_rope = 1;
+                    let rope_info: i32 = (left_data as StringRope).info;
+                    if (rope_info & 1) != 0 { left_kind = 2; }
+                    else if (rope_info & 2) == 0 { left_kind = 1; }
+                } else {
+                    left_kind = 2;
+                }
+            } else {
+                let llit: StaticString = left as StaticString;
+                left_length = llit.length;
+                if left_length == 0 {
+                    if right_string { return right as String; }
+                    return convert_static_string_to_string(right as StaticString);
+                }
+                left_off = llit.offset;
+            }
+            let total: i32 = left_length + right_length;
+            if total < 0 { fs_generated_string_limit(); }
             let kind: i32 = right_kind;
             if left_string {
-                let text: String = left as String;
-                left_data = text.data;
-                if text.info < 0 {
-                    // The owner of its array's spare capacity: append in
-                    // place and pass ownership on. `text` keeps its units.
-                    let wide: i32 = ref_test!(left_data, StringChars);
+                if left_kind > kind { kind = left_kind; }
+                if left_info < 0 {
+                    // Wide owner or narrow owner receiving a narrow StringRope / fallback.
+                    let wide: i32 = ref_test!(left_bytes, null);
                     if (wide || right_kind < 2) && total <= fs_units_capacity(left_data) {
                         fs_string_write(left_data, left_length, right, 0, right_length);
-                        let info: i32 = text.info & FS_STRING_ASCII;
-                        text.info = info;
+                        let ltext: String = left as String;
+                        let info: i32 = left_info & FS_STRING_ASCII;
+                        ltext.info = info;
                         if right_kind != 0 { info = 0; }
                         return String { data: left_data, info: info | FS_STRING_OWNER, length: total };
                     }
                 }
-                if ref_test!(left_data, StringBytes) {
-                    if kind == 0 && (text.info & FS_STRING_ASCII) == 0 { kind = 1; }
-                } else if ref_test!(left_data, StringRope) {
-                    left_rope = 1;
-                    let rope_info: i32 = (left_data as StringRope).info;
-                    if (rope_info & 1) != 0 { kind = 2; }
-                    else if kind == 0 && (rope_info & 2) == 0 { kind = 1; }
-                } else { kind = 2; }
             } else if kind < 2 {
-                let left_kind: i32 = fs_static_memory_kind((left as StaticString).offset, left_length);
-                if left_kind > kind { kind = left_kind; }
+                if left_length == 1 {
+                    let u: i32 = memory::<u16>[left_off];
+                    if u >= 256 { kind = 2; }
+                    else if u >= 128 { kind = 1; }
+                } else if left_length == 2 {
+                    let w: i32 = memory[left_off];
+                    if (w & -16711936) != 0 { kind = 2; }
+                    else if (w & -8323200) != 0 { kind = 1; }
+                } else {
+                    let lk: i32 = fs_static_memory_kind(left_off, left_length);
+                    if lk > kind { kind = lk; }
+                }
             }
-            // Right-leaf rope tail coalescing: absorb small one-byte appends
-            // into `pair.right`'s spare capacity (or coalesce two consecutive
-            // small trailing leaves into a shared owned tail buffer) without
-            // mutating `left` or growing rope depth on every tiny `+=` step.
+            // Right-leaf rope tail coalescing: absorb one-byte appends (up to
+            // remaining 64 B capacity) directly into an owned `pair.right`
+            // without mutating `left` or growing rope depth; or coalesce two
+            // consecutive small trailing leaves into a shared owned tail buffer.
             if left_rope && !right_rope && right_kind < 2 {
                 let pair: StringRope = left_data as StringRope;
                 let rnode: anyref = pair.right;
+                let rlen: i32 = 0;
+                let rflat_narrow: i32 = 0;
+                let rnode_bytes: Nullable<StringBytes> = null;
+                let rnode_off: i32 = 0;
+                let rnode_ascii: i32 = 0;
                 if ref_test!(rnode, String) {
                     let rstr: String = rnode as String;
-                    if rstr.info < 0 {
-                        let tail_fit: Nullable<String> = fs_string_append_short(rstr, right);
-                        if !ref_test!(tail_fit, null) {
-                            let new_tail: String = tail_fit as String;
-                            let tdepth: i32 = fs_text_depth(pair.left) + 1;
-                            let tinfo: i32 = tdepth << 2;
-                            if (pair.info & 1) != 0 { tinfo = tinfo | 1; }
-                            else if (pair.info & 2) != 0 && (new_tail.info & FS_STRING_ASCII) != 0 { tinfo = tinfo | 2; }
-                            return String {
-                                data: StringRope { left: pair.left, right: new_tail, info: tinfo },
-                                info: 0,
-                                length: total,
-                            };
+                    let rinfo: i32 = rstr.info;
+                    let rdata: anyref = rstr.data;
+                    if ref_test!(rdata, StringBytes) {
+                        let rbytes: StringBytes = rdata as StringBytes;
+                        rlen = rstr.length;
+                        if rinfo < 0 {
+                            let rend: i32 = rlen + right_length;
+                            if rend > rlen && rend <= len!(rbytes) {
+                                fs_put_narrow_leaf(rbytes, rlen, right_bytes, right_off, right_length);
+                                let ninfo: i32 = rinfo & FS_STRING_ASCII;
+                                rstr.info = ninfo;
+                                if right_kind != 0 { ninfo = 0; }
+                                let new_tail: String = String { data: rbytes, info: ninfo | FS_STRING_OWNER, length: rend };
+                                let tinfo: i32 = pair.info & -4;
+                                if (pair.info & 1) != 0 { tinfo = tinfo | 1; }
+                                else if (pair.info & 2) != 0 && right_kind == 0 { tinfo = tinfo | 2; }
+                                return String {
+                                    data: StringRope { left: pair.left, right: new_tail, info: tinfo },
+                                    info: 0,
+                                    length: total,
+                                };
+                            }
+                        }
+                        if right_length <= 24 && rlen <= 24 {
+                            rflat_narrow = 1;
+                            rnode_bytes = rbytes;
+                            rnode_off = rinfo & FS_STRING_START;
+                            rnode_ascii = (rinfo & FS_STRING_ASCII) != 0;
+                        }
+                    }
+                } else if right_length <= 24 {
+                    let rlit: StaticString = rnode as StaticString;
+                    rlen = rlit.length;
+                    if rlen <= 24 {
+                        rnode_off = rlit.offset;
+                        if (pair.info & 2) != 0 {
+                            rflat_narrow = 1;
+                            rnode_ascii = 1;
+                        } else {
+                            let rk: i32 = fs_static_memory_kind(rnode_off, rlen);
+                            if rk < 2 {
+                                rflat_narrow = 1;
+                                rnode_ascii = rk == 0;
+                            }
                         }
                     }
                 }
-                if right_length <= 24 {
-                    let rlen: i32 = 0;
-                    let rflat_narrow: i32 = 0;
-                    if ref_test!(rnode, String) {
-                        let rstr: String = rnode as String;
-                        if ref_test!(rstr.data, StringBytes) {
-                            rlen = rstr.length;
-                            rflat_narrow = 1;
-                        }
-                    } else {
-                        let rlit: StaticString = rnode as StaticString;
-                        rlen = rlit.length;
-                        if rlen <= 24 && ((pair.info & 1) == 0 || fs_static_memory_kind(rlit.offset, rlen) < 2) {
-                            rflat_narrow = 1;
-                        }
+                if rflat_narrow {
+                    let merged: i32 = rlen + right_length;
+                    let cap: i32 = 64;
+                    if (pair.info >> 2) < 3 {
+                        if merged <= 16 { cap = 16; }
+                        else if merged <= 32 { cap = 32; }
                     }
-                    if rflat_narrow && rlen <= 24 {
-                        let merged: i32 = rlen + right_length;
-                        let ldepth: i32 = fs_text_depth(pair.left);
-                        let cap: i32 = 64;
-                        if ldepth < 2 {
-                            if merged <= 16 { cap = 16; }
-                            else if merged <= 32 { cap = 32; }
-                        }
-                        let tail_bytes: StringBytes = [0; cap];
-                        fs_string_put_bytes(tail_bytes, 0, rnode);
-                        fs_string_put_bytes(tail_bytes, rlen, right);
-                        let tail_info: i32 = FS_STRING_OWNER;
-                        if right_kind == 0 && ((pair.info & 2) != 0 || fs_text_kind(rnode) == 0) {
-                            tail_info = tail_info | FS_STRING_ASCII;
-                        }
-                        let new_tail: String = String { data: tail_bytes, info: tail_info, length: merged };
-                        let tinfo: i32 = (ldepth + 1) << 2;
-                        if (pair.info & 1) != 0 { tinfo = tinfo | 1; }
-                        else if (pair.info & 2) != 0 && right_kind == 0 { tinfo = tinfo | 2; }
-                        return String {
-                            data: StringRope { left: pair.left, right: new_tail, info: tinfo },
-                            info: 0,
-                            length: total,
-                        };
-                    }
+                    let tail_bytes: StringBytes = [0; cap];
+                    if rlen != 0 { fs_put_narrow_leaf(tail_bytes, 0, rnode_bytes, rnode_off, rlen); }
+                    fs_put_narrow_leaf(tail_bytes, rlen, right_bytes, right_off, right_length);
+                    let tail_info: i32 = FS_STRING_OWNER;
+                    if right_kind == 0 && rnode_ascii { tail_info = tail_info | FS_STRING_ASCII; }
+                    let new_tail: String = String { data: tail_bytes, info: tail_info, length: merged };
+                    let tinfo: i32 = pair.info & -4;
+                    if (pair.info & 1) != 0 { tinfo = tinfo | 1; }
+                    else if (pair.info & 2) != 0 && right_kind == 0 { tinfo = tinfo | 2; }
+                    return String {
+                        data: StringRope { left: pair.left, right: new_tail, info: tinfo },
+                        info: 0,
+                        length: total,
+                    };
                 }
             }
-            if total < 48 && !left_rope && !right_rope {
-                // Wasmtime aligns GC allocations to eight bytes. Expose only
-                // that existing padding as spare units: the backing object's
-                // physical size is unchanged, and following small appends can
-                // transfer ownership without allocating/copying another array.
+            if !left_rope && !right_rope {
                 if kind < 2 {
-                    let capacity: i32 = total;
-                    let info: i32 = 0;
-                    if (total & 7) != 0 {
-                        capacity = (total + 7) & -8;
-                        info = FS_STRING_OWNER;
+                    if total < 64 {
+                        let capacity: i32 = total;
+                        let info: i32 = 0;
+                        if total > 16 { capacity = 64; }
+                        else if total > 8 { capacity = 32; }
+                        else { capacity = 8; }
+                        if capacity > total { info = FS_STRING_OWNER; }
+                        if kind == 0 { info = info | FS_STRING_ASCII; }
+                        let output: StringBytes = [0; capacity];
+                        fs_put_narrow_leaf(output, 0, left_bytes, left_off, left_length);
+                        fs_put_narrow_leaf(output, left_length, right_bytes, right_off, right_length);
+                        return String { data: output, info: info, length: total };
                     }
-                    if kind == 0 { info = info | FS_STRING_ASCII; }
-                    let output: StringBytes = [0; capacity];
-                    if left_string {
-                        if ref_test!(left_data, StringBytes) {
-                            let lsrc: StringBytes = left_data as StringBytes;
-                            let lfrom: i32 = (left as String).info & FS_STRING_START;
-                            if left_length <= 4 {
-                                output[0] = lsrc[lfrom];
-                                if left_length >= 2 {
-                                    output[1] = lsrc[lfrom + 1];
-                                    if left_length >= 3 {
-                                        output[2] = lsrc[lfrom + 2];
-                                        if left_length == 4 { output[3] = lsrc[lfrom + 3]; }
-                                    }
-                                }
-                            } else {
-                                array_copy(StringBytes, StringBytes, output, 0, lsrc, lfrom, left_length);
-                            }
-                        } else {
-                            fs_string_write(output, 0, left, 0, left_length);
-                        }
-                    } else {
-                        let lptr: i32 = (left as StaticString).offset;
-                        if left_length <= 4 {
-                            output[0] = memory::<u16>[lptr];
-                            if left_length >= 2 {
-                                output[1] = memory::<u16>[lptr + 2];
-                                if left_length >= 3 {
-                                    output[2] = memory::<u16>[lptr + 4];
-                                    if left_length == 4 { output[3] = memory::<u16>[lptr + 6]; }
-                                }
-                            }
-                        } else {
-                            fs_string_narrow_from_memory(output, 0, lptr, left_length);
-                        }
+                } else if total < 40 {
+                    if (total & 3) != 0 {
+                        let capacity: i32 = (total + 3) & -4;
+                        let wide_owned: StringChars = [0; capacity];
+                        fs_string_write(wide_owned, 0, left, 0, left_length);
+                        fs_string_write(wide_owned, left_length, right, 0, right_length);
+                        return String { data: wide_owned, info: FS_STRING_OWNER, length: total };
                     }
-                    if right_string {
-                        if ref_test!(right_data, StringBytes) {
-                            let rsrc: StringBytes = right_data as StringBytes;
-                            let rfrom: i32 = (right as String).info & FS_STRING_START;
-                            if right_length <= 4 {
-                                output[left_length] = rsrc[rfrom];
-                                if right_length >= 2 {
-                                    output[left_length + 1] = rsrc[rfrom + 1];
-                                    if right_length >= 3 {
-                                        output[left_length + 2] = rsrc[rfrom + 2];
-                                        if right_length == 4 { output[left_length + 3] = rsrc[rfrom + 3]; }
-                                    }
-                                }
-                            } else {
-                                array_copy(StringBytes, StringBytes, output, left_length, rsrc, rfrom, right_length);
-                            }
-                        } else {
-                            fs_string_write(output, left_length, right, 0, right_length);
-                        }
-                    } else {
-                        let rptr: i32 = (right as StaticString).offset;
-                        if right_length <= 4 {
-                            output[left_length] = memory::<u16>[rptr];
-                            if right_length >= 2 {
-                                output[left_length + 1] = memory::<u16>[rptr + 2];
-                                if right_length >= 3 {
-                                    output[left_length + 2] = memory::<u16>[rptr + 4];
-                                    if right_length == 4 { output[left_length + 3] = memory::<u16>[rptr + 6]; }
-                                }
-                            }
-                        } else {
-                            fs_string_narrow_from_memory(output, left_length, rptr, right_length);
-                        }
-                    }
-                    return String { data: output, info: info, length: total };
+                    let wide_exact: StringChars = [0; total];
+                    fs_string_write(wide_exact, 0, left, 0, left_length);
+                    fs_string_write(wide_exact, left_length, right, 0, right_length);
+                    return String { data: wide_exact, info: 0, length: total };
                 }
-                if (total & 3) != 0 {
-                    let capacity: i32 = (total + 3) & -4;
-                    let wide_owned: StringChars = [0; capacity];
-                    fs_string_write(wide_owned, 0, left, 0, left_length);
-                    fs_string_write(wide_owned, left_length, right, 0, right_length);
-                    return String { data: wide_owned, info: FS_STRING_OWNER, length: total };
-                }
-                let wide_exact: StringChars = [0; total];
-                fs_string_write(wide_exact, 0, left, 0, left_length);
-                fs_string_write(wide_exact, left_length, right, 0, right_length);
-                return String { data: wide_exact, info: 0, length: total };
             }
             let depth: i32 = 0;
             if left_rope { depth = (left_data as StringRope).info >> 2; }
@@ -33090,6 +33017,55 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        fn fs_try_append_literal_bulk(out: StringBytes, at: i32, ascii: i32, offset: i32, count: i32) -> i32 {
+            let kind: i32 = fs_static_memory_kind(offset, count);
+            if kind == 2 { return -1; }
+            fs_string_narrow_from_memory(out, at, offset, count);
+            if kind != 0 { ascii = 0; }
+            return (at + count) | ascii;
+        }
+
+        // Append one narrow leaf into unobservable spare capacity. A
+        // negative result asks the caller to fall back without publishing
+        // any bytes. Otherwise the result packs the end and the ASCII bit.
+        fn fs_try_append_narrow(out: StringBytes, state: i32, capacity: i32, part: anyref) -> i32 {
+            let at: i32 = state & FS_STRING_START;
+            let ascii: i32 = state & FS_STRING_ASCII;
+            if ref_test!(part, StaticString) {
+                let literal: StaticString = part as StaticString;
+                let count: i32 = literal.length;
+                if count == 0 { return state; }
+                if count > capacity - at { return -1; }
+                let offset: i32 = literal.offset;
+                if count > 2 { return fs_try_append_literal_bulk(out, at, ascii, offset, count); }
+                let units: i32 = memory::<u16>[offset];
+                if count == 2 { units = memory[offset]; }
+                if (units & -16711936) != 0 { return -1; }
+                out[at] = units;
+                if count == 2 { out[at + 1] = units >> 16; }
+                if (units & -8323200) != 0 { ascii = 0; }
+                return (at + count) | ascii;
+            }
+            if !ref_test!(part, String) { return -1; }
+            let text: String = part as String;
+            let length: i32 = text.length;
+            if length == 0 { return state; }
+            if length > capacity - at { return -1; }
+            let data: anyref = text.data;
+            if !ref_test!(data, StringBytes) { return -1; }
+            let source: StringBytes = data as StringBytes;
+            let info: i32 = text.info;
+            let from: i32 = info & FS_STRING_START;
+            fs_bytes_put(out, at, source, from, length);
+            return (at + length) | (ascii & info);
+        }
+
+        // Preserve the entry used by concatenations of already converted
+        // strings and share its narrow append path with compiler-emitted `+`.
+        fn fs_string_concat(left: anyref, right: anyref) -> String {
+            return fs_string_concat2(left, right);
+        }
+
         // An operand of `+` once a string operand makes the sum a string:
         // ToPrimitive (default hint), then ToString. Strings pass unchanged.
         fn fs_concat_operand(value: anyref) -> anyref {
@@ -33097,90 +33073,518 @@ pub fn generate_module() -> WatModule {
             return fs_add_empty_string(value);
         }
 
-        // `a + b` where the compiler knows the sum is a string (one operand
-        // is a string literal, template or typeof, or was converted already):
-        // each operand converts in order, then one concatenation without
-        // `add`'s numeric dispatch.
+        fn fs_string_concat2_slow(a: anyref, b: anyref) -> String {
+            let a_str: i32 = ref_test!(a, String);
+            if !a_str && !ref_test!(a, StaticString) {
+                a = fs_add_empty_string(a);
+                a_str = ref_test!(a, String);
+            }
+            let b_str: i32 = ref_test!(b, String);
+            if !b_str && !ref_test!(b, StaticString) {
+                b = fs_add_empty_string(b);
+                b_str = ref_test!(b, String);
+            }
+            return fs_string_concat_known(a, a_str, b, b_str);
+        }
+
+        fn fs_string_concat_literal_prefix(left: StaticString, right: StaticString) -> String {
+            let prefix: i32 = left.length;
+            let length: i32 = right.length;
+            if prefix != 0 && prefix <= 2 && length != 0 && length < 64 - prefix {
+                let offset: i32 = left.offset;
+                let units: i32 = memory::<u16>[offset];
+                if prefix == 2 { units = memory[offset]; }
+                if (units & -16711936) == 0 {
+                    let from: i32 = right.offset;
+                    let kind: i32 = fs_static_memory_kind(from, length);
+                    if kind < 2 {
+                        let total: i32 = prefix + length;
+                        let capacity: i32 = 8;
+                        if total > 16 { capacity = 64; }
+                        else if total > 8 { capacity = 32; }
+                        let bytes: StringBytes = [0; capacity];
+                        bytes[0] = units;
+                        if prefix == 2 { bytes[1] = units >> 16; }
+                        fs_string_narrow_from_memory(bytes, prefix, from, length);
+                        let info: i32 = 0;
+                        if capacity > total { info = FS_STRING_OWNER; }
+                        if kind == 0 && (units & -8323200) == 0 { info = info | FS_STRING_ASCII; }
+                        return String { data: bytes, info: info, length: total };
+                    }
+                }
+            }
+            return fs_string_concat_known(left, 0, right, 0);
+        }
+
+        // Existing narrow owners can append with one header allocation.
+        // Keep fresh buffers, ropes, and coercion outside this frame.
         fn fs_string_concat2(a: anyref, b: anyref) -> String {
-            if !ref_test!(a, String) && !ref_test!(a, StaticString) { a = fs_add_empty_string(a); }
-            if !ref_test!(b, String) && !ref_test!(b, StaticString) { b = fs_add_empty_string(b); }
-            return fs_string_concat(a, b);
+            if ref_test!(a, String) {
+                let text: String = a as String;
+                let info: i32 = text.info;
+                if info < 0 {
+                    let data: anyref = text.data;
+                    if ref_test!(data, StringBytes) {
+                        let bytes: StringBytes = data as StringBytes;
+                        let capacity: i32 = len!(bytes);
+                        if capacity < 128 {
+                            let length: i32 = text.length;
+                            let ascii: i32 = info & FS_STRING_ASCII;
+                            let next: i32 = fs_try_append_narrow(bytes, length | ascii, capacity, b);
+                            if next >= 0 {
+                                if next == (length | ascii) { return text; }
+                                text.info = ascii;
+                                return String {
+                                    data: bytes,
+                                    info: (next & FS_STRING_ASCII) | FS_STRING_OWNER,
+                                    length: next & FS_STRING_START,
+                                };
+                            }
+                        }
+                    }
+                }
+            } else if ref_test!(a, StaticString) && ref_test!(b, StaticString) {
+                return fs_string_concat_literal_prefix(a as StaticString, b as StaticString);
+            }
+            return fs_string_concat2_slow(a, b);
         }
 
         // Direct binary rope node for two non-empty all-ASCII operands whose
-        // combined length has already been checked against overflow.
-        fn fs_rope_pair_ascii(left: anyref, l_len: i32, right: anyref, r_len: i32) -> String {
-            let depth: i32 = fs_text_depth(left);
-            let rdepth: i32 = fs_text_depth(right);
-            if rdepth > depth { depth = rdepth; }
-            depth += 1;
+        // combined length and rope depth are already known.
+        fn fs_rope_pair_ascii_depth(left: anyref, right: anyref, total: i32, depth: i32) -> String {
             let res: String = String {
                 data: StringRope { left: left, right: right, info: (depth << 2) | 2 },
                 info: 0,
-                length: l_len + r_len,
+                length: total,
             };
             if depth > 1024 { fs_string_flatten(res); }
             return res;
         }
 
-        // A run of `+` (src/oxc.rs string chains) from its first string
-        // operand on: `a + b + c + d + e`, every part converted in order as
-        // `+` would (the compiler converts parts itself where a later part
-        // could observe the order), then one result instead of one string per
-        // `+`. `count` (3 to 5) says which parts are present: an absent d or
-        // e is padding, never converted (null is also `undefined`). A
-        // one-byte owner `a` with the spare room takes the rest in place, as
-        // fs_string_concat does; short flat runs (< 64 units) allocate once,
-        // and longer results build ropes directly without eager array copies.
+        // The old header owns only the bytes after its logical end.
+        // An unsuccessful speculative append leaves those bytes unpublished,
+        // so the slow path can still run user coercions with the old owner.
         fn fs_string_concat_parts(a: anyref, b: anyref, c: anyref, d: anyref, e: anyref, count: i32) -> String {
-            // Conversions in order; lengths without calls per part.
-            let la: i32 = 0;
-            if ref_test!(a, String) { la = (a as String).length; }
-            else if ref_test!(a, StaticString) { la = (a as StaticString).length; }
-            else {
+            if ref_test!(a, String) {
+                let text: String = a as String;
+                let info: i32 = text.info;
+                if info < 0 {
+                    let data: anyref = text.data;
+                    if ref_test!(data, StringBytes) {
+                        let bytes: StringBytes = data as StringBytes;
+                        let capacity: i32 = len!(bytes);
+                        if capacity < 128 {
+                            let length: i32 = text.length;
+                            let ascii: i32 = info & FS_STRING_ASCII;
+                            let state: i32 = length | ascii;
+                            let next: i32 = fs_try_append_narrow(bytes, state, capacity, b);
+                            if next >= 0 { next = fs_try_append_narrow(bytes, next, capacity, c); }
+                            if count >= 4 && next >= 0 { next = fs_try_append_narrow(bytes, next, capacity, d); }
+                            if count == 5 && next >= 0 { next = fs_try_append_narrow(bytes, next, capacity, e); }
+                            if next >= 0 {
+                                if next == state { return text; }
+                                text.info = ascii;
+                                return String {
+                                    data: bytes,
+                                    info: (next & FS_STRING_ASCII) | FS_STRING_OWNER,
+                                    length: next & FS_STRING_START,
+                                };
+                            }
+                        }
+                    }
+                }
+            } else if count == 3 {
+                return fs_string_concat3_literal(a, b, c);
+            }
+            return fs_string_concat_parts_slow(a, b, c, d, e, count);
+        }
+
+        // Short literal-delimited strings (such as closing tags) can be
+        // allocated directly. Keep fresh allocation apart from owner append.
+        fn fs_string_concat3_literal(a: anyref, b: anyref, c: anyref) -> String {
+            if ref_test!(a, StaticString) && ref_test!(c, StaticString) {
+                let al: StaticString = a as StaticString;
+                let cl: StaticString = c as StaticString;
+                let la: i32 = al.length;
+                let lc: i32 = cl.length;
+                if la != 0 && lc != 0 && la < 32 && lc < 32 {
+                    let aoff: i32 = al.offset;
+                    let coff: i32 = cl.offset;
+                    let kind: i32 = 0;
+                    if la == 1 {
+                        let u: i32 = memory::<u16>[aoff];
+                        if u >= 256 { kind = 2; }
+                        else if u >= 128 { kind = 1; }
+                    } else if la == 2 {
+                        let w: i32 = memory[aoff];
+                        if (w & -16711936) != 0 { kind = 2; }
+                        else if (w & -8323200) != 0 { kind = 1; }
+                    } else {
+                        kind = fs_static_memory_kind(aoff, la);
+                    }
+                    if kind < 2 {
+                        let ck: i32 = 0;
+                        if lc == 1 {
+                            let u: i32 = memory::<u16>[coff];
+                            if u >= 256 { ck = 2; }
+                            else if u >= 128 { ck = 1; }
+                        } else if lc == 2 {
+                            let w: i32 = memory[coff];
+                            if (w & -16711936) != 0 { ck = 2; }
+                            else if (w & -8323200) != 0 { ck = 1; }
+                        } else {
+                            ck = fs_static_memory_kind(coff, lc);
+                        }
+                        if ck < 2 {
+                            if ck > kind { kind = ck; }
+                            if ref_test!(b, StaticString) {
+                                let bl: StaticString = b as StaticString;
+                                let lb: i32 = bl.length;
+                                let total: i32 = la + lb + lc;
+                                if lb != 0 && lb < 64 && total < 64 {
+                                    let boff: i32 = bl.offset;
+                                    let bk: i32 = fs_static_memory_kind(boff, lb);
+                                    if bk < 2 {
+                                        if bk > kind { kind = bk; }
+                                        let cap: i32 = total;
+                                        let info: i32 = 0;
+                                        if lc <= 4 && (total & 7) != 0 {
+                                            cap = (total + 7) & -8;
+                                            info = FS_STRING_OWNER;
+                                        }
+                                        if kind == 0 { info = info | FS_STRING_ASCII; }
+                                        let out: StringBytes = [0; cap];
+                                        if la == 1 { out[0] = memory::<u16>[aoff]; }
+                                        else { fs_string_narrow_from_memory(out, 0, aoff, la); }
+                                        fs_string_narrow_from_memory(out, la, boff, lb);
+                                        if lc == 1 { out[la + lb] = memory::<u16>[coff]; }
+                                        else { fs_string_narrow_from_memory(out, la + lb, coff, lc); }
+                                        return String { data: out, info: info, length: total };
+                                    }
+                                }
+                            } else if ref_test!(b, String) {
+                                let bs: String = b as String;
+                                let lb: i32 = bs.length;
+                                let total: i32 = la + lb + lc;
+                                if lb != 0 && lb < 64 && total < 64 {
+                                    let bd: anyref = bs.data;
+                                    if ref_test!(bd, StringBytes) {
+                                        if (bs.info & FS_STRING_ASCII) == 0 { kind = 1; }
+                                        let cap: i32 = total;
+                                        let info: i32 = 0;
+                                        if lc <= 4 && (total & 7) != 0 {
+                                            cap = (total + 7) & -8;
+                                            info = FS_STRING_OWNER;
+                                        }
+                                        if kind == 0 { info = info | FS_STRING_ASCII; }
+                                        let out: StringBytes = [0; cap];
+                                        if la == 1 { out[0] = memory::<u16>[aoff]; }
+                                        else { fs_string_narrow_from_memory(out, 0, aoff, la); }
+                                        let bb: StringBytes = bd as StringBytes;
+                                        let boff: i32 = bs.info & FS_STRING_START;
+                                        if lb <= 4 {
+                                            out[la] = bb[boff];
+                                            if lb >= 2 {
+                                                out[la + 1] = bb[boff + 1];
+                                                if lb >= 3 {
+                                                    out[la + 2] = bb[boff + 2];
+                                                    if lb == 4 { out[la + 3] = bb[boff + 3]; }
+                                                }
+                                            }
+                                        } else {
+                                            array_copy(StringBytes, StringBytes, out, la, bb, boff, lb);
+                                        }
+                                        if lc == 1 { out[la + lb] = memory::<u16>[coff]; }
+                                        else { fs_string_narrow_from_memory(out, la + lb, coff, lc); }
+                                        return String { data: out, info: info, length: total };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_string_concat_parts_slow(a, b, c, null, null, 3);
+        }
+
+        // Cold general path for 3..5-part string chains: converts non-string
+        // operands in left-to-right order, handles ropes, wide strings, rope
+        // tail coalescing, and fresh `< 64` flat allocations.
+        fn fs_string_concat_parts_slow(a: anyref, b: anyref, c: anyref, d: anyref, e: anyref, count: i32) -> String {
+            // Part a: convert & classify in one pass.
+            let a_is_string: i32 = ref_test!(a, String);
+            if !a_is_string && !ref_test!(a, StaticString) {
                 a = fs_add_empty_string(a);
-                if ref_test!(a, String) { la = (a as String).length; }
-                else { la = (a as StaticString).length; }
+                a_is_string = ref_test!(a, String);
+            }
+            let la: i32 = 0;
+            let a_bytes: Nullable<StringBytes> = null;
+            let a_off: i32 = 0;
+            let a_kind: i32 = 0;
+            let a_depth: i32 = 0;
+            let a_rope_ref: Nullable<StringRope> = null;
+            if a_is_string {
+                let s: String = a as String;
+                la = s.length;
+                if la != 0 {
+                    let sd: anyref = s.data;
+                    if ref_test!(sd, StringBytes) {
+                        a_bytes = sd as StringBytes;
+                        let si: i32 = s.info;
+                        a_off = si & FS_STRING_START;
+                        if (si & FS_STRING_ASCII) == 0 { a_kind = 1; }
+                    } else if ref_test!(sd, StringRope) {
+                        let sr: StringRope = sd as StringRope;
+                        a_rope_ref = sr;
+                        let ri: i32 = sr.info;
+                        a_depth = ri >> 2;
+                        if (ri & 1) != 0 { a_kind = 2; }
+                        else if (ri & 2) == 0 { a_kind = 1; }
+                    } else {
+                        a_kind = 2;
+                    }
+                }
+            } else {
+                let lit: StaticString = a as StaticString;
+                la = lit.length;
+                if la != 0 {
+                    a_off = lit.offset;
+                    if la == 1 {
+                        let u: i32 = memory::<u16>[a_off];
+                        if u >= 256 { a_kind = 2; }
+                        else if u >= 128 { a_kind = 1; }
+                    } else if la == 2 {
+                        let w: i32 = memory[a_off];
+                        if (w & -16711936) != 0 { a_kind = 2; }
+                        else if (w & -8323200) != 0 { a_kind = 1; }
+                    } else {
+                        a_kind = fs_static_memory_kind(a_off, la);
+                    }
+                }
+            }
+
+            let rest_kind: i32 = 0;
+            let rest_rope: i32 = 0;
+            let rest_parts: i32 = 0;
+
+            // Part b
+            let b_is_string: i32 = ref_test!(b, String);
+            if !b_is_string && !ref_test!(b, StaticString) {
+                b = fs_add_empty_string(b);
+                b_is_string = ref_test!(b, String);
             }
             let lb: i32 = 0;
-            if ref_test!(b, String) { lb = (b as String).length; }
-            else if ref_test!(b, StaticString) { lb = (b as StaticString).length; }
-            else {
-                b = fs_add_empty_string(b);
-                if ref_test!(b, String) { lb = (b as String).length; }
-                else { lb = (b as StaticString).length; }
+            let b_bytes: Nullable<StringBytes> = null;
+            let b_off: i32 = 0;
+            let db: i32 = 0;
+            if b_is_string {
+                let s: String = b as String;
+                lb = s.length;
+                if lb != 0 {
+                    rest_parts += 1;
+                    let sd: anyref = s.data;
+                    if ref_test!(sd, StringBytes) {
+                        b_bytes = sd as StringBytes;
+                        let si: i32 = s.info;
+                        b_off = si & FS_STRING_START;
+                        if rest_kind == 0 && (si & FS_STRING_ASCII) == 0 { rest_kind = 1; }
+                    } else if ref_test!(sd, StringRope) {
+                        rest_rope = 1;
+                        let ri: i32 = (sd as StringRope).info;
+                        db = ri >> 2;
+                        if (ri & 1) != 0 { rest_kind = 2; }
+                        else if rest_kind == 0 && (ri & 2) == 0 { rest_kind = 1; }
+                    } else {
+                        rest_kind = 2;
+                    }
+                }
+            } else {
+                let lit: StaticString = b as StaticString;
+                lb = lit.length;
+                if lb != 0 {
+                    rest_parts += 1;
+                    b_off = lit.offset;
+                    if lb == 1 {
+                        let u: i32 = memory::<u16>[b_off];
+                        if u >= 256 { rest_kind = 2; }
+                        else if u >= 128 { rest_kind = 1; }
+                    } else if lb == 2 {
+                        let w: i32 = memory[b_off];
+                        if (w & -16711936) != 0 { rest_kind = 2; }
+                        else if (w & -8323200) != 0 { rest_kind = 1; }
+                    } else {
+                        rest_kind = fs_static_memory_kind(b_off, lb);
+                    }
+                }
+            }
+
+            // Part c
+            let c_is_string: i32 = ref_test!(c, String);
+            if !c_is_string && !ref_test!(c, StaticString) {
+                c = fs_add_empty_string(c);
+                c_is_string = ref_test!(c, String);
             }
             let lc: i32 = 0;
-            if ref_test!(c, String) { lc = (c as String).length; }
-            else if ref_test!(c, StaticString) { lc = (c as StaticString).length; }
-            else {
-                c = fs_add_empty_string(c);
-                if ref_test!(c, String) { lc = (c as String).length; }
-                else { lc = (c as StaticString).length; }
+            let c_bytes: Nullable<StringBytes> = null;
+            let c_off: i32 = 0;
+            let dc: i32 = 0;
+            if c_is_string {
+                let s: String = c as String;
+                lc = s.length;
+                if lc != 0 {
+                    rest_parts += 1;
+                    let sd: anyref = s.data;
+                    if ref_test!(sd, StringBytes) {
+                        c_bytes = sd as StringBytes;
+                        let si: i32 = s.info;
+                        c_off = si & FS_STRING_START;
+                        if rest_kind == 0 && (si & FS_STRING_ASCII) == 0 { rest_kind = 1; }
+                    } else if ref_test!(sd, StringRope) {
+                        rest_rope = 1;
+                        let ri: i32 = (sd as StringRope).info;
+                        dc = ri >> 2;
+                        if (ri & 1) != 0 { rest_kind = 2; }
+                        else if rest_kind == 0 && (ri & 2) == 0 { rest_kind = 1; }
+                    } else {
+                        rest_kind = 2;
+                    }
+                }
+            } else {
+                let lit: StaticString = c as StaticString;
+                lc = lit.length;
+                if lc != 0 {
+                    rest_parts += 1;
+                    c_off = lit.offset;
+                    if rest_kind < 2 {
+                        if lc == 1 {
+                            let u: i32 = memory::<u16>[c_off];
+                            if u >= 256 { rest_kind = 2; }
+                            else if u >= 128 { rest_kind = 1; }
+                        } else if lc == 2 {
+                            let w: i32 = memory[c_off];
+                            if (w & -16711936) != 0 { rest_kind = 2; }
+                            else if (w & -8323200) != 0 { rest_kind = 1; }
+                        } else {
+                            let lk: i32 = fs_static_memory_kind(c_off, lc);
+                            if lk > rest_kind { rest_kind = lk; }
+                        }
+                    }
+                }
             }
+
             let ld: i32 = 0;
+            let d_bytes: Nullable<StringBytes> = null;
+            let d_off: i32 = 0;
+            let dd: i32 = 0;
             let le: i32 = 0;
+            let e_bytes: Nullable<StringBytes> = null;
+            let e_off: i32 = 0;
+            let de: i32 = 0;
             let last: i32 = lc;
+
             if count >= 4 {
-                if ref_test!(d, String) { ld = (d as String).length; }
-                else if ref_test!(d, StaticString) { ld = (d as StaticString).length; }
-                else {
+                let d_is_string: i32 = ref_test!(d, String);
+                if !d_is_string && !ref_test!(d, StaticString) {
                     d = fs_add_empty_string(d);
-                    if ref_test!(d, String) { ld = (d as String).length; }
-                    else { ld = (d as StaticString).length; }
+                    d_is_string = ref_test!(d, String);
+                }
+                if d_is_string {
+                    let s: String = d as String;
+                    ld = s.length;
+                    if ld != 0 {
+                        rest_parts += 1;
+                        let sd: anyref = s.data;
+                        if ref_test!(sd, StringBytes) {
+                            d_bytes = sd as StringBytes;
+                            let si: i32 = s.info;
+                            d_off = si & FS_STRING_START;
+                            if rest_kind == 0 && (si & FS_STRING_ASCII) == 0 { rest_kind = 1; }
+                        } else if ref_test!(sd, StringRope) {
+                            rest_rope = 1;
+                            let ri: i32 = (sd as StringRope).info;
+                            dd = ri >> 2;
+                            if (ri & 1) != 0 { rest_kind = 2; }
+                            else if rest_kind == 0 && (ri & 2) == 0 { rest_kind = 1; }
+                        } else {
+                            rest_kind = 2;
+                        }
+                    }
+                } else {
+                    let lit: StaticString = d as StaticString;
+                    ld = lit.length;
+                    if ld != 0 {
+                        rest_parts += 1;
+                        d_off = lit.offset;
+                        if rest_kind < 2 {
+                            if ld == 1 {
+                                let u: i32 = memory::<u16>[d_off];
+                                if u >= 256 { rest_kind = 2; }
+                                else if u >= 128 { rest_kind = 1; }
+                            } else if ld == 2 {
+                                let w: i32 = memory[d_off];
+                                if (w & -16711936) != 0 { rest_kind = 2; }
+                                else if (w & -8323200) != 0 { rest_kind = 1; }
+                            } else {
+                                let lk: i32 = fs_static_memory_kind(d_off, ld);
+                                if lk > rest_kind { rest_kind = lk; }
+                            }
+                        }
+                    }
                 }
                 last = ld;
             }
             if count == 5 {
-                if ref_test!(e, String) { le = (e as String).length; }
-                else if ref_test!(e, StaticString) { le = (e as StaticString).length; }
-                else {
+                let e_is_string: i32 = ref_test!(e, String);
+                if !e_is_string && !ref_test!(e, StaticString) {
                     e = fs_add_empty_string(e);
-                    if ref_test!(e, String) { le = (e as String).length; }
-                    else { le = (e as StaticString).length; }
+                    e_is_string = ref_test!(e, String);
+                }
+                if e_is_string {
+                    let s: String = e as String;
+                    le = s.length;
+                    if le != 0 {
+                        rest_parts += 1;
+                        let sd: anyref = s.data;
+                        if ref_test!(sd, StringBytes) {
+                            e_bytes = sd as StringBytes;
+                            let si: i32 = s.info;
+                            e_off = si & FS_STRING_START;
+                            if rest_kind == 0 && (si & FS_STRING_ASCII) == 0 { rest_kind = 1; }
+                        } else if ref_test!(sd, StringRope) {
+                            rest_rope = 1;
+                            let ri: i32 = (sd as StringRope).info;
+                            de = ri >> 2;
+                            if (ri & 1) != 0 { rest_kind = 2; }
+                            else if rest_kind == 0 && (ri & 2) == 0 { rest_kind = 1; }
+                        } else {
+                            rest_kind = 2;
+                        }
+                    }
+                } else {
+                    let lit: StaticString = e as StaticString;
+                    le = lit.length;
+                    if le != 0 {
+                        rest_parts += 1;
+                        e_off = lit.offset;
+                        if rest_kind < 2 {
+                            if le == 1 {
+                                let u: i32 = memory::<u16>[e_off];
+                                if u >= 256 { rest_kind = 2; }
+                                else if u >= 128 { rest_kind = 1; }
+                            } else if le == 2 {
+                                let w: i32 = memory[e_off];
+                                if (w & -16711936) != 0 { rest_kind = 2; }
+                                else if (w & -8323200) != 0 { rest_kind = 1; }
+                            } else {
+                                let lk: i32 = fs_static_memory_kind(e_off, le);
+                                if lk > rest_kind { rest_kind = lk; }
+                            }
+                        }
+                    }
                 }
                 last = le;
             }
+
             // Each length is nonnegative, so an overflowing sum is negative.
             let rest: i32 = lb + lc;
             if rest < 0 { fs_generated_string_limit(); }
@@ -33191,87 +33595,85 @@ pub fn generate_module() -> WatModule {
             let total: i32 = la + rest;
             if total < 0 { fs_generated_string_limit(); }
             if rest == 0 {
-                if ref_test!(a, String) { return a as String; }
+                if a_is_string { return a as String; }
                 return convert_static_string_to_string(a as StaticString);
             }
-            let kind: i32 = 0;
-            let rest_rope: i32 = 0;
-            let rest_parts: i32 = 0;
-            if lb != 0 {
-                kind = fs_text_kind(b);
-                rest_parts += 1;
-                if ref_test!(b, String) && ref_test!((b as String).data, StringRope) { rest_rope = 1; }
-            }
-            if lc != 0 {
-                kind = fs_max_kind(kind, c);
-                rest_parts += 1;
-                if ref_test!(c, String) && ref_test!((c as String).data, StringRope) { rest_rope = 1; }
-            }
-            if ld != 0 {
-                kind = fs_max_kind(kind, d);
-                rest_parts += 1;
-                if ref_test!(d, String) && ref_test!((d as String).data, StringRope) { rest_rope = 1; }
-            }
-            if le != 0 {
-                kind = fs_max_kind(kind, e);
-                rest_parts += 1;
-                if ref_test!(e, String) && ref_test!((e as String).data, StringRope) { rest_rope = 1; }
-            }
-            let rest_kind: i32 = kind;
-            let a_rope: i32 = 0;
-            if ref_test!(a, String) {
-                let text: String = a as String;
-                let data: anyref = text.data;
-                if text.info < 0 && !rest_rope {
-                    // The owner of its array's spare capacity: append in
-                    // place and pass ownership on. `text` keeps its units.
-                    let wide: i32 = ref_test!(data, StringChars);
-                    if (wide || rest_kind < 2) && total <= fs_units_capacity(data) {
-                        if !wide {
-                            let ob: StringBytes = data as StringBytes;
-                            if lb != 0 { fs_string_put_bytes(ob, la, b); }
-                            if lc != 0 { fs_string_put_bytes(ob, la + lb, c); }
-                            if ld != 0 { fs_string_put_bytes(ob, la + lb + lc, d); }
-                            if le != 0 { fs_string_put_bytes(ob, total - le, e); }
-                        } else {
-                            if lb != 0 { fs_string_write(data, la, b, 0, lb); }
-                            if lc != 0 { fs_string_write(data, la + lb, c, 0, lc); }
-                            if ld != 0 { fs_string_write(data, la + lb + lc, d, 0, ld); }
-                            if le != 0 { fs_string_write(data, total - le, e, 0, le); }
+            let kind: i32 = rest_kind;
+            if a_kind > kind { kind = a_kind; }
+
+            // Unified narrow flat write path: either append in place into an
+            // owned `a` (`FS_STRING_OWNER`, re-reading `a.info` after all
+            // conversions in case a user `toString` aliased `a`), or allocate
+            // a single flat `StringBytes` for `< 64` runs (with 64 B owner
+            // slack for accumulator chains / 4..5-part HTML prefixes, while
+            // keeping StaticString-led 3-part Splay payloads exact).
+            let write_out: Nullable<StringBytes> = null;
+            let write_info: i32 = 0;
+            let write_a: i32 = 0;
+            if !rest_rope && rest_kind < 2 {
+                if a_is_string && !ref_test!(a_bytes, null) {
+                    let text: String = a as String;
+                    let cur_info: i32 = text.info;
+                    if cur_info < 0 {
+                        let ob: StringBytes = a_bytes as StringBytes;
+                        if total <= len!(ob) {
+                            let ascii: i32 = cur_info & FS_STRING_ASCII;
+                            text.info = ascii;
+                            if rest_kind != 0 { ascii = 0; }
+                            write_out = ob;
+                            write_info = ascii | FS_STRING_OWNER;
                         }
-                        let info: i32 = text.info & FS_STRING_ASCII;
-                        text.info = info;
-                        if rest_kind != 0 { info = 0; }
-                        return String { data: data, info: info | FS_STRING_OWNER, length: total };
                     }
                 }
-                a_rope = ref_test!(data, StringRope);
-            }
-            if la != 0 { kind = fs_max_kind(kind, a); }
-            if total < 64 && !a_rope && !rest_rope {
-                let capacity: i32 = total;
-                let info: i32 = 0;
-                // As fs_string_concat: a short last part (a closing quote or
-                // bracket) or a 4/5-part attribute prefix suggests more appends
-                // follow, so expose the allocation's alignment padding to an
-                // owner while keeping 3-part Splay payloads exact.
-                if last <= 4 || count >= 4 {
-                    if kind == 2 {
-                        if (total & 3) != 0 { capacity = (total + 3) & -4; info = FS_STRING_OWNER; }
-                    } else if (total & 7) != 0 {
+                if ref_test!(write_out, null) && total < 64 && a_depth == 0 && a_kind < 2 {
+                    let capacity: i32 = total;
+                    let info: i32 = 0;
+                    if count >= 4 || (a_is_string && total >= 12) {
+                        capacity = 64;
+                        info = FS_STRING_OWNER;
+                    } else if (last <= 4 || a_is_string) && (total & 7) != 0 {
                         capacity = (total + 7) & -8;
                         info = FS_STRING_OWNER;
                     }
+                    if kind == 0 { info = info | FS_STRING_ASCII; }
+                    let fresh: StringBytes = [0; capacity];
+                    write_out = fresh;
+                    write_info = info;
+                    write_a = la;
                 }
-                if kind == 0 { info = info | FS_STRING_ASCII; }
-                if kind < 2 {
-                    let out_bytes: StringBytes = [0; capacity];
-                    if la != 0 { fs_string_put_bytes(out_bytes, 0, a); }
-                    if lb != 0 { fs_string_put_bytes(out_bytes, la, b); }
-                    if lc != 0 { fs_string_put_bytes(out_bytes, la + lb, c); }
-                    if ld != 0 { fs_string_put_bytes(out_bytes, la + lb + lc, d); }
-                    if le != 0 { fs_string_put_bytes(out_bytes, total - le, e); }
-                    return String { data: out_bytes, info: info, length: total };
+            }
+            if !ref_test!(write_out, null) {
+                let ob: StringBytes = write_out as StringBytes;
+                if write_a != 0 { fs_put_narrow_leaf(ob, 0, a_bytes, a_off, write_a); }
+                if lb != 0 { fs_put_narrow_leaf(ob, la, b_bytes, b_off, lb); }
+                if lc != 0 { fs_put_narrow_leaf(ob, la + lb, c_bytes, c_off, lc); }
+                if ld != 0 { fs_put_narrow_leaf(ob, la + lb + lc, d_bytes, d_off, ld); }
+                if le != 0 { fs_put_narrow_leaf(ob, total - le, e_bytes, e_off, le); }
+                return String { data: ob, info: write_info, length: total };
+            }
+
+            // Wide owner in-place append on `a` (re-reading `a.info` post-conversion).
+            if a_is_string && a_kind == 2 && !rest_rope {
+                let text: String = a as String;
+                if text.info < 0 {
+                    let data: anyref = text.data;
+                    if ref_test!(data, StringChars) && total <= len!(data as StringChars) {
+                        if lb != 0 { fs_string_write(data, la, b, 0, lb); }
+                        if lc != 0 { fs_string_write(data, la + lb, c, 0, lc); }
+                        if ld != 0 { fs_string_write(data, la + lb + lc, d, 0, ld); }
+                        if le != 0 { fs_string_write(data, total - le, e, 0, le); }
+                        text.info = 0;
+                        return String { data: data, info: FS_STRING_OWNER, length: total };
+                    }
+                }
+            }
+            // Wide flat `< 64`.
+            if total < 64 && a_depth == 0 && !rest_rope {
+                let capacity: i32 = total;
+                let info: i32 = 0;
+                if (last <= 4 || count >= 4) && (total & 3) != 0 {
+                    capacity = (total + 3) & -4;
+                    info = FS_STRING_OWNER;
                 }
                 let out_chars: StringChars = [0; capacity];
                 if la != 0 { fs_string_write(out_chars, 0, a, 0, la); }
@@ -33281,30 +33683,86 @@ pub fn generate_module() -> WatModule {
                 if le != 0 { fs_string_write(out_chars, total - le, e, 0, le); }
                 return String { data: out_chars, info: info, length: total };
             }
-            if la >= 48 && rest < 48 && rest_parts >= 2 && !rest_rope && rest_kind < 2 {
-                let tail_cap: i32 = rest;
-                let tail_info: i32 = 0;
-                if (rest & 7) != 0 {
-                    tail_cap = (rest + 7) & -8;
-                    tail_info = FS_STRING_OWNER;
+
+            // Right-leaf rope tail coalescing when `a` is a StringRope and
+            // `b..e` are flat narrow pieces fitting in `pair.right`'s owned buffer.
+            if !ref_test!(a_rope_ref, null) && !rest_rope && rest_kind < 2 {
+                let pair: StringRope = a_rope_ref as StringRope;
+                let rnode: anyref = pair.right;
+                if ref_test!(rnode, String) {
+                    let rstr: String = rnode as String;
+                    let rinfo: i32 = rstr.info;
+                    if rinfo < 0 {
+                        let rdata: anyref = rstr.data;
+                        if ref_test!(rdata, StringBytes) {
+                            let rbytes: StringBytes = rdata as StringBytes;
+                            let rlen: i32 = rstr.length;
+                            let rend: i32 = rlen + rest;
+                            if rend > rlen && rend <= len!(rbytes) {
+                                if lb != 0 { fs_put_narrow_leaf(rbytes, rlen, b_bytes, b_off, lb); }
+                                if lc != 0 { fs_put_narrow_leaf(rbytes, rlen + lb, c_bytes, c_off, lc); }
+                                if ld != 0 { fs_put_narrow_leaf(rbytes, rlen + lb + lc, d_bytes, d_off, ld); }
+                                if le != 0 { fs_put_narrow_leaf(rbytes, rend - le, e_bytes, e_off, le); }
+                                let ninfo: i32 = rinfo & FS_STRING_ASCII;
+                                rstr.info = ninfo;
+                                if rest_kind != 0 { ninfo = 0; }
+                                let new_tail: String = String { data: rbytes, info: ninfo | FS_STRING_OWNER, length: rend };
+                                let tinfo: i32 = pair.info & -4;
+                                if (pair.info & 1) != 0 { tinfo = tinfo | 1; }
+                                else if (pair.info & 2) != 0 && rest_kind == 0 { tinfo = tinfo | 2; }
+                                return String {
+                                    data: StringRope { left: pair.left, right: new_tail, info: tinfo },
+                                    info: 0,
+                                    length: total,
+                                };
+                            }
+                        }
+                    }
                 }
+            }
+
+            if la >= 32 && rest < 48 && rest_parts >= 2 && !rest_rope && rest_kind < 2 {
+                let tail_cap: i32 = 64;
+                let tail_info: i32 = FS_STRING_OWNER;
                 if rest_kind == 0 { tail_info = tail_info | FS_STRING_ASCII; }
                 let tail_bytes: StringBytes = [0; tail_cap];
-                if lb != 0 { fs_string_put_bytes(tail_bytes, 0, b); }
-                if lc != 0 { fs_string_put_bytes(tail_bytes, lb, c); }
-                if ld != 0 { fs_string_put_bytes(tail_bytes, lb + lc, d); }
-                if le != 0 { fs_string_put_bytes(tail_bytes, rest - le, e); }
+                if lb != 0 { fs_put_narrow_leaf(tail_bytes, 0, b_bytes, b_off, lb); }
+                if lc != 0 { fs_put_narrow_leaf(tail_bytes, lb, c_bytes, c_off, lc); }
+                if ld != 0 { fs_put_narrow_leaf(tail_bytes, lb + lc, d_bytes, d_off, ld); }
+                if le != 0 { fs_put_narrow_leaf(tail_bytes, rest - le, e_bytes, e_off, le); }
                 let tail_str: String = String { data: tail_bytes, info: tail_info, length: rest };
-                return fs_string_concat(a, tail_str);
+                return fs_string_concat_known(a, a_is_string, tail_str, 1);
             }
+
             if kind == 0 && la != 0 && lb != 0 && lc != 0 {
+                let dab: i32 = a_depth;
+                if db > dab { dab = db; }
+                dab += 1;
+                let ab: String = fs_rope_pair_ascii_depth(a, b, la + lb, dab);
+                let dabc: i32 = dab;
+                if dc > dabc { dabc = dc; }
+                dabc += 1;
                 let abc_len: i32 = la + lb + lc;
-                let abc: String = fs_rope_pair_ascii(fs_rope_pair_ascii(a, la, b, lb), la + lb, c, lc);
+                let abc: String = fs_rope_pair_ascii_depth(ab, c, abc_len, dabc);
                 if ld != 0 && le != 0 {
-                    return fs_rope_pair_ascii(abc, abc_len, fs_rope_pair_ascii(d, ld, e, le), ld + le);
+                    let dde: i32 = dd;
+                    if de > dde { dde = de; }
+                    dde += 1;
+                    let de_str: String = fs_rope_pair_ascii_depth(d, e, ld + le, dde);
+                    let dfin: i32 = dabc;
+                    if dde > dfin { dfin = dde; }
+                    return fs_rope_pair_ascii_depth(abc, de_str, total, dfin + 1);
                 }
-                if ld != 0 { return fs_rope_pair_ascii(abc, abc_len, d, ld); }
-                if le != 0 { return fs_rope_pair_ascii(abc, abc_len, e, le); }
+                if ld != 0 {
+                    let dfin: i32 = dabc;
+                    if dd > dfin { dfin = dd; }
+                    return fs_rope_pair_ascii_depth(abc, d, total, dfin + 1);
+                }
+                if le != 0 {
+                    let dfin: i32 = dabc;
+                    if de > dfin { dfin = de; }
+                    return fs_rope_pair_ascii_depth(abc, e, total, dfin + 1);
+                }
                 return abc;
             }
             let joined: String = fs_string_concat(fs_string_concat(a, b), c);
@@ -33319,7 +33777,20 @@ pub fn generate_module() -> WatModule {
         // `count` UTF-16 units of a literal at `offset` in linear memory,
         // all below 0x100, into `output` at `at`.
         fn fs_memory_put(output: StringBytes, at: i32, offset: i32, count: i32) {
-            if count > 0 { fs_string_narrow_from_memory(output, at, offset, count); }
+            if count >= 32 {
+                fs_string_narrow_from_memory(output, at, offset, count);
+                return;
+            }
+            // Short literal parts in a join keep the linear-memory load and
+            // GC array store explicit. Use one load for each pair of units.
+            let i: i32 = 0;
+            while i + 1 < count {
+                let pair: i32 = memory[offset + i * 2];
+                output[at + i] = pair;
+                output[at + i + 1] = pair >> 16;
+                i += 2;
+            }
+            if i < count { output[at + i] = memory::<u16>[offset + i * 2]; }
         }
 
         // `count` units of a one-byte array from `from` into `output` at
