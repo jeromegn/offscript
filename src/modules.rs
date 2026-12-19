@@ -20,6 +20,13 @@ pub(crate) mod node_resolve;
 #[path = "node_cjs.rs"]
 pub(crate) mod node_cjs;
 
+/// Does a JavaScript entry need the checked module loader? Most classic
+/// scripts need no extra parse. Only declarations and import.meta can mark
+/// a file as a module, and neither keyword can contain escapes.
+pub fn has_module_syntax(source: &str) -> bool {
+    (source.contains("import") || source.contains("export")) && node_cjs::has_module_syntax(source)
+}
+
 /// The specifier a checked module's package import is rewritten to: an
 /// untyped (`any`) ambient module, replaced by the package's key when the
 /// graph is linked.

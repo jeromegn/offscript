@@ -1,79 +1,14 @@
 #[path = "compare.rs"]
 mod comparison;
-mod repl;
+mod help;
 mod precompile;
+mod repl;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-
-const HELP: &str = "Offscript — TypeScript and JavaScript, compiled ahead of time to Wasm
-
-Usage:
-  offscript run INPUT [options] [-- ARGS...]
-  offscript compile INPUT [-o EXECUTABLE] [--target TARGET] [--runner PATH] [-y] [options]
-  offscript compile --wasm INPUT [-o OUTPUT.wasm] [options]
-  offscript serve INPUT [--listen IP:PORT] [--workers N] [options]
-  offscript vm <prewarm|snapshot|run|serve|package|deploy|volume> [options...]
-  offscript repl [--lang js|ts]
-
-Commands:
-  run       Compile and run a program. INPUT is a .ts, .mts, .js or .mjs file,
-            or a module written by compile --wasm.
-  compile   Write a self-contained native executable for INPUT (default: INPUT's
-            name without its extension). It needs no other files; its arguments
-            become process.argv, and an HTTP program takes serve's options.
-            With --wasm, write an Offscript Wasm GC module for run and serve
-            (default: INPUT with a .wasm extension), as -o NAME.wasm also does.
-  serve     Run an HTTP program (requires a build with --features http).
-  vm        Run, snapshot, package and serve programs in Ring-0 KVM microVMs
-            (requires a Linux x86_64 build with --features unikernel-vm).
-  repl     Read, evaluate and print JavaScript, or checked TypeScript with --lang ts.
-
-Options:
-  --mode js|native        TypeScript is checked with TypeScript 7 (js, the default).
-                          native selects the experimental native TypeScript subset
-                          for run and compile; it never falls back silently.
-  --lang ts|js            The source language when the extension does not say.
-  --node                  Node.js compatibility (run and compile, experimental):
-                          Buffer, process, setImmediate, global and node: modules.
-  --module                Treat a JavaScript input as an ES module (.mjs always is).
-  --runtime script|http   compile an HTTP program for serve (default: script).
-  --no-type-hints         Do not use TypeScript types to guide code generation.
-  --embed-source          Keep the program's text for Function.prototype.toString.
-  --gc-heap-mib N         Initial GC heap (run: 16, repl: 4, serve: 16); it can grow.
-  --fuel N                Stop run after N units of work.
-  --microtask-budget N    Throw once one microtask checkpoint has run N jobs.
-  --max-call-depth N      Calls nested deeper throw a RangeError (default 1000; 0: none).
-  --link whole|runtime    run: link against this executable's cached runtime
-                          (runtime, the default) or compile one module (whole).
-                          compile --wasm --link runtime writes a module only this
-                          offscript build can run.
-
-Standalone executables:
-  --target TARGET         baseline (default), x86-64-v2, x86-64-v3, native,
-                          linux-x64, linux-arm64 or macos-arm64 (or a target triple).
-  --runner PATH           The offscript executable of this version for TARGET.
-  -y, --yes               Download a missing runner from GitHub Releases without asking.
-  Another machine needs that target's runner: --runner PATH,
-  $OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE, or the cache, filled from GitHub
-  Releases after confirmation (never when OFFSCRIPT_OFFLINE=1). An executable
-  built elsewhere for macOS needs codesign --force --sign - there.
-
-Serve:
-  --listen IP:PORT        Default 127.0.0.1:8000.
-  --workers N             Worker threads (default 1).
-  --timeout-ms N          Per-request time limit (default 30000).
-  --max-requests N        Requests in flight (default 256).
-  --gc-target-percent N   Override automatic heap growth.
-  --gc-idle-ms N          Reclaim unused GC pages after idle (default 1000; 0: never).
-
-Programs can import local .ts and .js files by relative path as ES modules.
-The runtime cache is $OFFSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/offscript or
-~/.cache/offscript; an unchanged program is not compiled again.
-";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Language {
@@ -352,7 +287,7 @@ impl Options {
                     result.page.push((arg.into(), false));
                 }
                 _ if !arg.starts_with('-') && command == "run" => result.page.push((arg.into(), false)),
-                _ => bail!("unexpected argument {arg}; see offscript --help"),
+                _ => bail!("unexpected argument {arg}; see offscript {command} --help"),
             }
         }
         ensure!(
@@ -430,18 +365,26 @@ impl Options {
         let path = self.input.as_ref().context("missing input")?;
         Ok(Some(fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?))
     }
-    /// Whether `run --lazy` takes the lazily compiled script path: a plain
-    /// JavaScript file linked against the runtime, as `cacheable_script`.
-    fn cacheable_script_lazy(&self) -> Result<bool> {
-        Ok(self.run
-            && !self.is_wasm()
-            && !self.is_module()
-            && self.language()? == Language::Js
-            && (!self.link_explicit || self.link_runtime)
-            && self.regexp_engine.is_none()
-            && self.normalizer.is_none()
+    // An explicit link mode keeps the old eager path, e.g. to populate
+    // the native-by-source cache. Respect developer overrides as well.
+    fn auto_tier(&self) -> Result<bool> {
+        Ok(!self.lazy && !self.link_explicit && !self.node_compat
+            && self.regexp_engine.is_none() && self.normalizer.is_none()
             && self.mode.is_none_or(|mode| mode == Mode::Js)
-            && self.runtime == Runtime::Script)
+            && self.runtime == Runtime::Script && !self.is_wasm()
+            && self.language()? == Language::Js
+            && std::env::var_os("OFFSCRIPT_LAZY").is_none())
+    }
+
+    fn lazy_options(&self) -> Result<offscript::lazy::LazyOptions> {
+        let mut lazy = offscript::lazy::LazyOptions::from_env()?;
+        // Only explicit --lazy requests lazy native compilation without
+        // the interpreter. A threshold of zero still forces native code.
+        if self.tiered || !self.lazy {
+            lazy.tier_threshold.get_or_insert(1000);
+            lazy.batch_bytes = 1;
+        }
+        Ok(lazy)
     }
 
     /// Default options with this command's opt-in layers.
@@ -682,12 +625,13 @@ impl Options {
 pub fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else {
-        print!("{HELP}");
-        return Ok(());
+        return help::show(None);
     };
-    if command == "--help" || command == "-h" || command == "help" {
-        print!("{HELP}");
-        return Ok(());
+    if command == "help" {
+        return help::show(args.next().as_deref());
+    }
+    if command == "--help" || command == "-h" {
+        return help::show(None);
     }
     if command == "--version" || command == "-V" {
         println!(
@@ -789,12 +733,15 @@ pub fn run() -> Result<()> {
             }
             return comparison::run(std::iter::once(command).chain(rest));
         }
+        if matches!(Path::new(&command).extension().and_then(|s| s.to_str()),
+            Some("js" | "mjs" | "cjs" | "mts" | "cts" | "wasm")) {
+            bail!("unknown command {command}; did you mean 'offscript run {command}'?");
+        }
         bail!("unknown command {command}; see offscript --help");
     }
     let args: Vec<_> = args.collect();
-    if args.iter().any(|s| s == "--help" || s == "-h") {
-        print!("{HELP}");
-        return Ok(());
+    if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--help" || s == "-h") {
+        return help::show(Some(&command));
     }
     let options = Options::parse(&command, args.into_iter())?;
     if let Some(enabled) = options.eval_tier0 { offscript::set_eval_tier0_enabled(enabled); }
@@ -880,40 +827,31 @@ pub fn run() -> Result<()> {
                 }.context("native TypeScript compilation/execution (omit --mode native to check full TypeScript with TypeScript 7)")?;
                 return Ok(());
             }
-            if options.lazy && options.is_module() {
-                let mut lazy = offscript::lazy::LazyOptions::from_env()?;
-                if options.tiered {
-                    lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
-                    lazy.batch_bytes = 1;
-                }
+            let auto_tier = options.auto_tier()?;
+            if (auto_tier || options.lazy) && options.is_module() {
+                let lazy = options.lazy_options()?;
                 let wasm = offscript::timings::time("compile", || options.wasm())?;
                 offscript::load_timings::mark("offscript");
                 offscript::run_module_graph(&wasm, run_options(), lazy)?;
                 return Ok(());
             }
-            // A cached visit: the script's native code is mapped by its text.
-            // The registry for Function.prototype.toString keeps the text read
-            // here rather than a second copy.
-            // A lazily compiled script: its unit and descriptors are kept by
-            // its text and the lazy configuration.
-            if options.lazy && options.cacheable_script_lazy()? {
-                let text = fs::read_to_string(options.input.as_ref().unwrap())?;
-                let mut lazy = offscript::lazy::LazyOptions::from_env()?;
-                if options.tiered {
-                    lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
-                    lazy.batch_bytes = 1;
-                }
-                offscript::run_lazy_program_owned_with_reclaimers(text, &lazy, run_options(),
-                    Some(offscript::native_allocator::release_unused_memory_for_startup),
-                    Some(offscript::native_allocator::release_all_unused_memory))?;
-                return Ok(());
-            }
-            // A program compiled lazily otherwise runs only in this process:
-            // its unit is not kept by source.
-            let source = if options.lazy || offscript::lazy::forced() {
+            // Read the source once. A .js entry can still be a checked
+            // ES module graph. Keep its resolver, diagnostics and live bindings.
+            let source = if !options.lazy && !auto_tier && offscript::lazy::forced() {
                 None
             } else {
-                options.cacheable_script()?.map(offscript::script_sources::register_owned)
+                options.cacheable_script()?
+            };
+            let source = match source {
+                Some(text) if options.lazy || (auto_tier && !offscript::modules::has_module_syntax(&text)) => {
+                    offscript::run_lazy_program_owned_with_reclaimers(
+                        text, &options.lazy_options()?, run_options(),
+                        Some(offscript::native_allocator::release_unused_memory_for_startup),
+                        Some(offscript::native_allocator::release_all_unused_memory),
+                    )?;
+                    return Ok(());
+                }
+                eager => eager.map(offscript::script_sources::register_owned),
             };
             if let Some(source) = &source {
                 if offscript::run_cached_program(&[source], options.js_options(), run_options())?.is_some() {
@@ -1108,11 +1046,12 @@ fn serve(options: Options) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HELP, Options};
+    use super::{help, Options};
 
     #[test]
     fn serve_defaults_to_16_mib_gc_heap_and_accepts_override() {
-        assert!(HELP.contains("(run: 16, repl: 4, serve: 16)"));
+        assert!(help::HEAP.contains("(default 16)"));
+        assert!(help::REPL_HEAP.contains("(default 4)"));
         let serve_default =
             Options::parse("serve", ["app.js".to_owned()].into_iter()).expect("parse serve");
         assert_eq!(serve_default.heap, 16 << 20);

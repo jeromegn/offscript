@@ -510,7 +510,7 @@ fn module_import_write_has_the_same_stack_in_every_tier() {
     fs::write(dir.0.join("revtiermod-stack-tiers.mjs"), include_str!("js/revtiermod-stack-tiers.mjs")).unwrap();
     fs::write(dir.0.join("revtiermod-stack-tiers/dep.mjs"), include_str!("js/revtiermod-stack-tiers/dep.mjs")).unwrap();
     let expected = include_str!("js/revtiermod-stack-tiers.stdout");
-    for (policy, threshold) in [("", None), ("--lazy", None), ("--tiered", Some("inf")), ("--tiered", Some("2"))] {
+    for (policy, threshold) in [("", None), ("--link", None), ("--lazy", None), ("--tiered", Some("inf")), ("--tiered", Some("2"))] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
         command.current_dir(&dir.0)
             .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
@@ -518,10 +518,14 @@ fn module_import_write_has_the_same_stack_in_every_tier() {
             .env("OFFSCRIPT_TIER_ASYNC", "0")
             .env_remove("OFFSCRIPT_TIER_THRESHOLD")
             .arg("run");
-        if !policy.is_empty() { command.arg(policy); }
+        if policy == "--link" { command.args(["--link", "runtime"]); }
+        else if !policy.is_empty() { command.arg(policy); }
         if let Some(threshold) = threshold { command.env("OFFSCRIPT_TIER_THRESHOLD", threshold); }
         let output = success(command.arg("revtiermod-stack-tiers.mjs").output().unwrap());
-        if threshold.is_none() {
+        if policy.is_empty() {
+            // The default starts at the interpreted function entry.
+            assert_eq!(output, expected.replace("dep.mjs:2:50", "dep.mjs:2:8"));
+        } else if threshold.is_none() {
             assert_eq!(output, expected, "{policy}");
         } else {
             // Interpreter function-entry columns already differ from native
@@ -721,7 +725,7 @@ fn linked_javascript_units_reload_without_compilation() {
             let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
                 .current_dir(&dir.0).env("OFFSCRIPT_CACHE_DIR", &cache)
                 .env("OFFSCRIPT_LOAD_CPU", "1").env("OFFSCRIPT_TIMINGS", "1")
-                .args(["run", &name]).output().unwrap();
+                .args(["run", "--link", "runtime", &name]).output().unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
             assert_eq!(success(output), "3\n");
             assert_eq!(stderr.contains("unit: loaded from the cache"), warm, "{name}: {stderr}");
@@ -762,7 +766,7 @@ fn run_maps_cached_native_code_by_script_text() {
     let expected = format!("42 {} function\n", "function twice(n) { return n * 2; }".len());
     // The first run compiles and stores the unit and its native code; the
     // second maps the native code by the script's text, toString included.
-    assert_eq!(success(run(&["run", "app.js"])), expected);
+    assert_eq!(success(run(&["run", "--link", "runtime", "app.js"])), expected);
     let stored = |suffix: &str| {
         fs::read_dir(cache.join("runtimes"))
             .unwrap()
@@ -773,10 +777,10 @@ fn run_maps_cached_native_code_by_script_text() {
             .count()
     };
     assert!(stored(".cwasm") >= 2 && stored(".wasm") == 1);
-    assert_eq!(success(run(&["run", "app.js"])), expected);
+    assert_eq!(success(run(&["run", "--link", "runtime", "app.js"])), expected);
     // Another text is another entry.
     fs::write(dir.0.join("app.js"), script.replace("21", "4")).unwrap();
-    assert_eq!(success(run(&["run", "app.js"])), expected.replace("42", "8"));
+    assert_eq!(success(run(&["run", "--link", "runtime", "app.js"])), expected.replace("42", "8"));
     assert_eq!(stored(".wasm"), 2);
     // compile still compiles, and a compiled unit runs from its native code
     // (another process needs the embedded text for toString).
@@ -1298,21 +1302,27 @@ fn module_units_are_cached_by_their_text() {
     assert_eq!(stdout, expected.replace("one", "two"));
     assert_eq!(compiled, ["dep.mjs"]);
     // A host whose module_cache() answers false (the CLI's does with
-    // OFFSCRIPT_MODULE_CACHE=0) compiles its modules on every run, through
-    // the keyed unit path, and writes no module record.
+    // OFFSCRIPT_MODULE_CACHE=0) compiles every module on each run.
+    // The eager loader bypasses module units, while the interpreter still
+    // needs one unit per URL for its lazy function descriptors.
     let fresh = dir.0.join("uncached");
     fs::create_dir(&fresh).unwrap();
-    for _ in 0..2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
-            .current_dir(&dir.0)
-            .env("OFFSCRIPT_CACHE_DIR", &fresh)
-            .env("OFFSCRIPT_MODULE_CACHE", "0")
-            .env("OFFSCRIPT_TIMINGS", "1")
-            .args(["run", "main.mjs"])
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected.replace("one", "two"));
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("[timings] module unit "));
+    for args in [&["run", "main.mjs"][..], &["run", "--link", "runtime", "main.mjs"][..]] {
+        for _ in 0..2 {
+            let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+                .current_dir(&dir.0)
+                .env("OFFSCRIPT_CACHE_DIR", &fresh)
+                .env("OFFSCRIPT_MODULE_CACHE", "0")
+                .env("OFFSCRIPT_TIMINGS", "1")
+                .args(args).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert_eq!(success(output), expected.replace("one", "two"));
+            if args.len() == 2 {
+                assert_eq!(stderr.matches("[timings] module unit compiled: ").count(), 4, "{stderr}");
+            } else {
+                assert!(!stderr.contains("[timings] module unit "));
+            }
+        }
     }
     let records = fs::read_dir(fresh.join("runtimes")).map_or(0, |entries| entries
         .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(".module")).count());
@@ -1410,11 +1420,12 @@ fn web_global_reporting_preserves_exit_defaults_and_allows_cancellation() {
     fs::write(dir.0.join("uncaught.js"),"throw new Error('unchanged');").unwrap();
     fs::write(dir.0.join("rejection.js"),"Promise.reject(new Error('unchanged'));").unwrap();
     fs::write(dir.0.join("canceled.js"),"onerror=function(m,f,l,c,e){console.log(arguments.length,e.message);return true};queueMicrotask(()=>console.log('checkpoint'));throw new Error('handled');").unwrap();
-    for threshold in [None,Some("2"),Some("inf")] {
+    for threshold in [None,Some("eager"),Some("2"),Some("inf")] {
         let run=|file:&str| {
             let mut cmd=Command::new(env!("CARGO_BIN_EXE_offscript"));
             cmd.current_dir(&dir.0).arg("run");
-            if let Some(threshold)=threshold {cmd.arg("--tiered").env("OFFSCRIPT_TIER_THRESHOLD",threshold);}
+            if threshold == Some("eager") { cmd.args(["--link", "runtime"]); }
+            else if let Some(threshold)=threshold {cmd.arg("--tiered").env("OFFSCRIPT_TIER_THRESHOLD",threshold);}
             cmd.arg(file).output().unwrap()
         };
         for file in ["empty.js","idle-channel.js"] {
@@ -1424,8 +1435,8 @@ fn web_global_reporting_preserves_exit_defaults_and_allows_cancellation() {
         let error=run("uncaught.js");
         assert_eq!(error.status.code(),Some(1));
         assert_eq!(error.stdout,b"error encountered unchanged\n");
-        if threshold.is_some() {
-            assert_eq!(error.stderr,b"error: 1 of the page's scripts threw an uncaught exception\n");
+        if threshold != Some("eager") {
+            assert_eq!(error.stderr,b"error: uncaught exception in script\n");
         } else {
             assert!(String::from_utf8_lossy(&error.stderr).contains("thrown Wasm exception"));
         }
@@ -1887,9 +1898,19 @@ fn macho_runner() -> Vec<u8> {
 fn help_lists_only_user_commands_and_flags() {
     let dir = Directory::new();
     let help = success(dir.call(&["--help"]));
-    for shown in ["offscript run", "offscript compile", "--wasm", "offscript serve", "offscript repl", "--node", "--yes"] {
+    for shown in ["offscript run", "offscript compile", "offscript repl", "offscript help"] {
         assert!(help.contains(shown), "{shown} missing:\n{help}");
     }
+    assert_eq!(help.contains("offscript serve"), cfg!(feature = "http"));
+    assert_eq!(help.contains("offscript vm"), cfg!(all(
+        feature = "unikernel-vm", target_os = "linux", target_arch = "x86_64"
+    )));
+    let run = success(dir.call(&["help", "run"]));
+    assert_eq!(run, success(dir.call(&["run", "--help"])));
+    assert!(run.contains("background") && run.contains("--node") && !run.contains("--target"));
+    let compile = success(dir.call(&["compile", "-h"]));
+    assert!(compile.contains("--wasm") && compile.contains("--yes") && !compile.contains("--fuel"));
+    let help = format!("{help}{run}{compile}");
     for hidden in [
         "bowser", "Bowser", "precompile", "compare", "test262", "--node-compat", "portable", "--inline", "--lazy",
         "--tiered", "--eval-tier0", "--regexp-engine", "--normalizer", "--web-linking", "--native-heap-idle-ms",
@@ -1897,10 +1918,43 @@ fn help_lists_only_user_commands_and_flags() {
     ] {
         assert!(!help.contains(hidden), "{hidden} shown:\n{help}");
     }
-    assert_eq!(success(dir.call(&["compile", "--help"])), help);
     let output = dir.call(&["app.ts"]);
     let stderr = failure(output);
     assert!(stderr.contains("did you mean 'offscript run app.ts'?") && !stderr.contains("compare"), "{stderr}");
+}
+
+#[test]
+fn run_starts_eligible_javascript_in_tier_zero_and_keeps_checked_imports() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("app.js"), "/* export */ function inc(x) { return x+1; } console.log(inc(41));").unwrap();
+    fs::write(dir.0.join("dep.js"), "export function inc(x) { return x+1; }").unwrap();
+    let graph = "import { inc } from './dep.js'; console.log(inc(41));";
+    fs::write(dir.0.join("main.mjs"), graph).unwrap();
+    fs::write(dir.0.join("checked.js"), graph).unwrap();
+    for (args, interpreted) in [
+        (&["app.js"][..], true),
+        (&["main.mjs"][..], true),
+        (&["--link", "runtime", "app.js"][..], false),
+        (&["checked.js"][..], false),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_TIER_STATS", "1")
+            .env_remove("OFFSCRIPT_TIER_THRESHOLD")
+            .env_remove("OFFSCRIPT_LAZY")
+            .arg("run").args(args).output().unwrap();
+        let trace = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), "42\n");
+        assert_eq!(trace.contains("offscript-tier0: "), interpreted, "{args:?} {trace}");
+    }
+}
+
+#[test]
+fn help_after_separator_belongs_to_the_program() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("app.js"), "console.log(process.argv.slice(2).join(','));").unwrap();
+    assert_eq!(success(dir.call(&["run", "--node", "app.js", "--", "--help", "-h"])), "--help,-h\n");
 }
 
 #[test]

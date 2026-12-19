@@ -955,6 +955,13 @@ fn run_module_preloaded(
         if runtime_module.is_some() {
             crate::load_timings::mark("runtime native");
         }
+        // A Tier 0 shell is shared by all sources, so unlike a native
+        // unit its link function cannot embed the initial Intl batch.
+        // Scan the borrowed entry once, even if creating several stores.
+        let single_script = script.is_some();
+        let intl_parts = script.as_ref()
+            .and_then(|(unit, _)| unit.program.scripts.first())
+            .map_or(0, |entry| crate::engines::intl_names(&[&entry.text]));
         // OFFSCRIPT_LOAD_PAGES=N runs the program in N stores that all stay
         // alive, as N pages of one process would (docs/lazy-compilation.md).
         let pages: usize = std::env::var("OFFSCRIPT_LOAD_PAGES")
@@ -1047,6 +1054,14 @@ fn run_module_preloaded(
                         ));
                     }
                     instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
+                    // As in engines::note_intl_names, never overwrite an
+                    // initialized buffer or discard a previously noted hint.
+                    if intl_parts != 0
+                        && let Some(base) = runtime.get_global(&mut store, "global/fs_intl_base")
+                        && let Some(hint) = base.get(&mut store).i32().filter(|v| *v < 0)
+                    {
+                        base.set(&mut store, wasmtime::Val::I32(hint & !i32::from(intl_parts)))?;
+                    }
                     let entry = match crate::embedding::link_lazy_script_unit(&mut store, unit, module) {
                         Ok(entry) => entry,
                         // Ordinary relocation rejection precedes Store changes.
@@ -1122,7 +1137,11 @@ fn run_module_preloaded(
                 instance.get_export(&mut store, crate::units::PAGE_FAILURES)
             {
                 let failures = failures.get(&mut store).i32().unwrap_or(0);
-                ensure!(failures == 0, "{failures} of the page's scripts threw an uncaught exception");
+                if single_script {
+                    ensure!(failures == 0, "uncaught exception in script");
+                } else {
+                    ensure!(failures == 0, "{failures} of the page's scripts threw an uncaught exception");
+                }
             }
             stores.push(store);
         }
@@ -1794,7 +1813,7 @@ mod host_entry_tests {
                     }
                 }
                 assert!(super::run_lazy_program("throw new Error('standalone failure')", &lazy, Default::default())
-                    .unwrap_err().to_string().contains("scripts threw an uncaught exception"));
+                    .unwrap_err().to_string().contains("uncaught exception in script"));
             }
         });
     }
