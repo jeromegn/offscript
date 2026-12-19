@@ -5,6 +5,8 @@ function check(actual, expected) {
 }
 
 function pair(label) { return '</' + label + '>'; }
+function wrapped(label) { return 'préfix-' + label + '-end'; }
+function wide(label) { return 'head-' + label + '-Ω'; }
 function three(label, tail) { return 'é:' + label + tail; }
 function four(a, b, c) { return a + ':' + b + c; }
 function five(a, b, c, d) { return a + '|' + b + c + d; }
@@ -18,6 +20,8 @@ function verify(s, parts) {
 
 for (const part of ['x', 'red', 'café', '\u0000', 'Ω', '\ud800', '\udc00', '', 'y'.repeat(80)]) {
   const text = view(part);
+  verify(wrapped(text), ['préfix-', part, '-end']);
+  verify(wide(text), ['head-', part, '-Ω']);
   verify(pair(part), ['</', part, '>']);
   verify(pair(text), ['</', part, '>']);
   verify(three(text, view('à')), ['é:', part, 'à']);
@@ -41,6 +45,13 @@ for (const n of [1, 2, 7, 8, 9, 29, 53, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65])
   verify(z, [prefix, '|qwx!:s☃']);
   verify(pair(label), ['</', prefix, '>']);
   check(label, prefix);
+}
+
+for (const n of [1, 2, 3, 4, 7, 8, 15, 16, 30, 51, 52, 53, 63, 64, 1000]) {
+  const text = view('A'.repeat(n));
+  const result = wrapped(text);
+  verify(result + '!', ['préfix-', text, '-end!']);
+  check(result, 'préfix-' + text + '-end');
 }
 
 // Bailout may run user code which itself appends into the same prefix.

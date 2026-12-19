@@ -5,13 +5,21 @@ and a byte view into a GC array. In particular, pooling a one-character
 literal produces a byte view. Requiring two static delimiters sent even a
 short expression such as `'[' + name + ']'` to the general join.
 
-The runtime first tries to append into an owned prefix, as before. If that
-fails, `fs_string_concat_parts_flat` checks whether every operand is an
+The runtime first tries to append into an owned prefix, as before. For mixed views,
+`fs_string_concat_parts_flat` then checks whether every operand is an
 already converted, nonempty, one-byte string and the sum fits in 63 units.
 The checks use remaining room, so a long input cannot wrap the sum. Offsets
 come from each view. The prefix and suffix checks retain short character
 values where useful. Optional fourth and fifth operands use a small helper
 that packs the length with the ASCII flag. No temporary list is allocated.
+
+A three-piece join with two static delimiters and a dynamic string in the
+middle uses a separate helper. It checks the length, representation and
+width, then uses a bulk copy for a byte view longer than three units.
+Keeping only the three operands in this path matters for repeated object
+construction. In an isolated fixed-work Splay run, making the wider helper
+handle that case raised the instruction count by 4.4%. Routing it through
+the smaller helper reduced the increase to 1.2%.
 
 A successful fresh join allocates one byte array and one result header.
 Spare capacity follows the existing policy and is bounded by 64 bytes.

@@ -33193,8 +33193,46 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                 }
+            } else if count == 3 && ref_test!(a, StaticString) && ref_test!(c, StaticString) && ref_test!(b, String) {
+                return fs_string_concat_wrapped(a as StaticString, b as String, c as StaticString);
             }
             return fs_string_concat_parts_flat(a, b, c, d, e, count);
+        }
+
+        // Two literals around a byte view need only three live references.
+        // Keeping this separate from the general flat join avoids spilling
+        // every optional source across the allocation and bulk copies.
+        fn fs_string_concat_wrapped(a: StaticString, b: String, c: StaticString) -> String {
+            let la: i32 = a.length;
+            let lb: i32 = b.length;
+            let lc: i32 = c.length;
+            if (la | lb | lc) < 64 && la != 0 && lb != 0 && lc != 0 && la + lb + lc < 64 {
+                let data: anyref = b.data;
+                if ref_test!(data, StringBytes) {
+                    let ao: i32 = a.offset;
+                    let co: i32 = c.offset;
+                    let kind: i32 = fs_static_memory_kind(ao, la) | fs_static_memory_kind(co, lc);
+                    if kind < 2 {
+                        let total: i32 = la + lb + lc;
+                        let capacity: i32 = total;
+                        let info: i32 = 0;
+                        if kind == 0 { info = b.info & FS_STRING_ASCII; }
+                        if lc <= 4 && (total & 7) != 0 {
+                            capacity = (total + 7) & -8;
+                            info = info | FS_STRING_OWNER;
+                        }
+                        let out: StringBytes = [0; capacity];
+                        fs_string_narrow_from_memory(out, 0, ao, la);
+                        let bytes: StringBytes = data as StringBytes;
+                        let start: i32 = b.info & FS_STRING_START;
+                        if lb > 3 { array_copy(StringBytes, StringBytes, out, la, bytes, start, lb); }
+                        else { fs_bytes_put(out, la, bytes, start, lb); }
+                        fs_string_narrow_from_memory(out, la + lb, co, lc);
+                        return String { data: out, info: info, length: total };
+                    }
+                }
+            }
+            return fs_string_concat_parts_slow(a, b, c, null, null, 3);
         }
 
         // The optional last two parts of a short, fresh join. Return a
