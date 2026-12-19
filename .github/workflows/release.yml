@@ -112,6 +112,24 @@ jobs:
           OFFSCRIPT_TIER_STATS=1 "$bin" run weak.js > result.txt 2> tier.txt
           grep -qx 42 result.txt
           grep -q 'offscript-tier0: ' tier.txt
+          echo 'let n = 0; serve(() => new Response(String(++n)));' > server.js
+          OFFSCRIPT_TIER_STATS=1 "$bin" serve server.js --listen 127.0.0.1:0 2> server.log &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..300}; do
+            url="$(sed -n 's/^Listening on \(http:[^ ]*\) .*/\1/p' server.log)"
+            if [[ -n "$url" ]]; then break; fi
+            kill -0 "$pid" || { cat server.log; exit 1; }
+            sleep 0.1
+          done
+          test -n "$url" || { cat server.log; exit 1; }
+          for i in {1..100}; do
+            test "$(curl --noproxy '*' -fsS --max-time 5 "$url/")" = "$i"
+            if grep -q 'offscript-tier-up-install:' server.log; then break; fi
+            sleep 0.05
+          done
+          grep -q 'offscript-tier-up-install:' server.log || { cat server.log; exit 1; }
+          test "$(curl --noproxy '*' -fsS --max-time 5 "$url/")" = "$((i + 1))"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.package.outputs.name }}

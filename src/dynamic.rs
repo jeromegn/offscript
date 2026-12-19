@@ -1749,6 +1749,9 @@ pub(crate) struct State {
     /// Host keys already registered in each realm's module map. Internal
     /// realm tags (not host keys, which can repeat) isolate module instances.
     modules: std::collections::HashMap<i32, std::collections::HashSet<String>>,
+    /// HTTP workers resolve modules only against the shared application snapshot.
+    #[cfg(feature = "http")]
+    pub(crate) http_modules: Option<std::sync::Arc<crate::http::tiered_modules::Modules>>,
     /// The lazily compiled program linked into this store (lazy.rs), found
     /// and pinned at instantiation, before its first lazy call.
     pub(crate) lazy: Option<std::sync::Arc<crate::lazy::Program>>,
@@ -1880,6 +1883,8 @@ impl State {
             names_hasher: Default::default(),
             digest_read: 0,
             modules: Default::default(),
+            #[cfg(feature = "http")]
+            http_modules: None,
             lazy: None,
             lazy_scripts: Vec::new(),
             lazy_next: 0,
@@ -2714,6 +2719,25 @@ fn compile<T: crate::embedding::Host>(
                 Some((key, source)) => crate::embedding::ModuleAnswer::Ready {
                     key: key.to_owned(), url: key.to_owned(), source: source.to_owned(),
                 },
+                #[cfg(feature = "http")]
+                None if options.http_guest => {
+                    let state = caller.data().offscript().dynamic.as_ref().unwrap();
+                    let graph = state.http_modules.as_ref().context("HTTP module graph")?;
+                    let Some((key, source)) = graph.resolve(&parameters, &body, kind) else {
+                        return module_failure_entry(caller, runtime, &format!("The module {body} is not in this bundle"));
+                    };
+                    // A repeated import() only needs its key. Don't clone the
+                    // whole file for a binding already linked in this realm.
+                    if state.modules.get(&module_realm).is_some_and(|keys| keys.contains(key)) {
+                        let units = key.encode_utf16().collect();
+                        return literal_entry(caller, runtime, Literal::String(units));
+                    }
+                    crate::embedding::ModuleAnswer::Ready {
+                        key: key.to_owned(),
+                        url: graph.url(key, source),
+                        source: source.to_owned(),
+                    }
+                }
                 None => caller.data_mut().load_module(realm, &parameters, &body, kind),
             };
             let (key, url, text) = match answer {

@@ -119,6 +119,9 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         crate::tier0::census_enabled(),
         // Bit 50. Zero when disabled, so existing identities are unchanged.
         options.node_compat,
+        // Bit 51. HTTP and plain scripts must never share a native entry,
+        // manifest, or lazy unit even with identical web API selections.
+        options.http_guest,
     ]
     .iter()
     .enumerate()
@@ -137,7 +140,7 @@ pub(crate) fn options_from_bits(bits:u64)->crate::JavascriptOptions {
         text_codecs:yes(11),web_exceptions:yes(12),web_base64:yes(13),web_events:tri(14),web_abort:tri(16),
         web_clone:yes(18),web_url:yes(19),web_url_pattern:yes(20),web_streams:yes(21),web_global_events:tri(22),
         web_timers:tri(24),web_performance:tri(26),web_navigator:tri(28),web_messaging:tri(30),web_headers:tri(32),
-        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_crypto:yes(44),web_assembly:tri(45),host_fetch:yes(47),node_compat:yes(50),..Default::default()
+        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_crypto:yes(44),web_assembly:tri(45),host_fetch:yes(47),node_compat:yes(50),http_guest:yes(51),..Default::default()
     }
 }
 
@@ -559,14 +562,24 @@ fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, b
 /// The runtime prelude every program shares, lowered but not yet optimized.
 fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmTranslator> {
     let modules = crate::dynamic::modules_source(&crate::dynamic::MODULE_SECTIONS);
-    let mut sources = vec![
-        include_str!("javascript.js"),
-        crate::ecmascript::SOURCE,
-        include_str!("iterables.js"),
-        include_str!("collections.js"),
-        crate::dynamic::SOURCE,
-        modules.as_str(),
-    ];
+    let preludes: &[&str] = if options.http_guest {
+        ensure!(variant == Variant::Script && !options.node_compat,
+            "the HTTP guest requires the script runtime without Node.js compatibility");
+        #[cfg(not(feature = "http"))]
+        anyhow::bail!("the HTTP guest requires --features http");
+        #[cfg(feature = "http")]
+        { &crate::http::guest::PRELUDES }
+    } else {
+        &[
+            include_str!("javascript.js"),
+            crate::ecmascript::SOURCE,
+            include_str!("iterables.js"),
+            include_str!("collections.js"),
+        ]
+    };
+    let mut sources = Vec::with_capacity(preludes.len() + 8);
+    sources.extend_from_slice(preludes);
+    sources.extend([crate::dynamic::SOURCE, modules.as_str()]);
     if variant==Variant::Browser { sources.extend(crate::browser::page::bindings().iter().copied()); }
     let installer_index = (variant == Variant::Browser).then(crate::browser::typed::config)
         .filter(|c| !c.installer.is_empty()).map(|c| {
@@ -587,7 +600,8 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         // Shared browser bindings are translated here, before install() can
         // select the target policy. Bare setTimeout calls inside those bindings
         // must resolve the browser global, not the CLI's WASI timer intrinsic.
-        crate::backend::start_runtime_scripts(&sources, forwarding, scalar, variant != Variant::Browser, installer_index)?;
+        crate::backend::start_runtime_scripts(&sources, forwarding, scalar,
+            variant != Variant::Browser && !options.http_guest, installer_index)?;
     install(&mut translator, variant, options)?;
     Ok(translator)
 }
@@ -601,7 +615,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
         &mut translator.module,
         options.text_codecs && variant != Variant::Test262,
         crate::web_crypto::enabled(options, Some(variant)),
-        variant == Variant::Browser,
+        variant == Variant::Browser || options.http_guest,
     )?;
     crate::web_builtins::configure(&mut translator.module, options, Some(variant), false)?;
     crate::web_streams::configure(&mut translator.module, options.web_streams && variant != Variant::Test262, options.text_codecs);
@@ -613,7 +627,11 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
         crate::object_cse::for_in::install_linked(&mut translator.module);
     }
     if options.optimize_strings { crate::string_lengths::install_literal_rest(&mut translator.module); }
-    crate::ecmascript::install(translator, false)?;
+    crate::ecmascript::install(translator, options.http_guest)?;
+    #[cfg(feature = "http")]
+    if options.http_guest {
+        crate::http::guest::install_linked(translator)?;
+    }
     crate::dynamic::install(&mut translator.module)?;
     crate::global_records::install_runtime(&mut translator.module);
     crate::tier0::install(&mut translator.module, call_options(variant, options).1, options.optimize_function_tables)?;
@@ -1107,6 +1125,11 @@ fn describe(
         W::global_get("$fs_intrinsic_registry_ready"),
         W::r#if(vec![W::Return], None),
         W::call("$install_globals"),
+    ]);
+    if options.http_guest {
+        start.add_instruction(W::call("$fs_http_install"));
+    }
+    start.add_instructions(vec![
         W::i32_const(1),
         W::global_set("$fs_intrinsic_registry_ready"),
         W::call("$init"),
@@ -7298,6 +7321,25 @@ pub fn compile_script_unit_with_options(
     on_compiler_thread(|| runtime_metadata(Variant::Script, options)?.compile(scripts, |_, _| {}))
 }
 
+/// A packaged HTTP shell knows its runtime configuration a priori. Do
+/// not probe or build the ordinary Script runtime on a cache miss.
+#[cfg(feature = "http")]
+pub(crate) fn http_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
+    script_runtime_module_for(engine, id, crate::http::guest::runtime_options())
+}
+
+fn script_runtime_module_for(
+    engine: &wasmtime::Engine, id: &str, options: crate::JavascriptOptions,
+) -> Result<wasmtime::Module> {
+    runtime_module_bytes(engine, Variant::Script, options, id, || {
+        on_compiler_thread(|| {
+            let runtime = runtime_metadata(Variant::Script, options)?;
+            // The temporary mapping/owner lives only through compilation.
+            runtime_image(&runtime)?.bytes(runtime.manifest.wasm_check)
+        })
+    })
+}
+
 /// The ordinary runtime with id `id`, compiled for `engine`.
 pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
     script_runtime_module_with_options(engine, id).map(|(module, _)| module)
@@ -7324,13 +7366,7 @@ pub fn script_runtime_module_with_options(
     }
     let mut first = None;
     for options in candidates {
-        match runtime_module_bytes(engine, Variant::Script, options, id, || {
-            on_compiler_thread(|| {
-                let runtime = runtime_metadata(Variant::Script, options)?;
-                // The temporary mapping/owner lives only through compilation.
-                runtime_image(&runtime)?.bytes(runtime.manifest.wasm_check)
-            })
-        }) {
+        match script_runtime_module_for(engine, id, options) {
             Ok(module) => return Ok((module, options)),
             Err(error) => { first.get_or_insert(error); }
         }

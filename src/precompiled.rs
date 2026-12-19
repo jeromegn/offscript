@@ -107,6 +107,9 @@ pub enum Profile {
     Default,
     /// Matches ordinary CLI runs (16 MiB initial guest heap, fuel disabled).
     Cli,
+    /// Matches CLI HTTP workers, including request deadline checks.
+    #[cfg(feature = "http")]
+    Http,
     /// Matches `browser_runtime_config()` (browser embedding).
     Browser,
 }
@@ -118,8 +121,13 @@ impl std::str::FromStr for Profile {
         match value.trim() {
             "default" => Ok(Self::Default),
             "cli" => Ok(Self::Cli),
+            #[cfg(feature = "http")]
+            "http" => Ok(Self::Http),
             "bowser" | "browser" => Ok(Self::Browser),
-            other => anyhow::bail!("unknown precompile config '{other}' (expected default|cli|browser)"),
+            other => {
+                let choices = if cfg!(feature = "http") { "default|cli|http|browser" } else { "default|cli|browser" };
+                anyhow::bail!("unknown precompile config '{other}' (expected {choices})")
+            }
         }
     }
 }
@@ -128,6 +136,12 @@ pub fn engine_profile(profile: Profile) -> Config {
     match profile {
         Profile::Default => crate::runtime_config(),
         Profile::Cli => cli_runtime_config(),
+        #[cfg(feature = "http")]
+        Profile::Http => {
+            let mut config = cli_runtime_config();
+            config.epoch_interruption(true);
+            config
+        }
         Profile::Browser => browser_runtime_config(),
     }
 }
@@ -155,6 +169,13 @@ impl RuntimeTarget {
     pub fn parse(spec: &str) -> Result<Self> {
         let trimmed = spec.trim();
         ensure!(!trimmed.is_empty(), "empty runtime target specification");
+        #[cfg(feature = "http")]
+        if trimmed == "http" {
+            return Ok(Self {
+                variant: crate::units::Variant::Script,
+                options: crate::http::guest::runtime_options(),
+            });
+        }
         let mut variant: Option<crate::units::Variant> = None;
         let mut options = crate::JavascriptOptions::default();
         for token in trimmed.split('+') {
@@ -201,6 +222,9 @@ impl RuntimeTarget {
 
     /// Canonical human-readable description matching `RuntimeTarget::parse`.
     pub fn describe(self) -> String {
+        if self.options.http_guest {
+            return "http".to_owned();
+        }
         let mut out = match self.variant {
             crate::units::Variant::Script => String::from("script"),
             crate::units::Variant::Browser => String::from("browser"),
@@ -744,6 +768,19 @@ mod tests {
         assert_eq!("bowser".parse::<Profile>().unwrap(), Profile::Browser);
         assert_eq!("browser".parse::<Profile>().unwrap(), Profile::Browser);
         assert!("unknown".parse::<Profile>().is_err());
+
+        #[cfg(feature = "http")]
+        {
+            let http = RuntimeTarget::parse("http").unwrap();
+            assert_eq!(http.describe(), "http");
+            assert!(http.options.http_guest);
+            assert_ne!(crate::units::option_bits(http.options),
+                crate::units::option_bits(Default::default()));
+            let profile = engine_profile("http".parse().unwrap());
+            let runtime = crate::http::prepared::engine_with_gc_heap(Some(CLI_INITIAL_HEAP)).unwrap();
+            assert_eq!(crate::units::engine_hash(&Engine::new(&profile).unwrap()),
+                crate::units::engine_hash(&runtime));
+        }
 
         // Profile::Default must match offscript::runtime_config() verbatim.
         let default_engine = Engine::new(&engine_profile(Profile::Default)).unwrap();

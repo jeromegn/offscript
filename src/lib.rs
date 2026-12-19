@@ -346,6 +346,10 @@ pub struct JavascriptOptions {
     /// Script runtimes only; off by default.
     #[serde(default)]
     pub node_compat: bool,
+    /// Link a Script runtime with the HTTP packet driver and request-owned
+    /// jobs. The HTTP host selects this when preparing its shared runtime.
+    #[serde(default)]
+    pub http_guest: bool,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -454,6 +458,7 @@ impl JavascriptOptions {
         web_linking: WebLinking::Names,
         web_assembly: None,
         node_compat: false,
+        http_guest: false,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -498,6 +503,7 @@ impl Default for JavascriptOptions {
         web_linking: WebLinking::Names,
         web_assembly: None,
         node_compat: false,
+        http_guest: false,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,

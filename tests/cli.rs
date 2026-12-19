@@ -292,6 +292,17 @@ fn checked_http_declarations_accept_an_async_handler_and_reject_bad_calls() {
 }
 
 #[cfg(feature = "http")]
+struct CliServer(std::process::Child);
+
+#[cfg(feature = "http")]
+impl Drop for CliServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(feature = "http")]
 #[test]
 fn serve_checked_typescript_and_precompiled_http_wasm() {
     use std::{
@@ -299,13 +310,6 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
         net::TcpStream,
         time::Duration,
     };
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let dir = Directory::new();
     fs::write(
         dir.0.join("http.ts"),
@@ -350,7 +354,7 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
         (&offscript, vec!["serve", "http.wasm"]),
         (&dir.0.join("http-app"), vec![]),
     ] {
-        let mut server = Server(
+        let mut server = CliServer(
             Command::new(program)
                 .current_dir(&dir.0)
                 .args(args)
@@ -2132,19 +2136,38 @@ fn cli_node_flag_enables_real_fs_and_outbound_fetch() {
     server.join().unwrap();
 }
 
+#[cfg(feature = "http")]
+fn http_send(address: &str, method: &str, path: &str, body: &str) -> std::net::TcpStream {
+    use std::time::Duration;
+    let timeout = Duration::from_secs(10);
+    let mut socket = std::net::TcpStream::connect_timeout(&address.parse().unwrap(), timeout).unwrap();
+    socket.set_read_timeout(Some(timeout)).unwrap();
+    socket.set_write_timeout(Some(timeout)).unwrap();
+    write!(
+        socket,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    socket
+}
+
+#[cfg(feature = "http")]
+fn http_receive(mut socket: std::net::TcpStream) -> String {
+    use std::io::Read;
+    let mut response = String::new();
+    socket.read_to_string(&mut response).unwrap();
+    let status = response.lines().next().unwrap_or_default().to_owned();
+    let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    format!("{status} {body}")
+}
+
 /// Starts `program args` as an HTTP server on a free port and returns each
-/// GET path's response (status line and body), then stops it.
+/// request's response (status line and body), then stops it.
 #[cfg(feature = "http")]
 fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str], requests: &[(&str, &str, &str)]) -> Vec<String> {
-    use std::io::{BufRead, BufReader, Read};
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let mut server = Server(
+    use std::io::{BufRead, BufReader};
+    let mut server = CliServer(
         Command::new(program)
             .current_dir(dir)
             .args(args)
@@ -2165,24 +2188,162 @@ fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str
         errors.push_str(&line);
     }
     let address = address.unwrap_or_else(|| panic!("{program:?} {args:?} did not start: {errors}"));
-    requests
-        .iter()
-        .map(|(method, path, body)| {
-            let mut socket = std::net::TcpStream::connect(&address).unwrap();
-            socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-            write!(
-                socket,
-                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            let mut response = String::new();
-            socket.read_to_string(&mut response).unwrap();
-            let status = response.lines().next().unwrap_or_default().to_owned();
-            let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-            format!("{status} {body}")
-        })
-        .collect()
+    requests.iter().map(|(method, path, body)| {
+        http_receive(http_send(&address, method, path, body))
+    }).collect()
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_promotes_live_handler_without_losing_closures_or_pending_requests() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let dir = Directory::new();
+    // In the module case the handler must observe a live count imported
+    // from another unit. Neither form can restart the app or lose the
+    // pending resolver, captured total or identity of the shared object.
+    let counter = r#"
+        const state = {};
+        let count = 0;
+        function increment() { count++; }
+    "#;
+    let handler = r#"
+        function makeHandler(alias) {
+            var total = 40, release;
+            return function handle(request) {
+                if (request.method === "POST") {
+                    return new Promise(function (resolve) { release = resolve; });
+                }
+                if (!release) return new Response("waiting");
+                total += request.method === "PUT" ? 7 : 1;
+                increment();
+                var text = count + ":" + total + ":" + (state === alias);
+                if (request.method === "PUT") release(new Response("released " + text));
+                return new Response(text);
+            };
+        }
+    "#;
+    fs::write(dir.0.join("app.js"), format!("{counter}{handler}serve(makeHandler(state));")).unwrap();
+    fs::write(dir.0.join("counter.mjs"), format!("{counter}export {{ state, count, increment }};")).unwrap();
+    fs::write(dir.0.join("app.mjs"), format!(r#"
+        import {{ state, count, increment }} from "./counter.mjs";
+        {handler}
+        export default {{ fetch: makeHandler(state) }};
+    "#)).unwrap();
+
+    for (entry, eager) in [("app.js", false), ("app.mjs", false), ("app.js", true)] {
+        let log = dir.0.join("server.log");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
+        command.current_dir(&dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_TIER_STATS", "1")
+            .env_remove("OFFSCRIPT_TIER_THRESHOLD")
+            .args(["serve", entry, "--listen", "127.0.0.1:0", "--workers", "1"])
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap());
+        if eager { command.args(["--link", "whole"]); }
+        let mut server = CliServer(command.spawn().unwrap());
+        let mut stderr = fs::File::open(&log).unwrap();
+        let mut trace = String::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let address = loop {
+            stderr.read_to_string(&mut trace).unwrap();
+            if let Some((addr, _)) = trace.lines()
+                .find_map(|line| line.strip_prefix("Listening on http://")?.split_once(' '))
+            {
+                break addr.to_owned();
+            }
+            assert!(server.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "{entry} failed to start (eager={eager}): {trace}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        assert!(!trace.contains("offscript-tier-http:") && !trace.contains("offscript-tier-up-install:"), "{trace}");
+        let held = http_send(&address, "POST", "/hold", "");
+        let request = |method| http_receive(http_send(&address, method, "/counter", ""));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut calls = 0;
+        let mut queued = None;
+        loop {
+            let result = request("GET");
+            // The two connections may be accepted in either order.
+            if calls != 0 || result != "HTTP/1.1 200 OK waiting" {
+                calls += 1;
+                assert_eq!(result, format!("HTTP/1.1 200 OK {calls}:{}:true", 40 + calls));
+            }
+            stderr.read_to_string(&mut trace).unwrap();
+            if calls == 12 {
+                let tier0 = trace.lines().filter_map(|line| line.strip_prefix("offscript-tier0: "))
+                    .any(|line| !line.starts_with("0 "));
+                assert_eq!(tier0, !eager, "{entry}: {trace}");
+                if eager {
+                    assert!(!trace.contains("offscript-tier-http:"), "{trace}");
+                    break;
+                }
+                let json = trace.lines().find_map(|line| line.strip_prefix("offscript-tier-http: "))
+                    .unwrap_or_else(|| panic!("{entry}: no automatic promotion: {trace}"));
+                let batch: serde_json::Value = serde_json::from_str(json).unwrap();
+                let units = batch["namespaces"].as_u64().unwrap();
+                let minimum = if entry.ends_with(".mjs") { 2 } else { 1 };
+                assert!(units >= minimum && batch["functions"].as_u64().unwrap() >= units, "{entry}: {trace}");
+                queued = Some(units);
+            }
+            // A compile alone does not replace any body. Wait until each
+            // automatically queued namespace has installed native code.
+            if let Some(units) = queued
+                && trace.matches("offscript-tier-up-install:").count() as u64 >= units
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{entry}: no live promotion after {calls} requests: {trace}");
+            if calls >= 12 || calls == 0 { std::thread::sleep(Duration::from_millis(10)); }
+        }
+        // Use a new method on the hot path and check both HTTP responses.
+        let expected = format!("{}:{}:true", calls + 1, 40 + calls + 7);
+        assert_eq!(request("PUT"), format!("HTTP/1.1 200 OK {expected}"));
+        assert_eq!(http_receive(held), format!("HTTP/1.1 200 OK released {expected}"));
+    }
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn tiered_http_methods_keep_class_context_and_live_imports() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("state.mjs"), "export let n = 0; export function tick() { n++; }").unwrap();
+    fs::write(dir.0.join("app.mjs"), r#"
+        import { n, tick } from "./state.mjs";
+        class Base {
+            constructor(value) { this.value = value; }
+            read() { return this.value; }
+        }
+        class Counter extends Base {
+            add(x) { return this.value + n + x; }
+            original() { return Counter; }
+            inherited() { return super.read(); }
+            write() { n = 0; }
+            dynamic() { return eval("this.value"); }
+        }
+        const Original = Counter;
+        const obj = new Counter(5);
+        Counter = null;
+        export default {
+            fetch() {
+                tick();
+                let rejected = false;
+                try { obj.write(); } catch (error) { rejected = error instanceof TypeError; }
+                const ok = rejected && obj.original() === Original && obj.inherited() === 5 &&
+                    obj.dynamic() === 5 && obj.add.name === "add" && obj.add.length === 1 &&
+                    obj.add.call({ value: 4 }, 3) === obj.add(2);
+                return new Response(ok ? String(obj.add(2)) : "bad class context");
+            }
+        };
+    "#).unwrap();
+    let responses = http_responses(&dir.0, std::path::Path::new(env!("CARGO_BIN_EXE_offscript")),
+        &["serve", "app.mjs", "--link", "runtime"], &[("GET", "/", ""); 128]);
+    for (i, response) in responses.iter().enumerate() {
+        assert_eq!(response, &format!("HTTP/1.1 200 OK {}", i + 8));
+    }
 }
 
 #[cfg(feature = "http")]

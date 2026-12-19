@@ -11,7 +11,7 @@
 # Environment knobs:
 #   OFFSCRIPT_RELEASE_FEATURES    Cargo features for both stages (default: http).
 #   OFFSCRIPT_PRECOMPILE_CONFIGS  Comma-separated runtime configs to embed:
-#                                 default, cli, browser (default: cli).
+#                                 default, cli, http, browser (default: cli,http).
 #   OFFSCRIPT_PRECOMPILE_TARGET   CPU baseline for embedded native code:
 #                                 baseline (x86-64-v2 on x86_64, base AArch64 on
 #                                 aarch64), x86-64-v2, x86-64-v3, or native
@@ -52,7 +52,7 @@ mv -f "$bootstrap.new" "$bootstrap"
 chmod 0755 "$bootstrap"
 
 export OFFSCRIPT_PRECOMPILE_BIN="$bootstrap"
-export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli}"
+export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli,http}"
 export OFFSCRIPT_PRECOMPILE_TARGET="${OFFSCRIPT_PRECOMPILE_TARGET:-baseline}"
 export OFFSCRIPT_PRECOMPILE_RUNTIMES="${OFFSCRIPT_PRECOMPILE_RUNTIMES:-script,script+host_fetch+node_compat}"
 

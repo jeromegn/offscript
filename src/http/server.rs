@@ -1782,6 +1782,25 @@ impl Drop for Server {
     }
 }
 pub async fn start(config: ServerConfig) -> Result<Server> {
+    start_inner(config, None).await
+}
+
+/// Start a source application against the shared HTTP runtime. Keep the
+/// prepared-module API for standalone executables and embedders unchanged.
+pub async fn start_tiered(
+    mut config: ServerConfig,
+    application: super::prepared::TieredApplication,
+) -> Result<Server> {
+    ensure!(config.prepared_module.is_none() && !config.count_allocations,
+        "a tiered application supplies its own uninstrumented module");
+    config.prepared_module = Some(application.shell.clone());
+    start_inner(config, Some(Arc::new(application))).await
+}
+
+async fn start_inner(
+    config: ServerConfig,
+    application: Option<Arc<super::prepared::TieredApplication>>,
+) -> Result<Server> {
     ensure!(
         config
             .native_heap_idle_after
@@ -1920,6 +1939,7 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
     for (index, receiver) in receivers.into_iter().enumerate() {
         let thread_hub = hub.clone();
         let module = module.clone();
+        let application = application.clone();
         let kind = config.engine;
         let timeout = config.timeout;
         let gc_target_percent = config.gc_target_percent;
@@ -1943,7 +1963,10 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
                 };
                 let entered = runtime.enter();
                 let trace_gc = std::env::var_os("OFFSCRIPT_HTTP_GC_TRACE").is_some();
-                let guest = Worker::new(kind, module.as_ref(), timeout, count_host_calls);
+                let guest = Worker::new(kind, module.as_ref(), application.as_deref(), timeout, count_host_calls);
+                // The store now owns its linked inputs. Release the shared
+                // startup image before entering the worker event loop.
+                drop(application);
                 let guest = match guest {
                     Ok(mut g) => {
                         if hub.memory_details.is_some()
@@ -2099,12 +2122,14 @@ impl Worker {
     fn new(
         kind: EngineKind,
         module: Option<&wasmtime::Module>,
+        application: Option<&super::prepared::TieredApplication>,
         timeout: Duration,
         count_host_calls: bool,
     ) -> Result<Self> {
         match kind {
-            EngineKind::Wasm => Ok(Self::Wasm(Box::new(Session::with_options(
+            EngineKind::Wasm => Ok(Self::Wasm(Box::new(Session::with_application(
                 module.unwrap(),
+                application,
                 timeout,
                 true,
                 count_host_calls,

@@ -3,7 +3,13 @@ use super::*;
 use std::sync::Arc;
 pub(super) mod visit;
 pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cached_tier_ups};
+#[cfg(feature = "http")]
+mod http;
 mod workers;
+#[cfg(feature = "http")]
+pub(crate) use workers::{http_install_failed, promote_http_program};
+#[cfg(feature = "http")]
+pub(crate) use http::prepare_http_program;
 pub use workers::{enable_background_tier_up_workers, poll_tier_up, finish_tier_up, settle_tier_up_compiles};
 pub(crate) use workers::enable_from_env;
 
@@ -25,8 +31,17 @@ pub struct TierUpTotals {
     pub mid_turn_installations: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Demand,
+    /// Failed speculative compiles return to the ordinary heat policy.
+    #[cfg(feature = "http")]
+    Http { disk_cache: bool },
+}
+
 struct Pending {
     heat: u64,
+    origin: Origin,
     ticket: TierUpTicket,
     program: Arc<crate::lazy::Program>,
     base: u32,
@@ -37,7 +52,7 @@ struct Pending {
     opened: u64,
     bytes: usize,
     opened_at: Option<std::time::Instant>,
-    /// A batch a previous run compiled (`tier_up_cache`): load, do not wait.
+    /// Try loading an indexed or exact batch. Clear on stale name dependencies.
     cached: bool,
 }
 
@@ -120,6 +135,8 @@ pub(super) struct Queue {
     deterministic: bool,
     acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
+    #[cfg(feature = "http")]
+    http_seeded: bool,
     totals: TierUpTotals,
     workers: Option<Box<workers::Workers>>,
     /// Per namespace base, built at its first request; `None` without a cache.
@@ -155,6 +172,8 @@ pub struct TierUpRequest {
     ids: Vec<u32>,
     batches: Vec<u32>,
     cache: Option<Arc<crate::units::tier_up_cache::Identity>>,
+    #[cfg(feature = "http")]
+    worker_cache: bool,
     cached: bool,
 }
 
@@ -230,12 +249,21 @@ impl TierUpRequest {
     }
 
     fn compile_on_worker(
-        &self,
+        &mut self,
         engine: &wasmtime::Engine,
         reclaim: Option<fn() -> bool>,
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         crate::load_timings::mark("tier worker start");
+        // HTTP has already selected the exact batch. Hash the namespace and
+        // probe by sorted IDs on the worker without reading the disk index on
+        // the request thread. On a stale hit, still store the fresh result.
+        #[cfg(feature = "http")]
+        if self.worker_cache && self.cache.is_none() {
+            self.cache = crate::units::tier_up_cache::Identity::new(
+                engine, self.variant, self.options, &self.request.program, self.request.id_base,
+            ).map(Arc::new);
+        }
         if let Some(hit) = self.load_cached(engine) { return Ok(hit); }
         let stats = tier_stats();
         let started = stats.then(thread_cpu_ms);
@@ -347,6 +375,8 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         stable_names: None,
         acknowledge,
         pending: Vec::new(),
+        #[cfg(feature = "http")]
+        http_seeded: false,
         totals: TierUpTotals::default(),
         workers: None,
         manual: None,
@@ -401,7 +431,16 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             .background.as_ref().unwrap().acknowledge));
     }
     let heat = tier_stats().then(|| read_u32(memory.data(&*caller), record as usize + 8)).transpose()?;
-    let replay = cached_batch(caller, memory, directory, base, program, batch)?;
+    // A hot crossing while an HTTP compile is in flight must not open the
+    // namespace's disk index on the request thread just to find a duplicate.
+    let duplicate = caller.data().offscript().dynamic.as_ref().unwrap()
+        .background.as_ref().unwrap().pending.iter()
+        .position(|pending| pending.base == base && pending.batches.contains(&batch));
+    let replay = if duplicate.is_none() {
+        cached_batch(caller, memory, directory, base, program, batch)?
+    } else {
+        None
+    };
     let state = caller
         .data_mut()
         .offscript_mut()
@@ -421,10 +460,6 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         .iter()
         .map(|pending| pending.batches.len())
         .sum();
-    let duplicate = queue
-        .pending
-        .iter()
-        .position(|pending| pending.base == base && pending.batches.contains(&batch));
     if duplicate.is_none() && tier_stats() {
         eprintln!("offscript-tier-hot: {}", serde_json::json!({
             "crossing":queue.crossings, "id":id-base, "batch":batch, "threshold":threshold,
@@ -436,6 +471,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     } else if let Some(batches) = replay.filter(|batches| total + batches.len() <= queue.limit) {
         queue.serial += 1;
         queue.pending.push(Pending {
+            origin: Origin::Demand,
             heat: u64::from(threshold),
             ticket: TierUpTicket { store: store_id, serial: queue.serial },
             program: program.clone(),
@@ -451,7 +487,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         if let Some(pending) = queue
             .pending
             .iter_mut()
-            .find(|pending| pending.base == base && !pending.cached && !pending.dispatched && !window.full(pending))
+            .find(|pending| pending.base == base && !pending.cached && pending.origin == Origin::Demand && !pending.dispatched && !window.full(pending))
         {
             pending.heat = pending.heat.saturating_add(u64::from(threshold));
             pending.batches.push(batch);
@@ -459,6 +495,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         } else {
             queue.serial += 1;
             queue.pending.push(Pending {
+                origin: Origin::Demand,
                 heat: u64::from(threshold),
                 ticket: TierUpTicket {
                     store: store_id,
@@ -731,6 +768,8 @@ fn take_requests<T: crate::embedding::Host>(
             ids,
             batches: pending.batches.clone(),
             cache: queue_caches.get(&pending.base).and_then(|index| index.as_ref()).map(|index| index.identity.clone()),
+            #[cfg(feature = "http")]
+            worker_cache: pending.origin == Origin::Http { disk_cache: true },
             cached: pending.cached,
             request: crate::lazy::LazyRequest {
                 compiled_construct_targets: call_feedback.values().flatten().filter(|s| s.construct && crate::call_feedback::constructs()).map(|s| s.target).filter(installed).collect(),
@@ -1074,6 +1113,151 @@ mod tests {
         let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
         assert_eq!(result.unwrap(), 0);
         (store, runtime)
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_promotes_once_without_replaying_or_replacing_live_state() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (mut store, _) = setup_base(Default::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        enable_background_tier_up_workers(&mut store, 64, 1, false, move |engine, wasm, full| {
+            assert!(full);
+            count.fetch_add(1, Ordering::Relaxed);
+            crate::units::script_module(engine, wasm, full)
+        }).unwrap();
+        // Existing closures and suspended generators must keep their original
+        // objects, scopes and register windows after native installation.
+        turn(&mut store, "bgOld = bgFactory(10); print(bgOld(1)); bgGeneratorOld = bgGenerator(30); print(bgGeneratorOld.next().value);");
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(promote_http_program(&mut store).unwrap(), 0);
+        let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert_eq!(queue.pending.len(), 1);
+        assert!(queue.pending[0].origin != Origin::Demand && queue.pending[0].batches.len() > 1);
+        assert_eq!(finish_tier_up(&mut store).unwrap(), 1);
+        turn(&mut store, "print(bgOld(3)); print(bgGeneratorOld.next().value); print(bgFactory(1)(4));");
+        assert_eq!(store.data().stdout, b"11\n30\n14\n31\n5\n");
+        assert_eq!(promote_http_program(&mut store).unwrap(), 0);
+        assert_eq!(finish_tier_up(&mut store).unwrap(), 0);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_worker_rejects_further_promotion_after_invalid_install() {
+        let (mut store, _) = setup_base(Default::default());
+        // Simulate a missing link entry after placement. Preserve the
+        // module layout expected by the unit's indexed GC cache metadata.
+        enable_background_tier_up_workers(&mut store, 64, 1, false, |engine, wasm, full| {
+            let mut bytes = wasm.to_vec();
+            let entry = b"offscript.dynamic.link";
+            let start = bytes.windows(entry.len()).position(|name| name == entry).unwrap();
+            bytes[start] = b'X';
+            crate::units::script_module(engine, &bytes, full)
+        }).unwrap();
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let unit = crate::embedding::compile_lazy_script_unit(
+            &mut store, "function httpInvalidInstall(x) { return x + 1; }", 1, &policy,
+        ).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        assert!(!http_install_failed(&store));
+        promote_http_program(&mut store).unwrap();
+        assert!(finish_tier_up(&mut store).is_err());
+        assert!(http_install_failed(&store));
+        assert!(promote_http_program(&mut store).is_err());
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_cache_uses_exact_batch_on_worker_and_recompiles_stale_names() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        let directory = cache_directory("http");
+        let compile = |store: &mut wasmtime::Store<crate::host::Host>| {
+            let mut requests = take_tier_up_requests(store).unwrap();
+            assert_eq!(requests.len(), 1);
+            let mut request = requests.pop().unwrap();
+            assert!(request.worker_cache && request.cache.is_none());
+            // A private disk cache exists only on the compiler thread.
+            let engine = store.engine().clone();
+            crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "http".into())));
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                result
+            }).unwrap()
+        };
+        for run in 0..3 {
+            let (mut store, _) = setup_base(Default::default());
+            enable_background_tier_up_workers(&mut store, 64, 1, false, crate::units::script_module).unwrap();
+            turn(&mut store, "print(bgPendingOnly(3));");
+            super::http::enqueue_program(&mut store).unwrap();
+            let mut compiled = compile(&mut store);
+            assert_eq!(compiled.cached, run != 0);
+            if run == 1 {
+                // Simulate a dependency that this Store cannot validate.
+                Arc::get_mut(&mut compiled.unit).unwrap().dependencies.push((u32::MAX, vec![65, 0]));
+                assert!(!install_tier_up(&mut store, compiled).unwrap());
+                compiled = compile(&mut store);
+                assert!(!compiled.cached);
+            }
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+            turn(&mut store, "print(bgPendingOnly(7));");
+            assert_eq!(store.data().stdout, b"6\n14\n");
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_oversized_program_keeps_heat_policy_and_flushes_at_turn_end() {
+        let (mut store, _) = setup_base(Default::default());
+        // Never exceed a host's batch allowance to prewarm cold code.
+        enable_background_tier_up_workers(&mut store, 1, 1, false, crate::units::script_module).unwrap();
+        assert_eq!(promote_http_program(&mut store).unwrap(), 0);
+        let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert!(queue.pending.is_empty());
+        assert!(!queue.workers.as_ref().unwrap().started());
+        turn(&mut store, "print(bgPendingOnly(3)); print(bgPendingOnly(7));");
+        promote_http_program(&mut store).unwrap();
+        let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert!(queue.workers.as_ref().unwrap().started());
+        finish_tier_up(&mut store).unwrap();
+        assert_eq!(store.data().stdout, b"6\n14\n");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_large_program_promotes_request_bodies_and_preserves_init_heat() {
+        let (mut store, _) = setup_base(Default::default());
+        enable_background_tier_up_workers(&mut store, 64, 1, false, crate::units::script_module).unwrap();
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let source: String = (0..70).map(|n| format!("function httpF{n}(x) {{ return x + {n}; }}\n")).collect();
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, &source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+
+        turn(&mut store, "print(httpF0(7));");
+        prepare_http_program(&mut store).unwrap();
+        turn(&mut store, "print(httpF1(7));");
+        assert_eq!(promote_http_program(&mut store).unwrap(), 0);
+        let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert!(queue.workers.as_ref().unwrap().http_heat.is_none());
+        assert_eq!(queue.pending.len(), 1);
+        assert!(queue.pending[0].origin != Origin::Demand);
+        assert_eq!(queue.pending[0].batches.len(), 1);
+        assert_eq!(finish_tier_up(&mut store).unwrap(), 1);
+
+        // The untouched function is still cold. The second call to the init
+        // helper must still trigger the ordinary two-entry threshold.
+        turn(&mut store, "print(httpF2(7)); print(httpF1(8));");
+        assert_eq!(finish_tier_up(&mut store).unwrap(), 0);
+        turn(&mut store, "print(httpF0(8));");
+        assert_eq!(finish_tier_up(&mut store).unwrap(), 1);
+        assert_eq!(store.data().stdout, b"7\n8\n9\n9\n8\n");
     }
 
     #[test]

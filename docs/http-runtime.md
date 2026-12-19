@@ -4,6 +4,58 @@ How `offscript serve`, `offscript compile --runtime http` executables and
 `offscript-http` move a request through the host and the guest. The code is in
 `src/http/{server,session,protocol}.rs` and the guest side in `src/http/web.js`.
 
+## Startup and promotion
+
+Run source directly with `offscript serve app.mjs`. The CLI prepares a shared
+HTTP runtime and a small entry module. Release builds embed native copies
+of both, compiled with epoch interruption enabled for request deadlines.
+An incompatible engine or missing package can build those artifacts locally.
+
+Classic scripts supply a Tier 0 entry and lazy function descriptions.
+For module applications the loader resolves a closed graph before starting
+workers. It shares source and resolved imports across workers, and keeps
+module instances, live bindings and JavaScript heaps local to each worker.
+Typed JSON and text import graphs use the whole-program path. TypeScript
+is checked first. Modules still require native entry code. Simple instance
+methods in module class declarations can start in Tier 0 while constructors,
+private fields and methods that access `super` keep their native context.
+
+On subsequent starts unchanged module units can come from the private cache.
+For classic scripts the compiler also looks up previously promoted batches
+on its background thread. Before installation the worker checks that their
+name references still match the running application. A mismatch triggers
+recompilation.
+
+Each worker runs initialization once. After the first incoming request
+dispatch, the compiler groups eligible functions within each module. A small
+app can promote all its bytecode functions together. For larger graphs, the
+worker compares call counts with a snapshot taken after initialization.
+The first batch is limited to 64 functions, 32 KiB of source spans and eight
+modules. Sampling is capped at 4,096 counters (16 KiB) across 256 modules
+per worker. The snapshot is released after the first successful request
+dispatch. Other functions can still promote when they become hot.
+
+Compiler workers produce native code in the background. The serving worker
+links completed batches into the live store at host callbacks or between
+guest calls. Future calls use the new entries. Captured variables, pending responses and existing
+objects stay in the same heap. No app initialization is replayed. A failed
+speculative compile leaves the original function available. If linking
+itself fails after changing a worker's store, that worker rejects further
+requests. Restart the server to replace it.
+
+- `offscript serve app.mjs --link runtime` requires the shared runtime.
+- `offscript serve app.mjs --link whole` compiles one module up front, allowing
+  direct calls and inlining across modules that live promotion cannot provide.
+- `offscript serve app.wasm` and standalone executables still use their
+  compiled application. The Rust `http::start` API retains its existing
+  behavior. Use `http::prepared::TieredApplication::from_path` and
+  `http::start_tiered` to opt into the CLI's source path from Rust.
+
+To inspect a run locally, set `OFFSCRIPT_TIER_STATS=1` and send requests.
+The `offscript-tier-http` line reports initial selection. Check
+`offscript-tier-up-install` for completed installations. Tracing affects
+timings, so leave it off when benchmarking.
+
 ## Workers
 
 Each worker is an OS thread with an 8 MiB stack. It runs its own

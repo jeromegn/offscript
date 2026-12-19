@@ -915,6 +915,93 @@ pub fn run_module_graph(wasm: &[u8], options: RunOptions, lazy: crate::lazy::Laz
     })().map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
+// Standalone scripts and HTTP workers use the same page shell. Only retry
+// when a cached record can be rejected before changing this Store.
+fn link_tiered_script(
+    store: &mut Store<Host>,
+    runtime: Instance,
+    unit: &crate::embedding::LazyScriptUnit,
+    module: &Module,
+    intl_parts: crate::intl_partition::Parts,
+    recompile: Option<&dyn Fn(&crate::embedding::LazyScriptUnit) -> Result<(crate::embedding::LazyScriptUnit, Module)>>,
+) -> Result<wasmtime::Func> {
+    // As in engines::note_intl_names, never overwrite an
+    // initialized buffer or discard a previously noted hint.
+    if intl_parts != 0
+        && let Some(base) = runtime.get_global(&mut *store, "global/fs_intl_base")
+        && let Some(hint) = base.get(&mut *store).i32().filter(|v| *v < 0)
+    {
+        base.set(&mut *store, wasmtime::Val::I32(hint & !i32::from(intl_parts)))?;
+    }
+    match crate::embedding::link_lazy_script_unit(&mut *store, unit, module) {
+        Ok(entry) => Ok(entry),
+        // Ordinary relocation rejection precedes Store changes.
+        // A retained name view damaged during linking can fail
+        // later: abort that Store rather than retry it in place.
+        Err(error) if unit.placed.is_some() && recompile.is_some() && unit.names_intact().is_ok() => {
+            crate::load_timings::note(&format!("cached script unit failed to link, compiling it: {error:#}"));
+            let (fresh, module) = recompile.unwrap()(unit)?;
+            crate::embedding::link_lazy_script_unit(&mut *store, &fresh, &module)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))
+        }
+        Err(error) => Err(wasmtime::format_err!("{error:#}")),
+    }
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn initialize_tiered_http(
+    application: &crate::http::prepared::TieredApplication,
+    epoch_deadline: u64,
+) -> Result<(Store<Host>, Instance)> {
+    use crate::http::prepared::TieredEntry;
+    let options = crate::http::guest::runtime_options();
+    let engine = application.runtime.engine();
+    let modules = matches!(&application.entry, TieredEntry::Modules(_));
+    let mut store = Store::new(engine, Host {
+        // Only a prepared module graph can resolve imports. A classic HTTP
+        // script must not fall through to the CLI's filesystem loader.
+        allow_module_load: (!modules).then_some(false),
+        module_lazy: modules.then(|| application.lazy.clone()),
+        ..Host::default()
+    });
+    configure_gc_heap(&mut store);
+    store.set_epoch_deadline(epoch_deadline);
+    let (runtime, shell) = crate::units::instantiate(
+        &mut store, &linker(engine)?, &application.runtime, &application.shell,
+    )?;
+    crate::shared_memory::enable(&mut store, &runtime)
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+    crate::dynamic::enable(&mut store, runtime, crate::units::Variant::Script, options)
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+    crate::dynamic::enable_from_env(&mut store, None)
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+    shell.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
+    match &application.entry {
+        TieredEntry::Script(unit, module) => {
+            let recompile = |unit: &crate::embedding::LazyScriptUnit| {
+                let text = &unit.program.scripts.first().context("cached script text")?.text;
+                crate::units::tier0_program_script_fresh(engine, text, options, &application.lazy)
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))
+            };
+            let entry = link_tiered_script(
+                &mut store, runtime, unit, module, application.intl_parts, Some(&recompile),
+            )?;
+            let failed = shell.get_typed_func::<Option<wasmtime::Func>, i32>(
+                &mut store, crate::units::PAGE_LINKED,
+            )?.call(&mut store, Some(entry))?;
+            ensure!(failed == 0, "HTTP startup failed: {}", String::from_utf8_lossy(&store.data().stdout));
+        }
+        TieredEntry::Modules(modules) => modules.evaluate(&mut store, runtime)?,
+    }
+    // PAGE_LINKED runs the initial microtask checkpoint. Do not run the
+    // standalone event loop (PAGE_FINISH): HTTP dispatch owns subsequent turns.
+    crate::placed_data::runtime_intact(&mut store, &runtime)
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+    crate::dynamic::prepare_http_program(&mut store)
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+    Ok((store, runtime))
+}
+
 fn run_module_preloaded(
     engine: &Engine, module: &Module, options: RunOptions,
     mut script: Option<(crate::embedding::LazyScriptUnit, Module)>,
@@ -1054,27 +1141,7 @@ fn run_module_preloaded(
                         ));
                     }
                     instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
-                    // As in engines::note_intl_names, never overwrite an
-                    // initialized buffer or discard a previously noted hint.
-                    if intl_parts != 0
-                        && let Some(base) = runtime.get_global(&mut store, "global/fs_intl_base")
-                        && let Some(hint) = base.get(&mut store).i32().filter(|v| *v < 0)
-                    {
-                        base.set(&mut store, wasmtime::Val::I32(hint & !i32::from(intl_parts)))?;
-                    }
-                    let entry = match crate::embedding::link_lazy_script_unit(&mut store, unit, module) {
-                        Ok(entry) => entry,
-                        // Ordinary relocation rejection precedes Store changes.
-                        // A retained name view damaged during linking can fail
-                        // later: abort that Store rather than retry it in place.
-                        Err(error) if unit.placed.is_some() && recompile.is_some() && unit.names_intact().is_ok() => {
-                            crate::load_timings::note(&format!("cached script unit failed to link, compiling it: {error:#}"));
-                            let (fresh, module) = recompile.unwrap()(unit)?;
-                            crate::embedding::link_lazy_script_unit(&mut store, &fresh, &module)
-                                .map_err(|error| wasmtime::format_err!("{error:#}"))?
-                        }
-                        Err(error) => return Err(wasmtime::format_err!("{error:#}")),
-                    };
+                    let entry = link_tiered_script(&mut store, runtime, unit, module, intl_parts, recompile)?;
                     // All stores now own their descriptors and linked guest data.
                     // Release the transport Wasm/data before guest allocations.
                     if page + 1 == pages { script = None; }

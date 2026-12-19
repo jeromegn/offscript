@@ -69,7 +69,7 @@ without JSPI stack switching.
 ### Install
 
 The CLI is a single executable. Release builds include the user-space HTTP
-server and precompiled runtimes for both standard JS/TS and `--node`.
+server and precompiled runtimes for scripts, `--node`, and HTTP workers.
 You can extract a build archive and put `offscript` on your PATH, or use the
 installer from this checkout. Keep the matching `.sha256` beside the archive.
 
@@ -171,9 +171,17 @@ export default {
 offscript serve hello.ts --listen 127.0.0.1:8000 --workers 4
 ```
 
-`serve` compiles the HTTP program before listening, then can optimize hot
-functions during requests. It runs in user space. The optional Linux
-`unikernel-vm` build is separate.
+`serve` runs in user space. Eligible source starts in the Tier 0 interpreter
+against the shared HTTP runtime. Workers use request activity to compile
+functions in the background and install them without restarting the app.
+Type checking, module loading and native-only code still take startup time.
+No training run, kernel module or separate build command is required.
+
+Use `--link whole` to compile the full program before listening for maximum
+cross-module optimization. Use `--link runtime` to require tiered startup.
+By default, unsupported inputs can fall back to whole-program compilation
+before any application code runs. See [HTTP startup](docs/http-runtime.md#startup-and-promotion)
+for details.
 
 `serve` (and `compile --runtime http`) accepts `.js`, `.mjs`, `.ts`, and `.mts`
 (or a module compiled with `compile --wasm --runtime http`) and resolves npm

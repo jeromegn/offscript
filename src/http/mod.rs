@@ -8,6 +8,7 @@ pub(crate) mod guest;
 pub mod memory_diagnostics;
 mod packet;
 pub mod prepared;
+pub(crate) mod tiered_modules;
 mod protocol;
 mod read_window;
 mod session;
@@ -20,4 +21,4 @@ pub use session::{Session, SessionMetrics};
 
 mod reference;
 mod server;
-pub use server::{EngineKind, Server, ServerConfig, start};
+pub use server::{EngineKind, Server, ServerConfig, start, start_tiered};

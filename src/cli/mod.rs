@@ -180,7 +180,7 @@ impl Options {
                     }
                 }
                 "--module" if command == "compile" || command == "run" => result.module = true,
-                "--link" if command == "compile" || command == "run" => {
+                "--link" if matches!(command, "compile" | "run" | "serve") => {
                     result.link_explicit = true;
                     result.link_runtime = match value()?.as_str() {
                         "whole" => false,
@@ -991,24 +991,57 @@ fn serve(_: Options) -> Result<()> {
 
 #[cfg(feature = "http")]
 fn serve(options: Options) -> Result<()> {
-    let wasm = {
-        let _tier2 = offscript::tier2::CompileScope::enter();
-        options.wasm()?
+    // A fallback is safe only during preparation. Once worker startup
+    // begins, rerunning a top-level initializer could repeat side effects.
+    let tiered = if options.is_wasm() || options.mode == Some(Mode::Native)
+        || (options.link_explicit && !options.link_runtime)
+    {
+        ensure!(!options.link_runtime, "--link runtime requires a source HTTP application");
+        None
+    } else {
+        let language = match options.language()? {
+            Language::Js => offscript::modules::Language::JavaScript,
+            Language::Ts => offscript::modules::Language::TypeScript,
+        };
+        let input = options.input.as_deref().context("missing HTTP input")?;
+        let prepared = offscript::http::prepared::TieredApplication::from_path(
+            input, language, options.is_module(), options.heap,
+        );
+        if options.link_runtime {
+            Some(prepared?.context("this application needs --link whole")?)
+        } else {
+            match prepared {
+                Ok(application) => application,
+                Err(error) => {
+                    if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+                        eprintln!("offscript: falling back to whole HTTP compilation: {error:#}");
+                    }
+                    None
+                }
+            }
+        }
     };
-    let engine = offscript::http::prepared::engine_with_gc_heap(Some(options.heap))?;
-    let module = wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    ensure!(
-        module
-            .exports()
-            .any(|e| e.name() == "offscript.http.dispatch"),
-        "expected an HTTP artifact; compile with --runtime http, or use run for a script"
-    );
+    let prepared_module = if tiered.is_some() {
+        None
+    } else {
+        let wasm = {
+            let _tier2 = offscript::tier2::CompileScope::enter();
+            options.wasm()?
+        };
+        let engine = offscript::http::prepared::engine_with_gc_heap(Some(options.heap))?;
+        let module = wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        ensure!(
+            module.exports().any(|e| e.name() == "offscript.http.dispatch"),
+            "expected an HTTP artifact; compile with --runtime http, or use run for a script"
+        );
+        Some(module)
+    };
     let config = offscript::http::ServerConfig {
         listen: options.listen,
         workers: options.workers,
         max_requests: options.max_requests,
         timeout: std::time::Duration::from_millis(options.timeout_ms),
-        prepared_module: Some(module),
+        prepared_module,
         metrics_endpoint: std::env::var("OFFSCRIPT_METRICS").as_deref() == Ok("1"),
         gc_target_percent: options.gc_target_percent,
         memory_details: options.memory_details,
@@ -1026,7 +1059,10 @@ fn serve(options: Options) -> Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let server = offscript::http::start(config).await?;
+            let server = match tiered {
+                Some(application) => offscript::http::start_tiered(config, application).await?,
+                None => offscript::http::start(config).await?,
+            };
             eprintln!(
                 "Listening on http://{} ({} worker(s))",
                 server.address, options.workers

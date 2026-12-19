@@ -281,6 +281,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
             serial: queue.serial,
         };
         queue.pending.push(Pending {
+            origin: Origin::Demand,
             ticket,
             program: program.clone(),
             base,

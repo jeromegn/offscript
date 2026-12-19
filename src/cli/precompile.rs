@@ -10,7 +10,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         match arg.as_str() {
             "--out" => out = Some(PathBuf::from(args.next().context("--out DIR")?)),
             "--config" => {
-                let raw = args.next().context("--config default|cli|browser")?;
+                let raw = args.next().context("--config default|cli|http|browser")?;
                 profile = raw.parse()?;
             }
             "--target" => {
@@ -59,6 +59,8 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let profile_label = match profile {
         offscript::Profile::Default => "default",
         offscript::Profile::Cli => "CLI",
+        #[cfg(feature = "http")]
+        offscript::Profile::Http => "HTTP",
         offscript::Profile::Browser => "browser",
     };
     let runtime_labels: Vec<String> = targets.iter().map(|t| t.describe()).collect();

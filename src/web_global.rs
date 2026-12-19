@@ -55,7 +55,8 @@ pub(crate) fn legacy_timers(variant: crate::units::Variant, _options: crate::Jav
     variant == crate::units::Variant::Test262
 }
 pub(crate) fn direct_timers(variant: crate::units::Variant, options: crate::JavascriptOptions) -> bool {
-    variant == crate::units::Variant::Test262 || timers(options, Some(variant))
+    // The HTTP prelude replaces setTimeout with a request-owned guest timer.
+    variant == crate::units::Variant::Test262 || (!options.http_guest && timers(options, Some(variant)))
 }
 
 pub(crate) fn global_events(options: crate::JavascriptOptions, variant: Option<crate::units::Variant>) -> bool {

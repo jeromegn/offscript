@@ -1,6 +1,6 @@
 //! Compile once, then move the checked module into an HTTP server.
-use anyhow::Result;
-use std::time::Instant;
+use anyhow::{Context, Result};
+use std::{path::Path, sync::Arc, time::Instant};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct CompilationMetrics {
@@ -14,6 +14,90 @@ pub struct CompiledApplication {
     pub module: wasmtime::Module,
     pub wasm: Vec<u8>,
     pub metrics: CompilationMetrics,
+}
+
+/// Code and read-only link inputs shared during worker startup. Each worker
+/// creates its own store and executes the application exactly once.
+pub struct TieredApplication {
+    pub(crate) runtime: wasmtime::Module,
+    pub(crate) shell: wasmtime::Module,
+    pub(crate) lazy: Arc<crate::lazy::LazyOptions>,
+    pub(crate) entry: TieredEntry,
+    pub(crate) intl_parts: crate::intl_partition::Parts,
+}
+
+pub(crate) enum TieredEntry {
+    Script(crate::embedding::LazyScriptUnit, wasmtime::Module),
+    Modules(Arc<super::tiered_modules::Modules>),
+}
+
+impl TieredApplication {
+    /// Prepare without running any user code. An unsupported graph can still
+    /// use the whole-program compiler at this point, before any side effects.
+    pub fn from_path(
+        path: &Path,
+        language: crate::modules::Language,
+        explicit_module: bool,
+        initial_heap: u64,
+    ) -> Result<Option<Self>> {
+        use super::tiered_modules::Modules;
+        use crate::modules::{self, Language};
+        anyhow::ensure!(
+            !explicit_module || language == Language::JavaScript,
+            "modules are JavaScript scripts for the HTTP runtime"
+        );
+        let mut lazy = crate::lazy::LazyOptions::from_env()?;
+        if lazy.tier_threshold == Some(0) {
+            return Ok(None);
+        }
+        lazy.tier_threshold.get_or_insert(64);
+        lazy.batch_bytes = 1;
+        let options = super::guest::runtime_options();
+        let engine = engine_with_gc_heap(Some(initial_heap))?;
+        let mut script = None;
+        let modules = if explicit_module {
+            Modules::from_entry(path)?
+        } else {
+            if language == Language::JavaScript {
+                let text = std::fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                if !modules::has_module_syntax(&text) {
+                    script = Some(text);
+                }
+            }
+            if script.is_some() {
+                None
+            } else if let Some((graph, _)) = modules::bundle_native_http(path, language)? {
+                Modules::from_graph(graph)?
+            } else {
+                script = Some(modules::bundle_file(path, language, true)?.javascript);
+                None
+            }
+        };
+        // The shared shell does not carry application-specific Intl hints.
+        // Inspect a script once before handing its buffer to the compiler.
+        let intl_parts = script.as_deref().map_or(0, |text| crate::engines::intl_names(&[text]));
+        let entry = if let Some(modules) = modules {
+            TieredEntry::Modules(Arc::new(modules))
+        } else if let Some(text) = script {
+            crate::script_sources::name_file(path);
+            let (unit, native, _) = crate::units::tier0_program_script(
+                &engine, text.into(), options, &lazy,
+            )?;
+            TieredEntry::Script(unit, native)
+        } else {
+            return Ok(None);
+        };
+        let shell = crate::units::tier0_program_shell(&engine, options)?;
+        let id = crate::units::runtime_id(&shell).context("HTTP shell has no runtime import")?;
+        let runtime = crate::units::http_runtime_module(&engine, &id)?;
+        anyhow::ensure!(
+            runtime.exports().any(|e| e.name() == "offscript.http.dispatch"),
+            "linked runtime lacks HTTP dispatch"
+        );
+        crate::preparation_memory::release();
+        Ok(Some(Self { runtime, shell, lazy: Arc::new(lazy), entry, intl_parts }))
+    }
 }
 
 /// The HTTP engine must enable epochs so request deadlines remain effective.

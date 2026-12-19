@@ -83,10 +83,13 @@ Use --wasm or an output name ending in .wasm to emit an Offscript module.
 const SERVE: &str = "\
 offscript serve INPUT [options]
 
-Compile and serve an HTTP program in user space, or load an HTTP .wasm module.
+Serve source or an HTTP .wasm module in user space. Eligible source starts
+in the interpreter and compiles in the background as requests arrive.
 
   offscript serve server.js --listen 127.0.0.1:8080
 
+  --link runtime          Require interpreter-first startup for source.
+  --link whole            Compile the program together before listening.
   --listen IP:PORT        Address to listen on (default 127.0.0.1:8000).
   --workers N             Worker threads (default 1).
   --timeout-ms N          Per-request time limit (default 30000).

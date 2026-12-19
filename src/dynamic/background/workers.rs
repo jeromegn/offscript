@@ -15,6 +15,11 @@ pub(super) struct Workers {
     deterministic: bool,
     pool: Option<Pool>,
     pub(super) reclaim: Option<fn() -> bool>,
+    #[cfg(feature = "http")]
+    pub(super) http_heat: Option<Box<[u32]>>,
+    // Linking may partially modify the live realm before a trap. Unlike
+    // compilation failures, installation errors require discarding it.
+    install_failed: bool,
 }
 
 struct Pool {
@@ -69,6 +74,9 @@ pub fn enable_background_tier_up_workers<T: crate::embedding::Host>(
         deterministic,
         pool: None,
         reclaim: None,
+        #[cfg(feature = "http")]
+        http_heat: None,
+        install_failed: false,
     }));
     Ok(())
 }
@@ -259,7 +267,7 @@ fn dispatch_to<T: crate::embedding::Host>(
     workers.start()?;
     let pool = workers.pool.as_mut().unwrap();
     // Snapshot only available slots; leave other namespaces coalescible.
-    for request in take_requests(store, workers.threads - pool.outstanding, finish)? {
+    for mut request in take_requests(store, workers.threads - pool.outstanding, finish)? {
         let done = pool.done.clone();
         let ready = pool.ready.clone();
         let engine = workers.engine.clone();
@@ -329,7 +337,36 @@ pub fn settle_tier_up_compiles<T: crate::embedding::Host>(
 pub fn poll_tier_up<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
 ) -> Result<usize> {
-    poll(store, false)
+    poll(store, Poll::Entry)
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn http_install_failed<T: crate::embedding::Host>(store: &wasmtime::Store<T>) -> bool {
+    store.data().offscript().dynamic.as_ref()
+        .and_then(|state| state.background.as_ref())
+        .and_then(|queue| queue.workers.as_ref())
+        .is_some_and(|workers| workers.install_failed)
+}
+
+/// HTTP boundaries close open batches immediately but never wait for a worker.
+/// The warm path does not touch guest memory, allocate or start a timer.
+#[cfg(feature = "http")]
+pub(crate) fn promote_http_program<T: crate::embedding::Host>(
+    store: &mut wasmtime::Store<T>,
+) -> Result<usize> {
+    let Some(state) = store.data().offscript().dynamic.as_ref() else { return Ok(0) };
+    if !state.options.optimize_function_tables { return Ok(0); }
+    let Some(queue) = &state.background else { return Ok(0) };
+    let Some(workers) = &queue.workers else { return Ok(0) };
+    ensure!(!workers.install_failed, "tier-up installation failed on this worker");
+    if !queue.http_seeded {
+        super::http::enqueue_program(store)?;
+    } else if queue.pending.is_empty()
+        && workers.pool.as_ref().is_none_or(|pool| pool.outstanding == 0)
+    {
+        return Ok(0);
+    }
+    poll(store, Poll::Http)
 }
 
 /// Finish pending managed work at the end of a turn. Waits for worker compiles,
@@ -337,13 +374,23 @@ pub fn poll_tier_up<T: crate::embedding::Host>(
 pub fn finish_tier_up<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
 ) -> Result<usize> {
-    poll(store, true)
+    poll(store, Poll::Finish)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Poll {
+    Entry,
+    #[cfg(feature = "http")]
+    Http,
+    Finish,
 }
 
 fn poll<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
-    finish: bool,
+    mode: Poll,
 ) -> Result<usize> {
+    let finish = mode == Poll::Finish;
+    let flush = mode != Poll::Entry;
     let Some(mut workers) = take_workers(store) else {
         return Ok(0);
     };
@@ -351,8 +398,9 @@ fn poll<T: crate::embedding::Host>(
         let mut installed = 0;
         loop {
             if let Some(pool) = &mut workers.pool {
-                let wait = finish || workers.deterministic;
+                let wait = finish || (mode == Poll::Entry && workers.deterministic);
                 if !wait && !pool.ready.load(Ordering::Acquire) {
+                    if flush { dispatch_to(store, &mut workers, true)?; }
                     break;
                 }
                 // Clear before draining: a concurrent producer can only leave
@@ -371,18 +419,26 @@ fn poll<T: crate::embedding::Host>(
                     pool.outstanding -= 1;
                     match result {
                         Ok(compiled) => {
-                            installed += usize::from(install_tier_up(store, compiled)?);
+                            let result = install_tier_up(store, compiled);
+                            if result.is_err() { workers.install_failed = true; }
+                            installed += usize::from(result?);
                         }
                         Err(error) => {
-                            cancel_tier_up(store, ticket);
-                            if crate::lazy::stats() {
+                            // One unsupported cold sibling must not permanently
+                            // suppress later heat-based promotion of the rest.
+                            let speculative = store.as_context().data().offscript().dynamic.as_ref()
+                                .and_then(|s| s.background.as_ref())
+                                .is_some_and(|q| q.pending.iter().any(|p| p.ticket == ticket && p.origin != Origin::Demand));
+                            if speculative { release_tier_up(store, ticket); }
+                            else { cancel_tier_up(store, ticket); }
+                            if crate::lazy::stats() || tier_stats() {
                                 eprintln!("offscript-tier-up: {error:#}");
                             }
                         }
                     }
                 }
             }
-            dispatch_to(store, &mut workers, finish)?;
+            dispatch_to(store, &mut workers, flush)?;
             if !finish
                 || workers
                     .pool

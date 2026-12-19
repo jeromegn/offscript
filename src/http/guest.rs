@@ -17,6 +17,21 @@ pub(crate) const PRELUDES: [&str; 8] = [
     include_str!("timers.js"),
 ];
 
+/// Keep the whole-program guest’s native web globals. The HTTP preludes
+/// supply request-bound fetch and streams instead of the CLI's optional
+/// JS facades. Timers resolve the guest's bindings even after promotion.
+pub(crate) fn runtime_options() -> crate::JavascriptOptions {
+    crate::JavascriptOptions {
+        http_guest: true,
+        web_streams: false,
+        web_headers: Some(false),
+        web_fetch: Some(false),
+        web_crypto: false,
+        web_compression: Some(false),
+        ..Default::default()
+    }
+}
+
 pub fn compile(source: &str) -> Result<crate::Artifact> {
     compile_inner(&[source])
 }
@@ -311,6 +326,16 @@ pub(crate) fn variant_http_source_eligible(source: &str, check_web_globals: bool
 }
 pub(super) use crate::ecmascript::raw;
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
+    install_driver(translator, false)
+}
+
+/// Keep the standard page entry recipe. The shared runtime starts its
+/// driver in fs_runtime_start, before the prelude and any application code.
+pub(crate) fn install_linked(translator: &mut WasmTranslator) -> Result<()> {
+    install_driver(translator, true)
+}
+
+fn install_driver(translator: &mut WasmTranslator, linked: bool) -> Result<()> {
     let m = &mut translator.module;
     m.add_type(
         "$fs_http_bytes",
@@ -618,18 +643,19 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         W::call("$declare_variable"),
     ]);
     m.add_function(setup);
-    // Install before hoisted script declarations, including the replacement Promise.
-    // HTTP is driven by explicit events; the CLI's poll loop and exception logger
-    // are inappropriate here (the latter also masks the original exception).
-    m.get_function_mut("outer_init")
-        .context("HTTP initialization")?
-        .set_body(vec![
-            W::call("$install_globals"),
-            W::call("$fs_http_install"),
-            W::call("$init"),
-            W::i32_const(0),
-        ]);
-    let m = &mut translator.module;
+    if !linked {
+        // Install before hoisted script declarations, including the replacement Promise.
+        // HTTP is driven by explicit events; the CLI's poll loop and exception logger
+        // are inappropriate here (the latter also masks the original exception).
+        m.get_function_mut("outer_init")
+            .context("HTTP initialization")?
+            .set_body(vec![
+                W::call("$install_globals"),
+                W::call("$fs_http_install"),
+                W::call("$init"),
+                W::i32_const(0),
+            ]);
+    }
     raw(
         m,
         "fs_http_read_u32",

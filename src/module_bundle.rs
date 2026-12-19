@@ -863,6 +863,16 @@ fn compile_whole_http(
     needs: Needs,
     base: &str,
 ) -> Result<crate::Artifact> {
+    prepare_http_entry(&mut modules, &mut table, &needs)?;
+    compile_whole(modules, table, needs, base, crate::JavascriptOptions::default(), true, None)
+}
+
+#[cfg(feature = "http")]
+fn prepare_http_entry(
+    modules: &mut Vec<Module>,
+    table: &mut BTreeMap<String, String>,
+    needs: &Needs,
+) -> Result<()> {
     // HTTP dispatch has no async iteration driver (src/http/guest.rs).
     if let Some((name, form)) = &needs.async_iteration_in {
         match *form {
@@ -877,7 +887,36 @@ fn compile_whole_http(
         table.insert(format!("{HTTP_ENTRY}\0{entry}\00"), entry);
         modules.insert(0, Module { key: HTTP_ENTRY.to_owned(), source });
     }
-    compile_whole(modules, table, needs, base, crate::JavascriptOptions::default(), true, None)
+    Ok(())
+}
+
+#[cfg(feature = "http")]
+impl crate::http::tiered_modules::Modules {
+    /// Read and validate the same closed graph as the whole HTTP compiler.
+    /// Keep its keys, source and edges for the runtime module loader.
+    pub(crate) fn from_entry(entry: &Path) -> Result<Option<Self>> {
+        let (modules, table, needs, paths) = graph(entry, true, Needs::default(), false)?;
+        let base = paths.first().and_then(|path| path.parent()).map(|dir| format!("{}/", dir.display())).unwrap_or_default();
+        Self::from_bundle(modules, table, needs, base)
+    }
+
+    pub(crate) fn from_graph(graph: Graph) -> Result<Option<Self>> {
+        let (modules, table, needs, base) = graph.prepare(true, crate::WebLinking::Names, false)?;
+        Self::from_bundle(modules, table, needs, base)
+    }
+
+    fn from_bundle(
+        mut modules: Vec<Module>,
+        mut table: BTreeMap<String, String>,
+        needs: Needs,
+        base: String,
+    ) -> Result<Option<Self>> {
+        ensure!(!modules.is_empty(), "empty HTTP module graph");
+        prepare_http_entry(&mut modules, &mut table, &needs)?;
+        Self::new(
+            modules[0].key.clone(), modules.into_iter().map(|m| (m.key, m.source)), table, base, needs.meta,
+        )
+    }
 }
 
 /// A module graph already in memory (the TypeScript emitter's), entry

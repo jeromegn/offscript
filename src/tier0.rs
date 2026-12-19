@@ -3705,8 +3705,8 @@ pub(crate) fn eval_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scop
 }
 
 /// Native eval roots retain independent interpreted function trees. Each
-/// tree is admitted completely; native ancestors and class contexts are never
-/// partially deferred. An unsupported sibling cannot force eager compilation.
+/// tree is admitted completely. Module class declarations can also retain
+/// native setup while independent, context-free instance methods use tier 0.
 pub(crate) fn eval_tree_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic::Scoping, catalog: &crate::function_catalog::FunctionCatalog) -> Option<Vec<EvalBody>> {
     use oxc_ast_visit::Visit;
     use crate::function_catalog::Kind;
@@ -3730,7 +3730,38 @@ pub(crate) fn eval_tree_bodies<'a>(program: &Program<'a>, scopes: &oxc_semantic:
         blocked: &'s [bool],
     }
     impl<'a> Visit<'a> for Roots<'_> {
-        fn visit_class(&mut self, _: &Class<'a>) {}
+        fn visit_class(&mut self, class: &Class<'a>) {
+            // Keep class construction, inheritance and key evaluation native.
+            // A method-only declaration has no field hooks or private environment.
+            let catalog = self.collect.catalog;
+            if !catalog.module_code || class.r#type != ClassType::ClassDeclaration
+                || !class.decorators.is_empty()
+                || class.body.body.iter().any(|element| !matches!(element,
+                    ClassElement::MethodDefinition(method) if method.decorators.is_empty()
+                        && !method.computed && matches!(method.key, PropertyKey::StaticIdentifier(_))))
+            {
+                return;
+            }
+            for element in &class.body.body {
+                let ClassElement::MethodDefinition(method) = element else { continue };
+                if method.r#static || method.kind != MethodDefinitionKind::Method { continue; }
+                let owner = catalog.scopes[method.value.scope_id.get().unwrap().index()].function as usize;
+                let f = &catalog.functions[owner];
+                // Only leaf methods. The ordinary root checks reject super,
+                // async and dynamic scope, and the module linker retains trees
+                // writing imports. Nested closures keep their native owner.
+                if f.kind != Kind::Method || !f.strict || !f.simple_parameters || f.new_target
+                    || catalog.functions.get(owner + 1).is_some_and(|next| next.start.byte < f.end.byte)
+                {
+                    continue;
+                }
+                let start = self.collect.bodies.len();
+                self.visit_function(&method.value, method.kind.scope_flags());
+                if self.collect.bodies.get(start).is_some_and(|b| b.body.needs_creations()) {
+                    self.collect.bodies.truncate(start);
+                }
+            }
+        }
         fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
             let owner = self.collect.catalog.scopes[function.scope_id.get().unwrap().index()].function;
             if self.collect.catalog.functions[owner as usize].parent != Some(0) || self.blocked[owner as usize] { return; }

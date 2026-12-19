@@ -37,7 +37,16 @@ struct BulkTransfer {
     head: Global,
     count: Global,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Tiering {
+    Whole,
+    WaitingForRequest,
+    Running,
+    Damaged,
+}
+
 pub struct Session {
+    tiering: Tiering,
     instance: wasmtime::Instance,
     store: Store<crate::host::Host>,
     memory: Memory,
@@ -179,10 +188,21 @@ impl Session {
         bulk_enabled: bool,
         count_host_calls: bool,
     ) -> Result<Self> {
+        Self::with_application(module, None, timeout, bulk_enabled, count_host_calls)
+    }
+
+    pub(crate) fn with_application(
+        module: &Module,
+        application: Option<&super::prepared::TieredApplication>,
+        timeout: std::time::Duration,
+        bulk_enabled: bool,
+        count_host_calls: bool,
+    ) -> Result<Self> {
         let epoch_ticks = (timeout.as_millis() / 10).max(1) as u64;
-        let (mut store, instance) =
-            crate::host::initialize_with_deadline(module.engine(), module, false, epoch_ticks)
-                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let (mut store, instance) = match application {
+            Some(app) => crate::host::initialize_tiered_http(app, epoch_ticks),
+            None => crate::host::initialize_with_deadline(module.engine(), module, false, epoch_ticks),
+        }.map_err(|e| anyhow::anyhow!("{e:#}"))?;
         flush_logs(&mut store);
         let ready = instance
             .get_typed_func::<(), i32>(&mut store, "offscript.http.ready")
@@ -258,44 +278,24 @@ impl Session {
             .context("HTTP copy counter")?;
         let allocation_counter = instance.get_global(&mut store, "offscript.allocations");
         let number_counter = instance.get_global(&mut store, "offscript.number_allocations");
-        let allocation_sites = module
-            .exports()
-            .filter(|e| e.name().starts_with("offscript.allocsite|"))
-            .map(|e| {
-                (
-                    e.name().to_owned(),
-                    instance.get_global(&mut store, e.name()).unwrap(),
-                )
-            })
-            .collect();
+        let mut allocation_sites = Vec::new();
+        let mut allocation_factory_calls = Vec::new();
         let mut allocation_type_names = std::collections::BTreeMap::<u32, Vec<String>>::new();
-        let allocation_factory_calls = module
-            .exports()
-            .filter(|e| e.name().starts_with("offscript.factorycall|"))
-            .map(|e| {
-                (
-                    e.name().to_owned(),
-                    instance.get_global(&mut store, e.name()).unwrap(),
-                )
-            })
-            .collect();
-        for export in module
-            .exports()
-            .filter(|e| e.name().starts_with("offscript.alloctype|"))
-        {
-            let ty = instance
-                .get_global(&mut store, export.name())
-                .unwrap()
-                .ty(&store);
-            let id = store
-                .gc_heap_type_id(ty.content().as_ref().unwrap().heap_type())
-                .unwrap();
-            allocation_type_names.entry(id).or_default().push(
-                export
-                    .name()
-                    .trim_start_matches("offscript.alloctype|")
-                    .into(),
-            );
+        // Only whole modules support allocation instrumentation. Do not
+        // enumerate the thousands of linked runtime exports on each worker.
+        if application.is_none() {
+            for export in module.exports() {
+                let name = export.name();
+                if name.starts_with("offscript.allocsite|") {
+                    allocation_sites.push((name.to_owned(), instance.get_global(&mut store, name).unwrap()));
+                } else if name.starts_with("offscript.factorycall|") {
+                    allocation_factory_calls.push((name.to_owned(), instance.get_global(&mut store, name).unwrap()));
+                } else if let Some(label) = name.strip_prefix("offscript.alloctype|") {
+                    let ty = instance.get_global(&mut store, name).unwrap().ty(&store);
+                    let id = store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+                    allocation_type_names.entry(id).or_default().push(label.into());
+                }
+            }
         }
         if std::env::var_os("OFFSCRIPT_HTTP_GC_CENSUS").is_some() {
             eprintln!(
@@ -313,6 +313,7 @@ impl Session {
             });
         }
         Ok(Self {
+            tiering: if application.is_some() { Tiering::WaitingForRequest } else { Tiering::Whole },
             instance,
             store,
             memory,
@@ -361,7 +362,7 @@ impl Session {
                 Dispatched::Commands(packets) => packets,
                 Dispatched::Complete(_) => unreachable!("no fast response requested"),
             });
-        self.finish(result)
+        self.finish(result, packet.kind == 1)
     }
     /// Dispatch an incoming request framed straight from the transport's
     /// head. With `fast`, a lone complete response is decoded directly into
@@ -386,9 +387,9 @@ impl Session {
         }
         let result =
             self.dispatch_encoded(if separate_body { body } else { &[] }, fast.then_some(id));
-        self.finish(result)
+        self.finish(result, true)
     }
-    fn finish<T>(&mut self, result: Result<T>) -> Result<T> {
+    fn finish<T>(&mut self, result: Result<T>, request: bool) -> Result<T> {
         // Both guest and temporary host roots must end at this boundary, even
         // after a trap or malformed output. Keeping them in Store's default
         // root scope would retain every request's buffers indefinitely. The
@@ -418,9 +419,35 @@ impl Session {
         if let Some(counter) = self.number_counter {
             self.metrics.number_allocations = counter.get(&mut self.store).i64().unwrap() as u64;
         }
+        if self.tiering != Tiering::Whole {
+            if let Err(error) = crate::placed_data::intact(&mut self.store, self.memory) {
+                // A truncated mapped script cannot be retried on this worker.
+                // Reject the cancellation packet and future dispatches too.
+                self.tiering = Tiering::Damaged;
+                return Err(error);
+            }
+            // An install may also have trapped mid-turn at a dynamic
+            // compilation callback. Ordinary request traps remain recoverable.
+            if result.is_err() && crate::dynamic::http_install_failed(&self.store) {
+                self.tiering = Tiering::Damaged;
+                return result;
+            }
+            // Startup sends a synthetic timer packet. Let the first real
+            // request run before we queue optimization. Between turns the
+            // guest stack and packet roots are clear, even for a pending
+            // async response. Only future calls use newly installed code.
+            if result.is_ok() && (request || self.tiering == Tiering::Running) {
+                self.tiering = Tiering::Running;
+                if let Err(error) = crate::dynamic::promote_http_program(&mut self.store) {
+                    self.tiering = Tiering::Damaged;
+                    return Err(error);
+                }
+            }
+        }
         result
     }
     fn dispatch_encoded(&mut self, body: &[u8], fast: Option<u32>) -> Result<Dispatched> {
+        ensure!(self.tiering != Tiering::Damaged, "HTTP worker cannot resume after a failed link or damaged script");
         let bytes = &self.input_packet;
         let input_length = bytes.len() + body.len();
         let mut scope = RootScope::new(&mut self.store);

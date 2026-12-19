@@ -211,15 +211,21 @@ fn embed_runtimes(identity: &str) {
     };
     for config in configs {
         assert!(
-            matches!(config, "default" | "cli" | "browser" | "bowser"),
-            "unknown embedded config: {config} (expected default, cli, or browser)"
+            matches!(config, "default" | "cli" | "browser" | "bowser" | "http"),
+            "unknown embedded config: {config} (expected default, cli, http, or browser)"
         );
         let mut cmd = std::process::Command::new(&producer);
         cmd.args(["precompile", "--out"])
             .arg(&output)
             .args(["--config", config, "--target", &target]);
-        for runtime in &runtimes {
-            cmd.args(["--runtime", runtime]);
+        // The HTTP worker needs epoch interruption and its own web
+        // bindings. Do not compile every CLI runtime for both engines.
+        if config == "http" {
+            cmd.args(["--runtime", "http"]);
+        } else {
+            for runtime in &runtimes {
+                cmd.args(["--runtime", runtime]);
+            }
         }
         let status = cmd
             .env("OFFSCRIPT_CACHE_DIR", &cache)
