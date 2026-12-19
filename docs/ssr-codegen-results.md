@@ -1,18 +1,19 @@
 # CatalogPage performance with the paired compiler and runtime
 
-The default linked VM delivered **62,743 requests/s**
-(+79.8%) and the whole-program VM
-delivered **71,818 requests/s** (+42.8%).
-The whole-program median was 3.8% above the
-[archived Node 26 result](benchmarks.md#1-http-server--real-web-applications)
-of 69,169 requests/s. Only Offscript ran here. The archived copy returned
+The default linked VM delivered **61,601 requests/s**
+(+77.2%) and the whole-program VM
+delivered **73,809 requests/s** (+46.7%).
+The whole-program median was 6.7% above the
+[archived Node 26.13 result](benchmarks.md#1-http-server--real-web-applications)
+of 69,169 requests/s. The default linked VM was 10.9% below it.
+Only Offscript ran here. The archived copy returned
 3,487 bytes and the [current app](../bench/ssr/app.mjs) returns 3,489.
 The comparison between the two Offscript builds uses identical inputs.
 
 ## Four workers, 128 concurrent requests
 
 The starting pair was Offscript `0372c55ae` and Wasmtime `287ad7f290`.
-The measured pair was Offscript `9a099bed6` and Wasmtime `ecf5ed80d1`,
+The final pair was Offscript `024cfa393` and Wasmtime `80a27fa2cd`,
 both on `t3/ssr-codegen-integration`. The [app dependencies](../bench/ssr/package.json)
 are Hono 4.13.24, Zod 3.25.76, Preact 10.29.8 and preact-render-to-string
 6.8.3. The compiler optimizations apply to
@@ -24,12 +25,12 @@ Lower p99 and instruction counts are better.
 
 | Server | Requests/s | Change | p99 ms | Instructions/request | PSS MiB |
 |---|---:|---:|---:|---:|---:|
-| Default linked VM | 34,894 → 62,743 | +79.8% | 7.155 → 3.915 | 1,832,901 → 966,961 | 201.9 → 180.7 |
-| Whole-program VM | 50,281 → 71,818 | +42.8% | 4.930 → 3.411 | 1,233,661 → 819,530 | 105.9 → 101.4 |
-| Host | 43,544 → 64,249 | +47.5% | 5.287 → 3.535 | 1,385,038 → 928,516 | 157.4 → 158.7 |
+| Default linked VM | 34,772 → 61,601 | +77.2% | 7.177 → 3.986 | 1,834,008 → 982,742 | 204.2 → 179.5 |
+| Whole-program VM | 50,328 → 73,809 | +46.7% | 4.921 → 3.281 | 1,233,700 → 817,209 | 106.9 → 103.9 |
+| Host | 43,630 → 64,118 | +47.0% | 5.290 → 3.546 | 1,385,025 → 925,363 | 159.5 → 156.4 |
 
-The whole-program range was 71,559–72,029 requests/s. The
-linked VM range was 62,391–63,149. Each server ran on CPUs
+The whole-program range was 73,175–74,166 requests/s. The
+linked VM range was 61,190–62,068. Each server ran on CPUs
 12–15. Three `http-bench` clients on 6–7, 8–9 and 10–11 used 43, 43 and
 42 concurrent connections to `/ssr?category=compute`. The order was
 baseline, candidate, candidate, baseline. Each start had two seconds of
@@ -38,6 +39,13 @@ and takes the largest client p99. Process user instructions include the
 small amount of untimed client setup traffic. The servers used separate
 native caches. All six routes passed status, application header and exact
 body checks before timing.
+
+Both sides started with populated native caches in the table. In a
+separate first launch of the final build with an empty cache, the three
+intervals gave a median PSS of 153.3 MiB in the whole VM, 188.8 MiB in
+the linked VM and 158.3 MiB on the host. Restarting with those caches
+gave 102.2, 178.3 and 156.4 MiB respectively. This measures server
+residency after compilation and warmup, excluding the compilation peak.
 
 ## Isolated rendering
 
@@ -50,15 +58,48 @@ seven for 4 and 96 products. The small and large counts were 1,000 and
 
 | Products | Instructions | Cycles | Cycle change | Time µs | GC allocation bytes |
 |---:|---:|---:|---:|---:|---:|
-| 4 | 410,892 → 255,772 | 115,984 → 67,403 | −41.9% | 22.0 → 12.8 | 27,792 → 26,800 |
-| 12 | 1,083,788 → 684,350 | 309,567 → 177,838 | −42.6% | 58.3 → 33.7 | 74,344 → 71,928 |
-| 96 | 8,542,077 → 5,229,449 | 2,316,166 → 1,312,273 | −43.3% | 444.8 → 254.9 | 564,280 → 545,624 |
+| 4 | 410,898 → 257,711 | 117,056 → 66,974 | −42.8% | 22.1 → 12.7 | 27,792 → 26,752 |
+| 12 | 1,083,792 → 679,680 | 307,783 → 174,130 | −43.4% | 58.0 → 33.0 | 74,344 → 71,752 |
+| 96 | 8,542,065 → 5,201,144 | 2,353,053 → 1,326,285 | −43.6% | 448.3 → 254.7 | 564,280 → 544,184 |
 
 For the 4,000-render workload, Wasm size changed from 3,851,098 to
-3,899,589 bytes (+1.3%). GC allocation traffic measures bytes occupied
+3,900,101 bytes (+1.3%). GC allocation traffic measures bytes occupied
 and reclaimed during the run. Resident memory is measured separately.
 
-## Varying the response size
+## Regression checks on the final pair
+
+The six Zoo workloads used 2.1–5.4% fewer instructions. Scores rose
+0.4–9.0%, Wasm size grew 0.5–0.7% and compile time changed by
+−1.0% to +2.8% including the minimal module. A first inlining limit
+had penalized indirectly called loops. Restoring their original inlining
+budget brought the affected workload back within the gate.
+
+Across the final verification runs, 1,038 library checks passed, along with
+2,186 JavaScript cases across two compiler modes, 600 engine cases,
+64 HTTP cases, 26 module cases and 45 CLI cases. The SPSC test ran
+separately on two physical cores.
+The JavaScript and integration suites used `cde929f1e`. A concurrent
+VM build was disabling the process-wide WAT diagnostic used by a
+typed-array allocation test. After `024cfa393` left that preference to
+the host, the complete library rerun passed. The CLI already selects
+binary-only output for VM invocations. The final measurements, eval and
+GC stress checks use the rebuilt CLI and guest.
+
+The library and integration targets marked 71 cases ignored. Cranelift
+passed 207 tests. Test262 and competing runtimes were excluded from this run.
+The default runtime and VM passed the eval checks with and without
+`--no-eval-tier0`. The linked and whole builds each rendered 4,000 pages
+at each of 2 and 16 MiB of GC heap under GC verification. The standalone
+HTTP server still has no dynamic compiler.
+
+## Additional measurements during development
+
+The response-size, cold-start, heap-pressure and sustained-load measurements
+below used Offscript `9a099bed6` and Wasmtime `ecf5ed80d1`, before the final
+correctness fixes and the adjustment to loop inlining. The 128-connection workload
+reached 62,743 requests/s in the linked VM and 71,818 in the whole VM.
+
+### Varying the response size
 
 A separate run on CPUs 4–7 used the same four VM workers. The linked VM
 had 64 concurrent requests and the whole VM had 128. Each cell is the
@@ -73,7 +114,7 @@ median of six intervals. Compare each row against its own baseline.
 | Whole | Compute, 12 products | 3,489 | 49,952 → 71,310 | +42.8% | 4.82 → 3.46 |
 | Whole | All 24 products | 6,705 | 29,798 → 44,820 | +50.4% | 8.34 → 5.54 |
 
-## Cold starts and memory
+### Cold starts and memory
 
 Four alternating pairs on CPU 3 ran 4,000 renders from a new cache and
 then from a new process using that cache. Cold elapsed time includes
@@ -150,7 +191,7 @@ p99 rose from 3.11 to 3.95 ms. These additional runs used the same
 runtime sources before the regression fixture and documentation were added.
 The low-concurrency run overlapped a build on disjoint CPUs.
 
-A repeat with the measured CLI and reversed order confirmed the fixed-route
+A repeat with the development CLI and reversed order confirmed the fixed-route
 slowdown at concurrency 128. Throughput fell from 205,823 to 201,531
 requests/s, with p99 increasing from 3.25 to 3.82 ms. Instructions per
 request fell from 131,742 to 111,856. At concurrency 32, throughput fell
@@ -185,8 +226,9 @@ hooks, property mutation, exceptions and moving GC.
 
 ## Reproduction
 
-Use sibling checkouts named `offscript` and `wasmtime` and the revisions
-above. The local workspace overrides the git dependency with that sibling.
+Use sibling checkouts named `offscript` and `wasmtime` and the starting
+and final pairs listed in the four-worker section. The local workspace
+overrides the git dependency with that sibling.
 Build the CLI and guest together. The VM cache format is version 11 and
 the engine serialization changed. Use separate cache directories for the
 two builds. Earlier native artifacts need recompilation. A mismatched
