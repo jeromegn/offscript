@@ -89,6 +89,14 @@ state is limited to admission (`in_flight`, a compare-and-swap counter bounded
 by `--max-requests`) and the stop flag. `/__offscript/metrics` and the memory
 report sum the shards and keep the same JSON keys.
 
+### Request failures
+
+If a Wasm trap interrupts dispatch before a response begins, the client
+gets a plain `500 Internal Server Error`. Each worker logs at most one
+dispatch failure per second to stderr. Set `OFFSCRIPT_WASM_BACKTRACE=1` to
+include engine details in those logs. Application exceptions and explicit
+`Response` objects follow the handler's usual error and response paths.
+
 ## In-place fast path
 
 A request whose body is already complete (no body, or a known length of at most
