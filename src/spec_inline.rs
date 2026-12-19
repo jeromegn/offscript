@@ -195,6 +195,32 @@ enum SVal {
     PairNull,
 }
 
+/// Use the caller's argument representation inside a guarded leaf. Preserve
+/// evaluation of the underlying expression, including every bail-out check.
+/// In particular, testing a Number need not allocate a Number box first.
+fn primitive_test(value: SVal, predicate: &str, expected: Option<i32>) -> Result<Vec<W>, SVal> {
+    // The three non-null primitive tags from fs_typeof_kind.
+    let kind = match &value {
+        SVal::Bool(_) => 2,
+        SVal::Num(_) => 3,
+        SVal::Any(code) if matches!(code.as_slice(), [W::GlobalGet(g)] if g.starts_with("$fs_constant_string_")) => 4,
+        _ => return Err(value),
+    };
+    let answer = match predicate {
+        "$fs_typeof_is" | "$fs_local_typeof_is" => expected == Some(kind),
+        "$is_boolean" => kind == 2,
+        "$is_string" | "$fs_local_is_string" => kind == 4,
+        "$fs_loose_nullish" | "$fs_local_loose_nullish" | "$is_null" | "$is_null_or_undefined"
+        | "$fs_typeof_is_function" | "$fs_local_typeof_is_function"
+        | "$fs_typeof_is_object" | "$fs_local_typeof_is_object"
+        | "$fs_typeof_is_undefined" | "$fs_local_typeof_is_undefined" => false,
+        _ => return Err(value),
+    };
+    let (SVal::Num(mut ops) | SVal::Bool(mut ops) | SVal::Any(mut ops)) = value else { unreachable!() };
+    ops.extend([W::Drop, W::I32Const(i32::from(answer))]);
+    Ok(ops)
+}
+
 fn is_immutable_caller_local(name: &str) -> bool {
     !name.starts_with("$fs_inl_")
         && name != DIRECT_CALLEE
@@ -1050,9 +1076,14 @@ impl<'a> Lowerer<'a> {
             | "$is_null"
             | "$is_null_or_undefined"
             | "$is_boolean" => {
-                let v = stack.pop()?;
-                let mut code = self.to_any(v)?;
-                code.push(W::call(name));
+                let code = match primitive_test(stack.pop()?, name, None) {
+                    Ok(code) => code,
+                    Err(v) => {
+                        let mut ops = self.to_any(v)?;
+                        ops.push(W::call(name));
+                        ops
+                    }
+                };
                 stack.push(SVal::Bool(code));
                 return Some(());
             }
@@ -1302,13 +1333,15 @@ impl<'a> Lowerer<'a> {
             // The same with a constant kind (`typeof x === "string"`,
             // `x === true`).
             "$fs_is_immediate" | "$fs_local_is_immediate" | "$fs_typeof_is" | "$fs_local_typeof_is" => {
-                let kind = match stack.pop()? {
-                    SVal::SiteOp(op @ W::I32Const(_)) => op,
-                    _ => return None,
+                let SVal::SiteOp(W::I32Const(kind)) = stack.pop()? else { return None };
+                let code = match primitive_test(stack.pop()?, name, Some(kind)) {
+                    Ok(code) => code,
+                    Err(v) => {
+                        let mut ops = self.to_any(v)?;
+                        ops.extend([W::I32Const(kind), W::call(name)]);
+                        ops
+                    }
                 };
-                let v = stack.pop()?;
-                let mut code = self.to_any(v)?;
-                code.extend([kind, W::call(name)]);
                 stack.push(SVal::Bool(code));
                 return Some(());
             }
@@ -2568,6 +2601,21 @@ mod tests {
         let pos = wat.find(&format!("(func {prefix}")).unwrap_or_else(|| panic!("missing {prefix}"));
         let end = wat[pos + 1..].find("\n  (").map_or(wat.len(), |i| pos + 1 + i);
         wat[pos..end].to_owned()
+    }
+
+    #[test]
+    fn primitive_arguments_keep_checks_and_skip_boxing_across_calls() {
+        use super::{SVal, W, primitive_test};
+        let checked = vec![W::br_if(super::BAIL_LABEL), W::local_get("$number")];
+        let value = SVal::Num(checked.clone());
+        let Some(code) = primitive_test(value, "$fs_typeof_is", Some(3)).ok() else { panic!() };
+        assert_eq!(&code[..2], checked.as_slice());
+        assert_eq!(&code[2..], &[W::Drop, W::I32Const(1)]);
+        let arg = SVal::Any(vec![W::global_get("$fs_constant_string_ascii_90")]);
+        assert_eq!(primitive_test(arg, "$is_string", None).ok().unwrap().last(), Some(&W::I32Const(1)));
+        let unknown = SVal::Any(vec![W::local_get("$x")]);
+        assert!(primitive_test(unknown, "$is_string", None).is_err());
+        assert!(primitive_test(SVal::Bool(vec![W::I32Const(0)]), "$fs_is_immediate", Some(1)).is_err());
     }
 
     #[test]

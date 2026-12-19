@@ -18,6 +18,10 @@ This makes whole-program guarded direct calls possible for functions that branch
 
 Skipping temporaries requires that each is used only by the matched store and read. The extra use-count scan is limited to whole-program candidates with at most four conditional escapes and at most 600 Wasm instructions before rewriting. It creates no runtime caches or extra function versions.
 
+## Primitive facts in guarded leaf calls
+
+The existing speculative inliner can answer type and nullish tests on a known number, boolean or pooled string argument. It still evaluates the argument expression and executes its bailout checks before using the answer. This avoids constructing a temporary number box just to inspect its type. Unproven types and predicates keep their original checks. The primitive-predicate regression exercises coercion, reassignment and a mix of primitive and object values.
+
 ## Checks
 
 The regression `tests/js/cross-specialization-arguments.js` covers changed methods, getters, closure and receiver identity, both entry widths, mutations, arguments descriptors, and strict and sloppy calls. The call-protocol unit test `scalar_to_vector_self_tail_keeps_effects_without_a_second_budget_level` distinguishes tail transfers, ordinary calls and unrelated entries.
