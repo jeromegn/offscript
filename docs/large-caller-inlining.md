@@ -13,8 +13,13 @@ runtime. It runs after linking and before stack-trace call markers become
 byte offsets. Rewriting and stripping those markers share a single code
 section emission. Function indices, original direct call targets, tables
 and `ref.func` references remain in place. This step skips images with
-full local names or branch hints, live tiering and separately compiled
-units.
+full local names or branch hints and whole programs with live tiering.
+
+Large, eagerly compiled ES modules also inline private helpers from the
+same unit. Imported runtime functions have no local body to copy. Tier 2
+records split-unit templates before this pass and uses function indices
+and data addresses that the pass preserves. The [dynamic rendering
+measurements](dynamic-rendering.md) cover both linking modes.
 
 Arguments are consumed once in reverse stack order. Each caller reuses
 private scratch slots by helper and restores defaultable local values on
@@ -28,9 +33,11 @@ trap or throw in the caller's original control context.
 The pass considers bodies of at least 4 KiB including call-site markers,
 largest first. Its scan is capped at 512 KiB of caller code per module.
 Allow at most 256 extra locals per caller, and at most 24 KiB or 0.625%
-of the linked input in additional code per module, whichever is smaller.
+of a whole-program input in additional code, whichever is smaller.
+Separate ES modules of at least 64 KiB have the same absolute limit
+and a relative limit of 1/67 of the module size.
 Individual helper bodies are limited to 192 bytes, or 512 bytes for
-indexed reads and the two string operations. Unselected sites retain the
+indexed reads and string operations. Unselected sites retain the
 existing calls. Source maps can add a little more space after this pass.
 
 ## Guarded Boolean exits
