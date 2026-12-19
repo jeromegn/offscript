@@ -224,10 +224,16 @@ function Request(url, init) {
 }
 // An incoming request normalizes its headers and creates its signal only when
 // first read; most handlers read neither. A cancellation before then is kept.
+// Initialize the ordinary own fields together, retaining Object.create's
+// prototype choice and the usual setter checks. The last parameter is omitted.
+var __fsInitRequest = Function.prototype.call.bind(function (url, method, headers, body, empty) {
+  'use strict';
+  this.url = url; this.method = method; this._rawHeaders = headers; this._headers = empty;
+  this._lazySignal = true; this._signal = empty; this._cancelled = empty; this.body = body;
+  return this;
+});
 function __fsIncomingRequest(url, method, headers, body) {
-  var request = Object.create(Request.prototype);
-  request.url = url; request.method = method; request._rawHeaders = headers; request._headers = undefined;
-  request._lazySignal = true; request._signal = undefined; request._cancelled = undefined; request.body = body; return request;
+  return __fsInitRequest(Object.create(Request.prototype), url, method, headers, body);
 }
 Object.defineProperty(Request.prototype, 'headers', { configurable: true,
   get: function () { if (this._rawHeaders !== undefined) { var raw = this._rawHeaders; this._rawHeaders = undefined; this._headers = __fsIncomingHeaders(raw); } return this._headers; },
@@ -423,11 +429,22 @@ function __fsFail(id, error) {
 }
 function __fsEvent(data) {
   __fsTimerNesting = 0;
-  var wireKind = __native.u32(data, 0), kind = wireKind & 2147483647, id = __native.u32(data, 4), aux = __native.u32(data, 8);
-  var ml = __native.u32(data, 12), bl = __native.u32(data, 16);
-  var meta;
-  if (__native.packet_meta && wireKind > 2147483647) meta = __native.packet_meta(data);
-  else { var json = JSON.parse(__fsDecoder.decode(__fsView(data, 20, ml))); var flat = json.headers; if (Array.isArray(flat)) { flat = []; for (var h = 0; h < json.headers.length; h++) __fsHeadersAdd(flat, json.headers[h][0], json.headers[h][1]); } meta = [json.url,json.method,flat,json.complete,json.error,json.delay]; }
+  var kind, id, aux, ml, bl;
+  // Compact metadata ends with the packet envelope. Legacy JSON frames
+  // keep their five separate reads and pair-to-flat header conversion.
+  var meta = __native.packet_meta && __native.packet_meta(data);
+  if (meta) {
+    kind = meta[6]; id = meta[7]; aux = meta[8]; ml = meta[9]; bl = meta[10];
+  } else {
+    kind = __native.u32(data, 0) & 2147483647; id = __native.u32(data, 4); aux = __native.u32(data, 8);
+    ml = __native.u32(data, 12); bl = __native.u32(data, 16);
+    var json = JSON.parse(__fsDecoder.decode(__fsView(data, 20, ml))), flat = json.headers;
+    if (Array.isArray(flat)) {
+      flat = [];
+      for (var h = 0; h < json.headers.length; h++) __fsHeadersAdd(flat, json.headers[h][0], json.headers[h][1]);
+    }
+    meta = [json.url, json.method, flat, json.complete, json.error, json.delay];
+  }
   var bytes = bl ? __fsView(data, 20 + ml, bl) : null;
   if (kind === 9) { __fsStartTimers(); }
   else if (kind === 8) { __fsFireTimer(id); }

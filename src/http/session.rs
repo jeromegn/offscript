@@ -628,6 +628,65 @@ mod tests {
     }
 
     #[test]
+    fn incoming_request_fields_survive_interleaved_compact_and_legacy_packets() {
+        let module = super::super::prepared::compile_application(
+            r#"
+            serve(function (request) {
+                if (!(request instanceof Request) || request.bodyUsed || request.body.locked)
+                    throw new Error('invalid request body');
+                var headers = request.headers, signal = request.signal;
+                return request.text().then(function (text) {
+                    if (!request.bodyUsed || headers !== request.headers || signal !== request.signal || signal.aborted)
+                        throw new Error('lost request state');
+                    return new Response([request.method, request.url, headers.get('x-test'),
+                                         text.length, text.charAt(0)].join('|'));
+                });
+            });
+            "#,
+            false,
+        ).unwrap().module;
+        for (compact, bulk) in [(false, false), (true, false), (true, true)] {
+            let mut session =
+                Session::with_options(&module, Duration::from_secs(30), bulk, false).unwrap();
+            session.compact_packets = compact;
+            let start = |id, complete, url, body: Vec<u8>| {
+                Packet::new(
+                    1,
+                    id,
+                    complete,
+                    json!({"url": url, "method": "POST", "headers": [["X-Test", " one "], ["x-test", "two"]]}),
+                    body,
+                )
+            };
+            let check = |packets: Vec<Packet>, id, expected: &str| {
+                assert_eq!(packets.len(), 1);
+                let packet = &packets[0];
+                assert_eq!((packet.kind, packet.id, packet.aux), (1, id, 200));
+                assert_eq!(packet.body.as_ref(), expected.as_bytes());
+            };
+            // The first request is waiting while the second completes. Cover an
+            // id outside the i31 range and both packet transport sizes.
+            let waiting = (1 << 30) + 2;
+            let pull = session
+                .dispatch(&start(waiting, 0, "http://test/slow", vec![]))
+                .unwrap();
+            assert_eq!((pull[0].kind, pull[0].id), (3, waiting));
+            let ready = session
+                .dispatch(&start(4, 1, "http://test/fast", vec![b'x'; 4096]))
+                .unwrap();
+            check(ready, 4, "POST|http://test/fast|one, two|4096|x");
+            let next = session
+                .dispatch(&Packet::new(3, waiting, 0, json!({}), vec![b'y'; 7]))
+                .unwrap();
+            assert_eq!((next[0].kind, next[0].id), (3, waiting));
+            let done = session
+                .dispatch(&Packet::new(4, waiting, 0, json!({}), vec![]))
+                .unwrap();
+            check(done, waiting, "POST|http://test/slow|one, two|7|y");
+        }
+    }
+
+    #[test]
     fn bulk_packets_preserve_snapshots_retention_limits_and_root_cleanup() {
         let module = super::super::prepared::compile_application_with_gc_heap(
             r#"

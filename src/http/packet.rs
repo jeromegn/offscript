@@ -72,10 +72,13 @@ pub(super) fn install(m: &mut WatModule) {
         local.get $data local.get $at local.get $length i32.const 0 call $fs_http_utf8_decode_impl
     "#,
     );
+    // Append the five packet envelope fields to the six metadata fields so
+    // the event loop does not need five separate native u32 calls.
     let mut read = String::from(
         r#"
+        local.get $data i32.const 0 call $fs_http_read_u32 local.tee $kind
+        i32.const -2147483648 i32.and i32.eqz if ref.null any return end
         local.get $data array.len i32.const 24 i32.lt_u if unreachable end
-        local.get $data i32.const 0 call $fs_http_read_u32 i32.const -2147483648 i32.and i32.eqz if unreachable end
         local.get $data i32.const 12 call $fs_http_read_u32 local.set $ml
         local.get $ml i32.const 65536 i32.gt_u local.get $ml i32.const 4 i32.lt_u i32.or if unreachable end
         local.get $ml local.get $data array.len i32.const 20 i32.sub i32.gt_u if unreachable end
@@ -84,11 +87,12 @@ pub(super) fn install(m: &mut WatModule) {
         local.get $data local.get $end call $fs_packet_u32 local.set $flags
         local.get $flags i32.const -128 i32.and if unreachable end
         local.get $flags i32.const 16 i32.and i32.eqz i32.eqz local.get $flags i32.const 8 i32.and i32.eqz i32.and if unreachable end
-        local.get $flags i32.eqz if
-            global.get $fs_packet_cursor local.get $end i32.ne if unreachable end
-            ref.null any return
-        end
-        i32.const 6 call $create_array local.tee $meta struct.get $Array $array local.set $items
+        i32.const 11 call $create_array local.tee $meta struct.get $Array $array local.set $items
+        local.get $items i32.const 6 local.get $kind i32.const 2147483647 i32.and f64.convert_i32_u call $new_number array.set $AnyrefArray
+        local.get $items i32.const 7 local.get $data i32.const 4 call $fs_http_read_u32 f64.convert_i32_u call $new_number array.set $AnyrefArray
+        local.get $items i32.const 8 local.get $data i32.const 8 call $fs_http_read_u32 f64.convert_i32_u call $new_number array.set $AnyrefArray
+        local.get $items i32.const 9 local.get $ml f64.convert_i32_u call $new_number array.set $AnyrefArray
+        local.get $items i32.const 10 local.get $data i32.const 16 call $fs_http_read_u32 f64.convert_i32_u call $new_number array.set $AnyrefArray
     "#,
     );
     for (bit, slot) in [(1, 0), (2, 1)] {
@@ -132,6 +136,7 @@ pub(super) fn install(m: &mut WatModule) {
         &[("$data", T::r#ref("$fs_http_bytes"))],
         Some(T::Anyref),
         &[
+            ("$kind", T::I32),
             ("$ml", T::I32),
             ("$end", T::I32),
             ("$flags", T::I32),
