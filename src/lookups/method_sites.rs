@@ -26,8 +26,16 @@ fn tail(entry: &str) -> [W; 4] {
 // this test keeps whole-program own-slot hits small enough to inline.
 pub(super) fn whole_miss() -> WatFunction {
     let mut f = reader("fs_whole_read_miss");
+    // Keep Function receivers on their cached path without enlarging the
+    // compact Object entry. Constructor-heavy code reads .prototype here.
     f.add_instruction(W::Identifier(crate::allocator::flat_body(
-        "local.get $site i32.load offset=24 i32.const 65535 i32.gt_s
+        "(block $other
+           global.get $fs_lookup_cache_enabled i32.eqz br_if $other
+           local.get $name i32.const 0 i32.le_s br_if $other
+           (block $function_case (result (ref $Function))
+             local.get $target br_on_cast $function_case anyref (ref $Function) drop br $other)
+           local.get $name local.get $site return_call $fs_read_function_at)
+         local.get $site i32.load offset=24 i32.const 65535 i32.gt_s
          if local.get $target local.get $name local.get $site return_call $fs_read_prototype_site end",
     )));
     for op in tail("$fs_read_named_property_miss") {
@@ -94,11 +102,21 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
     // Method receivers usually reach a recorded inherited holder. Keep
     // the method entry's specialized chain fallback on a packed miss.
     let compact_miss = if general == "$fs_read_method_at" {
-        "br_if $miss"
+        "br_if $miss".to_string()
     } else {
-        "if
+        let neg = compact_negative_absence("$object", "$shape", "$slot", "$name", "$site", "$anchor_id", "ref.null any return");
+        // Store `shape_word` in `$slot` before the compare so negative-absence
+        // can reuse it without recomputing `shape.id + 1`.
+        // Note: on the miss branch, `$anchor_id` is dead and reused as scratch.
+        format!("if
+           {neg}
            local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_compact_miss
-         end"
+         end")
+    };
+    let compact_shape_word = if general == "$fs_read_method_at" {
+        "local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add"
+    } else {
+        "local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add local.tee $slot"
     };
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $special
@@ -117,7 +135,7 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
                (block $anchor (result (ref $Object))
                  (block $dictionary
                    local.get $object struct.get $PropertyMap $shape br_on_null $dictionary
-                   local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add
+                   {compact_shape_word}
                    local.get $site i32.load16_u offset=24 i32.ne {compact_miss}
                    local.get $object local.get $anchor_id i32.eqz br_if $held
                    struct.get $Object $own_prototype
@@ -326,6 +344,44 @@ pub(super) fn compact_watched_primary(shape_word: &str, name: Option<&str>, stal
 // The 64-bit key filter bit of `fs_property_key_bit(name)`, inline.
 pub(super) fn inline_key_bit(name: &str) -> String {
     format!("i64.const 1 local.get {name} i32.const -1028477387 i32.mul i32.const 26 i32.shr_u i64.extend_i32_u i64.shl")
+}
+
+// A watched negative-absence record (fs_read_inherited_fill -> fs_watch_chain:
+// mode in 512..1024 at word 20, first prototype identity at word 12, epoch at
+// word 16, recorded absent compact shape_word > 0 at word 8, keeping word 24 == 0
+// so Tier-2 feedback harvesting continues to recognize NegativeAbsence).
+// Any compact shape matching `site[8]` OR whose immutable 64-bit `$filter`
+// lacks `name`'s bit proves own absence; matching the watched first prototype
+// identity (masked with `FS_MAP_WATCHED | FS_MAP_ID_MASK` = 0x5fff_ffff) at the
+// current `$fs_watch_epoch` proves the entire prototype chain lacks `name`.
+pub(super) fn compact_negative_absence(
+    object: &str,
+    shape: &str,
+    shape_word: &str,
+    name: &str,
+    site: &str,
+    hint: &str,
+    return_value: &str,
+) -> String {
+    let key_bit = inline_key_bit(name);
+    format!(
+        "(block $neg_miss
+           local.get {site} i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $neg_miss
+           local.get {site} i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if $neg_miss
+           local.get {site} i32.load offset=8 local.tee {hint} i32.const 0 i32.le_s br_if $neg_miss
+           local.get {hint} local.get {shape_word} i32.ne
+           if
+             local.get {shape} struct.get $PropertyShape $filter
+             {key_bit} i64.and i64.const 0 i64.ne br_if $neg_miss
+           end
+           (block $neg_proto (result (ref $Object))
+             local.get {object} struct.get $Object $own_prototype
+             br_on_cast $neg_proto anyref (ref $Object) drop br $neg_miss)
+           struct.get $PropertyMap $identity i32.const 1610612735 i32.and
+           local.get {site} i32.load offset=12 i32.const 1073741824 i32.or
+           i32.ne br_if $neg_miss
+           {return_value})"
+    )
 }
 
 // A compact receiver keeps its immutable shape across invalidation. After

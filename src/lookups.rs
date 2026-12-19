@@ -1160,19 +1160,29 @@ fn local_read_entry(method: bool, typed_miss: bool) -> tarnik_ast::WatFunction {
     f.add_param("$site", &WasmType::I32);
     f.add_result(WasmType::Anyref);
     f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
-    let (shape, miss) = if typed_miss {
-        f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::False));
-        ("local.tee $shape", "if
+    f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::False));
+    f.add_local_exact("$slot", WasmType::I32);
+    f.add_local_exact("$hint", WasmType::I32);
+    f.add_local_exact("$property", WasmType::Ref("$Property".into(), tarnik_ast::Nullable::True));
+    let neg = if method {
+        String::new()
+    } else {
+        method_sites::compact_negative_absence("$object", "$shape", "$slot", "$name", "$site", "$hint", "ref.null any return")
+    };
+    let miss = if typed_miss {
+        format!("if
+             {neg}
              local.get $object local.get $shape local.get $name local.get $site
              return_call $fs_read_compact_miss
            end")
+    } else if !method {
+        format!("if
+             {neg}
+             br $miss
+           end")
     } else {
-        // Keep the eagerly linked leaf within inlining budgets in large
-        // programs. Its runtime entry still probes the same cache.
-        ("", "br_if $miss")
+        "br_if $miss".to_string()
     };
-    f.add_local_exact("$slot", WasmType::I32);
-    f.add_local_exact("$property", WasmType::Ref("$Property".into(), tarnik_ast::Nullable::True));
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $miss
            (block $object_case (result (ref $Object))
@@ -1193,7 +1203,7 @@ fn local_read_entry(method: bool, typed_miss: bool) -> tarnik_ast::WatFunction {
              struct.get $Property $key local.get $name i32.ne br_if $miss
              local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
              local.get $property struct.get $Property $value return)
-           {shape} struct.get $PropertyShape $id i32.const 1 i32.add
+           local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add local.tee $slot
            local.get $site i32.load offset=24 i32.ne {miss}
            local.get $object struct.get $PropertyMap $values
            local.get $site i32.load offset=28 array.get $PropertyValuesArray return)",
@@ -1480,9 +1490,10 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
         W::br_if("$fs_split_miss"),
         W::local_get("$fs_inline_split_object"),
         W::struct_get("$PropertyMap", "$shape"),
+        W::local_tee("$fs_inline_split_shape"),
         W::ref_test(WasmType::NullRef),
         W::I32Eqz,
-        W::br_if("$fs_split_miss"),
+        W::br_if("$fs_split_other_shape"),
         W::local_get("$fs_inline_split_object"),
         W::struct_get("$PropertyMap", "$size"),
     ];
@@ -1907,19 +1918,24 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          local.get $map local.get $hint i32.const 1 i32.add struct.set $PropertyMap $size
          local.get $map struct.get $PropertyMap $identity i32.const {watched} i32.and
          if
-           call $fs_watch_bump
+           return_call $fs_watch_bump
          end
          return",
         watched = 1 << 30,
         keys = 64,
     );
     let add_exact = format!(
-        "local.get $site i32.load offset=8
-         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-         i32.ne br_if $miss
+        "local.get $map struct.get $PropertyMap $identity i32.const {closed} i32.and br_if $miss
          local.get $site i32.load offset=20 i32.const 512 i32.lt_s br_if $miss
-         local.get $map struct.get $PropertyMap $identity i32.const 0 i32.lt_s br_if $miss
          local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $miss
+         local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+         i32.ne
+         if
+           local.get $name i32.const 0 i32.le_s br_if $miss
+           local.get $shape struct.get $PropertyShape $filter
+           {key_bit_name} i64.and i64.const 0 i64.ne br_if $miss
+         end
          (block $first_case (result (ref $Object))
            local.get $object struct.get $Object $own_prototype
            br_on_cast $first_case anyref (ref $Object)
@@ -1929,8 +1945,9 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          local.get $site i32.load offset=12 i32.const {watched} i32.or
          i32.ne br_if $miss
          {add_tail}",
-        mask = 0x7fff_ffff,
+        mask = 0x5fff_ffff,
         watched = 1 << 30,
+        closed = i32::MIN | 1 << 29,
     );
     let add = format!(
         "local.get $map struct.get $PropertyMap $identity i32.const {closed} i32.and br_if $miss
@@ -1963,7 +1980,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            end
          )
          {add_tail}",
-        mask = 0x7fff_ffff,
+        mask = 0x5fff_ffff,
         watched = 1 << 30,
         // Non-extensible (bit 31) or an intrinsic prototype (FS_MAP_INTRINSIC).
         closed = i32::MIN | 1 << 29,
@@ -2036,22 +2053,6 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            end
            {direct_slot})"
     );
-    // A name the site found missing on this receiver shape's whole chain
-    // (mode 512 + levels, fs_read_inherited_fill): undefined while the
-    // watched chain holds (fs_watched_chain_holds), without the general
-    // miss's frame and its walk through fs_read_inherited_at.
-    let lacking = "(block $lack_miss
-         local.get $site i32.load offset=20 local.tee $slot i32.const 512 i32.lt_s br_if $lack_miss
-         local.get $slot i32.const 1024 i32.ge_s br_if $lack_miss
-         local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $lack_miss
-         (block $lack_first (result (ref $Object))
-           local.get $object struct.get $Object $own_prototype
-           br_on_cast $lack_first anyref (ref $Object)
-           drop br $lack_miss)
-         struct.get $PropertyMap $identity i32.const 2147483647 i32.and
-         local.get $site i32.load offset=12 i32.const 1073741824 i32.or
-         i32.ne br_if $lack_miss
-         ref.null any return)";
     let compact_string = compact_string_holder("$string_miss");
     // A shared slot is cheaper than a secondary-cache dispatch when layouts
     // keep the same field position. The null attributes pointer proves data.
@@ -2133,6 +2134,19 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         module.add_function(length_typed_entry(LENGTH_TYPED_SPLIT, true));
     }
     let primary = crate::allocator::flat_body(&method_sites::compact_primary());
+    if module.get_function("fs_read_compact_hint_warm").is_none() {
+        let mut warm = WatFunction::new("fs_read_compact_hint_warm");
+        warm.add_param("$object", &reference("$Object"));
+        warm.add_param("$shape_word", &WasmType::I32);
+        warm.add_param("$slot", &WasmType::I32);
+        warm.add_param("$site", &WasmType::I32);
+        warm.add_result(WasmType::Anyref);
+        warm.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "local.get $site local.get $shape_word local.get $slot call $fs_cache_read_shape
+             local.get $object struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray",
+        )));
+        module.add_function(warm);
+    }
     if module.get_function("fs_read_compact_miss").is_none() {
         let mut f = WatFunction::new("fs_read_compact_miss");
         f.add_param("$object", &reference("$Object"));
@@ -2149,66 +2163,73 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
             ("$held_word", WasmType::I32), ("$property", nullable("$Property")),
             ("$compact_value", WasmType::Anyref),
         ] { f.add_local_exact(name, ty); }
-        // The holder cache first: sites that read through it pay nothing
-        // for the missing-name fragment, which runs only when it fails.
         let holder = holder_slot.replace("br_if $miss", "br_if $holder_miss").replace("br $miss", "br $holder_miss").replace("br_on_null $miss", "br_on_null $holder_miss");
-        // An absent prototype chain, a direct prototype holder (mode 1) and a
-        // watched holder (word 26) are shared even by different receiver
-        // layouts. A clear bit in the immutable shape filter proves the
-        // receiver has no own key. A set bit can be a collision.
         let other_layout = crate::allocator::flat_body(&format!(
             "local.get $record_word i32.const 0 i32.le_s br_if $miss
              local.get $shape struct.get $PropertyShape $filter {key_bit_name}
              i64.and i64.const 0 i64.ne br_if $miss
-             local.get $site i32.load offset=20 local.tee $slot i32.const 1 i32.eq br_if $inherited
+             local.get $site i32.load offset=20 i32.const 1 i32.eq br_if $inherited
              local.get $site i32.load16_s offset=26 i32.const 0 i32.gt_s br_if $inherited
-             local.get $slot i32.const 512 i32.sub i32.const 512 i32.ge_u br_if $miss br $negative"
+             br $miss"
         ));
         let pic = method_sites::probe_compact_pic();
+        let neg = crate::allocator::flat_body(&format!(
+            "(block $neg_miss
+               local.get $record_word i32.const 0 i32.le_s br_if $neg_miss
+               local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $neg_miss
+               local.get $site i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if $neg_miss
+               local.get $record_word local.get $shape_word i32.ne
+               if
+                 local.get $shape struct.get $PropertyShape $filter
+                 {key_bit_name} i64.and i64.const 0 i64.ne br_if $neg_miss
+               end
+               (block $neg_proto (result (ref $Object))
+                 local.get $object struct.get $Object $own_prototype
+                 br_on_cast $neg_proto anyref (ref $Object) drop br $neg_miss)
+               struct.get $PropertyMap $identity i32.const 1610612735 i32.and
+               local.get $site i32.load offset=12 i32.const 1073741824 i32.or
+               i32.ne br_if $neg_miss
+               ref.null any return)"
+        ));
         // The validated hint can prove a second layout at the same slot.
-        // Train it while the cell has room, then leave crowded sites on
-        // the shared-slot path.
+        // Train it via tail-call so fs_read_compact_miss keeps zero non-tail
+        // calls (no stack frame / callee-saved spills) while remaining >50
+        // CLIF ops so bottom-up inlining never merges it into fs_read_named_property_at.
         let compact_hint = own_hint(
             "else
                local.get $record_word i32.eqz
                local.get $record_word i32.const -16 i32.eq
                local.get $site i32.load offset=16 i32.eqz i32.and i32.or
                if
-                 local.get $site local.get $shape_word local.get $slot call $fs_cache_read_shape
+                 local.get $object local.get $shape_word local.get $slot local.get $site
+                 return_call $fs_read_compact_hint_warm
                end",
         );
-        // A matching chain record, or the filter test above, proves that the
-        // receiver lacks this name. Go straight to the holder or negative
-        // lookup, preserving the live holder checks. This body runs for every
-        // own-PIC hit too: keep the extra paths after the PIC small.
         let inherited_primary = crate::allocator::flat_body(&method_sites::compact_watched_primary(
             "local.get $shape_word", None, method_sites::PRIMARY_STALE));
         f.add_instruction(W::Identifier(format!("
 local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
-local.get $object local.set $target
-local.get $object local.set $map
 local.get $site i32.load offset=8 local.set $record_word
 {pic}
+{neg}
+local.get $object local.set $target
+local.get $object local.set $map
 (block $miss
-  (block $negative
-    (block $inherited
-      ;; A chain the cell recorded as lacking the name for this very
-      ;; shape (mode 512 + levels): the holder probes below cannot hit.
-      local.get $record_word local.get $shape_word i32.eq
-      if
-        local.get $site i32.load offset=20 i32.const 512 i32.ge_s br_if $negative
-        br $inherited
-      end
-      {compact_hint}
-      local.get $site i32.load offset=24 i32.const 0 local.get $shape_word i32.sub i32.eq
-      if
-        local.get $object local.get $site i32.load offset=28 local.get $object return_call $fs_compact_value
-      end
-      {other_layout})
-    {inherited_primary}
-    (block $direct_miss {direct_slot})
-    (block $holder_miss {holder}))
-  {lacking})
+  (block $inherited
+    local.get $record_word local.get $shape_word i32.eq
+    if
+      local.get $site i32.load offset=20 i32.const 512 i32.ge_s br_if $miss
+      br $inherited
+    end
+    {compact_hint}
+    local.get $site i32.load offset=24 i32.const 0 local.get $shape_word i32.sub i32.eq
+    if
+      local.get $object local.get $site i32.load offset=28 local.get $object return_call $fs_compact_value
+    end
+    {other_layout})
+  {inherited_primary}
+  (block $direct_miss {direct_slot})
+  (block $holder_miss {holder}))
 local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_compact_property_miss")));
         module.add_function(f);
     }
@@ -2252,22 +2273,30 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
         module.add_function(method_sites::whole_miss());
     }
     let read_miss = "$fs_whole_read_miss";
-    let read_object = receiver.split_once("local.get $object local.tee $map").unwrap().0
-        .replace("drop br $miss)", "drop
-           global.get $fs_lookup_cache_enabled i32.eqz br_if $miss
-           local.get $name i32.const 0 i32.le_s br_if $miss
-           (block $function_case (result (ref $Function))
-             local.get $target
-             br_on_cast $function_case anyref (ref $Function)
-             drop br $miss)
-           local.get $name local.get $site
-           return_call $fs_read_function_at)");
+    let read_object = if inline_own {
+        receiver.split_once("local.get $object local.tee $map").unwrap().0.to_string()
+    } else {
+        receiver.split_once("local.get $object local.tee $map").unwrap().0
+            .replace("drop br $miss)", "drop
+               global.get $fs_lookup_cache_enabled i32.eqz br_if $miss
+               local.get $name i32.const 0 i32.le_s br_if $miss
+               (block $function_case (result (ref $Function))
+                 local.get $target
+                 br_on_cast $function_case anyref (ref $Function)
+                 drop br $miss)
+               local.get $name local.get $site
+               return_call $fs_read_function_at)")
+    };
+    // Keep `fs_read_named_property_at` a 1-cast (~20 CLIF op) leaf so Cranelift
+    // inlines own-slot hits into every caller (including large SSR functions),
+    // while `fs_read_compact_miss` handles PIC and monomorphic/polymorphic
+    // watched negative absence framelessly.
     let read_own = "(block $other
-        local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-        local.get $site i32.load offset=24 i32.ne br_if $other
-        local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
-        array.get $PropertyValuesArray return)
-      local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_compact_miss";
+           local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get $site i32.load offset=24 i32.ne br_if $other
+           local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
+           array.get $PropertyValuesArray return)
+         local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_compact_miss";
     // Keep dictionary validation inside the standalone entry. In a whole
     // module it belongs out of line to leave the compact leaf inlinable.
     let read_compact = if inline_own {
@@ -2781,6 +2810,26 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
                if
                  (block $dict
                    local.get $object struct.get $PropertyMap $shape br_on_null $dict local.set $shape
+                   global.get $fs_lookup_cache_enabled
+                   if
+                     global.get $fs_property_slots_offset
+                     local.get $key_offset local.get $key_offset i32.const 12 i32.shr_s i32.xor
+                     local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+                     i32.const 4095 i32.and i32.const 2 i32.shl i32.add
+                     i32.load local.tee $slot
+                     local.get $object struct.get $PropertyMap $size i32.lt_u
+                     if
+                       local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                       local.get $key_offset i32.eq
+                       if
+                         local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                         if
+                           local.get $object struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return
+                         end
+                         local.get $object local.get $slot local.get $target return_call $fs_compact_value
+                       end
+                     end
+                   end
                    local.get $shape struct.get $PropertyShape $filter
                    {key_bit_offset} i64.and i64.const 0 i64.ne
                    if
@@ -2822,6 +2871,57 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
         ensure!(stub.params.len() == f.params.len(), "fs_get_property_or_array_value_general signature changed");
         stub.replace(f);
     }
+
+    // Fast path for `obj[key] = value` when `obj` is a plain compact Object
+    // and `key` is a StaticString (e.g. Preact's `e[c] = G`, `a[u] = [r]`,
+    // `r[a] = true`). Probes the direct-mapped compact slot cache inline and
+    // appends via `fs_append_enumerated` when the shape filter proves absence.
+    guard_runtime_path(
+        module,
+        "set_property_or_array_value",
+        &["$target", "$prop_name", "$value"],
+        &[
+            ("$object", reference("$Object")),
+            ("$shape", reference("$PropertyShape")),
+            ("$key_offset", WasmType::I32),
+            ("$slot", WasmType::I32),
+        ],
+        &format!(
+            "(block $general
+               (block $obj (result (ref $Object))
+                 local.get $target br_on_cast $obj anyref (ref $Object) drop br $general)
+               local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $general
+               local.get $object struct.get $PropertyMap $shape br_on_null $general local.set $shape
+               local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $general
+               (block $static_key (result (ref $StaticString))
+                 local.get $prop_name br_on_cast $static_key anyref (ref $StaticString) drop br $general)
+               call $get_data_offset_static_str local.tee $key_offset i32.const 0 i32.le_s br_if $general
+               local.get $value ref.test (ref $AccessorMethod) br_if $general
+               global.get $fs_lookup_cache_enabled
+               if
+                 global.get $fs_property_slots_offset
+                 local.get $key_offset local.get $key_offset i32.const 12 i32.shr_s i32.xor
+                 local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+                 i32.const 4095 i32.and i32.const 2 i32.shl i32.add
+                 i32.load local.tee $slot
+                 local.get $object struct.get $PropertyMap $size i32.lt_u
+                 if
+                   local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                   local.get $key_offset i32.eq
+                   if
+                     local.get $object struct.get $PropertyMap $values local.get $slot local.get $value
+                     array.set $PropertyValuesArray return
+                   end
+                 end
+               end
+               local.get $shape struct.get $PropertyShape $filter
+               {key_bit_offset} i64.and i64.eqz
+               if
+                 local.get $object local.get $shape local.get $key_offset local.get $value
+                 call $fs_append_enumerated if return end
+               end )"
+        ),
+    )?;
 
     install_miss_paths(module)
 }
@@ -3018,6 +3118,51 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
         local.tee $array struct.get $Array $properties ref.is_null i32.eqz br_if $general
         local.get $array struct.get $Array $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
         ref.null any return)"))?;
+    // `typeof obj.peek === "function"` (Preact's signal check `O(e)`): a
+    // frameless polymorphic watched negative-absence leaf that handles any
+    // compact shape whose `$filter` lacks `name` on the watched chain without
+    // calling `fs_read_named_property_at`.
+    let typeof_neg = method_sites::compact_negative_absence(
+        "$object", "$shape", "$shape_word", "$name", "$site", "$hint", "i32.const 0 return",
+    );
+    guard_runtime_path(module, "fs_typeof_named_function_at", &["$target", "$name", "$site"], &[
+        ("$object", reference("$Object")),
+        ("$shape", reference("$PropertyShape")),
+        ("$shape_word", WasmType::I32),
+        ("$hint", WasmType::I32),
+    ], &format!("(block $general
+        local.get $site i32.eqz br_if $general
+        local.get $name i32.const 0 i32.le_s br_if $general
+        global.get $fs_lookup_cache_enabled i32.eqz br_if $general
+        (block $obj (result (ref $Object))
+          local.get $target br_on_cast $obj anyref (ref $Object) drop br $general)
+        local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $general
+        local.get $object struct.get $PropertyMap $shape br_on_null $general
+        local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+        {typeof_neg})"))?;
+    // `"class" in props` (Preact `_renderToString` on polymorphic props
+    // shapes): a frameless leaf checking compact own hit (`site[24]`) and
+    // polymorphic watched negative absence (`shape.filter` + watched chain).
+    let query_in_neg = method_sites::compact_negative_absence(
+        "$object", "$shape", "$shape_word", "$name", "$site", "$hint", "i32.const 0 ref.i31 return",
+    );
+    guard_runtime_path(module, "fs_query_in_at", &["$target", "$name", "$site"], &[
+        ("$object", reference("$Object")),
+        ("$shape", reference("$PropertyShape")),
+        ("$shape_word", WasmType::I32),
+        ("$hint", WasmType::I32),
+    ], &format!("(block $general
+        local.get $site i32.eqz br_if $general
+        local.get $name i32.const 0 i32.le_s br_if $general
+        global.get $fs_lookup_cache_enabled i32.eqz br_if $general
+        (block $obj (result (ref $Object))
+          local.get $target br_on_cast $obj anyref (ref $Object) drop br $general)
+        local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $general
+        local.get $object struct.get $PropertyMap $shape br_on_null $general
+        local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add local.tee $shape_word
+        local.get $site i32.load offset=24 i32.eq
+        if i32.const 1 ref.i31 return end
+        {query_in_neg})"))?;
     Ok(())
 }
 
