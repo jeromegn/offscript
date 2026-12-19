@@ -1379,7 +1379,9 @@ fn wide_direct_call(
     let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
     generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
     let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
-    direct.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
+    // As in wide_calls::frontend, a null receiver selects Function.this.
+    direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")]);
+    direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
     direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
     if inline {
         let dispatch = inline_target(func, expected, agnostic, false, false, direct, generic);
@@ -1920,7 +1922,12 @@ fn direct_calls(
         return;
     }
     let mut targets = direct_targets(module, entries, base, marks);
-    let wide_targets = wide_direct_targets(module, entries, base, marks);
+    // Live linked instrumentation learns the original wide call sites.
+    let wide_targets = if base != 0 && crate::tier2::enabled() {
+        HashMap::new()
+    } else {
+        wide_direct_targets(module, entries, base, marks)
+    };
     let poly_targets = poly_direct_targets(module, entries, base, marks);
     let new_bindings: BTreeSet<_> = inferred.keys().filter(|key| !targets.contains_key(key)).copied().collect();
     for (key, target) in inferred { targets.entry(key).or_insert(target); }
@@ -2208,8 +2215,10 @@ fn direct_calls(
                     }
                 }
                 W::Call(call) if call == crate::wide_calls::FRONTEND && (!wide_targets.is_empty() || own_wide.is_some()) => {
-                    let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
-                    let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
+                    // A linked unit imports the eight-slot frontend. Its
+                    // declaration lives in the runtime, so stack_effect
+                    // can report zero operands even at a complete site.
+                    let Some(original) = operand_slices(rewriter.module(), rewriter.output(), WIDE_PARAMS) else {
                         return Some(instruction);
                     };
                     let inline = expand_static && inline_guards != 0 && sites < 32;

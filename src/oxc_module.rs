@@ -290,7 +290,9 @@ fn module_facts(
             }
         }
         facts.settled.sort();
-        facts.aliases = builtin_aliases(program, scoping);
+        visit_builtin_aliases(program, scoping, |_, name, method| {
+            facts.aliases.push((name.to_owned(), method));
+        });
         facts.top_settled = top.iter().filter(|&(_, &symbol)| classify(symbol) != Stability::Mutable).map(|(&name, _)| name.to_owned()).collect();
         facts.top_settled.sort();
     }
@@ -300,8 +302,11 @@ fn module_facts(
 /// `ModuleFacts::aliases`: top-level `var`/`let`/`const` declarators
 /// `NAME = Global.method` of an unresolved global, whose binding has no
 /// other declaration and no write.
-fn builtin_aliases(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> Vec<(String, &'static str)> {
-    let mut aliases = Vec::new();
+fn visit_builtin_aliases(
+    program: &Program<'_>,
+    scoping: &oxc_semantic::Scoping,
+    mut emit: impl FnMut(oxc_syntax::symbol::SymbolId, &str, &'static str),
+) {
     let declarations = program.body.iter().filter_map(|statement| match statement {
         Statement::VariableDeclaration(declaration) => Some(&**declaration),
         Statement::ExportDeclaration(export) => match &export.declaration {
@@ -324,9 +329,43 @@ fn builtin_aliases(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> Ve
         if written || !scoping.symbol_redeclarations(symbol).is_empty() {
             continue;
         }
-        aliases.push((binding.name.as_str().to_owned(), builtin));
+        emit(symbol, binding.name.as_str(), builtin);
     }
-    aliases
+}
+
+/// A linked module has no whole-program call table. Use resolved symbols
+/// to mark its direct alias calls before wrapping the source. The regular
+/// intrinsic still checks the callee at run time, including a method
+/// replaced before the alias initializer ran.
+fn linked_alias_sites(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> Vec<(u32, &'static str)> {
+    struct Calls<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        methods: std::collections::HashMap<oxc_syntax::symbol::SymbolId, &'static str>,
+        sites: Vec<(u32, &'static str)>,
+    }
+    impl<'a> Visit<'a> for Calls<'_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if let Expression::Identifier(id) = call.callee.get_inner_expression()
+                && let Some(reference) = id.reference_id.get()
+                && let Some(symbol) = self.scoping.get_reference(reference).symbol_id()
+                && let Some(&method) = self.methods.get(&symbol)
+            {
+                self.sites.push((id.span.start, method));
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+    let mut methods = std::collections::HashMap::new();
+    visit_builtin_aliases(program, scoping, |symbol, _, builtin| {
+        if let Some((_, method)) = builtin.split_once('.') {
+            methods.insert(symbol, method);
+        }
+    });
+    if methods.is_empty() { return Vec::new(); }
+    let mut calls = Calls { scoping, methods, sites: Vec::new() };
+    calls.visit_program(program);
+    calls.sites.sort_unstable();
+    calls.sites
 }
 
 #[derive(Debug)]
@@ -642,6 +681,13 @@ fn with_module_in<T>(
         "too many module requests"
     );
     let facts = namespace.map(|_| module_facts(&parsed.program, &parsed.module_record, &checked.semantic, &catalog, &requests, &request_by_statement));
+    let mut alias_sites = if namespace.is_none() && !crate::tier2::enabled()
+        && !catalog.functions.iter().any(|f| f.direct_eval)
+    {
+        linked_alias_sites(&parsed.program, checked.semantic.scoping())
+    } else {
+        Vec::new()
+    };
     drop(checked);
     let mut statements = oxc_allocator::Vec::new_in(&builder);
     if meta {
@@ -887,11 +933,14 @@ fn with_module_in<T>(
         for &name in &private {
             crate::module_sites::private_var(translator, catalog.name(name), namespace);
         }
+        let use_sites = !alias_sites.is_empty() && translator.object_intrinsic_sites.is_empty();
+        if use_sites { std::mem::swap(&mut translator.object_intrinsic_sites, &mut alias_sites); }
         if sources.is_empty() {
             translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
         } else {
             translator.translate_oxc_module_sources(&function, metadata, &info, Some(non_global), Some(&json!(sources).to_string()));
         }
+        if use_sites { std::mem::swap(&mut translator.object_intrinsic_sites, &mut alias_sites); }
         for &symbol in &constants {
             let name = catalog.name(catalog.bindings[symbol as usize].name);
             let sym = translator.interner.get_or_intern(name);

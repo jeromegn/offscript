@@ -697,8 +697,9 @@ pub struct WasmTranslator {
     /// descriptor's start), and the anchor the next body translated takes.
     /// A call's marker holds its offset from the anchor.
     pub oxc_frame_anchor: Option<u32>,
-    /// Parser byte positions of calls observed targeting an Object intrinsic.
-    /// Only used while re-lowering this particular promoted function.
+    /// Parser byte positions of calls through linked module aliases or
+    /// observed Object intrinsics in a promoted function. Every hint uses
+    /// a runtime callee check and applies only to the current source.
     pub object_intrinsic_sites: Vec<(u32, &'static str)>,
     pub oxc_pending_anchor: Option<u32>,
     oxc_class_anchor: Option<u32>,
