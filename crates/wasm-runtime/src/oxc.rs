@@ -3157,18 +3157,50 @@ impl WasmTranslator {
         }
         let done = self.fresh_block_name();
         let length = self.current_function().add_local("$switch_length", WasmType::I32);
+        let hint = self.current_function().add_local("$switch_hint", WasmType::I32);
         let mut groups = std::collections::BTreeMap::<i32, InstructionsList>::new();
         for (index, case) in statement.cases.iter().enumerate() {
             let Some(test) = &case.test else { continue };
             let Expression::StringLiteral(text) = test.get_inner_expression() else { unreachable!() };
-            let mut check = vec![W::local_get(discriminant)];
-            let length = self.oxc_equal_literal(&mut check, text);
-            check.push(W::r#if(vec![W::i32_const(index as i32), W::local_set(selected), W::br(&done)], None));
-            groups.entry(length).or_default().extend(check);
+            let (offset, length) = self.oxc_literal_address(text);
+            let select = vec![W::i32_const(index as i32), W::local_set(selected), W::br(&done)];
+            let group = groups.entry(length).or_default();
+            if length == 0 {
+                if group.is_empty() { group.extend(select); }
+                continue;
+            }
+            // Equal lengths and equal nonzero offsets prove equality. A miss
+            // does not prove inequality: equal text can live at two offsets.
+            group.extend([
+                W::local_get(&hint), W::i32_const(0), W::I32Ne,
+                W::local_get(&hint), offset.clone(), W::I32Eq, W::I32And,
+                W::r#if(select.clone(), None),
+                W::local_get(discriminant), offset, W::i32_const(length),
+                W::call("$fs_equal_literal"), W::r#if(select, None),
+            ]);
         }
+        // Classify the primitive once. Decoded enumeration keys may carry a
+        // packed canonical name and six slot bits. Other dynamic strings use
+        // the ordinary content comparison without computing a name.
+        let field = |ty: &str, name: &str| [
+            W::local_get(discriminant), W::ref_cast(WasmType::r#ref(ty)), W::struct_get(ty, name),
+        ];
+        let mut dynamic = Vec::from(field("$String", "$length"));
+        dynamic.extend([
+            W::local_set(&length), W::local_get(discriminant), W::ref_cast(WasmType::r#ref("$String")),
+            W::call("$fs_enumerated_hint"), W::i32_const(6), W::I32ShrU, W::local_set(&hint),
+        ]);
+        let mut other = vec![
+            W::local_get(discriminant), W::ref_test(WasmType::r#ref("$StaticString")),
+            W::I32Eqz, W::br_if(&done),
+        ];
+        other.extend(field("$StaticString", "$length"));
+        other.push(W::local_set(&length));
+        other.extend(field("$StaticString", "$offset"));
+        other.push(W::local_set(&hint));
         let mut code = vec![
-            W::local_get(discriminant), W::call("$is_string"), W::I32Eqz, W::br_if(&done),
-            W::local_get(discriminant), W::call("$fs_regex_string_length"), W::local_set(&length),
+            W::local_get(discriminant), W::ref_test(WasmType::r#ref("$String")),
+            W::r#if(dynamic, Some(other)),
         ];
         for (len, mut matches) in groups {
             // A miss in this group cannot match any other group.
@@ -4804,10 +4836,15 @@ impl WasmTranslator {
         code
     }
 
-    fn oxc_equal_literal(&mut self, code: &mut InstructionsList, text: &StringLiteral<'_>) -> i32 {
+    fn oxc_literal_address(&mut self, text: &StringLiteral<'_>) -> (W, i32) {
         let units = text.value.encode_utf16().collect::<Vec<_>>();
         let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
-        code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$fs_equal_literal")]);
+        (self.module.data_address(offset), length)
+    }
+
+    fn oxc_equal_literal(&mut self, code: &mut InstructionsList, text: &StringLiteral<'_>) -> i32 {
+        let (address, length) = self.oxc_literal_address(text);
+        code.extend([address, W::i32_const(length), W::call("$fs_equal_literal")]);
         length
     }
 
