@@ -2648,6 +2648,13 @@ enum DeferredVariantTurn {
     None,
     /// Completed `FSB1` frame bytes that overflowed the remaining Slot 4 batch window.
     ReadyFrame(Vec<u8>),
+    /// A stream needs the entire Slot 4 window. The response head has
+    /// already been decoded and all WasmGC output roots have been released.
+    PendingStream {
+        req_id: u32,
+        timers: Vec<(u32, u64)>,
+        commands: Vec<VariantCmd>,
+    },
     /// Request `req_id` yielded inside a multi-request batch on guest `setTimeout`s.
     PendingTimers {
         req_id: u32,
@@ -3292,10 +3299,11 @@ impl VariantHttpBridge {
                 }
                 _ => {
                     // General path: multi-chunk (`> 64 KiB`), `setTimeout` (`kind = 9`), or `__fsFail` (`kind = 6`).
+                    let commands = self.decode_output_commands(store, out_len)?;
                     match self.finish_general_request(
                         store,
                         req_id,
-                        out_len,
+                        commands,
                         Vec::new(),
                         idx > 0,
                         slot4,
@@ -3332,30 +3340,31 @@ impl VariantHttpBridge {
         let Some(slot4) = egress.slot4_egress_mut() else {
             return write_single_error_slot4(500, b"Slot 4 unavailable on resume", out, egress);
         };
-        match taken {
+        let end = match taken {
             DeferredVariantTurn::None => {
-                write_single_error_slot4(500, b"no deferred request in flight", out, egress)
+                return write_single_error_slot4(500, b"no deferred request in flight", out, egress);
             }
             DeferredVariantTurn::ReadyFrame(frame) => {
                 if 8 + frame.len() > slot4.len() {
                     return write_single_error_slot4(500, b"response exceeds 2 MiB Slot 4", out, egress);
                 }
-                slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
-                slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
-                slot4[6] = 0;
-                slot4[7] = 0;
                 slot4[8..8 + frame.len()].copy_from_slice(&frame);
-                Ok(DispatchOutcome::Slot4Binary(8 + frame.len()))
+                8 + frame.len()
+            }
+            DeferredVariantTurn::PendingStream { req_id, timers, commands } => {
+                match self.finish_general_request(store, req_id, commands, timers, false, slot4, 8)? {
+                    GeneralStep::Completed(end) => end,
+                    GeneralStep::Deferred(_) => bail!("unexpected deferral during stream resume"),
+                }
             }
             DeferredVariantTurn::PendingTimers { req_id, timers } => {
-                let end = self.drive_pending_timers_to_fsb1(store, req_id, timers, slot4, 8)?;
-                slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
-                slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
-                slot4[6] = 0;
-                slot4[7] = 0;
-                Ok(DispatchOutcome::Slot4Binary(end))
+                self.drive_pending_timers_to_fsb1(store, req_id, timers, slot4, 8)?
             }
-        }
+        };
+        slot4[0..4].copy_from_slice(&HTTP_EGRESS_BIN_MAGIC);
+        slot4[4..6].copy_from_slice(&1u16.to_le_bytes());
+        slot4[6..8].fill(0);
+        Ok(DispatchOutcome::Slot4Binary(end))
     }
 
     fn cancel_timer_id(&self, store: &mut Store<UnikernelHostState>, timer_id: u32) {
@@ -3390,7 +3399,8 @@ impl VariantHttpBridge {
     ) -> Result<Vec<u8>> {
         let out_len = self.out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
         let mut buf = alloc::vec![0u8; cap_hint.clamp(64, VARIANT_HTTP_FRAME_CAPACITY)];
-        match self.finish_general_request(store, req_id, out_len, Vec::new(), false, &mut buf, 0)? {
+        let commands = self.decode_output_commands(store, out_len)?;
+        match self.finish_general_request(store, req_id, commands, Vec::new(), false, &mut buf, 0)? {
             GeneralStep::Completed(end) => {
                 buf.truncate(end);
                 Ok(buf)
@@ -3404,19 +3414,30 @@ impl VariantHttpBridge {
         &self,
         store: &mut Store<UnikernelHostState>,
         req_id: u32,
-        initial_out_len: usize,
+        mut commands: Vec<VariantCmd>,
         mut timers: Vec<(u32, u64)>,
         allow_defer: bool,
         dst: &mut [u8],
         frame_start: usize,
     ) -> Result<GeneralStep> {
         let mut state = ResponseAccum::WaitingHead;
-        let mut cur_out_len = initial_out_len;
         let mut slept_ns = 0u64;
 
         'turn: loop {
-            let cmds = self.decode_output_commands(store, cur_out_len)?;
-            for cmd in cmds {
+            // An incomplete head has no final size. Once a pull has consumed
+            // a chunk, replaying the request could repeat user-visible effects.
+            // Flush earlier replies first and continue the same stream with a
+            // fresh slot. The one deferred command batch is frame-bounded.
+            if allow_defer && matches!(state, ResponseAccum::WaitingHead)
+                && commands.iter().any(|cmd| matches!(cmd,
+                    VariantCmd::ResponseHead { id, complete: false, .. } if *id == req_id
+                ))
+            {
+                return Ok(GeneralStep::Deferred(DeferredVariantTurn::PendingStream {
+                    req_id, timers, commands,
+                }));
+            }
+            for cmd in commands {
                 match cmd {
                     VariantCmd::ResponseHead {
                         id,
@@ -3553,7 +3574,8 @@ impl VariantHttpBridge {
                         err_pkt.extend_from_slice(msg);
                         let ml = (err_pkt.len() - 20) as u32;
                         err_pkt[12..16].copy_from_slice(&ml.to_le_bytes());
-                        cur_out_len = self.call_packet(store, &err_pkt)?;
+                        let len = self.call_packet(store, &err_pkt)?;
+                        commands = self.decode_output_commands(store, len)?;
                         continue 'turn;
                     }
                     _ => {}
@@ -3566,8 +3588,9 @@ impl VariantHttpBridge {
                 pull[0..4].copy_from_slice(&(6 | VARIANT_HTTP_COMPACT).to_le_bytes());
                 pull[4..8].copy_from_slice(&req_id.to_le_bytes());
                 pull[12..16].copy_from_slice(&4u32.to_le_bytes());
-                cur_out_len = self.call_packet(store, &pull)?;
-                if cur_out_len > 0 {
+                let len = self.call_packet(store, &pull)?;
+                if len > 0 {
+                    commands = self.decode_output_commands(store, len)?;
                     continue;
                 }
             }
@@ -3608,7 +3631,8 @@ impl VariantHttpBridge {
             fire[0..4].copy_from_slice(&(8 | VARIANT_HTTP_COMPACT).to_le_bytes());
             fire[4..8].copy_from_slice(&timer_id.to_le_bytes());
             fire[12..16].copy_from_slice(&4u32.to_le_bytes());
-            cur_out_len = self.call_packet(store, &fire)?;
+            let len = self.call_packet(store, &fire)?;
+            commands = self.decode_output_commands(store, len)?;
         }
     }
 
@@ -3648,7 +3672,8 @@ impl VariantHttpBridge {
         fire[12..16].copy_from_slice(&4u32.to_le_bytes());
         let out_len = self.call_packet(store, &fire)?;
         // Re-inject any remaining timers if the first timer spawned another step before completion.
-        match self.finish_general_request(store, req_id, out_len, timers, false, dst, frame_start)? {
+        let commands = self.decode_output_commands(store, out_len)?;
+        match self.finish_general_request(store, req_id, commands, timers, false, dst, frame_start)? {
             GeneralStep::Completed(end) => Ok(end),
             GeneralStep::Deferred(_) => bail!("unexpected deferral during single-request resume"),
         }

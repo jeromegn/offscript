@@ -9393,12 +9393,22 @@ import { xorBytes, summarizeQuery } from "./codec.mjs";
 let startupRan = false;
 setTimeout(() => { startupRan = true; }, 0);
 let counter = 0;
+let pressureCalls = 0;
 
 export default {
   async fetch(req) {
     counter += 1;
     const url = new URL(req.url);
     const p = url.pathname;
+
+    if (p === "/pressure") {
+      // Each body fits in a fresh 2 MiB slot, but a pair never fits together.
+      const tag = url.searchParams.get("tag");
+      pressureCalls += 1;
+      return new Response(tag + "x".repeat(1048576), {
+        headers: { "x-calls": String(pressureCalls) },
+      });
+    }
 
     if (p === "/query-headers") {
       const hdrPairs = [];
@@ -9666,6 +9676,37 @@ export default {
             while let Some(joined) = set.join_next().await {
                 joined.unwrap();
             }
+
+            // An unknown-size response that follows another frame must resume
+            // in a fresh slot. Check both byte routing and exactly-once execution.
+            let mut requests = tokio::task::JoinSet::new();
+            let gate = std::sync::Arc::new(tokio::sync::Barrier::new(12));
+            for i in 0..12 {
+                let client = client.clone();
+                let gate = gate.clone();
+                requests.spawn(async move {
+                    let tag = format!("r{i}-");
+                    gate.wait().await;
+                    let response = client
+                        .get(format!("http://{addr}/pressure?tag={tag}"))
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), 200);
+                    let call = response.headers()["x-calls"].to_str().unwrap().parse::<u32>().unwrap();
+                    let body = response.bytes().await.unwrap();
+                    assert_eq!(body.len(), tag.len() + 1_048_576);
+                    assert!(body.starts_with(tag.as_bytes()));
+                    assert!(body[tag.len()..].iter().all(|&b| b == b'x'));
+                    call
+                });
+            }
+            let mut calls = Vec::new();
+            while let Some(result) = requests.join_next().await {
+                calls.push(result.unwrap());
+            }
+            calls.sort_unstable();
+            assert_eq!(calls, (1..=12).collect::<Vec<_>>());
 
             let stats_matrix = srv.shutdown().await.unwrap();
             assert_eq!(stats_matrix.errors, 0);

@@ -105,13 +105,17 @@ intermediate heap allocations and zero UTF-8 validation/UTF-16 string slicing.
    - Responses `> 64 KiB` (`complete == false`) pull `64 KiB` chunks (`kind = 6`
      → `kind = 7` chunk / `kind = 8` EOF) directly into the open `FSB1` frame in
      Slot 4 (up to `2 MiB`).
-   - Inside a multi-request `FSQ2` batch (`idx > 0`), if a response exceeds the
-     remaining Slot 4 window (while fitting in a fresh `2 MiB` Slot 4) or
-     suspends on `setTimeout` (`kind = 9`), `dispatch_fsq2` sets
-     `HTTP_EGRESS_FLAG_IN_FLIGHT` on the `FSB1` header so the `done` already-settled
-     responses flush immediately to their sockets, then completes the deferred
-     request (`ReadyFrame` or `PendingTimers`) on the host's follow-up `b"C"`
-     turn.
+   - A stream has no known final size. If earlier responses already occupy
+     Slot 4, the bridge defers the decoded commands before the first pull.
+     The host flushes earlier replies and resumes the same reader with a
+     fresh slot. This keeps the per-response limit independent of batch
+     order and avoids replaying the handler. Only one frame of commands
+     and its pending timers can wait this way. Decoding releases bulk
+     output roots before the turn ends.
+   - The `HTTP_EGRESS_FLAG_IN_FLIGHT` flag on the `FSB1` header requests
+     a follow-up `b"C"` turn. The guest can hold a completed response that
+     fits a fresh slot (`ReadyFrame`), a stream awaiting its first pull
+     (`PendingStream`), or a request waiting for timers (`PendingTimers`).
    - Any unfired race timers left when a request settles or aborts are cancelled
      in-guest via `kind = 10 | COMPACT` (`delete __fsTimers[id]; __fsTimerCount--`),
      preventing timer-table retention across long-lived stateful workers.
