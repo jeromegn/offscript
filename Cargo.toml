@@ -233,6 +233,8 @@ debug = 0
 [profile.test262]
 inherits = "dev"
 opt-level = 2
+debug-assertions = false
+overflow-checks = false
 
 [profile.test262.package."*"]
 opt-level = 2
