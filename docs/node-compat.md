@@ -1,12 +1,13 @@
 # Node.js Compatibility (`--node`)
 
-Opt-in Node.js layer for JavaScript and TypeScript programs, running unmodified
-npm packages compiled to Wasm GC on Offscript's extended Wasmtime. Builds on
-[Web Platform APIs](web-platform.md); see [`security.md`](security.md) for the
-trust model and [`benchmarks.md`](benchmarks.md) for measurements.
+The experimental `--node` flag adds Node.js globals and built-ins to
+JavaScript and TypeScript scripts. It works with `offscript run` and
+`offscript compile` for the script runtime. For HTTP handlers, use
+[Web APIs](web-platform.md) and [`offscript serve`](http-runtime.md).
+See the [trust model](security.md) and [measurements](benchmarks.md).
 `--node-compat` is accepted as an alias of `--node`.
 
-**CLI vs library.** The two hosts differ on purpose:
+## CLI and library access
 
 | | CLI (`offscript run --node`, `offscript compile --node` executables) | Rust library (`offscript::embedding::Host`) |
 | --- | --- | --- |
@@ -16,11 +17,10 @@ trust model and [`benchmarks.md`](benchmarks.md) for measurements.
 | `fetch` / `node:http` client | Real outbound HTTP (`HttpFetch`) | Rejected until granted |
 | `process.env` / `cwd()` / `argv` | The process's own (`StdEnv`) | `[]` / `"/"` / `["node"]` |
 
-The CLI trusts the program the way `node` does: there are no Deno-style
-`--allow-*` flags to pass. Run untrusted code only through the library, where
-every hook is deny-by-default and an embedder can opt into, wrap, or replace the
-CLI's own implementations (`offscript::embedding::{StdFs, StdDns, HttpFetch,
-StdEnv}`, e.g. `StdFs::rooted(jail_dir)`).
+Use the CLI for trusted programs. Library embedders can opt into, wrap or
+replace the CLI's I/O hooks
+(`offscript::embedding::{StdFs, StdDns, HttpFetch, StdEnv}`). For untrusted programs, also review [dynamic code, WebAssembly
+and caching defaults](security.md#2-host-surface-offscriptembeddinghost).
 
 ## Design
 
@@ -28,8 +28,8 @@ StdEnv}`, e.g. `StdFs::rooted(jail_dir)`).
   `units::option_bits` bit 50). When off, all `fs_node_*` natives, globals, and
   `offscript:node` imports are stripped (`+51 B` / `+0.005%` minimal Wasm,
   `0.0%` Zoo instruction delta).
-- **Deny-by-default `embedding::Host`:** in the library, all hooks are
-  defaulted and refuse unless granted (empty env, `"/"` cwd, `ECONNREFUSED`
+- **I/O permissions.** The default `embedding::Host` hooks deny external I/O
+  (empty env, `"/"` cwd, `ECONNREFUSED`
   TCP, `ENOTSUP` STARTTLS, `ENOTFOUND` DNS, `EACCES` FS). The CLI grants real
   I/O through the same hooks.
 - **Pure-Rust host services & sandboxed SQLite:** `node:crypto` uses pinned
@@ -49,6 +49,20 @@ StdEnv}`, e.g. `StdFs::rooted(jail_dir)`).
   bare `<name>` before `Host::load_module`.
 
 ## Enable & quickstart
+
+Save this example as `path.mjs`. It uses a built-in module, so no package
+installation is necessary.
+
+```js
+import { basename } from "node:path";
+console.log(basename(process.argv[2]));
+```
+
+Run `offscript run --node path.mjs -- docs/guide.md`. It prints `guide.md`.
+The arguments after `--` follow the executable and script path in
+`process.argv`.
+
+### More commands
 
 ```sh
 offscript run --node cli.mjs -- Ada         # args after -- -> process.argv
@@ -85,18 +99,20 @@ console.log(res.status, await res.text());
 
 ## Packages and `node_modules`
 
-On the CLI, bare specifiers resolve against `node_modules/` directories the way
-Node.js does, in pure Rust: `package.json` `exports` (with conditions) and
-`imports` maps, `main`, and `.json` files. Packages can be ES
-modules or CommonJS whose `require` calls are static; both load into one
-module graph that is compiled ahead of time. `node:*` and bare built-in names
-(`fs`, `path`, ...) resolve to the 46 built-ins below before `node_modules` is
-searched. `offscript compile --node` bundles the resolved graph into the
-executable, so it needs no `node_modules` at run time.
+Install dependencies with your existing package manager first. For example,
+the [Hono quickstart](../README.md#use-npm-packages) uses
+`npm install hono@4.13.24`. Offscript reads installed packages in
+`node_modules/`. It doesn't download dependencies on first import.
+The resolver supports `package.json` conditional `exports`, `imports`,
+`main`, JSON files, ES modules and static CommonJS `require` calls.
+With `--node` enabled, `node:*` and bare built-in names such as `fs`
+resolve before package lookup. `offscript compile --node` bundles the
+resolved graph into the executable. Other files the program reads at
+runtime still need to be available.
 
 HTTP programs (`offscript serve`, `offscript compile --runtime http`) resolve
 packages the same way, without the Node.js built-ins: an ES module entry
-(`.ts`, `.mts`, `.cts`, `.js`, `.mjs` or `--module`) can import npm packages
+(`.ts`, `.mts`, `.cts`, `.js` or `.mjs`) can import npm packages
 such as `hono` or `zod` straight from `node_modules/` with no bundler. When
 the entry neither calls `serve()` nor adds a `fetch` listener, its default
 export serves requests if it has a `fetch` method (`export default app`,

@@ -1,19 +1,33 @@
 # Security
 
-Offscript's isolation model, host surface, DoS limits, and lockdown recipe for untrusted JS/TS (defaults verified against source). Related: [node-compat.md](node-compat.md), [web-platform.md](web-platform.md), [native-typescript.md](native-typescript.md), [benchmarks.md](benchmarks.md).
+The command line is intended for trusted programs. The Rust embedding API
+lets the host set permissions, CPU and memory budgets, and cache policy.
+See [Node.js APIs](node-compat.md), [Web APIs](web-platform.md) and
+[HTTP startup](http-runtime.md#startup-and-promotion).
 
 ## 1. Threat model
 
-- **Wasm sandbox:** Guest code compiles to validated Wasm GC run via Cranelift by Offscript's extended Wasmtime 50 ([`jeromegn/wasmtime`](https://github.com/jeromegn/wasmtime), pinned by revision; it adds ephemerons, `WeakRef` support and checked GC-to-linear-memory bulk copies to upstream's copying GC)—no C++ JS JIT. Guest objects live in the type-checked Wasm GC heap (`struct`, `array`, `i31ref`), bytes in bounds-checked linear memories, with no raw host pointers.
-- **No runtime compiler required:** `eval`, `new Function`, `import()`, and `WebAssembly.compile` are gated by host hooks (§2). The HTTP serving engine sets `Config::enable_compiler(false)` and maps only precompiled code (`src/http/prepared.rs`).
-- **No ambient authority in the library:** `offscript::embedding` exposes no files, networking, shell, or credentials by default. The CLI is the opposite: it trusts the program like `node` does (see below).
+- **Execution.** Offscript runs bytecode in its interpreter and compiles
+  eligible functions to native code through Wasm GC and Cranelift. The
+  pinned [Wasmtime fork](https://github.com/jeromegn/wasmtime) supports
+  ephemerons and weak references to GC objects.
+- **Compilation at runtime.** `offscript serve` enables the compiler for
+  source and raw Wasm input. Source can tier up in the serving process.
+  The separate [precompiled engine](../src/http/prepared.rs)
+  (`engine_for_precompiled`) disables the compiler for trusted native
+  modules. Host hooks for dynamic code and author-supplied WebAssembly
+  are described in §2.
+- **Host permissions.** The default embedding hooks deny filesystem,
+  network and environment access. The CLI grants permissions depending
+  on the command and flags.
 - **Host responsibilities:** OS/container defense in depth (seccomp, namespaces, cgroups, non-root); SSRF/egress filtering on **resolved IPs at connect time** in `start_fetch`/`start_tcp_connect`/`dns_lookup` (hostname checks fail against DNS rebinding); CPU/memory quotas (§3: epochs/fuel, `runtime_charge`, `ResourceLimiter`, `GcHeapPolicy`); and side-channel isolation (≥1 `Store`/tenant, separate process per trust domain for Spectre-class isolation; enable `SharedArrayBuffer` via `embedding::enable_shared_memory` only if needed—it provides a high-resolution timer).
 
 ### Library host vs CLI host
 
-The CLI runs programs with the user's authority, like `node`, with no
-Deno-style `--allow-*` flags. The library grants nothing until the embedder
-does.
+The CLI has no per-program `--allow-*` permission prompts. The file
+shorthand and `-e` follow the same permissions as `offscript run`.
+Hosts embedding the runtime should also review the [hooks enabled by
+default](#2-host-surface-offscriptembeddinghost).
 
 | Capability | `embedding::Host` default (library) | CLI (`offscript run`, `offscript compile` executables) |
 |---|---|---|
@@ -94,7 +108,7 @@ Granting one never grants another: a host that uses `StdFs::rooted` alone still 
 | **Call depth** | `RunOptions::max_call_depth`, `set_max_call_depth`, `run --max-call-depth N` (`0` = off) | 1000 | catchable `RangeError`; keep ≤ `max_wasm_stack / RECOMMENDED_STACK_PER_CALL` (2 MiB / 2 KiB) |
 | **Stack** | `WASM_STACK_BYTES` (2 MiB `max_wasm_stack`); run on `GUEST_THREAD_STACK_BYTES` (16 MiB) via `with_guest_stack` / `guest_thread_builder` | — | smaller native stacks (Rust 2 MiB default, Tokio workers) can SIGSEGV; run guests on dedicated threads |
 | **Microtask budget** | `RunOptions::microtask_budget`, `set_microtask_budget`, `run --microtask-budget N` (`0` = off) | library 100,000; CLI `run` unlimited | 1 counter/job; aborts `Promise.then` loops with "Microtask budget exceeded" |
-| **GC heap size** | `Config::gc_heap_initial_size` | library 8 MiB; `run` 16 MiB; `repl` 4 MiB; `serve` 2 MiB/worker; `offscript-http` 8 MiB | pages committed on touch; per `src/cli/mod.rs`, 16 vs 4 MiB cuts instructions 9–14% (short) / 2–3% (long) for ~4 MiB RSS (7 MiB peak) |
+| **GC heap size** | `Config::gc_heap_initial_size` | Library and `offscript-http` 8 MiB, `run` 16 MiB, `repl` 4 MiB, `serve` 16 MiB per worker | Pages commit on first use. The heap can grow beyond the initial size. |
 | **Hard memory caps** | `Store::limiter(...)` (`StoreLimits`); `configure_gc_heap_policy(store, GcHeapPolicy { max_capacity_bytes: Some(n), .. })` | uncapped | without either, only the OS limits a tenant; `--gc-target-percent` is a growth heuristic, not a cap |
 | **`trim_memory(store, runtime, level)`** | between turns only (errors if re-entrant) | — | `Light`: discards unused GC/linear pages + evicts caches (no GC/guest code). `Full`: adds blocking full GC. `TrimReport.duration_micros` measures cost; doesn't purge allocator |
 | **`serve` workers** | `--workers N` (1–256), `--max-requests N`, `--gc-idle-ms N` | 1, 256, 1000 | 1 thread + 1 `Store`/worker; **app globals persist across requests**. `--max-requests` caps concurrent in-flight requests (semaphore) and does *not* recycle workers; trap/timeout returns 500 on the same `Store` |
@@ -116,7 +130,12 @@ Granting one never grants another: a host that uses `StdFs::rooted` alone still 
 
 ## 4. Precompiled native code (`.cwasm`) and `FileStore` trust checks
 
-`Module::deserialize*` is `unsafe` (crafted bytes = arbitrary native code). Offscript never deserializes `.cwasm` from user input (`offscript run foo.wasm` validates + compiles the Offscript Wasm GC module via Cranelift); it loads native code only from stores passing these checks (`src/runtime_cache.rs`, `src/precompiled.rs`):
+`Module::deserialize*` is `unsafe`. Treat native artifacts as executable code.
+`offscript run foo.wasm` validates and compiles an Offscript Wasm GC module.
+The release CLI includes trusted native runtime artifacts in the executable.
+For native code loaded from the cache or an external runtime directory,
+[`runtime_cache.rs`](../src/runtime_cache.rs) and [`precompiled.rs`](../src/precompiled.rs)
+apply these checks.
 
 | Check | Private cache (`<cache>/runtimes`) | Distribution (`$OFFSCRIPT_PRECOMPILED_DIR` or `<exe dir>/offscript-runtimes`) |
 |---|---|---|

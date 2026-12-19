@@ -1,8 +1,58 @@
 # Benchmarks
 
-Same-window, identical-input comparisons of Offscript against Node.js 26 (V8 JIT and `--jitless`), Deno 2.9, Bun 1.3, QuickJS, and Hermes. Complete numbers sit under each section; see [`bench/README.md`](../bench/README.md) and [`bench/RESULTS.md`](../bench/RESULTS.md) for the 49-workload scoreboard, and [`http-runtime.md`](http-runtime.md), [`web-platform.md`](web-platform.md), [`node-compat.md`](node-compat.md), and [`security.md`](security.md) for runtime details.
+## User-space CatalogPage SSR
+
+This experiment compares three startup options in the same Linux x86-64
+development CLI (`160d5a303`, 2026-12-19). All served the same
+[Hono, Zod and Preact application](../bench/ssr/app.mjs) on a Ryzen 9 7950X.
+The 12-product route `GET /ssr?category=compute` returned 3,489 bytes.
+
+| Mode | Launch to first verified response | Steady requests/s | Range (requests/s) |
+| --- | ---: | ---: | ---: |
+| Default tiering | 79.6 ms | 51,778 | 51,524–51,908 |
+| Source with `--link whole` | 4,453.6 ms | 56,736 | 56,105–57,049 |
+| Separately compiled HTTP Wasm | 2,981.2 ms | 65,767 | 65,625–65,925 |
+
+The default starts eligible code in the interpreter and optimizes groups
+of functions within modules as traffic arrives. Whole-program source builds
+enable cross-module optimization and collect live feedback. A separate
+`compile` uses the static optimization policy. The last row excludes the
+one-time build of the Wasm file and includes Wasmtime's native compilation
+at launch. The measurements show the cost of each complete mode. They
+don't isolate individual compiler optimizations.
+
+To try the modes, install the dependencies in [`bench/ssr`](../bench/ssr/)
+with your package manager. From that directory, run one server at a time.
+
+```sh
+offscript serve app.mjs --workers 4
+offscript serve app.mjs --workers 4 --link whole
+
+offscript compile --runtime http --wasm app.mjs -o catalog.wasm
+offscript serve catalog.wasm --workers 4
+```
+
+Each mode had three fresh processes, each with an empty private Offscript
+cache. We left the OS file cache intact. Four workers ran on CPUs 12–15
+with 128 clients on CPUs 6–11. We verified the SSR response before load
+and six response fixtures after each run. Steady rates are medians of two
+four-second samples per launch after five seconds of traffic. The source
+modes alternated order. The prebuilt Wasm file was reused for the final
+three launches. No VM or competitor results enter this comparison.
+
+First response and steady throughput measure different phases. In a
+separate set of three launches per cache condition on this build, the
+default reached a median of 4,284 requests/s during the first 250 ms
+of traffic after the first response with an empty Offscript cache. A
+restart with the populated cache reached 48,698 requests/s in that window.
 
 ## Headlines
+
+The remaining comparisons are historical snapshots of earlier builds.
+Compare runtimes within each table. The results below use different
+binaries and protocols from the user-space experiment above.
+
+Same-window, identical-input comparisons of Offscript against Node.js 26 (V8 JIT and `--jitless`), Deno 2.9, Bun 1.3, QuickJS, and Hermes. Complete numbers sit under each section; see [`bench/README.md`](../bench/README.md) and [`bench/RESULTS.md`](../bench/RESULTS.md) for the 49-workload scoreboard, and [`http-runtime.md`](http-runtime.md), [`web-platform.md`](web-platform.md), [`node-compat.md`](node-compat.md), and [`security.md`](security.md) for runtime details.
 
 | | Offscript | Compared with |
 | --- | --- | --- |

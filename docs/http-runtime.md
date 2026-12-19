@@ -9,7 +9,9 @@ How `offscript serve`, `offscript compile --runtime http` executables and
 Run source directly with `offscript serve app.mjs`. The CLI prepares a shared
 HTTP runtime and a small entry module. Release builds embed native copies
 of both, compiled with epoch interruption enabled for request deadlines.
-An incompatible engine or missing package can build those artifacts locally.
+If no matching runtime artifact is available, Offscript can compile it
+locally. Install your application's dependencies separately with your
+package manager. See the [quickstart](../README.md#serve-http).
 
 Classic scripts and eligible ES modules can start in the Tier 0 interpreter.
 For module applications the loader resolves a closed graph, then prepares
@@ -18,7 +20,9 @@ entry in the shared runtime runs that bytecode. Small static graphs can
 prepare independent units in parallel. Dynamic imports remain on demand.
 Modules that need features such as writes to imported bindings keep the
 native entry path. Typed JSON and text import graphs use the whole-program
-path. TypeScript is checked first.
+path. TypeScript is checked first. Put `await` inside the request handler
+or another async function. HTTP modules reject top-level `await`,
+`for await...of` and async generators.
 
 Each worker links and evaluates its own module records in JavaScript order.
 Two URLs with identical source can share code and still have different
@@ -69,15 +73,12 @@ timings, so leave it off when benchmarking.
 
 ## Workers
 
-Each worker is an OS thread with an 8 MiB stack. It runs its own
+Each worker is an OS thread with a 16 MiB stack. It runs its own
 `current_thread` Tokio runtime and `LocalSet`, and it owns its guest instance.
 
-The caller's runtime runs:
-
-- the acceptor, which hands accepted sockets to workers round robin, one
-  connection at a time;
-- the epoch ticker, which drives guest deadlines;
-- the guest-timer task.
+The acceptor distributes connections to workers in round-robin order.
+The calling runtime also drives guest deadlines via the epoch ticker
+and schedules guest timers.
 
 Each connection is served by hyper on the worker that received it. No request
 crosses threads.
