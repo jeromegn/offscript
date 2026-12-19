@@ -116,16 +116,20 @@ type CallSites = std::collections::HashMap<u32, Vec<(u32, u32, u32)>>;
 /// Remove the call-site markers the front end leaves after every call and
 /// `new` (`i32.const jawsm::SITE_MARKER | offset; drop`, a no-op) and give
 /// the calls before each marker, back to the previous marker, its offset.
-/// A marker with `jawsm::SITE_RESET` (a statement's end) gives none. The
-/// rest of the module is unchanged; without markers it is returned as it is.
-fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
+/// A marker with `jawsm::SITE_RESET` (a statement's end) gives none.
+/// Scan any edited bodies in place of their originals. This way we record
+/// final offsets and emit the changed code section only once.
+fn strip_call_sites(module: Vec<u8>, edits: inline_helpers::Edits) -> Result<(Vec<u8>, CallSites)> {
     use wasmparser::{Operator, Parser, Payload};
     let mut sites = CallSites::new();
     let mut imported = 0_u32;
     let mut code: Option<Range<usize>> = None;
-    // Byte ranges to remove, per body: (body range, marker ranges).
-    let mut bodies: Vec<(Range<usize>, Vec<Range<usize>>)> = Vec::new();
-    let mut any = false;
+    fn leb_size(value: usize) -> usize {
+        (usize::BITS - (value | 1).leading_zeros()).div_ceil(7) as usize
+    }
+    let mut bodies = Vec::new();
+    let mut encoded = 0;
+    let mut any = !edits.is_empty();
     for payload in Parser::new(0).parse_all(&module) {
         match payload? {
             Payload::ImportSection(reader) => {
@@ -138,8 +142,11 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
             Payload::CodeSectionStart { unchecked_range, .. } => code = Some(unchecked_range.start as usize..unchecked_range.end as usize),
             Payload::CodeSectionEntry(body) => {
                 let index = imported + bodies.len() as u32;
-                let range = body.range();
-                let range = range.start as usize..range.end as usize;
+                let body = match edits.get(&index) {
+                    Some(bytes) => wasmparser::FunctionBody::new(BinaryReader::new(bytes, 0)),
+                    None => body,
+                };
+                let start = body.range().start as usize;
                 let mut markers = Vec::new();
                 let mut pending: Vec<(u32, u32)> = Vec::new();
                 let mut found = Vec::new();
@@ -148,11 +155,11 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
                 let mut reader = body.get_operators_reader()?;
                 while !reader.eof() {
                     let (operator, offset) = reader.read_with_offset()?;
-                    let offset = offset as usize;
+                    let offset = offset as usize - start;
                     match operator {
                         Operator::Drop => {
                             if let Some((value, at)) = previous.filter(|(value, _)| value & !0x00FF_FFFF == jawsm::SITE_MARKER) {
-                                let end = reader.original_position() as usize;
+                                let end = reader.original_position() as usize - start;
                                 markers.push(at..end);
                                 removed += (end - at) as u32;
                                 let delta = (value & 0x00FF_FFFF) as u32;
@@ -166,11 +173,11 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
                             }
                         }
                         Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
-                            pending.push(((offset - range.start) as u32 - removed, function_index + 1));
+                            pending.push((offset as u32 - removed, function_index + 1));
                         }
                         Operator::CallRef { .. } | Operator::CallIndirect { .. }
                         | Operator::ReturnCallRef { .. } | Operator::ReturnCallIndirect { .. } => {
-                            pending.push(((offset - range.start) as u32 - removed, 0));
+                            pending.push((offset as u32 - removed, 0));
                         }
                         _ => {}
                     }
@@ -183,7 +190,9 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
                 if !found.is_empty() {
                     sites.insert(index, found);
                 }
-                bodies.push((range, markers));
+                let size = body.as_bytes().len() - removed as usize;
+                encoded += leb_size(size) + size;
+                bodies.push((body.as_bytes(), size, markers));
             }
             _ => {}
         }
@@ -192,26 +201,22 @@ fn strip_call_sites(module: Vec<u8>) -> Result<(Vec<u8>, CallSites)> {
         return Ok((module, sites));
     }
     let code = code.context("code section")?;
-    let mut section = Vec::with_capacity(code.len());
-    leb(&mut section, bodies.len() as u32);
-    for (range, markers) in &bodies {
-        let mut body = Vec::with_capacity(range.len());
-        let mut at = range.start;
-        for marker in markers {
-            body.extend_from_slice(&module[at..marker.start]);
-            at = marker.end;
-        }
-        body.extend_from_slice(&module[at..range.end]);
-        leb(&mut section, body.len() as u32);
-        section.extend_from_slice(&body);
-    }
-    // The section's id, size and contents replace the old ones.
     let header_start = section_header_start(&module, code.start)?;
-    let mut out = Vec::with_capacity(module.len());
+    encoded += leb_size(bodies.len());
+    let mut out = Vec::with_capacity(module.len() - code.len() + encoded + 4);
     out.extend_from_slice(&module[..header_start]);
     out.push(10);
-    leb(&mut out, section.len() as u32);
-    out.extend_from_slice(&section);
+    leb(&mut out, encoded as u32);
+    leb(&mut out, bodies.len() as u32);
+    for (body, size, markers) in bodies {
+        leb(&mut out, size as u32);
+        let mut at = 0;
+        for marker in markers {
+            out.extend_from_slice(&body[at..marker.start]);
+            at = marker.end;
+        }
+        out.extend_from_slice(&body[at..]);
+    }
     out.extend_from_slice(&module[code.end..]);
     Ok((out, sites))
 }
@@ -249,6 +254,24 @@ fn vlq(out: &mut String, value: i64) {
     }
 }
 
+mod inline_helpers;
+
+/// Whole-program code is fully linked and final here. Run before recording
+/// byte offsets so relocated calls have the locations of their source sites.
+pub(crate) fn locate_whole_frames(
+    module: Vec<u8>,
+    sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
+) -> Result<Vec<u8>> {
+    // Full label names and branch hints use original instruction indices
+    // and offsets. Leave their bodies untouched.
+    let edits = if sites.is_empty() || keep_all() || crate::tier2::enabled() || crate::branch_hints::enabled() {
+        Default::default()
+    } else {
+        crate::timings::time("inline runtime helpers", || inline_helpers::run(&module, sites))?
+    };
+    locate(module, sites, &Default::default(), edits)
+}
+
 /// Locate source-defined functions for stack traces:
 /// each function whose Wasm name is a key of `sites` (or a derived name of
 /// one) gets `@<script>.<start>` appended in the name section, `<script>`
@@ -269,7 +292,16 @@ pub(crate) fn locate_batch_frames(
     sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
     class_prefixes: &std::collections::HashMap<String, u32>,
 ) -> Result<Vec<u8>> {
-    let (mut module, calls) = strip_call_sites(module)?;
+    locate(module, sites, class_prefixes, Default::default())
+}
+
+fn locate(
+    module: Vec<u8>,
+    sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
+    class_prefixes: &std::collections::HashMap<String, u32>,
+    edits: inline_helpers::Edits,
+) -> Result<Vec<u8>> {
+    let (mut module, calls) = strip_call_sites(module, edits)?;
     if sites.is_empty() {
         return Ok(module);
     }

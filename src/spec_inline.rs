@@ -48,6 +48,8 @@ use tarnik_ast::{Name, Nullable, Signature, WasmType as T, WatFunction, WatInstr
 
 use crate::call_protocol::{DIRECT_CALLEE, DIRECT_NUMBER, DIRECT_RESULT};
 
+mod primitive_exits;
+
 /// Maximum Wasm AST instructions in a callee scalar body (after prologue stripping)
 /// eligible for inlining.
 pub(crate) const MAX_CALLEE_INSNS: usize = 128;
@@ -2534,6 +2536,16 @@ pub(crate) fn try_inline(
     // Each cast fragment encodes a block, cast branch, drop and bail.
     let added_insns = crate::global_records::instruction_count(&out) + 3 * lowerer.dense_reads;
     if added_insns > MAX_CALLEE_INSNS + 24 || !admits(caller_insns, grown, added_insns, TINY_CALLEE_INSNS + 24) {
+        // Wide dispatch guards also count against `grown`. Leave a small
+        // separate allowance for partial exits after full inlining stops.
+        const EXIT_ALLOWANCE: usize = LARGE_CALLER_GROWTH + 128;
+        if !split && large_caller(caller_insns) && grown < EXIT_ALLOWANCE
+            && added_insns <= MAX_CALLEE_INSNS + 24
+            && let Some(exit) = primitive_exits::fast_exit(&out, arguments[2])
+            && grown + exit.added_insns + FALLBACK_INSNS <= EXIT_ALLOWANCE
+        {
+            return Some(exit);
+        }
         return None;
     }
     Some(Inlined {

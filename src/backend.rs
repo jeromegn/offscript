@@ -1216,7 +1216,7 @@ fn finish_partition(
     let wasm = if matches!(partition, Partition::Runtime(_)) {
         wasm
     } else {
-        crate::wasm_names::locate_frames(wasm, &translator.source_table.frame_sites())?
+        crate::wasm_names::locate_whole_frames(wasm, &translator.source_table.frame_sites())?
     };
     crate::timings::size("Wasm", wasm.len());
     // A separately compiled runtime is shared by every process of the
