@@ -818,7 +818,6 @@ pub fn package(opts: &PackageOptions) -> Result<PackageReport> {
             ensure!(!opts.node_compat, "--node-compat requires --mode js");
             let source = String::from_utf8(source_bytes).context("TS source is not UTF-8")?;
             let t = Instant::now();
-            crate::set_wat_text(false);
             let artifact = on_large_stack(move || crate::compile_native(&source))
                 .context("native TypeScript compilation (pass --mode js for ES2025+ apps)")?;
             let compile_ms = ms(t);
@@ -1033,7 +1032,6 @@ fn build_js_unit(opts: &PackageOptions, raw: String, is_ts: bool) -> Result<Buil
         HandlerKind::Script => AppHandler::Script,
     };
     let js_opts = crate::JavascriptOptions { node_compat, ..Default::default() };
-    crate::set_wat_text(false);
     let artifact = on_large_stack(move || crate::units::compile_script_with_hints(&js_source, js_opts, &hints))
         .context("compiling --link runtime script unit")?;
     let compile_ms = ms(t);

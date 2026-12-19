@@ -1873,7 +1873,6 @@ mod tests {
         )
         .expect("load L0 cache");
 
-        crate::set_wat_text(false);
         let artifact = crate::units::compile_script_with_hints(
             js,
             crate::JavascriptOptions::default(),
@@ -2059,7 +2058,6 @@ console.log("tiered-total:", total);
             batch_bytes: 1,
             ..Default::default()
         };
-        crate::set_wat_text(false);
         let artifact = crate::units::compile_program_lazy(
             tiered_js,
             crate::JavascriptOptions::default(),

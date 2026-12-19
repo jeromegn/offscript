@@ -248,8 +248,9 @@ pub struct Artifact {
 static WAT_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Whether compiles also return the module's WAT text in `Artifact`. On by
-/// default; hosts that only need Wasm (the CLI's compile, run and Test262
-/// commands) turn it off, so modules are encoded without printing their code.
+/// default. Hosts that only need Wasm can disable printing at startup.
+/// This setting is process-wide. VM and package builds must leave it to
+/// the host because unrelated compiler threads may depend on the text.
 pub fn set_wat_text(enabled: bool) {
     WAT_TEXT.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }

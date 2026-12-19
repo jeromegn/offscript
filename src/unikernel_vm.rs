@@ -2821,7 +2821,6 @@ fn file_url(path: &Path) -> String {
 }
 
 fn compile_unit_to_cwasm(prepared: &PreparedUnitSource) -> Result<(Vec<u8>, f64, f64)> {
-    crate::set_wat_text(false);
     let t_compile = Instant::now();
     let options = crate::JavascriptOptions::default();
     let enable_tier2 = prepared.handler_kind != HandlerKind::Script;
@@ -3290,7 +3289,6 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
 
     // Case 2: Strict Native `.ts` -> `compile_native` -> `.cwasm` -> `run_cwasm_once`.
     if mode == RunMode::Native {
-        crate::set_wat_text(false);
         let source = fs::read_to_string(&opts.input)
             .with_context(|| format!("reading {}", opts.input.display()))?;
         let artifact = crate::compile_native(&source).context(
@@ -3347,7 +3345,6 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
         node_compat,
         ..Default::default()
     };
-    crate::set_wat_text(false);
     let lang = if is_ts {
         crate::modules::Language::TypeScript
     } else {
@@ -5881,7 +5878,6 @@ pub mod serve {
             });
         }
 
-        crate::set_wat_text(false);
         let raw = fs::read_to_string(&canonical_input)
             .with_context(|| format!("reading {}", canonical_input.display()))?;
         let is_ts = is_ts_path(&canonical_input);
@@ -7033,6 +7029,7 @@ mod tests {
 
     #[test]
     fn vm_run_native_ts_and_es2025_js_on_l0_and_uksnap_roundtrip() {
+        let host_wat = crate::wat_text();
         let cache = shared_test_cache();
         let tmp = cache.dir.join("run_tests");
         fs::create_dir_all(&tmp).unwrap();
@@ -7120,6 +7117,8 @@ console.log("ts-js:", sum);
         eprintln!("vm run .uksnap: {snap_run:?}");
         assert_eq!(snap_run.stdout, "vm-js: vmcli 2026 60\n");
 
+        assert_eq!(crate::wat_text(), host_wat, "VM builds changed the host WAT preference");
+
         // Verify tamper detection on `.uksnap` SHA-256!
         let mut tampered = fs::read(&snap_path).unwrap();
         let mid = tampered.len() / 2;
@@ -7176,7 +7175,6 @@ console.log("ts-js:", sum);
             Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/loop.ts"),
         )
         .unwrap();
-        crate::set_wat_text(false);
         let native_art = crate::compile_native(&native_src).expect("compile_native");
         let native_wasm_path = tmp.join("loop_native.wasm");
         fs::write(&native_wasm_path, &native_art.wasm).unwrap();
