@@ -616,7 +616,10 @@ pub(crate) fn install_recording(module: &mut WatModule, chars: &mut Delimiters) 
     "#)));
     // Empty application results share the existing flat primitive. Keep
     // bootstrap construction and temporary placeholders on their old paths.
-    for name in ["fs_template_concat", "fs_string_substring", "fs_json_slice"] {
+    for name in [
+        "fs_template_concat_measured", "fs_string_substring", "fs_json_slice",
+        "Array_join", "fs_join_string_parts",
+    ] {
         let body = module.get_function(name).unwrap().body.clone();
         empty_template_results(module, &body);
     }
@@ -752,7 +755,7 @@ mod tests {
             // Keep the helper reachable when pruning the generated runtime.
             // The injected calls below still use a genuinely empty parts array.
             let artifact = crate::compile_javascript_with_options(
-                "function template(x) { return `[${x}]`; } template(1);", crate::JavascriptOptions {
+                "function template(x) { return `[${x}${x}]`; } template(1);", crate::JavascriptOptions {
                 optimize_strings, ..Default::default()
             }).unwrap();
             let mut wat = artifact.wat;

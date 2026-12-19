@@ -9,6 +9,7 @@ use crate::constant_strings::Delimiters;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
 const PARTS: &str = "$fs_string_concat_parts";
+const MEASURED_TEMPLATE: &str = "$fs_template_concat_measured";
 const FIELDS: &str = "$fs_string_concat_fields";
 const CHECKED: &str = "$fs_concat_checked_operand";
 
@@ -420,7 +421,8 @@ fn temporary_uses(code: &[W], name: &str) -> Option<usize> {
 // consume the receiver below the RHS operands.
 fn append_join(rhs: &[W], name: &str) -> Option<usize> {
     let mut depth = 0usize;
-    for (i, w) in rhs.iter().take(64).enumerate() {
+    // Preserve the scan budget for the RHS plus three template constants.
+    for (i, w) in rhs.iter().take(64 + 3).enumerate() {
         let inputs = match w {
             W::Call(op) if op == "$fs_string_concat2" && depth == 1 => return Some(i),
             W::Call(op) if op == PARTS && depth == 5 => return Some(i),
@@ -448,6 +450,7 @@ fn append_join(rhs: &[W], name: &str) -> Option<usize> {
                 | "$fs_unit_dense_number" | "$fs_unit_dense_i32" | "$fs_unit_dense_u32"
                 | "$fs_read_named_property" | "$mod_op" => 2,
                 "$fs_read_named_property_at" | "$fs_unit_read_at" => 3,
+                MEASURED_TEMPLATE => 4,
                 PARTS => 6,
                 _ => return None,
             },
@@ -483,6 +486,12 @@ fn collect_appends(
                 let (remove, shape) = match &body[..=join] {
                     [.., W::I32Const(n @ 3..=5), W::Call(op)] if op == PARTS => (1, AppendShape::Suffix(*n - 1)),
                     [.., W::Call(op)] if op == PARTS => return None,
+                    // The private builder takes precedence over measuring
+                    // standalone templates. Drop the static length hint.
+                    [.., W::ArrayNewFixed(ty, count @ 2..=5), W::I32Const(_), W::I32Const(_), W::I32Const(_), W::Call(op), _]
+                        if ty == "$JSArgs" && op == MEASURED_TEMPLATE => (5, AppendShape::Short(usize::from(*count))),
+                    [.., W::ArrayNewFixed(ty, 6..=32), W::I32Const(_), W::I32Const(_), W::I32Const(_), W::Call(op), _]
+                        if ty == "$JSArgs" && op == MEASURED_TEMPLATE => (4, AppendShape::Template),
                     [.., W::ArrayNewFixed(ty, count @ 2..=5), W::Call(op), _]
                         if ty == "$JSArgs" && op == "$fs_template_concat" => (2, AppendShape::Short(usize::from(*count))),
                     [.., W::ArrayNewFixed(ty, 6..=32), W::Call(op), _]

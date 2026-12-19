@@ -52,4 +52,36 @@ try {
   if (error !== abort) throw error;
 }
 same(trace, "S");
+for (const separator of ["", ":", " aa ", "É", "🙂"]) {
+  same([null].join(separator), "");
+  same([undefined, null, undefined].join(separator), separator + separator);
+  same([null, "a", undefined, "b", null].join(separator), separator + "a" + separator + separator + "b" + separator);
+  same([undefined, "x", null, "λ", undefined].join(separator), separator + "x" + separator + separator + "λ" + separator);
+  same([null, false, undefined, true].join(separator), separator + "false" + separator + separator + "true");
+  same([undefined, { toString() { return null; } }, null].join(separator), separator + "null" + separator);
+}
+
+// An explicit undefined cell hides an inherited value. A hole observes it.
+let inheritedReads = 0;
+const proto = Object.create(Array.prototype);
+Object.defineProperty(proto, 1, { get() {
+  inheritedReads++;
+  return "inherited";
+} });
+const sparse = ["a", undefined, "b"];
+Object.setPrototypeOf(sparse, proto);
+same(sparse.join(":"), "a::b");
+same(inheritedReads, 0);
+delete sparse[1];
+same(sparse.join(":"), "a:inherited:b");
+same(inheritedReads, 1);
+
+const changing = [null, "ok", undefined, null];
+same(changing.join({ toString() {
+  changing[1] = "🚲";
+  changing[2] = "tail";
+  return "|";
+} }), "|🚲|tail|");
+const late = [null, { toString() { late[2] = "next"; return "now"; } }, undefined];
+same(late.join(":"), ":now:next");
 console.log("ok");

@@ -4998,10 +4998,21 @@ impl WasmTranslator {
             return self.oxc_units(t.quasis[0].value.cooked.unwrap().encode_utf16());
         }
         let mut parts = Vec::new();
+        // Measure the cooked literals during the existing UTF-16
+        // collection. Empty interior chunks disappear, putting adjacent
+        // substitutions together and breaking the alternating layout.
+        let mut alternating = true;
+        let mut literal_units = 0usize;
+        let mut literal_bits = 0u16;
         for (index, quasi) in t.quasis.iter().enumerate() {
             let cooked = quasi.value.cooked.unwrap();
-            if !cooked.is_empty() {
-                parts.push(self.oxc_units(cooked.encode_utf16()));
+            if cooked.is_empty() {
+                alternating &= index == 0 || index == t.expressions.len();
+            } else {
+                parts.push(self.oxc_units(cooked.encode_utf16().inspect(|&unit| {
+                    literal_units += 1;
+                    literal_bits |= unit;
+                })));
             }
             if let Some(e) = t.expressions.get(index) {
                 let mut value = self.oxc_expression(e);
@@ -5048,6 +5059,17 @@ impl WasmTranslator {
                 code.extend(part);
             }
             code.push(W::ArrayNewFixed("$JSArgs".into(), count));
+        }
+        if alternating && literal_units > 0 && literal_units <= i32::MAX as usize
+            && self.module.get_function("fs_template_concat_measured").is_some()
+        {
+            let first_substitution = i32::from(!t.quasis[0].value.cooked.unwrap().is_empty());
+            let kind = if literal_bits > 255 { 2 } else { i32::from(literal_bits > 127) };
+            code.push(W::i32_const(literal_units as i32));
+            code.push(W::i32_const(first_substitution));
+            code.push(W::i32_const(kind));
+            code.push(W::call("$fs_template_concat_measured"));
+            return code;
         }
         code.push(W::call("$fs_template_concat"));
         code

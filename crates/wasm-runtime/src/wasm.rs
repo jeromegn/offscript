@@ -6721,16 +6721,16 @@ pub fn generate_module() -> WatModule {
                 // exist, and falls back to the generic indexed Get for holes.
                 if ref_test!(target, Array) {
                     element = get_array_element(target, i);
-                } else if ref_test!(target, Array) {
-                    // Arrays with named properties, such as RegExp match
-                    // results, keep their elements in the dense storage.
-                    element = fs_get_numeric_index(target, i as f64);
                 } else {
                     element = get_property_value_str(target, NumberToString(new_number(i as f64), 10));
                 }
+                // Keep the initialized null cell for an empty field. A
+                // later indexed read must still observe earlier conversions.
                 if is_null_or_undefined(element) {
-                    str = create_empty_string();
-                } else if ref_test!(element, StaticString) {
+                    i += 1;
+                    continue;
+                }
+                if ref_test!(element, StaticString) {
                     str = element;
                 } else {
                     str = ToString(element);
@@ -6768,10 +6768,9 @@ pub fn generate_module() -> WatModule {
             return fs_join_string_parts(strings, length, separator, result_length, kind);
         }
 
-        // join of a dense Array whose elements are all strings, or null to
-        // take the general path. Reading such elements is unobservable, so
-        // they are read twice (lengths and kinds, then units) instead of being
-        // collected into a temporary array.
+        // Dense arrays of strings, null and undefined can be read twice
+        // without observable effects. An actual hole has a distinct sentinel
+        // and must still take the indexed lookup path for inherited values.
         fn fs_join_dense_strings(array: Array, length: i32, separator: String) -> anyref {
             if !ref_test!(array.properties, null) { return null; }
             if length > array.length || !ref_test!(array.numbers, null) { return null; }
@@ -6802,7 +6801,7 @@ pub fn generate_module() -> WatModule {
                         let width: i32 = fs_static_memory_kind(literal.offset, literal_length);
                         if width > kind { kind = width; }
                     }
-                } else {
+                } else if !is_null_or_undefined(item) {
                     return null;
                 }
                 i += 1;
@@ -6814,11 +6813,13 @@ pub fn generate_module() -> WatModule {
 
         // Both paths have now validated the parts and the total. The
         // general path owns a list of converted strings and the dense
-        // path borrows its source array. No user code can run during copy.
+        // path borrows its source array. Any remaining non-string slot
+        // represents an empty field. Its surrounding separators still count.
         fn fs_join_string_parts(elements: AnyrefArray, length: i32, separator: String, result_length: i32, kind: i32) -> String {
             if length == 1 {
                 if ref_test!(elements[0], String) { return elements[0] as String; }
             }
+            if result_length == 0 { return create_empty_string(); }
             // An empty separator has already been converted. Skip its
             // copy without adding another condition to either hot loop.
             let separator_length: i32 = separator.length;
@@ -6834,7 +6835,6 @@ pub fn generate_module() -> WatModule {
                 while i < length {
                     let item: anyref = elements[i];
                     let part_length: i32 = 0;
-                    let copied: i32 = 0;
                     if ref_test!(item, String) {
                         let part: String = item as String;
                         part_length = part.length;
@@ -6844,15 +6844,14 @@ pub fn generate_module() -> WatModule {
                             let start: i32 = part.info & FS_STRING_START;
                             if part_length == 1 { out_bytes[at] = source[start]; }
                             else { fs_bytes_put(out_bytes, at, source, start, part_length); }
-                            copied = 1;
+                        } else {
+                            fs_string_write(output, at, item, 0, part_length);
                         }
-                    } else {
+                    } else if ref_test!(item, StaticString) {
                         let literal: StaticString = item as StaticString;
                         part_length = literal.length;
                         fs_memory_put(out_bytes, at, literal.offset, part_length);
-                        copied = 1;
                     }
-                    if copied == 0 { fs_string_write(output, at, item, 0, part_length); }
                     at += part_length;
                     if i < separators {
                         if separator_code >= 0 { out_bytes[at] = separator_code; }
@@ -6865,9 +6864,13 @@ pub fn generate_module() -> WatModule {
             }
             while i < length {
                 let item: anyref = elements[i];
-                let part_length: i32 = fs_regex_string_length(item);
-                fs_string_write(output, at, item, 0, part_length);
-                at += part_length;
+                let part_length: i32 = 0;
+                if ref_test!(item, String) { part_length = (item as String).length; }
+                else if ref_test!(item, StaticString) { part_length = (item as StaticString).length; }
+                if part_length != 0 {
+                    fs_string_write(output, at, item, 0, part_length);
+                    at += part_length;
+                }
                 if i < separators {
                     fs_string_write(output, at, separator, 0, separator_length);
                     at += separator_length;
@@ -27964,11 +27967,33 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(flat, StringBytes) && separator_unit < 256 {
                     let units: StringBytes = flat as StringBytes;
                     let base: i32 = text.info & FS_STRING_START;
-                    // stops[k]: where piece k ends (the separator after it,
-                    // or the end of the text for the last piece).
+                    // A name or a pair of fields needs no temporary stop
+                    // array. Keep the usual three cells, including spare holes.
+                    let empty: i31ref = 3 as i31ref;
+                    let first: i32 = fs_units_index_of_u8(units, separator_unit, base, base + input_length);
+                    if first < 0 || limit == (1 as i64) {
+                        let only: String = text;
+                        if first >= 0 { only = fs_string_substring(text, 0, first - base); }
+                        let one: AnyrefArray = [only, empty, empty];
+                        return fs_array_from_literal(one, 1);
+                    }
+                    let second: i32 = fs_units_index_of_u8(units, separator_unit, first + 1, base + input_length);
+                    let first_end: i32 = first - base;
+                    if second < 0 || limit == (2 as i64) {
+                        let second_end: i32 = input_length;
+                        if second >= 0 { second_end = second - base; }
+                        let left: String = fs_string_substring(text, 0, first_end);
+                        let right: String = fs_string_substring(text, first_end + 1, second_end);
+                        let two: AnyrefArray = [left, right, empty];
+                        return fs_array_from_literal(two, 2);
+                    }
+                    // Continue after the separators already found. Stops
+                    // are relative to the view, search offsets are absolute.
                     let stops: I32Array = [0; 16];
-                    let pieces: i32 = 0;
-                    let cursor: i32 = 0;
+                    stops[0] = first_end;
+                    stops[1] = second - base;
+                    let pieces: i32 = 2;
+                    let cursor: i32 = second - base + 1;
                     while 1 {
                         if pieces == len!(stops) {
                             let grown: I32Array = [0; len!(stops) * 2];
@@ -28352,12 +28377,23 @@ pub fn generate_module() -> WatModule {
 
         // A template's parts were converted in source order.
         fn fs_template_concat(parts: JSArgs) -> String {
+            return fs_template_concat_measured(parts, 0, 0, 0);
+        }
+
+        // A nonzero hint covers the length and width of all literal
+        // chunks. They are nonempty and alternate with substitutions.
+        // Only the substitutions still need to be measured.
+        fn fs_template_concat_measured(parts: JSArgs, literal_units: i32, first_substitution: i32, kind: i32) -> String {
             let count: i32 = len!(parts);
-            let total: i32 = 0;
-            let kind: i32 = 0;
+            let total: i32 = literal_units;
             let nonempty: i32 = 0;
             let last: anyref = null;
-            let i: i32 = 0;
+            let i: i32 = first_substitution;
+            let step: i32 = 1;
+            if literal_units != 0 {
+                nonempty = (count + first_substitution) >> 1;
+                step = 2;
+            }
             while i < count {
                 let part: anyref = parts[i];
                 let length: i32 = 0;
@@ -28378,7 +28414,7 @@ pub fn generate_module() -> WatModule {
                     nonempty += 1;
                     last = part;
                 }
-                i += 1;
+                i += step;
             }
             if nonempty == 0 { return create_empty_string(); }
             if nonempty == 1 && ref_test!(last, String) { return last as String; }

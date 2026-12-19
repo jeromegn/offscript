@@ -347,6 +347,7 @@ const BOOTSTRAP: &[&str] = &[
     "fs_string_write",
     "fs_string_write_memory",
     "fs_template_concat",
+    "fs_template_concat_measured",
     "fs_temporal_setup",
     "fs_text_kind",
     "fs_tier0_init",

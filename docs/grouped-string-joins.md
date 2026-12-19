@@ -21,6 +21,17 @@ there are at least four nonempty pieces averaging at most 32 units each.
 The bound limits copying when a long value appears inside a small wrapper.
 Longer and sparser joins keep rope sharing.
 
+When literal chunks alternate with substitutions in an untagged
+template, the compiler counts the cooked UTF-16 units and combines
+their bits while collecting the literal data. This gives the runtime
+the total literal length and the narrowest representation that fits
+all the literals. Only the converted substitutions need measuring at
+run time. An omitted first or last literal preserves the pattern. An
+empty interior literal puts two substitutions next to each other and
+uses the ordinary scan. Suspension, coercion and exceptions occur before
+the shared join helper runs. A private loop that can append the pieces
+directly keeps that optimization.
+
 The narrow copy loop uses the existing checked literal copy and Wasm
 `array.copy` for byte views at their original offsets. The ordinary writer
 handles rope sources and wide output. The fast path holds no references
@@ -85,3 +96,47 @@ aliases, unpaired surrogates and threshold boundaries. An HTTP fixture
 also returned all 84 expected response bodies and headers with four
 concurrent clients across the host, whole-linked VM and runtime-linked VM.
 Response sizes ranged from 1,340 to 470,936 bytes.
+
+## Premeasuring literal chunks
+
+A follow-up used the same standalone and application drivers, three
+alternating warmed pairs on CPU 3, and `8aa35ea5b` as the baseline.
+These are median instructions per row. The standalone rows consumed
+the length and an indexed character of each result.
+
+| Standalone template | Whole before | Whole after |
+| --- | ---: | ---: |
+| Article above | 3,175 | 2,512 |
+| Longer article | 5,562 | 4,266 |
+| Latin-1 literals | 2,411 | 2,051 |
+| Mixed wide literals | 2,730 | 2,446 |
+| Adjacent substitutions | 2,410 | 2,448 |
+
+Runtime linking reduced the article from 3,345 to 2,677 instructions
+and the mixed wide case from 2,906 to 2,622. Standalone allocation
+traffic was unchanged. The article kept the same 32 MiB median process
+peak RSS. The ordinary scan pays for the extra helper arguments and
+variable step. In the adjacent case the increase was 1.6%.
+
+The comparison also included the short-field split and empty-field
+join changes. The first section of the application workload fell
+from 40,659 to 38,690 instructions per product. The complete workload
+fell from 314,998 to 308,874 instructions and from 19,366 to 17,500 GC
+bytes per product. For four runs, end-of-run resident GC memory rose
+from 12.22 to 12.51 MiB and median process peak RSS rose from 42 to
+43 MiB. Post-collection occupancy was 2.16 MiB in both.
+
+In a separate 1,000-render CatalogPage loop after initialization,
+counters recorded zero calls to these template, array join and split
+helpers. Both builds used about 694,000 instructions and 71,928 GC
+bytes per render. The encoded template helper bodies in this module
+grew from 502 to 538 bytes. The integrated module grew from 3,893,656
+to 3,895,156 bytes, including unrelated compiler changes. A control
+restoring only the three string operations and keeping the extra helper
+declaration with a stub attributed about 544 bytes to these changes
+after stripping custom sections.
+
+A four-client HTTP probe exercised short and large outputs, Unicode,
+empty literal chunks, sparse array entries, nulls and a converting
+object. The host, whole-linked VM and runtime-linked VM returned all
+96 expected response bodies and headers, from 136 to 298,453 bytes.
