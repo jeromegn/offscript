@@ -97,6 +97,11 @@ const SIDECAR_MAGIC: &[u8; 8] = b"FST2TPL2";
 
 thread_local! {
     static COMPILE_SCOPE_DEPTH: Cell<u32> = const { Cell::new(0) };
+
+    // Host tests dispatch on the current thread. Concurrent VM submissions
+    // and other sessions must not satisfy their post-install assertions.
+    #[cfg(test)]
+    static HOST_TEST_INSTALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 static LAST_WHOLE_UID: AtomicU64 = AtomicU64::new(0);
@@ -2369,6 +2374,20 @@ impl ReceiverCacheState {
         }
     }
 
+    // A slow read may invoke a getter or proxy trap which changes any
+    // receiver. Keep the fast path's cache, but make subsequent reads test
+    // null on the miss path, even for a different receiver.
+    fn clear_on_miss(&self) -> impl std::fmt::Display + '_ {
+        std::fmt::from_fn(move |f| {
+            for (idx, slot) in self.slots.iter().enumerate() {
+                if slot.local.is_some() {
+                    write!(f, "ref.null $PropertyValuesArray local.set {} ", vals_local(idx))?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn flush_all(&mut self, out: &mut Vec<W>) {
         for (idx, slot) in self.slots.iter_mut().enumerate() {
             if slot.local.is_some() {
@@ -2641,6 +2660,13 @@ impl LocalHelperNeeds {
             _ => {}
         }
     }
+}
+
+// The wide table may point to a vector fallback for a variadic function
+// whose scalar entry only handles the first four arguments. A matching
+// code index alone does not let a wide call bypass that adapter.
+fn direct_call_compatible(arity: u8, target_is_wide: bool) -> bool {
+    arity <= 4 || target_is_wide
 }
 
 struct Specializer<'a> {
@@ -3032,7 +3058,8 @@ impl<'a> Specializer<'a> {
                      i32.const {slot} array.get $PropertyValuesArray
                      br $t2_done_{id})
                    local.get {rlocal} i32.const {name_off} i32.const {site_addr}
-                   call {fallback_fn})"
+                   {clear_receivers}call {fallback_fn})",
+                clear_receivers = cache.clear_on_miss(),
             );
             return vec![W::Identifier(crate::allocator::flat_body(&raw))];
         }
@@ -3075,13 +3102,6 @@ impl<'a> Specializer<'a> {
                         Some(s) => format!("local.tee {}", vals_local(s)),
                         None => String::new(),
                     };
-                    let null_vals_on_miss = match cache_slot {
-                        Some(s) => format!(
-                            "ref.null $PropertyValuesArray local.set {} ",
-                            vals_local(s)
-                        ),
-                        None => String::new(),
-                    };
                     format!(
                         "(block $t2_done_{id} (result anyref)
                            (block $t2_miss_{id}
@@ -3098,9 +3118,10 @@ impl<'a> Specializer<'a> {
                              ref.null $Object local.set $fs_t2_obj
                              {clear_target}br $t2_done_{id})
                            ref.null $Object local.set $fs_t2_obj
-                           {null_vals_on_miss}{recv_expr}
+                           {recv_expr}
                            {clear_target}i32.const {name_off} i32.const {site_addr}
-                           call {fallback_fn})"
+                           {clear_receivers}call {fallback_fn})",
+                        clear_receivers = cache.clear_on_miss(),
                     )
                 } else {
                     self.needs_t2_shape = true;
@@ -3138,7 +3159,8 @@ impl<'a> Specializer<'a> {
                            ref.null $Object local.set $fs_t2_obj
                            {recv_expr}
                            {clear_target}i32.const {name_off} i32.const {site_addr}
-                           call {fallback_fn})"
+                           {clear_receivers}call {fallback_fn})",
+                        clear_receivers = cache.clear_on_miss(),
                     )
                 }
             }
@@ -3170,7 +3192,8 @@ impl<'a> Specializer<'a> {
                              i32.const {watched_proto} i32.ne br_if $t2_miss_{id}
                              ref.null any br $t2_done_{id})
                            {recv_expr} i32.const {name_off} i32.const {site_addr}
-                           call {fallback_fn})"
+                           {clear_receivers}call {fallback_fn})",
+                        clear_receivers = cache.clear_on_miss(),
                     )
                 } else {
                     format!(
@@ -3196,7 +3219,8 @@ impl<'a> Specializer<'a> {
                            ref.null $Object local.set $fs_t2_obj
                            {recv_expr}
                            {clear_target}i32.const {name_off} i32.const {site_addr}
-                           call {fallback_fn})"
+                           {clear_receivers}call {fallback_fn})",
+                        clear_receivers = cache.clear_on_miss(),
                     )
                 }
             }
@@ -3251,7 +3275,8 @@ impl<'a> Specializer<'a> {
                        ref.null $Object local.set $fs_t2_holder
                        {recv_expr}
                        {clear_target}i32.const {name_off} i32.const {site_addr}
-                       call {fallback_fn})"
+                       {clear_receivers}call {fallback_fn})",
+                    clear_receivers = cache.clear_on_miss(),
                 )
             }
         };
@@ -3296,12 +3321,13 @@ impl<'a> Specializer<'a> {
                      struct.get $Number $value local.set $fs_t2_res_f
                      ref.null any br $t2_sdone_{id})
                    local.get {rlocal} i32.const {name_off} i32.const {site_addr}
-                   call $fs_property_split_at
+                   {clear_receivers}call $fs_property_split_at
                    local.set $fs_t2_val local.set $fs_t2_res_f
                    local.get $fs_t2_val)
                  local.set $fs_t2_val
                  local.get $fs_t2_res_f local.get $fs_t2_val
-                 ref.null any local.set $fs_t2_val"
+                 ref.null any local.set $fs_t2_val",
+                clear_receivers = cache.clear_on_miss(),
             );
             return vec![W::Identifier(crate::allocator::flat_body(&raw))];
         }
@@ -3339,13 +3365,6 @@ impl<'a> Specializer<'a> {
                 };
                 let tee_vals = match cache_slot {
                     Some(s) => format!("local.tee {}", vals_local(s)),
-                    None => String::new(),
-                };
-                let null_vals_on_miss = match cache_slot {
-                    Some(s) => format!(
-                        "ref.null $PropertyValuesArray local.set {} ",
-                        vals_local(s)
-                    ),
                     None => String::new(),
                 };
                 let mut sec_checks = String::new();
@@ -3401,14 +3420,15 @@ impl<'a> Specializer<'a> {
                          {shape_bind}
                          {tail})
                        ref.null $Object local.set $fs_t2_obj
-                       {null_vals_on_miss}{recv_expr}
+                       {recv_expr}
                        {clear_target}i32.const {name_off} i32.const {site_addr}
-                       call $fs_property_split_at
+                       {clear_receivers}call $fs_property_split_at
                        local.set $fs_t2_val local.set $fs_t2_res_f
                        local.get $fs_t2_val)
                      local.set $fs_t2_val
                      local.get $fs_t2_res_f local.get $fs_t2_val
-                     ref.null any local.set $fs_t2_val"
+                     ref.null any local.set $fs_t2_val",
+                    clear_receivers = cache.clear_on_miss(),
                 )
             }
             SiteFeedback::NegativeAbsence {
@@ -3442,12 +3462,13 @@ impl<'a> Specializer<'a> {
                        ref.null $Object local.set $fs_t2_obj
                        {recv_expr}
                        {clear_target}i32.const {name_off} i32.const {site_addr}
-                       call $fs_property_split_at
+                       {clear_receivers}call $fs_property_split_at
                        local.set $fs_t2_val local.set $fs_t2_res_f
                        local.get $fs_t2_val)
                      local.set $fs_t2_val
                      local.get $fs_t2_res_f local.get $fs_t2_val
-                     ref.null any local.set $fs_t2_val"
+                     ref.null any local.set $fs_t2_val",
+                    clear_receivers = cache.clear_on_miss(),
                 )
             }
             SiteFeedback::InheritedData { .. } => unreachable!(),
@@ -3537,15 +3558,11 @@ impl<'a> Specializer<'a> {
                          local.get $count local.get $meta",
                     )
                 }
-            } else if target_is_wide {
+            } else {
+                debug_assert!(target_is_wide);
                 String::from(
                     "local.get $a0 local.get $a1 local.get $a2 local.get $a3 \
                      local.get $a4 local.get $a5 local.get $a6 local.get $a7 \
-                     local.get $count local.get $meta",
-                )
-            } else {
-                String::from(
-                    "local.get $a0 local.get $a1 local.get $a2 local.get $a3 \
                      local.get $count local.get $meta",
                 )
             }
@@ -3559,10 +3576,14 @@ impl<'a> Specializer<'a> {
             let prefix = "local.get $fn_ref struct.get $Function $scope \
                           local.get $this ref.is_null local.get $fn_ref struct.get $Function $builtin i32.const 0 i32.lt_s i32.or \
                           if (result anyref) local.get $fn_ref struct.get $Function $this else local.get $this end";
-            if let Some((batch_fn, target_is_wide)) = batch_code_to_func.get(&code) {
+            if let Some((batch_fn, target_is_wide)) = batch_code_to_func.get(&code)
+                && direct_call_compatible(arity, *target_is_wide)
+            {
                 let d_args = emit_direct_args(*target_is_wide);
                 format!("{prefix} {d_args} return_call {batch_fn}")
-            } else if let Some((_, small_tpl)) = all_small_callees.get(&code) {
+            } else if let Some((_, small_tpl)) = all_small_callees.get(&code)
+                && direct_call_compatible(arity, small_tpl.is_wide)
+            {
                 cloned_callees.insert(code);
                 let d_args = emit_direct_args(small_tpl.is_wide);
                 format!("{prefix} {d_args} return_call $fs_t2_cloned_callee_{code}")
@@ -4188,7 +4209,11 @@ pub fn specialize_super_batch_wasm(
                         .flatten()
                     {
                         if !batch_code_to_func.contains_key(&code)
-                            && let Some(&(owner_u, _)) = all_small_callees.get(&code)
+                            && let Some(&(owner_u, tpl)) = all_small_callees.get(&code)
+                            && direct_call_compatible(
+                                cand.call_sites[cs.ordinal as usize].arity,
+                                tpl.is_wide,
+                            )
                         {
                             participating_map
                                 .entry(owner_u.unit_uid)
@@ -6158,6 +6183,8 @@ fn poll_host_whole_turn(
         }
 
         if !swapped.is_empty() {
+            #[cfg(test)]
+            HOST_TEST_INSTALLS.set(HOST_TEST_INSTALLS.get() + swapped.len());
             global_telemetry()
                 .specialized_installs
                 .fetch_add(swapped.len() as u64, Ordering::Relaxed);
@@ -7283,6 +7310,36 @@ mod tests {
     }
 
     #[test]
+    fn host_live_tier2_preserves_wide_rest_arguments_and_getter_side_effects() {
+        let js = concat!(
+            include_str!("../tests/js/live-tier2-promotion.js"),
+            "\nserve(function () { return new Response(probePromotion()); });",
+        );
+        let prepared = crate::http::prepared::compile_application(js, false).unwrap();
+        let mut session = crate::http::Session::with_options(
+            &prepared.module,
+            Duration::from_secs(30),
+            false,
+            false,
+        )
+        .unwrap();
+        let before = HOST_TEST_INSTALLS.get();
+        let expected = "1:2:undefined|1:2:6:1:2:8|1:2:3:4|1:2:9:4";
+        let run = |s: &mut crate::http::Session, id| get_body(s, id, "http://127.0.0.1/");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut id = 1;
+        // Warm eighth, invokeWide and readAcross, then issue a fresh request
+        // after the turn boundary has actually swapped the table entries.
+        while HOST_TEST_INSTALLS.get() < before + 3 {
+            assert!(Instant::now() < deadline, "waiting for Tier 2 promotion");
+            assert_eq!(run(&mut session, id), expected);
+            id += 1;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(run(&mut session, id), expected);
+    }
+
+    #[test]
     fn host_live_tier2_specializes_and_deopts_on_shape_delete_getter_and_prototype_epoch() {
         let js = r#"
 function addPair(x, y) { return x + y; }
@@ -7386,7 +7443,7 @@ serve(function (req) {
 "#;
 
         let hints_before = global_telemetry().branch_hints.load(Ordering::Relaxed);
-        let installs_before = global_telemetry().specialized_installs.load(Ordering::Relaxed);
+        let installs_before = HOST_TEST_INSTALLS.get();
         let prop_before = global_telemetry().specialized_prop_sites.load(Ordering::Relaxed);
         let hoisted_before = global_telemetry().hoisted_receiver_reads.load(Ordering::Relaxed);
         let neg_before = global_telemetry().folded_negative_reads.load(Ordering::Relaxed);
@@ -7415,7 +7472,7 @@ serve(function (req) {
         // Wait for background compilation thread and run turn 3 to install Tier-2 into `$fs_scalar_code_table`.
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut req_id = 3u32;
-        while global_telemetry().specialized_installs.load(Ordering::Relaxed) <= installs_before {
+        while HOST_TEST_INSTALLS.get() <= installs_before {
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for background Tier-2 installation"
