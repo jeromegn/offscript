@@ -361,6 +361,7 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
                         | "fs_codec_copy_ascii"
                         | "fs_codec_encoded_length"
                         | "fs_codec_encode"
+                        | "fs_codec_fill_rope"
                         | "fs_codec_fill_flat"
                         | "fs_codec_decoder_fail"
                         | "fs_codec_utf8_kernel"

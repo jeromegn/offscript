@@ -56,11 +56,10 @@ HTTP/VM egress synergies.
     walk `$StringRope` iteratively via the bounded 64-slot `$fs_utf8_rope_nodes`
     stack (clearing popped slots to `null` so zero GC roots are retained, and
     narrowing `$StaticString` leaves 4 units per loop when `(rope.info & 2) != 0`).
-  - For `Split L0+L1` `vm serve`, `fs_rope_utf8_scratch` + `BulkStrings::rope_utf8`
-    stream deep (`depth > 4`, `<= 64 KiB`) one-byte `StringRope` `FSB2` replies
-    into a lazily allocated reusable `64 KiB` `$fs_egress_utf8_scratch` buffer
-    and copy out to Slot 4 in one `with_i8_range` (`0` per-request rope-flattening
-    GC allocations).
+  - In linked `vm serve`, `BulkStrings::rope_utf8` can write deep narrow
+    ropes and [mixed-width batch replies](vm-mixed-ropes.md) using a reusable
+    64 KiB buffer. It can grow once to 256 KiB for larger mixed ropes.
+    A single `with_i8_range` copies a completed encoding into Slot 4.
 
 ### 1.4 Inline Dynamic Operator Fast Guards & Direct ESM Binding Globals
 - **`WholeModule` localized predicates & bounded inline guards (`src/equality.rs`,

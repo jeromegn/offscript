@@ -54733,8 +54733,9 @@ pub fn generate_module() -> WatModule {
             }
             return ((read as i64) << (32 as i64)) | (written as i64);
         }
-        // Write a mixed UTF-16 rope into private storage sized for three
-        // bytes per code unit. A depth miss discards the partial result.
+        // Write a mixed UTF-16 rope into private storage. TextEncoder
+        // reserves three bytes per unit. The VM has a fixed window, so
+        // check each span and discard any incomplete result on a miss.
         // No JS runs with the traversal stack or the literal workspace borrowed.
         fn fs_codec_fill_rope(text: String, output: ArrayBufferBytes) -> i32 {
             if len!(fs_utf8_rope_nodes) == 0 { fs_utf8_rope_nodes = [null; 64]; }
@@ -54742,6 +54743,7 @@ pub fn generate_module() -> WatModule {
             let top: i32 = 0;
             let current: anyref = text;
             let at: i32 = 0;
+            let limit: i32 = len!(output);
             let high: i32 = 0;
             while 1 {
                 let data: anyref = null;
@@ -54751,6 +54753,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current, StaticString) {
                     let literal: StaticString = current as StaticString;
                     length = literal.length;
+                    if length > limit - at { break; }
                     if high == 0 && fs_static_memory_kind(literal.offset, length) == 0 {
                         let raw: anyref = output;
                         fs_string_narrow_from_memory(raw as StringBytes, at, literal.offset, length);
@@ -54786,6 +54789,7 @@ pub fn generate_module() -> WatModule {
                     let low: i32 = 0;
                     if ref_test!(data, StringChars) { low = (data as StringChars)[from]; }
                     if (low & 0xfc00) == 0xdc00 {
+                        if limit - at < 4 { break; }
                         let code: i32 = 65536 + ((high - 0xd800) << 10) + (low - 0xdc00);
                         let word: i32 = (0xf0 | (code >> 18)) | ((0x80 | ((code >> 12) & 63)) << 8)
                             | ((0x80 | ((code >> 6) & 63)) << 16) | ((0x80 | (code & 63)) << 24);
@@ -54794,15 +54798,18 @@ pub fn generate_module() -> WatModule {
                         from += 1;
                         length -= 1;
                     } else {
+                        if limit - at < 3 { break; }
                         fs_codec_write_bytes(output, at, 0xbdbfef, 3);
                         at += 3;
                     }
                     high = 0;
                 }
                 if ascii && ref_test!(data, StringBytes) {
+                    if length > limit - at { break; }
                     array_copy(ArrayBufferBytes, StringBytes, output, at, data as StringBytes, from, length);
                     at += length;
                 } else {
+                    if length > (limit - at) / 3 { break; }
                     if top > 0 && length > 0 && ref_test!(data, StringChars) {
                         let last: i32 = (data as StringChars)[from + length - 1];
                         if (last & 0xfc00) == 0xd800 { high = last; length -= 1; }
@@ -54820,26 +54827,24 @@ pub fn generate_module() -> WatModule {
             while top > 0 { top -= 1; nodes[top] = null; }
             return -1;
         }
-        // Encode a 1-byte `StringRope` directly into the bounded 64 KiB
-        // `fs_egress_utf8_scratch` buffer without flattening the rope into a
-        // per-request GC `StringBytes` array. Returns the written UTF-8 byte
-        // count, or -1 when `val` is wider than 64 KiB or contains 2-byte leaves.
+        // The VM publishes bytes only after a successful complete write.
+        // A negative result requests the ordinary flat-string fallback.
         fn fs_rope_utf8_scratch(val: anyref) -> i32 {
             if !ref_test!(val, String) { return -1; }
             let text: String = val as String;
             let raw_data: anyref = text.data;
             if !ref_test!(raw_data, StringRope) { return -1; }
             let rope: StringRope = raw_data as StringRope;
-            if (rope.info & 1) != 0 { return -1; }
             let cap: i32 = 65536;
+            if (rope.info & 1) != 0 && text.length > cap { cap = 262144; }
             if text.length > cap { return -1; }
-            if (rope.info & 2) == 0 && text.length > 32768 {
-                if fs_codec_encoded_length(text) > cap { return -1; }
-            }
-            if len!(fs_egress_utf8_scratch) == 0 {
-                fs_egress_utf8_scratch = [0; 65536];
+            if (rope.info & 1) != 0 && (rope.info >> 2) > 64 { return -1; }
+            if len!(fs_egress_utf8_scratch) < cap { fs_egress_utf8_scratch = [0; cap]; }
+            if (rope.info & 1) != 0 {
+                return fs_codec_fill_rope(text, fs_egress_utf8_scratch);
             }
             let counts: i64 = fs_codec_encode(text, fs_egress_utf8_scratch, 0, cap);
+            if ((counts >> (32 as i64)) as i32) != text.length { return -1; }
             return counts as i32;
         }
         // The two own data properties have one immutable shape. As for

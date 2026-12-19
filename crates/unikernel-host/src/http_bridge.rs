@@ -61,7 +61,7 @@ const OP_FAST_TAG: i32 = 1 << 24;
 const FS_STRING_START_MASK: i32 = 0x1fff_ffff;
 const FS_STRING_ASCII_FLAG: i32 = 1 << 29;
 /// Shallow 1-byte ropes are walked straight into Slot 4 with zero GC allocation;
-/// deeper or 2-byte ropes call JIT-compiled `fs_string_flat` once.
+/// larger and mixed ropes try the runtime UTF-8 encoder before flattening.
 const ROPE_DIRECT_MAX_DEPTH: i32 = 4;
 
 const TEXT_500: &[u8] = b"500\ncontent-type\ttext/plain;charset=UTF-8\n\n";
@@ -631,37 +631,33 @@ impl BulkStrings {
             let info = s.field(&mut *scope, 1)?.unwrap_i32();
             return self.write_flat_array(scope, arr, info, length, sink);
         }
-        // `StringRope`: walk shallow 1-byte ropes directly (surrogate-safe, 0 GC allocs);
-        // encode deeper 1-byte ropes iteratively into the runtime's reusable 64 KiB
-        // `fs_egress_utf8_scratch` buffer without flattening; fall back to `fs_string_flat`
-        // only for >64 KiB or 2-byte ropes.
+        // Copy small Latin-1 trees directly. The bounded runtime encoder
+        // can also write mixed-width trees and signals any required fallback.
         if let Some(rope) = data.and_then(|d| d.as_struct(&*scope).ok().flatten()) {
             let rope_info = rope.field(&mut *scope, 2)?.unwrap_i32();
-            if (rope_info & 1) == 0 {
-                if (rope_info >> 2) <= ROPE_DIRECT_MAX_DEPTH {
-                    return self.write_shallow_one_byte_rope(scope, rope, sink);
-                }
-                if let Some((ref encode_fn, ref scratch_global)) = self.rope_utf8 {
-                    let written = encode_fn.call(&mut *scope, Some(val))?;
-                    if written >= 0
-                        && let Some(arr) = scratch_global
-                            .get(&mut *scope)
-                            .anyref()
-                            .flatten()
-                            .and_then(|a| a.as_array(&*scope).ok().flatten())
-                    {
-                        let mut ok = true;
-                        if written > 0 {
-                            arr.with_i8_range(&mut *scope, 0..(written as u32), |b| {
-                                ok = sink.push_slice(b);
-                            })?;
-                        }
-                        return Ok(if ok {
-                            WriteResult::Written
-                        } else {
-                            WriteResult::Overflow
-                        });
+            if (rope_info & 1) == 0 && (rope_info >> 2) <= ROPE_DIRECT_MAX_DEPTH {
+                return self.write_shallow_one_byte_rope(scope, rope, sink);
+            }
+            if let Some((ref encode_fn, ref scratch_global)) = self.rope_utf8 {
+                let written = encode_fn.call(&mut *scope, Some(val))?;
+                if written >= 0
+                    && let Some(arr) = scratch_global
+                        .get(&mut *scope)
+                        .anyref()
+                        .flatten()
+                        .and_then(|a| a.as_array(&*scope).ok().flatten())
+                {
+                    let mut ok = true;
+                    if written > 0 {
+                        arr.with_i8_range(&mut *scope, 0..(written as u32), |b| {
+                            ok = sink.push_slice(b);
+                        })?;
                     }
+                    return Ok(if ok {
+                        WriteResult::Written
+                    } else {
+                        WriteResult::Overflow
+                    });
                 }
             }
         }

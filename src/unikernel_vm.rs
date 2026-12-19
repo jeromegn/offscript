@@ -7748,6 +7748,11 @@ serve(async (req) => {
   const u = new URL(req.url), p = u.pathname, i = u.searchParams.get("i");
   if (p === "/block") { const end = Date.now() + 40; while (Date.now() < end) {} return new Response("blocked"); }
   if (p === "/timer") { await new Promise((r) => setTimeout(r, 3)); return Response.json({ timer: i }); }
+  if (p === "/mixed") {
+    const left = "a".repeat(65536) + "\ud83d";
+    const right = "\udc2c" + i;
+    return new Response(left + right, { headers: { "content-type": "text/plain; charset=UTF-8" } });
+  }
   if (p === "/stream") {
     const enc = new TextEncoder();
     let k = 0;
@@ -7800,6 +7805,7 @@ serve(async (req) => {
                     let path = match k % 6 {
                         1 => "/timer",
                         3 => "/stream",
+                        5 => "/mixed",
                         _ => "/sync",
                     };
                     let (c, url) = (c.clone(), format!("{base}{path}?i={k}"));
@@ -7816,6 +7822,7 @@ serve(async (req) => {
                     assert_eq!(status, 200, "round {round} {path} #{k}: {body}");
                     match path {
                         "/timer" => assert_eq!(body, format!("{{\"timer\":\"{k}\"}}")),
+                        "/mixed" => assert_eq!(body, format!("{}🐬{k}", "a".repeat(65536))),
                         "/stream" => assert_eq!(body, format!("s1#{k};s2#{k};s3#{k};")),
                         _ => {
                             assert_eq!(body, format!("sync {k} \u{e9}"), "round {round}");
