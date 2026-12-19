@@ -237,6 +237,8 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
                         f.name.as_str(),
                         "fs_codec_utf8_kernel"
                             | "fs_codec_stage"
+                            | "fs_codec_decode_space"
+                            | "fs_codec_decode_finish"
                             | "fs_codec_fill_flat"
                             | "fs_codec_ascii_gc"
                             | "fs_codec_ascii_memory"
@@ -251,7 +253,7 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
         });
         module.globals.retain(|name, _| {
             (!name.starts_with("$fs_codec_") && name != "$fs_egress_utf8_scratch")
-                || (http && name == "$fs_codec_stage_bytes")
+                || (http && matches!(name.as_str(), "$fs_codec_stage_bytes" | "$fs_codec_decode_stage"))
         });
         module.types.retain(|ty| match ty {
             TypeDefinition::Type(name, _) => !name.starts_with("$FsCodec"),
@@ -364,6 +366,8 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
                         | "fs_codec_utf8_kernel"
                         | "fs_codec_utf8_kernel_storage0"
                         | "fs_codec_utf8_kernel_storage1"
+                        | "fs_codec_decode_space"
+                        | "fs_codec_decode_finish"
                         | "fs_codec_decode_utf8_valid"
                         | "fs_codec_decode_utf8"
                 )
@@ -371,6 +375,7 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
         module.globals.retain(|n, _| {
             !n.starts_with("$fs_codec_")
                 || (http && n == "$fs_codec_stage_bytes")
+                || n == "$fs_codec_decode_stage"
                 || matches!(
                     n.as_str(),
                     "$fs_codec_empty_chars" | "$fs_codec_texts" | "$fs_codec_lengths"

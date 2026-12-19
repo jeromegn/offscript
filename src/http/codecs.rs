@@ -169,9 +169,6 @@ pub(super) fn install(module: &mut WatModule) {
             ("$end", T::I32),
             ("$n", T::I32),
             ("$counts", T::I64),
-            ("$largest", T::I32),
-            ("$narrow", T::r#ref("$StringBytes")),
-            ("$exact", T::r#ref("$StringChars")),
         ],
         r#"
       local.get $offset local.get $bytes array.len i32.gt_u if unreachable end
@@ -187,27 +184,15 @@ pub(super) fn install(module: &mut WatModule) {
       end
       local.get $bytes local.get $i local.get $end local.get $i i32.sub call $fs_ascii_bytes_string
       local.tee $ascii ref.is_null i32.eqz if local.get $ascii ref.as_non_null return end
-      local.get $end local.get $i i32.sub array.new_default $StringChars local.set $data
+      local.get $end local.get $i i32.sub call $fs_codec_decode_space local.set $data
       local.get $bytes local.get $i i32.const -1 local.get $end local.get $i i32.sub local.get $data
       call $fs_codec_utf8_kernel local.tee $counts i64.const 0 i64.lt_s
       if
         local.get $bytes local.get $i local.get $end local.get $data call $fs_http_utf8_replace local.set $counts
       end
       local.get $counts i32.wrap_i64 local.set $n
-      local.get $counts i64.const 32 i64.shr_u i32.wrap_i64 local.set $largest
-      local.get $largest i32.const 256 i32.lt_u
-      if
-        local.get $n array.new_default $StringBytes local.tee $narrow
-        i32.const 0 local.get $data i32.const 0 local.get $n call $fs_codec_narrow_gc
-        local.get $narrow local.get $n i32.const 0 call $fs_string_wrap return
-      end
-      local.get $n local.get $data array.len local.get $data array.len i32.const 2 i32.shr_u i32.sub i32.lt_u
-      if
-        local.get $n array.new_default $StringChars local.tee $exact i32.const 0
-        local.get $data i32.const 0 local.get $n array.copy $StringChars $StringChars
-        local.get $exact local.set $data
-      end
-      local.get $data local.get $n i32.const 0 call $fs_string_wrap
+      local.get $data local.get $n local.get $counts i64.const 32 i64.shr_u i32.wrap_i64
+      call $fs_codec_decode_finish
     "#,
     );
     raw(

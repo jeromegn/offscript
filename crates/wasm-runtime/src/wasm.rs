@@ -54833,71 +54833,137 @@ pub fn generate_module() -> WatModule {
             let written: i32 = 0;
             let largest: i32 = 0;
             while at < length {
-                let a: i32 = 0;
-                if linear { a = memory::<i8>[address + at] & 255; } else { a = input[offset + at]; }
-                let point: i32 = a;
-                if a < 128 {
-                    // Probe only when two ASCII units suggest a run. Single
-                    // ASCII separators in mixed text stay in this tight loop.
-                    if length - at >= 16 {
-                        let next: i32 = 0;
-                        if linear { next = memory::<i8>[address + at + 1] & 255; }
-                        else { next = input[offset + at + 1]; }
-                        if next < 128 {
-                            let run: i32 = 0;
-                            if linear { run = fs_codec_ascii_memory(address + at, length - at); }
-                            else { run = fs_codec_ascii_gc(input, offset + at, 0, length - at); }
-                            // Even a short run has already been scanned. Consuming it
-                            // here avoids probing the same prefix at every byte.
-                            if run >= 2 {
-                                if linear { fs_codec_widen_memory(output, written, address + at, run); }
-                                else { fs_codec_widen_gc(output, written, input, offset + at, run); }
-                                at += run; written += run; largest = largest | 127;
-                                continue;
-                            }
-                        }
-                    }
-                    at += 1;
-                }
-                else if a >= 0xc2 && a < 0xe0 {
-                    if length - at < 2 { return -1 as i64; }
-                    let b: i32 = 0;
-                    if linear { b = memory::<i8>[address + at + 1] & 255; }
-                    else { b = input[offset + at + 1]; }
-                    if (b & 0xc0) != 0x80 { return -1 as i64; }
-                    point = ((a & 31) << 6) | (b & 63);
-                    at += 2;
-                } else if a >= 0xe0 && a < 0xf0 {
-                    if length - at < 3 { return -1 as i64; }
-                    let pair: i32 = 0;
-                    if linear { pair = memory::<u16>[address + at + 1]; }
-                    else { pair = fs_codec_read_bytes(input, offset + at + 1, 0, 2); }
-                    if (pair & 0xc0c0) != 0x8080 { return -1 as i64; }
-                    point = ((a & 15) << 12) | ((pair & 63) << 6) | ((pair >> 8) & 63);
-                    if point < 0x800 || (point >= 0xd800 && point <= 0xdfff) { return -1 as i64; }
-                    at += 3;
-                } else if a >= 0xf0 && a <= 0xf4 {
-                    if length - at < 4 { return -1 as i64; }
-                    let word: i32 = 0;
+                // Read a little-endian window. A short tail is zero padded.
+                // Padding cannot pass a continuation-byte test. It must not
+                // be consumed as an additional ASCII scalar.
+                let remaining: i32 = length - at;
+                let word: i32 = 0;
+                if remaining >= 4 {
                     if linear { word = memory::<i32>[address + at]; }
                     else { word = fs_codec_read_bytes(input, offset + at, 0, 4); }
-                    if (word & -1061109760) != -2139062272 { return -1 as i64; }
-                    point = ((a & 7) << 18) | (((word >> 8) & 63) << 12) | (((word >> 16) & 63) << 6) | ((word >> 24) & 63);
-                    if point < 0x10000 || point > 0x10ffff { return -1 as i64; }
-                    at += 4;
-                } else { return -1 as i64; }
+                } else {
+                    if linear {
+                        word = memory::<i8>[address + at] & 255;
+                        if remaining >= 2 { word = memory::<u16>[address + at]; }
+                        if remaining == 3 { word = word | ((memory::<i8>[address + at + 2] & 255) << 16); }
+                    } else {
+                        if remaining == 3 { word = fs_codec_read_bytes(input, offset + at, 0, 3); }
+                        else if remaining == 2 { word = fs_codec_read_bytes(input, offset + at, 0, 2); }
+                        else { word = input[offset + at]; }
+                    }
+                }
+                let point: i32 = 0;
+                if (word & 128) == 0 {
+                    // Check all four byte high bits (mask 0x80808080).
+                    if (word & -2139062144) == 0 {
+                        let run: i32 = 0;
+                        if linear { run = fs_codec_ascii_memory(address + at, remaining); }
+                        else { run = fs_codec_ascii_gc(input, offset + at, 0, remaining); }
+                        if run >= 2 {
+                            if linear { fs_codec_widen_memory(output, written, address + at, run); }
+                            else { fs_codec_widen_gc(output, written, input, offset + at, run); }
+                            at += run; written += run; largest = largest | 127;
+                            continue;
+                        }
+                    } else if (word & 0x8080) == 0 {
+                        let pair: i32 = (word & 255) | ((word & 65280) << 8);
+                        fs_codec_write_units(output, written, pair, 2);
+                        at += 2; written += 2; largest = largest | 127;
+                        continue;
+                    }
+                    // One ASCII unit followed by a two-byte sequence.
+                    if (word & 0xc0e000) == 0x80c000 {
+                        point = ((word >> 2) & 1984) | ((word >> 16) & 63);
+                        // On an overlong sequence, first commit the ASCII
+                        // prefix that the fallback decoder will reuse.
+                        if point >= 128 {
+                            fs_codec_write_units(output, written, (word & 127) | (point << 16), 2);
+                            at += 3; written += 2; largest = largest | point | 127;
+                            continue;
+                        }
+                    }
+                    point = word & 127;
+                    at += 1;
+                } else {
+                    // Validate lead and continuation bits together before
+                    // extracting the scalar. Reject overlong sequences,
+                    // surrogate code points and values above U+10FFFF.
+                    if (word & 0xc0e0) == 0x80c0 {
+                        // Two independent two-byte sequences fit the same
+                        // window. Reject both overlong lead bytes (C0 and C1)
+                        // before extracting both UTF-16 units in parallel.
+                        // The upper pair must satisfy (word & 0xc0e00000) == 0x80c00000.
+                        if (word & -1059061760) == -2134900736 {
+                            if (word & 0x1e) == 0 || (word & 0x1e0000) == 0 { return -1 as i64; }
+                            let pair: i32 = ((word & 0x1f001f) << 6) | ((word >> 8) & 0x3f003f);
+                            fs_codec_write_units(output, written, pair, 2);
+                            at += 4; written += 2;
+                            largest = largest | (pair & 65535) | (pair >> 16);
+                            continue;
+                        }
+                        point = ((word & 31) << 6) | ((word >> 8) & 63);
+                        if point < 128 { return -1 as i64; }
+                        at += 2;
+                    } else if (word & 0xc0c0f0) == 0x8080e0 {
+                        point = ((word & 15) << 12) | ((word >> 2) & 4032) | ((word >> 16) & 63);
+                        if point < 0x800 || (point & 0xf800) == 0xd800 { return -1 as i64; }
+                        at += 3;
+                    } else {
+                        // Four bytes need (word & 0xc0c0c0f8) == 0x808080f0.
+                        if (word & -1061109512) != -2139062032 { return -1 as i64; }
+                        point = ((word & 7) << 18) | ((word << 4) & 0x3f000) | ((word >> 10) & 4032) | ((word >> 24) & 63);
+                        if point < 0x10000 || point > 0x10ffff { return -1 as i64; }
+                        let bits: i32 = point - 0x10000;
+                        let pair: i32 = (0xd800 | (bits >> 10)) | ((0xdc00 | (bits & 1023)) << 16);
+                        fs_codec_write_units(output, written, pair, 2);
+                        at += 4; written += 2; largest = largest | point;
+                        continue;
+                    }
+                }
                 largest = largest | point;
-                if point > 0xffff {
-                    let pair: i32 = (0xd800 | ((point - 0x10000) >> 10)) | ((0xdc00 | ((point - 0x10000) & 1023)) << 16);
-                    fs_codec_write_units(output, written, pair, 2);
-                    written += 2;
-                } else { output[written] = point; written += 1; }
+                output[written] = point;
+                written += 1;
             }
             return ((largest as i64) << (32 as i64)) | (written as i64);
         }
+        // Keep a workspace only when the completed string has its own
+        // smaller array. Remove it from the pool before writing. The
+        // fallback decoder may take ownership after a malformed sequence.
+        static mut fs_codec_decode_stage: Nullable<StringChars> = null;
+        fn fs_codec_decode_space(length: i32) -> StringChars {
+            let old: Nullable<StringChars> = fs_codec_decode_stage;
+            if !ref_test!(old, null) {
+                let saved: StringChars = old as StringChars;
+                if len!(saved) >= length {
+                    fs_codec_decode_stage = null;
+                    return saved;
+                }
+            }
+            let fresh: StringChars = [0; length];
+            return fresh;
+        }
+        fn fs_codec_decode_finish(data: StringChars, written: i32, largest: i32) -> String {
+            let room: i32 = len!(data);
+            let result: anyref = null;
+            if largest < 256 {
+                let bytes: StringBytes = [0; written];
+                result = bytes;
+                fs_codec_narrow_gc(result as ArrayBufferBytes, 0, data, 0, written);
+            } else {
+                // Transfer the entire workspace only when the result
+                // occupies at least three quarters of the backing.
+                if written >= room - room / 4 { return fs_string_wrap(data, written, 0); }
+                let exact: StringChars = [0; written];
+                array_copy(StringChars, StringChars, exact, 0, data, 0, written);
+                result = exact;
+            }
+            // One private array of at most 12 KiB, shared with HTTP.
+            if room <= 6144 { fs_codec_decode_stage = data; }
+            return fs_string_wrap(result, written, largest < 128);
+        }
         fn fs_codec_decode_utf8_valid(state: FsCodecDecoder, input: ArrayBufferBytes, offset: i32, address: i32, length: i32) -> anyref {
             let linear: i32 = address >= 0;
-            let output: StringChars = [0; length];
+            let output: StringChars = fs_codec_decode_space(length);
             let at: i32 = 0;
             if !state.bom_seen && !state.ignore_bom && length >= 3 {
                 let a: i32 = 0; let b: i32 = 0; let c: i32 = 0;
@@ -54915,18 +54981,7 @@ pub fn generate_module() -> WatModule {
             let largest: i32 = (counts >> (32 as i64)) as i32;
             if length != 0 { state.bom_seen = 1; }
             if written == 0 { return create_empty_string(); }
-            if largest < 256 {
-                let bytes: StringBytes = [0; written];
-                let raw: anyref = bytes;
-                fs_codec_narrow_gc(raw as ArrayBufferBytes, 0, output, 0, written);
-                return fs_string_wrap(bytes, written, largest < 128);
-            }
-            if written < length - length / 4 {
-                let exact: StringChars = [0; written];
-                array_copy(StringChars, StringChars, exact, 0, output, 0, written);
-                output = exact;
-            }
-            return fs_string_wrap(output, written, 0);
+            return fs_codec_decode_finish(output, written, largest);
         }
         // UTF-8 decoder from the Encoding Standard. Invalid continuation bytes
         // are restored to the input: each maximal subpart yields one U+FFFD.
@@ -55078,7 +55133,7 @@ pub fn generate_module() -> WatModule {
                     fs_codec_narrow_gc(raw as ArrayBufferBytes, 0, wide, 0, written);
                     return fs_string_wrap(packed, written, largest < 128);
                 }
-                if written < capacity / 2 {
+                if written < capacity / 2 || written < len!(wide) / 2 {
                     let exact: StringChars = [0; written];
                     array_copy(StringChars, StringChars, exact, 0, wide, 0, written);
                     wide = exact;
