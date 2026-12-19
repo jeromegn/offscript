@@ -139,3 +139,62 @@ nesting, reentrant conversion, and failed short literal copies. The
 single-unit builder check verifies that the live backing fits an
 exact-length allocation through 64 units. The 64-unit run allocated
 73 objects with string optimization disabled and 71 with it enabled.
+
+## String operands read from module bindings
+
+Code can use a binding as a string suffix in both `x === suffix` and
+`x + suffix`. For example, an empty suffix converts a value to a string
+with the default primitive hint. Whole-program compilation checks the
+resolved right operand after the normal module read. A read before
+initialization still throws, and a read through a live binding still
+observes the current value.
+
+When the right operand is a dynamic string, strict equality can rule out
+a non-string left operand without coercion. For an empty right string,
+addition keeps a static left string in linear memory. Other left operands
+go through the existing conversion, including object hooks and Symbol
+errors. A failed type guard takes the original operation with both
+evaluated operands still on the stack.
+
+An append immediately inside a successful string test can also skip the
+generic arithmetic dispatcher when the accumulator is a dynamic string.
+This requires the same right-hand local, with no intervening writes or
+calls. The fallback still handles a numeric or object accumulator.
+The compiler applies these changes after sharing object predicate checks.
+No new cache or long-lived root is needed.
+
+The module regression in `tests/js/whole-module-sites/main.js` checks an
+early read, strict equality with a wrapper, the default conversion hint,
+Symbol errors, nonempty suffixes, and numeric fallback.
+
+### Cost of the operand guards
+
+Six alternating CPU 3 pairs used the warm renderer and the render-count
+deltas above. Both modules were regenerated from the same Wasm text.
+The control restored the original calls at each guarded site and kept
+the same helper declarations. This isolates the guards from concurrent
+compiler changes.
+
+| Products | Instructions before | Instructions after | Instruction change | Cycle change |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 286,815 | 276,638 | −3.55% | −3.61% |
+| 12 | 766,122 | 737,636 | −3.72% | −3.32% |
+| 96 | 5,828,991 | 5,611,661 | −3.73% | −2.02% |
+
+Allocation traffic was unchanged at all three sizes, including 71,984 B
+per 12-product render. In three separate runs of 4,000 renders the median
+sampled peak RSS was 47,636 KiB before and 47,568 KiB after. Anonymous
+mappings were 11,448 and 11,500 KiB. Removing the unused helpers from
+the control for a separate size check put the cost of the guards and
+helpers at 273 bytes of Wasm with custom sections stripped.
+
+A small loop comparing a value to a module binding and then adding that
+binding used 7.1% fewer instructions with an empty suffix, 2.5% fewer
+with a single character, and 0.8% more with a numeric binding. The guard
+adds a type check on a non-string.
+
+Two experiments were rejected. Delaying string headers behind a private
+buffer saved 6,336 allocation bytes per render in an earlier build, but
+only 1.2% of instructions and required additional alias tracking. A
+32-entry cache for repeated literal suffixes saved 0.2% of instructions
+while retaining backing arrays.
