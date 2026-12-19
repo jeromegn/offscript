@@ -10,7 +10,7 @@ description = "Ring-0 #![no_std] Wasmtime AoT unikernel for Offscript KVM microV
 [dependencies]
 offscript-unikernel-abi = { path = "../unikernel-abi" }
 offscript-unikernel-host = { path = "../unikernel-host" }
-wasmtime = { path = "/tmp/wasmtime-unified-v4/crates/wasmtime", default-features = false, features = ["runtime", "gc", "gc-copying", "custom-virtual-memory"] }
+wasmtime = { path = "../../../wasmtime/crates/wasmtime", default-features = false, features = ["runtime", "gc", "gc-copying", "custom-virtual-memory"] }
 dlmalloc = "0.2.14"
 raw-cpuid = "11.6.0"
 # Track BM-3: Ring-0 virtio-net + smoltcp + rustls stack (`FLAG_RING0_NET`).
@@ -30,8 +30,6 @@ debug = 0
 [profile.test262]
 inherits = "dev"
 opt-level = 2
-debug-assertions = false
-overflow-checks = false
 lto = "thin"
 codegen-units = 1
 
