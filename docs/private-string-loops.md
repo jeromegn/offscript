@@ -21,29 +21,60 @@ function format(rows) {
 
 ## Eligibility and behavior
 
-The compiler checks a local initialized with the empty string before a
-top-level block. Every use inside that block must be a self-append in a
-loop. The compiler checks the stack effects of the right operand and
-accounts for every reference to the discarded assignment temporary.
+The compiler checks a local initialized with a pooled string literal of
+up to 32 code units before a top-level block. Every use inside that
+block must be a self-append in a loop. The compiler checks the stack
+effects of the right operand and accounts for every reference to the
+discarded assignment temporary.
 Reading a prefix, exposing an assignment result, reassigning the local,
 or encountering unknown instructions in the expression keeps the ordinary
 operations. A linked unit also needs the corresponding runtime helpers.
 
-The first append produces an ordinary string. Once two short pieces have
-accumulated, the runtime copies the first piece into a private buffer.
+With an empty seed the first append produces an ordinary string.
+Once two short pieces have accumulated, the runtime copies the first
+piece into a private buffer.
 This preserves aliases to the original string and avoids creating a
 builder for an empty loop. A two-to-five-piece join can write into spare
 bytes. The length changes only when every piece succeeds. Otherwise the
 original join handles conversion and exceptions. Template interpolations
 retain their individual conversions and string hints.
 
-The buffer starts at 32 or 64 code units and doubles up to 4,096. Narrow
-storage can widen to UTF-16. On rollover, the runtime seals the old chunk
-into an immutable rope prefix. It checks that the next full chunk fits
+For ordinary appends the buffer starts at 32 or 64 code units and doubles
+up to 4,096. Narrow storage can widen to UTF-16. On rollover, the runtime
+seals the old chunk into an immutable rope prefix. It checks that the
+next full chunk fits
 under the string length limit. A growth requiring more than 32 new units
 takes the general concatenation path. Leaving the block publishes an
 ordinary string and trims a tail with more than 32 spare units. There is
 no global pool or request cache.
+
+## Minified loops and larger templates
+
+A `var` initializer in a `for` statement runs even if there are zero
+iterations. When that statement appears directly in a list of statements,
+the string proof can include the rest of the same list. Earlier reads,
+hoisted function declarations that read the variable, redeclarations,
+and initializers that execution could skip still prevent the proof.
+
+```js
+function labels(rows) {
+  for (var out = "", i = 0; i < rows.length; ++i) out += rows[i].name;
+  return out;
+}
+```
+
+The compiler also recognizes `out = out + id + "=" + name + ";"` when
+the complete sum fits one join. The initial `out` supplies the buffer.
+Conditional separators and property reads still execute in place.
+
+Templates with 6 to 32 parts keep the array of converted values. For
+a narrow prefix of up to 128 units, the runtime can copy the prefix into
+an independent 128-unit buffer and write the row there. If all pieces
+fit, it commits the length and ASCII flag together. Otherwise it builds
+the original row. A narrow row of up to 128 units can grow the buffer
+when the row would fit in an empty buffer of the same capacity. Wider
+or larger rows that need growth take ordinary concatenation. This keeps
+the 4,096-unit chunk limit and the 32-unit cap on unused published space.
 
 ## Measurements
 
@@ -83,3 +114,38 @@ occupancy unchanged in each mode. Both stayed in the initial 2 MiB heap.
 A 4.5-million-unit output also crossed the depth limit for ropes and
 required a larger heap. Consumers that require flat strings still pay
 for flattening.
+
+### Expanded loop coverage
+
+These linked-runtime comparisons used separate builds on a shared host
+and one isolated CPU. Each number is the median of three warmed pairs.
+The low batch had `max(5, floor(32000 / rows.length))` calls and the high
+batch had five times as many. Rows had short string fields for class,
+identifier, name, timestamp and tag. The consumer read the length and a
+character at a varying offset.
+
+| Work per row | Rows | Instructions before | Instructions after | GC bytes before | GC bytes after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Minified `var` loop appending a name | 256 | 851 | 346 | 97 | 23 |
+| Self-assignment of a key and value | 256 | 1,445 | 830 | 116 | 50 |
+| Name with a conditional comma | 256 | 1,218 | 570 | 155 | 26 |
+| Seven-part list item template | 256 | 2,577 | 1,587 | 230 | 160 |
+| Eleven-part article template | 256 | 7,872 | 2,993 | 866 | 449 |
+| Eleven-part article template | 4,096 | 9,205 | 3,048 | 1,154 | 439 |
+
+The two-row list increased GC allocation by 44 bytes per row. At 12 rows
+it saved 26 bytes per row. With wide text or 224-byte names the list
+used the same GC bytes and up to 1.5% more instructions. Stripped Wasm
+for the whole-module article example grew 443 bytes. With the same
+runtime and only the template transformation reversed in generated Wasm,
+the 256-row article measured 7,626 to 2,773 instructions per row.
+
+Resident GC memory for the linked 4,096-row article fell from 13.6 to
+12.6 MB.
+The process peak rose from 45 to 49 MiB across builds that included
+other compiler changes. With just the template transformation toggled
+on the same runtime, the whole-module process peaked at 42 MiB on both
+sides. In a separate pressure check, 64 and 512 calls
+producing 47,360-unit Latin-1 outputs had equal post-collection occupancy
+in each mode under a 2 MiB heap. A 4,514,000-unit output crossed the rope
+depth limit and grew the heap.

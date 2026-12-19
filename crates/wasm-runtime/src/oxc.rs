@@ -6710,10 +6710,10 @@ impl Drop for StringBindingsFrame {
 ///   plain identifier with an initializer, which is a statement of a
 ///   statement list (or the `var` of a `for` statement's init);
 /// - every reference to it lies after that declarator and inside that list
-///   (or `for` statement), and none is in a function declaration (which is
-///   hoisted and so callable earlier): the declarator has run first, so no
-///   read sees the `undefined` of a hoisted `var` (a `let` or `const` read
-///   earlier throws instead, as before);
+///   (or the `for` statement if it is not itself a list item), and none
+///   is in a function declaration (hoisted and callable earlier).
+///   The declarator has run first, so no read sees the `undefined` of a
+///   hoisted `var` (a `let` or `const` read earlier throws instead, as before);
 /// - its initializer and every write are string-valued (with the other
 ///   qualifying names, a greatest fixed point), the writes being `name =
 ///   string` or `name += anything` (a string plus anything is a string);
@@ -6767,7 +6767,12 @@ fn string_bindings<'a>(params: &FormalParameters<'a>, body: Option<&FunctionBody
     }
     impl<'a> Facts<'a> {
         fn region(&mut self, declaration: &VariableDeclaration<'a>, end: u32) {
-            for declarator in &declaration.declarations { self.regions.insert(declarator.span.start, end); }
+            for declarator in &declaration.declarations { self.regions.entry(declarator.span.start).or_insert(end); }
+        }
+        fn for_region(&mut self, it: &ForStatement<'a>, end: u32) {
+            if let Some(ForStatementInit::VariableDeclaration(declaration)) = &it.init {
+                if declaration.kind == VariableDeclarationKind::Var { self.region(declaration, end); }
+            }
         }
         fn read(&mut self, id: &IdentifierReference<'a>) {
             if id.name == "eval" { self.dynamic = true; }
@@ -6781,14 +6786,18 @@ fn string_bindings<'a>(params: &FormalParameters<'a>, body: Option<&FunctionBody
                 let end = last.span().end;
                 for statement in statements.iter() {
                     if let Statement::VariableDeclaration(declaration) = statement { self.region(declaration, end); }
+                    // A minifier can fold `var s = ""; for (...)` into
+                    // `for (var s = "", ...)`. Even a zero-trip loop runs
+                    // its initializer before the rest of this same list.
+                    // Nested or conditional loops keep the shorter region
+                    // assigned in visit_for_statement.
+                    if let Statement::ForStatement(it) = statement { self.for_region(it, end); }
                 }
             }
             walk::walk_statements(self, statements);
         }
         fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
-            if let Some(ForStatementInit::VariableDeclaration(declaration)) = &it.init {
-                if declaration.kind == VariableDeclarationKind::Var { self.region(declaration, it.span.end); }
-            }
+            self.for_region(it, it.span.end);
             walk::walk_for_statement(self, it);
         }
         fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {

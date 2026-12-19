@@ -379,15 +379,23 @@ pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
 }
 
 // Preserve a private loop accumulator as an internal builder across appends.
-// A canonical empty string dominates the whole outer block. Every access in
+// A short literal dominates the whole outer block. Every access in
 // it must be the receiver or discarded result of a recognized self-append.
 // Materialize the string before the next instruction outside the block.
 struct AppendSite {
     list: tarnik_ast::InstructionsListWrapped,
     start: usize,
     end: usize,
-    operands: usize,
+    shape: AppendShape,
     temp: Option<tarnik_ast::Name>,
+}
+
+enum AppendShape {
+    Single,
+    Short(usize),
+    Counted,
+    Suffix(i32),
+    Template,
 }
 
 fn temporary_uses(code: &[W], name: &str) -> Option<usize> {
@@ -408,13 +416,14 @@ fn temporary_uses(code: &[W], name: &str) -> Option<usize> {
     Some(count)
 }
 
-// Only operations with known stack effects. The RHS must
-// produce exactly one value without ever consuming the receiver below it.
+// Only operations with known stack effects. Only the final join may
+// consume the receiver below the RHS operands.
 fn append_join(rhs: &[W], name: &str) -> Option<usize> {
     let mut depth = 0usize;
-    for (i, w) in rhs.iter().take(32).enumerate() {
+    for (i, w) in rhs.iter().take(64).enumerate() {
         let inputs = match w {
             W::Call(op) if op == "$fs_string_concat2" && depth == 1 => return Some(i),
+            W::Call(op) if op == PARTS && depth == 5 => return Some(i),
             W::LocalGet(n) if n != name => 0,
             W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) => 0,
             W::LocalTee(n) if n != name => 1,
@@ -429,14 +438,16 @@ fn append_join(rhs: &[W], name: &str) -> Option<usize> {
                 depth = depth.checked_sub(1)?;
                 continue;
             }
-            W::ArrayNewFixed(ty, count @ 2..=5) if ty == "$JSArgs" => usize::from(*count),
+            W::ArrayNewFixed(ty, count @ 2..=32) if ty == "$JSArgs" => usize::from(*count),
             W::Call(op) => match op.as_str() {
                 "$fs_box_number" | "$fs_number_to_int32" | "$fs_add_empty_string"
-                | "$fs_concat_string" | "$fs_template_concat" => 1,
+                | "$fs_concat_string" | "$fs_template_concat"
+                | "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool" => 1,
                 "$fs_string_concat2" | "$fs_get_numeric_index" | "$get_property_or_array_value"
+                | "$fs_unit_dense_key" | "$fs_unit_dense_key_boxed"
                 | "$fs_unit_dense_number" | "$fs_unit_dense_i32" | "$fs_unit_dense_u32"
                 | "$fs_read_named_property" | "$mod_op" => 2,
-                "$fs_read_named_property_at" => 3,
+                "$fs_read_named_property_at" | "$fs_unit_read_at" => 3,
                 PARTS => 6,
                 _ => return None,
             },
@@ -466,21 +477,25 @@ fn collect_appends(
                         if dst == name && t != name && t == a && t == b => (join + 6, Some(t.clone())),
                     _ => return None,
                 };
-                // The template operands were already converted, with string
-                // hint, at their original positions. Remove only their array
-                // and final concatenation. Six operands include a part count.
-                let (remove, operands) = match &body[..join] {
-                    [.., W::ArrayNewFixed(ty, count @ 2..=5), W::Call(op)]
-                        if ty == "$JSArgs" && op == "$fs_template_concat" => (2, usize::from(*count)),
-                    [.., W::Call(op)] if op == PARTS => (1, 6),
-                    [.., W::Call(op)] if op == "$fs_string_concat2" => (1, 2),
-                    _ => (0, 1),
+                // For `s = s + a + b`, remove the accumulator from the
+                // part count. Templates keep each conversion in place. A
+                // long one keeps its argument array as well.
+                let (remove, shape) = match &body[..=join] {
+                    [.., W::I32Const(n @ 3..=5), W::Call(op)] if op == PARTS => (1, AppendShape::Suffix(*n - 1)),
+                    [.., W::Call(op)] if op == PARTS => return None,
+                    [.., W::ArrayNewFixed(ty, count @ 2..=5), W::Call(op), _]
+                        if ty == "$JSArgs" && op == "$fs_template_concat" => (2, AppendShape::Short(usize::from(*count))),
+                    [.., W::ArrayNewFixed(ty, 6..=32), W::Call(op), _]
+                        if ty == "$JSArgs" && op == "$fs_template_concat" => (1, AppendShape::Template),
+                    [.., W::Call(op), _] if op == PARTS => (1, AppendShape::Counted),
+                    [.., W::Call(op), _] if op == "$fs_string_concat2" => (1, AppendShape::Short(2)),
+                    _ => (0, AppendShape::Single),
                 };
                 sites.push(AppendSite {
                     list: list.clone(),
                     start: join - remove,
                     end,
-                    operands,
+                    shape,
                     temp,
                 });
                 i = end;
@@ -504,8 +519,8 @@ pub(crate) fn append_loops(function: &WatFunction) {
     let mut body = function.body.borrow_mut();
     let mut budget = 4;
     for init in (1..body.len()).rev() {
-        let (W::GlobalGet(empty), W::LocalSet(name)) = (&body[init - 1], &body[init]) else { continue };
-        if !(empty == "$fs_constant_string_empty" || empty.strip_prefix("$fs_constant_string_")
+        let (W::GlobalGet(literal), W::LocalSet(name)) = (&body[init - 1], &body[init]) else { continue };
+        if !(units(&body[init - 1]).is_some() || literal == "$fs_constant_string_empty" || literal.strip_prefix("$fs_constant_string_")
                 .and_then(|s| s.strip_suffix("_0")).is_some_and(|offset| offset.parse::<i32>().is_ok()))
             || !(name.starts_with("$fs_binding_") || name.starts_with("$fs_lexical_"))
             || function.locals.get(name) != Some(&T::Anyref)
@@ -528,11 +543,20 @@ pub(crate) fn append_loops(function: &WatFunction) {
         // and drop the expression result. Never let it carry a builder.
         for site in sites.into_iter().rev() {
             let mut code = Vec::new();
-            if (2..=5).contains(&site.operands) {
-                code.extend((site.operands..5).map(|_| W::ref_null_any()));
-                code.push(W::I32Const(site.operands as i32));
-            }
-            let op = if site.operands > 1 { "$fs_string_loop_parts" } else { "$fs_string_loop_append" };
+            let op = match site.shape {
+                AppendShape::Single => "$fs_string_loop_append",
+                AppendShape::Template => "$fs_string_loop_template",
+                AppendShape::Short(n) => {
+                    code.extend((n..5).map(|_| W::ref_null_any()));
+                    code.push(W::I32Const(n as i32));
+                    "$fs_string_loop_parts"
+                }
+                AppendShape::Suffix(n) => {
+                    code.extend([W::ref_null_any(), W::I32Const(n)]);
+                    "$fs_string_loop_parts"
+                }
+                AppendShape::Counted => "$fs_string_loop_parts",
+            };
             code.extend([W::call(op), W::local_set(name)]);
             site.list.borrow_mut().splice(site.start..site.end, code);
         }

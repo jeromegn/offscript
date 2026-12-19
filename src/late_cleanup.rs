@@ -1505,7 +1505,7 @@ fn cleanup(
         "fs_string_concat_parts", "fs_concat_checked_operand",
         "fs_string_concat_fields", "fs_string_concat_start", "fs_string_concat2",
     ].into_iter().all(|name| module.is_frozen(name));
-    let loop_joins = ["fs_string_loop_append", "fs_string_loop_parts", "fs_string_loop_finish"]
+    let loop_joins = ["fs_string_loop_append", "fs_string_loop_parts", "fs_string_loop_template", "fs_string_loop_finish"]
         .into_iter().all(|name| module.is_frozen(name) || module.get_function(name).is_some());
     let has_smi_inc = !linked
         && module.get_function("fs_is_small_integer").is_some()

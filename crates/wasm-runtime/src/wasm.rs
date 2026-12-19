@@ -33347,7 +33347,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // A wide initial piece must not allocate and immediately discard
-        // a whole narrow chunk. The initial piece is at most 32 units.
+        // a whole narrow chunk. Every seed fits its initial allocation.
         fn fs_string_loop_seed(value: anyref, count: i32, capacity: i32) -> RegexBuilder {
             let kind: i32 = fs_regex_range_kind(value, 0, count);
             let data: anyref = fs_string_alloc(capacity, kind == 2);
@@ -33448,8 +33448,12 @@ pub fn generate_module() -> WatModule {
             if count > 32 {
                 return fs_concat_string_values(fs_string_loop_finish(left), part);
             }
-            // Starting at 32 or more and appending at most 32 on growth
-            // keeps doubling exact. Reserve a full chunk of length budget
+            return fs_string_loop_grow(left, builder, part, count);
+        }
+
+        fn fs_string_loop_grow(left: anyref, builder: RegexBuilder, part: anyref, count: i32) -> anyref {
+            // The incoming piece fits the current capacity on its own,
+            // keeping doubling exact. Reserve a full chunk of length budget
             // on rollover so even a direct append can never overflow.
             if builder.length + count > 4096 {
                 let prefix: String = fs_string_loop_finish(left) as String;
@@ -33461,6 +33465,54 @@ pub fn generate_module() -> WatModule {
             }
             fs_regex_builder_append(builder, part, 0, count);
             return left;
+        }
+
+        // A longer template has already evaluated and converted all parts
+        // in order. Write a narrow row directly into spare capacity, keeping
+        // the old length intact until every part succeeds. A new builder
+        // copies the previous row because its string can have other readers.
+        fn fs_string_loop_template(left: anyref, parts: JSArgs) -> anyref {
+            let value: anyref = left;
+            let tail: anyref = left;
+            if !ref_test!(left, RegexBuilder) {
+                if ref_test!(left, StringLoopChunks) {
+                    tail = (left as StringLoopChunks).tail;
+                } else {
+                    let n: i32 = fs_regex_string_length(left);
+                    if n == 0 { return fs_template_concat(parts); }
+                    if n > 128 || fs_text_kind(left) == 2 {
+                        return fs_string_concat2(left, fs_template_concat(parts));
+                    }
+                    tail = fs_string_loop_seed(left, n, 128);
+                    value = tail;
+                }
+            }
+            let builder: RegexBuilder = tail as RegexBuilder;
+            let data: anyref = builder.data;
+            if ref_test!(data, StringBytes) {
+                let bytes: StringBytes = data as StringBytes;
+                let cap: i32 = len!(bytes);
+                let end: i32 = builder.length | (builder.ascii << 29);
+                let i: i32 = 0;
+                let count: i32 = len!(parts);
+                while i < count {
+                    end = fs_try_append_narrow(bytes, end, cap, parts[i]);
+                    if end < 0 { break; }
+                    i += 1;
+                }
+                if i == count {
+                    builder.ascii = end >> 29;
+                    builder.length = end & FS_STRING_START;
+                    return value;
+                }
+                let row: String = fs_template_concat(parts);
+                let size: i32 = row.length;
+                if size <= 128 && size <= cap && fs_text_kind(row) < 2 {
+                    return fs_string_loop_grow(value, builder, row, size);
+                }
+                return fs_string_concat2(fs_string_loop_finish(left), row);
+            }
+            return fs_string_concat2(fs_string_loop_finish(left), fs_template_concat(parts));
         }
 
         // The RHS of a private append can be a two-to-five-part join.
