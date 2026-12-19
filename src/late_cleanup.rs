@@ -1457,11 +1457,8 @@ pub(crate) fn run_with_program(
     // Live Tier 2 must see the original site sequence to learn the receiver
     // and hoist its slots. A successful static guard would hide those hits.
     let mut copies = crate::object_cse::for_in::Copies::default();
-    let mut shape_budget = if !linked && !crate::tier2::enabled() {
-        crate::object_cse::WHOLE_SITE_BUDGET
-    } else {
-        0
-    };
+    let mut shape_budget = (!linked && !crate::tier2::enabled())
+        .then(crate::object_cse::WholeBudget::default);
     let invariant_test = if linked {
         crate::loop_invariants::UNIT_TEST
     } else {
@@ -1498,9 +1495,11 @@ pub(crate) fn run_with_program(
         stats.invariant_sites += invariants.sites;
         if linked {
             stats.receiver_reads += crate::object_cse::run(function);
-        } else if is_prog && has_gc_types && shape_budget != 0 {
+        } else if is_prog && has_gc_types && let Some(budget) = shape_budget.as_mut() {
+            // Copy loops have their own limit. Exhausting the read budget
+            // must not disable them in functions later in the module.
             copies.rewrite(function);
-            stats.receiver_reads += crate::object_cse::run_whole(function, &mut shape_budget);
+            stats.receiver_reads += crate::object_cse::run_whole(function, budget);
         }
         if is_prog && !linked { crate::string_fusion::run(function); }
         if linked_predicates || (can_branch_whole && is_prog) {

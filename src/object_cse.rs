@@ -438,13 +438,27 @@ pub(crate) fn run(function: &mut WatFunction) -> usize {
     SITE_BUDGET - budget
 }
 
-// Whole-program functions can inline an isolated read themselves. Reserve
-// explicit guards for repeated reads of the same local. A guarded group
-// uses three scratch locals regardless of the number of properties.
-pub(crate) const WHOLE_SITE_BUDGET: usize = 192;
-// Avoid consuming most of the module budget in large initializers. Eight
-// sites cover a typical field cluster with under 1 KiB of additional code.
-const WHOLE_FUNCTION_BUDGET: usize = 8;
+// Whole-program functions reserve a small budget for repeated accesses
+// to the same local and for predicates on cached module objects. Each
+// function uses up to three scratch locals regardless of group size.
+// Keep the budgets separate. In particular, a large module initializer's
+// stores must not displace clustered reads later in the bundle.
+pub(crate) struct WholeBudget {
+    reads: usize,
+    stores_and_tests: usize,
+}
+
+impl Default for WholeBudget {
+    fn default() -> Self {
+        Self { reads: 192, stores_and_tests: 64 }
+    }
+}
+
+impl WholeBudget {
+    fn exhausted(&self) -> bool {
+        self.reads == 0 && self.stores_and_tests == 0
+    }
+}
 
 fn named_receiver(list: &[W]) -> Option<&str> {
     match list {
@@ -459,12 +473,8 @@ fn named_receiver(list: &[W]) -> Option<&str> {
     }
 }
 
-// Recognize "get r.x, set a, get r.y, set b, get r.z". Check every
-// primary before writing any destination. Thus a miss, even on the last
-// field, re-enters the original sequence with all locals intact. No JS
-// code can run after a successful guard until the final value is read.
-fn guarded_reads(code: &[W]) -> [W; 2] {
-    let mut hit = vec![
+fn plain_receiver(code: &[W]) -> Vec<W> {
+    vec![
         code[0].clone(),
         W::Identifier(crate::allocator::flat_body(&format!(
             "block $fs_cse_cast (param anyref) (result (ref $Object))
@@ -475,7 +485,33 @@ fn guarded_reads(code: &[W]) -> [W; 2] {
              local.get {OBJECT} struct.get $PropertyMap $shape br_on_null {MISS}
              struct.get $PropertyShape $id i32.const 1 i32.add local.set {SHAPE}"
         ))),
-    ];
+    ]
+}
+
+// Inline only a named store whose receiver also feeds multiple ordinary
+// reads. Use the original saved receiver and value. A prior RHS may have
+// replaced a binding or mutated the object, so check the live layout here.
+fn guarded_store(code: &[W]) -> W {
+    let W::I32Const(site) = code[3] else { unreachable!() };
+    let mut hit = plain_receiver(code);
+    hit.extend([
+        W::local_get(SHAPE), W::I32Const(site + 24), W::I32Load(None),
+        W::I32Ne, W::br_if(MISS),
+        W::local_get(OBJECT), W::struct_get("$PropertyMap", "$values"),
+        W::I32Const(site + 28), W::I32Load(None), code[2].clone(),
+        W::array_set("$PropertyValuesArray"), W::br(DONE),
+    ]);
+    let mut body = vec![W::block(MISS, Signature::default(), hit)];
+    body.extend_from_slice(code);
+    W::block(DONE, Signature::default(), body)
+}
+
+// Recognize "get r.x, set a, get r.y, set b, get r.z". Check every
+// primary before writing any destination. Thus a miss, even on the last
+// field, re-enters the original sequence with all locals intact. No JS
+// code can run after a successful guard until the final value is read.
+fn guarded_reads(code: &[W]) -> [W; 2] {
+    let mut hit = plain_receiver(code);
     // The shape word uniquely identifies an own data slot. Accessors,
     // inherited entries and uninitialized sites have disjoint encodings.
     for read in code.chunks(5) {
@@ -515,12 +551,68 @@ fn guarded_reads(code: &[W]) -> [W; 2] {
     ]
 }
 
-fn whole_list(list: &mut Vec<W>, budget: &mut usize, outer_or_loop: bool) {
-    if *budget == 0 {
+// For a direct predicate on a whole-program module constant, an absence
+// hit also determines the predicate. Use the read site's ordinary watched
+// chain proof. The receiver itself is *not* watched, so check its current
+// plain layout and immutable key filter on every hit. A sentinel, positive
+// key or prototype change leaves the module read and property lookup intact.
+fn module_predicate(code: &[W]) -> Option<i32> {
+    let [W::LocalGet(_), W::I32Const(_), W::I32Const(_), W::Call(binding),
+         W::I32Const(name), W::I32Const(site), W::Call(read), W::Call(test), ..] = code else { return None };
+    if !binding.strip_prefix(crate::module_sites::CONSTANT_PREFIX)?.starts_with('m')
+        || *name <= 0 || *site <= 0 || read != "$fs_read_named_property_at" {
+        return None;
+    }
+    let absent = match test.as_str() {
+        "$fs_loose_nullish" => 1,
+        "$cast_ref_to_i32_bool" | "$fs_typeof_is_function" => 0,
+        _ => return None,
+    };
+    Some(absent)
+}
+
+fn guarded_predicate(code: &[W], absent: i32) -> [W; 2] {
+    let [_, _, _, W::Call(binding), W::I32Const(name), W::I32Const(site), _, _] = code else { unreachable!() };
+    // Same bit as fs_read_compact_miss. A set bit means "possibly
+    // present", even if the record once missed on this very layout.
+    let bit = 1i64 << ((name.wrapping_mul(-1028477387) as u32) >> 26);
+    let hit = vec![
+        W::Identifier(crate::allocator::flat_body(&format!(
+            "i32.const {site} i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if {MISS}
+             i32.const {site} i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if {MISS}
+             i32.const {site} i32.load offset=8 i32.const 0 i32.le_s br_if {MISS}
+             block $fs_module_object (result (ref $Object))
+               global.get {binding}_value br_on_cast $fs_module_object anyref (ref $Object) drop br {MISS}
+             end
+             local.tee {OBJECT} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
+             local.get {OBJECT} struct.get $Object $shape br_on_null {MISS}
+             struct.get $PropertyShape $filter i64.const {bit} i64.and i64.const 0 i64.ne br_if {MISS}
+             block $fs_module_parent (result (ref $Object))
+               local.get {OBJECT} struct.get $Object $own_prototype
+               br_on_cast $fs_module_parent anyref (ref $Object) drop br {MISS}
+             end
+             struct.get $PropertyMap $identity i32.const 1610612735 i32.and
+             i32.const {site} i32.load offset=12 i32.const 1073741824 i32.or i32.ne br_if {MISS}"
+        ))),
+        W::I32Const(absent), W::local_set(SHAPE), W::br(DONE),
+    ];
+    let mut body = vec![W::block(MISS, Signature::default(), hit)];
+    body.extend_from_slice(&code[..8]);
+    body.push(W::local_set(SHAPE));
+    [W::block(DONE, Signature::default(), body), W::local_get(SHAPE)]
+}
+
+fn whole_list(list: &mut Vec<W>, budget: &mut WholeBudget, outer_or_loop: bool) {
+    if budget.exhausted() {
         return;
     }
+    enum Plan {
+        Reads(std::ops::Range<usize>),
+        Store(usize),
+        Predicate(usize, i32),
+    }
     let mut spans = Vec::new();
-    if list.len() >= 9 {
+    if list.len() >= 8 {
         let mut uses = std::collections::HashMap::new();
         // Cover separate reads at function and loop level. A single cold
         // arm rarely repays another guard, but can still share a decode
@@ -532,7 +624,27 @@ fn whole_list(list: &mut Vec<W>, budget: &mut usize, outer_or_loop: bool) {
             }
         }
         let mut at = 0;
-        while at < list.len() && *budget != 0 {
+        while at < list.len() && !budget.exhausted() {
+            if budget.stores_and_tests != 0 && let Some(absent) = module_predicate(&list[at..]) {
+                budget.stores_and_tests -= 1;
+                spans.push(Plan::Predicate(at, absent));
+                at += 8;
+                continue;
+            }
+            if budget.stores_and_tests != 0
+                && let [W::LocalGet(_), W::I32Const(name), W::LocalGet(_), W::I32Const(site), W::Call(set), ..] = &list[at..]
+                && *name > 0 && *site > 0 && set == "$set_property_value_at"
+                && uses.get(receiver(list, at)).is_some_and(|&reads| reads >= 2)
+            {
+                budget.stores_and_tests -= 1;
+                spans.push(Plan::Store(at));
+                at += 5;
+                continue;
+            }
+            if budget.reads == 0 {
+                at += 1;
+                continue;
+            }
             let Some(receiver) = named_receiver(&list[at..]) else {
                 at += 1;
                 continue;
@@ -540,7 +652,7 @@ fn whole_list(list: &mut Vec<W>, budget: &mut usize, outer_or_loop: bool) {
             let start = at;
             at += 4;
             let mut sites = 1;
-            while sites < *budget
+            while sites < budget.reads
                 && matches!(list.get(at), Some(W::LocalSet(dst)) if dst != receiver)
                 && named_receiver(&list[at + 1..]) == Some(receiver)
             {
@@ -550,35 +662,54 @@ fn whole_list(list: &mut Vec<W>, budget: &mut usize, outer_or_loop: bool) {
             // A callback or intervening store may change the layout. Recheck
             // at each separate read, even if the Wasm local hasn't changed.
             if sites >= 2 || (outer_or_loop && uses[receiver] >= 3) {
-                *budget -= sites;
-                spans.push(start..at);
+                budget.reads -= sites;
+                spans.push(Plan::Reads(start..at));
             }
         }
     }
     // Prefer outer reads. An inner branch is often a cold error path.
     for w in list.iter() {
-        if *budget == 0 {
+        if budget.exhausted() {
             break;
         }
         crate::late_cleanup::for_each_list(w, |body| {
             whole_list(body, budget, matches!(w, W::Loop { .. }))
         });
     }
-    for span in spans.into_iter().rev() {
-        let guarded = guarded_reads(&list[span.clone()]);
-        list.splice(span, guarded);
+    for plan in spans.into_iter().rev() {
+        match plan {
+            Plan::Reads(span) => {
+                let guarded = guarded_reads(&list[span.clone()]);
+                list.splice(span, guarded);
+            }
+            Plan::Store(at) => {
+                let guarded = guarded_store(&list[at..at + 5]);
+                list.splice(at..at + 5, [guarded]);
+            }
+            Plan::Predicate(at, absent) => {
+                let guarded = guarded_predicate(&list[at..at + 8], absent);
+                list.splice(at..at + 8, guarded);
+            }
+        }
     }
 }
 
-pub(crate) fn run_whole(function: &mut WatFunction, remaining: &mut usize) -> usize {
-    let initial = WHOLE_FUNCTION_BUDGET.min(*remaining);
-    let mut budget = initial;
+pub(crate) fn run_whole(function: &mut WatFunction, remaining: &mut WholeBudget) -> usize {
+    if remaining.exhausted() {
+        return 0;
+    }
+    // Bound each function's growth, including large initializers.
+    let reads = remaining.reads.min(8);
+    let stores_and_tests = remaining.stores_and_tests.min(2);
+    let mut budget = WholeBudget { reads, stores_and_tests };
     whole_list(&mut function.body.borrow_mut(), &mut budget, true);
-    if budget < initial {
+    let spent = reads - budget.reads + stores_and_tests - budget.stores_and_tests;
+    if spent != 0 {
         function.add_local_exact(OBJECT, T::ref_null("$Object"));
         function.add_local_exact(SHAPE, T::I32);
         function.add_local_exact(VALUE, T::Anyref);
-        *remaining -= initial - budget;
+        remaining.reads -= reads - budget.reads;
+        remaining.stores_and_tests -= stores_and_tests - budget.stores_and_tests;
     }
-    initial - budget
+    spent
 }

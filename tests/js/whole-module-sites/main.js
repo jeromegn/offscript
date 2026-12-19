@@ -10,6 +10,44 @@ import { peek, peekConst } from "./cycle-b.js";
 import { bumpN as bumpA, readN as readA, readTag as tagA, readK as kA } from "./priv-a.js";
 import { bumpN as bumpB, readN as readB, readTag as tagB, readK as kB } from "./priv-b.js";
 
+// A missing member of a cached module object can determine a predicate.
+// The object's own properties and prototype chain are still mutable.
+function maybeCall(value) {
+  if (hooks.action != null) return hooks.action(value);
+  return value;
+}
+function enabled() {
+  if (hooks.debug) return true;
+  return false;
+}
+let beforeHooks;
+try { maybeCall(0); } catch (error) { beforeHooks = error.name; }
+if (beforeHooks !== "ReferenceError") throw Error("uninitialized module object");
+const hooks = { ready: 1 };
+for (let i = 0; i < 16; i++) {
+  if (maybeCall(i) !== i || enabled()) throw Error("unexpected hook");
+}
+hooks.action = x => x + 1;
+hooks.debug = "yes";
+if (maybeCall(8) !== 9 || !enabled()) throw Error("own hook");
+delete hooks.action;
+delete hooks.debug;
+if (maybeCall(8) !== 8 || enabled()) throw Error("deleted hook");
+const base = {};
+Object.setPrototypeOf(hooks, base);
+for (let i = 0; i < 16; i++) if (maybeCall(i) !== i) throw Error("new prototype");
+let calls = 0;
+Object.defineProperty(base, "action", {
+  configurable: true,
+  get() { calls++; return x => x * 3; }
+});
+if (maybeCall(4) !== 12 || calls !== 2) throw Error("inherited hook");
+delete base.action;
+if (maybeCall(4) !== 4) throw Error("deleted inherited hook");
+Object.setPrototypeOf(hooks, null);
+Object.defineProperty(hooks, "debug", { get() { calls++; return true; } });
+if (!enabled() || calls !== 3) throw Error("debug accessor");
+
 const out = [];
 function log(value) { out.push(String(value)); }
 

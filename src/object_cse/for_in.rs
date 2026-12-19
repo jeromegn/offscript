@@ -2,8 +2,11 @@
 //! source shape at once. Recognize only direct Wasm locals *after* binding,
 //! TDZ and capture lowering. A computed reference, scope write, observable
 //! expression or control-flow change leaves the original loop alone.
+mod fresh;
 use tarnik_ast::{Global, Name, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
+// Iterator prologue through the loop block, as matched by detect.
+const LOOP_LEN: usize = 14;
 const RESULT: &str = "$fs_copy_slots";
 const SLOT: &str = "$fs_copy_slot";
 const DONE: &str = "$fs_copy_done";
@@ -14,6 +17,7 @@ pub(crate) struct Copies {
     // Scalar and general versions of the function share the same plan.
     filters: Vec<Vec<(i32, i32)>>,
     sites: usize,
+    fresh: usize,
 }
 
 struct Copy {
@@ -112,6 +116,35 @@ fn detect(code: &[W], at: usize) -> Option<Copy> {
     Some(Copy { source: source.clone(), destination, key: key.clone(), extracted })
 }
 
+fn finish(copy: &Copy, done: &str) -> Vec<W> {
+    // The last assigned key remains observable after the loop.
+    let mut finish = vec![
+        W::local_get(&copy.source),
+        W::Identifier(crate::allocator::flat_body(
+            "ref.cast (ref $Object) struct.get $Object $shape struct.get $PropertyShape $names"
+        )),
+        W::local_get(&copy.source),
+        W::Identifier(crate::allocator::flat_body(
+            "ref.cast (ref $Object) struct.get $Object $size i32.const 1 i32.sub array.get $StringArray"
+        )),
+        W::local_set(&copy.key),
+    ];
+    for (index, (_, _, out)) in copy.extracted.iter().enumerate() {
+        finish.extend([
+            W::local_get(RESULT), W::I32Const(index as i32 * 7), W::I32ShrU,
+            W::I32Const(127), W::I32And, W::local_tee(SLOT),
+            W::r#if(vec![
+                W::local_get(&copy.source), W::ref_cast(T::r#ref("$Object")),
+                W::struct_get("$Object", "$values"), W::local_get(SLOT),
+                W::I32Const(1), W::I32Sub, W::array_get("$PropertyValuesArray"),
+                W::local_set(out),
+            ], None),
+        ]);
+    }
+    finish.push(W::br(done));
+    finish
+}
+
 impl Copies {
     pub(crate) fn rewrite(&mut self, function: &mut WatFunction) {
         if self.sites == 32 || !function.locals.keys().any(|k| k.starts_with("$oxc_for_in_target-")) {
@@ -126,7 +159,10 @@ impl Copies {
     }
 
     fn list(&mut self, code: &mut Vec<W>) {
-        for at in (0..code.len()).rev() {
+        let mut cursor = code.len();
+        while cursor != 0 {
+            cursor -= 1;
+            let at = cursor;
             if self.sites == 32 { break; }
             let W::LocalGet(target) = &code[at] else {
                 crate::late_cleanup::for_each_list(&code[at], |inner| self.list(inner));
@@ -145,34 +181,16 @@ impl Copies {
                 W::local_tee(RESULT), W::I32Const(-2), W::I32Eq, W::br_if(DONE),
                 W::local_get(RESULT), W::I32Const(0), W::I32GeS,
             ];
-            // The last assigned key remains observable after the loop.
-            let mut finish = vec![
-                W::local_get(&copy.source),
-                W::Identifier(crate::allocator::flat_body(
-                    "ref.cast (ref $Object) struct.get $Object $shape struct.get $PropertyShape $names"
-                )),
-                W::local_get(&copy.source),
-                W::Identifier(crate::allocator::flat_body(
-                    "ref.cast (ref $Object) struct.get $Object $size i32.const 1 i32.sub array.get $StringArray"
-                )),
-                W::local_set(&copy.key),
-            ];
-            for (index, (_, _, out)) in copy.extracted.iter().enumerate() {
-                finish.extend([
-                    W::local_get(RESULT), W::I32Const(index as i32 * 7), W::I32ShrU,
-                    W::I32Const(127), W::I32And, W::local_tee(SLOT),
-                    W::r#if(vec![
-                        W::local_get(&copy.source), W::ref_cast(T::r#ref("$Object")),
-                        W::struct_get("$Object", "$values"), W::local_get(SLOT),
-                        W::I32Const(1), W::I32Sub, W::array_get("$PropertyValuesArray"),
-                        W::local_set(out),
-                    ], None),
-                ]);
+            hit.push(W::r#if(finish(&copy, DONE), None));
+            let append = (self.fresh < 8).then(|| fresh::detect(&copy, code, at)).flatten();
+            hit.extend(code.drain(at..at + LOOP_LEN));
+            let ordinary = W::block(DONE, Signature::default(), hit);
+            code.insert(at, ordinary);
+            if let Some(append) = append {
+                cursor = append.start;
+                append.emit(code, &copy, plan as i32 + 1);
+                self.fresh += 1;
             }
-            finish.push(W::br(DONE));
-            hit.push(W::r#if(finish, None));
-            hit.extend(code.drain(at..at + 14));
-            code.insert(at, W::block(DONE, Signature::default(), hit));
             self.sites += 1;
         }
     }
@@ -187,6 +205,7 @@ impl Copies {
             name: CACHE.into(), ty: T::ref_null("$I32Array"),
             init: vec![W::ref_null(T::ref_null("$I32Array"))], mutable: true,
         });
+        if self.fresh != 0 { fresh::install(module); }
         let mut tests = String::new();
         for (site, fields) in self.filters.iter().enumerate() {
             if fields.is_empty() { continue; }
