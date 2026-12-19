@@ -119,6 +119,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.137.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -127,6 +128,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.137.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "serde",
  "serde_derive",
@@ -136,6 +138,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.137.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -705,6 +708,7 @@ dependencies = [
 [[package]]
 name = "pulley-interpreter"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -715,6 +719,7 @@ dependencies = [
 [[package]]
 name = "pulley-macros"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1069,6 +1074,7 @@ dependencies = [
 [[package]]
 name = "wasmtime"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -1098,6 +1104,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-environ"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "anyhow",
  "cranelift-bforest",
@@ -1120,6 +1127,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-core"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "hashbrown",
  "libm",
@@ -1129,6 +1137,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-unwinder"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "log",
  "object",
@@ -1138,6 +1147,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
 version = "50.0.0"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=abf85de3e5ec734c68bf5e2d367016f283679fbb#abf85de3e5ec734c68bf5e2d367016f283679fbb"
 dependencies = [
  "proc-macro2",
  "quote",

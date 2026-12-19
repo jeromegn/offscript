@@ -20,7 +20,7 @@ path = "src/lib.rs"
 # (`units::option_bits`), so the seeded runtime only matches with them.
 offscript = { path = "../..", default-features = false, features = ["web-crypto", "web-compression"] }
 anyhow = "1"
-wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "cranelift", "all-arch", "gc", "gc-copying", "custom-virtual-memory"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "cranelift", "all-arch", "gc", "gc-copying", "custom-virtual-memory"] }
 
 [features]
 # Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works.
@@ -44,16 +44,9 @@ opt-level = 0
 panic = "abort"
 lto = "thin"
 
-# Mirrors the root manifest's patches (see the comments there): one copy of
-# each fork, and the unified unikernel Wasmtime 50 tree.
+# Mirror the root manifest's parser and Unicode patches.
 [patch.crates-io]
 unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", rev = "105fd0c8d0c9bade32475a16a1a3eda2c259fd52" }
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-wasmtime = { path = "../../../wasmtime/crates/wasmtime" }
-wasmtime-environ = { path = "../../../wasmtime/crates/environ" }
 # No WASI C toolchain: the compiler never needs zstd (stubs/zstd).
 zstd = { path = "stubs/zstd" }
-
-[patch."https://github.com/jeromegn/wasmtime.git"]
-wasmtime = { path = "../../../wasmtime/crates/wasmtime" }
-wasmtime-environ = { path = "../../../wasmtime/crates/environ" }

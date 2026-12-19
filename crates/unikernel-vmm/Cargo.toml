@@ -10,7 +10,7 @@ description = "Zero-legacy kvm-ioctls host VMM and AoT precompiler for Offscript
 [dependencies]
 offscript-unikernel-abi = { path = "../unikernel-abi" }
 offscript-intl-host = { path = "../intl-host" }
-wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat"] }
 kvm-ioctls = "0.19"
 kvm-bindings = { version = "0.10", features = ["fam-wrappers"] }
 object = { version = "0.40", default-features = false, features = ["read_core", "elf"] }
@@ -59,10 +59,3 @@ opt-level = 2
 
 [profile.release]
 lto = "thin"
-
-[patch.crates-io]
-wasmtime = { path = "../../../wasmtime/crates/wasmtime" }
-wasmtime-internal-cranelift = { path = "../../../wasmtime/crates/cranelift" }
-cranelift-frontend = { path = "../../../wasmtime/cranelift/frontend" }
-cranelift-codegen = { path = "../../../wasmtime/cranelift/codegen" }
-wasmtime-environ = { path = "../../../wasmtime/crates/environ" }

@@ -54,9 +54,10 @@ tsrs_parser = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34
 tsrs_scanner = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-# Patched Wasmtime 50 fork pinned by revision (re-exported as `offscript::wasmtime`).
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "9dbaf173362616589ccd9dc70377a662e07932bc", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "9dbaf173362616589ccd9dc70377a662e07932bc", optional = true }
+# Keep the CLI, crypto host, VMM, guest and self-hosted compiler on one
+# revision. Native artifacts produced by the host must load in the guest.
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", optional = true }
 rayon = "1.12"
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 # Wasm emitted from syntax trees rather than text (src/encode.rs); the
@@ -109,7 +110,7 @@ kvm-ioctls = { version = "0.19", optional = true }
 # examples/native_probe.rs reads Wasmtime's per-function compile log.
 [dev-dependencies]
 log = "0.4"
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "9dbaf173362616589ccd9dc70377a662e07932bc" }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb" }
 wasmprinter = "=0.261.0"
 
 [features]
@@ -211,18 +212,6 @@ unicode-id-start = { git = "https://github.com/jeromegn/unicode-id-start.git", r
 # (and its wast/wasm-encoder/wasmparser) builds here. Downstream git consumers
 # compile without it and get the crates.io parser for Wasmtime's text input.
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
-
-# Unikernel branches: host and guest build one Wasmtime 50 tree (the pinned
-# fork revision plus the `unikernel/no-std` commits: no_std runtime, fixed GC
-# heap and zero-bias card table), so `.cwasm` the host compiles loads in the
-# Ring-0 guest. Route the pinned git dependencies here and the crates.io
-# `=50.0.0` requirement of crates/unikernel-vmm to the same checkout.
-wasmtime = { path = "../wasmtime/crates/wasmtime" }
-wasmtime-environ = { path = "../wasmtime/crates/environ" }
-
-[patch."https://github.com/jeromegn/wasmtime.git"]
-wasmtime = { path = "../wasmtime/crates/wasmtime" }
-wasmtime-environ = { path = "../wasmtime/crates/environ" }
 
 [profile.dev]
 debug = 0
