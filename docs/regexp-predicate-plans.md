@@ -12,7 +12,7 @@ A direct call can reuse this probe if its first branch simply returns its string
 
 ## Lifetime and memory
 
-There are at most 16 plans per generated Wasm module, one per eligible branch. Each can retain a static matcher, the initial realm's intrinsic prototype and the original `exec` function. The receiver is represented by a number. The plan does not retain subject strings, custom functions, last-index values or arbitrary pattern backing buffers.
+A whole program can use up to 32 plans across all dependencies. Each separately linked unit can use up to 16. Each eligible branch uses one plan until that budget is exhausted. Each can retain a static matcher, the initial realm's intrinsic prototype and the original `exec` function. The receiver is represented by a number. The plan does not retain subject strings, custom functions, last-index values or arbitrary pattern backing buffers.
 
 A plan allocates a direct-mapped table only when it encounters a static subject. Its 64 entries hold the exact start and end offsets for 64 completed negative scans, consuming 512 bytes of payload. A collision causes another scan. Dynamic compilation can reuse addresses when an eval unit dies. Whole programs cache only immutable program data. Linked units also accept canonical names published in the runtime's ordered name table. On insertion a binary search verifies both the offset and length. An entry stays valid as the table grows or moves. Unpublished dynamic strings are still scanned, with no retained cache entry.
 
@@ -25,3 +25,13 @@ A linked unit's function table excludes runtime builtins. The compiler copies th
 Five paired CPU-0 samples of the 4,000-minus-1,000 warmed Catalog renders measured 777,084 → 734,857 user instructions and 194,323 → 184,546 cycles per render. Both sides used the same compiler build with this pass disabled for the control. Allocation traffic held at 71,984 bytes per render. The 4,000-render module grew by 1,806 bytes. Reported resident GC memory rose from 5,615,616 to 5,709,824 bytes at the end of that run. The 4-product and 96-product HTML snapshots and 96 changing pages including escaped and non-ASCII text matched byte for byte.
 
 For linked Catalog SSR, five paired CPU-0 samples of the 16,000-minus-2,000 render delta measured 1,374,758 → 1,315,768 user instructions and 376,942 → 355,112 cycles per render. GC allocation stayed at 75,299 bytes per render. At 1,000 renders the six linked units totaled 420,184 → 427,082 Wasm bytes and the resident GC heap grew by 8 KiB. The renderer, changing pages, and six split VM HTTP fixtures produced identical output. An earlier build with the same probes but two additional unused helpers saved 3.2% of VM user instructions per request. Throughput varied too much to establish a change.
+
+The whole HTTP bundle contains 26 eligible branches. With a limit of
+16, dependency order kept the last ten on the generic path. Raising the
+limit to 32 allowed four additional calls to use a proven early return.
+The 12-card application grew from 4,407,976 to 4,408,804 Wasm bytes.
+Thirteen paired runs on CPU 7 replayed compact HTTP packets through the
+guest with epoch interruption enabled. For the difference between 1,000
+and 4,000 requests, median user instructions fell from 950,265 to 906,307
+per request and cycles from 253,552 to 245,198. Allocation remained
+88,024 bytes per request. The replay excludes sockets and host parsing.

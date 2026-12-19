@@ -4,7 +4,10 @@
 use tarnik_ast::{Global, StructField, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 pub(super) const PLAN: &str = "$RegExpTestPlan";
-const MAX_SITES: usize = 16;
+// A whole image shares one budget across the application and all of its
+// dependencies. Keep separately loaded units on the smaller per-unit budget.
+const WHOLE_SITES: usize = 32;
+const LINKED_SITES: usize = 16;
 const RESULT: &str = "$fs_regex_outcome";
 
 fn fields() -> [(&'static str, T); 9] {
@@ -257,16 +260,17 @@ fn scan(literal: bool, linked: bool) -> String {
 }
 
 pub(crate) struct Sites {
+    limit: usize,
     count: usize,
     prefixes: std::collections::BTreeMap<String, Prefix>,
 }
 
 impl Sites {
     pub(crate) fn new(module: &WatModule) -> Option<Self> {
+        let linked = module.is_frozen("new_number") || module.unit_table_base.is_some();
         if !module.globals.contains_key("$fs_test_builtin_code")
             || module.get_function("fs_test_method").is_none()
-            || ((module.is_frozen("new_number") || module.unit_table_base.is_some())
-                && !module.globals.contains_key("$fs_unit_names"))
+            || (linked && !module.globals.contains_key("$fs_unit_names"))
             || module.get_function("fs_watch_map").is_none()
             || !module.globals.contains_key("$fs_watch_epoch")
             || !module.globals.contains_key("$data_offsets_offset")
@@ -274,6 +278,7 @@ impl Sites {
             return None;
         }
         Some(Self {
+            limit: if linked { LINKED_SITES } else { WHOLE_SITES },
             count: 0,
             prefixes: Default::default(),
         })
@@ -294,7 +299,7 @@ impl Sites {
     fn branches(&mut self, list: &mut Vec<W>) {
         const DONE: &str = "$fs_regex_tested";
         let mut pos = 0;
-        while self.count < MAX_SITES && pos < list.len() {
+        while self.count < self.limit && pos < list.len() {
             crate::late_cleanup::for_each_list(&list[pos], |child| self.branches(child));
             if !matches!(&list[pos], W::Call(name) if name == "$fs_test_method") || pos < 5 {
                 pos += 1;
