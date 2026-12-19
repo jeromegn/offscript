@@ -51,7 +51,9 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 // 8: live Tier-2 cross-unit super-module & wide-call specialization.
 // 9: ES module lazy `VmRequest`/`VmHeaders` graph check, deferred string/null
 //    `Response` stream/headers, and fused `VM_HTTP_EPILOGUE` egress.
-const CACHE_FORMAT_VERSION: u32 = 9;
+// 10: PropertyShape stores enumerable names and the native compiler uses
+//     the revised GC safepoints and cast lowering.
+const CACHE_FORMAT_VERSION: u32 = 10;
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -5786,6 +5788,9 @@ pub mod serve {
         let mut key_hasher = Sha256::new();
         key_hasher.update(b"offscript-vm-whole-v2\0");
         key_hasher.update(CACHE_FORMAT_VERSION.to_le_bytes());
+        // Unlike split images, these have no separate runtime manifest.
+        // Recompile after compiler/runtime changes even if the ELF is unchanged.
+        key_hasher.update(env!("OFFSCRIPT_RUNTIME_BUILD_ID").as_bytes());
         key_hasher.update(elf_sha.as_bytes());
         key_hasher.update([
             u8::from(mode_js),
