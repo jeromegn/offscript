@@ -22,20 +22,34 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            # Load on glibc < 2.36 (no DT_RELR requirement).
-            elf_relr: '0'
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            elf_relr: '0'
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
-            elf_relr: ''
+    env:
+      OFFSCRIPT_BUILD_REVISION: ${{ github.sha }}
+      OFFSCRIPT_PRECOMPILE_TARGET: baseline
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check release identity and installer
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="dev-${GITHUB_SHA::12}"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version="v$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)"
+            if [[ "$GITHUB_REF_NAME" != "$version" || ! $version =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
+              echo "Expected tag $version from Cargo.toml, got $GITHUB_REF_NAME" >&2
+              exit 1
+            fi
+          fi
+          echo "name=offscript-$version-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+          sh scripts/test-install.sh
       - name: Install pinned Rust toolchain
         shell: bash
         run: |
@@ -44,115 +58,83 @@ jobs:
           rustup default 1.99.0
           host="$(rustc -vV | sed -n 's/^host: //p')"
           test "$host" = "${{ matrix.target }}" || { echo "runner host $host is not ${{ matrix.target }}" >&2; exit 1; }
-      - name: Build two-stage release binary
+      - name: Build and run on glibc 2.35
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the native host toolchain in a pinned multi-arch Jammy user
+          # space. Only target/ is writable. No runner credentials or cache.
+          mkdir -p target/home
+          docker run -i --rm -w /work \
+            -v "$PWD:/work:ro" -v "$PWD/target:/work/target" \
+            -v "$(rustc --print sysroot):/opt/rust:ro" \
+            -e BUILDER_UID="$(id -u)" -e BUILDER_GID="$(id -g)" \
+            -e CARGO_INCREMENTAL -e CARGO_TERM_COLOR -e OFFSCRIPT_BUILD_REVISION \
+            -e OFFSCRIPT_ELF_RELR=0 -e OFFSCRIPT_PRECOMPILE_TARGET \
+            ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
+            bash -euo pipefail <<'BUILD'
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+            build-essential ca-certificates cmake git pkg-config python3
+          export HOME=/work/target/home PATH="/opt/rust/bin:$PATH"
+          as_builder=(setpriv --reuid "$BUILDER_UID" --regid "$BUILDER_GID" --clear-groups)
+          "${as_builder[@]}" scripts/build-release.sh
+          "${as_builder[@]}" target/release/offscript -e 'console.log(40+2)' | grep -qx 42
+          BUILD
+      - name: Build on Apple Silicon
+        if: runner.os == 'macOS'
         shell: bash
         env:
-          OFFSCRIPT_ELF_RELR: ${{ matrix.elf_relr }}
-          OFFSCRIPT_PRECOMPILE_TARGET: baseline
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: ./scripts/build-release.sh
-      - name: Smoke test
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="$PWD/target/release/offscript"
-          "$bin" --version
-          smoke="$(mktemp -d)"
-          echo 'console.log("hello from js", 1 + 2);' > "$smoke/hello.js"
-          echo 'function add(a: number, b: number): number { return a + b; } console.log(add(40, 2));' > "$smoke/hello.ts"
-          (cd "$smoke" && "$bin" run hello.js) | tee "$smoke/js.out"
-          (cd "$smoke" && "$bin" run hello.ts) | tee "$smoke/ts.out"
-          grep -qx 'hello from js 3' "$smoke/js.out"
-          grep -qx '42' "$smoke/ts.out"
-          # A standalone executable runs with no offscript and no sources
-          # (on macOS, signed ad hoc by compile). `--standalone` is kept
-          # explicit so the smoke test passes whether or not it is the default.
-          (cd "$smoke" && "$bin" compile --standalone hello.js -o "$smoke/hello-app")
-          (cd "$smoke" && "$bin" compile --standalone hello.ts -o "$smoke/hello-ts-app")
-          mkdir "$smoke/elsewhere"
-          mv "$smoke/hello-app" "$smoke/hello-ts-app" "$smoke/elsewhere/"
-          (cd "$smoke/elsewhere" && ./hello-app) | tee "$smoke/app.out"
-          (cd "$smoke/elsewhere" && ./hello-ts-app) | tee "$smoke/ts-app.out"
-          grep -qx 'hello from js 3' "$smoke/app.out"
-          grep -qx '42' "$smoke/ts-app.out"
       - name: Package
-        id: package
         shell: bash
+        env:
+          NAME: ${{ steps.package.outputs.name }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="$GITHUB_REF_NAME"
+          mkdir -p "dist/$NAME"
+          install -m 0755 target/release/offscript "dist/$NAME/offscript"
+          cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "dist/$NAME/"
+          cp scripts/install.sh dist/
+          cd dist
+          tar -czf "$NAME.tar.gz" "$NAME"
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
           else
-            version="dev-${GITHUB_SHA::12}"
+            shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
           fi
-          name="offscript-${version}-${{ matrix.target }}"
-          mkdir -p "dist/$name"
-          install -m 0755 target/release/offscript "dist/$name/offscript"
-          for file in README.md LICENSE-MIT LICENSE-APACHE NOTICE; do
-            if [[ -f "$file" ]]; then cp "$file" "dist/$name/"; fi
-          done
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi) > "dist/$name.tar.gz.sha256"
-          cat "dist/$name.tar.gz.sha256"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-      - name: Verify the packaged user-space CLI
+          cat "$NAME.tar.gz.sha256"
+      - name: Install, upgrade and test the archived CLI on the native runner
         shell: bash
-        run: |
-          set -euo pipefail
-          smoke="$(mktemp -d)"
-          export OFFSCRIPT_INSTALL_DIR="$smoke/bin" OFFSCRIPT_CACHE_DIR="$smoke/cache"
-          sh scripts/install.sh --from "dist/${{ steps.package.outputs.name }}.tar.gz"
-          cd "$smoke"
-          bin="$OFFSCRIPT_INSTALL_DIR/offscript"
-          "$bin" help run
-          "$bin" --help > help.txt
-          grep -q 'offscript serve' help.txt
-          if grep -q 'offscript vm' help.txt; then exit 1; fi
-          echo 'const k = {}; const m = new WeakMap([[k, 40]]); console.log(m.get(new WeakRef(k).deref()) + eval("1+1"));' > weak.js
-          OFFSCRIPT_TIER_STATS=1 "$bin" run weak.js > result.txt 2> tier.txt
-          grep -qx 42 result.txt
-          grep -q 'offscript-tier0: ' tier.txt
-          echo 'let n = 0; serve(() => new Response(String(++n)));' > server.js
-          OFFSCRIPT_TIER_STATS=1 "$bin" serve server.js --listen 127.0.0.1:0 2> server.log &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          for i in {1..300}; do
-            url="$(sed -n 's/^Listening on \(http:[^ ]*\) .*/\1/p' server.log)"
-            if [[ -n "$url" ]]; then break; fi
-            kill -0 "$pid" || { cat server.log; exit 1; }
-            sleep 0.1
-          done
-          test -n "$url" || { cat server.log; exit 1; }
-          for i in {1..100}; do
-            test "$(curl --noproxy '*' -fsS --max-time 5 "$url/")" = "$i"
-            if grep -q 'offscript-tier-up-install:' server.log; then break; fi
-            sleep 0.05
-          done
-          grep -q 'offscript-tier-up-install:' server.log || { cat server.log; exit 1; }
-          test "$(curl --noproxy '*' -fsS --max-time 5 "$url/")" = "$((i + 1))"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        env:
+          OFFSCRIPT_MAX_GLIBC: '2.35'
+        run: ./scripts/test-release.sh "dist/${{ steps.package.outputs.name }}.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.name }}
           path: |
+            dist/install.sh
             dist/${{ steps.package.outputs.name }}.tar.gz
             dist/${{ steps.package.outputs.name }}.tar.gz.sha256
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14
 
   publish:
     name: publish GitHub Release
     needs: build
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist
+          path: artifacts
           pattern: offscript-*
-          merge-multiple: true
       - name: Create release
         shell: bash
         env:
@@ -161,7 +143,18 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          ls -l dist
+          mkdir dist
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+            name="offscript-$TAG-$target"
+            dir="artifacts/$name"
+            (cd "$dir" && sha256sum -c "$name.tar.gz.sha256")
+            cp "$dir/$name.tar.gz" "$dir/$name.tar.gz.sha256" dist/
+            if [[ -e dist/install.sh ]]; then
+              cmp dist/install.sh "$dir/install.sh"
+            else
+              cp "$dir/install.sh" dist/
+            fi
+          done
           prerelease=()
           if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
           gh release create "$TAG" dist/* --title "Offscript $TAG" --generate-notes --verify-tag "${prerelease[@]}"

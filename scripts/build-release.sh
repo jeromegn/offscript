@@ -21,6 +21,8 @@
 #   OFFSCRIPT_ELF_RELR=0          Linux x86_64 only: do not pack relative
 #                                 relocations (DT_RELR). Required for binaries
 #                                 that must load on glibc older than 2.36.
+#   OFFSCRIPT_BUILD_REVISION      Git revision shown in --version. Defaults to
+#                                 HEAD when building from a Git checkout.
 #   CARGO                         Cargo command override.
 #
 # Uses scripts/cargo.sh (the pinned 1.99.0 toolchain) when rustup provides it,
@@ -29,6 +31,12 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
+
+if [[ -z ${OFFSCRIPT_BUILD_REVISION:-} ]] && [[ -e "$root/.git" ]]; then
+    if revision=$(git rev-parse --verify HEAD 2>/dev/null); then
+        export OFFSCRIPT_BUILD_REVISION="$revision"
+    fi
+fi
 
 if [[ -n ${CARGO:-} ]]; then
     cargo=("$CARGO")

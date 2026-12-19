@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Smoke-test the files a CLI user receives. Supply the matching install.sh
+# and .sha256 beside the archive. All writes go under a disposable home.
+set -euo pipefail
+
+if [[ $# != 1 ]]; then
+    echo 'usage: scripts/test-release.sh path/to/offscript-VERSION-TARGET.tar.gz' >&2
+    exit 2
+fi
+archive=$1
+[[ $archive = /* ]] || archive="$PWD/$archive"
+smoke="$(mktemp -d)"
+server_pid=
+cleanup() {
+    if [[ -n $server_pid ]]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" || true
+    fi
+    rm -rf "$smoke"
+}
+trap cleanup EXIT
+cd "$smoke"
+export HOME="$smoke" OFFSCRIPT_INSTALL_DIR="$smoke/cli bin" OFFSCRIPT_CACHE_DIR="$smoke/cache"
+export PATH="$OFFSCRIPT_INSTALL_DIR:$PATH" OFFSCRIPT_OFFLINE=1
+unset OFFSCRIPT_PRECOMPILED_DIR
+sh "$(dirname "$archive")/install.sh" --from "$archive"
+bin="$OFFSCRIPT_INSTALL_DIR/offscript"
+version=$("$bin" --version)
+echo "$version"
+if [[ -n ${OFFSCRIPT_BUILD_REVISION:-} ]]; then
+    [[ $version == *"revision $OFFSCRIPT_BUILD_REVISION;"* ]] || {
+        echo "Expected revision $OFFSCRIPT_BUILD_REVISION" >&2
+        exit 1
+    }
+fi
+
+if [[ $(uname -s) == Linux && -n ${OFFSCRIPT_MAX_GLIBC:-} ]]; then
+    # Check the actual archive, including native dependencies linked in by
+    # crates. Turning off DT_RELR alone cannot limit libc symbol versions.
+    newest=$(readelf -VW "$bin" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1)
+    echo "Highest glibc symbol version: $newest"
+    if ! printf '%s\n' "${newest#GLIBC_}" "$OFFSCRIPT_MAX_GLIBC" | sort -VC; then
+        echo "Linux release requires a newer glibc than $OFFSCRIPT_MAX_GLIBC" >&2
+        exit 1
+    fi
+    case $(uname -m) in
+        x86_64) loader=/lib64/ld-linux-x86-64.so.2 ;;
+        aarch64) loader=/lib/ld-linux-aarch64.so.1 ;;
+        *) echo 'Unsupported Linux release target' >&2; exit 1 ;;
+    esac
+    LC_ALL=C readelf -lW "$bin" > headers.txt
+    grep -Fq "Requesting program interpreter: $loader]" headers.txt || {
+        echo "Expected the system loader at $loader" >&2
+        exit 1
+    }
+    readelf -dW "$bin" > dynamic.txt
+    if grep -E '\((RELR|RPATH|RUNPATH)\)' dynamic.txt; then
+        echo 'Unexpected packed relocations or embedded library search path' >&2
+        exit 1
+    fi
+fi
+
+# Exercise the installer embedded in the CLI. A bad update must leave the
+# working copy intact, and reapplying the correct archive must be safe.
+mkdir invalid
+ln -s "$archive" "invalid/${archive##*/}"
+echo 'broken' > "invalid/${archive##*/}.sha256"
+if "$bin" upgrade --from "invalid/${archive##*/}" > upgrade.log 2>&1; then
+    echo 'upgrade accepted a bad checksum' >&2
+    exit 1
+fi
+grep -q 'checksum mismatch' upgrade.log || { cat upgrade.log >&2; exit 1; }
+[[ $("$bin" --version) == "$version" ]]
+OFFSCRIPT_INSTALL_DIR="$smoke/not-in-use" "$bin" upgrade --from "$archive"
+[[ ! -e "$smoke/not-in-use/offscript" ]]
+[[ $("$bin" --version) == "$version" ]]
+
+"$bin" help run
+"$bin" --help > help.txt
+grep -q 'offscript serve' help.txt
+if grep -q 'offscript vm' help.txt; then exit 1; fi
+[[ $("$bin" -e 'console.log(42)') == 42 ]]
+echo 'const k = {}; const m = new WeakMap([[k, 40]]); console.log(m.get(new WeakRef(k).deref()) + eval("1+1"));' > weak.js
+OFFSCRIPT_TIER_STATS=1 "$bin" run weak.js > result.txt 2> tier.txt
+grep -qx 42 result.txt
+grep -q 'offscript-tier0: ' tier.txt || { cat tier.txt >&2; exit 1; }
+# A build missing its embedded runtime would still pass the JS output test
+# by compiling the runtime from scratch on first launch.
+compgen -G "$OFFSCRIPT_CACHE_DIR/runtimes/runtime-embedded-index-*.json" >/dev/null || {
+    echo 'Packaged CLI failed to load an embedded runtime index' >&2
+    exit 1
+}
+echo 'function add(a: number, b: number): number { return a + b; } console.log(add(40, 2));' > hello.ts
+[[ $("$bin" hello.ts) == 42 ]]
+echo 'console.log(process.argv.slice(2).join(","));' > args.js
+[[ $("$bin" run --node args.js -- --help -h) == '--help,-h' ]]
+
+# Check both standalone entry points after removing their original sources.
+echo 'console.log("hello from js", 1 + 2)' > hello.js
+for lang in js ts; do
+    "$bin" compile --standalone "hello.$lang" -o "./hello-$lang"
+    rm "hello.$lang"
+done
+[[ $(./hello-js) == 'hello from js 3' ]]
+[[ $(./hello-ts) == 42 ]]
+
+# Promotion must preserve the actual module state and the active server.
+echo 'let n = 0; export default { fetch() { return new Response(String(++n)); } };' > server.mjs
+OFFSCRIPT_TIER_STATS=1 "$bin" serve server.mjs --listen 127.0.0.1:0 2> server.log &
+server_pid=$!
+for i in {1..300}; do
+    url="$(sed -n 's/^Listening on \(http:[^ ]*\) .*/\1/p' server.log)"
+    if [[ -n "$url" ]]; then break; fi
+    kill -0 "$server_pid" || { cat server.log >&2; exit 1; }
+    sleep 0.1
+done
+[[ -n "$url" ]] || { cat server.log >&2; exit 1; }
+for i in {1..100}; do
+    [[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == "$i" ]]
+    if grep -q 'offscript-tier-up-install:' server.log; then break; fi
+    sleep 0.05
+done
+grep -q 'offscript-tier-up-install:' server.log || { cat server.log >&2; exit 1; }
+[[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == "$((i + 1))" ]]
+echo 'Release archive passed'
