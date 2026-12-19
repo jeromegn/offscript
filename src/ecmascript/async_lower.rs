@@ -1044,7 +1044,9 @@ mod tests {
                 var gate = new Promise(function (resolve) {{ release = resolve; }});
                 async function hold() {{
                     var text = 'abcd';
-                    for (var i=0; i<15; i++) text = text + text;
+                    // Concatenation can share both children of a rope. Use a
+                    // flat final doubling so the live controls retain all bytes.
+                    for (var i=0; i<15; i++) text = i === 14 ? text.repeat(2) : text + text;
                     var length = text.length;
                     {capture}
                     await gate;

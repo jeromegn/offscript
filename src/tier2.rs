@@ -719,9 +719,19 @@ fn classify_dynamic_call_arity(callee: &str) -> Option<u8> {
         "$fs_call_scalar1" | "$fs_unit_callback1" => Some(1),
         "$fs_call_scalar2" | "$fs_unit_callback2" => Some(2),
         "$fs_call_scalar3" | "$fs_unit_callback3" => Some(3),
-        "$fs_call_scalar" => Some(4),
+        "$fs_call_scalar" | "$fs_call_scalar4" => Some(4),
         "$fs_call_wide8" => Some(8),
         _ => None,
+    }
+}
+
+// The compact four-argument entry produced by late_cleanup omits the
+// argument count and metadata. Both tier helpers use the general scalar
+// signature. Expand only at instrumented or specialized sites so a cold
+// unmodified call still goes to its original entry.
+fn restore_scalar_metadata(out: &mut Vec<W>, callee: &str) {
+    if callee == "$fs_call_scalar4" {
+        out.extend([W::I32Const(4), W::RefNull(T::Anyref)]);
     }
 }
 
@@ -947,6 +957,7 @@ fn rewrite_tier1_dynamic_calls(
                     arity,
                 });
                 used_arities[arity_slot(arity)] = true;
+                restore_scalar_metadata(&mut out, callee);
                 out.push(W::I32Const(addr as i32));
                 out.push(W::call(tier1_call_helper_name(arity)));
             }
@@ -2858,6 +2869,7 @@ impl<'a> Specializer<'a> {
                                 fb_entry.clone(),
                             ));
                             self.stat_call_sites += 1;
+                            restore_scalar_metadata(&mut out, &callee);
                             out.push(W::call(format!("${helper_name}")));
                             continue;
                         }
@@ -7670,7 +7682,7 @@ globalThis.__runCoalesce = function () {
         //      calling `isVNode(node)` + `node.type(node.props)` + watched negative-absence `node.__c`.
         //    - `pkg:app`: `Card(props)` calling `createVNode` with 5 args (`$fs_call_wide8`),
         //      `Badge(props)` calling `createVNode` with 3 and 4 args (cross-width!),
-        //      `formatSummary(a, b, c, d)` (4-arg `$fs_call_scalar`), and `runSsr(mode)` calling
+        //      `formatSummary(a, b, c, d)` (4-arg `$fs_call_scalar4`), and `runSsr(mode)` calling
         //      `renderTree` with 8 args (`$fs_call_wide8`).
         let boot_js = r##"
 const SOURCES = {
@@ -8095,6 +8107,11 @@ print(lastWarm);
         assert!(
             app_tpl.candidates.len() >= 3,
             "expected Card, Badge, and runSsr candidates in pkg:app"
+        );
+
+        assert!(
+            app_tpl.candidates.iter().any(|c| c.call_sites.iter().any(|site| site.arity == 4)),
+            "expected four-argument calls to produce call-IC feedback"
         );
 
         // Warm all 3 units so linear-memory property ICs, arity-1/3/4/8 dynamic call-ICs,

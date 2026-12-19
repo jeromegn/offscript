@@ -93,7 +93,8 @@ fn has_split_blocks(body: &[W]) -> bool {
 }
 
 /// A helper cannot return updated locals when it throws. Only locals live at
-/// the exception handler must therefore stay in the caller. Counting every
+/// the exception handler must therefore stay in the caller until the last
+/// potentially throwing operation in a chunk. Counting every
 /// read elsewhere in the function also bans reusable constructor scratch,
 /// even when its next use overwrites it, and leaves enormous functions inline.
 /// Captured JavaScript bindings remain shared through Scope cells as before.
@@ -425,6 +426,19 @@ fn unwrap_into(out: &mut InstructionsList, instruction: W) {
     }
 }
 
+// An assignment observed by catch may finish an otherwise safe chunk.
+// No call, branch or trap can intervene between the write and the normal
+// return of its output locals. This keeps alternating calls and progress
+// updates from leaving a large assignment sequence in the protected body.
+fn nonthrowing_local_tail(statement: &W) -> bool {
+    let W::Block { instructions, .. } = statement else { return false };
+    instructions.borrow().iter().all(|op| matches!(op,
+        W::LocalGet(_) | W::LocalSet(_) | W::LocalTee(_) | W::Drop | W::Nop
+        | W::I32Const(_) | W::I64Const(_) | W::F32Const(_) | W::F64Const(_)
+        | W::RefNull(_) | W::RefI31
+    ))
+}
+
 fn split_function(function: &mut WatFunction, taken: &mut HashSet<tarnik_ast::Name>, stats: &mut Stats, context: &Context) -> Vec<WatFunction> {
     let body = std::mem::take(&mut *function.body.borrow_mut());
     // Every local and parameter by index, with its type.
@@ -482,18 +496,21 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<tarnik_ast::Na
         let mut run = vec![(instruction, usage)];
         position += 1;
         let mut size = run[0].1.size;
-        // One unoutlinable statement must not strand an otherwise safe run.
-        // Keep barriers alone and end the preceding chunk before them.
+        // A barrier by itself stays inline. A pure assignment can follow
+        // a safe prefix, but never move a later call past its write.
+        let mut local_tail = false;
         while size < CHUNK_INSTRUCTIONS && !barrier(&run[0].1) {
-            match body.peek() {
-                Some((next, usage)) if is_split_block(next) && !barrier(usage) => {
-                    let (next, usage) = body.next().unwrap();
-                    size += usage.size;
-                    run.push((next, usage));
-                    position += 1;
-                }
-                _ => break,
+            let Some((next, usage)) = body.peek() else { break };
+            if !is_split_block(next) { break; }
+            if barrier(usage) {
+                if !nonthrowing_local_tail(next) { break; }
+                local_tail = true;
             }
+            let (next, usage) = body.next().unwrap();
+            size += usage.size;
+            run.push((next, usage));
+            position += 1;
+            if local_tail { break; }
         }
         let outlinable = run.iter().all(|(_, usage)| !usage.free_labels && !usage.unsupported);
         let returns = run.iter().any(|(_, usage)| usage.returns);
@@ -520,7 +537,7 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<tarnik_ast::Na
             && shared.iter().all(|&id| {
                 (id as usize) < params || defaultable(&types[id as usize].1) || context.initialized.contains(&types[id as usize].0) || first_set[id as usize] < start
             })
-            && written.iter().all(|&id| !context.forbidden.contains(&types[id as usize].0))
+            && (local_tail || written.iter().all(|&id| !context.forbidden.contains(&types[id as usize].0)))
             && (!returns || results.iter().all(|ty| default_value(ty).is_some()));
         for &id in &used {
             chunk_users[id as usize] = 0;
