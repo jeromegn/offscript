@@ -4884,6 +4884,26 @@ impl WasmTranslator {
                 }
             });
         }
+        // A trailing single character would need a second join after a
+        // five-piece group. Pass both one-byte delimiters as immediates.
+        // Only a known string binding is likely to be an accumulator.
+        if let [Part::Value(a, true), Part::Text(left), Part::Value(b, sb),
+                Part::Text(middle), Part::Value(c, _), Part::Text(right)] = parts.as_slice() {
+            if matches!(a.get_inner_expression(), Expression::Identifier(_))
+                && left.len() == 1 && right.len() == 1
+                && left[0] < 128 && right[0] < 128
+                && self.module.get_function("fs_string_concat_fields").is_some()
+            {
+                let mut code = self.oxc_expression(a);
+                code.extend(self.oxc_expression(b));
+                if !sb { code.push(W::call("$fs_add_empty_string")); }
+                code.extend(self.oxc_units(middle.iter().copied()));
+                code.extend(self.oxc_expression(c));
+                code.push(W::i32_const(i32::from(left[0]) | (i32::from(right[0]) << 8)));
+                code.push(W::call("$fs_string_concat_fields"));
+                return Some(code);
+            }
+        }
         let mut code = Vec::new();
         let mut start = 0;
         while start < parts.len() {

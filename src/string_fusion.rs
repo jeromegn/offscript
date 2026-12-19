@@ -8,6 +8,39 @@
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
 const PARTS: &str = "$fs_string_concat_parts";
+const FIELDS: &str = "$fs_string_concat_fields";
+
+fn ascii(w: &W) -> Option<i32> {
+    let W::GlobalGet(name) = w else { return None };
+    let code = name
+        .strip_prefix("$fs_constant_string_ascii_")?
+        .parse()
+        .ok()?;
+    (0..128).contains(&code).then_some(code)
+}
+
+// The first operand is already a primitive. There must be exactly two
+// more values, with a pooled separator and a pooled ASCII tail.
+// Nothing that may call JS is moved across the conversion of the second.
+fn field_tail(rest: &[W]) -> Option<i32> {
+    let [
+        W::LocalGet(_),
+        W::Call(convert),
+        middle,
+        W::LocalGet(_),
+        last,
+        W::I32Const(5),
+        W::Call(join) | W::ReturnCall(join),
+        ..,
+    ] = rest
+    else {
+        return None;
+    };
+    if convert != "$fs_add_empty_string" || join != PARTS || units(middle).is_none() {
+        return None;
+    }
+    ascii(last)
+}
 
 // Only compiler-owned, immutable literal globals. A flat ASCII pool entry
 // represents one code unit, regardless of its backing array's length.
@@ -42,6 +75,7 @@ fn consumer(tail: &[W]) -> Option<usize> {
 // and opaque instructions may not touch the binding.
 #[derive(Default)]
 struct Uses {
+    leading: bool,
     reads: usize,
     joins: usize,
 }
@@ -55,7 +89,12 @@ fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
                 if uses.reads > 4 {
                     return None;
                 }
-                uses.joins += usize::from(consumer(&body[at + 1..]).is_some());
+                let rest = &body[at + 1..];
+                uses.joins += usize::from(if uses.leading {
+                    field_tail(rest).is_some()
+                } else {
+                    consumer(rest).is_some()
+                });
                 true
             }
             W::LocalSet(local) | W::LocalTee(local) if local == name => return None,
@@ -87,7 +126,9 @@ fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
     Some(seen)
 }
 
-fn rewrite(body: &mut Vec<W>, name: &str, prefix: &W, suffix: &W) {
+// With two delimiters the temporary is the trailing operand. With
+// only one it is the leading operand and the saved local holds its base.
+fn rewrite(body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W) {
     // Walk backwards so splicing call arguments does not invalidate a later use.
     for at in (0..body.len()).rev() {
         match &body[at] {
@@ -98,6 +139,23 @@ fn rewrite(body: &mut Vec<W>, name: &str, prefix: &W, suffix: &W) {
                 }
             }
             W::LocalGet(local) if local == name => {
+                let Some(prefix) = prefix else {
+                    if let Some(last) = field_tail(&body[at + 1..]) {
+                        let packed = ascii(suffix).unwrap() | (last << 8);
+                        let op = if matches!(body[at + 7], W::ReturnCall(_)) {
+                            W::return_call(FIELDS)
+                        } else {
+                            W::call(FIELDS)
+                        };
+                        body.splice(at + 5..at + 8, [W::I32Const(packed), op]);
+                    } else {
+                        body.splice(
+                            at + 1..at + 1,
+                            [suffix.clone(), W::call("$fs_string_concat2")],
+                        );
+                    }
+                    continue;
+                };
                 let mut parts = vec![prefix.clone(), W::local_get(name), suffix.clone()];
                 let (end, count, tail) = match consumer(&body[at + 1..]) {
                     Some(2) => (at + 2, 4, matches!(body[at + 1], W::ReturnCall(_))),
@@ -169,7 +227,69 @@ pub(crate) fn run(function: &WatFunction) {
         ];
         let (name, prefix, suffix) = (target.clone(), pre.clone(), post.clone());
         body.splice(at..at + 8, replacement);
-        rewrite(&mut body, &name, &prefix, &suffix);
+        rewrite(&mut body, &name, Some(&prefix), &suffix);
+    }
+
+    // Fuse a separately computed leading field after the trailing-field
+    // pass has exposed its consumer. Restrict the scan as for suffixes.
+    for at in (0..body.len().saturating_sub(3)).rev() {
+        let [W::LocalGet(source), sep, W::Call(join), W::LocalSet(target)] = &body[at..at + 4]
+        else {
+            continue;
+        };
+        if join != "$fs_string_concat2"
+            || ascii(sep).is_none()
+            || source == target
+            || !target.starts_with("$fs_binding_")
+            || function.locals.get(target) != Some(&T::Anyref)
+        {
+            continue;
+        }
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        let mut uses = Uses {
+            leading: true,
+            ..Uses::default()
+        };
+        if analyze(&body[..at], target, &mut uses) != Some(false)
+            || analyze(&body[at + 4..], target, &mut uses) != Some(true)
+            || uses.joins == 0
+        {
+            continue;
+        }
+        let (source, name, suffix) = (source.clone(), target.clone(), sep.clone());
+        let replacement = [
+            W::local_get(&source),
+            W::call("$fs_add_empty_string"),
+            W::local_tee(&name),
+            W::call("$fs_regex_string_length"),
+            W::I32Const(i32::MAX - 1),
+            W::I32GtU,
+            W::r#if(vec![W::call("$fs_generated_string_limit")], None),
+        ];
+        body.splice(at..at + 4, replacement);
+        rewrite(&mut body, &name, None, &suffix);
+
+        // A small literal pair initializing the accumulator often cannot
+        // even fit the first delimiter. Reserve only for such producers.
+        for pos in (0..at.saturating_sub(3)).rev() {
+            if let [
+                W::GlobalGet(lit),
+                W::LocalGet(_),
+                W::Call(op),
+                W::LocalSet(dst),
+            ] = &body[pos..pos + 4]
+                && *dst == source
+                && op == "$fs_string_concat2"
+                && !lit.starts_with("$fs_constant_string_ascii_")
+                && matches!(units(&body[pos]), Some(1 | 2))
+            {
+                body[pos + 2] = W::call("$fs_string_concat_start");
+                break;
+            }
+        }
     }
 }
 
@@ -221,6 +341,49 @@ mod tests {
                 W::global_get("$fs_constant_string_ascii_62"),
                 W::I32Const(5),
                 W::return_call(PARTS)
+            ]
+        );
+    }
+
+    #[test]
+    fn pack_both_delimiters_and_keep_the_two_conversions_in_order() {
+        let mut f = producer();
+        f.add_local_exact("$fs_binding_2", T::Anyref);
+        f.body.borrow_mut().extend([
+            W::global_get("$fs_constant_string_10_1"),
+            W::local_get("$key"),
+            W::call("$fs_string_concat2"),
+            W::local_set("$head"),
+            W::local_get("$head"),
+            W::global_get("$fs_constant_string_ascii_58"),
+            W::call("$fs_string_concat2"),
+            W::local_set("$fs_binding_2"),
+            W::call("$side_effect"),
+            W::local_get("$fs_binding_2"),
+            W::local_get("$text"),
+            W::call("$fs_add_empty_string"),
+            W::local_get("$fs_binding_1"),
+            W::ref_null_any(),
+            W::ref_null_any(),
+            W::I32Const(3),
+            W::return_call(PARTS),
+        ]);
+        run(&f);
+        let body = f.body.borrow();
+        assert_eq!(body[9], W::call("$fs_string_concat_start"));
+        assert_eq!(body[12], W::call("$fs_add_empty_string"));
+        assert_eq!(body[15], W::I32Const(i32::MAX - 1));
+        assert_eq!(
+            &body[18..],
+            &[
+                W::call("$side_effect"),
+                W::local_get("$fs_binding_2"),
+                W::local_get("$text"),
+                W::call("$fs_add_empty_string"),
+                W::global_get("$fs_constant_string_20_2"),
+                W::local_get("$fs_binding_1"),
+                W::I32Const(58 | (62 << 8)),
+                W::return_call(FIELDS),
             ]
         );
     }

@@ -33087,7 +33087,7 @@ pub fn generate_module() -> WatModule {
             return fs_string_concat_known(a, a_str, b, b_str);
         }
 
-        fn fs_string_concat_literal_prefix(left: StaticString, right: StaticString) -> String {
+        fn fs_string_concat_literal_prefix(left: StaticString, right: StaticString, reserve: i32) -> String {
             let prefix: i32 = left.length;
             let length: i32 = right.length;
             if prefix != 0 && prefix <= 2 && length != 0 && length < 64 - prefix {
@@ -33100,7 +33100,7 @@ pub fn generate_module() -> WatModule {
                     if kind < 2 {
                         let total: i32 = prefix + length;
                         let capacity: i32 = 8;
-                        if total > 16 { capacity = 64; }
+                        if reserve || total > 16 { capacity = 64; }
                         else if total > 8 { capacity = 32; }
                         let bytes: StringBytes = [0; capacity];
                         bytes[0] = units;
@@ -33114,6 +33114,53 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return fs_string_concat_known(left, 0, right, 0);
+        }
+
+        // Only for a short literal prefix feeding further concatenations.
+        // Keep the usual sizing for a standalone pair of small literals.
+        fn fs_string_concat_start(a: StaticString, b: anyref) -> String {
+            if ref_test!(b, StaticString) {
+                return fs_string_concat_literal_prefix(a, b as StaticString, 1);
+            }
+            return fs_string_concat2_slow(a, b);
+        }
+
+        // Keep a single view of the owner's spare bytes across a six-part
+        // join. The compiler packs the ASCII delimiters at positions two
+        // and six into one immediate. Account for both before appending.
+        fn fs_string_concat_fields(a: anyref, b: anyref, middle: anyref, c: anyref, delimiters: i32) -> String {
+            while 1 {
+                if !ref_test!(a, String) { break; }
+                let text: String = a as String;
+                let info: i32 = text.info;
+                if info >= 0 { break; }
+                let data: anyref = text.data;
+                if !ref_test!(data, StringBytes) { break; }
+                let bytes: StringBytes = data as StringBytes;
+                let length: i32 = text.length;
+                let capacity: i32 = len!(bytes);
+                if capacity >= 128 || length + 2 > capacity { break; }
+                let ascii: i32 = info & FS_STRING_ASCII;
+                let next: i32 = fs_try_append_narrow(bytes, (length + 1) | ascii, capacity - 1, b);
+                if next < 0 { break; }
+                next = fs_try_append_narrow(bytes, next, capacity - 1, middle);
+                if next < 0 { break; }
+                next = fs_try_append_narrow(bytes, next, capacity - 1, c);
+                if next < 0 { break; }
+                // Until all appends succeed no header has changed. A
+                // coercion in the fallback can still append to the original.
+                let end: i32 = next & FS_STRING_START;
+                bytes[length] = delimiters;
+                bytes[end] = delimiters >> 8;
+                text.info = ascii;
+                return String {
+                    data: bytes,
+                    info: (next & FS_STRING_ASCII) | FS_STRING_OWNER,
+                    length: end + 1
+                };
+            }
+            let first: String = fs_string_concat2(a, fs_char_string(delimiters & 255));
+            return fs_string_concat_parts(first, b, middle, c, fs_char_string(delimiters >> 8), 5);
         }
 
         // Existing narrow owners can append with one header allocation.
@@ -33144,7 +33191,7 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             } else if ref_test!(a, StaticString) && ref_test!(b, StaticString) {
-                return fs_string_concat_literal_prefix(a as StaticString, b as StaticString);
+                return fs_string_concat_literal_prefix(a as StaticString, b as StaticString, 0);
             }
             return fs_string_concat2_slow(a, b);
         }
