@@ -5032,18 +5032,19 @@ fn filter_admissible_split_candidates(
             let penalty = loop_calls
                 .saturating_mul(6)
                 .saturating_add(uniq_cnt.saturating_mul(2));
-            let max_possible_score = (sc.prop_sites.len() as u32)
-                .saturating_mul(4)
-                .saturating_add((sc.call_count as u32).saturating_mul(5));
+            let property_score = (sc.prop_sites.len() as u32).saturating_mul(4);
+            let max_possible_score =
+                property_score.saturating_add((sc.call_count as u32).saturating_mul(5));
             let can_anchor = max_possible_score >= penalty.saturating_add(6);
             let can_close = loop_calls == 0
                 && uniq_cnt <= 6
                 && out_calls <= 20
                 && (sc.prop_sites.len() + sc.call_count) > 0;
-            // Only sample bodies that can independently justify compilation
-            // after accounting for owner calls. Siblings admitted solely to
-            // enable direct calls still get normal feedback and guard layout.
-            if !can_anchor {
+            // Dynamic calls already collect target feedback. Extra probes
+            // cost throughput when these callers remain in Tier 1. Reserve
+            // them for potential property anchors without loop calls back
+            // into the owner. All candidates still get IC specialization.
+            if sc.call_count != 0 || loop_calls != 0 || !can_anchor {
                 sc.branch_count = 0;
             }
             loop_calls < 6 && uniq_cnt < 12 && (can_anchor || can_close)
