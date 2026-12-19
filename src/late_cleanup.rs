@@ -1536,7 +1536,7 @@ fn cleanup(
     // Whole-program receiver guards can hide the reads that live Tier 2
     // needs to hoist slots. Linked copies use the shared helper instead.
     // Its miss path preserves the original loop for instrumentation.
-    let mut copies = crate::object_cse::for_in::Copies::new(linked);
+    let mut copies = crate::object_cse::for_in::Copies::new(module, linked);
     let static_shapes = !linked && !crate::tier2::enabled();
     let can_copy = static_shapes || (linked && module.is_frozen("fs_shared_for_in_copy"));
     let mut shape_budget = static_shapes

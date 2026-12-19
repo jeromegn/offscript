@@ -1,7 +1,9 @@
-//! A loop that copies own data into an empty object can adopt the entire
-//! source shape at once. Recognize only direct Wasm locals *after* binding,
+//! A copy loop can adopt an entire source shape at once. A loop
+//! reading an own value can reuse the current enumeration index.
+//! Recognize only direct Wasm locals *after* binding,
 //! TDZ and capture lowering. A computed reference, scope write, observable
 //! expression or control-flow change leaves the original loop alone.
+mod cursor;
 mod fresh;
 use tarnik_ast::{Global, Name, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
@@ -19,6 +21,9 @@ pub(crate) struct Copies {
     linked: bool,
     sites: usize,
     fresh: usize,
+    can_cursor: bool,
+    // A true entry needs the extra unboxed reduction locals.
+    cursors: Vec<bool>,
 }
 
 struct Copy {
@@ -78,17 +83,28 @@ fn assignment(code: &[W], source: &str, key: &str, fields: &mut Vec<(i32, i32, N
     }
 }
 
-fn detect(code: &[W], at: usize) -> Option<Copy> {
+enum Plan {
+    Copy(Copy),
+    Cursor(cursor::Cursor),
+}
+
+fn detect(code: &[W], at: usize) -> Option<Plan> {
     // Keep RHS evaluation and the outer scope restore intact. Match the
     // emitter's iterator prologue and epilogue. In particular, there must be
     // no code between selecting the next key and binding it to a local.
-    let [W::LocalGet(source), W::LocalSet(target), W::LocalGet(outer), W::LocalSet(scope),
-         W::LocalGet(t), W::RefTest(_), W::I32Eqz, W::If { then: convert, r#else: None },
+    // Lazy closure lowering may remove both the saved outer scope
+    // and the restore at the loop backedge.
+    let (source, target, outer) = match code.get(..at)? {
+        [.., W::LocalGet(source), W::LocalSet(target), W::LocalGet(saved), W::LocalSet(scope)]
+            if scope == "$scope" && saved.starts_with("$oxc_for_in_scope-") => (source, target, Some(saved)),
+        [.., W::LocalGet(source), W::LocalSet(target)] => (source, target, None),
+        _ => return None,
+    };
+    let [W::LocalGet(t), W::RefTest(_), W::I32Eqz, W::If { then: convert, r#else: None },
          W::LocalGet(t2), W::Call(native), W::LocalTee(iterator), W::RefTest(_),
          W::If { r#else: None, .. }, W::I32Const(0), W::LocalSet(index),
-         W::GlobalGet(epoch), W::LocalSet(_), W::Block { instructions, .. }, ..] = code.get(at.checked_sub(4)?..)? else { return None };
+         W::GlobalGet(epoch), W::LocalSet(_), W::Block { instructions, .. }, ..] = code.get(at..)? else { return None };
     if !target.starts_with("$oxc_for_in_target-") || t != target || t2 != target
-        || scope != "$scope" || !outer.starts_with("$oxc_for_in_scope-")
         || native != "$fs_for_in_native_keys" || epoch != "$fs_property_delete_epoch"
         || !matches!(convert.borrow().as_slice(), [W::LocalGet(x), W::Call(c), W::LocalSet(y)]
                if x == target && y == target && c == "$fs_for_in_object") {
@@ -97,17 +113,42 @@ fn detect(code: &[W], at: usize) -> Option<Copy> {
     let block = instructions.borrow();
     let [W::Loop { label, instructions }] = block.as_slice() else { return None };
     let body = instructions.borrow();
-    let [W::LocalGet(it), W::RefTest(_), W::I32Eqz, W::If { then, r#else: Some(_) },
-         middle @ .., W::LocalGet(i), W::I32Const(1), W::I32Add, W::LocalSet(i2),
-         W::LocalGet(saved), W::LocalSet(scope2), W::Br(back)] = body.as_slice() else { return None };
-    if it != iterator || i != index || i2 != index || saved != outer || scope2 != scope || back != label { return None; }
+    let loop_body = match body.as_slice() {
+        [ops @ .., W::LocalGet(saved), W::LocalSet(scope), W::Br(back)]
+            if Some(saved) == outer && scope == "$scope" && back == label => ops,
+        [ops @ .., W::Br(back)] if outer.is_none() && back == label => ops,
+        _ => return None,
+    };
+    let [W::LocalGet(it), W::RefTest(_), W::I32Eqz, W::If { then, r#else: Some(snapshot) },
+         middle @ .., W::LocalGet(i), W::I32Const(1), W::I32Add, W::LocalSet(i2)] = loop_body else { return None; };
+    if it != iterator || i != index || i2 != index { return None; }
     let next = then.borrow();
     let [W::LocalGet(iter), W::Call(step), W::LocalTee(current), W::RefTest(_), W::BrIf(_)] = next.as_slice() else { return None };
     if iter != iterator || step != "$fs_for_in_iterator_next" { return None; }
+    // The cursor indexes the same snapshot as the ordinary loop. Check
+    // both the snapshot setup and the read before using the index directly.
+    let W::If { then: init, .. } = &code[at + 8] else { return None };
+    let init = init.borrow();
+    let [W::LocalGet(iter), W::RefCast(_), W::LocalTee(keys), W::ArrayLen, W::LocalSet(len),
+         W::RefNull(_), W::LocalSet(clear)] = init.as_slice() else { return None };
+    let snapshot = snapshot.borrow();
+    let [W::LocalGet(j), W::LocalGet(length), W::I32GeS, W::BrIf(_),
+         W::LocalGet(names), W::LocalGet(k), W::ArrayGet(array), W::LocalSet(selected),
+         W::GlobalGet(delete), W::LocalGet(_), W::I32Ne, W::If { r#else: None, .. }]
+            = snapshot.as_slice() else { return None };
+    if iter != iterator || clear != iterator || length != len || names != keys
+        || j != index || k != index || array != "$StringArray" || selected != current || delete != epoch {
+        return None;
+    }
     let [W::LocalGet(cur), W::LocalSet(key), ops @ ..] = reference(middle) else { return None };
     if cur != current { return None; }
+    if outer.is_none() {
+        return cursor::detect(ops, source, key, index, keys, len).map(Plan::Cursor);
+    }
     let mut extracted = Vec::new();
-    let destination = assignment(ops, source, key, &mut extracted)?;
+    let Some(destination) = assignment(ops, source, key, &mut extracted) else {
+        return cursor::detect(ops, source, key, index, keys, len).map(Plan::Cursor);
+    };
     // No reassignment of the source or the key, no aliased local outputs.
     // Object identity (two locals pointing at one object) is checked at run
     // time by the nonempty source and empty destination guards.
@@ -116,7 +157,7 @@ fn detect(code: &[W], at: usize) -> Option<Copy> {
     for (n, binding) in bindings.iter().enumerate() {
         if !binding.starts_with("$fs_binding_") || bindings[..n].contains(binding) { return None; }
     }
-    Some(Copy { source: source.clone(), destination, key: key.clone(), extracted })
+    Some(Plan::Copy(Copy { source: source.clone(), destination, key: key.clone(), extracted }))
 }
 
 fn finish(copy: &Copy, done: &str) -> Vec<W> {
@@ -149,8 +190,10 @@ fn finish(copy: &Copy, done: &str) -> Vec<W> {
 }
 
 impl Copies {
-    pub(crate) fn new(linked: bool) -> Self {
-        Self { linked, ..Self::default() }
+    pub(crate) fn new(module: &WatModule, linked: bool) -> Self {
+        // Older precompiled runtimes may support only the copy helper.
+        let can_cursor = !linked || module.is_frozen("fs_for_in_cursor");
+        Self { linked, can_cursor, ..Self::default() }
     }
 
     pub(crate) fn rewrite(&mut self, function: &mut WatFunction) {
@@ -158,7 +201,11 @@ impl Copies {
             return;
         }
         let before = self.sites;
+        let first = self.cursors.len();
         self.list(&mut function.body.borrow_mut());
+        for (n, &fold) in self.cursors.iter().enumerate().skip(first) {
+            cursor::locals(function, n, fold);
+        }
         if before != self.sites {
             function.add_local_exact(RESULT, T::I32);
             function.add_local_exact(SLOT, T::I32);
@@ -176,7 +223,14 @@ impl Copies {
                 continue;
             };
             if !target.starts_with("$oxc_for_in_target-") { continue; }
-            let Some(copy) = detect(code, at) else { continue };
+            let copy = match detect(code, at) {
+                Some(Plan::Copy(copy)) => copy,
+                Some(Plan::Cursor(plan)) if self.can_cursor && self.cursors.len() < 24 => {
+                    self.cursors.push(plan.emit(code, at, self.cursors.len()));
+                    continue;
+                }
+                _ => continue,
+            };
             let names: Vec<_> = copy.extracted.iter().map(|&(offset, length, _)| (offset, length)).collect();
             let plan = self.filters.iter().position(|p| *p == names).unwrap_or_else(|| {
                 self.filters.push(names);
@@ -207,6 +261,7 @@ impl Copies {
     // Equal strings can have different static offsets, so the cold proof
     // compares contents and never relies on an offset mismatch.
     pub(crate) fn install(self, module: &mut WatModule) {
+        if !self.linked && !self.cursors.is_empty() { cursor::install(module); }
         if self.filters.is_empty() { return; }
         module.globals.insert(CACHE.into(), Global {
             name: CACHE.into(), ty: T::ref_null("$I32Array"),
@@ -254,6 +309,7 @@ impl Copies {
 // unit owns only its literal tests, its lazy integer table and the cold
 // path below. No linked unit can reuse another unit's plan numbers.
 pub(crate) fn install_linked(module: &mut WatModule) {
+    cursor::install(module);
     install_copy(module, true, true);
     fresh::install(module, true);
 }
