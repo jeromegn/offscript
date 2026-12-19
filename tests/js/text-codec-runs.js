@@ -75,5 +75,44 @@
     check(new TextDecoder('utf8', {fatal:true}).decode(destination.subarray(0, result.written)) === text.slice(0, result.read));
     cases++;
   }
+  // A failed validation can leave a long ASCII prefix in the scratch array.
+  // Continue after malformed and split scalars in both storage representations.
+  const longRun = 'x'.repeat(4097);
+  for (const storage of [new ArrayBuffer(16384), new ArrayBuffer(262144),
+                         new ArrayBuffer(16384, {maxByteLength: 32768})]) {
+    for (const [prefix, middle, decoded] of [
+      [[0xf0], [0x9f,0x9a,0x80], '🚀'],
+      [[0xf0,0x9f,0x9a], [0x80], '🚀'],
+      [[0xc3], [0xa9], 'é'],
+      [[0xef,0xbb], [0xbf], ''],
+      [[0xe0], [0x80,0x80], '���'],
+      [[0xf4,0x8f,0xbf], [], '�'],
+      [[], [0xed,0xa0,0x80], '���'],
+      [[], [0xff], '�'],
+    ]) {
+      const decoder = new TextDecoder();
+      check(decoder.decode(Uint8Array.from(prefix), {stream:true}) === '');
+      const bytes = new Uint8Array(storage, 17, middle.length + longRun.length);
+      bytes.fill(120);
+      bytes.set(middle);
+      check(decoder.decode(bytes) === decoded + longRun);
+      cases++;
+    }
+    for (const suffix of [new Uint8Array([0xff]), new Uint8Array([0xe2, 0x98])]) {
+      const bytes = new Uint8Array(storage, 3, longRun.length + suffix.length);
+      bytes.fill(120);
+      bytes.set(suffix, longRun.length);
+      const decoder = new TextDecoder();
+      check(decoder.decode(bytes) === longRun + '�');
+      const malformed = suffix.length === 1;
+      check(decoder.decode(bytes, {stream:true}) === longRun + (malformed ? '�' : ''));
+      check(decoder.decode(new Uint8Array([0x80])) === (malformed ? '�' : '☀'));
+      let rejected = false;
+      const fatal = new TextDecoder('utf8', {fatal:true});
+      try { fatal.decode(bytes); } catch (e) { rejected = e instanceof TypeError; }
+      check(rejected && fatal.decode(bytes.subarray(0, longRun.length)) === longRun);
+      cases++;
+    }
+  }
   console.log('codec run boundaries', cases);
 })();

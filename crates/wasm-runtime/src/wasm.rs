@@ -54455,7 +54455,9 @@ pub fn generate_module() -> WatModule {
             let start_address: i32 = -1;
             if linear { start_address = address + at; }
             let counts: i64 = fs_codec_utf8_kernel(input, offset + at, start_address, length - at, output);
-            if counts < (0 as i64) { return null; }
+            // The fallback can overwrite this workspace. A sequence that
+            // starts here produces at most one UTF-16 unit per input byte.
+            if counts < (0 as i64) { return output; }
             let written: i32 = counts as i32;
             let largest: i32 = (counts >> (32 as i64)) as i32;
             if length != 0 { state.bom_seen = 1; }
@@ -54502,24 +54504,25 @@ pub fn generate_module() -> WatModule {
                     return fs_string_wrap(ascii, length, 1);
                 }
             }
-            if needed == 0 {
-                let fast: anyref = fs_codec_decode_utf8_valid(state, input, offset, address, length);
-                if !ref_test!(fast, null) { return fast as String; }
-            }
             let capacity: i32 = length + 2;
             if capacity < length { fs_codec_error(1); }
-            let narrow: StringBytes = [0; capacity];
+            let narrow: StringBytes = fs_empty_string_bytes;
             let wide: StringChars = fs_codec_empty_chars;
             let width: i32 = 0;
-            let written: i32 = 0;
-            let largest: i32 = 0;
-            // Preserve the scanned ASCII prefix without decoding it again.
-            if at != 0 {
-                if linear {
-                    fs_codec_copy_from_memory(narrow, 0, address, at);
-                } else { array_copy(StringBytes, ArrayBufferBytes, narrow, 0, input, offset, at); }
-                written = at; largest = 127; bom_seen = 1;
+            if needed == 0 {
+                let fast: anyref = fs_codec_decode_utf8_valid(state, input, offset, address, length);
+                if ref_test!(fast, String) { return fast as String; }
+                wide = fast as StringChars; width = 1;
+            } else {
+                // An unfinished sequence can add two UTF-16 units before
+                // this chunk's first byte. It never runs the valid kernel.
+                narrow = [0; capacity];
             }
+            let written: i32 = at;
+            let largest: i32 = 0;
+            // The failed kernel has already stored the leading ASCII run.
+            // A skipped BOM cannot precede it because it is non-ASCII.
+            if at != 0 { largest = 127; bom_seen = 1; }
             while at < length || (!stream && needed != 0) {
                 let point: i32 = -1;
                 if at == length {
@@ -54531,7 +54534,35 @@ pub fn generate_module() -> WatModule {
                     if linear { byte = (memory::<i8>[address + at] & 255); } else { byte = input[offset + at]; }
                     if needed == 0 {
                         at += 1;
-                        if byte < 128 { point = byte; }
+                        if byte < 128 {
+                            // Resume bulk copies after a split code point or
+                            // replacement, still leaving invalid continuations
+                            // untouched until they have been reprocessed.
+                            if length - at >= 15 {
+                                let next: i32 = 0;
+                                if linear { next = memory::<i8>[address + at] & 255; }
+                                else { next = input[offset + at]; }
+                                if next < 128 {
+                                    let start: i32 = at - 1;
+                                    let run: i32 = 0;
+                                    if linear { run = fs_codec_ascii_memory(address + start, length - start); }
+                                    else { run = fs_codec_ascii_gc(input, offset + start, 0, length - start); }
+                                    if run >= 2 {
+                                        if width {
+                                            if linear { fs_codec_widen_memory(wide, written, address + start, run); }
+                                            else { fs_codec_widen_gc(wide, written, input, offset + start, run); }
+                                        } else {
+                                            if linear { fs_codec_copy_from_memory(narrow, written, address + start, run); }
+                                            else { array_copy(StringBytes, ArrayBufferBytes, narrow, written, input, offset + start, run); }
+                                        }
+                                        at = start + run; written += run;
+                                        largest = largest | 127; bom_seen = 1;
+                                        continue;
+                                    }
+                                }
+                            }
+                            point = byte;
+                        }
                         else if byte >= 0xc2 && byte <= 0xdf { needed = 1; code = byte & 31; }
                         else if byte >= 0xe0 && byte <= 0xef {
                             needed = 2; code = byte & 15;
@@ -54565,8 +54596,10 @@ pub fn generate_module() -> WatModule {
                         if point > largest { largest = point; }
                         if width == 0 && point > 255 {
                             wide = [0; capacity];
-                            let copy: i32 = 0;
-                            while copy < written { wide[copy] = narrow[copy]; copy += 1; }
+                            if written != 0 {
+                                let raw: anyref = narrow;
+                                fs_codec_widen_gc(wide, 0, raw as ArrayBufferBytes, 0, written);
+                            }
                             width = 1;
                         }
                         if width {
@@ -54585,6 +54618,13 @@ pub fn generate_module() -> WatModule {
             if written == 0 { return create_empty_string(); }
             // Don't let a tiny decoded prefix retain a large scratch buffer.
             if width {
+                // An incomplete trailing sequence can leave only Latin-1.
+                if largest < 256 {
+                    let packed: StringBytes = [0; written];
+                    let raw: anyref = packed;
+                    fs_codec_narrow_gc(raw as ArrayBufferBytes, 0, wide, 0, written);
+                    return fs_string_wrap(packed, written, largest < 128);
+                }
                 if written < capacity / 2 {
                     let exact: StringChars = [0; written];
                     array_copy(StringChars, StringChars, exact, 0, wide, 0, written);
