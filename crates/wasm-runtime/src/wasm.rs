@@ -6525,7 +6525,7 @@ pub fn generate_module() -> WatModule {
             let mut str: anyref;
             let mut result_length: i32 = 0;
             let mut kind: i32 = 0;
-            if length > 1 { kind = fs_text_kind(separator); }
+            if length > 1 && separator_length != 0 { kind = fs_text_kind(separator); }
 
             while i < length {
                 // Each Get occurs after separator coercion and observes live
@@ -6551,19 +6551,22 @@ pub fn generate_module() -> WatModule {
                 strings[i] = str;
                 let part_length: i32 = 0;
                 if ref_test!(str, String) {
-                    // Inline the common one-byte case of fs_text_kind.
                     let part: String = str as String;
                     part_length = part.length;
-                    if kind < 2 && part_length > 0 {
+                    if kind < 2 && (part.info & FS_STRING_ASCII) == 0 && part_length > 0 {
                         if ref_test!(part.data, StringBytes) {
-                            if (part.info & FS_STRING_ASCII) == 0 { kind = 1; }
+                            kind = 1;
                         } else {
                             kind = fs_max_kind(kind, part);
                         }
                     }
                 } else {
-                    part_length = (str as StaticString).length;
-                    if kind < 2 && part_length > 0 { kind = fs_max_kind(kind, str); }
+                    let literal: StaticString = str as StaticString;
+                    part_length = literal.length;
+                    if kind < 2 && part_length > 0 {
+                        let width: i32 = fs_static_memory_kind(literal.offset, part_length);
+                        if width > kind { kind = width; }
+                    }
                 }
                 result_length += part_length;
                 if result_length < 0 { fs_generated_string_limit(); }
@@ -6575,62 +6578,7 @@ pub fn generate_module() -> WatModule {
                 if separators > (2147483647 as i64) { fs_generated_string_limit(); }
                 result_length = separators as i32;
             }
-            if length == 1 {
-                if ref_test!(strings[0], String) { return strings[0]; }
-            }
-            let output: anyref = fs_string_alloc(result_length, kind == 2);
-            let at: i32 = 0;
-            i = 0;
-            if kind < 2 {
-                // One-byte output: copy short one-byte parts and a one-unit
-                // separator inline rather than through fs_string_write.
-                let out_bytes: StringBytes = output as StringBytes;
-                let separator_code: i32 = -1;
-                if separator_length == 1 { separator_code = fs_regex_string_code(separator, 0); }
-                while i < length {
-                    str = strings[i];
-                    let part_length: i32 = 0;
-                    let copied: i32 = 0;
-                    if ref_test!(str, String) {
-                        let part: String = str as String;
-                        part_length = part.length;
-                        let part_data: anyref = part.data;
-                        if ref_test!(part_data, StringBytes) && part_length <= 16 {
-                            let part_bytes: StringBytes = part_data as StringBytes;
-                            let from: i32 = part.info & 536870911;
-                            let j: i32 = 0;
-                            while j < part_length {
-                                out_bytes[at + j] = part_bytes[from + j];
-                                j += 1;
-                            }
-                            copied = 1;
-                        }
-                    } else {
-                        part_length = (str as StaticString).length;
-                    }
-                    if copied == 0 { fs_string_write(output, at, str, 0, part_length); }
-                    at += part_length;
-                    if i != length - 1 {
-                        if separator_code >= 0 { out_bytes[at] = separator_code; }
-                        else { fs_string_write(output, at, separator, 0, separator_length); }
-                        at += separator_length;
-                    }
-                    i += 1;
-                }
-                return fs_string_wrap(output, result_length, kind == 0);
-            }
-            while i < length {
-                str = strings[i];
-                let part_length: i32 = fs_regex_string_length(str);
-                fs_string_write(output, at, str, 0, part_length);
-                at += part_length;
-                if i != length - 1 {
-                    fs_string_write(output, at, separator, 0, separator_length);
-                    at += separator_length;
-                }
-                i += 1;
-            }
-            return fs_string_wrap(output, result_length, kind == 0);
+            return fs_join_string_parts(strings, length, separator, result_length, kind);
         }
 
         // join of a dense Array whose elements are all strings, or null to
@@ -6644,7 +6592,7 @@ pub fn generate_module() -> WatModule {
             if length > len!(elements) { return null; }
             let separator_length: i32 = separator.length;
             let kind: i32 = 0;
-            if length > 1 { kind = fs_text_kind(separator); }
+            if length > 1 && separator_length != 0 { kind = fs_text_kind(separator); }
             let total: i64 = 0 as i64;
             let i: i32 = 0;
             while i < length {
@@ -6652,17 +6600,21 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(item, String) {
                     let part: String = item as String;
                     total = total + (part.length as i64);
-                    if kind < 2 && part.length > 0 {
+                    if kind < 2 && (part.info & FS_STRING_ASCII) == 0 && part.length > 0 {
                         if ref_test!(part.data, StringBytes) {
-                            if (part.info & FS_STRING_ASCII) == 0 { kind = 1; }
+                            kind = 1;
                         } else {
                             kind = fs_max_kind(kind, part);
                         }
                     }
                 } else if ref_test!(item, StaticString) {
-                    let literal_length: i32 = (item as StaticString).length;
+                    let literal: StaticString = item as StaticString;
+                    let literal_length: i32 = literal.length;
                     total = total + (literal_length as i64);
-                    if kind < 2 && literal_length > 0 { kind = fs_max_kind(kind, item); }
+                    if kind < 2 && literal_length > 0 {
+                        let width: i32 = fs_static_memory_kind(literal.offset, literal_length);
+                        if width > kind { kind = width; }
+                    }
                 } else {
                     return null;
                 }
@@ -6670,15 +6622,26 @@ pub fn generate_module() -> WatModule {
             }
             if length > 1 { total = total + ((length - 1) as i64) * (separator_length as i64); }
             if total > (2147483647 as i64) { fs_generated_string_limit(); }
+            return fs_join_string_parts(elements, length, separator, total as i32, kind);
+        }
+
+        // Both paths have now validated the parts and the total. The
+        // general path owns a list of converted strings and the dense
+        // path borrows its source array. No user code can run during copy.
+        fn fs_join_string_parts(elements: AnyrefArray, length: i32, separator: String, result_length: i32, kind: i32) -> String {
             if length == 1 {
-                if ref_test!(elements[0], String) { return elements[0]; }
+                if ref_test!(elements[0], String) { return elements[0] as String; }
             }
-            let result_length: i32 = total as i32;
+            // An empty separator has already been converted. Skip its
+            // copy without adding another condition to either hot loop.
+            let separator_length: i32 = separator.length;
+            let separators: i32 = length - 1;
+            if separator_length == 0 { separators = 0; }
             let output: anyref = fs_string_alloc(result_length, kind == 2);
             let separator_code: i32 = -1;
             if separator_length == 1 { separator_code = fs_string_code(separator, 0); }
             let at: i32 = 0;
-            i = 0;
+            let i: i32 = 0;
             if kind < 2 {
                 let out_bytes: StringBytes = output as StringBytes;
                 while i < length {
@@ -6690,7 +6653,10 @@ pub fn generate_module() -> WatModule {
                         part_length = part.length;
                         let part_data: anyref = part.data;
                         if ref_test!(part_data, StringBytes) {
-                            fs_bytes_put(out_bytes, at, part_data as StringBytes, part.info & 536870911, part_length);
+                            let source: StringBytes = part_data as StringBytes;
+                            let start: i32 = part.info & FS_STRING_START;
+                            if part_length == 1 { out_bytes[at] = source[start]; }
+                            else { fs_bytes_put(out_bytes, at, source, start, part_length); }
                             copied = 1;
                         }
                     } else {
@@ -6701,7 +6667,7 @@ pub fn generate_module() -> WatModule {
                     }
                     if copied == 0 { fs_string_write(output, at, item, 0, part_length); }
                     at += part_length;
-                    if i != length - 1 {
+                    if i < separators {
                         if separator_code >= 0 { out_bytes[at] = separator_code; }
                         else { fs_string_write(output, at, separator, 0, separator_length); }
                         at += separator_length;
@@ -6715,7 +6681,7 @@ pub fn generate_module() -> WatModule {
                 let part_length: i32 = fs_regex_string_length(item);
                 fs_string_write(output, at, item, 0, part_length);
                 at += part_length;
-                if i != length - 1 {
+                if i < separators {
                     fs_string_write(output, at, separator, 0, separator_length);
                     at += separator_length;
                 }
