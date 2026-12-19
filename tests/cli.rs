@@ -1,3 +1,8 @@
+#[path = "cli/diagnostics.rs"]
+mod diagnostics;
+#[path = "cli/upgrade.rs"]
+mod upgrade;
+
 use std::{
     fs,
     io::Write,
@@ -1453,12 +1458,10 @@ fn web_global_reporting_preserves_exit_defaults_and_allows_cancellation() {
         }
         let error=run("uncaught.js");
         assert_eq!(error.status.code(),Some(1));
-        assert_eq!(error.stdout,b"error encountered unchanged\n");
-        if threshold != Some("eager") {
-            assert_eq!(error.stderr,b"error: uncaught exception in script\n");
-        } else {
-            assert!(String::from_utf8_lossy(&error.stderr).contains("thrown Wasm exception"));
-        }
+        assert!(error.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&error.stderr);
+        assert!(stderr.contains("Uncaught Error: unchanged"), "{stderr}");
+        assert!(!stderr.contains("thrown Wasm exception"), "{stderr}");
         let rejection=run("rejection.js");
         assert!(rejection.status.success());
         assert!(rejection.stdout.is_empty() && rejection.stderr.is_empty());
@@ -1745,7 +1748,12 @@ fn compile_standalone_executables_run_without_other_files() {
     success(tool.compile(&["throws.js"]));
     let thrown = tool.run("throws", &[], &[]);
     let run = dir.call(&["run", "throws.js", "--link", "whole"]);
-    assert_eq!(String::from_utf8_lossy(&thrown.stdout), "before\nerror encountered boom\n");
+    assert_eq!(String::from_utf8_lossy(&thrown.stdout), "before\n");
+    for output in [&thrown, &run] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Uncaught Error: boom"), "{stderr}");
+        assert!(!stderr.contains("wasm backtrace"), "{stderr}");
+    }
     assert_eq!((thrown.stdout, thrown.status.code()), (run.stdout, run.status.code()));
 }
 
@@ -1937,9 +1945,13 @@ fn help_lists_only_user_commands_and_flags() {
     ] {
         assert!(!help.contains(hidden), "{hidden} shown:\n{help}");
     }
-    let output = dir.call(&["app.ts"]);
-    let stderr = failure(output);
-    assert!(stderr.contains("did you mean 'offscript run app.ts'?") && !stderr.contains("compare"), "{stderr}");
+    for shown in ["offscript app.ts", "offscript -e", "offscript upgrade", "--eval CODE"] {
+        assert!(help.contains(shown), "{shown} missing:\n{help}");
+    }
+    let stderr = failure(dir.call(&["app.ts"]));
+    assert!(stderr.contains("app.ts") && !stderr.contains("unknown command"), "{stderr}");
+    let stderr = failure(dir.call(&["rnu"]));
+    assert!(stderr.contains("unknown command rnu"), "{stderr}");
 }
 
 #[test]
@@ -1970,10 +1982,52 @@ fn run_starts_eligible_javascript_in_tier_zero_and_keeps_checked_imports() {
 }
 
 #[test]
+fn script_shorthand_and_eval_use_the_script_runtime() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("app.js"), "console.log(42);").unwrap();
+    fs::write(dir.0.join("app.ts"), "const value: number = 42; console.log(value);").unwrap();
+    for args in [
+        &["app.js"][..],
+        &["app.ts", "--lang", "ts"][..],
+        &["-e", "console.log(42);"][..],
+        &["run", "--eval", "console.log(42);", "--link", "runtime"][..],
+        &["--lang", "ts", "-e", "const value: number = 42; console.log(value);"][..],
+    ] {
+        assert_eq!(success(dir.call(args)), "42\n", "{args:?}");
+    }
+    let error = failure(dir.call(&["-e", "let x: number = 'no';", "--lang", "ts"]));
+    assert!(error.contains("not assignable"), "{error}");
+    assert!(failure(dir.call(&["-e"])).contains("requires a value"));
+    assert!(failure(dir.call(&["-e", "", "-e", ""])).contains("only one"));
+    assert!(failure(dir.call(&["app.js", "--eval", ""])).contains("no files"));
+    // The eval operand is always source, even if it looks like an option.
+    assert!(!dir.call(&["-e", "--help"]).status.success());
+}
+
+#[test]
+fn inline_module_resolves_from_the_working_directory() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("dep.mjs"), "export const answer = 42;").unwrap();
+    let source = "import { answer } from './dep.mjs'; console.log(answer);";
+    assert_eq!(success(dir.call(&["--eval", source])), "42\n");
+    assert_eq!(success(dir.call(&["--lang", "ts", "-e", source])), "42\n");
+    assert!(!dir.0.join("[eval].mjs").exists());
+    assert!(!dir.0.join("[eval].ts").exists());
+    fs::write(dir.0.join("main.mjs"), source).unwrap();
+    assert_eq!(success(dir.call(&["main.mjs"])), "42\n");
+}
+
+#[test]
 fn help_after_separator_belongs_to_the_program() {
     let dir = Directory::new();
     fs::write(dir.0.join("app.js"), "console.log(process.argv.slice(2).join(','));").unwrap();
-    assert_eq!(success(dir.call(&["run", "--node", "app.js", "--", "--help", "-h"])), "--help,-h\n");
+    for args in [
+        &["run", "--node", "app.js", "--", "--help", "-h"][..],
+        &["app.js", "--node", "--", "--help", "-h"][..],
+        &["--node", "-e", "console.log(process.argv.slice(1).join(','));", "--", "--help", "-h"][..],
+    ] {
+        assert_eq!(success(dir.call(args)), "--help,-h\n");
+    }
 }
 
 #[test]

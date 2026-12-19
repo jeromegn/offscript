@@ -7334,17 +7334,25 @@ pub fn compile_module_entry_with_options(
 ) -> Result<crate::Artifact> {
     let path = std::fs::canonicalize(path).with_context(|| format!("reading {}", path.display()))?;
     let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    compile_module_source_with_options(&path, &source, options)
+}
+
+/// Link a virtual entry such as the CLI's `-e` script. Resolve its imports
+/// relative to an absolute path without writing the entry to disk.
+pub fn compile_module_source_with_options(
+    path: &std::path::Path, source: &str, options: crate::JavascriptOptions,
+) -> Result<crate::Artifact> {
     let link = format!(
         "__es.module_set_file_urls(); __es.module_link_entry({}, {});",
         serde_json::to_string(&path.to_string_lossy())?,
-        serde_json::to_string(&source)?
+        serde_json::to_string(source)?
     );
     let sources = [link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"];
     // The entry embeds the module's path and text, so a cached entry is one
     // whose module passed the early-error check below: a warm run neither
     // parses the module here nor compiles its entry again.
     cached_program(&sources, options, "-module-entry", || {
-        crate::early_errors::module(&source).with_context(|| path.display().to_string())?;
+        crate::early_errors::module(source).with_context(|| path.display().to_string())?;
         on_compiler_thread(|| runtime_metadata(Variant::Script, options)?.compile(&sources, |_, _| {}))
     })
 }

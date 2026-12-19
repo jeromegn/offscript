@@ -6,19 +6,22 @@ pub(super) fn show(command: Option<&str>) -> Result<()> {
     match command {
         None => {
             println!("Offscript {}   JavaScript and TypeScript\n", env!("CARGO_PKG_VERSION"));
-            println!("  offscript run app.js         Run a script or ES module");
-            println!("  offscript run app.ts         Check and run TypeScript");
-            println!("  offscript repl               Start an interactive session");
+            println!("  offscript app.ts                Check and run TypeScript");
+            println!("  offscript run app.js            Run a script or ES module");
+            println!("  offscript -e 'console.log(42)'  Run inline JavaScript");
+            println!("  offscript repl                  Start an interactive session");
             if cfg!(feature = "http") {
-                println!("  offscript serve server.js    Start an HTTP server");
+                println!("  offscript serve server.js       Start an HTTP server");
             }
-            println!("  offscript compile app.ts     Build an executable or Wasm module");
+            println!("  offscript compile app.ts        Build an executable or Wasm module");
+            println!("  offscript upgrade               Update the CLI");
             if VM {
-                println!("  offscript vm                 Manage KVM microVMs");
+                println!("  offscript vm                    Manage KVM microVMs");
             }
             println!("\nUse offscript help COMMAND for options and examples, or --version for build details.");
         }
         Some("run") => print!("{RUN}{SOURCE}{HEAP}"),
+        Some("upgrade") => return super::upgrade::help(),
         Some("compile") => {
             print!("{COMPILE}{SOURCE}");
             if cfg!(feature = "http") {
@@ -36,13 +39,19 @@ pub(super) fn show(command: Option<&str>) -> Result<()> {
 
 const RUN: &str = "\
 offscript run INPUT [options] [-- ARGS...]
+offscript INPUT [options] [-- ARGS...]
+offscript -e CODE [options] [-- ARGS...]
 
 Run a source file or an Offscript .wasm module. Eligible JavaScript starts
 in the interpreter. Hot functions compile in the background. TypeScript is
 checked before execution. No separate build command is needed.
 
-  offscript run app.mjs
+  offscript app.mjs
+  offscript -e 'console.log(6 * 7)'
   offscript run --node cli.ts -- --help
+
+  -e, --eval CODE         Run inline JavaScript. Use --lang ts for TypeScript.
+  -- ARGS...              Pass remaining arguments to process.argv with --node.
 
   --link runtime          Compile eagerly against the shared runtime.
   --link whole            Compile the whole program together before running.
@@ -51,8 +60,7 @@ checked before execution. No separate build command is needed.
   --max-call-depth N      Limit nested calls (default 1000, 0 for unlimited).
 ";
 
-const SOURCE: &str = "\
-  --lang ts|js            Set the language for files without a known extension.
+const SOURCE: &str = "  --lang ts|js            Set the language for files without a known extension.
   --module                Treat JavaScript as an ES module (.mjs always is).
   --node                  Enable experimental Node.js APIs and node: imports.
   --mode js|native        Use checked TypeScript (js, default) or the experimental

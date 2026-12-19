@@ -19,7 +19,7 @@ without HTTP, timers, async functions or generators. Each cell has a fuel limit.
 Compiled cells remain in memory until .reset or exit.
 ";
 
-pub(super) fn run(options: Options) -> Result<()> {
+pub(super) fn run(options: &Options) -> Result<()> {
     let language = options.language.unwrap_or(Language::Js);
     ensure!(
         options.mode != Some(Mode::Native),

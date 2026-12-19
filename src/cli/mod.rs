@@ -1,11 +1,15 @@
 #[path = "compare.rs"]
 mod comparison;
+mod diagnostics;
 mod help;
 mod precompile;
 mod repl;
+mod upgrade;
+mod version;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    borrow::Cow,
     fs,
     path::{Path, PathBuf},
 };
@@ -28,6 +32,9 @@ enum Runtime {
 
 struct Options {
     input: Option<PathBuf>,
+    /// An in-memory entry, never a path to open on disk.
+    eval: Option<offscript::script_sources::Registered>,
+    help: bool,
     /// `run`'s scripts in document order when there are several, or inline
     /// ones (`--inline`): a page. The flag marks inline scripts.
     page: Vec<(PathBuf, bool)>,
@@ -95,6 +102,8 @@ impl Options {
     fn parse(command: &str, args: impl Iterator<Item = String>) -> Result<Self> {
         let mut result = Self {
             input: None,
+            eval: None,
+            help: false,
             page: Vec::new(),
             output: None,
             language: None,
@@ -150,13 +159,22 @@ impl Options {
             native_heap_idle_ms: 0,
             memory_details: false,
         };
-        let mut args = args.peekable();
+        let mut eval = None;
+        let mut args = args;
         while let Some(arg) = args.next() {
             let mut value = || {
                 args.next()
                     .with_context(|| format!("{arg} requires a value"))
             };
             match arg.as_str() {
+                "-h" | "--help" => {
+                    result.help = true;
+                    return Ok(result);
+                }
+                "-e" | "--eval" if result.run => {
+                    ensure!(eval.is_none(), "provide only one -e or --eval script");
+                    eval = Some(value()?);
+                }
                 "--mode" => {
                     result.mode = Some(match value()?.as_str() {
                         "native" => Mode::Native,
@@ -266,7 +284,7 @@ impl Options {
                 }
                 "--memory-details" if command == "serve" => result.memory_details = true,
                 // `run INPUT -- ARGS...`: the rest is the program's.
-                "--" if command == "run" && result.input.is_some() => {
+                "--" if result.run && (result.input.is_some() || eval.is_some()) => {
                     result.script_args.extend(args.by_ref());
                 }
                 "--" => {
@@ -290,10 +308,19 @@ impl Options {
                 _ => bail!("unexpected argument {arg}; see offscript {command} --help"),
             }
         }
-        ensure!(
-            command == "repl" || result.input.is_some(),
-            "{command} requires an input file"
-        );
+        if let Some(source) = eval {
+            ensure!(
+                result.input.is_none() && result.page.is_empty(),
+                "-e accepts one script and no files. Use -- to pass program arguments"
+            );
+            let language = *result.language.get_or_insert(Language::Js);
+            if language == Language::Js && !result.module {
+                result.module = offscript::modules::has_module_syntax(&source);
+            }
+            result.eval = Some(offscript::script_sources::register_owned_named(source, "[eval]"));
+        } else {
+            ensure!(command == "repl" || result.input.is_some(), "{command} requires an input file");
+        }
         if result.page.len() == 1 && !result.page[0].1 {
             result.page.clear();
         }
@@ -352,9 +379,17 @@ impl Options {
         }
         Ok(result)
     }
+    fn source(&self) -> Result<Cow<'_, str>> {
+        if let Some(source) = &self.eval {
+            return Ok(Cow::Borrowed(source));
+        }
+        let path = self.input.as_ref().context("missing input")?;
+        fs::read_to_string(path).map(Cow::Owned).with_context(|| format!("reading {}", path.display()))
+    }
+
     /// The input's text, when `run` would compile it as a linked JavaScript
     /// script unit and its native code may be in the private cache.
-    fn cacheable_script(&self) -> Result<Option<String>> {
+    fn cacheable_script(&self) -> Result<Option<Cow<'_, str>>> {
         if !self.run || self.is_wasm() || self.is_module() || self.language()? != Language::Js {
             return Ok(None);
         }
@@ -362,8 +397,7 @@ impl Options {
         if !linked || self.mode.is_some_and(|mode| mode != Mode::Js) || self.runtime != Runtime::Script {
             return Ok(None);
         }
-        let path = self.input.as_ref().context("missing input")?;
-        Ok(Some(fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?))
+        self.source().map(Some)
     }
     // An explicit link mode keeps the old eager path, e.g. to populate
     // the native-by-source cache. Respect developer overrides as well.
@@ -418,7 +452,7 @@ impl Options {
         }
     }
     fn compile(&self, output: Option<&Path>) -> Result<offscript::Artifact> {
-        let path = self.input.as_ref().context("missing input")?;
+        let path = || self.input.as_deref().context("missing input");
         let language = self.language()?;
         // TypeScript is checked with TypeScript 7 unless --mode native
         // selects the experimental native subset.
@@ -464,14 +498,15 @@ impl Options {
             );
             #[cfg(feature = "http")]
             {
-                let (artifact, sources) = offscript::module_bundle::compile_http(path)?;
+                let (artifact, sources) = offscript::module_bundle::compile_http(path()?)?;
                 ensure_not_source(output, &sources)?;
                 return Ok(artifact);
             }
             #[cfg(not(feature = "http"))]
             bail!("HTTP requires building offscript with --features http");
         }
-        if self.is_module() && self.runtime == Runtime::Script {
+        // Whole-program inline modules use the checked graph builder below.
+        if self.is_module() && self.runtime == Runtime::Script && (self.eval.is_none() || link) {
             ensure!(
                 language == Language::Js && mode == Mode::Js,
                 "modules are JavaScript scripts for the script runtime"
@@ -479,8 +514,13 @@ impl Options {
             // run links units that load the graph from the file system;
             // compile embeds it in a linked unit or bundles it whole.
             if link && self.run {
-                return offscript::units::compile_module_entry_with_options(path, self.js_options());
+                if let Some(source) = &self.eval {
+                    let entry = std::env::current_dir()?.join("[eval].mjs");
+                    return offscript::units::compile_module_source_with_options(&entry, source, self.js_options());
+                }
+                return offscript::units::compile_module_entry_with_options(path()?, self.js_options());
             }
+            let path = path()?;
             if link {
                 return offscript::module_bundle::compile_linked_with_options(path, self.js_options());
             }
@@ -495,8 +535,7 @@ impl Options {
             );
         }
         if mode == Mode::Native {
-            let source =
-                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            let source = self.source()?;
             return if link { offscript::compile_native_linked(&source) } else { offscript::compile_native(&source) }
                 .context("native TypeScript compilation (omit --mode native to check full TypeScript with TypeScript 7)");
         }
@@ -508,9 +547,14 @@ impl Options {
         // A checked module graph for the script runtime: TypeScript 7 emits
         // ES modules, which run on the native module records.
         if self.runtime == Runtime::Script {
-            if let Some((graph, sources)) =
-                offscript::modules::bundle_native_with_options(path, language_of_bundle, self.node_compat)?
-            {
+            let graph = match &self.eval {
+                Some(source) if self.is_module() || (language == Language::Ts
+                    && (source.contains("import") || source.contains("export"))) =>
+                    offscript::modules::bundle_eval(source, language_of_bundle, self.node_compat)?,
+                Some(_) => None,
+                None => offscript::modules::bundle_native_with_options(path()?, language_of_bundle, self.node_compat)?,
+            };
+            if let Some((graph, sources)) = graph {
                 ensure!(!self.lazy, "--lazy does not support module graphs");
                 ensure_not_source(output, &sources)?;
                 if link {
@@ -521,12 +565,21 @@ impl Options {
                     offscript::JavascriptOptions {
                         regexp_engine: self.regexp_engine.unwrap_or_default(),
                         normalizer: self.normalizer.unwrap_or_default(),
-                    web_linking: self.web_linking.unwrap_or_default(),
+                        web_linking: self.web_linking.unwrap_or_default(),
                         ..self.js_options()
                     },
                 );
             }
         }
+        if let Some(source) = &self.eval {
+            if language == Language::Ts {
+                let (javascript, hints) =
+                    offscript::checked_javascript_with_node_compat_and_hints(source, false, self.node_compat)?;
+                return self.compile_script(&javascript, language, link, hints);
+            }
+            return self.compile_script(source, language, link, offscript::TypeHints::default());
+        }
+        let path = path()?;
         // A checked HTTP module graph: ES modules on the module records,
         // which also take node_modules packages. A classic script (no
         // import or export) keeps the script path below.
@@ -541,26 +594,31 @@ impl Options {
         let bundle = offscript::timings::time("read and bundle", || {
             offscript::modules::bundle_file_with_options(
                 path,
-                if language == Language::Ts {
-                    offscript::modules::Language::TypeScript
-                } else {
-                    offscript::modules::Language::JavaScript
-                },
+                language_of_bundle,
                 self.runtime == Runtime::Http,
                 self.node_compat,
             )
         })?;
         ensure_not_source(output, &bundle.sources)?;
-        let javascript = bundle.javascript;
+        self.compile_script(&bundle.javascript, language, link, bundle.hints)
+    }
+
+    fn compile_script(
+        &self,
+        javascript: &str,
+        language: Language,
+        link: bool,
+        hints: offscript::TypeHints,
+    ) -> Result<offscript::Artifact> {
         let hints = if self.type_hints {
-            bundle.hints
+            hints
         } else {
             offscript::TypeHints::default()
         };
         if self.runtime == Runtime::Http {
             #[cfg(feature = "http")]
             {
-                return offscript::http::compile_http(&javascript);
+                return offscript::http::compile_http(javascript);
             }
             #[cfg(not(feature = "http"))]
             {
@@ -570,13 +628,13 @@ impl Options {
         if link && self.lazy {
             ensure!(language == Language::Js, "--lazy applies to JavaScript scripts");
             let lazy = offscript::lazy::LazyOptions::from_env()?;
-            return offscript::units::compile_program_lazy(&javascript, self.js_options(), &lazy);
+            return offscript::units::compile_program_lazy(javascript, self.js_options(), &lazy);
         }
         if link {
             // run keeps the unit by source hash; compile always compiles.
             if self.run {
                 self.plain_script.set(language == Language::Js);
-                return offscript::units::compile_script_cached_with_hints(&javascript, self.js_options(), &hints);
+                return offscript::units::compile_script_cached_with_hints(javascript, self.js_options(), &hints);
             }
             // OFFSCRIPT_LAYOUT_OUT=FILE writes the unit's layout record,
             // and OFFSCRIPT_LAYOUT_FROM=FILE numbers the unit like the one
@@ -586,18 +644,18 @@ impl Options {
                     Some(path) => Some(offscript::layout::LayoutRecord::decode(&fs::read(&path).with_context(|| format!("reading {}", Path::new(&path).display()))?)?),
                     None => None,
                 };
-                let (artifact, record) = offscript::units::compile_script_layout_with_hints(&javascript, self.js_options(), previous, &hints)?;
+                let (artifact, record) = offscript::units::compile_script_layout_with_hints(javascript, self.js_options(), previous, &hints)?;
                 fs::write(&out, record.encode()?).with_context(|| format!("writing {}", Path::new(&out).display()))?;
                 return Ok(artifact);
             }
-            return offscript::units::compile_script_with_hints(&javascript, self.js_options(), &hints);
+            return offscript::units::compile_script_with_hints(javascript, self.js_options(), &hints);
         }
         offscript::compile_javascript_with_hints(
-            &javascript,
+            javascript,
             offscript::JavascriptOptions {
                 regexp_engine: self.regexp_engine.unwrap_or_default(),
                 normalizer: self.normalizer.unwrap_or_default(),
-                    web_linking: self.web_linking.unwrap_or_default(),
+                web_linking: self.web_linking.unwrap_or_default(),
                 ..self.js_options()
             },
             &hints,
@@ -634,18 +692,10 @@ pub fn run() -> Result<()> {
         return help::show(None);
     }
     if command == "--version" || command == "-V" {
-        println!(
-            "offscript {} (TypeScript {}; Wasmtime 50.0.0; HTTP {})",
-            env!("CARGO_PKG_VERSION"),
-            offscript::typescript_version(),
-            if cfg!(feature = "http") {
-                "enabled"
-            } else {
-                "disabled"
-            }
-        );
+        version::print();
         return Ok(());
     }
+    if command == "upgrade" { return upgrade::run(args); }
     if command == "precompile" { return precompile::run(args); }
     if command == "vm" {
         offscript::set_wat_text(false);
@@ -654,12 +704,8 @@ pub fn run() -> Result<()> {
     if command == "compare" {
         return comparison::run(args);
     }
-    // These commands need only Wasm: modules are encoded without printing
-    // their code (the REPL and servers read the text).
-    if matches!(command.as_str(), "compile" | "run" | "test262") {
-        offscript::set_wat_text(false);
-    }
     if command == "test262" {
+        offscript::set_wat_text(false);
         let operation = args.next().context("expected test262 compile|run|preflight|batch")?;
         let input = args.next().context("expected test262 input file")?;
         let outcome = match operation.as_str() {
@@ -723,45 +769,62 @@ pub fn run() -> Result<()> {
         println!("{}", serde_json::to_string(&outcome)?);
         return Ok(());
     }
-    if !matches!(command.as_str(), "run" | "compile" | "serve" | "repl") {
-        if command.ends_with(".ts") {
-            // `offscript app.ts <output-dir>` is the legacy comparison form;
-            // a lone script path is almost always a missing `run`.
-            let rest: Vec<String> = args.collect();
-            if rest.is_empty() {
-                bail!("unknown command {command}; did you mean 'offscript run {command}'?");
-            }
-            return comparison::run(std::iter::once(command).chain(rest));
+    let mut args = args.peekable();
+    let shorthand = !matches!(command.as_str(), "run" | "compile" | "serve" | "repl");
+    if shorthand {
+        if command.ends_with(".ts") && args.peek().is_some_and(|a| !a.starts_with('-')) {
+            // Legacy comparison form: offscript FILE.ts OUTPUT_DIR [--bench ...].
+            return comparison::run(std::iter::once(command).chain(args));
         }
-        if matches!(Path::new(&command).extension().and_then(|s| s.to_str()),
-            Some("js" | "mjs" | "cjs" | "mts" | "cts" | "wasm")) {
-            bail!("unknown command {command}; did you mean 'offscript run {command}'?");
+        if !command.starts_with('-') && !matches!(Path::new(&command).extension().and_then(|s| s.to_str()),
+            Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "wasm"))
+        {
+            bail!("unknown command {command}; see offscript --help");
         }
-        bail!("unknown command {command}; see offscript --help");
     }
-    let args: Vec<_> = args.collect();
-    if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--help" || s == "-h") {
-        return help::show(Some(&command));
+    let (command, first) = if shorthand { ("run", Some(command)) } else { (command.as_str(), None) };
+    // The CLI's run boundary never returns. Retained Stores cannot escape to
+    // other commands, library users or the caller of the guest stack.
+    let execute_cli = || dispatch(command, first.into_iter().chain(args));
+    if command == "run" && std::env::var("OFFSCRIPT_RUN_FAST_EXIT").as_deref() != Ok("0") {
+        offscript::cli_process_exit::run(execute_cli);
     }
-    let options = Options::parse(&command, args.into_iter())?;
+    execute_cli()
+}
+
+fn dispatch(command: &str, args: impl Iterator<Item = String>) -> Result<()> {
+    let options = Options::parse(command, args)?;
+    if options.help {
+        return help::show(Some(command));
+    }
+    if matches!(command, "compile" | "run") {
+        offscript::set_wat_text(false);
+    }
+    execute(command, &options)
+        .map_err(|error| diagnostics::report(error, &options))
+}
+
+fn execute(command: &str, options: &Options) -> Result<()> {
     if let Some(enabled) = options.eval_tier0 { offscript::set_eval_tier0_enabled(enabled); }
     offscript::script_sources::set_embedding(options.embed_source);
-    if matches!(command.as_str(), "run" | "repl" | "serve") {
+    if matches!(command, "run" | "repl" | "serve") {
         offscript::intl_use_system_locale();
     }
-    match command.as_str() {
+    match command {
         "run" => {
             offscript::load_timings::start();
             // Stack traces name the script by its path (docs/error-stack.md).
             if let Some(path) = options.input.as_ref().filter(|_| !options.is_wasm()) {
                 offscript::script_sources::name_file(path);
             }
-            // process.argv for a Node.js-compatible program, as Node's:
-            // [executable, script, ...arguments after --].
-            let argv: Option<Vec<String>> = options.input.as_ref().map(|input| {
+            // process.argv starts with the executable. Like Node, -e omits
+            // the script path so the first argument after -- is argv[1].
+            let argv = (options.node_compat || options.is_wasm()).then(|| {
                 let exe = std::env::current_exe().map_or_else(|_| "offscript".into(), |path| path.to_string_lossy().into_owned());
-                let script = std::path::absolute(input).unwrap_or_else(|_| input.clone()).to_string_lossy().into_owned();
-                [exe, script].into_iter().chain(options.script_args.iter().cloned()).collect()
+                let script = options.input.as_ref().map(|input| {
+                    std::path::absolute(input).unwrap_or_else(|_| input.clone()).to_string_lossy().into_owned()
+                });
+                std::iter::once(exe).chain(script).chain(options.script_args.iter().cloned()).collect::<Vec<_>>()
             });
             let run_options = || offscript::RunOptions {
                 initial_heap_bytes: Some(options.heap),
@@ -818,8 +881,7 @@ pub fn run() -> Result<()> {
                 && options.regexp_engine.is_none() && options.normalizer.is_none()
                 && !options.node_compat
             {
-                let path = options.input.as_ref().context("missing input")?;
-                let source = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+                let source = options.source()?;
                 if options.link_explicit {
                     offscript::run_native_program(&source, options.link_runtime, run_options())
                 } else {
@@ -843,15 +905,24 @@ pub fn run() -> Result<()> {
                 options.cacheable_script()?
             };
             let source = match source {
-                Some(text) if options.lazy || (auto_tier && !offscript::modules::has_module_syntax(&text)) => {
-                    offscript::run_lazy_program_owned_with_reclaimers(
-                        text, &options.lazy_options()?, run_options(),
-                        Some(offscript::native_allocator::release_unused_memory_for_startup),
-                        Some(offscript::native_allocator::release_all_unused_memory),
-                    )?;
+                Some(text) if options.lazy || (auto_tier &&
+                    (options.eval.is_some() || !offscript::modules::has_module_syntax(&text))) => {
+                    let lazy = options.lazy_options()?;
+                    let release = offscript::native_allocator::release_unused_memory_for_startup;
+                    let finish = offscript::native_allocator::release_all_unused_memory;
+                    match text {
+                        Cow::Owned(text) => offscript::run_lazy_program_owned_with_reclaimers(
+                            text, &lazy, run_options(), Some(release), Some(finish),
+                        ),
+                        Cow::Borrowed(text) => offscript::run_lazy_program_with_reclaimers(
+                            text, &lazy, run_options(), Some(release), Some(finish),
+                        ),
+                    }?;
                     return Ok(());
                 }
-                eager => eager.map(offscript::script_sources::register_owned),
+                Some(Cow::Owned(text)) => Some(offscript::script_sources::register_owned(text)),
+                Some(Cow::Borrowed(_)) => options.eval.clone(),
+                None => None,
             };
             if let Some(source) = &source {
                 if offscript::run_cached_program(&[source], options.js_options(), run_options())?.is_some() {
@@ -888,7 +959,7 @@ pub fn run() -> Result<()> {
             );
             let artifact = offscript::timings::time("compile", || options.compile(Some(&output)))?;
             if options.standalone {
-                return standalone(&options, input, &output, &artifact.wasm);
+                return standalone(options, input, &output, &artifact.wasm);
             }
             let engine = wasmtime::Engine::new(&offscript::runtime_config())
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -985,12 +1056,12 @@ fn vm_run(args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 #[cfg(not(feature = "http"))]
-fn serve(_: Options) -> Result<()> {
+fn serve(_: &Options) -> Result<()> {
     bail!("HTTP requires building offscript with --features http")
 }
 
 #[cfg(feature = "http")]
-fn serve(options: Options) -> Result<()> {
+fn serve(options: &Options) -> Result<()> {
     // A fallback is safe only during preparation. Once worker startup
     // begins, rerunning a top-level initializer could repeat side effects.
     let tiered = if options.is_wasm() || options.mode == Some(Mode::Native)

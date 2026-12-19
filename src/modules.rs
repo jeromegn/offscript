@@ -85,7 +85,21 @@ pub fn bundle_native_with_options(
     language: Language,
     node_compat: bool,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
-    bundle_native_in(path, language, false, node_compat)
+    bundle_native_in(path, language, false, node_compat, None)
+}
+
+/// Check an in-memory CLI entry without opening a file for it. Dependencies
+/// still use the file loader, rooted at the working directory.
+pub fn bundle_eval(
+    source: &str,
+    language: Language,
+    node_compat: bool,
+) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+    let path = std::env::current_dir()?.join(match language {
+        Language::TypeScript => "[eval].ts",
+        Language::JavaScript => "[eval].mjs",
+    });
+    bundle_native_in(&path, language, false, node_compat, Some(source))
 }
 
 /// `bundle_native` for the HTTP runtime: local modules are checked against
@@ -96,7 +110,7 @@ pub fn bundle_native_http(
     path: &Path,
     language: Language,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
-    bundle_native_in(path, language, true, false)
+    bundle_native_in(path, language, true, false, None)
 }
 
 fn bundle_native_in(
@@ -104,6 +118,7 @@ fn bundle_native_in(
     language: Language,
     http: bool,
     node_compat: bool,
+    inline: Option<&str>,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -112,7 +127,7 @@ fn bundle_native_in(
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _region = region.enter();
-                build_native(path, language, http, node_compat)
+                build_native(path, language, http, node_compat, inline)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -124,19 +139,26 @@ fn build_native(
     language: Language,
     http: bool,
     node_compat: bool,
+    inline: Option<&str>,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
-    let path = path
-        .canonicalize()
-        .with_context(|| format!("reading {}", path.display()))?;
-    let source =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let ast = parse_entry(&path.to_string_lossy(), &source, language)?;
-    // A classic script stays a script (bundle_file), keeping its global
-    // declarations, sloppy mode and `this`.
-    if !tsrs_ast::is_external_module(ast) {
+    let canonical;
+    let text;
+    let (path, source) = match inline {
+        Some(source) => (path, source),
+        None => {
+            canonical = path.canonicalize().with_context(|| format!("reading {}", path.display()))?;
+            text = std::fs::read_to_string(&canonical).with_context(|| format!("reading {}", canonical.display()))?;
+            (canonical.as_path(), text.as_str())
+        }
+    };
+    let ast = parse_entry(&path.to_string_lossy(), source, language)?;
+    // Classic scripts keep their global declarations, sloppy mode and
+    // `this`. Inline JavaScript reaching this path explicitly requested a
+    // module, which need not contain imports (e.g. --module -e '...').
+    if !tsrs_ast::is_external_module(ast) && !(inline.is_some() && language == Language::JavaScript) {
         return Ok(None);
     }
-    let (graph, mut outputs, _) = checked_emit(&path, language, http, node_compat, ModuleKind::ES_NEXT)?;
+    let (graph, mut outputs, _) = checked_emit(path, source, language, http, node_compat, ModuleKind::ES_NEXT)?;
     // Runtime edges are the emitted import and export-from declarations
     // and string-literal import() calls: the emitter drops type-only
     // imports, as it drops their requires.
@@ -405,6 +427,10 @@ impl Graph {
         }
         let source = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
+        self.load_source(path, &source, language)
+    }
+
+    fn load_source(&mut self, path: PathBuf, source: &str, language: Language) -> Result<usize> {
         for directive in ["@ts-ignore", "@ts-nocheck", "@ts-expect-error"] {
             ensure!(
                 !source.contains(directive),
@@ -412,7 +438,7 @@ impl Graph {
                 path.display()
             );
         }
-        let ast = parse(&path.to_string_lossy(), &source, language)?;
+        let ast = parse(&path.to_string_lossy(), source, language)?;
         let native = self.native;
         let node_compat = self.node_compat;
         ensure!(
@@ -541,7 +567,7 @@ impl Graph {
         };
         self.files.push(File {
             path: path.clone(),
-            source: source.clone(),
+            source: source.to_owned(),
             virtual_path: format!("/offscript/module_{id}.{suffix}"),
             dependencies: vec![],
         });
@@ -580,7 +606,7 @@ impl Graph {
                         }
                     };
                     replacements.push((
-                        tsrs_scanner::skip_trivia(&source, specifier.pos().expect_source("parsed specifier")) as usize,
+                        tsrs_scanner::skip_trivia(source, specifier.pos().expect_source("parsed specifier")) as usize,
                         specifier.end().expect_source("parsed specifier") as usize,
                         serde_json::to_string(&format!("{EXTERNAL_PREFIX}{index}"))?,
                     ));
@@ -604,7 +630,7 @@ impl Graph {
             self.files[id].dependencies.push((name.clone(), dependency));
             replacements.push((
                 tsrs_scanner::skip_trivia(
-                    &source,
+                    source,
                     specifier.pos().expect_source("parsed specifier"),
                 ) as usize,
                 specifier.end().expect_source("parsed specifier") as usize,
@@ -694,6 +720,7 @@ fn resolve(importer: &Path, specifier: &str) -> Result<PathBuf> {
 /// each TypeScript file's type hints (src/type_hints.rs) by file id.
 fn checked_emit(
     path: &Path,
+    source: &str,
     language: Language,
     http: bool,
     node_compat: bool,
@@ -704,7 +731,8 @@ fn checked_emit(
         node_compat,
         ..Default::default()
     };
-    graph.load(path, language)?;
+    // Reuse exactly the entry that was parsed, including virtual -e inputs.
+    graph.load_source(path.to_owned(), source, language)?;
     let host_types = if http && graph.native {
         // The module records give import.meta a file: URL.
         format!(
@@ -917,7 +945,7 @@ fn build(path: &Path, language: Language, http: bool, node_compat: bool) -> Resu
         });
     }
     let (graph, mut outputs, mut file_hints) =
-        checked_emit(path, language, http, node_compat, ModuleKind::COMMON_JS)?;
+        checked_emit(path, &source, language, http, node_compat, ModuleKind::COMMON_JS)?;
     let mut javascript = vec![None; graph.files.len()];
     let mut edges = vec![vec![]; graph.files.len()];
     for (id, file) in graph.files.iter().enumerate() {

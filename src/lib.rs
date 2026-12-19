@@ -747,7 +747,8 @@ pub fn checked_javascript_with_hints(source: &str, http: bool) -> Result<(String
     checked_javascript_with_node_compat_and_hints(source, http, false)
 }
 
-pub(crate) fn checked_javascript_with_node_compat_and_hints(
+/// Check an in-memory script with the same optional Node.js globals as a file.
+pub fn checked_javascript_with_node_compat_and_hints(
     source: &str,
     http: bool,
     node_compat: bool,
