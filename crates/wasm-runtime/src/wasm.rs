@@ -36003,6 +36003,18 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_arguments_object(arguments: JSArgs, unmapped: i32) -> ArgumentsObject {
+            // Unmapped objects need only their realm's poison pill, not the
+            // callee closure and its captured environment. This intrinsic is
+            // also a Function of that realm, so lazy property materialization
+            // still switches realms correctly. Mapped objects expose callee.
+            let callee: Nullable<Function> = current_function;
+            if unmapped != 0 { callee = fs_throw_type_error_function; }
+            return fs_arguments_snapshot(arguments, unmapped, callee);
+        }
+
+        // A proven unmapped call supplies the realm's poison function directly
+        // and never observes the current closure's call protocol.
+        fn fs_arguments_snapshot(arguments: JSArgs, unmapped: i32, callee: Nullable<Function>) -> ArgumentsObject {
             // Native callees may reuse their JSArgs buffer after returning.
             // Snapshot the references, not the values they point to.
             let length: i32 = len!(arguments);
@@ -36029,12 +36041,6 @@ pub fn generate_module() -> WatModule {
                 values = [null; length];
                 array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
             }
-            // Unmapped objects need only their realm's poison pill, not the
-            // callee closure and its captured environment. This intrinsic is
-            // also a Function of that realm, so lazy property materialization
-            // still switches realms correctly. Mapped objects expose callee.
-            let callee: Nullable<Function> = current_function;
-            if unmapped != 0 { callee = fs_throw_type_error_function; }
             return ArgumentsObject {
                 values: values,
                 // The callee descriptor is uncommon, so defer both its
