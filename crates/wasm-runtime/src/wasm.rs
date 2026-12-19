@@ -27867,8 +27867,42 @@ pub fn generate_module() -> WatModule {
             return ToString(value);
         }
 
-        // A template literal's evaluated parts (Strings or StaticStrings),
-        // in one exact allocation.
+        // Every binary rope join creates a pair and a result header. For
+        // many small parts, copy once into an exact buffer instead. Keep
+        // the copy bounded even for long templates or deep nesting.
+        fn fs_list_needs_rope(total: i32, pieces: i32) -> i32 {
+            // (total - 1) >> 5 >= pieces is total > 32 * pieces, without
+            // overflowing the signed length domain for a long argument list.
+            return total >= 64 && (pieces < 4 || total > 512 || ((total - 1) >> 5) >= pieces);
+        }
+
+        // The width and total length are already known. Keep views at
+        // their original offsets. A rope may need to flatten before copying.
+        fn fs_join_narrow_parts(bytes: StringBytes, at: i32, parts: JSArgs, count: i32) {
+            let i: i32 = 0;
+            while i < count {
+                let value: anyref = parts[i];
+                let n: i32 = 0;
+                if ref_test!(value, StaticString) {
+                    let literal: StaticString = value as StaticString;
+                    n = literal.length;
+                    if n > 0 { fs_string_narrow_from_memory(bytes, at, literal.offset, n); }
+                } else {
+                    let text: String = value as String;
+                    n = text.length;
+                    let data: anyref = text.data;
+                    if ref_test!(data, StringBytes) {
+                        array_copy(StringBytes, StringBytes, bytes, at, data as StringBytes, text.info & FS_STRING_START, n);
+                    } else {
+                        fs_string_write(bytes, at, text, 0, n);
+                    }
+                }
+                at += n;
+                i += 1;
+            }
+        }
+
+        // A template's parts were converted in source order.
         fn fs_template_concat(parts: JSArgs) -> String {
             let count: i32 = len!(parts);
             let total: i32 = 0;
@@ -27877,76 +27911,69 @@ pub fn generate_module() -> WatModule {
             let last: anyref = null;
             let i: i32 = 0;
             while i < count {
-                let length: i32 = fs_regex_string_length(parts[i]);
+                let part: anyref = parts[i];
+                let length: i32 = 0;
+                let literal: i32 = ref_test!(part, StaticString);
+                if literal { length = (part as StaticString).length; }
+                else { length = (part as String).length; }
                 if length != 0 {
                     if length > 2147483647 - total { fs_generated_string_limit(); }
                     total += length;
-                    kind = fs_max_kind(kind, parts[i]);
+                    if kind < 2 {
+                        if literal {
+                            let width: i32 = fs_static_memory_kind((part as StaticString).offset, length);
+                            if width > kind { kind = width; }
+                        } else if ((part as String).info & FS_STRING_ASCII) == 0 {
+                            kind = fs_max_kind(kind, part);
+                        }
+                    }
                     nonempty += 1;
-                    last = parts[i];
+                    last = part;
                 }
                 i += 1;
             }
             if nonempty == 0 { return create_empty_string(); }
             if nonempty == 1 && ref_test!(last, String) { return last as String; }
-            if total >= 64 {
+            if fs_list_needs_rope(total, nonempty) {
                 let accumulated: anyref = null;
                 let p: i32 = 0;
                 while p < count {
                     let piece: anyref = parts[p];
                     if fs_regex_string_length(piece) != 0 {
                         if ref_test!(accumulated, null) { accumulated = piece; }
-                        else { accumulated = fs_string_concat(accumulated, piece); }
+                        else { accumulated = fs_concat_string_values(accumulated, piece); }
                     }
                     p += 1;
                 }
                 if ref_test!(accumulated, String) { return accumulated as String; }
                 return convert_static_string_to_string(accumulated as StaticString);
             }
-            let output: anyref = fs_string_alloc(total, kind == 2);
+            if kind < 2 {
+                let bytes: StringBytes = [0; total];
+                fs_join_narrow_parts(bytes, 0, parts, count);
+                return fs_string_wrap(bytes, total, kind == 0);
+            }
+            let output: anyref = fs_string_alloc(total, 1);
             let at: i32 = 0;
             i = 0;
-            if kind == 2 {
-                while i < count {
-                    let length: i32 = fs_regex_string_length(parts[i]);
-                    fs_string_write(output, at, parts[i], 0, length);
-                    at += length;
-                    i += 1;
-                }
-                return fs_string_wrap(output, total, 0);
-            }
-            // One-byte output: one-byte parts and literals are copied
-            // without fs_string_write's dispatch.
-            let out_bytes: StringBytes = output as StringBytes;
             while i < count {
-                let part: anyref = parts[i];
-                let length: i32 = 0;
-                if ref_test!(part, String) {
-                    let text: String = part as String;
-                    length = text.length;
-                    let data: anyref = text.data;
-                    if ref_test!(data, StringBytes) { fs_bytes_put(out_bytes, at, data as StringBytes, text.info & FS_STRING_START, length); }
-                    else { fs_string_write(output, at, part, 0, length); }
-                } else {
-                    let literal: StaticString = part as StaticString;
-                    length = literal.length;
-                    fs_memory_put(out_bytes, at, literal.offset, length);
-                }
+                let piece: anyref = parts[i];
+                let length: i32 = fs_regex_string_length(piece);
+                fs_string_write(output, at, piece, 0, length);
                 at += length;
                 i += 1;
             }
-            return fs_string_wrap(output, total, kind == 0);
+            return fs_string_wrap(output, total, 0);
         }
 
-        // `first` followed by list[0 .. used], all Strings or StaticStrings,
-        // `total` units in all: rope-first when `total >= 64`, one exact
-        // allocation of the narrowest kind otherwise.
+        // String.concat and String.raw supply a nonempty first part plus
+        // list[0 .. used], all Strings or StaticStrings of known total length.
         fn fs_string_concat_list(first: anyref, list: JSArgs, used: i32, total: i32) -> String {
-            if total >= 64 {
-                let acc: String = fs_string_concat(first, list[0]);
+            if fs_list_needs_rope(total, used + 1) {
+                let acc: String = fs_concat_string_values(first, list[0]);
                 let k: i32 = 1;
                 while k < used {
-                    acc = fs_string_concat(acc, list[k]);
+                    acc = fs_concat_string_values(acc, list[k]);
                     k += 1;
                 }
                 return acc;
@@ -27961,13 +27988,7 @@ pub fn generate_module() -> WatModule {
                 let out_bytes: StringBytes = [0; total];
                 let offset: i32 = fs_regex_string_length(first);
                 fs_string_put_bytes(out_bytes, 0, first);
-                i = 0;
-                while i < used {
-                    let piece: anyref = list[i];
-                    fs_string_put_bytes(out_bytes, offset, piece);
-                    offset += fs_regex_string_length(piece);
-                    i += 1;
-                }
+                fs_join_narrow_parts(out_bytes, offset, list, used);
                 return fs_string_wrap(out_bytes, total, kind == 0);
             }
             let output: anyref = fs_string_alloc(total, 1);
@@ -28000,12 +28021,31 @@ pub fn generate_module() -> WatModule {
                 }
                 return fs_string_concat(first, second);
             }
-            // Only materialize a segment list once two non-empty strings exist.
-            // It remains rooted solely for this call, preserving conversion order
-            // and avoiding repeat ToString calls and repeated concatenation.
+            // Borrow the argument array when every part is an ordinary
+            // nonempty string. Before a user conversion, preserve the
+            // already read prefix independently and resume at that argument.
             let segments: anyref = null;
             let used: i32 = 0;
             let i: i32 = 0;
+            if total != 0 {
+                while i < count {
+                    let raw: anyref = arguments[i];
+                    let n: i32 = 0;
+                    if ref_test!(raw, StaticString) { n = (raw as StaticString).length; }
+                    else if ref_test!(raw, String) { n = (raw as String).length; }
+                    else { break; }
+                    if n == 0 || n > 2147483647 - total { break; }
+                    total += n;
+                    i += 1;
+                }
+                if i == count { return fs_string_concat_list(first, arguments, count, total); }
+                if i != 0 {
+                    let prefix: JSArgs = [null; count];
+                    array_copy(JSArgs, JSArgs, prefix, 0, arguments, 0, i);
+                    segments = prefix;
+                    used = i;
+                }
+            }
             while i < count {
                 let piece: anyref = fs_concat_string(arguments[i]);
                 let length: i32 = fs_regex_string_length(piece);
@@ -33677,7 +33717,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(a, StaticString) {
                     let al: StaticString = a as StaticString;
                     la = al.length;
-                    if la == 0 || la >= 64 { break; }
+                    if la == 0 || la >= 128 { break; }
                     ao = al.offset;
                     if la <= 2 {
                         if la == 1 { prefix = memory::<u16>[ao]; }
@@ -33693,7 +33733,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(a, String) { break; }
                     let at: String = a as String;
                     la = at.length;
-                    if la == 0 || la >= 64 { break; }
+                    if la == 0 || la >= 128 { break; }
                     let ad: anyref = at.data;
                     if !ref_test!(ad, StringBytes) { break; }
                     let bytes: StringBytes = ad as StringBytes;
@@ -33711,7 +33751,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(b, StaticString) {
                     let bl: StaticString = b as StaticString;
                     lb = bl.length;
-                    if lb == 0 || lb >= 64 - la { break; }
+                    if lb == 0 || lb >= 128 - la { break; }
                     bo = bl.offset;
                     let bk: i32 = fs_static_memory_kind(bo, lb);
                     if bk == 2 { break; }
@@ -33720,7 +33760,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(b, String) { break; }
                     let bt: String = b as String;
                     lb = bt.length;
-                    if lb == 0 || lb >= 64 - la { break; }
+                    if lb == 0 || lb >= 128 - la { break; }
                     let bd: anyref = bt.data;
                     if !ref_test!(bd, StringBytes) { break; }
                     bb = bd as StringBytes;
@@ -33736,7 +33776,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(c, String) {
                     let ct: String = c as String;
                     lc = ct.length;
-                    if lc == 0 || lc >= 64 - end { break; }
+                    if lc == 0 || lc >= 128 - end { break; }
                     let cd: anyref = ct.data;
                     if !ref_test!(cd, StringBytes) { break; }
                     let source: StringBytes = cd as StringBytes;
@@ -33748,7 +33788,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(c, StaticString) { break; }
                     let cl: StaticString = c as StaticString;
                     lc = cl.length;
-                    if lc == 0 || lc >= 64 - end { break; }
+                    if lc == 0 || lc >= 128 - end { break; }
                     co = cl.offset;
                     if lc == 1 {
                         suffix = memory::<u16>[co];
@@ -33763,24 +33803,31 @@ pub fn generate_module() -> WatModule {
 
                 let total: i32 = end + lc;
                 let after_d: i32 = 0;
-                let capacity: i32 = total;
                 if count >= 4 {
-                    let di: i32 = fs_short_leaf_info(d, 63 - total);
+                    let di: i32 = fs_short_leaf_info(d, 127 - total);
                     if di < 0 { break; }
                     ascii = ascii & di;
                     total += di & FS_STRING_START;
                     if count == 5 {
-                        let ei: i32 = fs_short_leaf_info(e, 63 - total);
+                        let ei: i32 = fs_short_leaf_info(e, 127 - total);
                         if ei < 0 { break; }
                         ascii = ascii & ei;
                         after_d = total;
                         total += ei & FS_STRING_START;
                     }
-                    capacity = 64;
-                } else if !ref_test!(ab, null) && total >= 12 {
-                    capacity = 64;
-                } else if lc <= 4 || !ref_test!(ab, null) {
-                    capacity = (total + 7) & -8;
+                }
+
+                // Preserve tail coalescing for tiny appends to an
+                // established prefix, instead of re-copying it each time.
+                if total >= 64 && total - la < 16 { break; }
+                // Keep spare bytes for short accumulators only.
+                let capacity: i32 = total;
+                if total < 64 {
+                    if count >= 4 || (!ref_test!(ab, null) && total >= 12) {
+                        capacity = 64;
+                    } else if lc <= 4 || !ref_test!(ab, null) {
+                        capacity = (total + 7) & -8;
+                    }
                 }
 
                 let out: StringBytes = [0; capacity];
@@ -33807,7 +33854,7 @@ pub fn generate_module() -> WatModule {
 
         // Cold general path for 3..5-part string chains: converts non-string
         // operands in left-to-right order, handles ropes, wide strings, rope
-        // tail coalescing, and fresh `< 64` flat allocations.
+        // tail coalescing, and bounded flat allocations.
         fn fs_string_concat_parts_slow(a: anyref, b: anyref, c: anyref, d: anyref, e: anyref, count: i32) -> String {
             // Part a: convert & classify in one pass.
             let a_is_string: i32 = ref_test!(a, String);
@@ -34102,9 +34149,9 @@ pub fn generate_module() -> WatModule {
             // Unified narrow flat write path: either append in place into an
             // owned `a` (`FS_STRING_OWNER`, re-reading `a.info` after all
             // conversions in case a user `toString` aliased `a`), or allocate
-            // a single flat `StringBytes` for `< 64` runs (with 64 B owner
-            // slack for accumulator chains / 4..5-part HTML prefixes, while
-            // keeping StaticString-led 3-part Splay payloads exact).
+            // a single flat buffer. Only short outputs keep spare capacity.
+            // Larger accumulated prefixes stay on the coalescing rope path.
+            let small: i32 = total < 128 && (total < 64 || rest >= 16);
             let write_out: Nullable<StringBytes> = null;
             let write_info: i32 = 0;
             let write_a: i32 = 0;
@@ -34123,15 +34170,17 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                 }
-                if ref_test!(write_out, null) && total < 64 && a_depth == 0 && a_kind < 2 {
+                if ref_test!(write_out, null) && small && a_depth == 0 && a_kind < 2 {
                     let capacity: i32 = total;
                     let info: i32 = 0;
-                    if count >= 4 || (a_is_string && total >= 12) {
-                        capacity = 64;
-                        info = FS_STRING_OWNER;
-                    } else if (last <= 4 || a_is_string) && (total & 7) != 0 {
-                        capacity = (total + 7) & -8;
-                        info = FS_STRING_OWNER;
+                    if total < 64 {
+                        if count >= 4 || (a_is_string && total >= 12) {
+                            capacity = 64;
+                            info = FS_STRING_OWNER;
+                        } else if (last <= 4 || a_is_string) && (total & 7) != 0 {
+                            capacity = (total + 7) & -8;
+                            info = FS_STRING_OWNER;
+                        }
                     }
                     if kind == 0 { info = info | FS_STRING_ASCII; }
                     let fresh: StringBytes = [0; capacity];
@@ -34165,11 +34214,11 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
-            // Wide flat `< 64`.
-            if total < 64 && a_depth == 0 && !rest_rope {
+            // The same flat bound for wide operands.
+            if small && a_depth == 0 && !rest_rope {
                 let capacity: i32 = total;
                 let info: i32 = 0;
-                if (last <= 4 || count >= 4) && (total & 3) != 0 {
+                if total < 64 && (last <= 4 || count >= 4) && (total & 3) != 0 {
                     capacity = (total + 3) & -4;
                     info = FS_STRING_OWNER;
                 }
