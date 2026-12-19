@@ -384,8 +384,8 @@ pub fn generate_module() -> WatModule {
             sym_entries: mut SymPropertyEntriesArray,
             sym_size: mut i32,
             // Kept separate from ordinary property/name/symbol entries. This
-            // cold auxiliary record is created only when a map needs uncommon
-            // string storage or a private field.
+            // cold auxiliary record holds private brands once a map needs
+            // its second brand or another kind of cold state.
             private_brands: mut PrivateBrandArray,
             // Open-addressing index of `entries` by name hash (position + 1;
             // 0 is empty), built once a map has 8 dynamic names and dropped
@@ -461,7 +461,8 @@ pub fn generate_module() -> WatModule {
             key_filter: mut i32,
             entries: mut PropertyEntriesArray,
             size: mut i32,
-            // null, an Interner, or a WeakTable without other cold state.
+            // A lone WeakTable or PrivateBrandRecord fits here directly.
+            // An Interner owns both when cold state needs to coexist.
             interner: mut anyref,
             identity: mut i32,
             shape: mut Nullable<PropertyShape>,
@@ -623,7 +624,8 @@ pub fn generate_module() -> WatModule {
             key_filter: mut i32,
             entries: mut PropertyEntriesArray,
             size: mut i32,
-            // null, an Interner, or a WeakTable without other cold state.
+            // A lone WeakTable or PrivateBrandRecord fits here directly.
+            // An Interner owns both when cold state needs to coexist.
             interner: mut anyref,
             identity: mut i32,
             shape: mut Nullable<PropertyShape>,
@@ -37914,10 +37916,14 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_private_brand(map: PropertyMap, environment: PrivateEnvironment, is_static: i32) -> Nullable<PrivateBrandRecord> {
-            let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
-            if ref_test!(cold_interner_state, null) { return null; }
-            let interner: Interner = cold_interner_state as Interner;
-            let brands: PrivateBrandArray = interner.private_brands;
+            let state: anyref = map.interner;
+            if ref_test!(state, PrivateBrandRecord) {
+                let first: PrivateBrandRecord = state as PrivateBrandRecord;
+                if first.environment == environment && first.is_static == is_static { return first; }
+                return null;
+            }
+            if !ref_test!(state, Interner) { return null; }
+            let brands: PrivateBrandArray = (state as Interner).private_brands;
             let mut index: i32 = 0;
             while index < len!(brands) {
                 if ref_test!(brands[index], null) { return null; }
@@ -37937,7 +37943,6 @@ pub fn generate_module() -> WatModule {
             let maybe_map: Nullable<PropertyMap> = fs_ensure_propertymap(target);
             if ref_test!(maybe_map, null) { fs_private_type_error(); }
             let map: PropertyMap = maybe_map as PropertyMap;
-            let interner: Interner = fs_ensure_interner(map);
             let brand: Nullable<PrivateBrandRecord> = fs_private_brand(map, environment, is_static);
             if !ref_test!(brand, null) { return brand as PrivateBrandRecord; }
             let mut slot_count: i32 = environment.instance_slot_count;
@@ -37945,6 +37950,11 @@ pub fn generate_module() -> WatModule {
             let values: PrivateValues = [null; slot_count];
             let states: I32Array = [0; slot_count];
             let created: PrivateBrandRecord = PrivateBrandRecord { environment: environment, is_static: is_static, values: values, states: states };
+            if ref_test!(map.interner, null) {
+                map.interner = created;
+                return created;
+            }
+            let interner: Interner = fs_ensure_interner(map);
             let mut brands: PrivateBrandArray = interner.private_brands;
             let capacity: i32 = len!(brands);
             let mut size: i32 = 0;
@@ -38148,14 +38158,13 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
-        // An object's table, found without materializing any property map.
-        // `interner` is null, a WeakTable alone, or the ordinary cold state.
-        // The two Object/PropertyMap layouts stay identical and do not grow.
+        // A lone weak table or private brand owns no interned names.
+        // Preserve the record itself on promotion, including a partially
+        // initialized private brand if a field initializer adds a symbol.
         fn fs_map_interner(map: PropertyMap) -> Nullable<Interner> {
             let state: anyref = map.interner;
-            if ref_test!(state, null) { return null; }
-            if ref_test!(state, WeakTable) { return null; }
-            return state as Interner;
+            if ref_test!(state, Interner) { return state as Interner; }
+            return null;
         }
 
         fn fs_ensure_interner(map: PropertyMap) -> Interner {
@@ -38163,6 +38172,11 @@ pub fn generate_module() -> WatModule {
             if ref_test!(state, Interner) { return state as Interner; }
             let cold: Interner = create_interner();
             if ref_test!(state, WeakTable) { cold.weak = state as WeakTable; }
+            if ref_test!(state, PrivateBrandRecord) {
+                let brands: PrivateBrandArray = [null; 2];
+                brands[0] = state as PrivateBrandRecord;
+                cold.private_brands = brands;
+            }
             map.interner = cold;
             return cold;
         }
@@ -38171,7 +38185,8 @@ pub fn generate_module() -> WatModule {
             let state: anyref = map.interner;
             if ref_test!(state, null) { return null; }
             if ref_test!(state, WeakTable) { return state as WeakTable; }
-            return (state as Interner).weak;
+            if ref_test!(state, Interner) { return (state as Interner).weak; }
+            return null;
         }
 
         // The key's existing property map; it never materializes one, so
@@ -38227,7 +38242,10 @@ pub fn generate_module() -> WatModule {
             let map: PropertyMap = fs_ensure_propertymap(key) as PropertyMap;
             let state: anyref = map.interner;
             if ref_test!(state, null) { map.interner = table; }
-            else { (state as Interner).weak = table; }
+            else {
+                let cold: Interner = fs_ensure_interner(map);
+                cold.weak = table;
+            }
             return table;
         }
 
@@ -39558,6 +39576,11 @@ pub fn generate_module() -> WatModule {
         fn fs_first_instance_brand(target: anyref, environment: PrivateEnvironment) -> Nullable<PrivateBrandRecord> {
             if !ref_test!(target, Object) || environment.static_slot_count != 0 { return null; }
             let state: anyref = (target as Object).interner;
+            if ref_test!(state, PrivateBrandRecord) {
+                let direct: PrivateBrandRecord = state as PrivateBrandRecord;
+                if direct.environment != environment || direct.is_static != 0 { return null; }
+                return direct;
+            }
             if !ref_test!(state, Interner) { return null; }
             let brands: PrivateBrandArray = (state as Interner).private_brands;
             if len!(brands) == 0 || ref_test!(brands[0], null) { return null; }
