@@ -68,3 +68,32 @@ calls it directly. `loose_equal` gets a front path for nullish operands,
 identical non-Number references, Number pairs, Object pairs and string pairs.
 Host HTMLDDA checks are prepended at the entry, ahead of this path, and a
 nullish operand against a Function still goes to the portable body.
+
+## Stable reads in linked units
+
+An eager ES module can keep a top-level `var` value after its one direct
+initializer runs. This requires a single, unshadowed declaration with no
+subsequent assignments, no direct eval, and a simple identifier. A loop
+can initialize a `var` repeatedly without a write reference in the
+resolver, so only declarations directly in the module body qualify.
+
+The binding stays in its scope for exports and reflection. An early read
+of a hoisted binding returns `undefined`, including from a function called
+by the initializer. Linked code represents this value with the same null
+reference that signifies an empty cache. The next read therefore looks up
+the binding again. Unit GC can clear the cache at any time. The cache is a
+single reference per eligible name per unit instance. A reference to an
+object retains its identity and observes mutations to that object.
+
+Linked code inlines up to 128 constant read checks per unit. The generated
+code uses the unit's relocated cell address on a miss and falls back to
+the original read helper. Whole-program code keeps its own initialization
+marker and does not apply the linked `var` rule.
+
+For the 12-card linked renderer the combined changes reduced instructions
+from 1,247,205 to 1,166,525 and cycles from 341,230 to 324,693 per render.
+GC allocation remained 74,403 bytes. These are medians of 11 alternating
+pairs on CPU 7, using the difference between 2,000 and 16,000 iterations.
+A separate split VM run with one worker and 16 connections took 1,410,459
+instructions per request, down from 1,487,392. The median of 18 loopback
+samples per configuration was 11,523 versus 10,934 requests/s.

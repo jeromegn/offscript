@@ -157,3 +157,34 @@ if (appendIfString("abc", "def") !== "abcdef" || appendIfString(2, "x") !== "2x"
   throw Error("guarded append");
 
 console.log(out.join("\n"));
+
+// A var can be observed both before and inside its initializer. A cached
+// lookup may keep the object only after the initializer has returned.
+function readHoisted() { return hoisted; }
+if (readHoisted() !== undefined) throw Error("var before declaration");
+var hoisted = { prior: readHoisted(), count: 1 };
+if (readHoisted() !== hoisted || hoisted.prior !== undefined)
+  throw Error("var during initialization");
+hoisted.count++;
+if (readHoisted().count !== 2) throw Error("var object identity");
+
+// These bindings can change even without an explicit assignment expression.
+function readLoopValue() { return loopValue; }
+for (let i = 0; i < 4; ++i) {
+  var loopValue = i + 1;
+  if (readLoopValue() !== i + 1) throw Error("var in a loop");
+}
+function readRepeat() { return repeated; }
+var repeated = 1;
+if (readRepeat() !== 1) throw Error("first declaration");
+var repeated = 2;
+if (readRepeat() !== 2) throw Error("second declaration");
+function readIterated() { return iterated; }
+for (var iterated of [1, 2, 3]) {
+  if (readIterated() !== iterated) throw Error("var iteration");
+}
+function readShadowed() { return shadowedVar; }
+function makeReader(shadowedVar) { return () => shadowedVar; }
+var shadowedVar = 5;
+if (readShadowed() !== 5 || makeReader(7)() !== 7 || makeReader(9)() !== 9)
+  throw Error("var in different scopes");

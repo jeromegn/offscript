@@ -547,6 +547,7 @@ fn with_module_in<T>(
     } else {
         let scoping = checked.semantic.scoping();
         let names = name_counts(&catalog);
+        let mut constants = constant_symbols(&catalog, scoping, &names);
         if lazy.is_none() {
             let mut writes = PrivateWrites::default();
             writes.visit_program(&parsed.program);
@@ -558,11 +559,26 @@ fn with_module_in<T>(
                     let Some(symbol) = id.symbol_id.get() else { continue; };
                     let binding = &catalog.bindings[symbol.index()];
                     let name = id.name.as_str();
-                    if binding.scope == 0 && names[&binding.name] == 1
-                        && scoping.symbol_redeclarations(symbol).is_empty()
-                        && !parsed.module_record.local_export_entries.iter().any(|entry|
+                    if binding.scope != 0 || names[&binding.name] != 1
+                        || !scoping.symbol_redeclarations(symbol).is_empty()
+                    {
+                        continue;
+                    }
+                    // Only a direct declaration here runs exactly once. A
+                    // hoisted var may be read before (or during) its
+                    // initializer. In an eager linked unit that undefined
+                    // value is the cache miss marker, so no early read can
+                    // stick. Whole programs use a different marker.
+                    if !scoping.symbol_is_mutated(symbol) {
+                        if namespace.is_none() && decl.kind == VariableDeclarationKind::Var
+                            && declarator.init.is_some()
+                        {
+                            constants.push(symbol.index() as u32);
+                        }
+                        continue;
+                    }
+                    if !parsed.module_record.local_export_entries.iter().any(|entry|
                             matches!(&entry.local_name, ExportLocalName::Name(n) if n.name.as_str() == name))
-                        && scoping.symbol_is_mutated(symbol)
                         && scoping.get_resolved_reference_ids(symbol).iter().all(|r|
                             !scoping.get_reference(*r).is_write() || writes.0.contains(r))
                     {
@@ -571,7 +587,7 @@ fn with_module_in<T>(
                 }
             }
         }
-        constant_symbols(&catalog, scoping, &names)
+        constants
     };
     // Prepare interpreter recipes against the original module grammar and
     // scopes, before the wrapper takes ownership of its declarations.

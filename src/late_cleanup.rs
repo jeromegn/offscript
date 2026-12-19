@@ -820,6 +820,8 @@ const MEGA_FUNC_MIN_INSNS: usize = 1200;
 const MAX_MEGA_FUNC_FLAT_GUARDS: usize = 160;
 const MAX_MODULE_MEGA_FLAT_GUARDS: usize = 360;
 const MAX_INLINE_ESM_READS: usize = 4096;
+// Linked units are compiled and cached separately. Bound growth per unit.
+const MAX_UNIT_ESM_READS: usize = 128;
 const GUARD_BOOL: &str = "$fs_guard_bool";
 const GUARD_TMP: &str = "$fs_guard_tmp";
 const GUARD_LIT: &str = "$fs_guard_lit";
@@ -1273,13 +1275,12 @@ impl GuardContext<'_, '_, '_> {
                             continue;
                         }
                     }
-                    _ if !self.linked
-                        && !self.is_esm_top_fn
-                        && self.budget.esm_read_sites < MAX_INLINE_ESM_READS
+                    _ if !self.is_esm_top_fn
+                        && self.budget.esm_read_sites < (if self.linked { MAX_UNIT_ESM_READS } else { MAX_INLINE_ESM_READS })
                         && callee.starts_with(crate::module_sites::CONSTANT_PREFIX)
                         && out.len() >= 3
                         && matches!(out[out.len() - 2], W::I32Const(_) | W::GlobalGet(_))
-                        && matches!(out[out.len() - 1], W::I32Const(_)) =>
+                        && matches!(out[out.len() - 1], W::I32Const(_) | W::GlobalGet(_)) =>
                     {
                         let sc_len = match &out[..out.len() - 2] {
                             [.., W::LocalGet(_) | W::GlobalGet(_)] => Some(1),
@@ -1290,12 +1291,13 @@ impl GuardContext<'_, '_, '_> {
                         if let Some(sc_len) = sc_len
                             && self.operands.globals.contains_key(val_global.as_str())
                         {
-                            let Some(W::I32Const(cell)) = out.pop() else { unreachable!() };
-                            let key_wat = match out.pop().unwrap() {
+                            let address = |op: W| match op {
                                 W::I32Const(k) => format!("i32.const {k}"),
                                 W::GlobalGet(g) => format!("global.get {g}"),
                                 _ => unreachable!(),
                             };
+                            let cell_wat = address(out.pop().unwrap());
+                            let key_wat = address(out.pop().unwrap());
                             let sc_ops: Vec<W> = out.drain(out.len() - sc_len..).collect();
                             let sc_wat = sc_ops
                                 .into_iter()
@@ -1311,14 +1313,22 @@ impl GuardContext<'_, '_, '_> {
                             self.budget.esm_read_sites += 1;
                             self.gid += 1;
                             let gid = self.gid;
-                            let sentinel = crate::module_sites::UNINIT_SENTINEL;
+                            // Match module_sites::constant_entry. Unit GC
+                            // clears the cached reference to null. A whole
+                            // program can cache undefined as well.
+                            let hit = if self.linked {
+                                format!("global.get {val_global} br_on_non_null $fs_mc_{gid}")
+                            } else {
+                                let sentinel = crate::module_sites::UNINIT_SENTINEL;
+                                format!("global.get {val_global}
+                                         br_on_cast_fail $fs_mc_{gid} anyref (ref i31)
+                                         i31.get_u i32.const {sentinel} i32.ne
+                                         if global.get {val_global} br $fs_mc_{gid} end")
+                            };
                             out.push(W::Identifier(crate::allocator::flat_body(&format!(
                                 "block $fs_mc_{gid} (result anyref)
-                                   global.get {val_global}
-                                   br_on_cast_fail $fs_mc_{gid} anyref (ref i31)
-                                   i31.get_u i32.const {sentinel} i32.ne
-                                   if global.get {val_global} br $fs_mc_{gid} end
-                                   {sc_wat} {key_wat} i32.const {cell} call {callee}
+                                   {hit}
+                                   {sc_wat} {key_wat} {cell_wat} call {callee}
                                  end"
                             ))));
                             self.count += 1;
