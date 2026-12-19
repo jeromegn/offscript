@@ -198,6 +198,8 @@ fn vector_helper_function(name: &str) -> WatFunction {
     vector
 }
 
+const MAX_VARIADIC_INSNS: usize = 600;
+
 fn body_insn_count(list: &[W]) -> usize {
     list.iter()
         .map(|w| {
@@ -527,19 +529,123 @@ fn elide_arguments_object(
         }
     }
 
-    fn materialize_args(args_local: &str, param: &str, u_flag: i32) -> Vec<W> {
+    struct Plan {
+        snapshot: Vec<W>,
+        mentions: std::collections::HashMap<tarnik_ast::Name, usize>,
+    }
+
+    // A fast slice skips two argument temporaries. Require each to have
+    // exactly its matched store and read, including across nested blocks.
+    fn count_mentions(list: &[W], counts: &mut std::collections::HashMap<tarnik_ast::Name, usize>) {
+        for op in list {
+            match op {
+                W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) => {
+                    *counts.entry(n.clone()).or_default() += 1;
+                }
+                W::Identifier(text) => {
+                    for name in raw_tokens(text).filter(|t| t.starts_with('$')) {
+                        counts.insert(name.into(), 3);
+                    }
+                }
+                _ => {}
+            }
+            for nested in tarnik_ast::rewrite::nested_lists(op) {
+                count_mentions(&nested.borrow(), counts);
+            }
+        }
+    }
+
+    fn constant_count(global: &str) -> Option<i32> {
+        let n = crate::spec_inline::parse_const_number(global)?;
+        (n >= 0.0 && n == n as i32 as f64).then_some(n as i32)
+    }
+
+    // The caller already supplied an exact count. A fresh arguments object
+    // has precisely that length. Once exposed, replay the original read and
+    // comparison, including any getters and numeric conversions.
+    fn compare_count(
+        tail: &[W],
+        args_local: &str,
+        param: &str,
+        escaped: bool,
+        read: &[W],
+        plan: &Plan,
+    ) -> Option<(usize, Vec<W>)> {
+        let [W::GlobalGet(literal), W::Call(compare), ..] = tail else { return None };
+        let bound = constant_count(literal)?;
+        let op = match compare.as_str() {
+            "$greater_than" => W::I32GtU,
+            "$greater_than_or_equal" => W::I32GeU,
+            "$less_than" => W::I32LtU,
+            "$less_than_or_equal" => W::I32LeU,
+            "$strict_equal" | "$loose_equal" => W::I32Eq,
+            "$strict_not_equal" | "$loose_not_equal" => W::I32Ne,
+            _ => return None,
+        };
+        let mut code = vec![W::local_get(param), W::ArrayLen, W::i32_const(bound), op];
+        if escaped {
+            code.push(W::local_set(IDX_I32));
+            let mut slow = vec![W::local_get(args_local)];
+            slow.extend_from_slice(read);
+            slow.extend_from_slice(&tail[..2]);
+            slow.extend([W::I31GetU, W::local_set(IDX_I32)]);
+            code = vec![
+                W::local_get(args_local), W::ref_test(T::NullRef),
+                W::r#if(code, Some(slow)), W::local_get(IDX_I32),
+            ];
+        }
+        // A branch consumes the canonical i32 directly. Otherwise preserve
+        // the exact i31 boolean, including a logical expression's value.
+        let consumed = match &tail[2..] {
+            [W::Call(c), ..] if c == "$cast_ref_to_i32_bool" => 3,
+            [W::LocalSet(a), W::LocalGet(b), W::Call(c), ..]
+                if a == b && plan.mentions.get(a) == Some(&2) && c == "$cast_ref_to_i32_bool" => 5,
+            _ => {
+                code.push(W::RefI31);
+                2
+            }
+        };
+        Some((consumed, code))
+    }
+
+    // The method and its receiver were evaluated before the arguments.
+    // Only a live Function.prototype.call + Array.prototype.slice pair in
+    // the current realm may consume the caller's slots directly. In every
+    // other case materialize once and keep the original call intact.
+    fn forward_slice(site: &[W], args_local: &str, param: &str, plan: &Plan) -> Option<Vec<W>> {
+        let [_, W::LocalSet(a), W::GlobalGet(literal), W::LocalSet(b),
+             W::LocalGet(method), W::LocalGet(target), W::LocalGet(arg0), W::LocalGet(arg1),
+             W::I32Const(0), W::I32Const(5), cell, W::Call(call), ..] = site else { return None };
+        if call != "$fs_call_own_query_at" || cell.data_identity().is_none()
+            || a != arg0 || b != arg1 || a == b || plan.mentions.get(a) != Some(&2)
+            || plan.mentions.get(b) != Some(&2)
+        {
+            return None;
+        }
+        let start = constant_count(literal)?;
+        let mut slow = materialize_args(args_local, param, plan);
+        slow.extend_from_slice(&site[..12]);
+        slow.push(W::local_set(VAL_ANY));
+        Some(vec![
+            W::local_get(args_local), W::ref_test(T::NullRef),
+            W::local_get(method), W::local_get(target), W::i32_const(0),
+            W::call("$fs_can_forward_slice"), W::I32And,
+            W::r#if(vec![
+                W::local_get(param), W::i32_const(start), W::call("$get_arguments_rest"),
+                W::local_set(VAL_ANY),
+            ], Some(slow)),
+            W::local_get(VAL_ANY),
+        ])
+    }
+
+    fn materialize_args(args_local: &str, param: &str, plan: &Plan) -> Vec<W> {
+        let mut create = vec![W::local_get(param)];
+        create.extend_from_slice(&plan.snapshot);
+        create.push(W::local_set(args_local));
         vec![
             W::local_get(args_local),
             W::ref_test(T::NullRef),
-            W::r#if(
-                vec![
-                    W::local_get(param),
-                    W::i32_const(u_flag),
-                    W::call("$fs_arguments_object"),
-                    W::local_set(args_local),
-                ],
-                None,
-            ),
+            W::r#if(create, None),
         ]
     }
 
@@ -574,7 +680,7 @@ fn elide_arguments_object(
         list: &mut Vec<W>,
         args_local: &str,
         param: &str,
-        u_flag: i32,
+        plan: &Plan,
         has_index_reads: bool,
         length_offsets: &std::collections::BTreeSet<i32>,
     ) {
@@ -586,7 +692,7 @@ fn elide_arguments_object(
                         &mut instructions.borrow_mut(),
                         args_local,
                         param,
-                        u_flag,
+                        plan,
                         has_index_reads,
                         length_offsets,
                     );
@@ -597,7 +703,7 @@ fn elide_arguments_object(
                         &mut then.borrow_mut(),
                         args_local,
                         param,
-                        u_flag,
+                        plan,
                         has_index_reads,
                         length_offsets,
                     );
@@ -606,7 +712,7 @@ fn elide_arguments_object(
                             &mut arm.borrow_mut(),
                             args_local,
                             param,
-                            u_flag,
+                            plan,
                             has_index_reads,
                             length_offsets,
                         );
@@ -618,7 +724,7 @@ fn elide_arguments_object(
                         &mut try_block.borrow_mut(),
                         args_local,
                         param,
-                        u_flag,
+                        plan,
                         has_index_reads,
                         length_offsets,
                     );
@@ -627,7 +733,7 @@ fn elide_arguments_object(
                             &mut arm.borrow_mut(),
                             args_local,
                             param,
-                            u_flag,
+                            plan,
                             has_index_reads,
                             length_offsets,
                         );
@@ -637,7 +743,7 @@ fn elide_arguments_object(
                             &mut arm.borrow_mut(),
                             args_local,
                             param,
-                            u_flag,
+                            plan,
                             has_index_reads,
                             length_offsets,
                         );
@@ -646,6 +752,14 @@ fn elide_arguments_object(
                 }
                 W::LocalGet(n) if n == args_local => {
                     if let Some((end, split, orig_tail)) = match_length_use(list, i, length_offsets) {
+                        if !split && let Some((consumed, repl)) = compare_count(
+                            &list[end..], args_local, param, has_index_reads, &orig_tail, plan,
+                        ) {
+                            let added = repl.len();
+                            list.splice(i..end + consumed, repl);
+                            i += added;
+                            continue;
+                        }
                         let repl = if !has_index_reads {
                             if split {
                                 vec![
@@ -712,7 +826,7 @@ fn elide_arguments_object(
                             &mut index_expr,
                             args_local,
                             param,
-                            u_flag,
+                            plan,
                             has_index_reads,
                             length_offsets,
                         );
@@ -752,7 +866,7 @@ fn elide_arguments_object(
                                 } else {
                                     fast.push(W::local_set(VAL_ANY));
                                 }
-                                let mut slow = materialize_args(args_local, param, u_flag);
+                                let mut slow = materialize_args(args_local, param, plan);
                                 slow.extend([
                                     W::local_get(args_local),
                                     W::local_get(IDX_F64),
@@ -797,7 +911,7 @@ fn elide_arguments_object(
                                 } else {
                                     fast.push(W::local_set(VAL_ANY));
                                 }
-                                let mut slow = materialize_args(args_local, param, u_flag);
+                                let mut slow = materialize_args(args_local, param, plan);
                                 slow.extend([
                                     W::local_get(args_local),
                                     W::local_get(KEY_ANY),
@@ -823,9 +937,13 @@ fn elide_arguments_object(
                         let added = repl.len();
                         list.splice(i..end, repl);
                         i += added;
+                    } else if let Some(repl) = forward_slice(&list[i..], args_local, param, plan) {
+                        let added = repl.len();
+                        list.splice(i..i + 12, repl);
+                        i += added;
                     } else {
                         // Any other use: the object, created on first use.
-                        let mut repl = materialize_args(args_local, param, u_flag);
+                        let mut repl = materialize_args(args_local, param, plan);
                         repl.push(W::local_get(args_local));
                         let added = repl.len();
                         list.splice(i..i + 1, repl);
@@ -910,6 +1028,28 @@ fn elide_arguments_object(
         // With conditional escapes, `.length` reads must also check whether
         // the object exists (the guarded form of the index reads).
         let has_index_reads = scan.has_numeric || scan.has_key || scan.escapes > 0;
+        // A constant unmapped flag proves this helper needs only the realm's
+        // poison accessor. Exposing that fact before the call-graph pass lets
+        // both entries, and their guarded callers, skip the closure protocol.
+        let snapshot = if u_flag == 1 && base.is_none()
+            && module.get_function("fs_arguments_snapshot").is_some()
+        {
+            vec![
+                W::i32_const(1),
+                W::global_get("$fs_throw_type_error_function"),
+                W::call("$fs_arguments_snapshot"),
+            ]
+        } else {
+            vec![W::i32_const(u_flag), W::call("$fs_arguments_object")]
+        };
+        let mut plan = Plan { snapshot, mentions: Default::default() };
+        if base.is_none() && (1..=4).contains(&scan.escapes)
+            && body_insn_count(&func.body.borrow()) <= MAX_VARIADIC_INSNS
+            && module.get_function("fs_can_forward_slice").is_some()
+            && module.get_function("get_arguments_rest").is_some()
+        {
+            count_mentions(&func.body.borrow(), &mut plan.mentions);
+        }
         let func = module.get_function_mut(entry).unwrap();
         if scan.has_numeric {
             func.add_local_exact(IDX_F64, T::F64);
@@ -930,7 +1070,7 @@ fn elide_arguments_object(
             &mut body,
             &args_local,
             &param,
-            u_flag,
+            &plan,
             has_index_reads,
             &length_offsets,
         );
@@ -1180,7 +1320,7 @@ fn specialize_variadic_js(
             continue;
         }
         let body_ref = original.body.borrow();
-        if body_insn_count(&body_ref) > 600 {
+        if body_insn_count(&body_ref) > MAX_VARIADIC_INSNS {
             continue;
         }
         let mut scalar = original.clone();

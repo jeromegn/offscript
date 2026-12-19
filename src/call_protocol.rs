@@ -270,7 +270,13 @@ impl Graph {
                 // back before it re-enters (`leave_before_returns`), so the
                 // body still counts one level per protocol call. A plain
                 // self `call` would count one the protocol does not.
-                if callee == caller && !calls_self(&functions[caller].body.borrow(), &format!("${}", functions[caller].name)) {
+                // A variadic scalar body may tail-transfer to its own vector
+                // entry for a wider argument list. Both entries are counted
+                // together. The scalar entry returns its level before the
+                // vector entry takes it. Keep the edge for all effect analyses.
+                let same_entry = callee == caller || functions[caller].name
+                    .strip_prefix("fs_scalar_body_") == Some(functions[callee].name.as_str());
+                if same_entry && !calls_self(&functions[caller].body.borrow(), &format!("${}", functions[callee].name)) {
                     continue;
                 }
                 direct[callee] = true;
@@ -4040,6 +4046,28 @@ mod tests {
         assert_eq!(count, 1);
         assert!(module.get_function("construct_first").is_some());
         assert!(module.get_function("construct_second").is_some());
+    }
+
+    #[test]
+    fn scalar_to_vector_self_tail_keeps_effects_without_a_second_budget_level() {
+        let mut module = WatModule::new();
+        for (name, body) in [
+            ("wide", vec![W::global_get("$current_function"), W::Drop]),
+            ("fs_scalar_body_wide", vec![W::return_call("$wide")]),
+            ("ordinary", vec![W::Nop]),
+            ("fs_scalar_body_ordinary", vec![W::call("$ordinary")]),
+            ("different", vec![W::Nop]),
+            ("fs_scalar_body_other", vec![W::return_call("$different")]),
+        ] {
+            let mut function = tarnik_ast::WatFunction::new(name);
+            function.set_body(body);
+            module.add_function(function);
+        }
+        let graph = Graph::new(&module, &BTreeSet::new(), None, false);
+        assert!(!graph.called("wide"));
+        assert!(graph.observes("fs_scalar_body_wide"));
+        assert!(graph.called("ordinary"));
+        assert!(graph.called("different"));
     }
 
     #[test]
