@@ -67,7 +67,6 @@ let classes;
 // `VmRequest` instances when passed to `Request` or `fetch`.
 let vmStash=false, vmUnwrap, vmTextual;
 const EMPTY_HDRS=[], TEXT_HDRS=['content-type','text/plain;charset=UTF-8'], JSON_HDRS=['content-type','application/json'], HTML_HDRS=['content-type','text/html; charset=UTF-8'];
-const vmOut=[200,EMPTY_HDRS,''];
 const EMPTY_REQ_INIT=create(null);EMPTY_REQ_INIT.present=false;
 
 function initialize(){
@@ -635,8 +634,10 @@ function consumeKnownText(s){
 // as text() would and return that text; undefined when it must be read.
 // Phase 2 (once, at `$init`): enable string-stream stashing and optional
 // `[unwrapVmRequest, textual]` hooks. Phase 3: single-call fused egress into
-// `vmOut = [status, headerList, textOrNullOrUndefined]` (`null` = byte stream,
+// `[status, headerList, textOrNullOrUndefined]` (`null` = byte stream,
 // `undefined` = async `res.text()` fallback).
+// Keep the result local to the turn. A shared result array would keep
+// the last response and every child of its rope live through minor GC.
 function vmEgress(v,phase){
  if(phase===2){
   vmStash=true;
@@ -648,16 +649,14 @@ function vmEgress(v,phase){
  if(s===undefined||s.kind!==1)return undefined;
  if(phase===3){
   const status=s.status,list=responseHeaderList(s);
-  vmOut[0]=status;vmOut[1]=list;
-  if(status===204||status===304){vmOut[2]='';return vmOut}
+  if(status===204||status===304)return [status,list,''];
   let ct=null;
   const hlen=list.length;
   if(hlen===2){if(list[0]==='content-type')ct=list[1]}
   else if(hlen===4){if(list[0]==='content-type')ct=list[1];else if(list[2]==='content-type')ct=list[3]}
   else{for(let i=0;i<hlen;i+=2){if(list[i]==='content-type'){ct=list[i+1];break}}}
-  if(ct===null||!vmTextual(ct)){vmOut[2]=null;return vmOut}
-  vmOut[2]=consumeKnownText(s);
-  return vmOut;
+  if(ct===null||!vmTextual(ct))return [status,list,null];
+  return [status,list,consumeKnownText(s)];
  }
  if(phase===0)return [s.status,responseHeaderList(s)];
  return consumeKnownText(s);

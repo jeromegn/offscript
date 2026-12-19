@@ -183,7 +183,7 @@ pub struct JsRequestBridge {
     str_code: wasmtime::TypedFunc<(Option<Rooted<AnyRef>>, i32), i32>,
     bulk: Option<BulkStrings>,
     views: Option<ByteViews>,
-    /// Auto-detected support for `OP_FAST_TAG` / `FAST_OUT` in `VM_HTTP_EPILOGUE`
+    /// Auto-detected support for `OP_FAST_TAG` and the response tuple in `VM_HTTP_EPILOGUE`
     /// (`None` until first `\0FSQ` turn; `Some(false)` for pre-Lane-3 `.cwasm`s).
     fast_epilogue: Cell<Option<bool>>,
     deferred: RefCell<Option<DeferredFast>>,

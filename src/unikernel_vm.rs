@@ -806,7 +806,6 @@ if (__offscript_vm_handler) (function() {
   }
 
   const METHODS = [null, "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"];
-  const FAST_OUT = [200, null, ""];
   const TEXT_PLAIN_HDRS = ["content-type", "text/plain;charset=UTF-8"];
 
   // Zero-rope fast request parser for binary `\0FSQ` ingress (`op >= 0x01000000`):
@@ -864,23 +863,22 @@ if (__offscript_vm_handler) (function() {
     return new RequestCtor(url, init);
   }
 
-  // Zero-rope fast response serializer returning `[status, headersList, bodyStr]`
-  // (reusing `FAST_OUT`), `PENDING`, or `BYTES + head`, with 0 JS string concatenation.
+  // Fast response serializer returning `[status, headersList, bodyStr]`,
+  // `PENDING`, or `BYTES + head`. A shared output would pin the previous
+  // headers and body graph until another request overwrote them.
   function serializeFast(res, drained) {
     const eg = vmEgress === undefined ? undefined : vmEgress(res, 3);
     if (eg !== undefined) {
       const status = eg[0], list = eg[1], bodyOrFlag = eg[2];
       if (typeof bodyOrFlag === "string") {
         if (!drained) drain();
-        FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = bodyOrFlag;
-        return FAST_OUT;
+        return [status, list, bodyOrFlag];
       }
       if (bodyOrFlag === null) {
         const body = res.body;
         if (!drained) drain();
         if (body === null) {
-          FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = "";
-          return FAST_OUT;
+          return [status, list, ""];
         }
         let head = (status === 200 ? "200\n" : status + "\n");
         for (let i = 0; i < list.length; i += 2) head += list[i] + "\t" + list[i + 1] + "\n";
@@ -898,14 +896,12 @@ if (__offscript_vm_handler) (function() {
       }
       if (!drained) drain();
       if (st === 2) throw promiseResult(p);
-      FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = promiseResult(p);
-      return FAST_OUT;
+      return [status, list, promiseResult(p)];
     }
     if (!(res instanceof ResponseCtor)) {
       const text = res === undefined || res === null ? "" : String(res);
       if (!drained) drain();
-      FAST_OUT[0] = 200; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = text;
-      return FAST_OUT;
+      return [200, TEXT_PLAIN_HDRS, text];
     }
     const status = res.status, list = [];
     let ct = null;
@@ -915,15 +911,13 @@ if (__offscript_vm_handler) (function() {
     });
     if (status === 204 || status === 304) {
       if (!drained) drain();
-      FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = "";
-      return FAST_OUT;
+      return [status, list, ""];
     }
     if (ct === null || !textual(ct)) {
       const body = res.body;
       if (!drained) drain();
       if (body === null) {
-        FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = "";
-        return FAST_OUT;
+        return [status, list, ""];
       }
       let head = status + "\n";
       for (let i = 0; i < list.length; i += 2) head += list[i] + "\t" + list[i + 1] + "\n";
@@ -941,8 +935,7 @@ if (__offscript_vm_handler) (function() {
     }
     if (!drained) drain();
     if (st === 2) throw promiseResult(p);
-    FAST_OUT[0] = status; FAST_OUT[1] = list; FAST_OUT[2] = promiseResult(p);
-    return FAST_OUT;
+    return [status, list, promiseResult(p)];
   }
 
   function handleFast(op, raw) {
@@ -993,7 +986,7 @@ if (__offscript_vm_handler) (function() {
     return serializeFast(res, false);
   }
 
-  // Op 111: poll a pending fast request into `FAST_OUT`, `PENDING`, or `BYTES + head`.
+  // Op 111: poll a pending fast request into a response tuple, `PENDING`, or `BYTES + head`.
   function pollFast() {
     drain();
     const t = turn;
@@ -1009,11 +1002,9 @@ if (__offscript_vm_handler) (function() {
       if (st === 0) return PENDING;
       pendingText = null;
       if (st === 2) throw promiseResult(pt.p);
-      FAST_OUT[0] = pt.status; FAST_OUT[1] = pt.list; FAST_OUT[2] = promiseResult(pt.p);
-      return FAST_OUT;
+      return [pt.status, pt.list, promiseResult(pt.p)];
     }
-    FAST_OUT[0] = 500; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = "no pending response";
-    return FAST_OUT;
+    return [500, TEXT_PLAIN_HDRS, "no pending response"];
   }
 
   // Direct-to-Slot-4 text serializer for `batchFast`: avoids `Uint8Array`
@@ -1234,15 +1225,13 @@ if (__offscript_vm_handler) (function() {
     if (op >= 16777216) {
       try { return handleFast(op, arg); } catch (e) {
         abandon();
-        FAST_OUT[0] = 500; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = describe(e);
-        return FAST_OUT;
+        return [500, TEXT_PLAIN_HDRS, describe(e)];
       }
     }
     if (op === 111) {
       try { return pollFast(); } catch (e) {
         abandon();
-        FAST_OUT[0] = 500; FAST_OUT[1] = TEXT_PLAIN_HDRS; FAST_OUT[2] = describe(e);
-        return FAST_OUT;
+        return [500, TEXT_PLAIN_HDRS, describe(e)];
       }
     }
     if (op === 103) {
