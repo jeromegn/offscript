@@ -1705,6 +1705,18 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize, native_w
     lower_tables_with_feedback(module, runtime, base, None, None, native_wasm, false).map(|_| ())
 }
 
+fn cleanup_unit(
+    module: &mut WatModule,
+    chars: &crate::constant_strings::Delimiters,
+    runtime: &Runtime,
+) -> Result<crate::late_cleanup::Stats> {
+    // Browser and conformance runtimes may extend ordinary type checks.
+    // Only use the stock script tags and its own installed code indices.
+    let script = runtime.variant == Variant::Script && runtime.options.optimize_function_tables;
+    let array = if script { runtime.code_entries()?.get("$Array_isArray") } else { None };
+    crate::late_cleanup::run_unit(module, chars, script, array)
+}
+
 fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>, native_wasm: bool, whole_script: bool) -> Result<crate::call_protocol::Stats> {
     let mut stats = crate::call_protocol::Stats::default();
     if script_record::recipe_only(module) { return Ok(stats); }
@@ -1974,7 +1986,7 @@ fn finish_unit(
     }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     crate::timings::time("local slots", || crate::local_slots::run_final(&mut module));
-    let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run_unit(&mut module, &chars))?;
+    let cleanup = crate::timings::time("late cleanup", || cleanup_unit(&mut module, &chars, runtime))?;
     // Units of a runtime that marks calls (it then has the counting helpers).
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     crate::timings::time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
@@ -4818,7 +4830,7 @@ fn compile_dynamic_unit(
         }
         time("function splitting", || crate::function_splitting::split(&mut module))?;
         time("local slots", || crate::local_slots::run_final(&mut module));
-        time("late cleanup", || crate::late_cleanup::run_unit(&mut module, &chars))?;
+        time("late cleanup", || cleanup_unit(&mut module, &chars, runtime))?;
     }
     let interpreted_root = if !matches!(request.kind, DynamicKind::Script | DynamicKind::Module) && shared && tier_policy.is_some() {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
@@ -5477,7 +5489,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     }
     time("function splitting", || crate::function_splitting::split(&mut module))?;
     time("local slots", || crate::local_slots::run_final(&mut module));
-    time("late cleanup", || crate::late_cleanup::run_unit(&mut module, &chars))?;
+    time("late cleanup", || cleanup_unit(&mut module, &chars, runtime))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);

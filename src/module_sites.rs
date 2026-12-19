@@ -430,11 +430,8 @@ mod tests {
         files.iter().map(|(name, source)| (format!("{BASE}{name}"), (*source).to_owned())).collect()
     }
 
-    /// The tests/js/w5-module-sites-* script and graph, whose expected
-    /// output Node 24 printed, as modules in every tier: eager (the module's
-    /// own cells and constants), interpreted (tier 0's cached sites) and
-    /// promoted at once or after a call (the batches' cells, constants and
-    /// global reads).
+    /// Run the module fixtures eagerly, interpreted, and promoted at once
+    /// or after a call. Node 24 supplied the w5 fixtures' expected output.
     #[test]
     fn module_sites_match_node_in_every_tier() {
         let graph = sources(&[
@@ -449,11 +446,13 @@ mod tests {
         // Whole-program compiles have no direct eval: that case is a module only.
         let single = sources(&[
             ("bindings.js", include_str!("../tests/js/w5-module-sites-bindings.js")),
+            ("updates.js", include_str!("../tests/js/module-number-updates.js")),
             ("eval.js", include_str!("../tests/js/w5-module-sites-graph/eval.js")),
         ]);
         for threshold in [None, Some(u32::MAX), Some(1), Some(2)] {
             assert_eq!(run(&graph, "./main.js", threshold), include_str!("../tests/js/w5-module-sites-graph/main.stdout"), "graph, threshold {threshold:?}");
             assert_eq!(run(&single, "./bindings.js", threshold), include_str!("../tests/js/w5-module-sites-bindings.stdout"), "bindings, threshold {threshold:?}");
+            assert_eq!(run(&single, "./updates.js", threshold), include_str!("../tests/js/module-number-updates.stdout"), "updates, threshold {threshold:?}");
             assert_eq!(run(&single, "./eval.js", threshold), include_str!("../tests/js/w5-module-sites-graph/eval.stdout"), "eval, threshold {threshold:?}");
         }
     }

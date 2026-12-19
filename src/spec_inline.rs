@@ -197,6 +197,21 @@ enum SVal {
     PairNull,
 }
 
+/// Unit-local predicates keep the entire runtime helper name after the
+/// local prefix. Normalize only helpers with equivalent value semantics.
+/// Direct fallback calls continue to target the actual unit entry.
+pub(crate) fn predicate_name(name: &str) -> &str {
+    match name {
+        "$fs_local_fs_typeof_is" => "$fs_typeof_is",
+        "$fs_local_fs_typeof_is_object" => "$fs_typeof_is_object",
+        "$fs_local_fs_typeof_is_function" => "$fs_typeof_is_function",
+        "$fs_local_fs_typeof_is_undefined" => "$fs_typeof_is_undefined",
+        "$fs_local_fs_loose_nullish" => "$fs_loose_nullish",
+        "$fs_local_fs_is_immediate" => "$fs_is_immediate",
+        _ => name,
+    }
+}
+
 /// Use the caller's argument representation inside a guarded leaf. Preserve
 /// evaluation of the underlying expression, including every bail-out check.
 /// In particular, testing a Number need not allocate a Number box first.
@@ -208,7 +223,7 @@ fn primitive_test(value: SVal, predicate: &str, expected: Option<i32>) -> Result
         SVal::Any(code) if matches!(code.as_slice(), [W::GlobalGet(g)] if g.starts_with("$fs_constant_string_")) => 4,
         _ => return Err(value),
     };
-    let answer = match predicate {
+    let answer = match predicate_name(predicate) {
         "$fs_typeof_is" | "$fs_local_typeof_is" => expected == Some(kind),
         "$is_boolean" => kind == 2,
         "$is_string" | "$fs_local_is_string" => kind == 4,
@@ -882,7 +897,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_call(&mut self, name: &str, stack: &mut Vec<SVal>) -> Option<()> {
-        match name {
+        match predicate_name(name) {
             "$arguments_declared" => return Some(()),
             "$fs_box_number" | "$new_number" => {
                 let v = stack.pop()?;
@@ -2535,7 +2550,12 @@ pub(crate) fn try_inline(
     out.extend(lowered);
     // Each cast fragment encodes a block, cast branch, drop and bail.
     let added_insns = crate::global_records::instruction_count(&out) + 3 * lowerer.dense_reads;
-    if added_insns > MAX_CALLEE_INSNS + 24 || !admits(caller_insns, grown, added_insns, TINY_CALLEE_INSNS + 24) {
+    let fits = added_insns <= MAX_CALLEE_INSNS + 24
+        && admits(caller_insns, grown, added_insns, TINY_CALLEE_INSNS + 24);
+    // In large linked callers prefer the pure primitive exit even when the
+    // full body fits. This avoids crossing into the runtime on that path
+    // and leaves room for later call sites in the same caller.
+    if !fits || module.is_frozen("new_number") {
         // Wide dispatch guards also count against `grown`. Leave a small
         // separate allowance for partial exits after full inlining stops.
         const EXIT_ALLOWANCE: usize = LARGE_CALLER_GROWTH + 128;
@@ -2546,7 +2566,7 @@ pub(crate) fn try_inline(
         {
             return Some(exit);
         }
-        return None;
+        if !fits { return None; }
     }
     Some(Inlined {
         body: out,

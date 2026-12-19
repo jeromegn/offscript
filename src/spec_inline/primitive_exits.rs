@@ -65,7 +65,7 @@ impl Path {
                     self.stack.push(I32(i32::from(b)));
                 }
                 W::Call(name) => {
-                    let b = match name.as_str() {
+                    let b = match super::predicate_name(name.as_str()) {
                         "$fs_typeof_is" | "$fs_local_typeof_is" => {
                             let I32(n) = self.stack.pop()? else {
                                 return None;

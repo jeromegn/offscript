@@ -412,7 +412,7 @@ impl Graph {
 fn is_non_throwing_helper(name: &str) -> bool {
     crate::late_cleanup::MARKERS.contains(&name)
         || matches!(
-            name,
+            crate::spec_inline::predicate_name(name),
             "$new_number"
                 | "$fs_box_number"
                 | "$new_boolean"

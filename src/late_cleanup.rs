@@ -31,6 +31,8 @@
 use anyhow::{Result, ensure};
 use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 
+#[path = "module_updates.rs"]
+mod module_updates;
 #[path = "predicate_regions.rs"]
 mod predicate_regions;
 
@@ -833,6 +835,8 @@ struct GuardBudget {
     mega_flat_sites: usize,
     esm_read_sites: usize,
     length_sites: usize,
+    linked_arrays: usize,
+    module_updates: usize,
 }
 
 struct GuardContext<'a, 'f, 't> {
@@ -1004,6 +1008,15 @@ impl GuardContext<'_, '_, '_> {
                 let is_local = bare.starts_with("fs_local_");
                 let base = bare.strip_prefix("fs_local_").unwrap_or(bare);
 
+                if self.linked && callee == "$fs_local_fs_pair_local_box"
+                    && self.budget.module_updates < 64
+                    && module_updates::rewrite(&mut out, &instruction)
+                {
+                    self.budget.module_updates += 1;
+                    self.used_tmp = true;
+                    self.count += 1;
+                    continue;
+                }
                 if !self.linked && self.has_string_type && self.has_array_type
                     && callee == "$fs_branch_strict_equal"
                     && self.budget.length_sites < 48
@@ -1160,9 +1173,22 @@ impl GuardContext<'_, '_, '_> {
                         continue;
                     }
                     "cast_ref_to_i32_bool" => {
+                        // Reserve a few fused intrinsic branches in large units.
+                        // Flat truthiness guards often exhaust the shared budget
+                        // long before the first intrinsic call in a big function.
+                        if self.linked && self.fn_insns >= MEGA_FUNC_MIN_INSNS
+                            && self.budget.linked_arrays < 12
+                            && let Some(code) = self.array_code
+                            && predicate_regions::array_branch(&mut out, code, callee.as_str())
+                        {
+                            self.budget.linked_arrays += 1;
+                            self.used_bool = true;
+                            self.count += 1;
+                            continue;
+                        }
                         if self.allow_expand(in_loop) {
                             if let Some(code) = self.array_code
-                                && predicate_regions::array_branch(&mut out, code)
+                                && predicate_regions::array_branch(&mut out, code, callee.as_str())
                             {
                                 self.used_bool = true;
                                 self.count += 1;
@@ -1408,21 +1434,28 @@ fn keep_referenced(list: &[W], dead: &mut std::collections::BTreeSet<String>) {
     }
 }
 
-pub(crate) fn run_unit(module: &mut WatModule, chars: &crate::constant_strings::Delimiters) -> Result<Stats> {
-    cleanup(module, None, chars)
+pub(crate) fn run_unit(
+    module: &mut WatModule,
+    chars: &crate::constant_strings::Delimiters,
+    linked_tags: bool,
+    array_code: Option<i32>,
+) -> Result<Stats> {
+    cleanup(module, None, chars, linked_tags, array_code)
 }
 
 pub(crate) fn run_with_program(
     module: &mut WatModule,
     program: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<Stats> {
-    cleanup(module, program, &crate::constant_strings::Delimiters::new())
+    cleanup(module, program, &crate::constant_strings::Delimiters::new(), false, None)
 }
 
 fn cleanup(
     module: &mut WatModule,
     program: Option<&std::collections::BTreeSet<String>>,
     chars: &crate::constant_strings::Delimiters,
+    linked_tags: bool,
+    linked_array_code: Option<i32>,
 ) -> Result<Stats> {
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
@@ -1466,9 +1499,11 @@ fn cleanup(
             .get_function("fs_ordinary_callable")
             .is_some_and(|f| body_has_i32_const(&f.body.borrow(), 536870912));
     let can_branch_whole = !linked && module.get_function("fs_is_small_integer").is_some() && module.get_function("strict_equal").is_some();
-    let typeof_names = if can_branch_whole { predicate_regions::TypeNames::new(module) } else { None };
+    let typeof_names = if can_branch_whole || linked_tags {
+        predicate_regions::TypeNames::new(module, linked_tags)
+    } else { None };
     let mut branches = std::collections::BTreeSet::new();
-    let array_code = crate::intrinsics::array_is_array_code(module);
+    let array_code = linked_array_code.or_else(|| crate::intrinsics::array_is_array_code(module));
     let mut regexp = crate::intrinsics::regexp_tests::Sites::new(module);
     let globals = std::mem::take(&mut module.globals);
     let types = std::mem::take(&mut module.types);
@@ -1557,7 +1592,7 @@ fn cleanup(
                 esm_top_fns.contains(base)
                     || crate::wasm_names::derived_base(base).is_some_and(|d| esm_top_fns.contains(d))
             };
-            if !linked && !is_esm_top_fn && has_array_type && typeof_names.is_some() {
+            if !is_esm_top_fn && has_array_type && typeof_names.is_some() {
                 stats.inline_guards += predicate_regions::guard_objects(function, &globals);
             }
             if !linked { crate::string_fusion::specialize(&mut function.body.borrow_mut()); }
@@ -1642,6 +1677,7 @@ fn cleanup(
     module.globals = globals;
     module.types = types;
     copies.install(module);
+    if guard_budget.module_updates != 0 { module_updates::install(module); }
     if let Some(sites) = regexp { sites.install(module); }
     if stats.invariant_locals != 0 && module.get_function(invariant_test.trim_start_matches('$')).is_none() {
         module.add_function(crate::loop_invariants::number_test(invariant_test));

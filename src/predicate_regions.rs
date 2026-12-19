@@ -14,21 +14,27 @@ const TYPE_NAMES: [&str; 8] = [
     "bigint",
 ];
 
-/// Offsets use this whole module's immutable string table. An extended
+/// Offsets use the current module's immutable string table. An extended
 /// typeof body (for example a host with a special callable object) keeps
 /// its original classification and comparisons.
 pub(super) struct TypeNames([Option<i32>; 8]);
 
 impl TypeNames {
-    pub(super) fn new(module: &WatModule) -> Option<Self> {
-        let function = module.get_function("type_of")?;
-        let body = function.body.borrow();
-        if !matches!(body.first(), Some(W::GlobalGet(n)) if n == "$fs_typeof_names")
-            || !body
-                .iter()
-                .any(|w| matches!(w, W::Call(n) if n == "$fs_typeof_kind"))
-        {
-            return None;
+    pub(super) fn new(module: &WatModule, linked: bool) -> Option<Self> {
+        if linked {
+            if !module.is_frozen("fs_typeof_kind") {
+                return None;
+            }
+        } else {
+            let function = module.get_function("type_of")?;
+            let body = function.body.borrow();
+            if !matches!(body.first(), Some(W::GlobalGet(n)) if n == "$fs_typeof_names")
+                || !body
+                    .iter()
+                    .any(|w| matches!(w, W::Call(n) if n == "$fs_typeof_kind"))
+            {
+                return None;
+            }
         }
         Some(Self(TYPE_NAMES.map(|name| {
             let bytes = name
@@ -53,7 +59,10 @@ impl TypeNames {
         };
         if !matches!(
             callee.as_str(),
-            "$fs_equal_literal" | "$fs_loose_equal_literal"
+            "$fs_equal_literal"
+                | "$fs_loose_equal_literal"
+                | "$fs_local_fs_equal_literal"
+                | "$fs_local_fs_loose_equal_literal"
         ) {
             return None;
         }
@@ -195,7 +204,7 @@ pub(super) fn length_comparison(out: &mut Vec<W>, id: usize) -> bool {
 /// Reuse the intrinsic's integer result directly. The frontend marks each
 /// call with a source position. Keep it beside the original slow call, along
 /// with ordinary ToBoolean (a replacement can return any JS value).
-pub(super) fn array_branch(out: &mut Vec<W>, code: i32) -> bool {
+pub(super) fn array_branch(out: &mut Vec<W>, code: i32, truthiness: &str) -> bool {
     let marker = matches!(
         out.as_slice(), [.., W::I32Const(tag), W::Drop]
             if tag & !jawsm::SITE_RESET == jawsm::SITE_MARKER
@@ -220,7 +229,7 @@ pub(super) fn array_branch(out: &mut Vec<W>, code: i32) -> bool {
     guard.push(W::br(HIT));
     let mut body = vec![W::block(MISS, Default::default(), guard)];
     body.extend(out.drain(end - 4..));
-    body.extend([W::call(super::TRUTHINESS), W::local_set(super::GUARD_BOOL)]);
+    body.extend([W::call(truthiness), W::local_set(super::GUARD_BOOL)]);
     out.push(W::block(HIT, Default::default(), body));
     out.push(W::local_get(super::GUARD_BOOL));
     true
@@ -250,31 +259,49 @@ fn reject_object(
         [W::Call(f)]
             if matches!(
                 f.as_str(),
-                "$fs_loose_nullish" | "$is_null_or_undefined" | "$is_boolean" | "$is_string"
+                "$fs_loose_nullish"
+                    | "$is_null_or_undefined"
+                    | "$is_boolean"
+                    | "$is_string"
+                    | "$fs_local_fs_loose_nullish"
+                    | "$fs_local_is_string"
             ) =>
         {
             return Some(());
         }
-        [W::I32Const(0..=2), W::Call(f)] if f == "$fs_is_immediate" => return Some(()),
-        [W::LocalGet(rhs), W::Call(f)] if f == "$fs_branch_strict_equal" => {
+        [W::I32Const(0..=2), W::Call(f)]
+            if matches!(f.as_str(), "$fs_is_immediate" | "$fs_local_fs_is_immediate") =>
+        {
+            return Some(());
+        }
+        [W::LocalGet(rhs), W::Call(f)]
+            if matches!(
+                f.as_str(),
+                "$fs_branch_strict_equal" | "$fs_branch_fs_local_strict_equal"
+            ) =>
+        {
             W::LocalGet(rhs.clone())
         }
         [
             W::LocalGet(_),
-            W::I32Const(_),
-            W::I32Const(_),
+            W::I32Const(_) | W::GlobalGet(_),
+            W::I32Const(_) | W::GlobalGet(_),
             W::Call(read),
             W::Call(f),
-        ] if f == "$fs_branch_strict_equal"
-            && read.starts_with(crate::module_sites::CONSTANT_PREFIX) =>
+        ] if matches!(
+            f.as_str(),
+            "$fs_branch_strict_equal" | "$fs_branch_fs_local_strict_equal"
+        ) && read.starts_with(crate::module_sites::CONSTANT_PREFIX) =>
         {
-            // The whole-program cache returns this exact value on a hit.
-            // Pre-init, TDZ and every i31 (including the miss sentinel)
-            // go through the ordinary scope lookup and comparison.
+            // Both the unit cache (null miss) and the whole-program
+            // cache (i31 miss) return this exact value on a hit.
+            // Keep the ordinary lookup on a miss, including before
+            // initialization and after a unit's GC cache clear.
             let cache = format!("{read}_value");
             let g = globals.get(cache.as_str())?;
             if g.ty != T::Anyref
-                || g.init != [W::I32Const(crate::module_sites::UNINIT_SENTINEL), W::RefI31]
+                || !(g.init == [W::I32Const(crate::module_sites::UNINIT_SENTINEL), W::RefI31]
+                    || g.init == [W::ref_null_any()])
             {
                 return None;
             }
@@ -350,7 +377,18 @@ fn object_guard(
     };
     let mut fast = Vec::new();
     for cache in checks.iter().filter(|rhs| matches!(rhs, W::GlobalGet(_))) {
-        fast.extend([cache.clone(), W::ref_test(T::r#ref("i31")), W::br_if(OTHER)]);
+        let W::GlobalGet(name) = cache else {
+            unreachable!()
+        };
+        let is_miss = if matches!(
+            globals.get(name.as_str())?.init.as_slice(),
+            [W::RefNull(T::Anyref)]
+        ) {
+            W::ref_test(T::NullRef)
+        } else {
+            W::ref_test(T::r#ref("i31"))
+        };
+        fast.extend([cache.clone(), is_miss, W::br_if(OTHER)]);
     }
     let mut array = vec![
         W::LocalGet(x.clone()),

@@ -1031,9 +1031,9 @@ fn elide_arguments_object(
         // A constant unmapped flag proves this helper needs only the realm's
         // poison accessor. Exposing that fact before the call-graph pass lets
         // both entries, and their guarded callers, skip the closure protocol.
-        let snapshot = if u_flag == 1 && base.is_none()
-            && module.get_function("fs_arguments_snapshot").is_some()
-        {
+        // get_function also finds a linked unit's installed runtime
+        // helpers. Its poison accessor is the current realm's own global.
+        let snapshot = if u_flag == 1 && module.get_function("fs_arguments_snapshot").is_some() {
             vec![
                 W::i32_const(1),
                 W::global_get("$fs_throw_type_error_function"),
@@ -1043,7 +1043,7 @@ fn elide_arguments_object(
             vec![W::i32_const(u_flag), W::call("$fs_arguments_object")]
         };
         let mut plan = Plan { snapshot, mentions: Default::default() };
-        if base.is_none() && (1..=4).contains(&scan.escapes)
+        if (1..=4).contains(&scan.escapes)
             && body_insn_count(&func.body.borrow()) <= MAX_VARIADIC_INSNS
             && module.get_function("fs_can_forward_slice").is_some()
             && module.get_function("get_arguments_rest").is_some()
