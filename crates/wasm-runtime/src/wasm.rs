@@ -26690,6 +26690,18 @@ pub fn generate_module() -> WatModule {
                     return 1;
                 }
             }
+            // The common flat/literal comparison already returned above.
+            if ref_test!(text, String) {
+                let subject: String = text as String;
+                let storage: anyref = subject.data;
+                if ref_test!(storage, StringRope) && (start == 0 || start + length == subject.length) {
+                    let edge: anyref = fs_rope_edge(storage as StringRope, length, start != 0);
+                    if !ref_test!(edge, null) {
+                        if start != 0 { start = fs_regex_string_length(edge) - length; }
+                        text = edge;
+                    }
+                }
+            }
             let i: i32 = checked;
             while i < length {
                 if fs_regex_string_code(text, start + i) != fs_regex_string_code(search, i) { return 0; }
@@ -29943,13 +29955,60 @@ pub fn generate_module() -> WatModule {
             return output;
         }
 
+        // A bounded prefix or suffix can live entirely in one rope leaf.
+        // Require the selected child to cover it at each step. No parent
+        // is mutated, and the usual flattening handles scans or split spans.
+        fn fs_rope_edge(pair: StringRope, count: i32, tail: i32) -> anyref {
+            let depth: i32 = 0;
+            while depth < 32 {
+                let part: anyref = pair.left;
+                if tail { part = pair.right; }
+                if ref_test!(part, StaticString) {
+                    if (part as StaticString).length >= count { return part; }
+                    return null;
+                }
+                let text: String = part as String;
+                if text.length < count { return null; }
+                let data: anyref = text.data;
+                if !ref_test!(data, StringRope) { return part; }
+                pair = data as StringRope;
+                depth += 1;
+            }
+            return null;
+        }
+
         fn fs_string_code(text: String, index: i32) -> i32 {
             let data: anyref = text.data;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
                 return bytes[(text.info & 536870911) + index];
             }
-            if ref_test!(data, StringRope) { data = fs_string_flatten(text); }
+            if ref_test!(data, StringRope) { return fs_read_rope_code(text, index, data as StringRope); }
+            let chars: StringChars = data as StringChars;
+            return chars[(text.info & 536870911) + index];
+        }
+
+        fn fs_read_rope_code(text: String, index: i32, pair: StringRope) -> i32 {
+            if index == 0 || index == text.length - 1 {
+                let tail: i32 = index != 0;
+                let leaf: anyref = fs_rope_edge(pair, 1, tail);
+                if !ref_test!(leaf, null) {
+                    let pos: i32 = 0;
+                    if tail { pos = fs_regex_string_length(leaf) - 1; }
+                    if ref_test!(leaf, StaticString) {
+                        return memory::<u16>[(leaf as StaticString).offset + pos * 2];
+                    }
+                    let flat: String = leaf as String;
+                    pos += flat.info & FS_STRING_START;
+                    if ref_test!(flat.data, StringBytes) {
+                        let single: StringBytes = flat.data as StringBytes;
+                        return single[pos];
+                    }
+                    let wide: StringChars = flat.data as StringChars;
+                    return wide[pos];
+                }
+            }
+            let data: anyref = fs_string_flatten(text);
             if ref_test!(data, StringBytes) {
                 let narrow: StringBytes = data as StringBytes;
                 return narrow[(text.info & 536870911) + index];
@@ -30449,7 +30508,23 @@ pub fn generate_module() -> WatModule {
             if count == text.length { return text; }
             if count <= 0 { return create_empty_string(); }
             if count == 1 { return fs_char_string(fs_string_code(text, start)); }
-            let data: anyref = fs_string_flat(text);
+            let data: anyref = text.data;
+            if ref_test!(data, StringRope) {
+                let edge: anyref = null;
+                if start == 0 || end == text.length {
+                    edge = fs_rope_edge(data as StringRope, count, start != 0);
+                }
+                if ref_test!(edge, null) {
+                    data = fs_string_flatten(text);
+                } else {
+                    if start != 0 { start = fs_regex_string_length(edge) - count; }
+                    if ref_test!(edge, StaticString) {
+                        return fs_memory_utf16_string((edge as StaticString).offset + start * 2, count);
+                    }
+                    text = edge as String;
+                    data = text.data;
+                }
+            }
             let from: i32 = (text.info & FS_STRING_START) + start;
             // Share the array when the slice is at least 32 units and a
             // quarter of the array: a view then retains at most 4x its units,
