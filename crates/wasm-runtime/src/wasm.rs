@@ -54614,10 +54614,33 @@ pub fn generate_module() -> WatModule {
                 return ((count as i64) << (32 as i64)) | (count as i64);
             }
             let narrow: i32 = ref_test!(flat, StringBytes);
+            let read: i32 = 0;
+            let written: i32 = 0;
             if ref_test!(storage, ArrayBufferBytes) {
-                if length <= capacity / 3 || (narrow && length <= capacity / 2) {
-                    let end: i32 = fs_codec_fill_flat(flat, start, length, storage as ArrayBufferBytes, offset);
-                    return ((length as i64) << (32 as i64)) | ((end - offset) as i64);
+                let flat_target: ArrayBufferBytes = storage as ArrayBufferBytes;
+                // At most two bytes per Latin-1 unit, three per UTF-16
+                // unit. Fill a proven prefix, then reuse its spare budget.
+                // Once the prefix becomes small, let the checked loop below
+                // stop at the exact last complete scalar.
+                while read < length {
+                    let room: i32 = capacity - written;
+                    let count: i32 = room / 3;
+                    if narrow { count = room / 2; }
+                    if count >= length - read {
+                        let end: i32 = fs_codec_fill_flat(flat, start + read, length - read, flat_target, offset + written);
+                        return ((length as i64) << (32 as i64)) | ((end - offset) as i64);
+                    }
+                    if count < 64 { break; }
+                    if !narrow {
+                        // Defer a potential surrogate pair to the next run.
+                        let flat_units: StringChars = flat as StringChars;
+                        if (flat_units[start + read + count - 1] & 0xfc00) == 0xd800 { count -= 1; }
+                    }
+                    let before: i32 = written;
+                    written = fs_codec_fill_flat(flat, start + read, count, flat_target, offset + written) - offset;
+                    read += count;
+                    // Preserve long ASCII spans for the bulk scan below.
+                    if written - before <= count + (count >> 4) { break; }
                 }
             }
             let bytes: StringBytes = fs_empty_string_bytes;
@@ -54628,8 +54651,6 @@ pub fn generate_module() -> WatModule {
             let linear: i32 = ref_test!(storage, LinearBytes);
             if linear { address = (storage as LinearBytes).address + offset; }
             else { output = storage as ArrayBufferBytes; }
-            let read: i32 = 0;
-            let written: i32 = 0;
             while read < length {
                 let code: i32 = 0;
                 if narrow { code = bytes[start + read]; } else { code = chars[start + read]; }
@@ -54784,18 +54805,46 @@ pub fn generate_module() -> WatModule {
             let end: i32 = start + length;
             if ref_test!(input, StringBytes) {
                 let data: StringBytes = input as StringBytes;
+                let raw: ArrayBufferBytes = input as ArrayBufferBytes;
+                while end - i >= 4 {
+                    let word: i32 = fs_codec_read_bytes(raw, i, 0, 4);
+                    // Check the high bit in all four bytes (0x80808080).
+                    // Bulk-copy long ASCII runs and pack mixed pairs below.
+                    if (word & -2139062144) == 0 {
+                        let run: i32 = fs_codec_ascii_gc(raw, i, 0, end - i);
+                        array_copy(ArrayBufferBytes, StringBytes, out, at, data, i, run);
+                        i += run;
+                        at += run;
+                        continue;
+                    }
+                    let mask: i32 = word & 0x8080;
+                    if mask == 0 {
+                        fs_codec_write_bytes(out, at, word, 2);
+                        at += 2;
+                    } else if mask == 0x8000 {
+                        let ascii_latin: i32 = 0x80c000 | (word & 255) | ((word >> 6) & 0x300) | ((word & 0x3f00) << 8);
+                        fs_codec_write_bytes(out, at, ascii_latin, 3);
+                        at += 3;
+                    } else if mask == 0x80 {
+                        // Keep the following ASCII byte at the head of
+                        // its run, ready for the next bulk copy.
+                        fs_codec_write_bytes(out, at, 0x80c0 | ((word >> 6) & 3) | ((word & 63) << 8), 2);
+                        at += 2;
+                        i += 1;
+                        continue;
+                    } else {
+                        // In little-endian order 0x80c080c0 starts two
+                        // independent 110xxxxx 10xxxxxx pairs.
+                        let lanes: i32 = (word & 255) | ((word & 0xff00) << 8);
+                        let both: i32 = -2134867776 | ((lanes >> 6) & 0x30003) | ((lanes & 0x3f003f) << 8);
+                        fs_codec_write_bytes(out, at, both, 4);
+                        at += 4;
+                    }
+                    i += 2;
+                }
                 while i < end {
                     let b: i32 = data[i];
                     if b < 128 {
-                        if end - i >= 16 {
-                            if data[i + 1] < 128 {
-                                let run: i32 = fs_codec_ascii_gc(input as ArrayBufferBytes, i, 0, end - i);
-                                array_copy(ArrayBufferBytes, StringBytes, out, at, data, i, run);
-                                i += run;
-                                at += run;
-                                continue;
-                            }
-                        }
                         out[at] = b;
                         at += 1;
                     } else {

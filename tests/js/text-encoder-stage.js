@@ -50,4 +50,54 @@ for (const input of ["", "é".repeat(256), "abc☀".repeat(31), "a💬b", "x\ud8
         }
     }
 }
+// A chosen prefix can end exactly on the first half of a surrogate pair.
+// Keep byte offsets, partial results, and unwritten bytes independent.
+function checkPrefix(input, capacity) {
+    const expected = encoder.encode(input);
+    let read = 0, written = 0;
+    while (read < input.length) {
+        const point = input.codePointAt(read);
+        const width = point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
+        if (written + width > capacity) break;
+        written += width;
+        read += point < 65536 ? 1 : 2;
+    }
+    const bytes = new Uint8Array(capacity + 12).fill(171);
+    const view = bytes.subarray(7, capacity + 7);
+    const result = encoder.encodeInto(input, view);
+    check(result.read === read && result.written === written);
+    for (let i = 0; i < bytes.length; i++) {
+        const at = i - 7;
+        check(bytes[i] === (at >= 0 && at < written ? expected[at] : 171));
+    }
+}
+for (const n of [31, 32, 33, 63, 64, 65, 127, 128, 129, 511]) {
+    for (const edge of ["💬", "\ud800", "é", "x"]) {
+        const text = ("!" + (n % 2 ? "a" : "é").repeat(n - 1) + edge + "é💬☀".repeat(n) + "?").slice(1, -1);
+        for (const cap of [3 * n - 1, 3 * n, 3 * n + 1, 3 * n + 3]) checkPrefix(text, cap);
+    }
+}
+for (const piece of ["café", "é", "x💬", "☀A", "a", "\ud800", "πé\udfff"]) {
+    const text = piece.repeat(135);
+    const exact = encoder.encode(text).length;
+    for (const cap of [63, 64, 65, 95, 96, 97, 127, 128, 129, 191, 192, 193, exact - 1, exact, exact + 1]) checkPrefix(text, cap);
+}
+// Adjacent Latin-1 units can require two, three, or four output bytes.
+const paired = "aZxéøAÿ\x80".repeat(33);
+const pairedBytes = [97, 90, 120, 195, 169, 195, 184, 65, 195, 191, 194, 128];
+for (const tail of ["", "Z", "ÿ", "øZ", "\x80øZ"]) {
+    const text = ("prefix" + paired + tail + "suffix").slice(6, -6);
+    const encoded = encoder.encode(text);
+    const expectedTail = encoder.encode(tail);
+    check(encoded.length === pairedBytes.length * 33 + expectedTail.length);
+    for (let i = 0; i < 33 * pairedBytes.length; i++) check(encoded[i] === pairedBytes[i % pairedBytes.length]);
+    for (let i = 0; i < expectedTail.length; i++) check(encoded[pairedBytes.length * 33 + i] === expectedTail[i]);
+    for (const capacity of [128, 129, 252, 253, encoded.length]) checkPrefix(text, capacity);
+}
+// Keep a split surrogate together even if each side was built separately.
+function joinHalves(left, right) { return left + right; }
+for (const n of [64, 257, 2048]) {
+    const text = joinHalves("é".repeat(n) + "\ud83d", "\udcac" + "ÿ".repeat(n));
+    for (let budget = 2 * n - 1; budget <= 2 * n + 6; budget++) checkPrefix(text, budget);
+}
 console.log("text encoder staging passed");

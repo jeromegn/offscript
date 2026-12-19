@@ -7,11 +7,23 @@ a UTF-16 unit at most three. A surrogate pair fits in four bytes. Unpaired
 surrogates emit the replacement character. The flat writer takes the input
 slice offset and the destination byte offset separately.
 
-`TextEncoder.encodeInto` uses this writer only when the destination can
-hold that upper bound. An exact result that happens to fit in a smaller
-view still uses the general loop, which stops before a partial character.
-Linear, detached, externally backed and shared storage retain their existing
-bounds and copying rules.
+When the destination cannot hold that upper bound, `TextEncoder.encodeInto`
+divides the available bytes by the worst-case bytes per unit. If at least
+64 units fit, it writes that prefix and reuses the spare capacity for the
+next one. A prefix ending in a high surrogate leaves that unit for the next
+pass. When the safe prefix gets short, the checked loop stops at the last
+complete scalar. That loop also takes over if the prefix expands by at most
+one byte per 16 units. This keeps long bulk copies together. Linear,
+detached, externally backed and shared storage retain their existing bounds
+and copying rules.
+
+For Latin-1, the flat writer inspects four bytes at a time. Four clear
+high bits lead to the existing bulk ASCII copy. Otherwise the writer packs
+the first two units into two to four UTF-8 bytes. If a high byte precedes
+ASCII, it encodes the high byte alone so the bulk scanner can see the
+entire next run. The scalar tail never reads past the slice. Large HTTP
+responses and Latin-1 rope leaves reuse this writer after the size pass.
+The size pass still checks for a surrogate pair spanning two leaves.
 
 `TextEncoder.encode` already used private upper-bound storage. It now shares
 a temporary byte array with HTTP output. The array grows on demand through
@@ -75,3 +87,64 @@ scalar sizing loop, a code layout change raised cycles by 18% at an
 unchanged instruction count. A separate four-pair comparison including
 the grouped sizing loop went from 1,292,755 to 980,796 instructions and
 247,071 to 174,484 cycles. Dispatch allocation traffic was unchanged.
+
+## Partial views and paired Latin-1 output
+
+A subsequent comparison used the staged writer above as the baseline.
+Seven alternating warmed pairs on one CPU used the same iteration delta
+and verified matching checksums. Four inputs rotate, each shorter by one
+repetition. Sizes below describe the longest input.
+
+| Operation | Instructions before | After | Cycles before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 4,096 units of `café`, 5,119-byte view | 307,102 | 92,704 | 51,240 | 14,272 |
+| 2,048 alternating ASCII and Latin-1 units, 3,072-byte view | 121,057 | 54,830 | 19,229 | 8,184 |
+| 2,048 mixed UTF-16 units, 2,048-byte view | 70,529 | 43,877 | 10,930 | 6,880 |
+| 1,024 surrogate pairs, 4,096-byte view | 111,848 | 78,688 | 19,665 | 13,862 |
+| 1,024 units of `café`, encode | 47,235 | 24,263 | 8,385 | 4,147 |
+| 26,000 alternating ASCII and Latin-1 units, encode | 882,506 | 674,603 | 154,857 | 117,324 |
+
+Short runs of the ASCII controls had unstable cycle counts. Eleven longer
+pairs showed less than 0.1% instruction difference and less than 0.4%
+cycle difference for both ASCII workloads.
+With one wide unit after 2,048 ASCII units, partial writes changed by
++1.7% instructions and +0.4% cycles. In the reverse order, those
+figures were +2.1% and +0.1%. The linear-memory control used the
+existing checked loop and rose by 1.7% in instructions and 5.9% in
+cycles. Sparse accented prose saved 3.5% of instructions and took 4.0%
+more cycles.
+
+One dense pattern was sensitive to the caller. In 13 additional pairs,
+the direct encoder loop over repeated `éñøj` took 30,381 cycles instead
+of 23,129 (+31.4%), even though instructions dropped from 140,845 to
+111,242. The HTTP loop below improved on the same input. Direct encoding
+of alternating ASCII and Latin-1 units used 25.5% fewer cycles. Repeated
+Latin-1 high bytes used 17.5% fewer cycles. These measurements do not
+establish the cause of the dense pattern's slowdown.
+
+The linked runtime grew 416 Wasm bytes. Its native artifact
+stayed at 15,539,128 bytes. Partial writes still allocate 72 GC
+bytes per call. In five warmed 24,000-call runs of the `café` workload, the
+GC heap stayed at 2,277,376 resident bytes. Peak sampled RSS changed from
+42,668 to 36,744 KiB. File-backed pages changed from 35,328 to 29,424 KiB
+and anonymous RSS from 7,340 to 7,320 KiB. The lower process peak
+came almost entirely from file-backed pages.
+
+The warmed HTTP dispatch loop described above includes the shared
+Latin-1 writer. The HTTP Wasm artifact grew 190 bytes. Allocation
+traffic was unchanged.
+
+| Response body | Instructions before | After | Cycles before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 4,096 units of `café` | 210,678 | 117,698 | 41,466 | 24,191 |
+| 4,096 units of `éñøj` | 169,742 | 140,112 | 40,991 | 30,509 |
+| 2,048 alternating ASCII and Latin-1 units | 97,498 | 81,158 | 20,763 | 17,709 |
+| 26,000 alternating ASCII and Latin-1 units | 974,545 | 818,583 | 182,875 | 142,780 |
+| 4,096 ASCII units | 28,919 | 28,907 | 9,387 | 9,560 |
+
+Direct checks covered all 65,536 Latin-1 byte pairs and 6,000 partial
+writes in each of the runtime-linked, whole-program and portable modes.
+The host, portable host, split VM and whole-program VM each served 619
+sequential and 1,857 concurrent requests. Every status, body byte and
+custom size header matched the expected value. Inputs included repeated
+high bytes and a surrogate pair split between two strings.

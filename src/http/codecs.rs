@@ -254,50 +254,6 @@ fn install_utf8_encode(module: &mut WatModule) {
       local.get $n
     "#,
     );
-    // Write `count` one-byte units of `src` from `from` at `at`; the new `at`.
-    raw(
-        module,
-        "fs_http_utf8_put_latin1",
-        &[
-            ("$out", T::r#ref("$fs_http_bytes")),
-            ("$at", T::I32),
-            ("$src", T::r#ref("$StringBytes")),
-            ("$from", T::I32),
-            ("$count", T::I32),
-        ],
-        Some(T::I32),
-        &[("$end", T::I32), ("$run", T::I32), ("$b", T::I32)],
-        r#"
-      local.get $from local.get $count i32.add local.set $end
-      block $done loop $runs
-        local.get $from local.get $end i32.ge_u br_if $done
-        local.get $src local.get $from array.get_u $StringBytes local.tee $b i32.const 128 i32.ge_u
-        if
-          local.get $out local.get $at
-          local.get $b i32.const 6 i32.shr_u
-          local.get $b i32.const 63 i32.and i32.const 8 i32.shl i32.or
-          i32.const 32960 i32.or i32.const 2 call $fs_codec_write_bytes
-          local.get $at i32.const 2 i32.add local.set $at
-        else
-          local.get $end local.get $from i32.sub i32.const 16 i32.ge_u
-          if
-            local.get $src local.get $from i32.const 1 i32.add array.get_u $StringBytes i32.const 128 i32.lt_u
-            if
-              local.get $src local.get $from i32.const 0 local.get $end local.get $from i32.sub call $fs_codec_ascii_gc
-              local.set $run
-              local.get $out local.get $at local.get $src local.get $from local.get $run array.copy $fs_http_bytes $StringBytes
-              local.get $at local.get $run i32.add local.set $at
-              local.get $from local.get $run i32.add local.set $from br $runs
-            end
-          end
-          local.get $out local.get $at local.get $b array.set $fs_http_bytes
-          local.get $at i32.const 1 i32.add local.set $at
-        end
-        local.get $from i32.const 1 i32.add local.set $from br $runs
-      end end
-      local.get $at
-    "#,
-    );
     // Extra UTF-8 bytes of a literal, or a negative result at a surrogate boundary.
     raw(
         module,
@@ -518,9 +474,9 @@ fn install_utf8_encode(module: &mut WatModule) {
             local.get $at local.get $text struct.get $String $length i32.add local.set $at
             br $pop
           end
-          local.get $out local.get $at
           local.get $src local.get $text struct.get $String $info i32.const 536870911 i32.and
-          local.get $text struct.get $String $length call $fs_http_utf8_put_latin1 local.set $at
+          local.get $text struct.get $String $length
+          local.get $out local.get $at call $fs_codec_fill_flat local.set $at
         end
         local.get $top i32.eqz if local.get $at return end
         local.get $top i32.const 1 i32.sub local.set $top
@@ -745,7 +701,7 @@ fn install_utf8_encode(module: &mut WatModule) {
         if
           local.get $bytes i32.const 0 local.get $src local.get $from local.get $length array.copy $fs_http_bytes $StringBytes
         else
-          local.get $bytes i32.const 0 local.get $src local.get $from local.get $length call $fs_http_utf8_put_latin1 drop
+          local.get $src local.get $from local.get $length local.get $bytes i32.const 0 call $fs_codec_fill_flat drop
         end
         local.get $bytes return
       end
