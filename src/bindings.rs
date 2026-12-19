@@ -41,6 +41,7 @@ struct Function {
     scope_snapshots: NameSet,
     declarations: BTreeMap<i32, i32>,
     uses: BTreeSet<i32>,
+    writes: BTreeSet<i32>,
     /// Bindings whose address is materialized by `$fs_resolve_binding`. The
     /// full-function rewrite turns reference reads and writes of its own
     /// bindings into the same local or cell accesses as ordinary ones. The
@@ -50,6 +51,7 @@ struct Function {
     children: NameSet,
     parents: NameSet,
     free: BTreeSet<i32>,
+    free_writes: BTreeSet<i32>,
     opaque: bool,
     captures: BTreeMap<i32, usize>,
     scope_gets: usize,
@@ -107,6 +109,7 @@ pub(crate) struct Stats {
     pub fallback_locals: usize,
     pub elided_fallback_arguments: usize,
     pub skipped_scope_reads: usize,
+    pub lazy_scopes: usize,
     pub env: crate::environments::Stats,
 }
 
@@ -320,6 +323,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                 };
                 info.resolved_bindings.insert(id);
                 info.uses.insert(id);
+                info.writes.insert(id);
                 return;
             }
             if scope_argument(&args) {
@@ -381,6 +385,9 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                     }
                 } else {
                     info.uses.insert(id);
+                    if name == "$assign_variable" {
+                        info.writes.insert(id);
+                    }
                 }
             }
         }
@@ -826,6 +833,7 @@ pub(crate) fn optimize_lazy(
                 // A stub's body only forwards its call; what the deferred body
                 // will name stays where a child's references would keep it.
                 info.uses = ids.clone();
+                info.writes = ids.clone();
                 info.eligible = false;
                 info.ordinary_entry = false;
                 info.opaque = false;
@@ -835,6 +843,7 @@ pub(crate) fn optimize_lazy(
             info.lazy_outer = lazy.outer.get(name).cloned();
             info.tier0_owner = lazy.tier0_owners.get(name).cloned();
             info.free = info.uses.clone();
+            info.free_writes = info.writes.clone();
             if environments && !info.eligible && info.ordinary_entry && !suspended.contains(name) {
                 analyze_environments(module, name, &mut info);
             }
@@ -879,12 +888,14 @@ pub(crate) fn optimize_lazy(
         let mut changes = Vec::new();
         for (name, info) in &functions {
             let mut free = info.uses.clone();
+            let mut free_writes = info.writes.clone();
             let mut opaque = info.opaque;
             let mut opaque_why = None;
             let mut child_needs_arguments = false;
             for child in &info.children {
                 if let Some(child) = functions.get(child) {
                     free.extend(&child.free);
+                    free_writes.extend(&child.free_writes);
                     if child.opaque && !opaque {
                         opaque = true;
                         opaque_why = child.opaque_why.as_ref().map(|why| format!("inner: {why}"));
@@ -896,26 +907,34 @@ pub(crate) fn optimize_lazy(
             }
             if info.eligible {
                 free.retain(|id| !info.declarations.contains_key(id));
+                free_writes.retain(|id| !info.declarations.contains_key(id));
             } else if !info.sealed.is_empty() {
                 free.retain(|id| !info.sealed.contains(id));
+                free_writes.retain(|id| !info.sealed.contains(id));
             }
             if let Some(id) = arguments_id {
                 if info.owns_arguments {
                     free.remove(&id);
+                    free_writes.remove(&id);
                 }
             }
             let needs_arguments =
                 info.needs_arguments || (info.owns_arguments && child_needs_arguments);
-            if free != info.free || opaque != info.opaque || needs_arguments != info.needs_arguments {
-                changes.push((name.clone(), free, opaque, opaque_why, needs_arguments));
+            if free != info.free
+                || free_writes != info.free_writes
+                || opaque != info.opaque
+                || needs_arguments != info.needs_arguments
+            {
+                changes.push((name.clone(), free, free_writes, opaque, opaque_why, needs_arguments));
             }
         }
         if changes.is_empty() {
             break;
         }
-        for (name, free, opaque, opaque_why, needs_arguments) in changes {
+        for (name, free, free_writes, opaque, opaque_why, needs_arguments) in changes {
             let info = functions.get_mut(&name).unwrap();
             info.free = free;
+            info.free_writes = free_writes;
             info.opaque = opaque;
             if info.opaque_why.is_none() {
                 info.opaque_why = opaque_why;
@@ -1233,9 +1252,12 @@ pub(crate) fn optimize_lazy(
         crate::environments::rewrite(module, name, &plan, &mut stats.env);
     }
     drop(rewrite_phase);
+    crate::timings::time("lazy cold scopes", || {
+        sink_cold_root_scopes(module, &functions, suspended, &mut stats);
+    });
     cache_fallback_bindings(module, &functions, arguments_id, &mut stats);
     if crate::binding_report::enabled() {
-        eprintln!("binding-report: environments {:?}", stats.env);
+        eprintln!("binding-report: environments {:?} lazy_scopes={}", stats.env, stats.lazy_scopes);
         for (name, info) in &functions {
             let status = if info.eligible {
                 "optimized".to_owned()
@@ -1256,6 +1278,1095 @@ pub(crate) fn optimize_lazy(
         }
     }
     (stats, lazy_resolved)
+}
+
+const LAZY_SCOPE: &str = "$fs_lazy_scope";
+const LAZY_ENTRIES: &str = "$fs_lazy_entries";
+const LAZY_TMP: &str = "$fs_lazy_tmp";
+const MAX_LAZY_SLOTS: usize = 64;
+const MAX_LAZY_ESCAPES: usize = 8;
+const MAX_LAZY_ESCAPE_SLOTS: usize = 128;
+
+fn wrap_list(list: InstructionsList) -> InstructionsListWrapped {
+    std::rc::Rc::new(std::cell::RefCell::new(list))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScopeVal {
+    Depth(usize),
+    Null,
+    Mixed,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LazyState {
+    reachable: bool,
+    /// Some path to this point has materialized the root environment.
+    escaped: bool,
+    scopes: BTreeMap<Name, ScopeVal>,
+}
+
+impl LazyState {
+    fn unreachable() -> Self {
+        Self {
+            reachable: false,
+            escaped: false,
+            scopes: BTreeMap::new(),
+        }
+    }
+
+    fn entry() -> Self {
+        let mut scopes = BTreeMap::new();
+        scopes.insert(Name::from("$scope"), ScopeVal::Depth(0));
+        Self {
+            reachable: true,
+            escaped: false,
+            scopes,
+        }
+    }
+
+    fn join(&mut self, other: &Self) -> bool {
+        if !other.reachable {
+            return false;
+        }
+        if !self.reachable {
+            *self = other.clone();
+            return true;
+        }
+        let mut changed = false;
+        if other.escaped && !self.escaped {
+            self.escaped = true;
+            changed = true;
+        }
+        for (local, value) in &mut self.scopes {
+            if *value != ScopeVal::Mixed && other.scopes.get(local) != Some(value) {
+                *value = ScopeVal::Mixed;
+                changed = true;
+            }
+        }
+        for local in other.scopes.keys() {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                self.scopes.entry(local.clone())
+            {
+                entry.insert(ScopeVal::Mixed);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Locate the exact `(start, end)` index ranges of the `count` operands
+/// consumed by the instruction at `at` in `list`, stopping `args[0]` as soon
+/// as its value is produced (without swallowing preceding void statements).
+fn exact_arg_spans_before<const N: usize>(
+    module: &WatModule,
+    list: &[W],
+    at: usize,
+) -> Option<[(usize, usize); N]> {
+    let mut result = [(0, 0); N];
+    let mut left = N;
+    let mut stack_size = 0isize;
+    let mut pos = at;
+    let mut arg_end = at;
+    let mut cur = 0isize;
+    while left > 0 {
+        if pos == 0 {
+            return None;
+        }
+        pos -= 1;
+        let (takes, produces) = tarnik_ast::cursor::stack_effect(module, &list[pos]);
+        stack_size += produces - takes as isize;
+        cur += produces - takes as isize;
+        if cur == 1 {
+            if left == 1 && stack_size == N as isize {
+                result[0] = (pos, arg_end);
+                return Some(result);
+            }
+            if left > 1 {
+                let can_finish =
+                    pos == 0 || tarnik_ast::cursor::stack_effect(module, &list[pos - 1]).1 != 0;
+                if can_finish {
+                    left -= 1;
+                    result[left] = (pos, arg_end);
+                    cur = 0;
+                    arg_end = pos;
+                }
+            }
+        }
+    }
+    None
+}
+
+struct EntryScope<'a> {
+    start: usize,
+    end: usize,
+    metadata: Vec<&'a [W]>,
+}
+
+/// Match the fixed-layout constructor emitted by either binding rewrite.
+/// Keep the exact metadata operands, including relocatable globals.
+fn entry_scope<'a>(
+    body: &'a [W],
+    layout: &[crate::environments::Binding],
+    has_own_entries: bool,
+) -> Option<EntryScope<'a>> {
+    let mut pos = 0;
+    // Skip leading `load_outer_entries` sequences:
+    //   local.get $parentScope (struct.get $Scope $parent ref.cast (ref $Scope))* struct.get $Scope $entries local.set $fs_outer_entries_N
+    while pos < body.len() && body[pos] == W::local_get("$parentScope") {
+        let mut scan = pos + 1;
+        while scan + 1 < body.len()
+            && body[scan] == W::struct_get("$Scope", "$parent")
+            && body[scan + 1] == W::ref_cast(WasmType::r#ref("$Scope"))
+        {
+            scan += 2;
+        }
+        if scan + 1 < body.len()
+            && body[scan] == W::struct_get("$Scope", "$entries")
+            && matches!(&body[scan + 1], W::LocalSet(name) if name.starts_with("$fs_outer_entries_"))
+        {
+            pos = scan + 2;
+        } else {
+            break;
+        }
+    }
+    if body.get(pos) != Some(&W::local_get("$parentScope")) {
+        return None;
+    }
+    let mut end = pos + 1;
+    let mut metadata = Vec::with_capacity(layout.len());
+    for binding in layout {
+        let len = match body.get(end..)? {
+            [W::I32Const(_), W::RefI31, ..] => 2,
+            [W::GlobalGet(_), ..] => 1,
+            _ => return None,
+        };
+        metadata.push(&body[end..end + len]);
+        end += len;
+        if binding.tdz {
+            if !body[end..].starts_with(&[W::i32_const(4), W::RefI31]) {
+                return None;
+            }
+            end += 2;
+        } else {
+            if body.get(end) != Some(&W::ref_null_any()) {
+                return None;
+            }
+            end += 1;
+        }
+    }
+    let tail = [
+        W::ArrayNewFixed("$EntriesArray".into(), (layout.len() * 2) as u16),
+        W::i32_const(layout.len() as i32),
+        W::ref_null(WasmType::ref_null("$I32Array")),
+        W::struct_new("$Scope"),
+        W::local_set("$scope"),
+    ];
+    if !body[end..].starts_with(&tail) {
+        return None;
+    }
+    end += tail.len();
+    if has_own_entries {
+        if !body[end..].starts_with(&[
+            W::local_get("$scope"),
+            W::struct_get("$Scope", "$entries"),
+            W::local_set(OWN),
+        ]) {
+            return None;
+        }
+        end += 3;
+    }
+    Some(EntryScope {
+        start: pos,
+        end,
+        metadata,
+    })
+}
+
+struct ReadSpan {
+    scope_local: Option<Name>,
+    end: usize,
+    slot: usize,
+}
+
+struct WriteSpan {
+    scope_local: Option<Name>,
+    hops: usize,
+    prefix_end: usize,
+    set_at: usize,
+    slot: usize,
+}
+
+struct ChildScopeStart {
+    struct_new_at: usize,
+    end: usize,
+    parent_local: Name,
+    tee_snap: Option<Name>,
+}
+
+struct ListIndex {
+    reads: BTreeMap<usize, ReadSpan>,
+    writes: BTreeMap<usize, WriteSpan>,
+    child_starts: BTreeMap<usize, ChildScopeStart>,
+    child_ends: BTreeSet<usize>,
+    scope_uses: BTreeSet<usize>,
+}
+
+fn match_scope_entries_chain(
+    slice: &[W],
+    scope_locals: &NameSet,
+    has_own_entries: bool,
+) -> Option<(Option<Name>, usize)> {
+    if has_own_entries && slice == [W::local_get(OWN)] {
+        return Some((None, 0));
+    }
+    let W::LocalGet(local) = slice.first()? else {
+        return None;
+    };
+    if !scope_locals.contains(local) {
+        return None;
+    }
+    if slice.last() != Some(&W::struct_get("$Scope", "$entries")) {
+        return None;
+    }
+    let mid = &slice[1..slice.len() - 1];
+    if mid.len() % 2 != 0 {
+        return None;
+    }
+    for pair in mid.chunks_exact(2) {
+        if pair[0] != W::struct_get("$Scope", "$parent")
+            || pair[1] != W::ref_cast(WasmType::r#ref("$Scope"))
+        {
+            return None;
+        }
+    }
+    Some((Some(local.clone()), mid.len() / 2))
+}
+
+fn index_list(
+    module: &WatModule,
+    list: &[W],
+    scope_locals: &NameSet,
+    slot_count: usize,
+    has_own_entries: bool,
+) -> Option<ListIndex> {
+    let mut reads = BTreeMap::new();
+    let mut writes = BTreeMap::new();
+    let mut child_starts = BTreeMap::new();
+    let mut child_ends = BTreeSet::new();
+    let mut scope_uses = BTreeSet::new();
+    for (at, ins) in list.iter().enumerate() {
+        match ins {
+            W::ArrayGet(ty) if ty == "$EntriesArray" => {
+                if let Some(spans) = exact_arg_spans_before::<2>(module, list, at) {
+                    let arg0 = &list[spans[0].0..spans[0].1];
+                    let arg1 = &list[spans[1].0..spans[1].1];
+                    if let [W::I32Const(idx)] = arg1
+                        && *idx > 0
+                        && *idx % 2 == 1
+                        && ((*idx as usize) / 2) < slot_count
+                        && let Some((scope_local, 0)) =
+                            match_scope_entries_chain(arg0, scope_locals, has_own_entries)
+                    {
+                        reads.insert(
+                            spans[0].0,
+                            ReadSpan {
+                                scope_local,
+                                end: at + 1,
+                                slot: (*idx as usize) / 2,
+                            },
+                        );
+                    }
+                }
+            }
+            W::ArraySet(ty) if ty == "$EntriesArray" => {
+                if let Some(spans) = exact_arg_spans_before::<3>(module, list, at) {
+                    let arg0 = &list[spans[0].0..spans[0].1];
+                    let arg1 = &list[spans[1].0..spans[1].1];
+                    if let [W::I32Const(idx)] = arg1
+                        && *idx > 0
+                        && *idx % 2 == 1
+                        && ((*idx as usize) / 2) < slot_count
+                        && let Some((scope_local, hops)) =
+                            match_scope_entries_chain(arg0, scope_locals, has_own_entries)
+                    {
+                        writes.insert(
+                            spans[0].0,
+                            WriteSpan {
+                                scope_local,
+                                hops,
+                                prefix_end: spans[1].1,
+                                set_at: at,
+                                slot: (*idx as usize) / 2,
+                            },
+                        );
+                    }
+                }
+            }
+            W::StructNew(ty) if ty == "$Scope" => {
+                if list.get(at + 1) != Some(&W::local_set("$scope")) {
+                    return None;
+                }
+                let spans = exact_arg_spans_before::<4>(module, list, at)?;
+                let arg0 = &list[spans[0].0..spans[0].1];
+                let (parent_local, tee_snap) = match arg0 {
+                    [W::LocalGet(s)] if scope_locals.contains(s) => (s.clone(), None),
+                    [W::LocalGet(s), W::LocalTee(t)]
+                        if scope_locals.contains(s) && scope_locals.contains(t) =>
+                    {
+                        (s.clone(), Some(t.clone()))
+                    }
+                    _ => return None,
+                };
+                child_starts.insert(
+                    spans[0].0,
+                    ChildScopeStart {
+                        struct_new_at: at,
+                        end: spans[0].1,
+                        parent_local,
+                        tee_snap,
+                    },
+                );
+                child_ends.insert(at);
+            }
+            W::Call(name)
+                if matches!(
+                    name.as_str(),
+                    "$new_function" | "$get_variable" | "$get_variable_for_typeof"
+                ) =>
+            {
+                let scope = if name == "$new_function" {
+                    exact_arg_spans_before::<3>(module, list, at)
+                        .filter(|[_, (start, end), _]| {
+                            matches!(&list[*start..*end], [W::RefFunc(_)])
+                        })
+                        .map(|spans| spans[0])
+                } else {
+                    exact_arg_spans_before::<2>(module, list, at).map(|spans| spans[0])
+                };
+                if let Some((start, end)) = scope
+                    && matches!(&list[start..end], [W::LocalGet(local)] if scope_locals.contains(local))
+                {
+                    scope_uses.insert(start);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(ListIndex {
+        reads,
+        writes,
+        child_starts,
+        child_ends,
+        scope_uses,
+    })
+}
+
+struct LazyWalker<'a> {
+    module: &'a WatModule,
+    scope_locals: &'a NameSet,
+    values: &'a [Name],
+    has_own_entries: bool,
+    meta_ops: &'a [&'a [W]],
+    entries_written: Vec<bool>,
+    escape_count: usize,
+    labels: Vec<(Name, LazyState)>,
+    handlers: Vec<LazyState>,
+    emit: bool,
+}
+
+impl<'a> LazyWalker<'a> {
+    fn notify_handlers(&mut self, state: &LazyState) {
+        for handler in &mut self.handlers {
+            handler.join(state);
+        }
+    }
+
+    fn emit_materialize(&self) -> InstructionsList {
+        let mut init = vec![W::local_get("$parentScope")];
+        for (slot, meta) in self.meta_ops.iter().enumerate() {
+            init.extend(meta.iter().cloned());
+            init.push(W::local_get(self.values[slot].clone()));
+        }
+        init.extend([
+            W::ArrayNewFixed("$EntriesArray".into(), (self.values.len() * 2) as u16),
+            W::local_tee(LAZY_ENTRIES),
+            W::ref_cast(WasmType::r#ref("$EntriesArray")),
+            W::i32_const(self.values.len() as i32),
+            W::ref_null(WasmType::ref_null("$I32Array")),
+            W::struct_new("$Scope"),
+            W::local_set(LAZY_SCOPE),
+        ]);
+        vec![
+            W::local_get(LAZY_SCOPE),
+            W::RefTest(WasmType::NullRef),
+            W::r#if(init, None),
+            W::local_get(LAZY_SCOPE),
+            W::ref_cast(WasmType::r#ref("$Scope")),
+        ]
+    }
+
+    fn emit_read(&self, slot: usize, escaped: bool) -> InstructionsList {
+        if !escaped || !self.entries_written[slot] {
+            return vec![W::local_get(self.values[slot].clone())];
+        }
+        vec![
+            W::local_get(LAZY_ENTRIES),
+            W::RefTest(WasmType::NullRef),
+            W::r#if(
+                vec![
+                    W::local_get(self.values[slot].clone()),
+                    W::local_set(LAZY_TMP),
+                ],
+                Some(vec![
+                    W::local_get(LAZY_ENTRIES),
+                    W::ref_cast(WasmType::r#ref("$EntriesArray")),
+                    W::i32_const((slot * 2 + 1) as i32),
+                    W::ArrayGet("$EntriesArray".into()),
+                    W::local_set(LAZY_TMP),
+                ]),
+            ),
+            W::local_get(LAZY_TMP),
+        ]
+    }
+
+    fn emit_write(&self, slot: usize, escaped: bool) -> InstructionsList {
+        let mut code = vec![W::local_set(self.values[slot].clone())];
+        if escaped {
+            code.extend([
+                W::local_get(LAZY_ENTRIES),
+                W::RefTest(WasmType::NullRef),
+                W::I32Eqz,
+                W::r#if(
+                    vec![
+                        W::local_get(LAZY_ENTRIES),
+                        W::ref_cast(WasmType::r#ref("$EntriesArray")),
+                        W::i32_const((slot * 2 + 1) as i32),
+                        W::local_get(self.values[slot].clone()),
+                        W::ArraySet("$EntriesArray".into()),
+                    ],
+                    None,
+                ),
+            ]);
+        }
+        code
+    }
+
+    fn walk_slice(
+        &mut self,
+        list: &[W],
+        state: &mut LazyState,
+        uncond_entry: &mut bool,
+    ) -> Option<InstructionsList> {
+        let index = index_list(
+            self.module,
+            list,
+            self.scope_locals,
+            self.values.len(),
+            self.has_own_entries,
+        )?;
+        let mut out = if self.emit {
+            Vec::with_capacity(list.len())
+        } else {
+            Vec::new()
+        };
+        let mut active_writes: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut active_child_depths: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut i = 0;
+        while i < list.len() {
+            if !state.reachable {
+                if self.emit {
+                    out.extend(list[i..].iter().cloned());
+                }
+                break;
+            }
+            // 1. Root slot read.
+            if let Some(span) = index.reads.get(&i) {
+                let is_root = match &span.scope_local {
+                    None => true,
+                    Some(local) => match state.scopes.get(local).copied() {
+                        Some(ScopeVal::Depth(0)) => true,
+                        Some(ScopeVal::Depth(_)) => false,
+                        _ => return None,
+                    },
+                };
+                if is_root {
+                    if self.emit {
+                        out.extend(self.emit_read(span.slot, state.escaped));
+                    }
+                    i = span.end;
+                    continue;
+                }
+            }
+            // 2. Root slot write prefix (or child-scope write to root slot).
+            if let Some(span) = index.writes.get(&i) {
+                if span.hops == 0 {
+                    let is_root = match &span.scope_local {
+                        None => true,
+                        Some(local) => match state.scopes.get(local).copied() {
+                            Some(ScopeVal::Depth(0)) => true,
+                            Some(ScopeVal::Depth(_)) => false,
+                            _ => return None,
+                        },
+                    };
+                    if is_root {
+                        active_writes.insert(span.set_at, span.slot);
+                        i = span.prefix_end;
+                        continue;
+                    }
+                } else if let Some(local) = &span.scope_local {
+                    match state.scopes.get(local).copied() {
+                        Some(ScopeVal::Depth(d)) if d == span.hops => {
+                            self.entries_written[span.slot] = true;
+                        }
+                        Some(ScopeVal::Depth(_)) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            // 3. Matching `array.set $EntriesArray` for an active root write.
+            if let Some(&slot) = active_writes.get(&i) {
+                if self.emit {
+                    out.extend(self.emit_write(slot, state.escaped));
+                }
+                i += 1;
+                continue;
+            }
+            // 4. Child `struct.new $Scope` parent operand.
+            if let Some(cs) = index.child_starts.get(&i) {
+                let Some(ScopeVal::Depth(d)) = state.scopes.get(&cs.parent_local).copied() else {
+                    return None;
+                };
+                active_child_depths.insert(cs.struct_new_at, d);
+                if let Some(snap) = &cs.tee_snap {
+                    state.scopes.insert(snap.clone(), ScopeVal::Depth(d));
+                }
+                if d == 0 {
+                    if *uncond_entry {
+                        return None;
+                    }
+                    state.escaped = true;
+                    self.escape_count += 1;
+                    self.notify_handlers(state);
+                    if self.emit {
+                        out.extend(self.emit_materialize());
+                    }
+                } else if self.emit {
+                    out.extend(list[i..cs.end].iter().cloned());
+                }
+                i = cs.end;
+                continue;
+            }
+            // 5. Matching `struct.new $Scope; local.set $scope` for child scope.
+            if index.child_ends.contains(&i) {
+                let d = *active_child_depths.get(&i)?;
+                if self.emit {
+                    out.push(list[i].clone());
+                    out.push(list[i + 1].clone());
+                }
+                state
+                    .scopes
+                    .insert(Name::from("$scope"), ScopeVal::Depth(d + 1));
+                self.notify_handlers(state);
+                i += 2;
+                continue;
+            }
+            // 6. Snapshot copy (optionally with elided-block `local.tee snap`
+            //    and/or elided-node local resets in between):
+            //    `local.get src; [local.tee snap]; [node_resets...]; local.set dst`.
+            if let W::LocalGet(src) = &list[i]
+                && self.scope_locals.contains(src)
+            {
+                let mut scan = i + 1;
+                let mut tee_snap = None;
+                if let Some(W::LocalTee(snap)) = list.get(scan)
+                    && self.scope_locals.contains(snap)
+                {
+                    tee_snap = Some(snap.clone());
+                    scan += 1;
+                }
+                let resets_start = scan;
+                while scan < list.len() {
+                    if scan + 1 < list.len()
+                        && list[scan] == W::ref_null_any()
+                        && matches!(&list[scan + 1], W::LocalSet(nl) if nl.starts_with("$fs_node_"))
+                    {
+                        scan += 2;
+                    } else if scan + 2 < list.len()
+                        && list[scan] == W::i32_const(4)
+                        && list[scan + 1] == W::RefI31
+                        && matches!(&list[scan + 2], W::LocalSet(nl) if nl.starts_with("$fs_node_"))
+                    {
+                        scan += 3;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(W::LocalSet(dst)) = list.get(scan)
+                    && self.scope_locals.contains(dst)
+                {
+                    let Some(ScopeVal::Depth(d)) = state.scopes.get(src).copied() else {
+                        return None;
+                    };
+                    if let Some(snap) = tee_snap {
+                        state.scopes.insert(snap, ScopeVal::Depth(d));
+                    }
+                    state.scopes.insert(dst.clone(), ScopeVal::Depth(d));
+                    self.notify_handlers(state);
+                    if self.emit {
+                        if d >= 1 {
+                            out.extend(list[i..=scan].iter().cloned());
+                        } else if scan > resets_start {
+                            out.extend(list[resets_start..scan].iter().cloned());
+                        }
+                    }
+                    i = scan + 1;
+                    continue;
+                }
+            }
+            // 7. ExtractParent: `local.get s; struct.get $Scope $parent; ref.cast (ref $Scope) [; local.set $scope]`.
+            if i + 2 < list.len()
+                && let W::LocalGet(s) = &list[i]
+                && self.scope_locals.contains(s)
+                && list[i + 1] == W::struct_get("$Scope", "$parent")
+                && list[i + 2] == W::ref_cast(WasmType::r#ref("$Scope"))
+            {
+                let Some(ScopeVal::Depth(d)) = state.scopes.get(s).copied() else {
+                    return None;
+                };
+                if list.get(i + 3) == Some(&W::local_set("$scope")) {
+                    if d == 0 {
+                        return None;
+                    }
+                    state
+                        .scopes
+                        .insert(Name::from("$scope"), ScopeVal::Depth(d - 1));
+                    self.notify_handlers(state);
+                    if d >= 2 && self.emit {
+                        out.extend(list[i..i + 4].iter().cloned());
+                    }
+                    i += 4;
+                    continue;
+                }
+                if d == 0 {
+                    // Parent of root is always `$parentScope`.
+                    if self.emit {
+                        out.push(W::local_get("$parentScope"));
+                    }
+                    i += 3;
+                    continue;
+                }
+                if self.emit {
+                    out.extend(list[i..i + 3].iter().cloned());
+                }
+                i += 3;
+                continue;
+            }
+            // 8. Remaining instructions and structured control flow.
+            match &list[i] {
+                W::Identifier(_) => return None,
+                W::Call(name)
+                    if matches!(
+                        name.as_str(),
+                        "$async_function_start" | "$__await__" | "$__await_drop__"
+                    ) =>
+                {
+                    return None;
+                }
+                W::LocalGet(s) if self.scope_locals.contains(s) => {
+                    match state.scopes.get(s).copied() {
+                        Some(ScopeVal::Depth(0)) => {
+                            if *uncond_entry || !index.scope_uses.contains(&i) {
+                                return None;
+                            }
+                            state.escaped = true;
+                            self.escape_count += 1;
+                            self.notify_handlers(state);
+                            if self.emit {
+                                out.extend(self.emit_materialize());
+                            }
+                        }
+                        Some(ScopeVal::Depth(_)) => {
+                            // A dynamic operation on a descendant can reach
+                            // the materialized root through its parent chain.
+                            if !index.scope_uses.contains(&i)
+                                && list.get(i + 1) != Some(&W::struct_get("$Scope", "$entries"))
+                            {
+                                self.entries_written.fill(true);
+                            }
+                            if self.emit {
+                                out.push(list[i].clone());
+                            }
+                        }
+                        Some(ScopeVal::Null) => {
+                            if self.emit {
+                                out.push(list[i].clone());
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                W::LocalSet(s) | W::LocalTee(s) if self.scope_locals.contains(s) => {
+                    if i > 0 && list[i - 1] == W::ref_null(WasmType::ref_null("$Scope")) {
+                        state.scopes.insert(s.clone(), ScopeVal::Null);
+                        self.notify_handlers(state);
+                        if self.emit {
+                            out.push(list[i].clone());
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    return None;
+                }
+                W::LocalGet(s) | W::LocalSet(s) | W::LocalTee(s)
+                    if self.has_own_entries && s == OWN =>
+                {
+                    return None;
+                }
+                W::Block {
+                    label,
+                    signature,
+                    instructions,
+                } => {
+                    self.labels.push((label.clone(), LazyState::unreachable()));
+                    let inner = instructions.borrow();
+                    let rewritten = self.walk_slice(&inner, state, uncond_entry)?;
+                    drop(inner);
+                    let (_, exit_state) = self.labels.pop().unwrap();
+                    state.join(&exit_state);
+                    if self.emit {
+                        out.push(W::Block {
+                            label: label.clone(),
+                            signature: signature.clone(),
+                            instructions: wrap_list(rewritten),
+                        });
+                    }
+                }
+                W::Loop {
+                    label,
+                    instructions,
+                } => {
+                    *uncond_entry = false;
+                    let mut entry = state.clone();
+                    let inner = instructions.borrow();
+                    let saved_emit = self.emit;
+                    let saved_escapes = self.escape_count;
+                    self.emit = false;
+                    let mut stable = None;
+                    for _ in 0..8 {
+                        self.labels.push((label.clone(), LazyState::unreachable()));
+                        let mut body_state = entry.clone();
+                        let mut u = false;
+                        self.escape_count = saved_escapes;
+                        self.walk_slice(&inner, &mut body_state, &mut u)?;
+                        let (_, backedge) = self.labels.pop().unwrap();
+                        if !entry.join(&backedge) {
+                            stable = Some(body_state);
+                            break;
+                        }
+                    }
+                    let mut exit_state = stable?;
+                    self.emit = saved_emit;
+                    if self.emit {
+                        self.labels.push((label.clone(), LazyState::unreachable()));
+                        let mut body_state = entry.clone();
+                        let mut u = false;
+                        let rewritten = self.walk_slice(&inner, &mut body_state, &mut u)?;
+                        let _ = self.labels.pop();
+                        exit_state = body_state;
+                        out.push(W::Loop {
+                            label: label.clone(),
+                            instructions: wrap_list(rewritten),
+                        });
+                    }
+                    drop(inner);
+                    *state = exit_state;
+                }
+                W::If { then, r#else } => {
+                    let entry = state.clone();
+                    let mut then_state = entry.clone();
+                    let mut u_then = false;
+                    let then_inner = then.borrow();
+                    let then_out = self.walk_slice(&then_inner, &mut then_state, &mut u_then)?;
+                    drop(then_inner);
+                    let (mut else_state, else_out) = if let Some(else_list) = r#else {
+                        let mut es = entry;
+                        let mut u_else = false;
+                        let else_inner = else_list.borrow();
+                        let eo = self.walk_slice(&else_inner, &mut es, &mut u_else)?;
+                        drop(else_inner);
+                        (es, Some(wrap_list(eo)))
+                    } else {
+                        (entry, None)
+                    };
+                    else_state.join(&then_state);
+                    *state = else_state;
+                    *uncond_entry = false;
+                    if self.emit {
+                        out.push(W::If {
+                            then: wrap_list(then_out),
+                            r#else: else_out,
+                        });
+                    }
+                }
+                W::Try {
+                    try_block,
+                    catches,
+                    catch_all,
+                } => {
+                    *uncond_entry = false;
+                    self.handlers.push(state.clone());
+                    let mut try_state = state.clone();
+                    let mut u = false;
+                    let tb = try_block.borrow();
+                    let tb_out = self.walk_slice(&tb, &mut try_state, &mut u)?;
+                    drop(tb);
+                    let catch_entry = self.handlers.pop().unwrap();
+                    let mut merged = try_state;
+                    let mut catches_out = Vec::with_capacity(catches.len());
+                    for (tag, body) in catches {
+                        let mut cs = catch_entry.clone();
+                        let mut uc = false;
+                        let cb = body.borrow();
+                        let co = self.walk_slice(&cb, &mut cs, &mut uc)?;
+                        drop(cb);
+                        merged.join(&cs);
+                        if self.emit {
+                            catches_out.push((tag.clone(), wrap_list(co)));
+                        }
+                    }
+                    let catch_all_out = if let Some(body) = catch_all {
+                        let mut cs = catch_entry;
+                        let mut uc = false;
+                        let cb = body.borrow();
+                        let co = self.walk_slice(&cb, &mut cs, &mut uc)?;
+                        drop(cb);
+                        merged.join(&cs);
+                        if self.emit { Some(wrap_list(co)) } else { None }
+                    } else {
+                        None
+                    };
+                    *state = merged;
+                    if self.emit {
+                        out.push(W::Try {
+                            try_block: wrap_list(tb_out),
+                            catches: catches_out,
+                            catch_all: catch_all_out,
+                        });
+                    }
+                }
+                W::Br(label) => {
+                    self.labels
+                        .iter_mut()
+                        .rev()
+                        .find(|(l, _)| l == label)?
+                        .1
+                        .join(state);
+                    state.reachable = false;
+                    *uncond_entry = false;
+                    if self.emit {
+                        out.push(list[i].clone());
+                    }
+                }
+                W::BrIf(label) => {
+                    self.labels
+                        .iter_mut()
+                        .rev()
+                        .find(|(l, _)| l == label)?
+                        .1
+                        .join(state);
+                    *uncond_entry = false;
+                    if self.emit {
+                        out.push(list[i].clone());
+                    }
+                }
+                W::Return | W::ReturnCall(_) => {
+                    state.reachable = false;
+                    *uncond_entry = false;
+                    if self.emit {
+                        out.push(list[i].clone());
+                    }
+                }
+                W::Throw(_) => {
+                    self.notify_handlers(state);
+                    state.reachable = false;
+                    *uncond_entry = false;
+                    if self.emit {
+                        out.push(list[i].clone());
+                    }
+                }
+                _ => {
+                    if self.emit {
+                        out.push(list[i].clone());
+                    }
+                }
+            }
+            i += 1;
+        }
+        Some(out)
+    }
+}
+
+/// Sink eager root `$Scope` + `$EntriesArray` allocations into cold closure or
+/// cold child-scope creation branches. Captured bindings live in Wasm locals on
+/// hot synchronous paths and materialize the shared heap `$Scope` lazily on
+/// demand at the first escape site, keeping any post-escape writes (and any
+/// child-mutated reads) synchronized with `$EntriesArray`.
+fn sink_cold_root_scopes(
+    module: &mut WatModule,
+    functions: &NameMap<Function>,
+    suspended: &BTreeSet<String>,
+    stats: &mut Stats,
+) {
+    for (name, info) in functions {
+        if info.opaque || suspended.contains(name.as_str()) {
+            continue;
+        }
+        let (layout, has_own_entries) = if info.eligible {
+            if info.captures.is_empty() || info.captures.len() > MAX_LAZY_SLOTS {
+                continue;
+            }
+            let mut by_slot = vec![
+                crate::environments::Binding {
+                    id: 0,
+                    flags: 0,
+                    tdz: false
+                };
+                info.captures.len()
+            ];
+            for (&id, &slot) in &info.captures {
+                by_slot[slot] = crate::environments::Binding {
+                    id,
+                    flags: info.declarations[&id],
+                    tdz: false,
+                };
+            }
+            (by_slot, true)
+        } else if let Some(env) = &info.env {
+            let Some(root) = env.root else { continue };
+            let node = &env.nodes[root];
+            if env.mapped
+                || node.elided
+                || node.layout.is_empty()
+                || node.layout.len() > MAX_LAZY_SLOTS
+                || !node.late.is_empty()
+                || node.appended
+            {
+                continue;
+            }
+            (node.layout.clone(), false)
+        } else {
+            continue;
+        };
+        let all_children_known = info.children.iter().all(|c| functions.contains_key(c));
+        let child_written: Vec<bool> = if !all_children_known {
+            vec![true; layout.len()]
+        } else {
+            layout
+                .iter()
+                .map(|b| {
+                    info.children
+                        .iter()
+                        .any(|c| functions[c].free_writes.contains(&b.id))
+                })
+                .collect()
+        };
+        let (new_body, values, needs_read_temp) = {
+            let Some(function) = module.get_function(name.as_str()) else {
+                continue;
+            };
+            let body = function.body.borrow();
+            let Some(entry) = entry_scope(&body, &layout, has_own_entries) else {
+                continue;
+            };
+            let values: Vec<Name> = (0..layout.len())
+                .map(|slot| format!("$fs_lazy_v_{slot}").into())
+                .collect();
+            let mut scope_locals = NameSet::new();
+            scope_locals.insert(Name::from("$scope"));
+            for (local_name, ty) in &function.locals {
+                if matches!(ty, WasmType::Ref(t, _) if t == "$Scope") {
+                    scope_locals.insert(local_name.clone());
+                }
+            }
+            // Verify every path and discover writes through descendants before
+            // choosing which outer reads can always use their Wasm local.
+            let mut walker = LazyWalker {
+                module,
+                scope_locals: &scope_locals,
+                values: &values,
+                has_own_entries,
+                meta_ops: &entry.metadata,
+                entries_written: child_written,
+                escape_count: 0,
+                labels: Vec::new(),
+                handlers: Vec::new(),
+                emit: false,
+            };
+            let mut state = LazyState::entry();
+            let mut uncond_entry = true;
+            if walker
+                .walk_slice(&body[entry.end..], &mut state, &mut uncond_entry)
+                .is_none()
+            {
+                continue;
+            }
+            if walker.escape_count == 0
+                || walker.escape_count > MAX_LAZY_ESCAPES
+                || walker.escape_count * layout.len() > MAX_LAZY_ESCAPE_SLOTS
+            {
+                continue;
+            }
+            walker.emit = true;
+            walker.escape_count = 0;
+            let Some(tail) =
+                walker.walk_slice(&body[entry.end..], &mut LazyState::entry(), &mut true)
+            else {
+                continue;
+            };
+            let mut assembled = Vec::with_capacity(
+                entry.start + layout.len() * 3 + scope_locals.len() * 2 + tail.len(),
+            );
+            assembled.extend(body[..entry.start].iter().cloned());
+            // Keep any non-nullable `(ref $Scope)` local definitely assigned for
+            // Wasm GC validation.
+            for (local_name, ty) in &function.locals {
+                if scope_locals.contains(local_name)
+                    && matches!(ty, WasmType::Ref(_, tarnik_ast::Nullable::False))
+                {
+                    assembled.extend([
+                        W::local_get("$parentScope"),
+                        W::local_set(local_name.clone()),
+                    ]);
+                }
+            }
+            for (value, binding) in values.iter().zip(&layout) {
+                if binding.tdz {
+                    assembled.extend([W::i32_const(4), W::RefI31, W::local_set(value.clone())]);
+                }
+            }
+            assembled.extend(tail);
+            let needs_read_temp = walker.entries_written.contains(&true);
+            (assembled, values, needs_read_temp)
+        };
+        let function = module.get_function_mut(name.as_str()).unwrap();
+        function.add_local_exact(LAZY_SCOPE, WasmType::ref_null("$Scope"));
+        function.add_local_exact(LAZY_ENTRIES, WasmType::ref_null("$EntriesArray"));
+        if needs_read_temp {
+            function.add_local_exact(LAZY_TMP, WasmType::Anyref);
+        }
+        for value in values {
+            function.add_local_exact(value, WasmType::Anyref);
+        }
+        *function.body.borrow_mut() = new_body;
+        if has_own_entries {
+            if let Some(entries) = std::sync::Arc::make_mut(&mut module.slot_names).get_mut(name) {
+                entries.retain(|(local, _, _)| local.as_str() != OWN);
+            }
+        }
+        stats.lazy_scopes += 1;
+    }
 }
 
 /// Keep lexical/exception scopes intact. Uncaptured, unshadowed function-level

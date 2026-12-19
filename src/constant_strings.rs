@@ -3,9 +3,9 @@
 //! spare capacity or ropes, so internal flattening/append mutation cannot change
 //! them. StaticString fields point into the ordinary immutable constant data.
 use anyhow::{Result, ensure};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tarnik_ast::{
-    Global, InstructionsListWrapped, WasmType as T, WatFunction, WatInstruction as W, WatModule,
+    FunctionKey, Global, InstructionsListWrapped, WasmType as T, WatFunction, WatInstruction as W, WatModule,
     rewrite::{nested_lists, rewrite_list},
 };
 /// Pooled literals. Each pooled value is an immutable global, and the
@@ -13,6 +13,9 @@ use tarnik_ast::{
 /// pool costs more than its rarely used literals save
 /// (docs/flat-constant-strings.md).
 const MAX_CONSTANTS: usize = 512;
+// The flat empty/ASCII primitives have a separate, fixed limit. Bound the
+// number of static globals even if equal characters have different addresses.
+const MAX_STATIC_CONSTANTS: usize = MAX_CONSTANTS + 129;
 /// The ASCII flag of a flat String's `info` (vendor/jawsm/src/wasm.rs).
 const STRING_ASCII: i32 = 1 << 29;
 
@@ -23,16 +26,182 @@ struct Pooled {
     fixed: String,
 }
 
-/// Count `i32.const offset; i32.const length; call $new_static_string`
-/// sites in `list` and the lists nested in it.
-fn count(list: &InstructionsListWrapped, counts: &mut BTreeMap<(i32, i32), usize>) {
-    let list = list.borrow();
-    for at in 2..list.len() {
-        if let (Some(a), W::I32Const(b), W::Call(name)) = (list[at - 2].i32_identity(), &list[at - 1], &list[at]) {
-            if name == "$new_static_string" { *counts.entry((a, *b)).or_default() += 1; }
+fn constructor(instruction: &W) -> bool {
+    matches!(instruction, W::Call(name) if name == "$new_static_string")
+        || matches!(instruction, W::StructNew(ty) if ty == "$StaticString")
+}
+
+fn literal(operands: &[W]) -> Option<(i32, i32)> {
+    let [.., offset, W::I32Const(length)] = operands else {
+        return None;
+    };
+    Some((offset.data_identity()?, *length))
+}
+
+/// Whether a `$new_static_string` site's value flows directly into error
+/// construction or a throw in the same list. Cold error messages should not
+/// occupy bounded global-root slots needed by hot program literals.
+fn is_cold_error(rest: &[W]) -> bool {
+    let mut scan = rest;
+    if matches!(
+        scan.first(),
+        Some(W::Call(name))
+            if name == "$convert_static_string_to_string" || name == "$ToString"
+    ) {
+        scan = &scan[1..];
+    }
+    if matches!(
+        scan.first(),
+        Some(W::Call(name))
+            if matches!(
+                name.as_str(),
+                "$create_error"
+                    | "$fs_create_error"
+                    | "$fs_type_error"
+                    | "$fs_range_error"
+                    | "$fs_reference_error"
+                    | "$fs_syntax_error"
+                    | "$fs_uri_error"
+            ) || name.starts_with("$fs_throw_")
+                || name.starts_with("$throw_")
+    ) {
+        return true;
+    }
+    for instruction in rest.iter().take(6) {
+        match instruction {
+            W::Throw(_) => return true,
+            W::Return | W::Br(_) | W::BrIf(_) | W::If { .. } | W::Block { .. } | W::Loop { .. } => {
+                break;
+            }
+            _ => {}
         }
     }
-    for nested in list.iter().flat_map(nested_lists) { count(&nested, counts); }
+    false
+}
+
+/// One-time bootstrap/setup or diagnostic runtime helpers whose literals run
+/// at most once per instance or only while formatting errors.
+fn is_setup_function(name: &str) -> bool {
+    name.starts_with("fs_setup_")
+        || name.starts_with("fs_init_")
+        || name.starts_with("fs_install_")
+        || name.starts_with("fs_register_")
+        || name.starts_with("fs_report_")
+        || name.starts_with("setup_")
+        || name.ends_with("_prototype")
+        || name.ends_with("_intrinsics")
+        || matches!(name, "fs_native_function_source" | "fs_data_name")
+}
+
+/// Collect `FunctionKey`s belonging to the user/program portion of `module`
+/// (everything referenced from `init` after `call $fs_register_js_intrinsics`,
+/// closed transitively over `ref.func` and async/numeric helper calls).
+fn collect_program_functions(
+    module: &WatModule,
+    keys: &[FunctionKey],
+) -> (BTreeSet<FunctionKey>, Option<usize>) {
+    let Some(init) = module.get_function("init") else {
+        return (BTreeSet::new(), None);
+    };
+    let init_body = init.body.borrow();
+    let Some(marker) = init_body
+        .iter()
+        .position(|ins| matches!(ins, W::Call(name) if name == "$fs_register_js_intrinsics"))
+    else {
+        return (BTreeSet::new(), None);
+    };
+    let mut name_to_key = HashMap::with_capacity(keys.len());
+    for &key in keys {
+        let f = module.get_function_by_key_unchecked(key);
+        name_to_key.insert(f.name.as_str(), key);
+    }
+    fn collect_refs(
+        list: &[W],
+        name_to_key: &HashMap<&str, FunctionKey>,
+        program: &mut BTreeSet<FunctionKey>,
+        worklist: &mut Vec<FunctionKey>,
+    ) {
+        for ins in list {
+            match ins {
+                W::RefFunc(target) => {
+                    let raw = target.strip_prefix('$').unwrap_or(target);
+                    if let Some(&key) = name_to_key.get(raw)
+                        && program.insert(key)
+                    {
+                        worklist.push(key);
+                    }
+                }
+                W::Call(target) | W::ReturnCall(target) => {
+                    let raw = target.strip_prefix('$').unwrap_or(target);
+                    if (raw.starts_with("fs_async_") || raw.ends_with("_wasm_numbers_body"))
+                        && let Some(&key) = name_to_key.get(raw)
+                        && program.insert(key)
+                    {
+                        worklist.push(key);
+                    }
+                }
+                _ => {}
+            }
+            for nested in nested_lists(ins) {
+                collect_refs(&nested.borrow(), name_to_key, program, worklist);
+            }
+        }
+    }
+    let mut program = BTreeSet::new();
+    let mut worklist = Vec::new();
+    collect_refs(
+        &init_body[marker + 1..],
+        &name_to_key,
+        &mut program,
+        &mut worklist,
+    );
+    drop(init_body);
+    while let Some(key) = worklist.pop() {
+        let body = module.get_function_by_key_unchecked(key).body.borrow();
+        collect_refs(&body, &name_to_key, &mut program, &mut worklist);
+    }
+    (program, Some(marker + 1))
+}
+
+#[derive(Default, Clone, Copy)]
+struct SiteScore {
+    weight: u64,
+    count: usize,
+    program: bool,
+}
+
+/// Count and score `i32.const offset; i32.const length; call $new_static_string`
+/// sites in `list` and the lists nested in it.
+fn count_slice(
+    list: &[W],
+    base_weight: u64,
+    loop_weight: u64,
+    is_program: bool,
+    in_loop: bool,
+    counts: &mut BTreeMap<(i32, i32), SiteScore>,
+) {
+    for (at, instruction) in list.iter().enumerate() {
+        if constructor(instruction)
+            && let Some(pair) = literal(&list[..at])
+            && !is_cold_error(&list[at + 1..])
+        {
+            let entry = counts.entry(pair).or_default();
+            entry.count += 1;
+            let weight = if in_loop { loop_weight } else { base_weight };
+            entry.weight = entry.weight.saturating_add(weight);
+            entry.program |= is_program;
+        }
+        for nested in nested_lists(instruction) {
+            count_slice(
+                &nested.borrow(),
+                base_weight,
+                loop_weight,
+                is_program,
+                in_loop || matches!(instruction, W::Loop { .. }),
+                counts,
+            );
+        }
+    }
 }
 
 /// Whether a `$String` can stand for the `$StaticString` a site leaves on
@@ -73,12 +242,18 @@ fn flat_use(module: &WatModule, function: &WatFunction, rest: &[W]) -> Option<bo
 
 /// Replace the pooled sites of `list` (in `function`) by their globals.
 /// `fixed` collects the literals whose static form a site needs.
-fn apply(module: &WatModule, function: &WatFunction, list: &InstructionsListWrapped,
-    pool: &BTreeMap<(i32, i32), Pooled>, fixed: &mut BTreeSet<(i32, i32)>) {
-    let site = |instruction: &W| matches!(instruction, W::Call(name) if name == "$new_static_string");
-    if !list.borrow().iter().any(site) {
+fn apply(
+    module: &WatModule,
+    function: &WatFunction,
+    list: &InstructionsListWrapped,
+    pool: &BTreeMap<(i32, i32), Pooled>,
+    fixed: &mut BTreeSet<(i32, i32)>,
+) {
+    if !list.borrow().iter().any(constructor) {
         let nested: Vec<_> = list.borrow().iter().flat_map(nested_lists).collect();
-        for nested in &nested { apply(module, function, nested, pool, fixed); }
+        for nested in &nested {
+            apply(module, function, nested, pool, fixed);
+        }
         return;
     }
     let mut input = std::mem::take(&mut *list.borrow_mut());
@@ -88,42 +263,55 @@ fn apply(module: &WatModule, function: &WatFunction, list: &InstructionsListWrap
         // Only the instructions after `at` are read again (`flat_use`).
         let instruction = std::mem::replace(&mut input[at], W::Nop);
         at += 1;
-        if site(&instruction) {
-            let pair = match output.as_slice() {
-                [.., a, W::I32Const(b)] => a.i32_identity().map(|a| (a, *b)),
-                _ => None,
-            };
-            if let Some((pair, pooled)) = pair.and_then(|pair| pool.get(&pair).map(|pooled| (pair, pooled))) {
-                let flat = pooled.flat.as_ref().and_then(|name| flat_use(module, function, &input[at..]).map(|convert| (name, convert)));
+        if constructor(&instruction)
+            && let Some(pair) = literal(&output)
+            && let Some(pooled) = pool.get(&pair)
+        {
+            let flat = pooled.flat.as_ref().and_then(|name| {
+                // A typed constructor may be part of an internal sequence
+                // that relies on the value retaining its exact GC type.
+                matches!(instruction, W::Call(_))
+                    .then(|| flat_use(module, function, &input[at..]))
+                    .flatten()
+                    .map(|convert| (name, convert))
+            });
+            if let Some((name, convert)) = flat {
                 output.truncate(output.len() - 2);
-                if let Some((name, convert)) = flat {
-                    output.push(W::global_get(name));
-                    at += usize::from(convert);
-                } else {
-                    fixed.insert(pair);
-                    output.push(W::global_get(&pooled.fixed));
-                }
+                output.push(W::global_get(name));
+                at += usize::from(convert);
+                continue;
+            }
+            if fixed.len() < MAX_STATIC_CONSTANTS || fixed.contains(&pair) {
+                fixed.insert(pair);
+                output.truncate(output.len() - 2);
+                output.push(W::global_get(&pooled.fixed));
                 continue;
             }
         }
-        for nested in nested_lists(&instruction) { apply(module, function, &nested, pool, fixed); }
+        for nested in nested_lists(&instruction) {
+            apply(module, function, &nested, pool, fixed);
+        }
         output.push(instruction);
     }
     *list.borrow_mut() = output;
 }
 
-/// The UTF-16 units of the literal at `offset`, when this module holds them.
-fn literal_units(segments: &[(usize, &[u8])], offset: i32, length: i32) -> Option<Vec<u16>> {
-    if offset < 0 || length <= 0 { return None; }
-    let (offset, bytes) = (offset as usize, length as usize * 2);
-    let at = segments.partition_point(|(start, _)| *start <= offset).checked_sub(1)?;
+/// The UTF-16 unit of a one-character literal, when this module holds it.
+fn literal_unit(segments: &[(usize, &[u8])], offset: i32) -> Option<u16> {
+    let offset = usize::try_from(offset).ok()?;
+    let at = segments
+        .partition_point(|(start, _)| *start <= offset)
+        .checked_sub(1)?;
     let (start, data) = segments[at];
-    let data = data.get(offset - start..offset - start + bytes)?;
-    Some(data.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())
+    let pair = data
+        .get(offset - start..offset - start + 2)?
+        .try_into()
+        .ok()?;
+    Some(u16::from_le_bytes(pair))
 }
 
-/// Replace the `new_static_string` sites of the `MAX_CONSTANTS` literals
-/// with the most sites, and of empty and ASCII character literals, by
+/// Replace sites of up to `MAX_CONSTANTS` literals, prioritizing program
+/// functions and loops, and sites of empty and ASCII character literals by
 /// immutable globals. Where a site's value may be
 /// any string primitive (`flat_use`), the empty string and an ASCII
 /// character are flat primitives (the character pool's), which
@@ -132,52 +320,118 @@ fn literal_units(segments: &[(usize, &[u8])], offset: i32, length: i32) -> Optio
 /// `$StaticString`s) or relocatable code, a literal is a `$StaticString`.
 fn pool_literals(module: &mut WatModule) -> Result<()> {
     let keys = module.function_keys();
+    let flat_pooling =
+        module.unit_data_base.is_none() && !module.is_frozen("convert_static_string_to_string");
+    let is_unit = !flat_pooling;
+    let (program_funcs, init_program_start) = if is_unit {
+        (BTreeSet::new(), None)
+    } else {
+        collect_program_functions(module, &keys)
+    };
     let mut counts = BTreeMap::new();
-    for key in &keys {
-        count(&module.get_function_by_key_unchecked(*key).body, &mut counts);
+    for &key in &keys {
+        let function = module.get_function_by_key_unchecked(key);
+        let name = function.name.as_str();
+        let body = function.body.borrow();
+        if name == "init"
+            && let Some(start) = init_program_start
+        {
+            count_slice(&body[start..], 1, 256, true, false, &mut counts);
+        } else if is_unit || program_funcs.contains(&key) {
+            count_slice(&body, 64, 256, true, false, &mut counts);
+        } else if !is_setup_function(name) {
+            count_slice(&body, 1, 8, false, false, &mut counts);
+        }
     }
-    let mut selected: Vec<_> = counts.iter().map(|(pair, count)| (*pair, *count)).collect();
-    selected.sort_by_key(|(pair, count)| (std::cmp::Reverse(*count), *pair));
-    let flat_pooling = module.unit_data_base.is_none() && !module.is_frozen("convert_static_string_to_string");
+    let mut selected: Vec<_> = counts.iter().map(|(pair, score)| (*pair, *score)).collect();
+    selected.sort_by_key(|(pair, score)| {
+        (
+            std::cmp::Reverse(score.program),
+            std::cmp::Reverse(score.weight),
+            std::cmp::Reverse(score.count),
+            *pair,
+        )
+    });
     let units: Vec<_> = {
-        let mut segments: Vec<(usize, &[u8])> = module.all_data().map(|(offset, data)| (*offset, data.as_slice())).collect();
-        if let Some((base, data)) = module.packed_data() { segments.push((base, data)); }
+        let mut segments: Vec<(usize, &[u8])> = module
+            .all_data()
+            .map(|(offset, data)| (*offset, data.as_slice()))
+            .collect();
+        if let Some((base, data)) = module.packed_data() {
+            segments.push((base, data));
+        }
         segments.sort_by_key(|(offset, _)| *offset);
-        selected.iter().map(|((offset, length), _)| (flat_pooling && *length == 1).then(|| literal_units(&segments, *offset, *length)).flatten()).collect()
+        selected
+            .iter()
+            .map(|((offset, length), _)| {
+                (flat_pooling && *length == 1)
+                    .then(|| literal_unit(&segments, *offset))
+                    .flatten()
+            })
+            .collect()
     };
     let mut pool = BTreeMap::new();
     let mut globals = Vec::new();
     let mut slots = 0;
-    for (((offset, length), _), units) in selected.into_iter().zip(units) {
+    for (((offset, length), score), units) in selected.into_iter().zip(units) {
         // Pooled names share the `$fs_constant_string_` prefix: a runtime
         // does not export them, and call inlining reads them as constants.
-        let flat = match (length, units.as_deref()) {
+        let flat = match (length, units) {
             (0, _) if flat_pooling => {
                 let name = "$fs_constant_string_empty".to_owned();
                 globals.push(Global {
-                    name: name.clone(), ty: T::r#ref("$String"), mutable: false,
-                    init: vec![W::ArrayNewFixed("$StringBytes".into(), 0), W::I32Const(STRING_ASCII), W::I32Const(0), W::StructNew("$String".into())],
+                    name: name.clone(),
+                    ty: T::r#ref("$String"),
+                    mutable: false,
+                    init: vec![
+                        W::ArrayNewFixed("$StringBytes".into(), 0),
+                        W::I32Const(STRING_ASCII),
+                        W::I32Const(0),
+                        W::StructNew("$String".into()),
+                    ],
                 });
                 Some(name)
             }
-            (1, Some(&[unit])) if unit < 128 => {
+            (1, Some(unit)) if unit < 128 => {
                 // A view of the character pool's backing, as fs_char_string
                 // returns; no array of its own.
                 let code = i32::from(unit);
                 let name = format!("$fs_constant_string_ascii_{code}");
                 globals.push(Global {
-                    name: name.clone(), ty: T::r#ref("$String"), mutable: false,
-                    init: vec![W::global_get("$fs_ascii_backing"), W::I32Const(STRING_ASCII | code), W::I32Const(1), W::StructNew("$String".into())],
+                    name: name.clone(),
+                    ty: T::r#ref("$String"),
+                    mutable: false,
+                    init: vec![
+                        W::global_get("$fs_ascii_backing"),
+                        W::I32Const(STRING_ASCII | code),
+                        W::I32Const(1),
+                        W::StructNew("$String".into()),
+                    ],
                 });
                 Some(name)
             }
             // The empty and character primitives (at most 129) take no
             // slot; their static forms are made only where a site needs one.
-            _ if slots == MAX_CONSTANTS => continue,
-            _ => { slots += 1; None }
+            // Never spend global-root slots on cold error/setup literals or
+            // low-frequency runtime-only literals when user program code exists.
+            _ if slots == MAX_CONSTANTS
+                || (init_program_start.is_some() && !score.program && score.weight < 8) =>
+            {
+                continue;
+            }
+            _ => {
+                slots += 1;
+                None
+            }
         };
         // Named by value: a separately compiled unit shares equal pools.
-        pool.insert((offset, length), Pooled { flat, fixed: format!("$fs_constant_string_{offset}_{length}") });
+        pool.insert(
+            (offset, length),
+            Pooled {
+                flat,
+                fixed: format!("$fs_constant_string_{offset}_{length}"),
+            },
+        );
     }
     // Only the static forms some site needs are made.
     let mut fixed = BTreeSet::new();
@@ -189,14 +443,25 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
         let name = format!("$fs_constant_string_{offset}_{length}");
         let address = module.data_address(offset);
         globals.push(Global {
-            name, ty: T::r#ref("$StaticString"), mutable: false,
-            init: vec![address, W::I32Const(length), W::StructNew("$StaticString".into())],
+            name,
+            ty: T::r#ref("$StaticString"),
+            mutable: false,
+            init: vec![
+                address,
+                W::I32Const(length),
+                W::StructNew("$StaticString".into()),
+            ],
         });
     }
     for global in globals {
         // Literals at different offsets can share a character primitive.
-        if global.ty == T::r#ref("$String") && module.globals.contains_key(&global.name) { continue; }
-        ensure!(!module.globals.contains_key(&global.name), "duplicate string pool");
+        if global.ty == T::r#ref("$String") && module.globals.contains_key(&global.name) {
+            continue;
+        }
+        ensure!(
+            !module.globals.contains_key(&global.name),
+            "duplicate string pool"
+        );
         module.globals.insert(global.name.clone(), global);
     }
     Ok(())
