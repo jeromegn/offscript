@@ -198,3 +198,39 @@ buffer saved 6,336 allocation bytes per render in an earlier build, but
 only 1.2% of instructions and required additional alias tracking. A
 32-entry cache for repeated literal suffixes saved 0.2% of instructions
 while retaining backing arrays.
+
+## String joins in separately compiled units
+
+A linked program keeps its literals as immutable `$StaticString` globals.
+Tier 0 and relocatable code depend on that representation. When the
+literal pool already has the bytes of a one-unit ASCII delimiter, it
+records the byte at the compile-time offset. Only selected pool entries
+can enter this table, bounded by the 512-entry per-unit pool. The table
+dies with compilation. Late cleanup can then pack the two delimiters as
+immediates while leaving the globals and their relocations intact. It
+requires the join helpers to be present in the linked runtime. Unknown
+offsets, longer literals and non-ASCII delimiters cannot supply a packed
+byte.
+
+The same pass handles an initial unit, an eval or module unit, and a
+promoted function batch. It preserves the evaluation order of conversions
+and rebuilds a delayed string on paths that return the intermediate
+value. The linked fixture creates closures in five separate dynamic units
+and calls them again after every unit has loaded. The cases include a
+zero code unit, wider delimiters and a surrogate pair.
+
+A development switch isolated this pass on the same compiler. Five
+alternating pairs on CPU 7 used the 16,000 minus 2,000 render delta for
+the linked 12-product page, with the module graph already evaluated.
+
+| Per render | No linked fusion | Linked fusion |
+| --- | ---: | ---: |
+| User instructions | 1,614,676 | 1,410,549 |
+| User cycles | 454,085 | 378,822 |
+| GC allocation bytes | 88,843 | 75,299 |
+
+In a separate one-worker split VM run with 16 concurrent requests,
+instructions per request fell from 1,777,430 to 1,580,409. The host was
+busy during this experiment, so only the isolated work counts are used
+for attribution. The switch was removed. Both link modes produced
+byte-identical pages at 4, 12 and 96 products and with an escaped title.

@@ -1542,6 +1542,7 @@ struct LazyUnit<'a> {
 /// returns the functions whose property reads and stores get site cells
 /// (`lookups::place_read_sites`), which the caller places after its data.
 fn unit_passes(
+    chars: &mut crate::constant_strings::Delimiters,
     translator: &mut WasmTranslator,
     options: crate::JavascriptOptions,
     arities: &crate::numeric_locals::RuntimeArities,
@@ -1681,7 +1682,7 @@ fn unit_passes(
         time("constant numbers", || crate::constant_numbers::pool(&mut module))?;
     }
     if options.optimize_strings {
-        time("constant strings", || crate::constant_strings::install(&mut module))?;
+        time("constant strings", || crate::constant_strings::install_recording(&mut module, chars))?;
         time("string lengths", || crate::string_lengths::install(&mut module))?;
     }
     if options.optimize_lookups {
@@ -1801,6 +1802,7 @@ fn finish_unit(
         outer: BTreeMap::new(),
         tier0_owners,
     };
+    let mut chars = crate::constant_strings::Delimiters::new();
     let (mut module, site_functions, resolved, early_sources) = if native {
         translator.exit_function();
         let mut module = std::mem::take(&mut translator.module);
@@ -1829,7 +1831,7 @@ fn finish_unit(
     } else {
         let _passes = crate::timings::phase("passes");
         let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false, true));
-        unit_passes(&mut translator, options, runtime.arities()?, &lazy_bindings, setup, false)?
+        unit_passes(&mut chars, &mut translator, options, runtime.arities()?, &lazy_bindings, setup, false)?
     };
     let layout = crate::layout::active() && lazy.is_none();
     if layout {
@@ -1969,7 +1971,7 @@ fn finish_unit(
     }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     crate::timings::time("local slots", || crate::local_slots::run_final(&mut module));
-    let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run_unit(&mut module, &chars))?;
     // Units of a runtime that marks calls (it then has the counting helpers).
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     crate::timings::time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
@@ -4692,7 +4694,8 @@ fn compile_dynamic_unit(
     // Function-constructor units are not eval_code, but their roots still use
     // the releasable eval entry. Only classic scripts use early script roots.
     let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true, request.kind == DynamicKind::Script));
-    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities()?, &bindings, setup, true)?;
+    let mut chars = crate::constant_strings::Delimiters::new();
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut chars, &mut translator, options, runtime.arities()?, &bindings, setup, true)?;
     if layout {
         let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
         let unit_types = module.types.iter().flat_map(type_names).filter(|name| !runtime_types.contains(name.as_str())).collect();
@@ -4812,7 +4815,7 @@ fn compile_dynamic_unit(
         }
         time("function splitting", || crate::function_splitting::split(&mut module))?;
         time("local slots", || crate::local_slots::run_final(&mut module));
-        time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+        time("late cleanup", || crate::late_cleanup::run_unit(&mut module, &chars))?;
     }
     let interpreted_root = if !matches!(request.kind, DynamicKind::Script | DynamicKind::Module) && shared && tier_policy.is_some() {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
@@ -5380,7 +5383,8 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         ]);
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer, tier0_owners: BTreeMap::new() };
-    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities()?, &lazy, None, false))?;
+    let mut chars = crate::constant_strings::Delimiters::new();
+    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut chars, &mut translator, runtime.options, runtime.arities()?, &lazy, None, false))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let sites_end = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
@@ -5470,7 +5474,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     }
     time("function splitting", || crate::function_splitting::split(&mut module))?;
     time("local slots", || crate::local_slots::run_final(&mut module));
-    time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    time("late cleanup", || crate::late_cleanup::run_unit(&mut module, &chars))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);

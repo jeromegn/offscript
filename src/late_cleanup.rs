@@ -1398,13 +1398,21 @@ fn keep_referenced(list: &[W], dead: &mut std::collections::BTreeSet<String>) {
     }
 }
 
-pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
-    run_with_program(module, None)
+pub(crate) fn run_unit(module: &mut WatModule, chars: &crate::constant_strings::Delimiters) -> Result<Stats> {
+    cleanup(module, None, chars)
 }
 
 pub(crate) fn run_with_program(
     module: &mut WatModule,
     program: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Stats> {
+    cleanup(module, program, &crate::constant_strings::Delimiters::new())
+}
+
+fn cleanup(
+    module: &mut WatModule,
+    program: Option<&std::collections::BTreeSet<String>>,
+    chars: &crate::constant_strings::Delimiters,
 ) -> Result<Stats> {
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
@@ -1431,6 +1439,11 @@ pub(crate) fn run_with_program(
     let has_local_is_immediate = module.get_function("fs_local_fs_is_immediate").is_some();
     let has_loose_nullish_fn = module.get_function("fs_loose_nullish_fn").is_some();
     let linked = module.is_frozen("new_number");
+    // A linked unit can call only the helpers supplied by its runtime.
+    let joins = !linked || [
+        "fs_string_concat_parts", "fs_concat_checked_operand",
+        "fs_string_concat_fields", "fs_string_concat_start", "fs_string_concat2",
+    ].into_iter().all(|name| module.is_frozen(name));
     let has_smi_inc = !linked
         && module.get_function("fs_is_small_integer").is_some()
         && module.get_function("fs_small_integer_value").is_some()
@@ -1502,7 +1515,7 @@ pub(crate) fn run_with_program(
             copies.rewrite(function);
             stats.receiver_reads += crate::object_cse::run_whole(function, budget);
         }
-        if is_prog && !linked { crate::string_fusion::run(function); }
+        if is_prog && joins { crate::string_fusion::run(function, chars); }
         if linked_predicates || (can_branch_whole && is_prog) {
             branch_comparisons(&mut function.body.borrow_mut(), &mut branches, can_branch_whole && is_prog);
         }

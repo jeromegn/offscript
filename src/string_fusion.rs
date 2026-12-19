@@ -5,25 +5,30 @@
 //! (including user code and exceptions) and the string-length limit stay
 //! at the original assignment. Only immutable primitive assembly moves.
 //! Other arms that consume the temporary as a value rebuild it on demand.
+use crate::constant_strings::Delimiters;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
 const PARTS: &str = "$fs_string_concat_parts";
 const FIELDS: &str = "$fs_string_concat_fields";
 const CHECKED: &str = "$fs_concat_checked_operand";
 
-fn ascii(w: &W) -> Option<i32> {
+fn ascii(chars: &Delimiters, w: &W) -> Option<i32> {
     let W::GlobalGet(name) = w else { return None };
-    let code = name
-        .strip_prefix("$fs_constant_string_ascii_")?
-        .parse()
-        .ok()?;
-    (0..128).contains(&code).then_some(code)
+    let key = name.strip_prefix("$fs_constant_string_")?;
+    if let Some(unit) = key.strip_prefix("ascii_") {
+        let code = unit.parse().ok()?;
+        return (0..128).contains(&code).then_some(code);
+    }
+    // Relocatable units keep the StaticString representation for tiered
+    // code. Only a one-unit literal observed by the pool can be packed.
+    let offset = key.strip_suffix("_1")?.parse::<i32>().ok()?;
+    chars.get(&offset).copied().map(i32::from)
 }
 
 // The first operand is already a primitive. There must be exactly two
 // more values, with a pooled separator and a pooled ASCII tail.
 // Nothing that may call JS is moved across the conversion of the second.
-fn field_tail(rest: &[W]) -> Option<i32> {
+fn field_tail(chars: &Delimiters, rest: &[W]) -> Option<i32> {
     let [
         W::LocalGet(_),
         W::Call(convert),
@@ -40,7 +45,7 @@ fn field_tail(rest: &[W]) -> Option<i32> {
     if convert != "$fs_add_empty_string" || join != PARTS || units(middle).is_none() {
         return None;
     }
-    ascii(last)
+    ascii(chars, last)
 }
 
 // Only compiler-owned, immutable literal globals. A flat ASCII pool entry
@@ -81,7 +86,7 @@ struct Uses {
     joins: usize,
 }
 
-fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
+fn analyze(chars: &Delimiters, body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
     let mut seen = false;
     for (at, w) in body.iter().enumerate() {
         let read = match w {
@@ -92,7 +97,7 @@ fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
                 }
                 let rest = &body[at + 1..];
                 uses.joins += usize::from(if uses.leading {
-                    field_tail(rest).is_some()
+                    field_tail(chars, rest).is_some()
                 } else {
                     consumer(rest).is_some()
                 });
@@ -101,9 +106,9 @@ fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
             W::LocalSet(local) | W::LocalTee(local) if local == name => return None,
             W::Identifier(raw) if raw.contains(name) => return None,
             W::If { then, r#else } => {
-                let left = analyze(&then.borrow(), name, uses)?;
+                let left = analyze(chars, &then.borrow(), name, uses)?;
                 let right = match r#else {
-                    Some(arm) => analyze(&arm.borrow(), name, uses)?,
+                    Some(arm) => analyze(chars, &arm.borrow(), name, uses)?,
                     None => false,
                 };
                 left || right
@@ -111,7 +116,7 @@ fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
             other => {
                 if other.is_block_type() {
                     for child in tarnik_ast::rewrite::nested_lists(other) {
-                        if analyze(&child.borrow(), name, uses)? {
+                        if analyze(chars, &child.borrow(), name, uses)? {
                             return None;
                         }
                     }
@@ -129,7 +134,7 @@ fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
 
 // With two delimiters the temporary is the trailing operand. With
 // only one it is the leading operand and the saved local holds its base.
-fn rewrite(body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W, checked: Option<&str>) {
+fn rewrite(chars: &Delimiters, body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W, checked: Option<&str>) {
     // Walk backwards so splicing call arguments does not invalidate a later use.
     for at in (0..body.len()).rev() {
         match &body[at] {
@@ -145,15 +150,15 @@ fn rewrite(body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W, checke
                     }
                     _ => (None, None),
                 };
-                rewrite(&mut then.borrow_mut(), name, prefix, suffix, yes);
+                rewrite(chars, &mut then.borrow_mut(), name, prefix, suffix, yes);
                 if let Some(arm) = r#else {
-                    rewrite(&mut arm.borrow_mut(), name, prefix, suffix, no);
+                    rewrite(chars, &mut arm.borrow_mut(), name, prefix, suffix, no);
                 }
             }
             W::LocalGet(local) if local == name => {
                 let Some(prefix) = prefix else {
-                    if let Some(last) = field_tail(&body[at + 1..]) {
-                        let packed = ascii(suffix).unwrap() | (last << 8);
+                    if let Some(last) = field_tail(chars, &body[at + 1..]) {
+                        let packed = ascii(chars, suffix).unwrap() | (last << 8);
                         let op = if matches!(body[at + 7], W::ReturnCall(_)) {
                             W::return_call(FIELDS)
                         } else {
@@ -261,7 +266,7 @@ pub(crate) fn specialize(body: &mut Vec<W>) {
     }
 }
 
-pub(crate) fn run(function: &WatFunction) {
+pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
     let mut body = function.body.borrow_mut();
     // Restrict producers to the straight-line outer list. In particular an
     // assignment inside a loop cannot carry a pending value around a backedge.
@@ -296,8 +301,8 @@ pub(crate) fn run(function: &WatFunction) {
         }
         budget -= 1;
         let mut uses = Uses::default();
-        if analyze(&body[..at], target, &mut uses) != Some(false)
-            || analyze(&body[at + 8..], target, &mut uses) != Some(true)
+        if analyze(chars, &body[..at], target, &mut uses) != Some(false)
+            || analyze(chars, &body[at + 8..], target, &mut uses) != Some(true)
             || uses.joins == 0
         {
             continue;
@@ -310,7 +315,7 @@ pub(crate) fn run(function: &WatFunction) {
         ];
         let (name, prefix, suffix) = (target.clone(), pre.clone(), post.clone());
         body.splice(at..at + 8, replacement);
-        rewrite(&mut body, &name, Some(&prefix), &suffix, None);
+        rewrite(chars, &mut body, &name, Some(&prefix), &suffix, None);
     }
 
     // Fuse a separately computed leading field after the trailing-field
@@ -321,7 +326,7 @@ pub(crate) fn run(function: &WatFunction) {
             continue;
         };
         if join != "$fs_string_concat2"
-            || ascii(sep).is_none()
+            || ascii(chars, sep).is_none()
             || source == target
             || !target.starts_with("$fs_binding_")
             || function.locals.get(target) != Some(&T::Anyref)
@@ -336,8 +341,8 @@ pub(crate) fn run(function: &WatFunction) {
             leading: true,
             ..Uses::default()
         };
-        if analyze(&body[..at], target, &mut uses) != Some(false)
-            || analyze(&body[at + 4..], target, &mut uses) != Some(true)
+        if analyze(chars, &body[..at], target, &mut uses) != Some(false)
+            || analyze(chars, &body[at + 4..], target, &mut uses) != Some(true)
             || uses.joins == 0
         {
             continue;
@@ -350,7 +355,7 @@ pub(crate) fn run(function: &WatFunction) {
             W::local_set(&name),
         ];
         body.splice(at..at + 4, replacement);
-        rewrite(&mut body, &name, None, &suffix, None);
+        rewrite(chars, &mut body, &name, None, &suffix, None);
 
         // A small literal pair initializing the accumulator often cannot
         // even fit the first delimiter. Reserve only for such producers.
@@ -376,6 +381,20 @@ pub(crate) fn run(function: &WatFunction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(function: &WatFunction) {
+        super::run(function, &Delimiters::new());
+    }
+
+    #[test]
+    fn linked_characters_require_a_known_one_unit_literal() {
+        let chars = Delimiters::from([(2048, b':')]);
+        let lookup = |name| ascii(&chars, &W::global_get(name));
+        assert_eq!(lookup("$fs_constant_string_2048_1"), Some(58));
+        assert_eq!(lookup("$fs_constant_string_2048_11"), None);
+        assert_eq!(lookup("$fs_constant_string_2049_1"), None);
+        assert_eq!(lookup("$fs_constant_string_ascii_58"), Some(58));
+    }
 
     #[test]
     fn preserve_esm_read_and_only_specialize_immediate_rhs_uses() {
@@ -592,6 +611,7 @@ mod tests {
                 W::r#if(vec![], Some(arm)),
             ];
             rewrite(
+                &Delimiters::new(),
                 &mut body,
                 "$target",
                 None,

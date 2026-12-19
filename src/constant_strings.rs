@@ -325,6 +325,11 @@ fn apply(
     *list.borrow_mut() = output;
 }
 
+/// ASCII code units for the bounded static pool of one linked unit. Keys
+/// are compile-time data offsets, before relocation. No addresses or extra
+/// global roots are kept at runtime.
+pub(crate) type Delimiters = BTreeMap<i32, u8>;
+
 /// The UTF-16 unit of a one-character literal, when this module holds it.
 fn literal_unit(segments: &[(usize, &[u8])], offset: i32) -> Option<u16> {
     let offset = usize::try_from(offset).ok()?;
@@ -347,7 +352,7 @@ fn literal_unit(segments: &[(usize, &[u8])], offset: i32) -> Option<u16> {
 /// concatenation copies without scanning linear memory; elsewhere, and in
 /// separately compiled units (whose tier-0 recipes read pooled values as
 /// `$StaticString`s) or relocatable code, a literal is a `$StaticString`.
-fn pool_literals(module: &mut WatModule) -> Result<()> {
+fn pool_literals(module: &mut WatModule, chars: &mut Delimiters) -> Result<()> {
     let keys = module.function_keys();
     let flat_pooling =
         module.unit_data_base.is_none() && !module.is_frozen("convert_static_string_to_string");
@@ -393,7 +398,7 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
         selected
             .iter()
             .map(|((offset, length), _)| {
-                (flat_pooling && *length == 1)
+                (*length == 1)
                     .then(|| literal_unit(&segments, *offset))
                     .flatten()
             })
@@ -421,7 +426,7 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
                 });
                 Some(name)
             }
-            (1, Some(unit)) if unit < 128 => {
+            (1, Some(unit)) if flat_pooling && unit < 128 => {
                 // A view of the character pool's backing, as fs_char_string
                 // returns; no array of its own.
                 let code = i32::from(unit);
@@ -449,6 +454,9 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
                 continue;
             }
             _ => {
+                if !flat_pooling && let Some(unit) = units.filter(|v| *v < 128) {
+                    chars.insert(offset, unit as u8);
+                }
                 slots += 1;
                 None
             }
@@ -497,6 +505,10 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
 }
 
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
+    install_recording(module, &mut Delimiters::new())
+}
+
+pub(crate) fn install_recording(module: &mut WatModule, chars: &mut Delimiters) -> Result<()> {
     ensure!(
         matches!(module.get_type_by_name("$StaticString"),Some(T::Struct(fields)) if fields.len()==2 && fields.iter().all(|f|f.ty==T::I32&&!f.mutable)),
         "string pooling requires immutable StaticString fields"
@@ -515,7 +527,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ],
         "static string constructor changed"
     );
-    pool_literals(module)?;
+    pool_literals(module, chars)?;
     memory_kind(module);
     // Character primitives are views into one dedicated, bounded backing.
     // Its units are initialized once and never written again; no view owns

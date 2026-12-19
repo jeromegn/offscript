@@ -73,4 +73,28 @@ let caught = false;
 try { frame(prefix, "a", Symbol()); } catch (e) { caught = e instanceof TypeError; }
 check(caught, true);
 check(prefix, "#xy");
+// Equal-length literals in different units can have different values at
+// the same relative offset. Reuse older closures after instantiating all
+// units, including a non-ASCII delimiter and a zero code unit.
+const evaluate = globalThis.eval;
+if (typeof evaluate === "function") {
+    const pairs = [["[", "]"], ["<", ">"], ["é", "Ω"], ["\0", "!"], ["💡", ";"]];
+    const formatters = pairs.map(([open, close]) => evaluate(
+        "(function(tag, body, separate) {" +
+        " const head = '#' + tag;" +
+        " const tail = '<<' + tag + " + JSON.stringify(close) + ";" +
+        " const start = head + " + JSON.stringify(open) + ";" +
+        " if (separate) return [start,body,tail];" +
+        " return start + body + tail;" +
+        "})"
+    ));
+    for (let i = 0; i < 100; i++) {
+        const j = i % pairs.length;
+        const [open, close] = pairs[j];
+        const tag = "v" + i, text = i % 2 ? "λ" : "text";
+        const expected = ["#", tag, open, text, "<<", tag, close].join("");
+        check(formatters[j](tag, text, false), expected);
+        check(formatters[j](tag, text, true).join(""), expected);
+    }
+}
 console.log("fields ok");
