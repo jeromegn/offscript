@@ -817,18 +817,6 @@ impl<'a> Lowerer<'a> {
         Some(code)
     }
 
-    fn array_is_array_code(&self) -> Option<i32> {
-        if self.module.is_frozen("new_number") || self.module.unit_table_base.is_some() {
-            return None;
-        }
-        let table = self
-            .module
-            .function_tables
-            .get(tarnik_ast::NameText::new("$fs_js_code_table"))?;
-        let idx = table.functions.iter().position(|f| f == "$Array_isArray")?;
-        i32::try_from(idx).ok()
-    }
-
     /// A fixed index of a dense array can produce a split Number directly.
     /// Holes, indexed accessors and other receivers take the original leaf.
     fn dense_number_read(&mut self, target: SVal, key: SVal) -> Option<Vec<W>> {
@@ -1271,7 +1259,7 @@ impl<'a> Lowerer<'a> {
                 return Some(());
             }
             "$fs_intrinsic_isArray_1" => {
-                let expected = self.array_is_array_code()?;
+                let expected = crate::intrinsics::array_is_array_code(self.module)?;
                 let arg0 = stack.pop()?;
                 let this = stack.pop()?;
                 let callee = stack.pop()?;
@@ -1284,49 +1272,10 @@ impl<'a> Lowerer<'a> {
                 code.push(W::Drop);
                 code.extend(self.to_any(arg0)?);
                 code.push(W::local_set(&val_slot));
-                code.extend([
-                    W::local_get(&callee_slot),
-                    W::ref_test(T::r#ref("$Function")),
-                    W::I32Eqz,
-                    W::br_if(BAIL_LABEL),
-                    W::local_get(&callee_slot),
-                    W::ref_cast(T::r#ref("$Function")),
-                    W::struct_get("$Function", "$func"),
-                    W::I32Const(expected),
-                    W::I32Ne,
-                    W::br_if(BAIL_LABEL),
-                    W::local_get(&val_slot),
-                    W::ref_test(T::r#ref("$Array")),
-                    W::r#if(
-                        vec![W::I32Const(1), W::local_set(&res_slot)],
-                        Some(vec![
-                            W::local_get(&val_slot),
-                            W::ref_test(T::r#ref("$Object")),
-                            W::r#if(
-                                vec![
-                                    W::local_get(&val_slot),
-                                    W::ref_cast(T::r#ref("$Object")),
-                                    W::struct_get("$Object", "$value"),
-                                    W::ref_test(T::r#ref("$ProxyRecord")),
-                                    W::br_if(BAIL_LABEL),
-                                    W::local_get(&val_slot),
-                                    W::ref_cast(T::r#ref("$Object")),
-                                    W::global_get("$global_array_prototype"),
-                                    W::RefEq,
-                                    W::br_if(BAIL_LABEL),
-                                ],
-                                Some(vec![
-                                    W::local_get(&val_slot),
-                                    W::ref_test(T::r#ref("$Function")),
-                                    W::br_if(BAIL_LABEL),
-                                ]),
-                            ),
-                            W::I32Const(0),
-                            W::local_set(&res_slot),
-                        ]),
-                    ),
-                    W::local_get(&res_slot),
-                ]);
+                code.extend(crate::intrinsics::array_predicate(
+                    &callee_slot, &val_slot, expected, BAIL_LABEL, &res_slot,
+                ));
+                code.push(W::local_get(&res_slot));
                 stack.push(SVal::Bool(code));
                 return Some(());
             }

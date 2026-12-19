@@ -1356,6 +1356,7 @@ fn wide_direct_call(
     module_wide: Option<&HashMap<i32, (i32, String)>>,
     marks: &BTreeMap<i32, i32>,
     relocatable: bool,
+    inline: bool,
 ) -> Option<(Vec<W>, Option<(&'static str, bool, bool)>)> {
     let [func, this, rest @ ..] = arguments else { return None };
     let [W::LocalGet(local)] = func else { return None };
@@ -1380,6 +1381,10 @@ fn wide_direct_call(
     let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
     direct.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
     direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
+    if inline {
+        let dispatch = inline_target(func, expected, agnostic, false, false, direct, generic);
+        return Some((vec![dispatch, W::local_get(DIRECT_RESULT)], None));
+    }
     let mut code_list = func.to_vec();
     code_list.extend([expected, W::call(guard), W::local_tee(DIRECT_CALLEE),
         W::ref_test(tarnik_ast::WasmType::NullRef), W::r#if(generic, Some(direct)), W::local_get(DIRECT_RESULT)]);
@@ -2082,10 +2087,17 @@ fn direct_calls(
     let mut local_guards = BTreeSet::new();
     let mut spec_inlined_total = 0usize;
     let mut feedback_inlined = 0;
+    // In large callers Wasmtime leaves the out-of-line identity check in
+    // place. Expand a bounded number of dispatches where this call and its
+    // GC safepoint would otherwise survive. Leave small callers to Wasmtime.
+    let mut inline_guards = 96;
+    let expand_static = base == 0 && calls.is_some() && module.unit_table_base.is_none()
+        && !crate::tier2::enabled();
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
         let mut caller_insns = crate::global_records::instruction_count(&body.borrow());
         let caller_start = caller_insns;
+        let expand_static = expand_static && caller_start >= 320;
         let mut inlined_locals = crate::spec_inline::ScratchLocals::default();
         let mut inlined_sites = 0usize;
         let mut script_guards = 0;
@@ -2200,9 +2212,11 @@ fn direct_calls(
                     let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
                         return Some(instruction);
                     };
-                    let Some((code_list, guard)) = wide_direct_call(&original, &instruction, callees, &wide_targets, own_wide, marks, relocatable) else {
+                    let inline = expand_static && inline_guards != 0 && sites < 32;
+                    let Some((code_list, guard)) = wide_direct_call(&original, &instruction, callees, &wide_targets, own_wide, marks, relocatable, inline) else {
                         return Some(instruction);
                     };
+                    if inline { inline_guards -= 1; }
                     if let Some(guard) = guard { local_guards.insert(guard); }
                     let operands = original.iter().map(|operand| operand.len()).sum();
                     caller_insns += crate::global_records::instruction_count(&code_list).saturating_sub(operands + 1);
@@ -2534,7 +2548,13 @@ fn direct_calls(
                         // A unit's, or in a module graph's loops (whose callers
                         // are often past Wasmtime's inlining threshold, so the
                         // out-of-line guard would stay a call).
-                        let inline = (base != 0 || calls.is_some()) && in_loop && !use_feedback && !protocol;
+                        let mut inline = (base != 0 || calls.is_some()) && in_loop && !use_feedback && !protocol;
+                        if !inline && expand_static && inline_guards != 0 && sites < 32
+                            && !use_feedback && !protocol && matches!(arguments[0], [W::LocalGet(_)])
+                        {
+                            inline_guards -= 1;
+                            inline = true;
+                        }
                         if !inline && (agnostic || receiver_guard) {
                             local_guards.insert((guard, agnostic, receiver_guard));
                         }

@@ -191,3 +191,210 @@ pub(super) fn length_comparison(out: &mut Vec<W>, id: usize) -> bool {
     out.push(W::Identifier(crate::allocator::flat_body(&text)));
     true
 }
+
+/// Reuse the intrinsic's integer result directly. The frontend marks each
+/// call with a source position. Keep it beside the original slow call, along
+/// with ordinary ToBoolean (a replacement can return any JS value).
+pub(super) fn array_branch(out: &mut Vec<W>, code: i32) -> bool {
+    let marker = matches!(
+        out.as_slice(), [.., W::I32Const(tag), W::Drop]
+            if tag & !jawsm::SITE_RESET == jawsm::SITE_MARKER
+    );
+    let end = out.len() - if marker { 2 } else { 0 };
+    let [
+        ..,
+        W::LocalGet(callee),
+        W::LocalGet(_) | W::RefNull(T::Anyref),
+        W::LocalGet(arg),
+        W::Call(op),
+    ] = &out[..end]
+    else {
+        return false;
+    };
+    if op != "$fs_intrinsic_isArray_1" {
+        return false;
+    }
+    const HIT: &str = "$fs_array_boolean";
+    const MISS: &str = "$fs_array_generic";
+    let mut guard = crate::intrinsics::array_predicate(callee, arg, code, MISS, super::GUARD_BOOL);
+    guard.push(W::br(HIT));
+    let mut body = vec![W::block(MISS, Default::default(), guard)];
+    body.extend(out.drain(end - 4..));
+    body.extend([W::call(super::TRUTHINESS), W::local_set(super::GUARD_BOOL)]);
+    out.push(W::block(HIT, Default::default(), body));
+    out.push(W::local_get(super::GUARD_BOOL));
+    true
+}
+
+/// A pure disjunction immediately before `typeof x` can share a single
+/// Object/Array guard. All other values (including exotic callables) take
+/// the original code. No operation is replayed on that path.
+const OTHER: &str = "$fs_classify_other";
+const DONE: &str = "$fs_classified";
+
+/// Return any extra conditions needed to prove this test false for the
+/// guarded value. Unknown or effectful operands stop the optimization.
+fn reject_object(
+    test: &[W],
+    x: &tarnik_ast::Name,
+    globals: &tarnik_ast::Globals,
+    checks: &mut Vec<W>,
+) -> Option<()> {
+    let [W::LocalGet(input), op @ ..] = test else {
+        return None;
+    };
+    if input != x {
+        return None;
+    }
+    let rhs = match op {
+        [W::Call(f)]
+            if matches!(
+                f.as_str(),
+                "$fs_loose_nullish" | "$is_null_or_undefined" | "$is_boolean" | "$is_string"
+            ) =>
+        {
+            return Some(());
+        }
+        [W::I32Const(0..=2), W::Call(f)] if f == "$fs_is_immediate" => return Some(()),
+        [W::LocalGet(rhs), W::Call(f)] if f == "$fs_branch_strict_equal" => {
+            W::LocalGet(rhs.clone())
+        }
+        [
+            W::LocalGet(_),
+            W::I32Const(_),
+            W::I32Const(_),
+            W::Call(read),
+            W::Call(f),
+        ] if f == "$fs_branch_strict_equal"
+            && read.starts_with(crate::module_sites::CONSTANT_PREFIX) =>
+        {
+            // The whole-program cache returns this exact value on a hit.
+            // Pre-init, TDZ and every i31 (including the miss sentinel)
+            // go through the ordinary scope lookup and comparison.
+            let cache = format!("{read}_value");
+            let g = globals.get(cache.as_str())?;
+            if g.ty != T::Anyref
+                || g.init != [W::I32Const(crate::module_sites::UNINIT_SENTINEL), W::RefI31]
+            {
+                return None;
+            }
+            W::global_get(cache)
+        }
+        _ => return None,
+    };
+    checks.push(rhs);
+    Some(())
+}
+
+fn object_guard(
+    prefix: &[W],
+    x: &tarnik_ast::Name,
+    kind: &tarnik_ast::Name,
+    globals: &tarnik_ast::Globals,
+) -> Option<(usize, Vec<W>)> {
+    let prefix = match prefix {
+        [rest @ .., W::I32Const(marker), W::Drop]
+            if *marker == jawsm::SITE_MARKER | jawsm::SITE_RESET =>
+        {
+            rest
+        }
+        _ => prefix,
+    };
+    let [left @ .., W::If { r#else: None, .. }] = prefix else {
+        return None;
+    };
+    let mut left = left;
+    let mut checks = Vec::new();
+    let mut temps = Vec::new();
+    while let [
+        rest @ ..,
+        W::LocalTee(tmp),
+        W::I32Eqz,
+        W::If { then, r#else: None },
+        W::LocalGet(use_),
+    ] = left
+    {
+        if tmp != use_ || temps.len() == 8 {
+            return None;
+        }
+        let then = then.borrow();
+        let [test @ .., W::LocalSet(set)] = then.as_slice() else {
+            return None;
+        };
+        if tmp != set {
+            return None;
+        }
+        reject_object(test, x, globals, &mut checks)?;
+        temps.push(tmp.clone());
+        left = rest;
+    }
+    // Amortize the two RTT checks over at least three tests and typeof.
+    if temps.len() < 2 {
+        return None;
+    }
+    let length = if matches!(left, [.., W::I32Const(_), W::Call(_)]) {
+        3
+    } else {
+        2
+    };
+    let start = left.len().checked_sub(length)?;
+    reject_object(&left[start..], x, globals, &mut checks)?;
+    // A reference can equal only a value of the same runtime type.
+    // Send such pairs to the original comparison. Disjoint types avoid
+    // the second pair of casts needed to form an eqref comparison.
+    let reject_same = |class: &str| {
+        checks
+            .iter()
+            .flat_map(|rhs| [rhs.clone(), W::ref_test(T::r#ref(class)), W::br_if(OTHER)])
+            .collect::<Vec<_>>()
+    };
+    let mut fast = Vec::new();
+    for cache in checks.iter().filter(|rhs| matches!(rhs, W::GlobalGet(_))) {
+        fast.extend([cache.clone(), W::ref_test(T::r#ref("i31")), W::br_if(OTHER)]);
+    }
+    let mut array = vec![
+        W::LocalGet(x.clone()),
+        W::ref_test(T::r#ref("$Array")),
+        W::I32Eqz,
+        W::br_if(OTHER),
+    ];
+    array.extend(reject_same("$Array"));
+    fast.extend([
+        W::LocalGet(x.clone()),
+        W::ref_test(T::r#ref("$Object")),
+        W::r#if(reject_same("$Object"), Some(array)),
+    ]);
+    // Even the compiler's short-circuit temporaries have their original
+    // values on the outgoing edge. No caller state changes before the guards.
+    for temp in temps {
+        fast.extend([W::I32Const(0), W::LocalSet(temp)]);
+    }
+    fast.extend([W::I32Const(1), W::LocalSet(kind.clone()), W::br(DONE)]);
+    Some((start, fast))
+}
+
+/// Only inspect top-level tags produced by `TypeNames::run`. Keep the
+/// original branch and all its effects intact on a miss.
+pub(super) fn guard_objects(function: &WatFunction, globals: &tarnik_ast::Globals) -> usize {
+    let mut body = function.body.borrow_mut();
+    let mut count = 0;
+    let mut end = body.len();
+    while end >= 3 && count < 4 {
+        let [W::LocalGet(x), W::Call(f), W::LocalSet(kind)] = &body[end - 3..end] else {
+            end -= 1;
+            continue;
+        };
+        if f == "$fs_typeof_kind"
+            && let Some((start, guard)) = object_guard(&body[..end - 3], x, kind, globals)
+        {
+            let mut region = vec![W::block(OTHER, Default::default(), guard)];
+            region.extend(body.drain(start..end));
+            body.insert(start, W::block(DONE, Default::default(), region));
+            count += 1;
+            end = start;
+        } else {
+            end -= 1;
+        }
+    }
+    count
+}

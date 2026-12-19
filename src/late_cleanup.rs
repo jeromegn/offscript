@@ -820,6 +820,7 @@ const MEGA_FUNC_MIN_INSNS: usize = 1200;
 const MAX_MEGA_FUNC_FLAT_GUARDS: usize = 160;
 const MAX_MODULE_MEGA_FLAT_GUARDS: usize = 360;
 const MAX_INLINE_ESM_READS: usize = 4096;
+const GUARD_BOOL: &str = "$fs_guard_bool";
 const GUARD_TMP: &str = "$fs_guard_tmp";
 const GUARD_LIT: &str = "$fs_guard_lit";
 
@@ -841,6 +842,7 @@ struct GuardContext<'a, 'f, 't> {
     fn_loop_sites: usize,
     fn_flat_sites: usize,
     gid: usize,
+    used_bool: bool,
     used_tmp: bool,
     used_lit: bool,
     has_typeof_fn: bool,
@@ -850,6 +852,7 @@ struct GuardContext<'a, 'f, 't> {
     has_stock_ordinary_callable: bool,
     has_string_type: bool,
     has_array_type: bool,
+    array_code: Option<i32>,
     count: usize,
 }
 
@@ -1156,6 +1159,13 @@ impl GuardContext<'_, '_, '_> {
                     }
                     "cast_ref_to_i32_bool" => {
                         if self.allow_expand(in_loop) {
+                            if let Some(code) = self.array_code
+                                && predicate_regions::array_branch(&mut out, code)
+                            {
+                                self.used_bool = true;
+                                self.count += 1;
+                                continue;
+                            }
                             let x = self.take_anyref_operand(&mut out);
                             self.gid += 1;
                             let gid = self.gid;
@@ -1433,6 +1443,7 @@ pub(crate) fn run_with_program(
     let can_branch_whole = !linked && module.get_function("fs_is_small_integer").is_some() && module.get_function("strict_equal").is_some();
     let typeof_names = if can_branch_whole { predicate_regions::TypeNames::new(module) } else { None };
     let mut branches = std::collections::BTreeSet::new();
+    let array_code = crate::intrinsics::array_is_array_code(module);
     let globals = std::mem::take(&mut module.globals);
     let types = std::mem::take(&mut module.types);
     let named = NamedTypes { types: &types, index: Default::default() };
@@ -1514,7 +1525,10 @@ pub(crate) fn run_with_program(
                 esm_top_fns.contains(base)
                     || crate::wasm_names::derived_base(base).is_some_and(|d| esm_top_fns.contains(d))
             };
-            let (used_tmp, used_lit, guards) = {
+            if !linked && !is_esm_top_fn && has_array_type && typeof_names.is_some() {
+                stats.inline_guards += predicate_regions::guard_objects(function, &globals);
+            }
+            let (used_tmp, used_lit, used_bool, guards) = {
                 let operands = Operands {
                     function_params: &function.params,
                     locals: &function.locals,
@@ -1530,6 +1544,7 @@ pub(crate) fn run_with_program(
                     fn_loop_sites: 0,
                     fn_flat_sites: 0,
                     gid: 0,
+                    used_bool: false,
                     used_tmp: false,
                     used_lit: false,
                     has_typeof_fn,
@@ -1539,11 +1554,15 @@ pub(crate) fn run_with_program(
                     has_stock_ordinary_callable,
                     has_string_type,
                     has_array_type,
+                    array_code,
                     count: 0,
                 };
                 ctx.rewrite(&mut function.body.borrow_mut(), false);
-                (ctx.used_tmp, ctx.used_lit, ctx.count)
+                (ctx.used_tmp, ctx.used_lit, ctx.used_bool, ctx.count)
             };
+            if used_bool {
+                function.add_local_exact(GUARD_BOOL, WasmType::I32);
+            }
             if used_tmp {
                 function.add_local_exact(GUARD_TMP, WasmType::Anyref);
             }

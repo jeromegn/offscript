@@ -23,6 +23,66 @@ pub(crate) struct Stats {
     pub lowered: usize,
 }
 
+/// Only a whole program has a fixed code-table index here.
+pub(crate) fn array_is_array_code(module: &WatModule) -> Option<i32> {
+    if module.is_frozen("new_number") || module.unit_table_base.is_some() {
+        return None;
+    }
+    let table = module
+        .function_tables
+        .get(tarnik_ast::NameText::new("$fs_js_code_table"))?;
+    let idx = table.functions.iter().position(|f| f == "$Array_isArray")?;
+    i32::try_from(idx).ok()
+}
+
+/// Consume a guarded Array.isArray result as an integer. The caller supplies
+/// already evaluated operands and a side exit for replacements, proxies,
+/// callable wrappers and Array.prototype, as in the intrinsic itself.
+pub(crate) fn array_predicate(callee: &str, arg: &str, expected: i32, miss: &str, result: &str) -> Vec<W> {
+    vec![
+        W::local_get(callee),
+        W::ref_test(T::r#ref("$Function")),
+        W::I32Eqz,
+        W::br_if(miss),
+        W::local_get(callee),
+        W::ref_cast(T::r#ref("$Function")),
+        W::struct_get("$Function", "$func"),
+        W::I32Const(expected),
+        W::I32Ne,
+        W::br_if(miss),
+        W::local_get(arg),
+        W::ref_test(T::r#ref("$Array")),
+        W::r#if(
+            vec![W::I32Const(1), W::local_set(result)],
+            Some(vec![
+                W::local_get(arg),
+                W::ref_test(T::r#ref("$Object")),
+                W::r#if(
+                    vec![
+                        W::local_get(arg),
+                        W::ref_cast(T::r#ref("$Object")),
+                        W::struct_get("$Object", "$value"),
+                        W::ref_test(T::r#ref("$ProxyRecord")),
+                        W::br_if(miss),
+                        W::local_get(arg),
+                        W::ref_cast(T::r#ref("$Object")),
+                        W::global_get("$global_array_prototype"),
+                        W::RefEq,
+                        W::br_if(miss),
+                    ],
+                    Some(vec![
+                        W::local_get(arg),
+                        W::ref_test(T::r#ref("$Function")),
+                        W::br_if(miss),
+                    ]),
+                ),
+                W::I32Const(0),
+                W::local_set(result),
+            ]),
+        ),
+    ]
+}
+
 /// One variant of a helper: whether its arguments are f64 (`$xN`) rather
 /// than values (`$aN`), and whether it returns the split pair.
 #[derive(Clone, Copy)]
