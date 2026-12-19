@@ -338,20 +338,198 @@ pub(crate) fn comparison(name: &str) -> Option<Option<&'static str>> {
 fn boolean_i32(w: &W) -> bool {
     match w {
         W::I32Eqz | W::I32Eq | W::I32Ne | W::RefEq | W::RefTest(_) => true,
+        W::I32Const(0 | 1) => true,
         // Unboxed comparisons (src/numeric_locals.rs): `f64.lt ref.i31`
         // feeding a branch.
         W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge => true,
         W::I32LtS | W::I32LtU | W::I32LeS | W::I32LeU | W::I32GtS | W::I32GtU | W::I32GeS | W::I32GeU => true,
         W::I64Eqz | W::I64Eq | W::I64Ne => true,
-        W::Call(name) => matches!(name.as_str().trim_start_matches('$').strip_prefix("fs_local_")
-            .unwrap_or_else(|| name.trim_start_matches('$')),
-            "fs_typeof_is" | "fs_equal_literal" | "fs_is_immediate" | "fs_loose_nullish"
-            | "is_string" | "cast_ref_to_i32_bool" | "is_boolean" | "fs_typeof_named_function"
-            | "fs_typeof_named_function_at" | "fs_typeof_is_function" | "fs_typeof_is_object"
-            | "fs_typeof_is_undefined" | "fs_loose_equal_literal")
-            || crate::numeric_locals::is_value_truthy(name),
+        W::Call(name) => {
+            let bare = name.as_str().trim_start_matches('$');
+            let base = bare.strip_prefix("fs_local_").unwrap_or(bare);
+            base.starts_with("fs_branch_")
+                || matches!(
+                    base,
+                    "fs_typeof_is" | "fs_equal_literal" | "fs_is_immediate" | "fs_loose_nullish"
+                    | "fs_loose_nullish_fn" | "is_null_or_undefined" | "is_string"
+                    | "cast_ref_to_i32_bool" | "is_boolean" | "fs_typeof_named_function"
+                    | "fs_typeof_named_function_at" | "fs_typeof_is_function" | "fs_typeof_is_object"
+                    | "fs_typeof_is_undefined" | "fs_loose_equal_literal"
+                    | "fs_is_small_integer" | "fs_ordinary_callable"
+                    | "fs_string_equals" | "fs_memory_equals" | "compare_string_and_static_string"
+                )
+                || crate::numeric_locals::is_value_truthy(name)
+        }
         _ => false,
     }
+}
+
+fn is_truthiness_call(name: &str) -> bool {
+    name == TRUTHINESS || name == "$fs_local_cast_ref_to_i32_bool"
+}
+
+fn is_logical_not_call(name: &str) -> bool {
+    name == "$logical_not" || name == "$fs_local_logical_not"
+}
+
+fn is_to_boolean_call(name: &str) -> bool {
+    name == "$ToBoolean" || name == "$fs_local_ToBoolean"
+}
+
+/// Propagate truthiness across the compiler's logical and conditional
+/// temporaries. A temporary must have exactly the reads and writes in the
+/// matched pattern. Value consumers and nullish coalescing keep the boxed value.
+fn unbox_logical_booleans(function: &mut WatFunction) -> usize {
+    #[derive(Default)]
+    struct Uses {
+        sets: usize,
+        gets: usize,
+        other: bool,
+    }
+
+    use tarnik_ast::{Name, NameText};
+    type UseMap = std::collections::HashMap<Name, Uses>;
+
+    fn count_uses(list: &[W], counts: &mut UseMap) {
+        for w in list {
+            match w {
+                W::LocalSet(n) => {
+                    if let Some(count) = counts.get_mut(n) {
+                        count.sets += 1;
+                    }
+                }
+                W::LocalGet(n) => {
+                    if let Some(count) = counts.get_mut(n) {
+                        count.gets += 1;
+                    }
+                }
+                W::LocalTee(n) => {
+                    if let Some(count) = counts.get_mut(n) {
+                        count.other = true;
+                    }
+                }
+                W::Identifier(raw) => {
+                    for word in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                        if word.starts_with('$')
+                            && let Some(count) = counts.get_mut(NameText::new(word))
+                        {
+                            count.other = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for_each_list(w, |child| count_uses(child, counts));
+        }
+    }
+
+    fn rewrite(list: &mut InstructionsList, counts: &UseMap, to_i32: &mut Vec<Name>) -> usize {
+        let mut changed = 0;
+        // Work from the consumer towards its producer so a rewritten outer
+        // expression exposes the truthiness call of a left-nested chain.
+        let mut i = list.len();
+        while i >= 3 {
+            i -= 1;
+            let truthiness = match &list[i] {
+                W::Drop => None,
+                W::Call(c) if is_truthiness_call(c) || is_logical_not_call(c) || is_to_boolean_call(c) => {
+                    Some(if c.starts_with("$fs_local_") {
+                        "$fs_local_cast_ref_to_i32_bool"
+                    } else {
+                        TRUTHINESS
+                    })
+                }
+                _ => continue,
+            };
+            let W::LocalGet(name) = &list[i - 1] else { continue };
+            let Some(Uses { sets: 2, gets, other: false }) = counts.get(name) else { continue };
+            let W::If { then, r#else } = &list[i - 2] else { continue };
+            if !matches!(then.borrow().last(), Some(W::LocalSet(n)) if n == name) {
+                continue;
+            }
+            let logical = if let Some(otherwise) = r#else {
+                if *gets != 1 || !matches!(otherwise.borrow().last(), Some(W::LocalSet(n)) if n == name) {
+                    continue;
+                }
+                None
+            } else {
+                if *gets != 2 || i < 5 {
+                    continue;
+                }
+                let is_or = matches!(list[i - 3], W::I32Eqz);
+                let test = i - 3 - usize::from(is_or);
+                if test < 2
+                    || !matches!(&list[test], W::Call(c) if is_truthiness_call(c))
+                    || !matches!(&list[test - 1], W::LocalGet(n) if n == name)
+                    || !matches!(&list[test - 2], W::LocalSet(n) if n == name)
+                {
+                    continue;
+                }
+                Some((test - 2, is_or, list[test].clone()))
+            };
+
+            for arm in std::iter::once(then).chain(r#else.iter()) {
+                let mut arm = arm.borrow_mut();
+                if let Some(test) = truthiness {
+                    let at = arm.len() - 1;
+                    arm.insert(at, W::call(test));
+                } else {
+                    *arm.last_mut().unwrap() = W::Drop;
+                }
+            }
+
+            if truthiness.is_some() {
+                let name = name.clone();
+                let W::Call(consumer) = &list[i] else { unreachable!() };
+                let negate = is_logical_not_call(consumer);
+                let box_result = negate || is_to_boolean_call(consumer);
+                to_i32.push(name.clone());
+                list.remove(i);
+                if let Some((start, is_or, test)) = logical {
+                    let eqz = is_or.then_some(W::I32Eqz);
+                    list.splice(start..i - 2, [test, W::LocalTee(name)].into_iter().chain(eqz));
+                    let tail = start + 4 + usize::from(is_or);
+                    list.splice(tail..tail, negate.then_some(W::I32Eqz).into_iter().chain(box_result.then_some(W::RefI31)));
+                    i = start + 1;
+                } else {
+                    list.splice(i..i, negate.then_some(W::I32Eqz).into_iter().chain(box_result.then_some(W::RefI31)));
+                    i -= 2;
+                }
+            } else {
+                list.drain(i - 1..=i);
+                if let Some((start, is_or, test)) = logical {
+                    list.splice(start..i - 2, std::iter::once(test).chain(is_or.then_some(W::I32Eqz)));
+                    i = start + 1;
+                } else {
+                    i -= 2;
+                }
+            }
+            changed += 1;
+        }
+        for w in list.iter() {
+            for_each_list(w, |child| changed += rewrite(child, counts, to_i32));
+        }
+        changed
+    }
+
+    let mut counts: UseMap = function.locals.iter()
+        .filter(|(_, ty)| **ty == WasmType::Anyref)
+        .map(|(name, _)| (name.clone(), Uses::default()))
+        .collect();
+    if counts.is_empty() {
+        return 0;
+    }
+    count_uses(&function.body.borrow(), &mut counts);
+    counts.retain(|_, c| c.sets == 2 && matches!(c.gets, 1 | 2) && !c.other);
+    if counts.is_empty() {
+        return 0;
+    }
+    let mut to_i32 = Vec::new();
+    let changed = rewrite(&mut function.body.borrow_mut(), &counts, &mut to_i32);
+    for name in to_i32 {
+        function.locals.insert(name, WasmType::I32);
+    }
+    changed
 }
 
 /// Locals whose every write is a canonical JS Boolean. Copies stay general:
@@ -360,27 +538,39 @@ fn boolean_i32(w: &W) -> bool {
 /// at each read; no initialization facts escape a nested control-flow list.
 fn boolean_locals(function: &WatFunction) -> crate::name_collections::NameSet {
     use crate::name_collections::NameSet;
-    fn scan(list: &[W], bad: &mut NameSet) -> bool {
-        let mut opaque = false;
+    fn scan(list: &[W], bad: &mut NameSet) {
         for (index, instruction) in list.iter().enumerate() {
-            opaque |= matches!(instruction, W::Identifier(_));
+            if let W::Identifier(raw) = instruction {
+                let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
+                while let Some(word) = words.next() {
+                    if matches!(word, "local.set" | "local.tee")
+                        && let Some(target) = words.next()
+                    {
+                        bad.insert(target.into());
+                    }
+                }
+            }
             if let W::LocalSet(name) | W::LocalTee(name) = instruction {
                 let value = index.checked_sub(1).and_then(|at| list.get(at));
                 let boolean = match value {
                     Some(W::Call(name)) => comparison(name).is_some()
-                        || matches!(name.as_str(), "$ToBoolean" | "$logical_not"),
+                        || matches!(name.as_str(), "$ToBoolean" | "$logical_not" | "$fs_local_ToBoolean" | "$fs_local_logical_not"),
                     Some(W::RefI31) => index >= 2 && boolean_i32(&list[index - 2]),
                     _ => false,
                 };
                 if !boolean { bad.insert(name.clone()); }
             }
-            for_each_list(instruction, |child| opaque |= scan(child, bad));
+            for_each_list(instruction, |child| scan(child, bad));
         }
-        opaque
     }
-    let mut candidates: NameSet = function.locals.keys().cloned().collect();
+    let mut candidates: NameSet = function
+        .locals
+        .iter()
+        .filter(|(_, ty)| **ty == WasmType::Anyref)
+        .map(|(name, _)| name.clone())
+        .collect();
     let mut bad = NameSet::default();
-    if scan(&function.body.borrow(), &mut bad) { return NameSet::default(); }
+    scan(&function.body.borrow(), &mut bad);
     candidates.retain(|name| !bad.contains(name));
     candidates
 }
@@ -435,6 +625,19 @@ fn boolean_tests_assigned(
                     count += 1;
                     continue;
                 }
+                Some(W::RefI31) => {
+                    let is_bool = match output.as_slice() {
+                        [.., W::I32Const(1), W::I32And, W::RefI31] => true,
+                        [.., boolean, W::RefI31] if boolean_i32(boolean) => true,
+                        _ => false,
+                    };
+                    if is_bool {
+                        output.pop();
+                        output.extend([W::I32Eqz, W::ref_i31()]);
+                        count += 1;
+                        continue;
+                    }
+                }
                 _ => {}
             }
         }
@@ -461,12 +664,38 @@ fn boolean_tests_assigned(
                     output.push(W::I31GetU);
                     count += 1;
                 }
+                [.., W::I32Const(1), W::I32And, W::RefI31, W::LocalSet(s), W::LocalGet(g)] if s == g => {
+                    output.push(W::ref_cast(WasmType::r#ref("i31")));
+                    output.push(W::I31GetU);
+                    count += 1;
+                }
+                [.., boolean, W::RefI31, W::LocalSet(s), W::LocalGet(g)]
+                    if s == g && boolean_i32(boolean) =>
+                {
+                    output.push(W::ref_cast(WasmType::r#ref("i31")));
+                    output.push(W::I31GetU);
+                    count += 1;
+                }
+                [.., W::Call(cmp), W::LocalSet(s), W::LocalGet(g)]
+                    if s == g
+                        && (comparison(cmp).is_some()
+                            || is_to_boolean_call(cmp)
+                            || is_logical_not_call(cmp)) =>
+                {
+                    output.push(W::ref_cast(WasmType::r#ref("i31")));
+                    output.push(W::I31GetU);
+                    count += 1;
+                }
                 [.., W::Call(name)] if comparison(name).is_some() => {
                     if let Some(Some(positive)) = comparison(name) {
                         *output.last_mut().unwrap() = W::call(positive);
                         negate = !negate;
                     }
                     output.push(W::I31GetU);
+                    count += 1;
+                }
+                [.., W::I32Const(1), W::I32And, W::RefI31] => {
+                    output.pop();
                     count += 1;
                 }
                 [.., boolean, W::RefI31] if boolean_i32(boolean) => {
@@ -558,7 +787,10 @@ fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<S
         for_each_list(&list[at], |child| branch_comparisons(child, used, whole));
         if matches!(list[at], W::I31GetU) && at > 0 {
             let branch = at + 1 + usize::from(matches!(list.get(at + 1), Some(W::I32Eqz)));
-            if matches!(list.get(branch), Some(W::BrIf(_) | W::If { .. }))
+            if matches!(
+                list.get(branch),
+                Some(W::BrIf(_) | W::If { .. } | W::LocalTee(_) | W::LocalSet(_))
+            )
                 && let W::Call(name) = &list[at - 1]
                 && (matches!(name.as_str(), "$fs_local_strict_equal" | "$less_than" | "$less_than_or_equal"
                     | "$greater_than" | "$greater_than_or_equal")
@@ -581,6 +813,10 @@ const MAX_MODULE_LOOP_GUARDS: usize = 320;
 const MAX_MODULE_FLAT_GUARDS: usize = 200;
 const MAX_FUNC_LOOP_GUARDS: usize = 64;
 const MAX_FUNC_FLAT_GUARDS: usize = 40;
+const MEGA_FUNC_MIN_INSNS: usize = 1200;
+const MAX_MEGA_FUNC_FLAT_GUARDS: usize = 160;
+const MAX_MODULE_MEGA_FLAT_GUARDS: usize = 360;
+const MAX_INLINE_ESM_READS: usize = 4096;
 const GUARD_TMP: &str = "$fs_guard_tmp";
 const GUARD_LIT: &str = "$fs_guard_lit";
 
@@ -588,12 +824,15 @@ const GUARD_LIT: &str = "$fs_guard_lit";
 struct GuardBudget {
     loop_sites: usize,
     flat_sites: usize,
+    mega_flat_sites: usize,
+    esm_read_sites: usize,
 }
 
 struct GuardContext<'a, 'f, 't> {
     operands: &'a Operands<'f, 't>,
     budget: &'a mut GuardBudget,
     linked: bool,
+    is_esm_top_fn: bool,
     fn_insns: usize,
     fn_loop_sites: usize,
     fn_flat_sites: usize,
@@ -602,6 +841,8 @@ struct GuardContext<'a, 'f, 't> {
     used_lit: bool,
     has_typeof_fn: bool,
     has_local_typeof_fn: bool,
+    has_loose_nullish_fn: bool,
+    has_smi_inc: bool,
     has_stock_ordinary_callable: bool,
     has_string_type: bool,
     has_array_type: bool,
@@ -672,6 +913,9 @@ impl GuardContext<'_, '_, '_> {
     fn allow_expand(&mut self, in_loop: bool) -> bool {
         // Keep medium Whole callers below Wasmtime's 2,000-value Cranelift
         // helper-inlining sum threshold (`spec_inline::MAX_CALLER_INSNS = 560`).
+        // Megafunctions (`>= 1,200` ops, e.g. `_renderToString`) are already
+        // far past Cranelift's helper-inlining threshold, so expanding flat
+        // guards inside them costs zero inlining.
         let (min_loop, min_flat) = if self.linked {
             (81, 180)
         } else {
@@ -687,6 +931,16 @@ impl GuardContext<'_, '_, '_> {
                 return true;
             }
             false
+        } else if !self.linked && self.fn_insns >= MEGA_FUNC_MIN_INSNS {
+            if self.budget.mega_flat_sites < MAX_MODULE_MEGA_FLAT_GUARDS
+                && self.fn_flat_sites < MAX_MEGA_FUNC_FLAT_GUARDS
+            {
+                self.budget.mega_flat_sites += 1;
+                self.fn_flat_sites += 1;
+                true
+            } else {
+                false
+            }
         } else if self.fn_insns >= min_flat
             && self.budget.flat_sites < MAX_MODULE_FLAT_GUARDS
             && self.fn_flat_sites < MAX_FUNC_FLAT_GUARDS
@@ -820,24 +1074,70 @@ impl GuardContext<'_, '_, '_> {
                             let x = self.take_anyref_operand(&mut out);
                             self.gid += 1;
                             let gid = self.gid;
-                            out.push(W::Identifier(crate::allocator::flat_body(&format!(
-                                "block $fs_gn_d_{gid} (result i32)
-                                   block $fs_gn_u_{gid}
-                                     block $fs_gn_h_{gid} (result (ref any))
-                                       local.get {x} br_on_null $fs_gn_u_{gid}
-                                       br_on_cast_fail $fs_gn_h_{gid} (ref any) (ref i31)
-                                       i31.get_u i32.const 2 i32.eq br $fs_gn_d_{gid}
-                                     end
-                                     ref.test (ref $Function)
-                                     if (result i32) local.get {x} call {callee} else i32.const 0 end
-                                     br $fs_gn_d_{gid}
-                                   end
-                                   i32.const 1
-                                 end"
-                            ))));
+                            let body = if !self.linked && self.has_loose_nullish_fn {
+                                format!(
+                                    "block $fs_gn_d_{gid} (result i32)
+                                       block $fs_gn_u_{gid}
+                                         block $fs_gn_h_{gid} (result (ref any))
+                                           local.get {x} br_on_null $fs_gn_u_{gid}
+                                           br_on_cast_fail $fs_gn_h_{gid} (ref any) (ref i31)
+                                           i31.get_u i32.const 2 i32.eq br $fs_gn_d_{gid}
+                                         end
+                                         block $fs_gn_f_{gid} (param (ref any)) (result (ref any))
+                                           br_on_cast_fail $fs_gn_f_{gid} (ref any) (ref $Function)
+                                           call $fs_loose_nullish_fn br $fs_gn_d_{gid}
+                                         end
+                                         drop i32.const 0 br $fs_gn_d_{gid}
+                                       end
+                                       i32.const 1
+                                     end"
+                                )
+                            } else {
+                                format!(
+                                    "block $fs_gn_d_{gid} (result i32)
+                                       block $fs_gn_u_{gid}
+                                         block $fs_gn_h_{gid} (result (ref any))
+                                           local.get {x} br_on_null $fs_gn_u_{gid}
+                                           br_on_cast_fail $fs_gn_h_{gid} (ref any) (ref i31)
+                                           i31.get_u i32.const 2 i32.eq br $fs_gn_d_{gid}
+                                         end
+                                         ref.test (ref $Function)
+                                         if (result i32) local.get {x} call {callee} else i32.const 0 end
+                                         br $fs_gn_d_{gid}
+                                       end
+                                       i32.const 1
+                                     end"
+                                )
+                            };
+                            out.push(W::Identifier(crate::allocator::flat_body(&body)));
                             self.count += 1;
                             continue;
                         }
+                    }
+                    "increment_number" | "decrement_number"
+                    | "fs_pair_increment_number_r_split" | "fs_pair_decrement_number_r_split"
+                        if !self.linked
+                            && self.has_smi_inc
+                            && matches!(out.last(), Some(W::GlobalGet(g)) if g.starts_with("$fs_esm_var_")) =>
+                    {
+                        let op = if base.contains("increment") { "i32.add" } else { "i32.sub" };
+                        let (result, finish) = if base.ends_with("_split") {
+                            ("f64 anyref", "ref.null any")
+                        } else {
+                            ("anyref", "call $new_number")
+                        };
+                        self.used_tmp = true;
+                        out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                            "local.tee {GUARD_TMP} call $fs_is_small_integer
+                             if (result {result})
+                               local.get {GUARD_TMP} call $fs_small_integer_value i32.const 1 {op}
+                               f64.convert_i32_s {finish}
+                             else
+                               local.get {GUARD_TMP} call {callee}
+                             end"
+                        ))));
+                        self.count += 1;
+                        continue;
                     }
                     "cast_ref_to_i32_bool" => {
                         if self.allow_expand(in_loop) {
@@ -948,6 +1248,104 @@ impl GuardContext<'_, '_, '_> {
                             continue;
                         }
                     }
+                    _ if !self.linked
+                        && !self.is_esm_top_fn
+                        && self.budget.esm_read_sites < MAX_INLINE_ESM_READS
+                        && callee.starts_with(crate::module_sites::CONSTANT_PREFIX)
+                        && out.len() >= 3
+                        && matches!(out[out.len() - 2], W::I32Const(_) | W::GlobalGet(_))
+                        && matches!(out[out.len() - 1], W::I32Const(_)) =>
+                    {
+                        let sc_len = match &out[..out.len() - 2] {
+                            [.., W::LocalGet(_) | W::GlobalGet(_)] => Some(1),
+                            [.., W::LocalGet(_) | W::GlobalGet(_), W::RefAsNonNull | W::RefCast(_)] => Some(2),
+                            _ => None,
+                        };
+                        let val_global = format!("{callee}_value");
+                        if let Some(sc_len) = sc_len
+                            && self.operands.globals.contains_key(val_global.as_str())
+                        {
+                            let Some(W::I32Const(cell)) = out.pop() else { unreachable!() };
+                            let key_wat = match out.pop().unwrap() {
+                                W::I32Const(k) => format!("i32.const {k}"),
+                                W::GlobalGet(g) => format!("global.get {g}"),
+                                _ => unreachable!(),
+                            };
+                            let sc_ops: Vec<W> = out.drain(out.len() - sc_len..).collect();
+                            let sc_wat = sc_ops
+                                .into_iter()
+                                .map(|w| match w {
+                                    W::LocalGet(sc) => format!("local.get {sc}"),
+                                    W::GlobalGet(sc) => format!("global.get {sc}"),
+                                    W::RefAsNonNull => "ref.as_non_null".to_owned(),
+                                    W::RefCast(ty) => format!("ref.cast {ty}"),
+                                    _ => unreachable!(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            self.budget.esm_read_sites += 1;
+                            self.gid += 1;
+                            let gid = self.gid;
+                            let sentinel = crate::module_sites::UNINIT_SENTINEL;
+                            out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                                "block $fs_mc_{gid} (result anyref)
+                                   global.get {val_global}
+                                   br_on_cast_fail $fs_mc_{gid} anyref (ref i31)
+                                   i31.get_u i32.const {sentinel} i32.ne
+                                   if global.get {val_global} br $fs_mc_{gid} end
+                                   {sc_wat} {key_wat} i32.const {cell} call {callee}
+                                 end"
+                            ))));
+                            self.count += 1;
+                            continue;
+                        }
+                    }
+                    _ if !self.linked
+                        && !self.is_esm_top_fn
+                        && self.budget.esm_read_sites < MAX_INLINE_ESM_READS
+                        && callee.starts_with(crate::module_sites::VAR_PREFIX)
+                        && callee.ends_with("_read")
+                        && out.len() >= 2
+                        && matches!(out[out.len() - 1], W::I32Const(_) | W::GlobalGet(_)) =>
+                    {
+                        let sc_len = match &out[..out.len() - 1] {
+                            [.., W::LocalGet(_) | W::GlobalGet(_)] => Some(1),
+                            [.., W::LocalGet(_) | W::GlobalGet(_), W::RefAsNonNull | W::RefCast(_)] => Some(2),
+                            _ => None,
+                        };
+                        let var_global = callee.strip_suffix("_read").unwrap();
+                        let hit_global = format!("{var_global}_hit");
+                        if let Some(sc_len) = sc_len
+                            && self.operands.globals.contains_key(hit_global.as_str())
+                            && self.operands.globals.contains_key(var_global)
+                        {
+                            let key_wat = match out.pop().unwrap() {
+                                W::I32Const(k) => format!("i32.const {k}"),
+                                W::GlobalGet(g) => format!("global.get {g}"),
+                                _ => unreachable!(),
+                            };
+                            let sc_ops: Vec<W> = out.drain(out.len() - sc_len..).collect();
+                            let sc_wat = sc_ops
+                                .into_iter()
+                                .map(|w| match w {
+                                    W::LocalGet(sc) => format!("local.get {sc}"),
+                                    W::GlobalGet(sc) => format!("global.get {sc}"),
+                                    W::RefAsNonNull => "ref.as_non_null".to_owned(),
+                                    W::RefCast(ty) => format!("ref.cast {ty}"),
+                                    _ => unreachable!(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            self.budget.esm_read_sites += 1;
+                            out.push(W::Identifier(crate::allocator::flat_body(&format!(
+                                "global.get {hit_global}
+                                 if (result anyref) global.get {var_global}
+                                 else {sc_wat} {key_wat} call {callee} end"
+                            ))));
+                            self.count += 1;
+                            continue;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1006,7 +1404,13 @@ pub(crate) fn run_with_program(
     let has_typeof_fn = module.get_function("fs_typeof_is_function").is_some() || module.is_frozen("fs_typeof_is_function");
     let has_local_typeof_fn = module.get_function("fs_local_fs_typeof_is_function").is_some();
     let has_local_is_immediate = module.get_function("fs_local_fs_is_immediate").is_some();
+    let has_loose_nullish_fn = module.get_function("fs_loose_nullish_fn").is_some();
     let linked = module.is_frozen("new_number");
+    let has_smi_inc = !linked
+        && module.get_function("fs_is_small_integer").is_some()
+        && module.get_function("fs_small_integer_value").is_some()
+        && module.get_function("new_number").is_some();
+    let esm_top_fns = crate::module_bundle::take_top_fns();
     let has_stock_ordinary_callable = linked
         || module
             .get_function("fs_ordinary_callable")
@@ -1040,6 +1444,9 @@ pub(crate) fn run_with_program(
         if remove_unused_new_target(function) {
             stats.new_target += 1;
         }
+        if is_prog {
+            stats.boolean_tests += unbox_logical_booleans(function);
+        }
         let booleans = boolean_locals(function);
         // In a function containing loops, do not change a cold outer guard's
         // register allocation throughout its hot loops. Its repeated Boolean
@@ -1062,6 +1469,20 @@ pub(crate) fn run_with_program(
         stats.function_creations += calls.1;
         if has_gc_types && is_prog {
             let fn_insns = instruction_count(&function.body.borrow());
+            let is_esm_top_fn = !esm_top_fns.is_empty() && {
+                let mut base = function.name.as_str();
+                for tag in ["_split", "_nested"] {
+                    if let Some((head, tail)) = base.rsplit_once(tag)
+                        && !tail.is_empty()
+                        && tail.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        base = head;
+                    }
+                }
+                base = base.strip_prefix("fs_wide_body_").unwrap_or(base);
+                esm_top_fns.contains(base)
+                    || crate::wasm_names::derived_base(base).is_some_and(|d| esm_top_fns.contains(d))
+            };
             let (used_tmp, used_lit, guards) = {
                 let operands = Operands {
                     function_params: &function.params,
@@ -1073,6 +1494,7 @@ pub(crate) fn run_with_program(
                     operands: &operands,
                     budget: &mut guard_budget,
                     linked,
+                    is_esm_top_fn,
                     fn_insns,
                     fn_loop_sites: 0,
                     fn_flat_sites: 0,
@@ -1081,6 +1503,8 @@ pub(crate) fn run_with_program(
                     used_lit: false,
                     has_typeof_fn,
                     has_local_typeof_fn,
+                    has_loose_nullish_fn,
+                    has_smi_inc,
                     has_stock_ordinary_callable,
                     has_string_type,
                     has_array_type,
