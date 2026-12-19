@@ -1060,12 +1060,13 @@ fn compile_whole(
                     crate::embedding::install_module_host(&mut translator.module);
                     export_vm_bridge_functions(&mut translator.module);
                 }
-                let (placements, calls) = placements(&modules, &table, lowered, drain.is_some());
+                let (placements, calls) = placements(&modules, &table, lowered, drain.is_some(), needs.import);
                 PLACEMENTS.with(|pending| *pending.borrow_mut() = Some(placements));
                 CALLS.with(|pending| *pending.borrow_mut() = Some(calls));
                 let artifact = crate::backend::finish_javascript(translator, options);
                 PLACEMENTS.with(|pending| pending.borrow_mut().take());
                 CALLS.with(|pending| pending.borrow_mut().take());
+                ESM_TOP_FNS.with(|pending| pending.borrow_mut().take());
                 artifact
             })?
             .join()
@@ -1079,7 +1080,8 @@ fn compile_whole(
 struct TopBindingFacts {
     all_constants: Vec<String>,
     all_settled: Vec<String>,
-    private_mutable_vars: Vec<String>,
+    /// `(name, is_let, exported)` for mutated top-level `var` / `let` bindings.
+    mutable_bindings: Vec<(String, bool, bool)>,
     blocked_names: std::collections::HashSet<String>,
 }
 
@@ -1174,18 +1176,30 @@ fn analyze_top_bindings(source: &str) -> TopBindingFacts {
             _ => None,
         })
         .collect();
-    let mut top_var_symbols = std::collections::HashSet::new();
+    let mut top_decl_kind = std::collections::HashMap::new();
+    let mut record_decl = |decl: &VariableDeclaration<'_>| {
+        let is_let = match decl.kind {
+            VariableDeclarationKind::Var => false,
+            VariableDeclarationKind::Let => true,
+            _ => return,
+        };
+        for d in &decl.declarations {
+            if let BindingPattern::BindingIdentifier(id) = &d.id
+                && let Some(sym) = id.symbol_id.get()
+            {
+                top_decl_kind.insert(sym, is_let);
+            }
+        }
+    };
     for stmt in &parsed.program.body {
-        if let Statement::VariableDeclaration(decl) = stmt
-            && decl.kind == VariableDeclarationKind::Var
-        {
-            for d in &decl.declarations {
-                if let BindingPattern::BindingIdentifier(id) = &d.id
-                    && let Some(sym) = id.symbol_id.get()
-                {
-                    top_var_symbols.insert(sym);
+        match stmt {
+            Statement::VariableDeclaration(decl) => record_decl(decl),
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::VariableDeclaration(decl) = &export.declaration {
+                    record_decl(decl);
                 }
             }
+            _ => {}
         }
     }
 
@@ -1215,12 +1229,11 @@ fn analyze_top_bindings(source: &str) -> TopBindingFacts {
             out.all_constants.push(name.to_owned());
         } else if writes.iter().all(|id| !nested.references.contains(id)) {
             out.all_settled.push(name.to_owned());
-        } else if top_var_symbols.contains(&symbol)
-            && !exported_locals.contains(name)
+        } else if let Some(&is_let) = top_decl_kind.get(&symbol)
             && scoping.symbol_redeclarations(symbol).is_empty()
             && writes.iter().all(|id| simple_writes.0.contains(id))
         {
-            out.private_mutable_vars.push(name.to_owned());
+            out.mutable_bindings.push((name.to_owned(), is_let, exported_locals.contains(name)));
         }
     }
     out
@@ -1241,7 +1254,8 @@ struct Lowered {
     /// The keys of `facts.settled`.
     settled: Vec<i32>,
     all_settled: std::collections::BTreeSet<i32>,
-    private_mutable_vars: std::collections::BTreeSet<i32>,
+    /// `(key, local_name, is_let, exported)` for mutated top-level `var`/`let` bindings.
+    mutable_bindings: Vec<(i32, String, bool, bool)>,
     /// The keys of `facts.aliases`' bindings, with their built-ins.
     aliases: Vec<(i32, &'static str)>,
     /// The keys of `facts.top_settled`.
@@ -1298,11 +1312,13 @@ impl Lowered {
         for name in &top_facts.all_settled {
             all_settled.insert(key(name));
         }
-        let private_mutable_vars = top_facts
-            .private_mutable_vars
-            .iter()
-            .map(|name| key(name))
-            .filter(|k| !existing_module_vars.contains(k))
+        let mutable_bindings = top_facts
+            .mutable_bindings
+            .into_iter()
+            .filter_map(|(name, is_let, exported)| {
+                let k = key(&name);
+                (!existing_module_vars.contains(&k)).then_some((k, name, is_let, exported))
+            })
             .collect();
         Self {
             functions: translator.translated_functions[before..].to_vec(),
@@ -1314,7 +1330,7 @@ impl Lowered {
             unblocked_imports,
             settled,
             all_settled,
-            private_mutable_vars,
+            mutable_bindings,
             aliases,
             top_settled,
         }
@@ -1336,7 +1352,10 @@ struct Placement {
     all_import_constants: std::collections::BTreeSet<i32>,
     import_settled: std::collections::BTreeSet<i32>,
     all_import_settled: std::collections::BTreeSet<i32>,
-    private_mutable_vars: std::collections::BTreeSet<i32>,
+    /// `(key, is_let, exported)` for mutated top-level bindings eligible for direct Wasm globals.
+    mutable_bindings: Vec<(i32, bool, bool)>,
+    /// `(import_key, defining_module, defining_key)` for live imports of mutable bindings.
+    mutable_imports: Vec<(i32, usize, i32)>,
 }
 
 std::thread_local! {
@@ -1345,6 +1364,12 @@ std::thread_local! {
     static PLACEMENTS: std::cell::RefCell<Option<Vec<Placement>>> = const { std::cell::RefCell::new(None) };
     /// Its modules' call resolution, for `call_protocol` (`take_calls`).
     static CALLS: std::cell::RefCell<Option<ModuleCalls>> = const { std::cell::RefCell::new(None) };
+    /// Top-level module evaluation functions (skipped by late_cleanup's ESM constant read inliner).
+    static ESM_TOP_FNS: std::cell::RefCell<Option<std::collections::HashSet<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn take_top_fns() -> std::collections::HashSet<String> {
+    ESM_TOP_FNS.with(|pending| pending.borrow_mut().take()).unwrap_or_default()
 }
 
 /// Which module of a whole program owns each function, and what each
@@ -1395,14 +1420,52 @@ fn key_from_insn(
     }
 }
 
+fn scope_prefix_len(slice: &[tarnik_ast::WatInstruction]) -> Option<usize> {
+    use tarnik_ast::WatInstruction as W;
+    match slice {
+        [.., W::LocalGet(_) | W::GlobalGet(_)] => Some(1),
+        [.., W::LocalGet(_) | W::GlobalGet(_), W::RefAsNonNull | W::RefCast(_)] => Some(2),
+        _ => None,
+    }
+}
+
+fn scope_prefix_wat(ops: &[tarnik_ast::WatInstruction]) -> String {
+    use tarnik_ast::WatInstruction as W;
+    let mut parts = Vec::with_capacity(ops.len());
+    for w in ops {
+        match w {
+            W::LocalGet(n) => parts.push(format!("local.get {n}")),
+            W::GlobalGet(n) => parts.push(format!("global.get {n}")),
+            W::RefAsNonNull => parts.push("ref.as_non_null".to_owned()),
+            W::RefCast(ty) => parts.push(format!("ref.cast {ty}")),
+            _ => unreachable!(),
+        }
+    }
+    parts.join(" ")
+}
+
 fn scan_declared_scope_keys(
     list: &[tarnik_ast::WatInstruction],
     const_i32: &std::collections::BTreeMap<String, i32>,
     keys: &mut std::collections::BTreeSet<i32>,
+    top_keys: &mut std::collections::BTreeSet<i32>,
+    at_top: bool,
     opaque: &mut bool,
 ) {
     use tarnik_ast::WatInstruction as W;
+    let mut scope_sets = 0usize;
+    let mut allow_top = at_top;
     for (i, w) in list.iter().enumerate() {
+        if allow_top {
+            if let W::LocalSet(name) | W::LocalTee(name) = w
+                && name == "$scope"
+            {
+                scope_sets += 1;
+                if scope_sets > 1 {
+                    allow_top = false;
+                }
+            }
+        }
         match w {
             W::RefI31 if i > 0 => {
                 if let W::I32Const(packed) = list[i - 1]
@@ -1442,6 +1505,51 @@ fn scan_declared_scope_keys(
                 if !found {
                     *opaque = true;
                 }
+                if allow_top {
+                    let exact = match c.as_str() {
+                        "$fs_declare_binding" => match list.get(i.wrapping_sub(1)) {
+                            Some(W::RefI31) => match list.get(i.wrapping_sub(2)) {
+                                Some(W::I32Const(packed)) if *packed >= 32 => Some(packed >> 5),
+                                _ => None,
+                            },
+                            Some(W::GlobalGet(g)) => g
+                                .strip_prefix("$fs_binding_metadata_")
+                                .and_then(|r| r.split_once('_'))
+                                .and_then(|(k, _)| k.parse::<i32>().ok()),
+                            _ => None,
+                        },
+                        "$declare_variable" => {
+                            if i >= 4
+                                && is_pure_val_1(&list[i - 2])
+                                && scope_prefix_len(&list[..i - 3]).is_some()
+                            {
+                                key_from_insn(&list[i - 3], const_i32)
+                            } else {
+                                None
+                            }
+                        }
+                        "$fs_predeclare_lexical" | "$fs_predeclare_local_lexical" => {
+                            if i >= 3 && scope_prefix_len(&list[..i - 2]).is_some() {
+                                key_from_insn(&list[i - 2], const_i32)
+                            } else {
+                                None
+                            }
+                        }
+                        "$fs_predeclare_parameter" | "$fs_declare_body_var" => {
+                            if i >= 2 && scope_prefix_len(&list[..i - 1]).is_some() {
+                                key_from_insn(&list[i - 1], const_i32)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(k) = exact
+                        && k > 0
+                    {
+                        top_keys.insert(k);
+                    }
+                }
             }
             W::Identifier(raw) if raw.contains("declare_variable") || raw.contains("fs_declare") => {
                 *opaque = true;
@@ -1449,7 +1557,7 @@ fn scan_declared_scope_keys(
             _ => {}
         }
         crate::late_cleanup::for_each_list(w, |child| {
-            scan_declared_scope_keys(child, const_i32, keys, opaque);
+            scan_declared_scope_keys(child, const_i32, keys, top_keys, false, opaque);
         });
     }
 }
@@ -1471,6 +1579,73 @@ fn is_pure_val_slice(slice: &[tarnik_ast::WatInstruction]) -> bool {
     }
 }
 
+fn declare_binding_key(
+    list: &[tarnik_ast::WatInstruction],
+    call_idx: usize,
+) -> Option<(i32, usize)> {
+    use tarnik_ast::WatInstruction as W;
+    match list.get(call_idx.wrapping_sub(1)) {
+        Some(W::RefI31) => {
+            if let Some(W::I32Const(packed)) = list.get(call_idx.wrapping_sub(2))
+                && *packed >= 32
+            {
+                Some((packed >> 5, 2))
+            } else {
+                None
+            }
+        }
+        Some(W::GlobalGet(g)) => {
+            let k = g
+                .strip_prefix("$fs_binding_metadata_")
+                .and_then(|r| r.split_once('_'))
+                .and_then(|(k, _)| k.parse::<i32>().ok())?;
+            Some((k, 1))
+        }
+        _ => None,
+    }
+}
+
+/// Find the instruction index pushing the `key` argument of `assign_variable(scope, key, value)`
+/// by walking backwards over `value` using instruction stack effects.
+fn find_assign_key_idx(
+    list: &[tarnik_ast::WatInstruction],
+    call_idx: usize,
+    arities: &std::collections::HashMap<String, (usize, usize)>,
+) -> Option<usize> {
+    use tarnik_ast::WatInstruction as W;
+    let mut need: usize = 1;
+    let mut j = call_idx;
+    while j > 0 && need > 0 {
+        j -= 1;
+        let w = &list[j];
+        if w.is_block_type() || matches!(w, W::Identifier(_) | W::Br(_) | W::BrIf(_) | W::Return | W::Throw(_) | W::ReturnCall(_)) {
+            return None;
+        }
+        let (pops, pushes): (usize, usize) = match w {
+            W::LocalGet(_) | W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) | W::RefFunc(_) => (0, 1),
+            W::LocalTee(_) | W::RefI31 | W::I31GetU | W::I31GetS | W::RefAsNonNull | W::RefTest(_) | W::RefCast(_) | W::I32Eqz | W::I64Eqz
+            | W::F64ConvertI32S | W::F64ConvertI32U | W::I32TruncF64S | W::F64Neg | W::StructGet(_, _) | W::ArrayLen => (1, 1),
+            W::I32Add | W::I32Sub | W::I32Mul | W::I32And | W::I32Or | W::I32Xor | W::I32Shl | W::I32ShrS | W::I32ShrU
+            | W::I32Eq | W::I32Ne | W::I32LtS | W::I32LtU | W::I32LeS | W::I32LeU | W::I32GtS | W::I32GtU | W::I32GeS | W::I32GeU
+            | W::F64Add | W::F64Sub | W::F64Mul | W::F64Div | W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge
+            | W::RefEq | W::ArrayGet(_) => (2, 1),
+            W::LocalSet(_) | W::GlobalSet(_) | W::Drop => (1, 0),
+            W::Nop => (0, 0),
+            W::Call(c) => *arities.get(c.trim_start_matches('$'))?,
+            _ => return None,
+        };
+        if pushes > need {
+            return None;
+        }
+        need = need - pushes + pops;
+    }
+    if need == 0 && j > 0 {
+        Some(j - 1)
+    } else {
+        None
+    }
+}
+
 fn list_mentions_var_call(
     list: &[tarnik_ast::WatInstruction],
     target_key: i32,
@@ -1487,6 +1662,8 @@ fn list_mentions_var_call(
                     | "$fs_get_binding_reference"
                     | "$fs_put_binding_reference"
                     | "$fs_delete_identifier"
+                    | "$fs_global_resolve_binding"
+                    | "$assign_variable"
             )
         {
             for prev in &list[i.saturating_sub(5)..i] {
@@ -1506,13 +1683,29 @@ fn list_mentions_var_call(
     false
 }
 
+/// A binding write receives either a boxed local or a numeric-local pair
+/// followed by its box helper. Return the stack position of the name.
+fn binding_write_key(list: &[tarnik_ast::WatInstruction]) -> Option<usize> {
+    use tarnik_ast::WatInstruction as W;
+    let value_len = match list {
+        [.., W::LocalGet(_), W::LocalGet(_), W::Call(boxer)] if boxer == "$fs_pair_local_box" => 3,
+        [.., W::I32Const(_), W::RefI31] => 2,
+        [.., value] if is_pure_val_1(value) => 1,
+        _ => return None,
+    };
+    list.len().checked_sub(1 + value_len)
+}
+
 /// Pre-scan `list` to verify every single instruction touching `target_key`
 /// matches our exact direct-Wasm-global rewrite patterns.
 fn prescan_direct_var(
     list: &[tarnik_ast::WatInstruction],
     target_key: i32,
     is_top: bool,
+    is_let: bool,
+    has_scope: bool,
     const_i32: &std::collections::BTreeMap<String, i32>,
+    arities: &std::collections::HashMap<String, (usize, usize)>,
     saw_inner_use: &mut bool,
 ) -> bool {
     use tarnik_ast::WatInstruction as W;
@@ -1529,68 +1722,104 @@ fn prescan_direct_var(
             {
                 let hits_key = i >= 1 && key_from_insn(&list[i - 1], const_i32) == Some(target_key);
                 if hits_key {
-                    if i < 2 || !matches!(list[i - 2], W::LocalGet(_) | W::GlobalGet(_)) {
+                    if scope_prefix_len(&list[..i - 1]).is_none() {
+                        return false;
+                    }
+                    if is_let && !has_scope {
                         return false;
                     }
                     if !is_top {
                         *saw_inner_use = true;
                     }
+                }
+            }
+            W::Call(c) if c == "$fs_global_resolve_binding" => {
+                if i >= 1 && key_from_insn(&list[i - 1], const_i32) == Some(target_key) {
+                    return false;
                 }
             }
             W::Call(c) if c == "$fs_put_binding_reference" => {
-                let window_start = i.saturating_sub(4);
-                let hit_at = (window_start..i)
-                    .rev()
-                    .find(|&at| key_from_insn(&list[at], const_i32) == Some(target_key));
-                if let Some(at) = hit_at {
-                    if at < 1
-                        || !matches!(list[at - 1], W::LocalGet(_))
-                        || !is_pure_val_slice(&list[at + 1..i])
-                    {
-                        return false;
+                let args = &list[..i];
+                let key_at = binding_write_key(args)
+                    .or_else(|| find_assign_key_idx(list, i, arities));
+                if let Some(at) = key_at {
+                    if key_from_insn(&args[at], const_i32) == Some(target_key) {
+                        if binding_write_key(args) != Some(at)
+                            || scope_prefix_len(&args[..at]).is_none()
+                            || (is_let && !has_scope)
+                        {
+                            return false;
+                        }
+                        *saw_inner_use |= !is_top;
                     }
-                    if !is_top {
-                        *saw_inner_use = true;
+                } else if args.iter().any(|w| key_from_insn(w, const_i32) == Some(target_key)) {
+                    return false;
+                }
+            }
+            W::Call(c) if c == "$assign_variable" => {
+                if let Some(key_idx) = find_assign_key_idx(list, i, arities) {
+                    if key_from_insn(&list[key_idx], const_i32) == Some(target_key) {
+                        if !is_top || scope_prefix_len(&list[..key_idx]).is_none() {
+                            return false;
+                        }
+                    }
+                } else {
+                    // Could not resolve `$assign_variable`'s key statically: bail conservatively
+                    // if `target_key` appears anywhere earlier in this list.
+                    if list[..i].iter().any(|prev| key_from_insn(prev, const_i32) == Some(target_key)) {
+                        return false;
                     }
                 }
             }
-            W::Call(c) if c == "$declare_variable" || c == "$fs_declare_binding" => {
-                let mentions = list[i.saturating_sub(7)..i].iter().any(|prev| match prev {
-                    W::I32Const(n) => *n == target_key || (*n >= 0 && (*n >> 5) == target_key),
-                    W::GlobalGet(g) => {
-                        const_i32.get(g.as_str()) == Some(&target_key)
-                            || g.strip_prefix("$fs_binding_metadata_")
-                                .and_then(|r| r.split_once('_'))
-                                .and_then(|(k, _)| k.parse::<i32>().ok())
-                                == Some(target_key)
-                    }
-                    _ => false,
-                });
-                if mentions {
+            W::Call(c) if c == "$fs_declare_binding" => {
+                let is_target = declare_binding_key(list, i).is_some_and(|(k, _)| k == target_key);
+                if is_target {
                     if !is_top {
                         return false;
                     }
-                    // Top-level `var` declaration: accept either VAR_WITHOUT_INITIALIZER (flags == 4)
-                    // or initialized `var` (flags == 0) with a pure 1-or-2-insn value.
-                    let meta_len = if c == "$declare_variable" {
-                        0
-                    } else if i >= 2 && matches!(list[i - 1], W::RefI31) {
-                        2
-                    } else {
-                        1
-                    };
+                    let Some((_, meta_len)) = declare_binding_key(list, i) else { return false };
                     let Some(flags_idx) = i.checked_sub(1 + meta_len) else { return false };
                     let Some(flags) = key_from_insn(&list[flags_idx], const_i32) else {
                         return false;
                     };
-                    if flags == 4 {
+                    if is_let {
+                        if flags != 2 {
+                            return false;
+                        }
+                    } else if flags != 4 && flags != 0 {
+                        return false;
+                    }
+                }
+            }
+            W::Call(c) if c == "$declare_variable" => {
+                let mentions = list[i.saturating_sub(7)..i]
+                    .iter()
+                    .any(|prev| key_from_insn(prev, const_i32) == Some(target_key));
+                if mentions {
+                    if !is_top {
+                        return false;
+                    }
+                    let Some(flags_idx) = i.checked_sub(1) else { return false };
+                    let Some(flags) = key_from_insn(&list[flags_idx], const_i32) else {
+                        return false;
+                    };
+                    if is_let {
+                        if flags != 2 {
+                            return false;
+                        }
+                        let key_at = (flags_idx.saturating_sub(3)..flags_idx)
+                            .rev()
+                            .find(|&at| key_from_insn(&list[at], const_i32) == Some(target_key));
+                        if key_at.is_none_or(|at| !is_pure_val_slice(&list[at + 1..flags_idx])) {
+                            return false;
+                        }
+                    } else if flags == 4 {
                         // VAR_WITHOUT_INITIALIZER: value is ref.null any, global already starts null.
                     } else if flags == 0 {
                         let key_at = (flags_idx.saturating_sub(3)..flags_idx)
                             .rev()
                             .find(|&at| key_from_insn(&list[at], const_i32) == Some(target_key));
-                        let Some(at) = key_at else { return false };
-                        if !is_pure_val_slice(&list[at + 1..flags_idx]) {
+                        if key_at.is_none_or(|at| !is_pure_val_slice(&list[at + 1..flags_idx])) {
                             return false;
                         }
                     } else {
@@ -1598,11 +1827,18 @@ fn prescan_direct_var(
                     }
                 }
             }
+            W::Call(c) if c == "$fs_predeclare_lexical" => {
+                let hits = i >= 2 && key_from_insn(&list[i - 2], const_i32) == Some(target_key);
+                if hits {
+                    if !is_top || !is_let || key_from_insn(&list[i - 1], const_i32) != Some(2) {
+                        return false;
+                    }
+                }
+            }
             W::Call(c)
                 if matches!(
                     c.as_str(),
-                    "$fs_predeclare_lexical"
-                        | "$fs_predeclare_local_lexical"
+                    "$fs_predeclare_local_lexical"
                         | "$fs_predeclare_parameter"
                         | "$fs_declare_body_var"
                         | "$fs_delete_identifier"
@@ -1619,7 +1855,18 @@ fn prescan_direct_var(
         }
         let mut ok = true;
         crate::late_cleanup::for_each_list(w, |child| {
-            if ok && !prescan_direct_var(child, target_key, is_top, const_i32, saw_inner_use) {
+            if ok
+                && !prescan_direct_var(
+                    child,
+                    target_key,
+                    is_top,
+                    is_let,
+                    has_scope,
+                    const_i32,
+                    arities,
+                    saw_inner_use,
+                )
+            {
                 ok = false;
             }
         });
@@ -1630,82 +1877,232 @@ fn prescan_direct_var(
     true
 }
 
+fn emit_let_tdz_read(
+    global_name: &str,
+    scope_wat: &str,
+    target_key: i32,
+    fallback_callee: &str,
+    label_id: &mut usize,
+) -> tarnik_ast::WatInstruction {
+    *label_id += 1;
+    let id = *label_id;
+    let sentinel = crate::module_sites::UNINIT_SENTINEL;
+    tarnik_ast::WatInstruction::Identifier(crate::allocator::flat_body(&format!(
+        "block $fs_elr_{id} (result anyref)
+           global.get {global_name}
+           br_on_cast_fail $fs_elr_{id} anyref (ref i31)
+           i31.get_u i32.const {sentinel} i32.ne
+           if global.get {global_name} br $fs_elr_{id} end
+           {scope_wat} i32.const {target_key} call {fallback_callee}
+         end"
+    )))
+}
+
+fn emit_let_tdz_write_check(
+    global_name: &str,
+    target_key: i32,
+    label_id: &mut usize,
+) -> tarnik_ast::WatInstruction {
+    *label_id += 1;
+    let id = *label_id;
+    let sentinel = crate::module_sites::UNINIT_SENTINEL;
+    tarnik_ast::WatInstruction::Identifier(crate::allocator::flat_body(&format!(
+        "block $fs_elp_{id} (result anyref)
+           global.get {global_name}
+           br_on_cast_fail $fs_elp_{id} anyref (ref i31)
+           i31.get_u i32.const {sentinel} i32.eq
+           if
+             local.get $scope i32.const {target_key} call $fs_resolve_binding
+             i32.const {target_key} ref.null any call $fs_put_binding_reference
+           end
+           ref.null any
+         end drop"
+    )))
+}
+
+const ESM_INIT_TMP: &str = "$fs_esm_init";
+
 fn rewrite_direct_var(
     list: &mut Vec<tarnik_ast::WatInstruction>,
     target_key: i32,
     global_name: &str,
     is_top: bool,
+    is_let: bool,
+    exported: bool,
     const_i32: &std::collections::BTreeMap<String, i32>,
+    arities: &std::collections::HashMap<String, (usize, usize)>,
+    used_init_tmp: &mut bool,
+    label_id: &mut usize,
 ) {
     use tarnik_ast::WatInstruction as W;
+    // Identify top-level assignments before rewriting reads in their RHS.
+    let assignments: Vec<_> = if is_top {
+        list.iter().enumerate().filter_map(|(i, w)| {
+            if !matches!(w, W::Call(c) if c == "$assign_variable") {
+                return None;
+            }
+            let key = find_assign_key_idx(list, i, arities)?;
+            (key_from_insn(&list[key], const_i32) == Some(target_key)).then_some(i)
+        }).collect()
+    } else {
+        Vec::new()
+    };
+    let mut assignments = assignments.into_iter().peekable();
     let mut out = Vec::with_capacity(list.len());
-    for mut instruction in std::mem::take(list) {
+    for (i, mut instruction) in std::mem::take(list).into_iter().enumerate() {
         crate::late_cleanup::for_each_list(&mut instruction, |child| {
-            rewrite_direct_var(child, target_key, global_name, is_top, const_i32);
+            rewrite_direct_var(
+                child,
+                target_key,
+                global_name,
+                is_top,
+                is_let,
+                exported,
+                const_i32,
+                arities,
+                used_init_tmp,
+                label_id,
+            );
         });
         match &instruction {
             W::Call(c) if c == "$get_variable" || c == "$get_variable_for_typeof" => {
-                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key) {
+                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key)
+                    && let Some(sc_len) = scope_prefix_len(&out[..out.len() - 1])
+                {
                     out.pop();
-                    out.pop();
-                    out.push(W::global_get(global_name));
+                    let scope_at = out.len() - sc_len;
+                    if is_let {
+                        let sc_wat = scope_prefix_wat(&out[scope_at..]);
+                        out.truncate(scope_at);
+                        out.push(emit_let_tdz_read(global_name, &sc_wat, target_key, c, label_id));
+                    } else {
+                        out.truncate(scope_at);
+                        out.push(W::global_get(global_name));
+                    }
                     continue;
                 }
             }
-            W::Call(c) if c == "$fs_resolve_binding" => {
-                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key) {
-                    out.pop();
-                    out.pop();
-                    out.push(W::global_get("$global_scope"));
+            W::Call(c) if !exported && c == "$fs_resolve_binding" => {
+                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key)
+                    && let Some(sc_len) = scope_prefix_len(&out[..out.len() - 1])
+                {
+                    out.truncate(out.len() - 1 - sc_len);
+                    out.push(W::ref_null(tarnik_ast::WasmType::ref_null("$Scope")));
                     continue;
                 }
             }
             W::Call(c) if c == "$fs_get_binding_reference" => {
-                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key) {
-                    out.pop();
-                    out.pop();
-                    out.push(W::global_get(global_name));
+                if out.last().and_then(|w| key_from_insn(w, const_i32)) == Some(target_key)
+                    && let Some(sc_len) = scope_prefix_len(&out[..out.len() - 1])
+                {
+                    out.truncate(out.len() - 1 - sc_len);
+                    if is_let {
+                        out.push(emit_let_tdz_read(
+                            global_name,
+                            "local.get $scope ref.as_non_null",
+                            target_key,
+                            "$get_variable",
+                            label_id,
+                        ));
+                    } else {
+                        out.push(W::global_get(global_name));
+                    }
                     continue;
                 }
             }
             W::Call(c) if c == "$fs_put_binding_reference" => {
-                let start = out.len().saturating_sub(3);
-                let hit_at = (start..out.len())
-                    .rev()
-                    .find(|&at| key_from_insn(&out[at], const_i32) == Some(target_key));
-                if let Some(at) = hit_at
-                    && at >= 1
-                    && is_pure_val_slice(&out[at + 1..])
+                if let Some(at) = binding_write_key(&out)
+                    && key_from_insn(&out[at], const_i32) == Some(target_key)
+                    && let Some(sc_len) = scope_prefix_len(&out[..at])
                 {
-                    let val_ops: Vec<W> = out.drain(at + 1..).collect();
-                    out.pop(); // key
-                    out.pop(); // local.get $reference
-                    out.extend(val_ops);
+                    if exported {
+                        // Other readers (including the loader and compound
+                        // import references) can still use the module record.
+                        *used_init_tmp = true;
+                        out.push(W::local_tee(ESM_INIT_TMP));
+                        out.push(instruction);
+                        out.push(W::local_get(ESM_INIT_TMP));
+                    } else {
+                        let scope_at = at - sc_len;
+                        out.drain(scope_at..=at);
+                        if is_let {
+                            out.insert(scope_at, emit_let_tdz_write_check(global_name, target_key, label_id));
+                        }
+                    }
                     out.push(W::global_set(global_name));
+                    if exported {
+                        out.extend([W::ref_null_any(), W::local_set(ESM_INIT_TMP)]);
+                    }
                     continue;
                 }
             }
-            W::Call(c) if is_top && (c == "$declare_variable" || c == "$fs_declare_binding") => {
-                let meta_len = if c == "$declare_variable" {
-                    0
-                } else if matches!(out.last(), Some(W::RefI31)) {
-                    2
+            W::Call(boxer) if boxer == "$fs_pair_local_box" => {
+                if let [.., W::LocalGet(a), W::LocalGet(b), W::Call(put_box),
+                        W::GlobalSet(global), W::LocalGet(c), W::LocalGet(d)] = out.as_slice()
+                    && global == global_name && put_box == boxer && a == c && b == d
+                {
+                    // Prefix updates return the value they just stored.
+                    out.truncate(out.len() - 2);
+                    out.push(W::global_get(global_name));
+                    continue;
+                }
+            }
+            W::Call(c) if c == "$assign_variable" && assignments.next_if_eq(&i).is_some() => {
+                *used_init_tmp = true;
+                if exported || is_let {
+                    out.push(W::local_tee(ESM_INIT_TMP));
+                    out.push(instruction);
                 } else {
-                    1
-                };
-                if let Some(flags_idx) = out.len().checked_sub(1 + meta_len)
-                    && key_from_insn(&out[flags_idx], const_i32) == Some(0)
+                    // The private var's scope and name still sit below the RHS.
+                    out.extend([W::local_set(ESM_INIT_TMP), W::Drop, W::Drop]);
+                }
+                out.extend([
+                    W::local_get(ESM_INIT_TMP), W::global_set(global_name),
+                    W::ref_null_any(), W::local_set(ESM_INIT_TMP),
+                ]);
+                continue;
+            }
+            W::Call(c) if is_top && c == "$fs_declare_binding" => {
+                if let Some((k, meta_len)) = declare_binding_key(&out, out.len())
+                    && k == target_key
+                    && let Some(flags_idx) = out.len().checked_sub(1 + meta_len)
+                    && let Some(flags) = key_from_insn(&out[flags_idx], const_i32)
+                    && ((is_let && flags == 2) || (!is_let && flags == 0))
+                {
+                    *used_init_tmp = true;
+                    if exported {
+                        out.insert(flags_idx, W::local_tee(ESM_INIT_TMP));
+                    } else {
+                        out.splice(flags_idx..flags_idx, [W::local_set(ESM_INIT_TMP), W::ref_null_any()]);
+                    }
+                    out.push(instruction);
+                    out.extend([
+                        W::local_get(ESM_INIT_TMP), W::global_set(global_name),
+                        W::ref_null_any(), W::local_set(ESM_INIT_TMP),
+                    ]);
+                    continue;
+                }
+            }
+            W::Call(c) if is_top && c == "$declare_variable" => {
+                if let Some(flags_idx) = out.len().checked_sub(1)
+                    && let Some(flags) = key_from_insn(&out[flags_idx], const_i32)
+                    && ((is_let && flags == 2) || (!is_let && flags == 0))
                 {
                     let key_at = (flags_idx.saturating_sub(3)..flags_idx)
                         .rev()
                         .find(|&at| key_from_insn(&out[at], const_i32) == Some(target_key));
-                    if let Some(at) = key_at
-                        && is_pure_val_slice(&out[at + 1..flags_idx])
-                    {
-                        let val_ops = out[at + 1..flags_idx].to_vec();
+                    if key_at.is_some_and(|at| is_pure_val_slice(&out[at + 1..flags_idx])) {
+                        *used_init_tmp = true;
+                        if exported {
+                            out.insert(flags_idx, W::local_tee(ESM_INIT_TMP));
+                        } else {
+                            out.splice(flags_idx..flags_idx, [W::local_set(ESM_INIT_TMP), W::ref_null_any()]);
+                        }
                         out.push(instruction);
-                        out.extend(val_ops);
-                        out.push(W::global_set(global_name));
+                        out.extend([
+                            W::local_get(ESM_INIT_TMP), W::global_set(global_name),
+                            W::ref_null_any(), W::local_set(ESM_INIT_TMP),
+                        ]);
                         continue;
                     }
                 }
@@ -1717,62 +2114,51 @@ fn rewrite_direct_var(
     *list = out;
 }
 
-const MAX_INLINE_ESM_READS: usize = 450;
-
-fn inline_esm_constant_reads(
+/// Rewrite direct reads (`$get_variable` / `$get_variable_for_typeof`) of a
+/// live ES module import pointing at a promoted exporter Wasm global.
+/// Writes to imports are intentionally left on `$fs_put_binding_reference` so
+/// they throw `TypeError: Assignment to constant variable`.
+fn rewrite_direct_import_reads(
     list: &mut Vec<tarnik_ast::WatInstruction>,
+    import_key: i32,
+    global_name: &str,
+    is_let: bool,
     const_i32: &std::collections::BTreeMap<String, i32>,
-    sites_used: &mut usize,
     label_id: &mut usize,
 ) {
     use tarnik_ast::WatInstruction as W;
     let mut out = Vec::with_capacity(list.len());
     for mut instruction in std::mem::take(list) {
         crate::late_cleanup::for_each_list(&mut instruction, |child| {
-            inline_esm_constant_reads(child, const_i32, sites_used, label_id);
+            rewrite_direct_import_reads(child, import_key, global_name, is_let, const_i32, label_id);
         });
-        if *sites_used < MAX_INLINE_ESM_READS
-            && let W::Call(callee) = &instruction
+        if let W::Call(c) = &instruction
+            && (c == "$get_variable" || c == "$get_variable_for_typeof")
+            && out.len() >= 2
+            && key_from_insn(out.last().unwrap(), const_i32) == Some(import_key)
+            && let Some(sc_len) = scope_prefix_len(&out[..out.len() - 1])
         {
-            if callee.starts_with(crate::module_sites::CONSTANT_PREFIX)
-                && out.len() >= 3
-                && let W::LocalGet(sc) = &out[out.len() - 3]
-                && let Some(k) = key_from_insn(&out[out.len() - 2], const_i32)
-                && let W::I32Const(cell) = out[out.len() - 1]
-            {
-                let sc = sc.to_string();
-                out.truncate(out.len() - 3);
-                *sites_used += 1;
-                *label_id += 1;
-                let id = *label_id;
-                out.push(W::Identifier(crate::allocator::flat_body(&format!(
-                    "block $fs_mc_{id} (result anyref)
-                       global.get {callee}_value br_on_non_null $fs_mc_{id}
-                       local.get {sc} i32.const {k} i32.const {cell} call {callee}
-                     end"
-                ))));
-                continue;
+            out.pop();
+            let sc_ops: Vec<W> = out.drain(out.len() - sc_len..).collect();
+            if is_let {
+                let sc_wat = scope_prefix_wat(&sc_ops);
+                out.push(emit_let_tdz_read(global_name, &sc_wat, import_key, c, label_id));
+            } else {
+                out.push(W::global_get(global_name));
             }
-            if callee.starts_with(crate::module_sites::VAR_PREFIX)
-                && let Some(var_global) = callee.strip_suffix("_read")
-                && out.len() >= 2
-                && let W::LocalGet(sc) = &out[out.len() - 2]
-                && let Some(k) = key_from_insn(&out[out.len() - 1], const_i32)
-            {
-                let sc = sc.to_string();
-                out.truncate(out.len() - 2);
-                *sites_used += 1;
-                out.push(W::Identifier(crate::allocator::flat_body(&format!(
-                    "global.get {var_global}_hit
-                     if (result anyref) global.get {var_global}
-                     else local.get {sc} i32.const {k} call {callee} end"
-                ))));
-                continue;
-            }
+            continue;
         }
         out.push(instruction);
     }
     *list = out;
+}
+
+struct ModuleAnalysis {
+    functions: Vec<String>,
+    top_set: std::collections::HashSet<String>,
+    all_m_funcs: Vec<String>,
+    shadowed_cache: std::collections::HashMap<String, Option<std::collections::BTreeSet<i32>>>,
+    strict_shadowed_cache: std::collections::HashMap<String, Option<std::collections::BTreeSet<i32>>>,
 }
 
 /// At the point a unit places its module's variable sites (after the
@@ -1787,9 +2173,19 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
     let mut next = start;
     let const_i32 = crate::scope_storage::constants(module);
     let all_defined: Vec<String> = module.functions().into_iter().map(|f| f.name.to_string()).collect();
-    let mut inline_read_sites = 0usize;
+    let arities: std::collections::HashMap<String, (usize, usize)> =
+        if placements.iter().any(|p| !p.mutable_bindings.is_empty()) {
+            module.functions().into_iter()
+                .map(|f| (f.name.to_string(), (f.params.len(), f.results.len())))
+                .collect()
+        } else {
+            Default::default()
+        };
 
-    for (index, placement) in placements.iter().enumerate() {
+    let mut analyses: Vec<ModuleAnalysis> = Vec::with_capacity(placements.len());
+    let mut all_top_fns = std::collections::HashSet::new();
+
+    for placement in &placements {
         let mut functions = placement.functions.clone();
         let own_set: std::collections::HashSet<&str> = placement.functions.iter().map(String::as_str).collect();
         if !typed.is_empty() {
@@ -1802,27 +2198,29 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
         }
 
         // Identify the module's top-level generator wrapper & step function, plus
-        // any derived continuations or inner generator callbacks.
+        // any derived continuations (`fc-*` from the linker `yield;` or TLA).
         let mut top_set = std::collections::HashSet::<String>::new();
-        let mut top_async = false;
         if let Some(top) = &placement.top_fn {
             top_set.insert(top.clone());
             if let Some(f) = module.get_function(top) {
                 let mut refs = Vec::new();
                 collect_ref_funcs(&f.body.borrow(), &mut refs);
                 for r in refs {
-                    top_set.insert(r);
+                    if !own_set.contains(r.as_str()) {
+                        top_set.insert(r);
+                    }
                 }
             }
             for def in &all_defined {
                 if !top_set.contains(def)
+                    && !own_set.contains(def.as_str())
                     && crate::wasm_names::derived_base(def).is_some_and(|b| top_set.contains(b))
                 {
                     top_set.insert(def.clone());
-                    top_async = true;
                 }
             }
         }
+        all_top_fns.extend(top_set.iter().cloned());
 
         let mut all_m_funcs: Vec<String> = top_set.iter().cloned().collect();
         for f in &functions {
@@ -1860,7 +2258,7 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
                 for r in refs {
                     if !top_set.contains(&r)
                         && !all_m_funcs.contains(&r)
-                        && r.starts_with("generator_")
+                        && (r.starts_with("generator_") || r.starts_with("generator-callback"))
                     {
                         all_m_funcs.push(r.clone());
                         if !functions.contains(&r) {
@@ -1903,32 +2301,46 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
             }
         }
 
-        let mut declared_map =
-            std::collections::HashMap::<String, (std::collections::BTreeSet<i32>, bool)>::new();
+        let mut declared_map = std::collections::HashMap::<
+            String,
+            (std::collections::BTreeSet<i32>, std::collections::BTreeSet<i32>, bool),
+        >::new();
         for f in &all_m_funcs {
             if top_set.contains(f) {
                 continue;
             }
             if let Some(func) = module.get_function(f) {
                 let mut keys = std::collections::BTreeSet::new();
+                let mut top_keys = std::collections::BTreeSet::new();
                 let mut opaque = false;
-                scan_declared_scope_keys(&func.body.borrow(), &const_i32, &mut keys, &mut opaque);
-                declared_map.insert(f.clone(), (keys, opaque));
+                scan_declared_scope_keys(
+                    &func.body.borrow(),
+                    &const_i32,
+                    &mut keys,
+                    &mut top_keys,
+                    true,
+                    &mut opaque,
+                );
+                declared_map.insert(f.clone(), (keys, top_keys, opaque));
             }
         }
 
-        let shadowed_for = |f: &str| -> Option<std::collections::BTreeSet<i32>> {
+        let shadowed_for = |f: &str, strict: bool| -> Option<std::collections::BTreeSet<i32>> {
             if top_set.contains(f) || top_set.is_empty() {
                 return None;
             }
             let mut acc = std::collections::BTreeSet::new();
             let mut cur = f;
             for _ in 0..32 {
-                let (keys, opaque) = declared_map.get(cur)?;
-                if *opaque {
+                let (keys, top_keys, opaque) = declared_map.get(cur)?;
+                if !strict && *opaque {
                     return None;
                 }
-                acc.extend(keys.iter().copied());
+                if strict {
+                    acc.extend(top_keys.iter().copied());
+                } else {
+                    acc.extend(keys.iter().copied());
+                }
                 let parent = parent_of.get(cur)?;
                 if top_set.contains(parent) {
                     return Some(acc);
@@ -1940,80 +2352,165 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
 
         let mut shadowed_cache =
             std::collections::HashMap::<String, Option<std::collections::BTreeSet<i32>>>::new();
+        let mut strict_shadowed_cache =
+            std::collections::HashMap::<String, Option<std::collections::BTreeSet<i32>>>::new();
         for f in &all_m_funcs {
             if !top_set.contains(f) {
-                shadowed_cache.insert(f.clone(), shadowed_for(f));
+                shadowed_cache.insert(f.clone(), shadowed_for(f, false));
+                strict_shadowed_cache.insert(f.clone(), shadowed_for(f, true));
             }
         }
 
-        // Promote unexported top-level mutable `var` bindings (e.g. Preact's VNode
-        // counter `++u`) to direct Wasm globals when 100% of reads/writes across the
-        // module are verified unshadowed and match direct global load/store shapes.
-        if !top_set.is_empty() && !top_async && !placement.private_mutable_vars.is_empty() {
-            for &var_key in &placement.private_mutable_vars {
-                let mut eligible = true;
-                let mut saw_inner = false;
-                for f in &all_m_funcs {
-                    let Some(func) = module.get_function(f) else {
-                        eligible = false;
-                        break;
-                    };
-                    let is_top = top_set.contains(f);
-                    if !is_top {
-                        match shadowed_cache.get(f).and_then(Option::as_ref) {
-                            Some(sh) if !sh.contains(&var_key) => {}
-                            _ => {
-                                if list_mentions_var_call(&func.body.borrow(), var_key, &const_i32)
-                                {
-                                    eligible = false;
-                                    break;
-                                }
-                                continue;
+        analyses.push(ModuleAnalysis {
+            functions,
+            top_set,
+            all_m_funcs,
+            shadowed_cache,
+            strict_shadowed_cache,
+        });
+    }
+
+    // Pass 1: Promote mutated top-level `var` / `let` bindings (e.g. Preact's
+    // VNode counter `++u` and non-namespace-reflected exported `let`/`var`) to
+    // direct mutable Wasm globals across all modules.
+    let mut promoted_globals = std::collections::HashMap::<(usize, i32), (String, bool)>::new();
+    for (index, (placement, analysis)) in placements.iter().zip(&analyses).enumerate() {
+        if analysis.top_set.is_empty() || placement.mutable_bindings.is_empty() {
+            continue;
+        }
+        for &(var_key, is_let, exported) in &placement.mutable_bindings {
+            let mut eligible = true;
+            let mut saw_inner = false;
+
+            for f in &analysis.all_m_funcs {
+                let Some(func) = module.get_function(f) else {
+                    eligible = false;
+
+                    break;
+                };
+                let is_top = analysis.top_set.contains(f);
+                if !is_top {
+                    if analysis
+                        .strict_shadowed_cache
+                        .get(f)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|sh| sh.contains(&var_key))
+                    {
+                        // Proven shadowed by an enclosing function's own top-level binding.
+                        continue;
+                    }
+                    match analysis.shadowed_cache.get(f).and_then(Option::as_ref) {
+                        Some(sh) if !sh.contains(&var_key) => {}
+                        sh => {
+                            if list_mentions_var_call(&func.body.borrow(), var_key, &const_i32) {
+                                eligible = false;
+
+                                break;
                             }
-                        }
-                    }
-                    if !prescan_direct_var(
-                        &func.body.borrow(),
-                        var_key,
-                        is_top,
-                        &const_i32,
-                        &mut saw_inner,
-                    ) {
-                        eligible = false;
-                        break;
-                    }
-                }
-                if eligible && saw_inner {
-                    let global_name = format!("$fs_esm_var_m{index}_{var_key}");
-                    module.globals.insert(
-                        global_name.as_str().into(),
-                        tarnik_ast::Global {
-                            name: global_name.as_str().into(),
-                            ty: tarnik_ast::WasmType::Anyref,
-                            mutable: true,
-                            init: vec![tarnik_ast::WatInstruction::ref_null_any()],
-                        },
-                    );
-                    for f in &all_m_funcs {
-                        let is_top = top_set.contains(f);
-                        if !is_top
-                            && !shadowed_cache
-                                .get(f)
-                                .and_then(Option::as_ref)
-                                .is_some_and(|sh| !sh.contains(&var_key))
-                        {
                             continue;
                         }
-                        if let Some(func) = module.get_function_mut(f) {
-                            rewrite_direct_var(
-                                &mut func.body.borrow_mut(),
-                                var_key,
-                                &global_name,
-                                is_top,
-                                &const_i32,
-                            );
+                    }
+                }
+                let has_scope = func.locals.contains_key(tarnik_ast::NameText::new("$scope"))
+                    || func.params.iter().any(|(n, _)| n.as_deref() == Some("$scope"));
+                if !prescan_direct_var(
+                    &func.body.borrow(),
+                    var_key,
+                    is_top,
+                    is_let,
+                    has_scope,
+                    &const_i32,
+                    &arities,
+                    &mut saw_inner,
+                ) {
+                    eligible = false;
+
+                    break;
+                }
+            }
+            if eligible && saw_inner {
+                let global_name = format!("$fs_esm_var_m{index}_{var_key}");
+                let init = if is_let {
+                    vec![
+                        tarnik_ast::WatInstruction::i32_const(crate::module_sites::UNINIT_SENTINEL),
+                        tarnik_ast::WatInstruction::RefI31,
+                    ]
+                } else {
+                    vec![tarnik_ast::WatInstruction::ref_null_any()]
+                };
+                module.globals.insert(
+                    global_name.as_str().into(),
+                    tarnik_ast::Global {
+                        name: global_name.as_str().into(),
+                        ty: tarnik_ast::WasmType::Anyref,
+                        mutable: true,
+                        init,
+                    },
+                );
+                let mut label_id = 0usize;
+                for f in &analysis.all_m_funcs {
+                    let is_top = analysis.top_set.contains(f);
+                    if !is_top
+                        && !analysis
+                            .shadowed_cache
+                            .get(f)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|sh| !sh.contains(&var_key))
+                    {
+                        continue;
+                    }
+                    if let Some(func) = module.get_function_mut(f) {
+                        let mut used_init_tmp = false;
+                        rewrite_direct_var(
+                            &mut func.body.borrow_mut(),
+                            var_key,
+                            &global_name,
+                            is_top,
+                            is_let,
+                            exported,
+                            &const_i32,
+                            &arities,
+                            &mut used_init_tmp,
+                            &mut label_id,
+                        );
+                        if used_init_tmp && !func.locals.contains_key(tarnik_ast::NameText::new(ESM_INIT_TMP)) {
+                            func.add_local_exact(ESM_INIT_TMP, tarnik_ast::WasmType::Anyref);
                         }
                     }
+                }
+                promoted_globals.insert((index, var_key), (global_name, is_let));
+            }
+        }
+    }
+
+    // Pass 2: Rewrite live named imports pointing to promoted exporter globals,
+    // then place module variable sites for all remaining references.
+    for (index, (placement, analysis)) in placements.iter().zip(&analyses).enumerate() {
+        for &(import_key, defining_mod, defining_key) in &placement.mutable_imports {
+            let Some((global_name, is_let)) = promoted_globals.get(&(defining_mod, defining_key)) else {
+                continue;
+            };
+            let mut label_id = 0usize;
+            for f in &analysis.all_m_funcs {
+                let is_top = analysis.top_set.contains(f);
+                if !is_top
+                    && !analysis
+                        .shadowed_cache
+                        .get(f)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|sh| !sh.contains(&import_key))
+                {
+                    continue;
+                }
+                if let Some(func) = module.get_function_mut(f) {
+                    rewrite_direct_import_reads(
+                        &mut func.body.borrow_mut(),
+                        import_key,
+                        global_name,
+                        *is_let,
+                        &const_i32,
+                        &mut label_id,
+                    );
                 }
             }
         }
@@ -2025,8 +2522,8 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
         let mut conservative_fns = Vec::new();
         let mut unshadowed_fns = Vec::new();
         let mut partial_fns = Vec::new();
-        for f in &functions {
-            match shadowed_cache.get(f).and_then(Option::as_ref) {
+        for f in &analysis.functions {
+            match analysis.shadowed_cache.get(f).and_then(Option::as_ref) {
                 None => conservative_fns.push(f.clone()),
                 Some(sh) if sh.is_empty() => unshadowed_fns.push(f.clone()),
                 Some(sh) => partial_fns.push((f.clone(), sh.clone())),
@@ -2098,24 +2595,8 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
                 false,
             )?;
         }
-
-        // Inline `global.get + br_on_non_null` fast hits (+7 B, 0 locals) on
-        // `$fs_module_constant_*` and `$fs_module_var_*_read` in inner functions.
-        for f in &functions {
-            if top_set.contains(f) || inline_read_sites >= MAX_INLINE_ESM_READS {
-                continue;
-            }
-            if let Some(func) = module.get_function_mut(f) {
-                let mut label_id = 0usize;
-                inline_esm_constant_reads(
-                    &mut func.body.borrow_mut(),
-                    &const_i32,
-                    &mut inline_read_sites,
-                    &mut label_id,
-                );
-            }
-        }
     }
+    ESM_TOP_FNS.with(|pending| *pending.borrow_mut() = Some(all_top_fns));
     module.data_offset = next;
     Ok(())
 }
@@ -2165,7 +2646,13 @@ enum Resolution {
 /// module is in the entry's static graph, as must be the module of a
 /// `settled` binding; none unless the graph `settles` (has no top-level
 /// await).
-fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec<Lowered>, settles: bool) -> (Vec<Placement>, ModuleCalls) {
+fn placements(
+    modules: &[Module],
+    table: &BTreeMap<String, String>,
+    lowered: Vec<Lowered>,
+    settles: bool,
+    has_dynamic_import: bool,
+) -> (Vec<Placement>, ModuleCalls) {
     use crate::oxc_module::{Export, Stability};
     let index: std::collections::HashMap<&str, usize> = modules.iter().enumerate().map(|(i, m)| (m.key.as_str(), i)).collect();
     // The module a request names, as the loader resolves it from its table.
@@ -2180,6 +2667,33 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
             None => None,
         }
     };
+    // Modules whose namespace object may be observed (`import * as`, `export *`,
+    // `export * as`, or dynamic `import()`): keep their exported mutable bindings
+    // authoritative in `$Scope` (unexported private bindings are still promoted).
+    let mut namespace_observed = vec![has_dynamic_import; lowered.len()];
+    if !has_dynamic_import {
+        for (module, own) in lowered.iter().enumerate() {
+            for imp in &own.facts.imports {
+                if imp.name.is_none()
+                    && let Some(t) = target(module, imp.request)
+                {
+                    namespace_observed[t] = true;
+                }
+            }
+            for (_, exp) in &own.facts.exports {
+                if let Export::Indirect { request, name: None } = exp
+                    && let Some(t) = target(module, *request)
+                {
+                    namespace_observed[t] = true;
+                }
+            }
+            for &star in &own.facts.stars {
+                if let Some(t) = target(module, star) {
+                    namespace_observed[t] = true;
+                }
+            }
+        }
+    }
     // The entry's static graph: what its evaluation evaluates.
     let mut evaluated = vec![false; lowered.len()];
     let mut queue = VecDeque::new();
@@ -2248,6 +2762,7 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
     for (module, own) in lowered.iter().enumerate() {
         let (mut constants, mut settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
         let (mut all_constants, mut all_settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let mut mutable_imports = Vec::new();
         let mut imports = Vec::new();
         for (import, &key) in own.facts.imports.iter().zip(&own.imports) {
             let Some(exporter) = target(module, import.request) else { continue };
@@ -2277,6 +2792,17 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
                         if import.unique { settled.insert(key); }
                         all_settled.insert(key);
                     }
+                    Resolution::Found(defining, local, Stability::Mutable)
+                        if !namespace_observed[defining] =>
+                    {
+                        if let Some((def_key, _, _, _)) = lowered[defining]
+                            .mutable_bindings
+                            .iter()
+                            .find(|(_, n, _, _)| n == &local)
+                        {
+                            mutable_imports.push((key, defining, *def_key));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2288,45 +2814,57 @@ fn placements(modules: &[Module], table: &BTreeMap<String, String>, lowered: Vec
         let mut stable = own.constants.clone();
         stable.extend(own.top_settled.iter().copied());
         calls.stable.push(stable);
-        cached.push((constants, settled, all_constants, all_settled));
+        cached.push((constants, settled, all_constants, all_settled, mutable_imports));
     }
     let placements = lowered
         .into_iter()
+        .enumerate()
         .zip(cached)
         .zip(evaluated)
         .map(
             |(
                 (
-                    own,
+                    (module_idx, own),
                     (
                         import_constants,
                         import_settled,
                         all_import_constants,
                         all_import_settled,
+                        mutable_imports,
                     ),
                 ),
                 evaluated,
-            )| Placement {
-                functions: own.functions,
-                top_fn: own.top_fn,
-                constants: own.constants,
-                all_constants: own.all_constants,
-                imports: own.imports.into_iter().collect(),
-                settled: if evaluated {
-                    own.settled.into_iter().collect()
-                } else {
-                    Default::default()
-                },
-                all_settled: if evaluated {
-                    own.all_settled
-                } else {
-                    Default::default()
-                },
-                import_constants,
-                all_import_constants,
-                import_settled,
-                all_import_settled,
-                private_mutable_vars: own.private_mutable_vars,
+            )| {
+                let ns_obs = namespace_observed[module_idx];
+                let mutable_bindings = own
+                    .mutable_bindings
+                    .into_iter()
+                    .filter(|(_, _, _, exported)| !exported || !ns_obs)
+                    .map(|(k, _, is_let, exported)| (k, is_let, exported))
+                    .collect();
+                Placement {
+                    functions: own.functions,
+                    top_fn: own.top_fn,
+                    constants: own.constants,
+                    all_constants: own.all_constants,
+                    imports: own.imports.into_iter().collect(),
+                    settled: if evaluated {
+                        own.settled.into_iter().collect()
+                    } else {
+                        Default::default()
+                    },
+                    all_settled: if evaluated {
+                        own.all_settled
+                    } else {
+                        Default::default()
+                    },
+                    import_constants,
+                    all_import_constants,
+                    import_settled,
+                    all_import_settled,
+                    mutable_bindings,
+                    mutable_imports,
+                }
             },
         )
         .collect();

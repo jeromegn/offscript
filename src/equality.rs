@@ -248,6 +248,16 @@ fn predicates(module: &mut WatModule) {
     if module.get_function("fs_loose_nullish").is_some() {
         crate::ecmascript::raw(
             module,
+            "fs_loose_nullish_fn",
+            &[("$value", T::r#ref("$Function"))],
+            Some(T::I32),
+            &[],
+            "local.get $value call $fs_ordinary_callable i32.eqz
+             if local.get $value i32.const 2 ref.i31 call $loose_equal i31.get_u return end
+             i32.const 0",
+        );
+        crate::ecmascript::raw(
+            module,
             "fs_loose_nullish",
             &[("$value", T::Anyref)],
             Some(T::I32),
@@ -256,12 +266,10 @@ fn predicates(module: &mut WatModule) {
              block $heap (result anyref)
                local.get $value br_on_cast_fail $heap anyref (ref i31)
                i31.get_u i32.const 2 i32.eq return
-             end drop
-             block $not_fn (result anyref)
-               local.get $value br_on_cast_fail $not_fn anyref (ref $Function)
-               call $fs_ordinary_callable i32.eqz
-               if local.get $value i32.const 2 ref.i31 call $loose_equal i31.get_u return end
-               i32.const 0 return
+             end
+             block $not_fn (param anyref) (result anyref)
+               br_on_cast_fail $not_fn anyref (ref $Function)
+               return_call $fs_loose_nullish_fn
              end drop i32.const 0",
         );
     }

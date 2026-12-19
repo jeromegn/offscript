@@ -172,6 +172,10 @@ fn prefix(namespace: Option<usize>) -> String {
     namespace.map_or_else(String::new, |index| format!("m{index}_"))
 }
 
+/// Uninitialized / TDZ immediate sentinel (matches `$EntriesArray`'s hole
+/// marker; never a valid JS value, since JS `i31` immediates are `0..=2`).
+pub(crate) const UNINIT_SENTINEL: i32 = 4;
+
 /// Set once the entry module of a whole program evaluated (fulfilled):
 /// every module of its static graph then ran its top level to completion,
 /// and a binding that only top-level code writes (`Sites::settled`) keeps
@@ -179,17 +183,29 @@ fn prefix(namespace: Option<usize>) -> String {
 pub(crate) const EVALUATED: &str = "$fs_module_graph_evaluated";
 
 /// The read entry of the binding `key` whose value is kept once a read
-/// (`reader`) returns one (`undefined`, a null, is read again): at once
-/// for a binding that never changes once initialized, once the graph
-/// evaluated (`EVALUATED`) for one that only top-level code writes.
+/// (`reader`) returns one: at once for a binding that never changes once
+/// initialized, once the graph evaluated (`EVALUATED`) for one that only
+/// top-level code writes.
+///
+/// Whole-program bundles (`namespace.is_some()`) initialize the cache global
+/// to `UNINIT_SENTINEL` (`i31(4)`) so `undefined` (`ref.null any`) hits on
+/// the first read instead of re-walking `$Scope`. Linked units
+/// (`namespace.is_none()`) keep `ref.null any` as the miss sentinel because
+/// `dynamic::unit_gc_caches` clears their cache globals to `null` at GC.
 fn constant_entry(module: &mut WatModule, key: i32, namespace: Option<usize>, reader: &str, settled: bool) -> String {
     let name = format!("{CONSTANT_PREFIX}{}{key}", prefix(namespace));
     if module.get_function(&name[1..]).is_some() {
         return name;
     }
     let global = format!("{name}_value");
+    let use_sentinel = namespace.is_some();
+    let init = if use_sentinel {
+        vec![W::i32_const(UNINIT_SENTINEL), W::RefI31]
+    } else {
+        vec![W::ref_null_any()]
+    };
     module.globals.insert(global.as_str().into(), tarnik_ast::Global {
-        name: global.as_str().into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()],
+        name: global.as_str().into(), ty: T::Anyref, mutable: true, init,
     });
     let mut function = WatFunction::new(&name[1..]);
     function.add_param("$scope", &T::r#ref("$Scope"));
@@ -202,11 +218,26 @@ fn constant_entry(module: &mut WatModule, key: i32, namespace: Option<usize>, re
     } else {
         format!("local.tee $value global.set {global}")
     };
-    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "global.get {global} local.tee $value ref.is_null i32.eqz
-         if local.get $value return end
-         local.get $scope local.get $name local.get $cell call {reader} {keep}
-         local.get $value"))));
+    let body = if use_sentinel {
+        format!(
+            "block $hit (result anyref)
+               global.get {global}
+               br_on_cast_fail $hit anyref (ref i31)
+               i31.get_u i32.const {UNINIT_SENTINEL} i32.ne
+               if global.get {global} br $hit end
+               local.get $scope local.get $name local.get $cell call {reader} {keep}
+               local.get $value
+             end"
+        )
+    } else {
+        format!(
+            "global.get {global} local.tee $value ref.is_null i32.eqz
+             if local.get $value return end
+             local.get $scope local.get $name local.get $cell call {reader} {keep}
+             local.get $value"
+        )
+    };
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
     module.add_function(function);
     name
 }
