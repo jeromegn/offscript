@@ -2428,13 +2428,186 @@ pub fn generate_module() -> WatModule {
             });
         }
 
+        // Eight plans with bounded linear probing shared by Object.assign and CopyDataProperties.
+        // Each records the final shape, both input shape IDs, a watched parent
+        // proof (ID and epoch) for Set, a possible rest exclusion and its
+        // position, and one output slot per source key.
+        // The property shape census clears the table before reclaiming shapes.
+        static mut fs_merge_shapes: Nullable<PropertyShapes> = null;
+        static mut fs_merge_entries: Nullable<I32Array> = null;
+        static mut fs_merge_slots: Nullable<ArrayBufferBytes> = null;
+
+        fn fs_plan_merge(dst: Object, src: PropertyShape, layout: PropertyShape,
+                         plans: I32Array, bucket: i32, excluded: i32) -> Nullable<PropertyShape> {
+            let base: i32 = bucket * 6;
+            // Invalidate before changing the slot map. A saturated transition
+            // table can decline midway, with the destination still untouched.
+            plans[base] = 0;
+            plans[base+3] = 0;
+            let shape: PropertyShape = layout;
+            let keys: I32Array = src.keys;
+            let size: i32 = src.count & 127;
+            if dst.size == 0 && excluded == 0 { shape = src; }
+            else {
+                let slots: ArrayBufferBytes = fs_merge_slots as ArrayBufferBytes;
+                let first: i32 = bucket * FS_SHAPE_KEYS;
+                let i: i32 = 0;
+                while i < size {
+                    let key: i32 = keys[i];
+                    if key <= 0 { return null; }
+                    if key == excluded {
+                        plans[base+5] = i;
+                    } else {
+                        let slot: i32 = -1;
+                        if dst.size != 0 { slot = fs_compact_slot(dst, key); }
+                        if slot < 0 {
+                            let next: Nullable<PropertyShape> = fs_property_transition(shape, key);
+                            if ref_test!(next, null) { return null; }
+                            slot = shape.count & 127;
+                            shape = next as PropertyShape;
+                        }
+                        slots[first+i] = slot;
+                    }
+                    i += 1;
+                }
+            }
+            plans[base+4] = excluded;
+            plans[base+1] = layout.id;
+            plans[base] = src.id;
+            return shape;
+        }
+
+        // DefineProperty ignores inherited setters. For Set, conservatively
+        // require an empty chain or a plain terminal prototype lacking every
+        // source key. A changed link, setter or readonly slot forces a miss.
+        fn fs_merge_set_allowed(parent: anyref, src: PropertyShape, plans: I32Array, base: i32) -> i32 {
+            if ref_test!(parent, null) { return 1; }
+            if !ref_test!(parent, Object) { return 0; }
+            let p: Object = parent as Object;
+            let epoch: i32 = fs_watch_epoch;
+            if epoch > 0 && plans[base+3] == epoch && (p.identity & FS_MAP_ID_MASK) == plans[base+2] { return 1; }
+            if !ref_test!(p.value, null) || !ref_test!(p.own_prototype, null) { return 0; }
+            let keys: I32Array = src.keys;
+            let size: i32 = src.count & 127;
+            let i: i32 = 0;
+            while i < size {
+                if !fs_plain_chain_lacks(p, keys[i]) { return 0; }
+                i += 1;
+            }
+            let id: i32 = fs_watch_map(p);
+            if id != 0 {
+                plans[base+2] = id;
+                plans[base+3] = fs_watch_epoch;
+            }
+            return 1;
+        }
+
+        // Only default data slots can be merged without running user code.
+        // Integer keys can be copied in slot order because observable key
+        // enumeration sorts them separately. Non-index insertion order stays
+        // unchanged. Never retain the receivers or their property values.
+        fn fs_merge_compact_data(target: anyref, source: anyref, assign: i32, excluded: i32) -> i32 {
+            if !ref_test!(source, Object) { return 0; }
+            let from: Object = source as Object;
+            if !ref_test!(from.value, null) || ref_test!(from.shape, null) { return 0; }
+            let src: PropertyShape = from.shape as PropertyShape;
+            if !ref_test!(src.attributes, null) { return 0; }
+            let cold: Nullable<Interner> = fs_map_interner(from);
+            if !ref_test!(cold, null) && (cold as Interner).sym_size != 0 { return 0; }
+            if !ref_test!(target, Object) { return 0; }
+            let to: Object = target as Object;
+            if !ref_test!(to.value, null) || ref_test!(to.shape, null) || to.identity < 0 { return 0; }
+            // Intrinsic prototypes update the array-index protector on writes.
+            if assign && fs_is_intrinsic_prototype(to) { return 0; }
+            let dst: PropertyShape = to.shape as PropertyShape;
+            if !ref_test!(dst.attributes, null) { return 0; }
+            let count: i32 = from.size;
+            let old: i32 = to.size;
+            if count != (src.count & 127) || old != (dst.count & 127) { return 0; }
+            if excluded != 0 && old != 0 { return 0; }
+            if count == 0 { return 1; }
+            if src.id <= 0 || dst.id < 0 { return 0; }
+            if src == dst {
+                if !(from == to) {
+                    array_copy(PropertyValuesArray, PropertyValuesArray, to.values, 0, from.values, 0, count);
+                }
+                return 1;
+            }
+            if old == 0 && !assign && excluded == 0 { return fs_adopt_compact_shape(to, src, from); }
+
+            if ref_test!(fs_merge_shapes, null) {
+                // Compact shapes have at most 64 slots. Store each slot in a
+                // byte and reserve six words per plan for the guards.
+                let refs: PropertyShapes = [null; 8];
+                let entries: I32Array = [0; 48];
+                let bytes: ArrayBufferBytes = [0; 8 * FS_SHAPE_KEYS];
+                fs_merge_shapes = refs;
+                fs_merge_entries = entries;
+                fs_merge_slots = bytes;
+            }
+            let shapes: PropertyShapes = fs_merge_shapes as PropertyShapes;
+            let plans: I32Array = fs_merge_entries as I32Array;
+            let bucket: i32 = (((dst.id * 31) ^ src.id ^ excluded) * -1640531527 >> 29) & 7;
+            let base: i32 = bucket * 6;
+            // Successive sources of one call can hash to the same bucket.
+            // Give a colliding pair a second slot instead of rebuilding both.
+            let probes: i32 = 2;
+            while plans[base] != src.id || plans[base+1] != dst.id || plans[base+4] != excluded {
+                if plans[base] == 0 || probes == 1 {
+                    let merged: Nullable<PropertyShape> = fs_plan_merge(to, src, dst, plans, bucket, excluded);
+                    if ref_test!(merged, null) { return 0; }
+                    shapes[bucket] = merged;
+                    break;
+                }
+                probes -= 1;
+                bucket = (bucket + 1) & 7;
+                base = bucket * 6;
+            }
+            let final_shape: PropertyShape = shapes[bucket] as PropertyShape;
+            let size: i32 = final_shape.count & 127;
+            if assign && size != old && !fs_merge_set_allowed(to.own_prototype, src, plans, base) { return 0; }
+
+            let values: PropertyValuesArray = to.values;
+            if len!(values) < size {
+                let capacity: i32 = size;
+                if size < FS_SHAPE_KEYS { capacity += 1; }
+                let grown: PropertyValuesArray = [null; capacity];
+                if old != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, old); }
+                values = grown;
+                to.values = values;
+            }
+            let data: PropertyValuesArray = from.values;
+            if size == old + count {
+                array_copy(PropertyValuesArray, PropertyValuesArray, values, old, data, 0, count);
+            } else if excluded != 0 {
+                // A single omitted name on a fresh result leaves two runs.
+                let skip: i32 = plans[base+5];
+                if skip != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, values, 0, data, 0, skip); }
+                let tail: i32 = size - skip;
+                if tail != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, values, skip, data, skip + 1, tail); }
+            } else {
+                let slots: ArrayBufferBytes = fs_merge_slots as ArrayBufferBytes;
+                let first: i32 = bucket * FS_SHAPE_KEYS;
+                let i: i32 = 0;
+                while i < count {
+                    let slot: i32 = slots[first+i];
+                    values[slot] = data[i];
+                    i += 1;
+                }
+            }
+            if size != old {
+                to.shape = final_shape;
+                to.size = size;
+                if (to.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
+            }
+            return 1;
+        }
+
         fn Object_assign(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = ToObject(first_argument_or_null(arguments));
-            // Reuse one fixed argument vector for each [[Set]] operation; do
-            // not allocate a JSArgs array per copied property.
-            let set_arguments: JSArgs = [null; 3];
-            set_arguments[0] = target;
+            // The generic [[Set]] fallback shares one lazily allocated vector.
+            let set_arguments: JSArgs = fs_empty_js_args;
             let source_index: i32 = 1;
             while source_index < len!(arguments) {
                 let source_value: anyref = arguments[source_index];
@@ -2442,7 +2615,12 @@ pub fn generate_module() -> WatModule {
                 // Keep the nullish skip as an explicit guard. Tarnik's
                 // `continue` lowering here can escape the source loop's
                 // intended control flow in nested generated code.
-                if !is_null_or_undefined(source_value) {
+                if !is_null_or_undefined(source_value) && !fs_merge_compact_data(target, source_value, 1, 0) {
+                if len!(set_arguments) == 0 {
+                    let args: JSArgs = [null; 3];
+                    args[0] = target;
+                    set_arguments = args;
+                }
                 let source: anyref = ToObject(source_value);
 
                 if !ref_test!(fs_proxy_record(source), null) {
@@ -2768,6 +2946,15 @@ pub fn generate_module() -> WatModule {
         // CopyDataProperties snapshots all own keys before invoking getters,
         // then checks the current descriptor for each non-excluded key.
         fn fs_copy_data_properties(target: Object, source_value: anyref, excluded: AnyrefArray) {
+            if len!(excluded) == 0 {
+                if fs_merge_compact_data(target, source_value, 0, 0) { return; }
+            } else if len!(excluded) == 1 {
+                let single: anyref = excluded[0];
+                if ref_test!(single, String) || ref_test!(single, StaticString) {
+                    let name: i32 = fs_string_key_offset(single);
+                    if name > 0 && fs_merge_compact_data(target, source_value, 0, name) { return; }
+                }
+            }
             let source: anyref = ToObject(source_value);
             if !ref_test!(fs_proxy_record(source), null) {
                 fs_proxy_copy_data_properties(target, source, excluded);
@@ -8251,12 +8438,111 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        // The last complete layout stays in the registry until the next
+        // census. A hit still checks the exact live key at every position.
+        static mut fs_entries_layout: Nullable<PropertyShape> = null;
+
+        // A layout mismatch (-1) leaves the fresh result untouched. Otherwise
+        // return the number of completed pairs. No JS may run in this prefix.
+        fn fs_read_dense_pairs(result: Object, source: Array, data: AnyrefArray,
+                               count: i32, cached: Nullable<PropertyShape>) -> i32 {
+            let keys: I32Array = fs_empty_i32_array;
+            let slots: PropertyValuesArray = result.values;
+            if !ref_test!(cached, null) {
+                keys = (cached as PropertyShape).keys;
+            }
+            let i: i32 = 0;
+            while i < count {
+                let entry: anyref = data[i];
+                let key: anyref = null;
+                let value: anyref = null;
+                if ref_test!(entry, Array) {
+                    let pair: Array = entry as Array;
+                    if !ref_test!(pair.properties, null) || pair.length < 2 { break; }
+                    if ref_test!(pair.numbers, null) {
+                        let cells: AnyrefArray = pair.array;
+                        if len!(cells) < 2 { break; }
+                        key = cells[0];
+                        value = cells[1];
+                        if is_empty(value) || ref_test!(value, AccessorMethod) { break; }
+                    } else {
+                        let numbers: F64Array = pair.numbers as F64Array;
+                        if len!(numbers) < 2 || fs_is_number_hole(numbers[0]) || fs_is_number_hole(numbers[1]) { break; }
+                        key = new_number(numbers[0]);
+                        value = new_number(numbers[1]);
+                    }
+                } else if ref_test!(entry, Object) {
+                    // An entry need only be an object with own fields 0 and
+                    // 1. A compact data layout rules out getters and proxies.
+                    let object: Object = entry as Object;
+                    if !ref_test!(object.value, null) || ref_test!(object.shape, null) { break; }
+                    if !ref_test!((object.shape as PropertyShape).attributes, null) { break; }
+                    let a: i32 = fs_compact_slot(object, data!("0"));
+                    let b: i32 = fs_compact_slot(object, data!("1"));
+                    if a < 0 || b < 0 { break; }
+                    let fields: PropertyValuesArray = object.values;
+                    key = fields[a];
+                    value = fields[b];
+                } else { break; }
+                if ref_test!(key, Number) { key = ToString(key); }
+                if !ref_test!(key, String) && !ref_test!(key, StaticString) { break; }
+                if i == 0 && !ref_test!(cached, null) { slots = [null; count]; }
+                let name: i32 = 0;
+                if ref_test!(key, String) { name = fs_enumerated_hint(key as String) >> 6; }
+                if name == 0 { name = fs_string_key_offset(key); }
+                if !ref_test!(cached, null) {
+                    if name != keys[i] { return -1; }
+                    slots[i] = value;
+                } else if !fs_compact_store(result, name, value) { break; }
+                i += 1;
+            }
+            if !ref_test!(cached, null) {
+                if i != count { return 0; }
+                result.values = slots;
+                result.shape = cached;
+                result.size = count;
+            } else if i == count && count >= 2 && result.size == count {
+                fs_entries_layout = result.shape;
+            }
+            return i;
+        }
+
+        // Complete results return -1. Otherwise resume the normal iterator
+        // at the first unconsumed entry, including its IteratorClose behavior.
+        fn fs_from_dense_entries(result: Object, source: Array) -> i32 {
+            let count: i32 = source.length;
+            if count <= 0 || count > FS_SHAPE_KEYS || !ref_test!(source.numbers, null) { return 0; }
+            let data: AnyrefArray = source.array;
+            if len!(data) < count || ref_test!(result.shape, null) { return 0; }
+            if !fs_array_iterates_plainly(source) { return 0; }
+            let cached: Nullable<PropertyShape> = fs_entries_layout;
+            let used: i32 = -1;
+            if !ref_test!(cached, null) && count == ((cached as PropertyShape).count & 127) {
+                used = fs_read_dense_pairs(result, source, data, count, cached);
+                if used < 0 { fs_entries_layout = null; }
+            }
+            if used < 0 { used = fs_read_dense_pairs(result, source, data, count, null); }
+            if used == count { return -1; }
+            return used;
+        }
+
         fn Object_fromEntries(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let result: Object = create_object();
             let iterable: anyref = first_argument_or_null(arguments);
+            let used: i32 = 0;
+            if ref_test!(iterable, Array) {
+                used = fs_from_dense_entries(result, iterable as Array);
+                if used < 0 { return result; }
+            }
             let iterator: anyref = get_iterator(iterable);
             let next_method: anyref = get_iterator_next_method(iterator);
+            if used > 0 {
+                // The prefix proved this realm's Array.values and next, with
+                // no intervening calls. Materialize their cursor only here.
+                let record: ArrayIteratorRecord = (iterator as Object).value as ArrayIteratorRecord;
+                record.next_index = used as f64;
+            }
 
             while 1 {
                 // Errors while advancing the iterator (including Get(next),
@@ -45520,6 +45806,10 @@ pub fn generate_module() -> WatModule {
                 && fs_property_shape_count < FS_SHAPE_LIMIT
                 && fs_property_shape_words < FS_SHAPE_WORDS - 4096 { return 0; }
             fs_property_shape_saturated = 0;
+            fs_merge_shapes = null;
+            fs_merge_slots = null;
+            fs_merge_entries = null;
+            fs_entries_layout = null;
             let hints: PropertyShapes = fs_property_shape_hints;
             let i: i32 = 0;
             while i < len!(hints) {
