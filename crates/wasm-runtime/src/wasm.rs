@@ -24222,7 +24222,7 @@ pub fn generate_module() -> WatModule {
         // GetSubstitution for the last successful run, appending to builder.
         // A named reference reads the groups object the match array would
         // have: the participating group of that name, or nothing.
-        fn fs_regex_substitute(builder: RegexBuilder, record: RegExpRecord, text: anyref, size: i32, template: anyref) {
+        fn fs_regex_substitute(builder: RegexBuilder, record: RegExpRecord, text: anyref, size: i32, template: anyref, start: i32, end: i32) {
             let length: i32 = fs_regex_string_length(template);
             let groups: i32 = record.groups;
             let i: i32 = 0;
@@ -24236,17 +24236,17 @@ pub fn generate_module() -> WatModule {
                     literal = i;
                 } else if next == 38 {
                     fs_regex_builder_append(builder, template, literal, i);
-                    fs_regex_append_capture(builder, text, 0);
+                    fs_regex_builder_append(builder, text, start, end);
                     i += 2;
                     literal = i;
                 } else if next == 96 {
                     fs_regex_builder_append(builder, template, literal, i);
-                    fs_regex_builder_append(builder, text, 0, fs_regex_capture(0));
+                    fs_regex_builder_append(builder, text, 0, start);
                     i += 2;
                     literal = i;
                 } else if next == 39 {
                     fs_regex_builder_append(builder, template, literal, i);
-                    fs_regex_builder_append(builder, text, fs_regex_capture(1), size);
+                    fs_regex_builder_append(builder, text, end, size);
                     i += 2;
                     literal = i;
                 } else if next >= 48 && next <= 57 {
@@ -24314,13 +24314,105 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
+        // Four words denote a complete positive ASCII class, never the
+        // longer anchored-prefix filters or classes with non-ASCII matches.
+        fn fs_regexp_lazy_class(record: RegExpRecord) -> anyref {
+            let class: anyref = record.names;
+            if record.handle == (0 as i64) && ref_test!(class, null) {
+                class = fs_regexp_ascii_class(record);
+                if !ref_test!(class, null) { record.names = class; }
+            }
+            return class;
+        }
+
+        // The exact four-word class always consumes one ASCII unit. The
+        // start and end are UTF-16 positions in the original string, even
+        // for a wide subject, a shared slice, or a rope.
+        fn fs_regex_class_next(text: anyref, words: I32Array, start: i32, size: i32) -> i32 {
+            if start >= size { return -1; }
+            let cutoff: i32 = 128;
+            if (words[2] | words[3]) == 0 { cutoff = 64; }
+            let i: i32 = start;
+            if ref_test!(text, StaticString) {
+                let offset: i32 = (text as StaticString).offset;
+                while i < size {
+                    let c: i32 = memory::<u16>[offset + i * 2];
+                    if c < cutoff {
+                        if ((words[c >> 5] >> (c & 31)) & 1) != 0 { return i; }
+                    }
+                    i += 1;
+                }
+                return -1;
+            }
+            let str: String = text as String;
+            let data: anyref = fs_string_flat(str);
+            let base: i32 = str.info & FS_STRING_START;
+            if ref_test!(data, StringBytes) {
+                let bytes: StringBytes = data as StringBytes;
+                while i < size {
+                    let c: i32 = bytes[base + i];
+                    if c < cutoff {
+                        if ((words[c >> 5] >> (c & 31)) & 1) != 0 { return i; }
+                    }
+                    i += 1;
+                }
+                return -1;
+            }
+            let chars: StringChars = data as StringChars;
+            while i < size {
+                let c: i32 = chars[base + i];
+                if c < cutoff {
+                    if ((words[c >> 5] >> (c & 31)) & 1) != 0 { return i; }
+                }
+                i += 1;
+            }
+            return -1;
+        }
+
+        // Neither the immutable input nor the captured bitmap changes when
+        // a replacement callback re-enters the engine or recompiles its
+        // RegExp. There is no need to store every offset before invoking it.
+        // In global mode the caller has already reset lastIndex. No subsequent
+        // write may erase changes made by the callback.
+        fn fs_regexp_replace_ascii(record: RegExpRecord, text: anyref, words: I32Array, replacement: anyref, functional: i32, global: i32) -> anyref {
+            let size: i32 = fs_regex_string_length(text);
+            let at: i32 = fs_regex_class_next(text, words, 0, size);
+            if at < 0 { return text; }
+            let start: i32 = 0;
+            let piece: anyref = replacement;
+            let length: i32 = 0;
+            let template: i32 = 0;
+            let capacity: i32 = size;
+            if functional == 0 {
+                length = fs_regex_string_length(piece);
+                if length > 1 { template = fs_regex_has_code(piece, 36); }
+            }
+            if (functional != 0 || length > 1) && size <= 2147483631 { capacity += 16; }
+            let builder: RegexBuilder = fs_regex_builder(capacity);
+            while at >= 0 {
+                if functional != 0 {
+                    piece = fs_regex_to_string(fs_call_callback3(replacement, null,
+                        fs_indexed_slice(text, at, at + 1, size), new_number(at as f64), text));
+                    length = fs_regex_string_length(piece);
+                }
+                fs_regex_builder_append(builder, text, start, at);
+                if template != 0 {
+                    fs_regex_substitute(builder, record, text, size, piece, at, at + 1);
+                } else { fs_regex_builder_append(builder, piece, 0, length); }
+                start = at + 1;
+                if global == 0 { break; }
+                at = fs_regex_class_next(text, words, start, size);
+            }
+            fs_regex_builder_append(builder, text, start, size);
+            return fs_regex_builder_string(builder);
+        }
+
         // RegExp.prototype[@@replace] for a RegExp with the internal g flag
         // whose exec is the builtin, and a string replacement. No guest code
         // can run, so the matches are substituted as they are found;
         // lastIndex starts and ends at 0, as the caller sets it. `unicode`
         // is fullUnicode from the observable flags string.
-        fn fs_regexp_replace_global(regexp: anyref, text: anyref, template: anyref, unicode: i32) -> String {
-            let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
+        fn fs_regexp_replace_global(record: RegExpRecord, text: anyref, template: anyref, unicode: i32) -> String {
             let size: i32 = fs_regex_string_length(text);
             let sticky: i32 = (record.bits & 128) != 0;
             let builder: RegexBuilder = fs_regex_builder(size + 16);
@@ -24335,7 +24427,7 @@ pub fn generate_module() -> WatModule {
                     let start: i32 = fs_regex_capture(0);
                     let end: i32 = fs_regex_capture(1);
                     fs_regex_builder_append(builder, text, next_source, start);
-                    fs_regex_substitute(builder, record, text, size, template);
+                    fs_regex_substitute(builder, record, text, size, template, start, end);
                     next_source = end;
                     if end == start { last_index = fs_regex_advance(text, end, unicode); }
                     else { last_index = end; }
@@ -24381,6 +24473,24 @@ pub fn generate_module() -> WatModule {
             let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
             let size: i32 = fs_regex_string_length(text);
             let sticky: i32 = (record.bits & 128) != 0;
+            if sticky == 0 {
+                let class: anyref = fs_regexp_lazy_class(record);
+                if ref_test!(class, I32Array) {
+                    let words: I32Array = class as I32Array;
+                    if len!(words) == 4 {
+                        let at: i32 = fs_regex_class_next(text, words, 0, size);
+                        if at < 0 { let none: i31ref = 2 as i31ref; return none; }
+                        let matches: Array = create_array(0);
+                        let k: i32 = 0;
+                        while at >= 0 {
+                            fs_create_array_data_property(matches, k, fs_indexed_slice(text, at, at + 1, size));
+                            k += 1;
+                            at = fs_regex_class_next(text, words, at + 1, size);
+                        }
+                        return matches;
+                    }
+                }
+            }
             let result: Array = create_array(0);
             let count: i32 = 0;
             let last_index: i32 = 0;
@@ -24408,12 +24518,27 @@ pub fn generate_module() -> WatModule {
         // code can observe: a fresh %RegExp% whose exec is the builtin. One
         // leftmost search from q replaces the sticky attempts at q, q + 1,
         // ..., which fail until the position the search finds.
-        fn fs_regexp_split(record: RegExpRecord, text: anyref, limit: f64) -> Array {
+        fn fs_regexp_split(record: RegExpRecord, text: anyref, limit: f64, result: Array) -> Array {
             let size: i32 = fs_regex_string_length(text);
             let unicode: i32 = (record.bits & 96) != 0;
-            let result: Array = create_array(0);
             let count: i32 = 0;
             let p: i32 = 0;
+            let class: anyref = fs_regexp_lazy_class(record);
+            if ref_test!(class, I32Array) {
+                let words: I32Array = class as I32Array;
+                if len!(words) == 4 {
+                    let at: i32 = fs_regex_class_next(text, words, p, size);
+                    while at >= 0 {
+                        fs_create_array_data_property(result, count, fs_indexed_slice(text, p, at, size));
+                        count += 1;
+                        if (count as f64) == limit { return result; }
+                        p = at + 1;
+                        at = fs_regex_class_next(text, words, p, size);
+                    }
+                    fs_create_array_data_property(result, count, fs_indexed_slice(text, p, size, size));
+                    return result;
+                }
+            }
             let more: i32 = size > 0;
             while more != 0 {
                 // The engine runs the loop: it skips a match that ends at p
@@ -24779,6 +24904,23 @@ pub fn generate_module() -> WatModule {
                 if trail >= 56320 && trail <= 57343 && lead >= 55296 && lead <= 56319 { start = start - 1; }
             }
             let sticky: i32 = (bits & 128) != 0;
+            if need_captures == 0 {
+                let class: anyref = fs_regexp_lazy_class(record);
+                if ref_test!(class, I32Array) {
+                    let words: I32Array = class as I32Array;
+                    if len!(words) == 4 {
+                        let stop: i32 = length;
+                        if sticky != 0 && start < length { stop = start + 1; }
+                        let at: i32 = fs_regex_class_next(text, words, start, stop);
+                        if at < 0 {
+                            fs_regexp_set_last_index_cell(obj, null, 0.0);
+                            return null;
+                        }
+                        fs_regexp_set_last_index_cell(obj, null, (at + 1) as f64);
+                        return record;
+                    }
+                }
+            }
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             if found < 0 { found = fs_regex_run_again(record, found, units, start, sticky); }
@@ -24852,7 +24994,21 @@ pub fn generate_module() -> WatModule {
         // the match array and reading it back.
         fn fs_regexp_replace_once(regexp: anyref, text: anyref, replace_value: anyref, functional: i32) -> anyref {
             let obj: Object = regexp as Object;
-            let matched: Nullable<RegExpRecord> = fs_regexp_builtin_run_record(obj, obj.value as RegExpRecord, text, 1);
+            let candidate: RegExpRecord = obj.value as RegExpRecord;
+            if (candidate.bits & 130) == 0 {
+                let class: anyref = fs_regexp_lazy_class(candidate);
+                if ref_test!(class, I32Array) {
+                    let words: I32Array = class as I32Array;
+                    if len!(words) == 4 {
+                        // The numeric conversion of lastIndex has no side
+                        // effects. Otherwise keep ToLength and any recompile.
+                        if ref_test!(fs_regexp_last_index(obj), Number) {
+                            return fs_regexp_replace_ascii(candidate, text, words, replace_value, functional, 0);
+                        }
+                    }
+                }
+            }
+            let matched: Nullable<RegExpRecord> = fs_regexp_builtin_run_record(obj, candidate, text, 1);
             if ref_test!(matched, null) { return text; }
             let record: RegExpRecord = matched as RegExpRecord;
             let size: i32 = fs_regex_string_length(text);
@@ -24861,7 +25017,7 @@ pub fn generate_module() -> WatModule {
             let builder: RegexBuilder = fs_regex_builder(size + 16);
             fs_regex_builder_append(builder, text, 0, start);
             if functional == 0 {
-                fs_regex_substitute(builder, record, text, size, replace_value);
+                fs_regex_substitute(builder, record, text, size, replace_value, start, end);
             } else {
                 // Read every capture before the function runs: it may match
                 // other expressions.
@@ -25287,17 +25443,18 @@ pub fn generate_module() -> WatModule {
             fs_regexp_require_object(this);
             let text: anyref = fs_regex_to_string(string);
             let bits: i32 = fs_regexp_fast_bits(this);
-            let unicode: i32 = 0;
             if bits >= 0 {
                 if (bits & 2) == 0 { return fs_regexp_builtin_exec(this, text); }
-                unicode = (bits & 96) != 0;
-            } else {
-                let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
-                if fs_regex_has_code(flags, 103) == 0 { return fs_regexp_exec_generic(this, text); }
-                unicode = fs_regex_full_unicode(flags);
+                // No guest code runs during a built-in global scan. Its
+                // private cursor leaves the receiver at the initial zero.
+                fs_regexp_set_last_index(this, 0.0);
+                return fs_regexp_match_global(this, text, (bits & 96) != 0);
             }
+            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+            if fs_regex_has_code(flags, 103) == 0 { return fs_regexp_exec_generic(this, text); }
+            let unicode: i32 = fs_regex_full_unicode(flags);
             fs_regex_put(this, data!("lastIndex"), new_number(0.0));
-            if bits >= 0 || fs_regexp_global_builtin(this) != 0 {
+            if fs_regexp_global_builtin(this) != 0 {
                 let matches: anyref = fs_regexp_match_global(this, text, unicode);
                 fs_regexp_set_last_index(this, 0.0);
                 return matches;
@@ -25339,6 +25496,15 @@ pub fn generate_module() -> WatModule {
                 // a match array or lastIndex writes.
                 if fs_regexp_last_index_writable(this) != 0 {
                     let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
+                    if (bits & 128) == 0 {
+                        let class: anyref = fs_regexp_lazy_class(record);
+                        if ref_test!(class, I32Array) {
+                            let words: I32Array = class as I32Array;
+                            if len!(words) == 4 {
+                                return new_number(fs_regex_class_next(text, words, 0, fs_regex_string_length(text)) as f64);
+                            }
+                        }
+                    }
                     if fs_regex_run(record, text, 0, (bits & 128) != 0) == 0 { return new_number(-1 as f64); }
                     return new_number(fs_regex_capture(0) as f64);
                 }
@@ -25405,7 +25571,7 @@ pub fn generate_module() -> WatModule {
                         fs_create_array_data_property(result, 0, text);
                         return result;
                     }
-                    return fs_regexp_split(program, text, limit);
+                    return fs_regexp_split(program, text, limit, result);
                 }
                 let source: anyref = (record as RegExpRecord).source;
                 splitter = fs_regexp_from_record(fs_regexp_record(source, fs_regexp_flags_string(bits | 128)));
@@ -25416,7 +25582,7 @@ pub fn generate_module() -> WatModule {
                 return result;
             }
             if fs_regex_is_same(constructor, fs_regexp_constructor) != 0 && fs_regexp_exec_is_builtin(splitter) != 0 {
-                return fs_regexp_split(fs_regexp_record_of(splitter) as RegExpRecord, text, limit);
+                return fs_regexp_split(fs_regexp_record_of(splitter) as RegExpRecord, text, limit, result);
             }
             let count: i32 = 0;
             let p: i32 = 0;
@@ -25564,20 +25730,25 @@ pub fn generate_module() -> WatModule {
                 // Setting the own lastIndex runs no guest code, so fast bits
                 // still mean the builtin exec and the internal g flag.
                 if bits >= 0 || fs_regexp_global_builtin(this) != 0 {
+                    let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
+                    let class: anyref = record.names;
+                    if record.handle == (0 as i64) && ref_test!(class, null) {
+                        class = fs_regexp_lazy_class(record);
+                    }
                     if functional == 0 {
-                        let replaced: String = fs_regexp_replace_global(this, text, replace_value, unicode);
-                        fs_regexp_set_last_index(this, 0.0);
+                        if bits >= 0 && (bits & 128) == 0 && ref_test!(class, I32Array) {
+                            let words: I32Array = class as I32Array;
+                            if len!(words) == 4 {
+                                return fs_regexp_replace_ascii(record, text, words, replace_value, 0, 1);
+                            }
+                        }
+                        let replaced: String = fs_regexp_replace_global(record, text, replace_value, unicode);
+                        if bits < 0 { fs_regexp_set_last_index(this, 0.0); }
                         return replaced;
                     }
-                    // The replacement function runs only after every match is found.
-                    let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
-                    // Classify ASCII-class patterns lazily before compiling the
-                    // full matcher so pure ASCII replace loops skip compilation.
-                    if record.handle == 0 as i64 && ref_test!(record.names, null) {
-                        let ascii_class: anyref = fs_regexp_ascii_class(record);
-                        if !ref_test!(ascii_class, null) { record.names = ascii_class; }
-                    }
-                    if !ref_test!(record.names, I32Array) {
+                    // The complete match sequence must be fixed before the
+                    // first replacement callback, even if it recompiles this.
+                    if !ref_test!(class, I32Array) {
                         // A lazily compiled program has no group count or names
                         // until its first run (fs_regexp_materialize).
                         if record.handle == 0 as i64 { fs_regexp_materialize(record); }
@@ -25670,8 +25841,9 @@ pub fn generate_module() -> WatModule {
         // arrays the general loop makes and reads back are unobservable
         // (fresh arrays with own data properties), so keep each match's
         // capture bounds instead and call the function from those. As
-        // there, every match is found (and lastIndex reset) before the
-        // first call. Without a match the input itself is the result.
+        // there, the match sequence is fixed and lastIndex reset before
+        // the first call. Exact bitmaps can yield later offsets on demand.
+        // Without a match the input itself is the result.
         fn fs_regexp_replace_global_function(regexp: anyref, record: RegExpRecord, text: anyref, replace_value: anyref, unicode: i32) -> anyref {
             let size: i32 = fs_regex_string_length(text);
             let sticky: i32 = (record.bits & 128) != 0;
@@ -25691,6 +25863,8 @@ pub fn generate_module() -> WatModule {
                     return fs_regexp_replace_small_function(text, size, replace_value,
                         first, first + 1, second, second + 1);
                 }
+                let words: I32Array = class as I32Array;
+                if len!(words) == 4 { return fs_regexp_replace_ascii(record, text, words, replace_value, 1, 1); }
             }
             let found: i32 = fs_regex_run_all(record, text, flags, 0);
             // This batch contains every match when it is not full.

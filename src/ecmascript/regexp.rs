@@ -1,14 +1,15 @@
-//! RegExp test and replace without the matching engine for two more pattern
-//! shapes, entirely in Wasm.
+//! RegExp character classes and anchored-prefix filters in Wasm.
 //!
-//! The runtime classifies a captureless pattern once (`fs_regexp_ascii_class`)
-//! and keeps a positive ASCII character class's 128-bit set in the record's
-//! vacant `names` slot, which `fs_regex_ascii_scan` reads for `test` and for
-//! global `replace`. That classifier takes classes of literals, ranges and
-//! `\d`/`\w` only. This module puts two more shapes in that slot, in arrays
-//! longer than the four words, which the scan hands to `fs_regexp_fast_scan`:
+//! An exact, capture-free ASCII class fits in a four-word bitmap in the
+//! record's vacant `names` slot. The base classifier accepts literals, ranges
+//! and selected escapes inside classes. This module also handles single
+//! escaped atoms such as `/\d/` using the parser for anchored alternatives.
+//! Where a class describes the complete match, search, replace, split,
+//! global match and stateful test can use the next ASCII unit directly.
 //!
-//! - Five words: a single class with `\s` or `\0` (`/[\s\n\\/='"\0<>]/`), or
+//! Two other shapes use longer arrays and their own scan.
+//!
+//! - Five words encode a single class including `\s` (such as `/[\s<>]/`), or
 //!   any negated one (`/[^"&<]/`, `/[^\s]/`), its ASCII set and, in word 4,
 //!   how a unit of 0x80 and above matches: bit 0, it matches when it is white
 //!   space (`\s`); bit 1, the class is negated, which inverts that answer.
@@ -435,6 +436,10 @@ pub(crate) fn install(module: &mut WatModule) {
              unreachable"
         ),
     );
+    // An exact class needs two bitmap words and the non-ASCII flags.
+    // Only anchored alternatives need a second-unit map for every ASCII
+    // lead. A plain escape can share the class path via fs_rx_atom, which
+    // distinguishes a word boundary outside a class from a backspace in it.
     raw(
         module,
         "fs_regexp_fast_class",
@@ -461,14 +466,17 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $record struct.get $RegExpRecord $source local.tee $src
              call $fs_regex_string_length local.tee $len
              i32.const 2 i32.lt_s if ref.null any return end
-             i32.const 262
-             array.new_default $I64Array
-             local.set $out
-             local.get $src i32.const 0 {CODE} local.tee $c
-             i32.const 91 i32.eq if
-               local.get $src i32.const 1 {CODE} i32.const 94 i32.eq local.set $k
-               local.get $src local.get $k local.get $len local.get $out ref.as_non_null i32.const 0 call $fs_rx_class
-               local.get $len i32.ne if ref.null any return end
+             local.get $src i32.const 0 {CODE} local.tee $c i32.const 91 i32.eq
+             local.get $c i32.const 92 i32.eq local.get $len i32.const 2 i32.eq i32.and i32.or if
+               i32.const 3 array.new_default $I64Array local.set $out
+               local.get $c i32.const 91 i32.eq if
+                 local.get $src i32.const 1 {CODE} i32.const 94 i32.eq local.set $k
+                 local.get $src local.get $k local.get $len local.get $out ref.as_non_null i32.const 0 call $fs_rx_class
+                 local.get $len i32.ne if ref.null any return end
+               else
+                 local.get $src i32.const 0 local.get $len local.get $out ref.as_non_null call $fs_rx_atom
+                 local.get $len i32.ne if ref.null any return end
+               end
                local.get $out i32.const 0 array.get $I64Array local.set $lo
                local.get $out i32.const 1 array.get $I64Array local.set $hi
                local.get $bits i32.const 4 i32.and if
@@ -494,6 +502,7 @@ pub(crate) fn install(module: &mut WatModule) {
              end
              local.get $c i32.const 94 i32.ne if ref.null any return end
              local.get $bits i32.const 12 i32.and if ref.null any return end
+             i32.const 262 array.new_default $I64Array local.set $out
              local.get $src i32.const 0 local.get $len i32.const 1 local.get $out ref.as_non_null call $fs_rx_alt
              local.get $len i32.ne if ref.null any return end
              local.get $src local.get $len call $fs_rx_groups local.tee $g
