@@ -1877,16 +1877,22 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
              local.get $walk ref.as_non_null br $next_found)
            ;; Another constructor's chain from the same parent (every
            ;; instance starts at the one empty shape, whose recent
-           ;; transition alternates): the shape hint table's first probe,
-           ;; as fs_property_transition_flags computes it for data flags.
+           ;; transition alternates). Follow the same linear probe sequence as
+           ;; fs_property_transition_flags for data flags. The table is at
+           ;; most half full, so a missing key always reaches a null slot.
            global.get $fs_property_shape_hints local.tee $hints array.len local.tee $slot i32.eqz br_if $miss
-           local.get $hints
            local.get $name local.get $name i32.const 10 i32.shr_s i32.xor
            local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
-           local.get $slot i32.const 1 i32.sub i32.and
-           array.get $PropertyShapes local.tee $walk br_on_null $miss
-           struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
-           local.get $walk struct.get $PropertyShape $parent local.get $shape ref.eq i32.eqz br_if $miss
+           local.get $slot i32.const 1 i32.sub local.tee $slot i32.and local.set $hint
+           (block $hit
+             (loop $probe_shape
+               local.get $hints local.get $hint array.get $PropertyShapes local.tee $walk br_on_null $miss
+               struct.get $PropertyShape $key local.get $name i32.eq
+               if
+                 local.get $walk struct.get $PropertyShape $parent local.get $shape ref.eq br_if $hit
+               end
+               local.get $hint i32.const 1 i32.add local.get $slot i32.and local.set $hint
+               br $probe_shape))
            ;; As fs_property_transition_flags: the recent transition again.
            local.get $shape local.get $walk struct.set $PropertyShape $transition
            local.get $walk ref.as_non_null)
