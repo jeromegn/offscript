@@ -16,6 +16,7 @@ const CACHE: &str = "$fs_copy_proofs";
 pub(crate) struct Copies {
     // Scalar and general versions of the function share the same plan.
     filters: Vec<Vec<(i32, i32)>>,
+    linked: bool,
     sites: usize,
     fresh: usize,
 }
@@ -54,7 +55,9 @@ fn reference(code: &[W]) -> &[W] {
 fn assignment(code: &[W], source: &str, key: &str, fields: &mut Vec<(i32, i32, Name)>) -> Option<Name> {
     match statement(code) {
         [W::LocalGet(k), W::I32Const(offset), W::I32Const(len), W::Call(eq), W::If { then, r#else: Some(other) }]
-            if k == key && matches!(eq.as_str(), "$fs_equal_literal" | "$fs_loose_equal_literal") && fields.len() < 4 => {
+            if k == key && matches!(eq.as_str(),
+                "$fs_equal_literal" | "$fs_loose_equal_literal" |
+                "$fs_local_fs_equal_literal" | "$fs_local_fs_loose_equal_literal") && fields.len() < 4 => {
                 let yes = then.borrow();
                 let [W::LocalGet(s), W::LocalGet(k), W::Call(read), W::LocalSet(tmp),
                      W::LocalGet(t), W::LocalSet(out), W::LocalGet(t2), W::Drop] = statement(reference(&yes)) else { return None };
@@ -146,6 +149,10 @@ fn finish(copy: &Copy, done: &str) -> Vec<W> {
 }
 
 impl Copies {
+    pub(crate) fn new(linked: bool) -> Self {
+        Self { linked, ..Self::default() }
+    }
+
     pub(crate) fn rewrite(&mut self, function: &mut WatFunction) {
         if self.sites == 32 || !function.locals.keys().any(|k| k.starts_with("$oxc_for_in_target-")) {
             return;
@@ -188,7 +195,7 @@ impl Copies {
             code.insert(at, ordinary);
             if let Some(append) = append {
                 cursor = append.start;
-                append.emit(code, &copy, plan as i32 + 1);
+                append.emit(code, &copy, plan as i32 + 1, self.linked);
                 self.fresh += 1;
             }
             self.sites += 1;
@@ -205,7 +212,7 @@ impl Copies {
             name: CACHE.into(), ty: T::ref_null("$I32Array"),
             init: vec![W::ref_null(T::ref_null("$I32Array"))], mutable: true,
         });
-        if self.fresh != 0 { fresh::install(module); }
+        if !self.linked && self.fresh != 0 { fresh::install(module, false); }
         let mut tests = String::new();
         for (site, fields) in self.filters.iter().enumerate() {
             if fields.is_empty() { continue; }
@@ -234,36 +241,81 @@ impl Copies {
               ("$slots", T::I32), ("$skipped", T::I32)],
             &COLD.replace("EXTRACTIONS", &tests),
         );
-        if self.filters.iter().any(|filters| !filters.is_empty()) {
-            crate::ecmascript::raw(module, "fs_copy_except_slots",
-                &[("$source", T::r#ref("$Object")), ("$target", T::r#ref("$Object")),
-                  ("$slots", T::I32), ("$size", T::I32)],
-                Some(T::I32),
-                &[("$output", T::r#ref("$PropertyShape")), ("$keys", T::r#ref("$I32Array")),
-                  ("$values", T::r#ref("$PropertyValuesArray")), ("$count", T::I32),
-                  ("$i", T::I32), ("$out", T::I32)],
-                MIXED,
-            );
+        if self.linked {
+            crate::ecmascript::raw(module, "fs_for_in_copy", &copy_params(), Some(T::I32),
+                &[("$source", T::r#ref("$Object")), ("$id", T::I32), ("$status", T::I32)], LINKED);
+        } else {
+            install_copy(module, false, self.filters.iter().any(|fields| !fields.is_empty()));
         }
-        let mixed = if self.filters.iter().any(|filters| !filters.is_empty()) {
-            "local.get $slots i32.const 0 i32.gt_s
-             if
-               local.get $slots i32.const 28 i32.shr_u local.get $size i32.eq
-               if local.get $slots return end
-               local.get $source local.get $target local.get $slots local.get $size return_call $fs_copy_except_slots
-             end"
-        } else { "" };
-        crate::ecmascript::raw(module, "fs_for_in_copy",
-            &[("$src", T::Anyref), ("$dst", T::Anyref), ("$site", T::I32)],
-            Some(T::I32),
-            &[("$source", T::r#ref("$Object")), ("$target", T::r#ref("$Object")),
-              ("$parent", T::r#ref("$Object")), ("$shape", T::r#ref("$PropertyShape")),
-              ("$proofs", T::r#ref("$I32Array")), ("$size", T::I32), ("$tag", T::I32),
-              ("$index", T::I32), ("$epoch", T::I32), ("$id", T::I32), ("$slots", T::I32)],
-            &HOT.replace("MIXED_SLOTS", mixed),
-        );
     }
 }
+
+// Keep the fixed copy code in the runtime once for all linked units. A
+// unit owns only its literal tests, its lazy integer table and the cold
+// path below. No linked unit can reuse another unit's plan numbers.
+pub(crate) fn install_linked(module: &mut WatModule) {
+    install_copy(module, true, true);
+    fresh::install(module, true);
+}
+
+fn copy_params() -> [(&'static str, T); 3] {
+    [("$src", T::Anyref), ("$dst", T::Anyref), ("$site", T::I32)]
+}
+
+fn install_copy(module: &mut WatModule, linked: bool, can_extract: bool) {
+    if can_extract {
+        crate::ecmascript::raw(module, "fs_copy_except_slots",
+            &[("$source", T::r#ref("$Object")), ("$target", T::r#ref("$Object")),
+              ("$slots", T::I32), ("$size", T::I32)],
+            Some(T::I32),
+            &[("$output", T::r#ref("$PropertyShape")), ("$keys", T::r#ref("$I32Array")),
+              ("$values", T::r#ref("$PropertyValuesArray")), ("$count", T::I32),
+              ("$i", T::I32), ("$out", T::I32)],
+            MIXED,
+        );
+    }
+    let mixed = if can_extract {
+        "local.get $slots i32.const 0 i32.gt_s
+         if
+           local.get $slots i32.const 28 i32.shr_u local.get $size i32.eq
+           if local.get $slots return end
+           local.get $source local.get $target local.get $slots local.get $size return_call $fs_copy_except_slots
+         end"
+    } else { "" };
+    let mut params = copy_params().to_vec();
+    let (name, table, train) = if linked {
+        params.push(("$cache", T::ref_null("$I32Array")));
+        ("fs_shared_for_in_copy", "local.get $cache", "i32.const -3 return")
+    } else {
+        ("fs_for_in_copy", "global.get $fs_copy_proofs",
+         "local.get $shape local.get $size local.get $parent local.get $site local.get $tag local.get $index call $fs_train_for_in_copy")
+    };
+    crate::ecmascript::raw(module, name,
+        &params,
+        Some(T::I32),
+        &[("$source", T::r#ref("$Object")), ("$target", T::r#ref("$Object")),
+          ("$parent", T::r#ref("$Object")), ("$shape", T::r#ref("$PropertyShape")),
+          ("$proofs", T::r#ref("$I32Array")), ("$size", T::I32), ("$tag", T::I32),
+          ("$index", T::I32), ("$epoch", T::I32), ("$id", T::I32), ("$slots", T::I32)],
+        &HOT.replace("MIXED_SLOTS", mixed).replace("PROOF_TABLE", table).replace("TRAIN", train),
+    );
+}
+
+// -3 is private to this call. It certifies that the source, shape and
+// parent passed every guard, but this unit has no matching proof yet.
+// No JS can run before training. On success retry the shared operation.
+const LINKED: &str = r#"
+local.get $src local.get $dst local.get $site global.get $fs_copy_proofs call $fs_shared_for_in_copy
+local.tee $status i32.const -3 i32.ne if local.get $status return end
+local.get $src ref.cast (ref $Object) local.tee $source struct.get $Object $shape ref.as_non_null
+local.get $source struct.get $Object $size
+local.get $source struct.get $Object $own_prototype ref.cast (ref $Object)
+local.get $site local.get $site i32.const 16 i32.shl
+local.get $source struct.get $Object $shape struct.get $PropertyShape $id local.tee $id i32.or
+local.get $site local.get $id i32.xor i32.const 63 i32.and i32.const 2 i32.shl
+call $fs_train_for_in_copy i32.const 0 i32.lt_s if i32.const -1 return end
+local.get $src local.get $dst local.get $site global.get $fs_copy_proofs return_call $fs_shared_for_in_copy
+"#;
 
 // A compact shape has immutable keys. Require default attributes on every
 // property, no integer ordering and a terminal prototype that cannot supply
@@ -293,7 +345,7 @@ block $miss
   end
   local.tee $proofs local.get $index local.get $tag array.set $I32Array
   local.get $proofs local.get $index i32.const 1 i32.add global.get $fs_watch_epoch array.set $I32Array
-  local.get $proofs local.get $index i32.const 2 i32.add global.get $fs_for_in_parent_id array.set $I32Array
+  local.get $proofs local.get $index i32.const 2 i32.add local.get $parent struct.get $Object $identity i32.const 536870911 i32.and array.set $I32Array
   local.get $proofs local.get $index i32.const 3 i32.add local.get $slots array.set $I32Array
   local.get $slots return
 end
@@ -373,14 +425,13 @@ block $miss
   local.get $site local.get $id i32.xor i32.const 63 i32.and i32.const 2 i32.shl local.set $index
   block $ready (result i32)
     block $train
-      global.get $fs_copy_proofs br_on_null $train local.tee $proofs
+      PROOF_TABLE br_on_null $train local.tee $proofs
       local.get $index array.get $I32Array local.get $tag i32.ne br_if $train
       local.get $proofs local.get $index i32.const 1 i32.add array.get $I32Array local.get $epoch i32.ne br_if $train
       local.get $proofs local.get $index i32.const 2 i32.add array.get $I32Array global.get $fs_for_in_parent_id i32.ne br_if $train
       local.get $proofs local.get $index i32.const 3 i32.add array.get $I32Array br $ready
     end
-    local.get $shape local.get $size local.get $parent local.get $site local.get $tag local.get $index
-    call $fs_train_for_in_copy
+    TRAIN
   end
   local.set $slots
   MIXED_SLOTS

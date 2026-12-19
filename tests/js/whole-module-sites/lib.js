@@ -22,3 +22,16 @@ phase = "two";
 phases.push(readPhase());
 phase = "three";
 export function currentPhase() { return readPhase(); }
+
+// Use the same input shape as copyWithoutType in main.js. A linked unit's
+// first extraction plan can name a different property in each module.
+export function copyWithoutName(source, value) {
+  var key, removed;
+  var copy = {};
+  for (key in source) {
+    if (key === "name") removed = source[key];
+    else copy[key] = source[key];
+  }
+  copy.exportedCopyValue = value;
+  return [copy, removed, key];
+}

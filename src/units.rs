@@ -604,6 +604,9 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::node_compat::configure(&mut translator.module, crate::node_compat::enabled(options, Some(variant)))?;
     crate::javascript::install(translator)?;
     crate::equality::install_linked(&mut translator.module);
+    if options.optimize_strings && options.optimize_lookups {
+        crate::object_cse::for_in::install_linked(&mut translator.module);
+    }
     if options.optimize_strings { crate::string_lengths::install_literal_rest(&mut translator.module); }
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;

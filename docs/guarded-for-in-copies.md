@@ -13,12 +13,13 @@ for (key in source) {
 }
 ```
 
-Whole-program compilation recognizes the lowered operations in
+The compiler recognizes the lowered operations in
 `src/object_cse/for_in.rs`. The key and every destination must be distinct
 Wasm locals. The pass runs after local binding and capture lowering. An
 observable scope read or write, a temporal dead zone check, another
-expression or a different loop body keeps the ordinary code. Live Tier 2
-and separately linked units keep their original sites.
+expression or a different loop body keeps the ordinary code. Live Tier 2 keeps
+the original sites. [Linked units](linked-object-copies.md) can use the
+same guards when the shared runtime supplies the helpers.
 
 ## Guards and result
 

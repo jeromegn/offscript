@@ -10,6 +10,33 @@ import { peek, peekConst } from "./cycle-b.js";
 import { bumpN as bumpA, readN as readA, readTag as tagA, readK as kA } from "./priv-a.js";
 import { bumpN as bumpB, readN as readB, readTag as tagB, readK as kB } from "./priv-b.js";
 
+// Sharing the copy helper must preserve each unit's literal filters,
+// relocated name and write site, even with an identical source shape.
+function copyWithoutType(source, value) {
+  var key, removed;
+  var copy = {};
+  for (key in source) {
+    if (key === "type") removed = source[key];
+    else copy[key] = source[key];
+  }
+  copy.localCopyValue = value;
+  return [copy, removed, key];
+}
+for (let n = 0; n < 24; n++) {
+  const row = {name: "item", type: n, rank: 3};
+  const a = ns.copyWithoutName(row, n);
+  const b = copyWithoutType(row, n + 1);
+  if (a[1] !== "item" || b[1] !== n || a[2] !== "rank" || b[2] !== "rank" ||
+      a[0].type !== n || b[0].name !== "item" || a[0].exportedCopyValue !== n ||
+      b[0].localCopyValue !== n + 1 ||
+      Object.keys(a[0]).join() !== "type,rank,exportedCopyValue" ||
+      Object.keys(b[0]).join() !== "name,rank,localCopyValue") throw Error("copy plan");
+  const one = {name: "only"};
+  const x = ns.copyWithoutName(one, n), y = copyWithoutType(one, n);
+  if (x[1] !== "only" || x[0].name !== undefined || y[1] !== undefined || y[0].name !== "only")
+    throw Error("single-field copy plan");
+}
+
 // A missing member of a cached module object can determine a predicate.
 // The object's own properties and prototype chain are still mutable.
 function maybeCall(value) {

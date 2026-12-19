@@ -1470,8 +1470,10 @@ fn cleanup(
     let mut guard_budget = GuardBudget::default();
     // Live Tier 2 must see the original site sequence to learn the receiver
     // and hoist its slots. A successful static guard would hide those hits.
-    let mut copies = crate::object_cse::for_in::Copies::default();
-    let mut shape_budget = (!linked && !crate::tier2::enabled())
+    let mut copies = crate::object_cse::for_in::Copies::new(linked);
+    let static_shapes = !crate::tier2::enabled();
+    let can_copy = static_shapes && (!linked || module.is_frozen("fs_shared_for_in_copy"));
+    let mut shape_budget = (!linked && static_shapes)
         .then(crate::object_cse::WholeBudget::default);
     let invariant_test = if linked {
         crate::loop_invariants::UNIT_TEST
@@ -1507,12 +1509,14 @@ fn cleanup(
         let invariants = crate::loop_invariants::run(function, invariant_test);
         stats.invariant_locals += invariants.locals;
         stats.invariant_sites += invariants.sites;
+        // Copies have their own limit and can still specialize after all
+        // read sites are used. Linked units share the runtime's helpers.
+        if can_copy && is_prog && has_gc_types {
+            copies.rewrite(function);
+        }
         if linked {
             stats.receiver_reads += crate::object_cse::run(function);
         } else if is_prog && has_gc_types && let Some(budget) = shape_budget.as_mut() {
-            // Copy loops have their own limit. Exhausting the read budget
-            // must not disable them in functions later in the module.
-            copies.rewrite(function);
             stats.receiver_reads += crate::object_cse::run_whole(function, budget);
         }
         if is_prog && joins { crate::string_fusion::run(function, chars); }

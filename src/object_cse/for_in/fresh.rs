@@ -13,8 +13,8 @@ pub(super) struct Append {
     end: usize,
     guards: Vec<W>,
     value: W,
-    name: i32,
-    site: i32,
+    name: W,
+    site: W,
 }
 
 // The old value of a key or extracted binding is not the value the suffix
@@ -35,12 +35,20 @@ fn operand(copy: &Copy, w: &W) -> bool {
     }
 }
 
+fn truth_test(name: &str) -> bool {
+    matches!(name, "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool")
+}
+
+fn named_store(name: &str) -> bool {
+    matches!(name, "$set_property_value_at" | "$fs_unit_store_at")
+}
+
 // Evaluate only the pure arm of a lowered arguments.length comparison.
 // Once an arguments object exists its length can have arbitrary semantics.
 fn condition<'a>(copy: &Copy, code: &'a [W], guards: &mut Vec<W>) -> Option<&'a [W]> {
     match code {
         [W::LocalGet(local), W::Call(cast), rest @ ..]
-            if independent(copy, local) && cast == "$cast_ref_to_i32_bool" =>
+            if independent(copy, local) && truth_test(cast) =>
         {
             guards.extend_from_slice(&code[..2]);
             Some(rest)
@@ -59,7 +67,7 @@ fn condition<'a>(copy: &Copy, code: &'a [W], guards: &mut Vec<W>) -> Option<&'a 
             guards.extend([W::local_get(local), W::RefTest(T::NullRef), W::I32Eqz, W::br_if(MISS)]);
             guards.extend_from_slice(&yes[..3]);
             Some(match rest {
-                [W::RefI31, W::Call(cast), tail @ ..] if cast == "$cast_ref_to_i32_bool" => tail,
+                [W::RefI31, W::Call(cast), tail @ ..] if truth_test(cast) => tail,
                 _ => rest,
             })
         }
@@ -93,16 +101,16 @@ fn value(copy: &Copy, code: &[W], guards: &mut Vec<W>) -> Option<W> {
     None
 }
 
-fn assignment(copy: &Copy, code: &[W], guards: &mut Vec<W>) -> Option<(W, i32, i32)> {
+fn assignment(copy: &Copy, code: &[W], guards: &mut Vec<W>) -> Option<(W, W, W)> {
     let [
         W::LocalGet(dst),
         W::LocalSet(receiver),
         rhs @ ..,
         W::LocalSet(temp),
         W::LocalGet(obj),
-        W::I32Const(name),
+        name,
         W::LocalGet(val),
-        W::I32Const(site),
+        site,
         W::Call(store),
         W::LocalGet(result),
         W::Drop,
@@ -116,13 +124,15 @@ fn assignment(copy: &Copy, code: &[W], guards: &mut Vec<W>) -> Option<(W, i32, i
         || !temp.starts_with("$assigned-")
         || temp != val
         || temp != result
-        || store != "$set_property_value_at"
-        || *name <= 0
-        || *site <= 0
+        || !named_store(store)
+        || name.data_identity()? <= 0
+        || site.data_identity()? <= 0
     {
         return None;
     }
-    Some((value(copy, rhs, guards)?, *name, *site))
+    // Relocatable units carry imported globals. Preserve the address
+    // expressions, since the linker may place both operands elsewhere.
+    Some((value(copy, rhs, guards)?, name.clone(), site.clone()))
 }
 
 pub(super) fn detect(copy: &Copy, code: &[W], at: usize) -> Option<Append> {
@@ -196,7 +206,7 @@ pub(super) fn detect(copy: &Copy, code: &[W], at: usize) -> Option<Append> {
         (val, name, site, code.len() - rest.len())
     } else {
         guards.clear();
-        let len = tail.iter().take(20).position(|w| matches!(w, W::Call(s) if s=="$set_property_value_at"))? + 3;
+        let len = tail.iter().take(20).position(|w| matches!(w, W::Call(s) if named_store(s)))? + 3;
         let (val, name, site) = assignment(copy, tail.get(..len)?, &mut guards)?;
         (val, name, site, end + len)
     };
@@ -204,14 +214,20 @@ pub(super) fn detect(copy: &Copy, code: &[W], at: usize) -> Option<Append> {
 }
 
 impl Append {
-    pub(super) fn emit(mut self, code: &mut Vec<W>, copy: &Copy, plan: i32) {
+    pub(super) fn emit(mut self, code: &mut Vec<W>, copy: &Copy, plan: i32, linked: bool) {
         self.guards.extend([
             W::local_get(&copy.source),
             W::I32Const(plan),
-            W::I32Const(self.name),
+            self.name,
             self.value,
-            W::I32Const(self.site),
-            W::call("$fs_copy_fresh_append"),
+            self.site,
+        ]);
+        if linked {
+            self.guards.extend([W::global_get(super::CACHE), W::call("$fs_shared_copy_fresh_append")]);
+        } else {
+            self.guards.push(W::call("$fs_copy_fresh_append"));
+        }
+        self.guards.extend([
             W::local_set(RESULT),
             // A miss sets the private destination to undefined immediately
             // before its original initializer. No JS can see that store.
@@ -231,11 +247,20 @@ impl Append {
     }
 }
 
-pub(super) fn install(module: &mut WatModule) {
+pub(super) fn install(module: &mut WatModule, linked: bool) {
+    let mut params = vec![
+        ("$src", T::Anyref), ("$plan", T::I32), ("$key", T::I32), ("$add", T::Anyref), ("$site", T::I32),
+    ];
+    let (name, table) = if linked {
+        params.push(("$cache", T::ref_null("$I32Array")));
+        ("fs_shared_copy_fresh_append", "local.get $cache")
+    } else {
+        ("fs_copy_fresh_append", "global.get $fs_copy_proofs")
+    };
     crate::ecmascript::raw(
         module,
-        "fs_copy_fresh_append",
-        &[("$src", T::Anyref), ("$plan", T::I32), ("$key", T::I32), ("$add", T::Anyref), ("$site", T::I32)],
+        name,
+        &params,
         Some(T::Anyref),
         &[
             ("$source", T::ref_null("$Object")),
@@ -249,9 +274,9 @@ pub(super) fn install(module: &mut WatModule) {
             ("$id", T::I32),
             ("$slots", T::I32),
         ],
-        BODY,
+        &BODY.replace("PROOF_TABLE", table),
     );
-    module.get_function_mut("fs_copy_fresh_append").unwrap().add_result(T::I32);
+    module.get_function_mut(name).unwrap().add_result(T::I32);
 }
 
 // Reuse the normal copy proof, and the trailing store's proof of a safe add
@@ -287,7 +312,7 @@ block $miss
     local.get $shape struct.get $PropertyShape $names ref.is_null br_if $miss
     local.get $shape struct.get $PropertyShape $id local.tee $id i32.const 65535 i32.gt_u br_if $miss
     local.get $id local.get $plan i32.xor i32.const 63 i32.and i32.const 2 i32.shl local.set $index
-    global.get $fs_copy_proofs br_on_null $miss local.tee $proofs
+    PROOF_TABLE br_on_null $miss local.tee $proofs
     local.get $index array.get $I32Array local.get $plan i32.const 16 i32.shl local.get $id i32.or i32.ne br_if $miss
     local.get $proofs local.get $index i32.const 1 i32.add array.get $I32Array global.get $fs_watch_epoch i32.ne br_if $miss
     local.get $proofs local.get $index i32.const 2 i32.add array.get $I32Array global.get $fs_for_in_parent_id i32.ne br_if $miss
