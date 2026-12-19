@@ -1,6 +1,33 @@
 // The request a job belongs to; the native microtask queue records it with
 // each job and restores it before running the job (async_lower::install).
 var __fsOwner = 0;
+// Small numeric keys have cached decimal strings. Keep these in the normal
+// dictionary. A server with increasing IDs quickly leaves that range, and
+// most requests open and close in one event, so reserve one slot for them.
+// Any overlaps can outlive the first request. Drain them before reusing the
+// slot so a repeated ID updates the same entry in the dictionary.
+var __fsFirstRequest = { id: 0, request: null, others: 0 };
+function __fsKeepRequest(id, request) {
+  if (id < 256) { __fsRequests[id] = request; return; }
+  var slot = __fsFirstRequest;
+  if (slot.request ? slot.id === id : !slot.others) {
+    slot.id = id;
+    slot.request = request;
+  } else {
+    if (!__fsRequests[id]) slot.others++;
+    __fsRequests[id] = request;
+  }
+}
+function __fsActiveRequest(id) {
+  var slot = __fsFirstRequest;
+  return slot.request && slot.id === id ? slot.request : __fsRequests[id];
+}
+function __fsForgetRequest(id) {
+  if (id < 256) { delete __fsRequests[id]; return; }
+  var slot = __fsFirstRequest;
+  if (slot.request && slot.id === id) { slot.request = null; slot.id = 0; }
+  else if (__fsRequests[id]) { delete __fsRequests[id]; slot.others--; }
+}
 function __fsLower(text) {
   if (__native.ascii_lower) return __native.ascii_lower(text);
   var parts=[],start=0;
@@ -406,7 +433,7 @@ var __fsVmSendLocal = (function () {
       try {
         var bytes = chunk(body, reader, method);
         if (bytes) {
-          delete __fsResponses[id]; delete __fsRequests[id];
+          delete __fsResponses[id]; __fsForgetRequest(id);
           __fsEmitResponse(id, status, headers, true, bytes);
         } else __fsEmitResponse(id, status, headers, false, null);
       } catch (error) { delete __fsResponses[id]; __fsFail(id, error); }
@@ -488,7 +515,7 @@ function __fsEmit(kind, id, aux, meta, body) {
 }
 function fetch(url, init) {
   var request = url instanceof Request ? url : new Request(url, init), owner = __fsOwner;
-  if (!owner || !__fsRequests[owner]) return Promise.reject(new Error('fetch requires an active HTTP request'));
+  if (!owner || !__fsActiveRequest(owner)) return Promise.reject(new Error('fetch requires an active HTTP request'));
   if (request.signal.aborted) return Promise.reject(request.signal.reason);
   if (request.bodyUsed || request.body.locked) return Promise.reject(new TypeError('Body already consumed'));
   var id;
@@ -519,14 +546,14 @@ function __fsSendResponse(id, response) {
   if (response.bodyUsed || response.body.locked) throw new TypeError('Response body consumed');
   var body = response.body; if (body._errored) throw body._error;
   var size = 0; for (var i = 0; i < body._queue.length; i++) size += body._queue[i].byteLength;
-  if (body._done && size <= 65536) { var bytes = __fsBufferedChunk(body); body._disturbed = true; body._queue = []; delete __fsRequests[id]; __fsEmitResponse(id, response.status, response.headers._list, true, bytes); }
+  if (body._done && size <= 65536) { var bytes = __fsBufferedChunk(body); body._disturbed = true; body._queue = []; __fsForgetRequest(id); __fsEmitResponse(id, response.status, response.headers._list, true, bytes); }
   else if (__fsVmBufferedResponse && size > 65536 && size <= 1048576) {
     __fsVmBufferedResponse(id, response, body);
   }
   else { var reader = body.getReader(); reader._owner = id; __fsResponses[id] = reader; __fsEmitResponse(id, response.status, response.headers._list, false, null); }
 }
 function __fsFail(id, error) {
-  delete __fsRequests[id];
+  __fsForgetRequest(id);
   var message = 'Guest error';
   if (error !== null && error !== undefined && typeof error.message === 'string') message = error.message;
   else if (typeof error === 'string' || typeof error === 'number' || typeof error === 'boolean') message = '' + error;
@@ -558,7 +585,7 @@ function __fsEvent(data) {
     __fsOwner = id;
     var input = new __fsBody(id, bytes, !!aux); input._owned = true;
     var request = __fsIncomingRequest(meta[0], meta[1], meta[2], input);
-    __fsRequests[id] = request; if (!aux) __fsBodies[id] = request.body;
+    __fsKeepRequest(id, request); if (!aux) __fsBodies[id] = request.body;
     var direct = null;
     try {
       var result = __fsHandler(request);
@@ -585,11 +612,11 @@ function __fsEvent(data) {
     if (kind === 5 && rejected) { delete __fsPending[id]; __fsOwner = rejected[2]; rejected[3](); rejected[1](new Error(meta[4])); }
   } else if (kind === 6) {
     var reader = __fsResponses[id];
-    if (reader) { __fsOwner = reader._owner; reader.read().then(function (chunk) { if (chunk.done) { delete __fsRequests[id]; delete __fsResponses[id]; __fsEmit(8, id, 0, null, null); } else __fsEmit(7, id, 0, null, chunk.value); }, function (e) { delete __fsResponses[id]; __fsFail(id, e); }); }
+    if (reader) { __fsOwner = reader._owner; reader.read().then(function (chunk) { if (chunk.done) { __fsForgetRequest(id); delete __fsResponses[id]; __fsEmit(8, id, 0, null, null); } else __fsEmit(7, id, 0, null, chunk.value); }, function (e) { delete __fsResponses[id]; __fsFail(id, e); }); }
   } else if (kind === 7) {
     // A trapped checkpoint can leave the previous turn unfinished.
     __fsVmFlush = undefined;
-    var abandoned = __fsRequests[id]; delete __fsRequests[id];
+    var abandoned = __fsActiveRequest(id); __fsForgetRequest(id);
     if (abandoned) {
       if (abandoned._lazySignal === true) { if (abandoned._cancelled === undefined) abandoned._cancelled = new Error('Request cancelled'); }
       else AbortController.prototype.abort.call({ signal: abandoned.signal }, new Error('Request cancelled'));

@@ -647,6 +647,9 @@ pub struct WasmTranslator {
     /// Where the program's own functions start in `translated_functions`
     /// (the runtime's JavaScript preludes come first), when there is one.
     pub program_functions: Option<usize>,
+    /// Additional ranges in `translated_functions` whose global accesses
+    /// should use the same guarded binding records as the program.
+    pub global_record_preludes: Vec<std::ops::Range<usize>>,
     /// The global lexical (`let`, `const`, `class`) names this script
     /// declares at its top level: its references to them keep the runtime's
     /// global reads (src/global_records.rs).
@@ -916,6 +919,7 @@ impl WasmTranslator {
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
             program_functions: None,
+            global_record_preludes: Vec::new(),
             global_lexical_names: Default::default(),
             module_counters: Default::default(),
             module_constants: Default::default(),

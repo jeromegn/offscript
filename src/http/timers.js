@@ -35,7 +35,7 @@ function __fsFireTimer(id) {
   __fsOwner = timer.owner; __fsTimerNesting = timer.nesting;
   try { timer.callback.apply(globalThis, timer.args); }
   catch (error) {
-    if (timer.owner && __fsRequests[timer.owner]) __fsFail(timer.owner, error);
+    if (timer.owner && __fsActiveRequest(timer.owner)) __fsFail(timer.owner, error);
     else console.log('Timer callback error: ' + (error && error.message ? error.message : error));
   }
 }

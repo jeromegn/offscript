@@ -500,7 +500,18 @@ fn start_scripts_options(
             translator.function_hints =
                 script.attach_hints(hints);
         }
+        #[cfg(feature = "http")]
+        let first = translator.translated_functions.len();
         script.translate(&mut translator, &arena)?;
+        // These preludes dispatch every HTTP request. Keep their native
+        // source identity and program boundary, but let their global reads
+        // reuse the whole module's ordinary binding and epoch checks.
+        #[cfg(feature = "http")]
+        if translator.prelude
+            && matches!(texts[index], include_str!("http/guest.js") | include_str!("http/web.js"))
+        {
+            translator.global_record_preludes.push(first..translator.translated_functions.len());
+        }
         translator.prelude_call = None;
         if let Some(error) = translator.prelude_call_error.take() { anyhow::bail!("{error}"); }
         translator.function_hints.clear();
@@ -973,9 +984,10 @@ fn finish_partition(
     let record_stats = (matches!(partition, Partition::Whole) && crate::global_records::available(&module)).then(|| {
         let program: std::collections::BTreeSet<String> = translator
             .program_functions
-            .map(|start| translator.translated_functions[start..].to_vec())
-            .unwrap_or_default()
             .into_iter()
+            .map(|start| start..translator.translated_functions.len())
+            .chain(translator.global_record_preludes.iter().cloned())
+            .flat_map(|range| translator.translated_functions[range].iter().cloned())
             .collect();
         time("global records", || {
             crate::global_records::run(&mut module, Some(&program), &translator.global_lexical_names, &translator.global_const_names)

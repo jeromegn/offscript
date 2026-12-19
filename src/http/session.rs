@@ -631,7 +631,21 @@ mod tests {
     fn incoming_request_fields_survive_interleaved_compact_and_legacy_packets() {
         let module = super::super::prepared::compile_application(
             r#"
+            var cancelled = '';
             serve(function (request) {
+                if (request.url === 'http://test/hold') {
+                    request.signal.onabort = function () { cancelled += 'x'; };
+                    return new Promise(function () {});
+                }
+                if (request.url === 'http://test/check') {
+                    // Response must see a replacement even after warm global reads.
+                    var previous = Headers, calls = 0, reply;
+                    globalThis.Headers = function (init) { calls++; return new previous(init); };
+                    try { reply = new Response(cancelled + '|' + request.signal.aborted); }
+                    finally { globalThis.Headers = previous; }
+                    if (calls !== 1) throw new Error('stale Headers constructor');
+                    return reply;
+                }
                 if (!(request instanceof Request) || request.bodyUsed || request.body.locked)
                     throw new Error('invalid request body');
                 var headers = request.headers, signal = request.signal;
@@ -671,6 +685,12 @@ mod tests {
                 .dispatch(&start(waiting, 0, "http://test/slow", vec![]))
                 .unwrap();
             assert_eq!((pull[0].kind, pull[0].id), (3, waiting));
+            // This request outlives the first request and a fast response.
+            let hold = waiting + 1;
+            assert!(session
+                .dispatch(&start(hold, 1, "http://test/hold", vec![]))
+                .unwrap()
+                .is_empty());
             let ready = session
                 .dispatch(&start(4, 1, "http://test/fast", vec![b'x'; 4096]))
                 .unwrap();
@@ -683,6 +703,19 @@ mod tests {
                 .dispatch(&Packet::new(4, waiting, 0, json!({}), vec![]))
                 .unwrap();
             check(done, waiting, "POST|http://test/slow|one, two|7|y");
+            let status = || start(4, 1, "http://test/check", vec![]);
+            check(session.dispatch(&status()).unwrap(), 4, "|false");
+            let cancel = Packet::new(7, hold, 0, json!({}), vec![]);
+            assert!(session.dispatch(&cancel).unwrap().is_empty());
+            assert!(session.dispatch(&cancel).unwrap().is_empty());
+            check(session.dispatch(&status()).unwrap(), 4, "x|false");
+            // Reuse the id after the overlap drains and exercise direct cancellation.
+            assert!(session
+                .dispatch(&start(hold, 1, "http://test/hold", vec![]))
+                .unwrap()
+                .is_empty());
+            assert!(session.dispatch(&cancel).unwrap().is_empty());
+            check(session.dispatch(&status()).unwrap(), 4, "xx|false");
         }
     }
 

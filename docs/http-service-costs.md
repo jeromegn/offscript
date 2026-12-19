@@ -186,3 +186,39 @@ header across 936 POST inputs in each server, including all single-byte
 inputs, malformed sequences, BOMs, short runs, random bytes and bodies
 over 512 KiB. Both servers also passed the 168 mixed-width response
 checks with concurrent readers and disconnected clients.
+
+## Request IDs and global lookups
+
+Standalone workers use increasing request IDs. Inserting and deleting
+a numeric property converts its key to decimal on both operations.
+The runtime already caches those strings for IDs below 256. The VM
+reuses even IDs from 2 through 64 in a batch, so keeping the existing
+dictionary for small IDs also covers its steady state.
+
+For larger IDs the first active request uses a single reusable slot.
+Concurrent requests continue to use the null-prototype dictionary.
+A count of those entries prevents an ID from occupying both stores
+when the first request finishes before the others. Completion, failure,
+stream EOF and cancellation all release the request. A second cancellation
+does nothing. Fetches and timers check the same owner registry.
+
+In whole programs the HTTP dispatch and Web API preludes now share the
+program's global binding records. Their reads still check binding epochs
+and fall back on redefinition. This does not move the prelude boundary
+or change function source reflection.
+
+A paired run used one worker, a separate load-generator CPU, 16 clients
+and four samples per build in ABBA order. These are median user-space
+instructions per request including transport. Concurrent builds made
+wall time and tail latency noisy.
+
+| Route | Standalone before | After | Whole VM before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed | 117,072 | 110,028 | 99,719 | 97,979 |
+| SSR, 3,489 bytes | 939,202 | 929,578 | 829,110 | 827,232 |
+| SSR, 6,705 bytes | 1,654,334 | 1,642,616 | 1,465,967 | 1,463,051 |
+
+The VM native artifact grew from 21,660,752 to 21,786,688 bytes.
+Standalone process PSS on the larger response grew from 102.3 to
+103.9 MiB. The fast slot removes temporary key allocations. It also
+introduces one long-lived registry object per worker.
