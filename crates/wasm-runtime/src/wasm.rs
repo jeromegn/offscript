@@ -54733,6 +54733,93 @@ pub fn generate_module() -> WatModule {
             }
             return ((read as i64) << (32 as i64)) | (written as i64);
         }
+        // Write a mixed UTF-16 rope into private storage sized for three
+        // bytes per code unit. A depth miss discards the partial result.
+        // No JS runs with the traversal stack or the literal workspace borrowed.
+        fn fs_codec_fill_rope(text: String, output: ArrayBufferBytes) -> i32 {
+            if len!(fs_utf8_rope_nodes) == 0 { fs_utf8_rope_nodes = [null; 64]; }
+            let nodes: AnyrefArray = fs_utf8_rope_nodes;
+            let top: i32 = 0;
+            let current: anyref = text;
+            let at: i32 = 0;
+            let high: i32 = 0;
+            while 1 {
+                let data: anyref = null;
+                let from: i32 = 0;
+                let length: i32 = 0;
+                let ascii: i32 = 0;
+                if ref_test!(current, StaticString) {
+                    let literal: StaticString = current as StaticString;
+                    length = literal.length;
+                    if high == 0 && fs_static_memory_kind(literal.offset, length) == 0 {
+                        let raw: anyref = output;
+                        fs_string_narrow_from_memory(raw as StringBytes, at, literal.offset, length);
+                        at += length;
+                        if top == 0 { return at; }
+                        top -= 1;
+                        current = nodes[top];
+                        nodes[top] = null;
+                        continue;
+                    }
+                    let units: StringChars = fs_codec_decode_space(length);
+                    fs_string_units_from_memory(units, 0, literal.offset, length);
+                    if len!(units) <= 6144 { fs_codec_decode_stage = units; }
+                    data = units;
+                } else {
+                    let leaf: String = current as String;
+                    data = leaf.data;
+                    if ref_test!(data, StringRope) {
+                        if top == 64 { break; }
+                        let rope: StringRope = data as StringRope;
+                        nodes[top] = rope.right;
+                        top += 1;
+                        current = rope.left;
+                        continue;
+                    }
+                    from = leaf.info & FS_STRING_START;
+                    length = leaf.length;
+                    ascii = (leaf.info & FS_STRING_ASCII) != 0;
+                }
+                // A high surrogate can pair with a low surrogate in the
+                // next nonempty leaf, even across a subtree boundary.
+                if high != 0 && length != 0 {
+                    let low: i32 = 0;
+                    if ref_test!(data, StringChars) { low = (data as StringChars)[from]; }
+                    if (low & 0xfc00) == 0xdc00 {
+                        let code: i32 = 65536 + ((high - 0xd800) << 10) + (low - 0xdc00);
+                        let word: i32 = (0xf0 | (code >> 18)) | ((0x80 | ((code >> 12) & 63)) << 8)
+                            | ((0x80 | ((code >> 6) & 63)) << 16) | ((0x80 | (code & 63)) << 24);
+                        fs_codec_write_bytes(output, at, word, 4);
+                        at += 4;
+                        from += 1;
+                        length -= 1;
+                    } else {
+                        fs_codec_write_bytes(output, at, 0xbdbfef, 3);
+                        at += 3;
+                    }
+                    high = 0;
+                }
+                if ascii && ref_test!(data, StringBytes) {
+                    array_copy(ArrayBufferBytes, StringBytes, output, at, data as StringBytes, from, length);
+                    at += length;
+                } else {
+                    if top > 0 && length > 0 && ref_test!(data, StringChars) {
+                        let last: i32 = (data as StringChars)[from + length - 1];
+                        if (last & 0xfc00) == 0xd800 { high = last; length -= 1; }
+                    }
+                    at = fs_codec_fill_flat(data, from, length, output, at);
+                }
+                if top == 0 {
+                    if high != 0 { break; }
+                    return at;
+                }
+                top -= 1;
+                current = nodes[top];
+                nodes[top] = null;
+            }
+            while top > 0 { top -= 1; nodes[top] = null; }
+            return -1;
+        }
         // Encode a 1-byte `StringRope` directly into the bounded 64 KiB
         // `fs_egress_utf8_scratch` buffer without flattening the rope into a
         // per-request GC `StringBytes` array. Returns the written UTF-8 byte
@@ -54919,6 +55006,16 @@ pub fn generate_module() -> WatModule {
                     if rlen > 0 { fs_codec_encode(text, (rbuf.value as ArrayBufferRecord).storage, 0, rlen); }
                     return fs_uint8array_wrap(rbuf, 0, rlen, 0, global_uint8array_prototype);
                 }
+                if text.length <= 65536 && (rope.info >> 2) <= 64 {
+                    let scratch: StringBytes = fs_codec_stage(text.length * 3);
+                    let raw: anyref = scratch;
+                    let size: i32 = fs_codec_fill_rope(text, raw as ArrayBufferBytes);
+                    if size >= 0 {
+                        let exact: Object = fs_typedarray_new_buffer(size, 0);
+                        fs_codec_copy_ascii((exact.value as ArrayBufferRecord).storage, 0, scratch, 0, size);
+                        return fs_uint8array_wrap(exact, 0, size, 0, global_uint8array_prototype);
+                    }
+                }
             }
             let flat: anyref = null;
             if (text.info & FS_STRING_ASCII) == 0 {
@@ -54948,6 +55045,30 @@ pub fn generate_module() -> WatModule {
             fs_codec_copy_ascii((buffer.value as ArrayBufferRecord).storage, 0, scratch, 0, length);
             return fs_uint8array_wrap(buffer, 0, length, 0, global_uint8array_prototype);
         }
+        // When a view runs out of room near the end, count omitted
+        // UTF-16 units backwards from the end of the encoded suffix.
+        // Each scalar starts one unit, and a four-byte scalar takes two.
+        fn fs_codec_encode_mixed_into(text: String, storage: anyref, offset: i32, capacity: i32) -> i64 {
+            let length: i32 = text.length;
+            let scratch: StringBytes = fs_codec_stage(length * 3);
+            let raw: anyref = scratch;
+            let size: i32 = fs_codec_fill_rope(text, raw as ArrayBufferBytes);
+            if size < 0 { return 0 as i64; }
+            let used: i32 = length;
+            if size > capacity {
+                let cut: i32 = capacity;
+                while (scratch[cut] & 192) == 128 { cut -= 1; }
+                while size > cut {
+                    size -= 1;
+                    let b: i32 = scratch[size];
+                    if (b & 192) != 128 { used -= 1; }
+                    if b >= 240 { used -= 1; }
+                }
+            }
+            fs_codec_copy_ascii(storage, offset, scratch, 0, size);
+            return ((used as i64) << (32 as i64)) | (size as i64);
+        }
+
         fn fs_codec_encoder_encode_into(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             fs_codec_encoder_this(this);
@@ -54964,8 +55085,7 @@ pub fn generate_module() -> WatModule {
                 let text: String = ToString(input);
                 if text.length > 0 {
                     let raw_data: anyref = text.data;
-                    let narrow_rope: i32 = ref_test!(raw_data, StringRope) && ((raw_data as StringRope).info & 1) == 0;
-                    if !narrow_rope {
+                    if !ref_test!(raw_data, StringRope) {
                         let flat: anyref = fs_string_flat(text);
                         if (text.info & FS_STRING_ASCII) == 0 && ref_test!(flat, StringBytes) {
                             // A Latin-1 slice can contain only ASCII even when its
@@ -54986,7 +55106,15 @@ pub fn generate_module() -> WatModule {
                         let temporary: ArrayBufferBytes = [0; bound];
                         storage = temporary; offset = 0; capacity = bound;
                     } else { storage = fs_view_storage(destination, record); }
-                    counts = fs_codec_encode(text, storage, offset, capacity);
+                    // Keep the staging buffer private to TextEncoder. Other
+                    // callers of the raw codec can themselves own that buffer.
+                    if ref_test!(raw_data, StringRope) && capacity > text.length && text.length <= 4096 {
+                        let rope: StringRope = raw_data as StringRope;
+                        if (rope.info & 1) != 0 && (rope.info >> 2) <= 64 {
+                            counts = fs_codec_encode_mixed_into(text, storage, offset, capacity);
+                        }
+                    }
+                    if counts == (0 as i64) { counts = fs_codec_encode(text, storage, offset, capacity); }
                     written = counts as i32;
                     if scratch {
                         if record.detached == 2 {
