@@ -150,6 +150,6 @@ An earlier version probed all potential split-module anchors. Against
 delayed loads alone it cost 2.64% and 2.31% throughput in a separate six-block
 comparison. Restricting probes reduced the increase across 42 emitted units
 from 37,561 bytes to 2,933 bytes (2,830,527 to 2,833,460 bytes, +0.10%).
-This is Wasm size before native compilation. The next question is whether
-larger hot functions can earn promotion after accounting for cross-module
-call costs.
+This is Wasm size before native compilation. The [broader promotion
+experiment](tier2-promotion.md) measures what happens when the compiler
+admits larger hot functions and more cross-module calls.
