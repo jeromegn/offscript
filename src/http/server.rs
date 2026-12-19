@@ -484,6 +484,7 @@ impl Hub {
         result["idle_gc_discard_bytes"] = json!(memory_sum(&|m| &m.idle_discard_bytes));
         result["idle_gc_nanoseconds"] = json!(memory_sum(&|m| &m.idle_gc_ns));
         result["linear_memory_bytes"] = json!(memory.iter().map(|m| m.1).sum::<u64>());
+        result["tier2"] = crate::tier2::metrics();
         result["worker_memory"] = json!(
             memory
                 .iter()

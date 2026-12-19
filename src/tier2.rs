@@ -6,7 +6,7 @@
 //! enqueue their candidate descriptor into a bounded linear-memory ring.
 //!
 //! At an empty-stack turn boundary, the runtime harvests the candidate's live
-//! 32-byte property IC cells (`src/lookups.rs`) and 8-byte dynamic call-IC cells
+//! 32-byte property IC cells (`src/lookups.rs`), 8-byte call ICs and branch pairs
 //! from linear memory, compiles a Store-locked specialized Tier-2 `.wasm`/`.cwasm`
 //! on a background host worker thread (zero guest compiler RSS, zero request-turn
 //! stall, bounded `.cwasm` LRU cache shared across workers), and atomically swaps
@@ -17,7 +17,11 @@
 //! falling back to the original Tier-1 runtime helper on any shape transition,
 //! property deletion, accessor redefinition, or prototype mutation.
 
+mod branch_hints;
+mod branch_profile;
+
 use anyhow::{Context, Result, bail, ensure};
+use branch_hints::GUARD_MISS;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -189,6 +193,8 @@ pub struct Tier2Telemetry {
     pub hoisted_receiver_reads: AtomicU64,
     pub folded_negative_reads: AtomicU64,
     pub specialized_call_sites: AtomicU64,
+    pub branch_hints: AtomicU64,
+    pub guard_hints: AtomicU64,
 }
 
 pub fn global_telemetry() -> &'static Tier2Telemetry {
@@ -205,8 +211,31 @@ pub fn global_telemetry() -> &'static Tier2Telemetry {
         hoisted_receiver_reads: AtomicU64::new(0),
         folded_negative_reads: AtomicU64::new(0),
         specialized_call_sites: AtomicU64::new(0),
+        branch_hints: AtomicU64::new(0),
+        guard_hints: AtomicU64::new(0),
     };
     &TEL
+}
+
+#[cfg(any(feature = "http", feature = "unikernel-vm"))]
+pub(crate) fn metrics() -> serde_json::Value {
+    let t2 = global_telemetry();
+    serde_json::json!({
+        "instrumented_units": t2.instrumented_units.load(Ordering::Relaxed),
+        "instrumented_candidates": t2.instrumented_candidates.load(Ordering::Relaxed),
+        "submissions": t2.feedback_submissions.load(Ordering::Relaxed),
+        "background_compiles": t2.background_compiles.load(Ordering::Relaxed),
+        "coalesced_batches": t2.coalesced_batches.load(Ordering::Relaxed),
+        "super_modules": t2.super_modules.load(Ordering::Relaxed),
+        "specialized_installs": t2.specialized_installs.load(Ordering::Relaxed),
+        "cache_hits": t2.cache_hits.load(Ordering::Relaxed),
+        "prop_sites": t2.specialized_prop_sites.load(Ordering::Relaxed),
+        "hoisted_reads": t2.hoisted_receiver_reads.load(Ordering::Relaxed),
+        "negative_folds": t2.folded_negative_reads.load(Ordering::Relaxed),
+        "call_sites": t2.specialized_call_sites.load(Ordering::Relaxed),
+        "branch_hints": t2.branch_hints.load(Ordering::Relaxed),
+        "guard_hints": t2.guard_hints.load(Ordering::Relaxed),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +281,7 @@ pub struct Tier2CandidateTemplate {
     pub prop_bytes: u16,
     pub prop_sites: Vec<(u32, PropSiteKind)>,
     pub call_base: u32,
+    /// Call ICs followed by zero or more 8-byte branch counter pairs.
     pub call_bytes: u16,
     pub call_sites: Vec<CallSiteMeta>,
     pub frame_site: Option<(String, ((u64, u32), u32))>,
@@ -403,6 +433,8 @@ pub struct Tier2Feedback {
     pub prop_sites: BTreeMap<u32, SiteFeedback>,
     pub call_sites: Vec<CallFeedbackEntry>,
     pub depends_on_watch_epoch: bool,
+    /// Only stable directions affect code generation and cache identity.
+    pub branch_bias: [i8; branch_profile::MAX_SITES],
 }
 
 impl Tier2Feedback {
@@ -500,7 +532,8 @@ impl Tier2Feedback {
 
     pub fn digest(&self) -> [u8; 32] {
         let mut h = Sha256::new();
-        h.update(b"offscript-live-tier2-feedback-v1\0");
+        h.update(b"offscript-live-tier2-feedback-v2\0");
+        h.update(self.branch_bias.map(|v| v as u8));
         for (&site_addr, fb) in &self.prop_sites {
             h.update(site_addr.to_le_bytes());
             match fb {
@@ -559,7 +592,7 @@ fn read_i32_le(bytes: &[u8], off: usize) -> Option<i32> {
 
 /// Harvest structured `Tier2Feedback` for `cand` from its raw linear-memory
 /// property-site window (`prop_window` starting at `cand.prop_base`) and
-/// dynamic call-IC window (`call_window` starting at `cand.call_base`).
+/// call and branch feedback window (`call_window` starting at `cand.call_base`).
 pub fn harvest_candidate_feedback(
     cand: &Tier2CandidateTemplate,
     watch_epoch: i32,
@@ -680,7 +713,9 @@ pub fn harvest_candidate_feedback(
         }
     }
 
+    let branch_bias = branch_directions(call_window, cand.call_bytes, cand.call_sites.len());
     Tier2Feedback {
+        branch_bias,
         watch_epoch,
         prop_sites,
         call_sites,
@@ -701,6 +736,7 @@ struct ScannedCandidate {
     prop_base: u32,
     prop_bytes: u16,
     call_count: usize,
+    branch_count: usize,
 }
 
 fn classify_prop_callee(callee: &str) -> Option<PropSiteKind> {
@@ -1039,7 +1075,9 @@ fn install_tier1_helpers(
     threshold: u32,
     used_arities: [bool; 6],
 ) {
-    // 1. `$fs_tier2_bump($cand: i32, $pbase: i32, $plens: i32, $cbase: i32)`
+    // A watch-epoch rollback clears the heat cell. On the first call of
+    // each sampling window, clear just the trailing branch counts so an old
+    // direction cannot mask a reversal. Keep the dynamic call ICs intact.
     let cand_base = ctrl_addr + CTRL_CANDS_OFFSET;
     let ring_base = ctrl_addr + CTRL_HEADER_BYTES;
     crate::ecmascript::raw(
@@ -1050,6 +1088,7 @@ fn install_tier1_helpers(
             ("$pbase", T::I32),
             ("$plens", T::I32),
             ("$cbase", T::I32),
+            ("$branch_bytes", T::I32),
         ],
         None,
         &[
@@ -1061,6 +1100,14 @@ fn install_tier1_helpers(
         &format!(
             "i32.const {cand_base} local.get $cand i32.const 3 i32.shl i32.add local.tee $addr
              local.get $addr i32.load i32.const 1 i32.add local.tee $next i32.store
+             local.get $next i32.const 1 i32.eq
+             if
+               local.get $branch_bytes
+               if
+                 local.get $cbase local.get $plens i32.const 16 i32.shr_u i32.add
+                 local.get $branch_bytes i32.sub i32.const 0 local.get $branch_bytes memory.fill
+               end
+             end
              local.get $next i32.const {threshold} i32.ge_u
              if
                local.get $addr i32.load offset=4 i32.eqz
@@ -1336,6 +1383,7 @@ fn select_candidates(
                 prop_base,
                 prop_bytes,
                 call_count,
+                branch_count: branch_profile::site_count(&body),
             });
         }
     }
@@ -1447,7 +1495,7 @@ fn compute_unit_uid(
     small_callees: &BTreeMap<i32, SmallCalleeTemplate>,
 ) -> u64 {
     let mut h = Sha256::new();
-    h.update(b"offscript-tier2-unit-uid-v2\0");
+    h.update(b"offscript-tier2-unit-uid-v3\0");
     h.update([u8::from(is_whole)]);
     h.update(scope_tag.as_bytes());
     h.update((table_base as u64).to_le_bytes());
@@ -1461,6 +1509,7 @@ fn compute_unit_uid(
         h.update(c.prop_base.to_le_bytes());
         h.update(c.prop_bytes.to_le_bytes());
         h.update((c.call_count as u32).to_le_bytes());
+        h.update((c.branch_count as u32).to_le_bytes());
     }
     h.update([0xff]);
     for (&code, sc) in small_callees {
@@ -1472,6 +1521,70 @@ fn compute_unit_uid(
     let digest = h.finalize();
     let raw = u64::from_le_bytes(digest[..8].try_into().unwrap());
     if raw == 0 { 1 } else { raw }
+}
+
+// Both transports already copy a bounded call window when a candidate gets
+// hot. Append the counter pairs there so sampling needs no extra host calls,
+// ring entries or pointers. No counters are retained by a compiled artifact.
+fn instrument_candidate(
+    func: &mut WatFunction,
+    sc: &ScannedCandidate,
+    cand_idx: u32,
+    ctrl_addr: u32,
+    threshold: u32,
+    next_addr: &mut u32,
+    used_arities: &mut [bool; 6],
+) -> Result<(u16, Vec<CallSiteMeta>)> {
+    let base = *next_addr;
+    let branch_base = base + sc.call_count as u32 * 8;
+    if sc.branch_count != 0 {
+        let count = branch_profile::instrument(func, branch_base);
+        ensure!(count == sc.branch_count, "inconsistent Tier-2 branch count");
+    }
+    let mut sites = Vec::with_capacity(sc.call_count);
+    rewrite_tier1_dynamic_calls(
+        &mut func.body.borrow_mut(),
+        next_addr,
+        &mut sites,
+        used_arities,
+    );
+    ensure!(*next_addr == branch_base, "inconsistent Tier-2 call count");
+    *next_addr += sc.branch_count as u32 * 8;
+    let bytes = u16::try_from(*next_addr - base)?;
+    let packed_lens = i32::from(sc.prop_bytes) | (i32::from(bytes) << 16);
+    let heat_addr = ctrl_addr + CTRL_CANDS_OFFSET + cand_idx * 8;
+    let mut prologue = branch_profile::heat_check(func, heat_addr, threshold);
+    prologue.push(W::r#if(
+        vec![
+            W::I32Const(cand_idx as i32),
+            W::I32Const(sc.prop_base as i32),
+            W::I32Const(packed_lens),
+            W::I32Const(base as i32),
+            W::I32Const((sc.branch_count * 8) as i32),
+            W::call("$fs_tier2_bump"),
+        ],
+        None,
+    ));
+    func.prepend_instructions(prologue);
+    Ok((bytes, sites))
+}
+
+fn branch_directions(window: &[u8], bytes: u16, calls: usize) -> [i8; branch_profile::MAX_SITES] {
+    let mut directions = [0; branch_profile::MAX_SITES];
+    let end = usize::from(bytes);
+    let Some(branches) = window.get(calls.saturating_mul(8)..end) else {
+        return directions;
+    };
+    for (bias, cell) in directions.iter_mut().zip(branches.chunks_exact(8)) {
+        let yes = u64::from(u32::from_le_bytes(cell[..4].try_into().unwrap()));
+        let no = u64::from(u32::from_le_bytes(cell[4..].try_into().unwrap()));
+        let total = yes + no;
+        // Sparse or mixed feedback is less useful than leaving the layout alone.
+        if total >= 16 && yes.min(no) * 20 <= total {
+            *bias = if yes > no { 1 } else { -1 };
+        }
+    }
+    directions
 }
 
 /// Instrument a split/dynamic unit (`src/units.rs`: `finish_unit` and `compile_dynamic_unit`).
@@ -1497,10 +1610,8 @@ pub(crate) fn instrument_split_unit(
 
     let ctrl_addr_usize = (sites_end.checked_add(7).context("tier2 align overflow")?) & !7;
     let ctrl_addr = u32::try_from(ctrl_addr_usize).context("tier2 ctrl_addr overflow")?;
-    let total_calls: usize = scanned.iter().map(|c| c.call_count).sum();
-    let block_bytes = (CTRL_CANDS_OFFSET as usize)
-        + scanned.len() * 8
-        + total_calls * 8;
+    let total_cells: usize = scanned.iter().map(|c| c.call_count + c.branch_count).sum();
+    let block_bytes = CTRL_CANDS_OFFSET as usize + (scanned.len() + total_cells) * 8;
     let new_sites_end = ctrl_addr_usize
         .checked_add(block_bytes)
         .context("tier2 sites_end overflow")?;
@@ -1560,40 +1671,18 @@ pub(crate) fn instrument_split_unit(
             )
         };
 
-        // Instrument the Tier-1 body in place: dynamic call-IC cells + 7-op heat check prologue.
         let call_base = next_call_addr;
-        let mut call_sites = Vec::with_capacity(sc.call_count);
         {
             let func = module.get_function_mut(&sc.func_name).unwrap();
-            {
-                let mut body = func.body.borrow_mut();
-                rewrite_tier1_dynamic_calls(
-                    &mut body,
-                    &mut next_call_addr,
-                    &mut call_sites,
-                    &mut used_arities,
-                );
-            }
-            let call_bytes = u16::try_from((next_call_addr - call_base) as usize)
-                .expect("call_bytes <= 512");
-            let packed_lens = i32::from(sc.prop_bytes) | (i32::from(call_bytes) << 16);
-            let heat_addr = (ctrl_addr + CTRL_CANDS_OFFSET + cand_idx * 8) as i32;
-            func.prepend_instructions(vec![
-                W::I32Const(heat_addr),
-                W::I32Load(None),
-                W::I32Const(threshold as i32),
-                W::I32LtU,
-                W::r#if(
-                    vec![
-                        W::I32Const(cand_idx as i32),
-                        W::I32Const(sc.prop_base as i32),
-                        W::I32Const(packed_lens),
-                        W::I32Const(call_base as i32),
-                        W::call("$fs_tier2_bump"),
-                    ],
-                    None,
-                ),
-            ]);
+            let (call_bytes, call_sites) = instrument_candidate(
+                func,
+                sc,
+                cand_idx,
+                ctrl_addr,
+                threshold,
+                &mut next_call_addr,
+                &mut used_arities,
+            )?;
 
             let frame_site = crate::wasm_names::derived_base(&sc.func_name)
                 .and_then(|base| frame_sites.get_key_value(base))
@@ -1814,8 +1903,8 @@ pub(crate) fn instrument_whole_module(
         .context("tier2 whole align overflow")?)
         & !7;
     let ctrl_addr = u32::try_from(ctrl_addr_usize).context("tier2 whole ctrl_addr overflow")?;
-    let total_calls: usize = scanned.iter().map(|c| c.call_count).sum();
-    let block_bytes = (CTRL_CANDS_OFFSET as usize) + scanned.len() * 8 + total_calls * 8;
+    let total_cells: usize = scanned.iter().map(|c| c.call_count + c.branch_count).sum();
+    let block_bytes = CTRL_CANDS_OFFSET as usize + (scanned.len() + total_cells) * 8;
     module.data_offset = ctrl_addr_usize
         .checked_add(block_bytes)
         .context("tier2 whole data_offset overflow")?;
@@ -1880,38 +1969,17 @@ pub(crate) fn instrument_whole_module(
         };
 
         let call_base = next_call_addr;
-        let mut call_sites = Vec::with_capacity(sc.call_count);
         {
             let func = module.get_function_mut(&sc.func_name).unwrap();
-            {
-                let mut body = func.body.borrow_mut();
-                rewrite_tier1_dynamic_calls(
-                    &mut body,
-                    &mut next_call_addr,
-                    &mut call_sites,
-                    &mut used_arities,
-                );
-            }
-            let call_bytes = u16::try_from((next_call_addr - call_base) as usize)
-                .expect("call_bytes <= 512");
-            let packed_lens = i32::from(sc.prop_bytes) | (i32::from(call_bytes) << 16);
-            let heat_addr = (ctrl_addr + CTRL_CANDS_OFFSET + cand_idx * 8) as i32;
-            func.prepend_instructions(vec![
-                W::I32Const(heat_addr),
-                W::I32Load(None),
-                W::I32Const(threshold as i32),
-                W::I32LtU,
-                W::r#if(
-                    vec![
-                        W::I32Const(cand_idx as i32),
-                        W::I32Const(sc.prop_base as i32),
-                        W::I32Const(packed_lens),
-                        W::I32Const(call_base as i32),
-                        W::call("$fs_tier2_bump"),
-                    ],
-                    None,
-                ),
-            ]);
+            let (call_bytes, call_sites) = instrument_candidate(
+                func,
+                sc,
+                cand_idx,
+                ctrl_addr,
+                threshold,
+                &mut next_call_addr,
+                &mut used_arities,
+            )?;
 
             let frame_site = crate::wasm_names::derived_base(&sc.func_name)
                 .and_then(|base| frame_sites.get_key_value(base))
@@ -2919,6 +2987,8 @@ impl<'a> Specializer<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    // All failed guards for a feedback-specialized access converge on one
+    // general fallback block. Hint just one edge to that block per site.
     fn emit_read_site(
         &mut self,
         recv_local: Option<Name>,
@@ -3019,7 +3089,7 @@ impl<'a> Specializer<'a> {
                                {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
                                drop br $t2_miss_{id})
                              local.tee $fs_t2_obj
-                             struct.get $Object $value ref.is_null i32.eqz br_if $t2_miss_{id}
+                             struct.get $Object $value ref.is_null i32.eqz i32.const {GUARD_MISS} drop br_if $t2_miss_{id}
                              local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_miss_{id}
                              struct.get $PropertyShape $id i32.const 1 i32.add
                              i32.const {p_shape} i32.ne br_if $t2_miss_{id}
@@ -3054,7 +3124,7 @@ impl<'a> Specializer<'a> {
                                {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
                                drop br $t2_miss_{id})
                              local.tee $fs_t2_obj
-                             struct.get $Object $value ref.is_null i32.eqz br_if $t2_miss_{id}
+                             struct.get $Object $value ref.is_null i32.eqz i32.const {GUARD_MISS} drop br_if $t2_miss_{id}
                              local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_miss_{id}
                              struct.get $PropertyShape $id i32.const 1 i32.add local.tee $fs_t2_shape
                              i32.const {p_shape} i32.eq
@@ -3091,7 +3161,7 @@ impl<'a> Specializer<'a> {
                         "(block $t2_done_{id} (result anyref)
                            (block $t2_miss_{id}
                              local.get {vlocal} ref.is_null br_if $t2_miss_{id}
-                             global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_miss_{id}
+                             global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne i32.const {GUARD_MISS} drop br_if $t2_miss_{id}
                              (block $t2_p_{id} (result (ref $Object))
                                {recv_expr} ref.cast (ref $Object) struct.get $Object $own_prototype
                                br_on_cast $t2_p_{id} anyref (ref $Object)
@@ -3106,7 +3176,7 @@ impl<'a> Specializer<'a> {
                     format!(
                         "(block $t2_done_{id} (result anyref)
                            (block $t2_miss_{id}
-                             global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_miss_{id}
+                             global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne i32.const {GUARD_MISS} drop br_if $t2_miss_{id}
                              (block $t2_o_{id} (result (ref $Object))
                                {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
                                drop br $t2_miss_{id})
@@ -3152,7 +3222,7 @@ impl<'a> Specializer<'a> {
                 format!(
                     "(block $t2_done_{id} (result anyref)
                        (block $t2_miss_{id}
-                         global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_miss_{id}
+                         global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne i32.const {GUARD_MISS} drop br_if $t2_miss_{id}
                          (block $t2_o_{id} (result (ref $Object))
                            {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
                            drop br $t2_miss_{id})
@@ -3325,7 +3395,7 @@ impl<'a> Specializer<'a> {
                            {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
                            drop br $t2_smiss_{id})
                          local.tee $fs_t2_obj
-                         struct.get $Object $value ref.is_null i32.eqz br_if $t2_smiss_{id}
+                         struct.get $Object $value ref.is_null i32.eqz i32.const {GUARD_MISS} drop br_if $t2_smiss_{id}
                          local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_smiss_{id}
                          struct.get $PropertyShape $id i32.const 1 i32.add
                          {shape_bind}
@@ -3351,7 +3421,7 @@ impl<'a> Specializer<'a> {
                 format!(
                     "(block $t2_sdone_{id} (result anyref)
                        (block $t2_smiss_{id}
-                         global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne br_if $t2_smiss_{id}
+                         global.get $fs_watch_epoch i32.const {watch_epoch} i32.ne i32.const {GUARD_MISS} drop br_if $t2_smiss_{id}
                          (block $t2_o_{id} (result (ref $Object))
                            {recv_expr} br_on_cast $t2_o_{id} anyref (ref $Object)
                            drop br $t2_smiss_{id})
@@ -3403,7 +3473,7 @@ impl<'a> Specializer<'a> {
                    local.get $fs_t2_target br_on_cast $t2_w_o_{id} anyref (ref $Object)
                    drop br $t2_w_miss_{id})
                  local.tee $fs_t2_obj
-                 struct.get $Object $value ref.is_null i32.eqz br_if $t2_w_miss_{id}
+                 struct.get $Object $value ref.is_null i32.eqz i32.const {GUARD_MISS} drop br_if $t2_w_miss_{id}
                  local.get $fs_t2_obj struct.get $PropertyMap $shape br_on_null $t2_w_miss_{id}
                  struct.get $PropertyShape $id i32.const 1 i32.add
                  i32.const {shape_word} i32.ne br_if $t2_w_miss_{id}
@@ -3544,7 +3614,7 @@ impl<'a> Specializer<'a> {
                {meta_guard}(block $typed (result (ref $Function))
                  local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
                local.tee $fn_ref struct.get $Function $strict global.get $fs_realm_tag i32.xor
-               local.tee $flags i32.const {CALL_PROPS_MASK} i32.and i32.const {plain} i32.ne br_if $miss
+               local.tee $flags i32.const {CALL_PROPS_MASK} i32.and i32.const {plain} i32.ne i32.const {GUARD_MISS} drop br_if $miss
                local.get $flags global.get $global_strict_mode i32.xor
                i32.const {CALL_FLIP_BITS} i32.and i32.const 1 i32.eq br_if $miss
                local.get $fn_ref struct.get $Function $func local.tee $code
@@ -4274,6 +4344,7 @@ pub fn specialize_super_batch_wasm(
     let mut total_hoisted_reads = 0u64;
     let mut total_negative_reads = 0u64;
     let mut total_call_sites = 0u64;
+    let mut has_branch_feedback = false;
 
     let is_single_active_unit = units_entries.len() == 1 && active_units.len() == 1;
 
@@ -4287,6 +4358,10 @@ pub fn specialize_super_batch_wasm(
                 .candidate(cand_idx)
                 .context("missing tier2 candidate")?;
             let mut body = cand.body.clone().into_list();
+            if feedback.branch_bias.iter().any(|&v| v != 0) {
+                branch_profile::mark(&mut body, &feedback.branch_bias);
+                has_branch_feedback = true;
+            }
 
             rewrite_direct_calls_to_candidates(&mut body, &unit.sibling_candidates, Some(dmap));
 
@@ -4625,6 +4700,15 @@ pub fn specialize_super_batch_wasm(
         .collect();
     wasm = crate::wasm_names::prune(wasm)?;
     wasm = crate::wasm_names::locate_frames(wasm, &frame_map)?;
+    if has_branch_feedback || total_prop_sites != 0 || total_call_sites != 0 {
+        let (branches, guards) = branch_hints::apply(&mut wasm)?;
+        global_telemetry()
+            .branch_hints
+            .fetch_add(branches as u64, Ordering::Relaxed);
+        global_telemetry()
+            .guard_hints
+            .fetch_add(guards as u64, Ordering::Relaxed);
+    }
 
     if !non_collecting_indices.is_empty() {
         use wasm_encoder::Encode as _;
@@ -4736,6 +4820,28 @@ fn artifact_cache() -> &'static Mutex<BoundedArtifactCache> {
 pub fn artifact_cache_stats() -> (usize, usize) {
     let g = artifact_cache().lock().unwrap_or_else(|e| e.into_inner());
     (g.map.len(), g.bytes)
+}
+
+// Only background compilations of hinted modules need this engine. Enabling
+// hinting on the initial engine would bypass Wasmtime's pretranslation cache.
+// branch_hints::apply places the section immediately after the Wasm header.
+pub(crate) fn precompile(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<Arc<[u8]>> {
+    let hinted;
+    let engine = if !engine.get_wasm_branch_hinting() && matches!(
+        wasmparser::Parser::new(0).parse_all(wasm).nth(1),
+        Some(Ok(wasmparser::Payload::CustomSection(s))) if s.name() == crate::branch_hints::SECTION
+    ) {
+        let mut config = engine.config().clone();
+        config.wasm_branch_hinting(true);
+        hinted = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        &hinted
+    } else {
+        engine
+    };
+    let bytes = engine
+        .precompile_module(wasm)
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    Ok(bytes.into())
 }
 
 pub type PrecompileFn = Arc<dyn Fn(&[u8]) -> Result<Arc<[u8]>> + Send + Sync>;
@@ -4907,7 +5013,7 @@ fn filter_admissible_split_candidates(
                 && !module.is_frozen(bare)
         };
         let prev_len = scanned.len();
-        scanned.retain(|sc| {
+        scanned.retain_mut(|sc| {
             let Some(func) = module.get_function_exact(&sc.func_name) else {
                 return false;
             };
@@ -4934,6 +5040,12 @@ fn filter_admissible_split_candidates(
                 && uniq_cnt <= 6
                 && out_calls <= 20
                 && (sc.prop_sites.len() + sc.call_count) > 0;
+            // Only sample bodies that can independently justify compilation
+            // after accounting for owner calls. Siblings admitted solely to
+            // enable direct calls still get normal feedback and guard layout.
+            if !can_anchor {
+                sc.branch_count = 0;
+            }
             loop_calls < 6 && uniq_cnt < 12 && (can_anchor || can_close)
         });
         if scanned.len() == prev_len || scanned.is_empty() {
@@ -5970,12 +6082,7 @@ fn poll_host_whole_turn(
                 });
             }
             let eng = engine.clone();
-            let precompile: PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
-                let cwasm = eng
-                    .precompile_module(wasm_bytes)
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-                Ok(cwasm.into())
-            });
+            let precompile: PrecompileFn = Arc::new(move |wasm| precompile(&eng, wasm));
             match submit_tier2_batch_job(
                 st.profile,
                 st.unit_uid,
@@ -7148,6 +7255,33 @@ mod tests {
     }
 
     #[test]
+    fn branch_feedback_is_bounded_and_cache_keys_track_only_directions() {
+        let feedback = |yes: u32, no: u32| {
+            let window: Vec<_> = [64, 0, yes, no, 0, 16, 99, 0]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            Tier2Feedback {
+                watch_epoch: 1,
+                prop_sites: BTreeMap::new(),
+                call_sites: Vec::new(),
+                depends_on_watch_epoch: false,
+                // Skip a dynamic call cell, read two sites, ignore any trailing data.
+                branch_bias: branch_directions(&window, 24, 1),
+            }
+        };
+        let warm = feedback(19, 1);
+        assert_eq!(&warm.branch_bias[..3], &[1, -1, 0]);
+        assert_eq!(warm.digest(), feedback(64, 0).digest());
+        assert_ne!(warm.digest(), feedback(0, 64).digest());
+        assert_eq!(feedback(15, 0).branch_bias[0], 0);
+        assert_eq!(feedback(18, 1).branch_bias[0], 0);
+        assert_eq!(feedback(u32::MAX, u32::MAX).branch_bias[0], 0);
+        assert_eq!(branch_directions(&[0; 15], 16, 1), [0; branch_profile::MAX_SITES]);
+        assert_eq!(branch_directions(&[0; 16], 8, 2), [0; branch_profile::MAX_SITES]);
+    }
+
+    #[test]
     fn host_live_tier2_specializes_and_deopts_on_shape_delete_getter_and_prototype_epoch() {
         let js = r#"
 function addPair(x, y) { return x + y; }
@@ -7232,6 +7366,10 @@ serve(function (req) {
             return new Response("err:" + (e instanceof TypeError));
         }
     }
+    if (mode === "hook") {
+        return new Response(renderNode({ a: 4, b: 5, c: "live", nul: null, after: "h" },
+            { hook: function (value, arg) { return value + arg; } }, addPair));
+    }
     if (mode === "proto_epoch") {
         Object.defineProperty(Object.prototype, "__c", {
             get: function () { return "from-proto"; },
@@ -7246,6 +7384,7 @@ serve(function (req) {
 });
 "#;
 
+        let hints_before = global_telemetry().branch_hints.load(Ordering::Relaxed);
         let installs_before = global_telemetry().specialized_installs.load(Ordering::Relaxed);
         let prop_before = global_telemetry().specialized_prop_sites.load(Ordering::Relaxed);
         let hoisted_before = global_telemetry().hoisted_receiver_reads.load(Ordering::Relaxed);
@@ -7289,6 +7428,10 @@ serve(function (req) {
         }
 
         assert!(
+            global_telemetry().branch_hints.load(Ordering::Relaxed) > hints_before,
+            "expected branch feedback to reach the background compiler"
+        );
+        assert!(
             global_telemetry().specialized_prop_sites.load(Ordering::Relaxed) >= prop_before + 4,
             "expected specialized property read sites"
         );
@@ -7330,8 +7473,13 @@ serve(function (req) {
             get_body(&mut session, req_id + 6, "http://127.0.0.1/?mode=type_error"),
             "err:true"
         );
+        // The previously untaken arm remains executable after promotion.
         assert_eq!(
-            get_body(&mut session, req_id + 7, "http://127.0.0.1/?mode=proto_epoch"),
+            get_body(&mut session, req_id + 7, "http://127.0.0.1/?mode=hook"),
+            "9live|live|undef|null|h"
+        );
+        assert_eq!(
+            get_body(&mut session, req_id + 8, "http://127.0.0.1/?mode=proto_epoch"),
             "9|watched|val:from-proto|null|w&&9|restored|undef|null|r"
         );
     }
@@ -7467,6 +7615,7 @@ globalThis.__runCoalesce = function () {
                         watch_epoch: 1,
                         prop_sites: props,
                         call_sites: Vec::new(),
+                        branch_bias: [0; branch_profile::MAX_SITES],
                         depends_on_watch_epoch: false,
                     },
                 );

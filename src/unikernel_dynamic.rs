@@ -1258,10 +1258,7 @@ impl OffscriptDynamicBackend {
         let profile = self.gc_heap_initial_bytes;
         let precompile: crate::tier2::PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
             let engine = unikernel_precompile_engine(profile)?;
-            let cwasm = engine
-                .precompile_module(wasm_bytes)
-                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            Ok(cwasm.into())
+            crate::tier2::precompile(&engine, wasm_bytes)
         });
 
         let (sel_key, outcome) = crate::tier2::submit_tier2_super_job_dedup(
@@ -1341,10 +1338,7 @@ impl OffscriptDynamicBackend {
         let profile = self.gc_heap_initial_bytes;
         let precompile: crate::tier2::PrecompileFn = Arc::new(move |wasm_bytes: &[u8]| {
             let engine = unikernel_precompile_engine(profile)?;
-            let cwasm = engine
-                .precompile_module(wasm_bytes)
-                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            Ok(cwasm.into())
+            crate::tier2::precompile(&engine, wasm_bytes)
         });
         match crate::tier2::submit_tier2_batch_job(
             profile,

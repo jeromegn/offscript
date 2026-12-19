@@ -11,22 +11,27 @@ request-turn pause), shares compiled `.cwasm` artifacts across workers through a
 bounded host cache, and atomically swaps the candidate's `$fs_scalar_code_table`
 slot at an empty-stack turn boundary.
 
+The [automatic branch guidance](automatic-branch-guidance.md) pass also
+uses the heat window to guide the layout of promoted code.
+
 ## Architecture and Execution Lifecycle
 
 1. **Scoped Tier-1 instrumentation (`tier2::CompileScope`).**
    Server and VM builds enter `CompileScope`, enabling `instrument_split_unit`
    (for `--link runtime` entry units and dynamically loaded ES modules) and
-   `instrument_whole_module` (for `--whole-program` and host `offscript serve`).
+   `instrument_whole_module` (for host `offscript serve` and for VM
+   `--whole-program` with `OFFSCRIPT_LIVE_TIER2=1`).
    One-shot CLI `offscript compile`, `offscript run`, and Test262 runs execute
    outside `CompileScope` and remain byte-identical unless `OFFSCRIPT_LIVE_TIER2=1`
    is explicitly set.
 2. **Zero-allocation linear-memory heat ring.**
    Up to `MAX_TIER2_CANDIDATES = 64` scalar bodies (`$fs_scalar_body_*`) per unit
    receive:
-   - a 5-instruction entry check against an 8-byte `[count: u32, queued: u32]`
+   - an entry check against an 8-byte `[count: u32, queued: u32]`
      cell in a unit-local linear-memory control block (`offscript.tier2.ctrl`);
    - 8-byte `[primary_tag: i32, secondary_tag: i32]` call-IC cells on dynamic
-     scalar calls (`$fs_call_scalar0..3` / `$fs_unit_callback0..3`); and
+     scalar calls (`$fs_call_scalar0..3` / `$fs_unit_callback0..3`)
+   - up to eight 8-byte branch counter pairs following the call cells
    - indirect intra-unit dispatch through `$fs_scalar_code_table` so a table swap
      takes effect immediately for all callers while Tier-2 self-recursion stays a
      direct Wasm `call`.
@@ -44,17 +49,17 @@ slot at an empty-stack turn boundary.
      steady-state turns perform zero export hash-table lookups, zero `rdtsc`
      reads, and zero allocations—scanning `ring_write != ring_read` in a single
      linear-memory slice (`< 10 ns` per turn when idle).
-   - Newly hot ring entries submit their raw 32-byte property-site window and
-     8-byte call-IC window to the host via `HOST_OP_DYNAMIC_COMPILE`
+   - Newly hot ring entries submit their windows of 32-byte property cells,
+     8-byte call cells and 8-byte branch pairs via `HOST_OP_DYNAMIC_COMPILE`
      (`REQ_SUB_SUBMIT_TIER2`).
 4. **Asynchronous host compilation and cross-worker `.cwasm` caching.**
    `submit_tier2_job` harvests `Tier2Feedback`, computes a canonical SHA-256
    feedback digest, probes `BoundedArtifactCache` (`(profile, unit_uid, cand_idx,
    feedback_digest)`), and on a miss enqueues a non-blocking `BgJob` onto a
    2-thread `offscript-tier2-bg-{0,1}` Cranelift worker pool (`< 2 µs` submission
-   time). Subsequent workers that warm the same function with matching shapes hit
+   time). Subsequent workers with matching IC feedback and branch directions hit
    `BoundedArtifactCache` immediately (`ACTION_TIER2_READY`, `0 ms` compile).
-   For `--whole-program`, `whole-<tag>.tier2` binary sidecars (`FST2TPL1`) persist
+   For `--whole-program`, `whole-<tag>.tier2` binary sidecars (`FST2TPL2`) persist
    `Tier2UnitTemplates` alongside `whole-<tag>.cwasm` across server restarts.
 5. **Guest `W^X` `RX` installation and atomic table swap.**
    When `REQ_SUB_POLL_TIER2` (throttled to `<= 1` poll per `0.5 ms`) delivers a

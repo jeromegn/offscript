@@ -1053,7 +1053,10 @@ fn serve(_: Options) -> Result<()> {
 
 #[cfg(feature = "http")]
 fn serve(options: Options) -> Result<()> {
-    let wasm = options.wasm()?;
+    let wasm = {
+        let _tier2 = offscript::tier2::CompileScope::enter();
+        options.wasm()?
+    };
     let engine = offscript::http::prepared::engine_with_gc_heap(Some(options.heap))?;
     let module = wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     ensure!(
@@ -1068,6 +1071,7 @@ fn serve(options: Options) -> Result<()> {
         max_requests: options.max_requests,
         timeout: std::time::Duration::from_millis(options.timeout_ms),
         prepared_module: Some(module),
+        metrics_endpoint: std::env::var("OFFSCRIPT_METRICS").as_deref() == Ok("1"),
         gc_target_percent: options.gc_target_percent,
         memory_details: options.memory_details,
         gc_idle_after: (options.gc_idle_ms != 0)

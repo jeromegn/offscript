@@ -53,9 +53,9 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 //    `Response` stream/headers, and fused `VM_HTTP_EPILOGUE` egress.
 // 10: PropertyShape stores enumerable names and the native compiler uses
 //     the revised GC safepoints and cast lowering.
-// 11: native modules can read the reserved null header. Both the guest
-// and all compiled engines must use the corresponding Wasmtime ABI.
-const CACHE_FORMAT_VERSION: u32 = 11;
+// Version 12 includes branch counters in live Tier-2 feedback windows.
+// Rebuild cached code and templates together when the layout changes.
+const CACHE_FORMAT_VERSION: u32 = 12;
 const SHARED_ENGINE_VERSION: &str = "engines.version";
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
@@ -4644,7 +4644,6 @@ pub mod serve {
     ) -> std::result::Result<Response<HttpBody>, Infallible> {
         if req.uri().path() == "/__offscript/metrics" {
             let snap = worker.counters.snapshot(0, worker.stateless_reset);
-            let t2 = crate::tier2::global_telemetry();
             let payload = serde_json::json!({
                 "requests": snap.requests,
                 "errors": snap.errors,
@@ -4655,20 +4654,7 @@ pub mod serve {
                 "batched_requests": snap.batched_requests,
                 "gc_minors": snap.gc_minors,
                 "gc_fulls": snap.gc_fulls,
-                "tier2": {
-                    "instrumented_units": t2.instrumented_units.load(std::sync::atomic::Ordering::Relaxed),
-                    "instrumented_candidates": t2.instrumented_candidates.load(std::sync::atomic::Ordering::Relaxed),
-                    "submissions": t2.feedback_submissions.load(std::sync::atomic::Ordering::Relaxed),
-                    "background_compiles": t2.background_compiles.load(std::sync::atomic::Ordering::Relaxed),
-                    "coalesced_batches": t2.coalesced_batches.load(std::sync::atomic::Ordering::Relaxed),
-                    "super_modules": t2.super_modules.load(std::sync::atomic::Ordering::Relaxed),
-                    "specialized_installs": t2.specialized_installs.load(std::sync::atomic::Ordering::Relaxed),
-                    "cache_hits": t2.cache_hits.load(std::sync::atomic::Ordering::Relaxed),
-                    "prop_sites": t2.specialized_prop_sites.load(std::sync::atomic::Ordering::Relaxed),
-                    "hoisted_reads": t2.hoisted_receiver_reads.load(std::sync::atomic::Ordering::Relaxed),
-                    "negative_folds": t2.folded_negative_reads.load(std::sync::atomic::Ordering::Relaxed),
-                    "call_sites": t2.specialized_call_sites.load(std::sync::atomic::Ordering::Relaxed),
-                }
+                "tier2": crate::tier2::metrics()
             });
             let mut resp = Response::new(full_body(Bytes::from(payload.to_string())));
             *resp.status_mut() = StatusCode::OK;
