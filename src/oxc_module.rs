@@ -809,15 +809,16 @@ fn with_module_in<T>(
         "too many module requests"
     );
     let facts = namespace.map(|_| module_facts(&parsed.program, &parsed.module_record, &checked.semantic, &catalog, &requests, &request_by_statement));
-    let mut reads = if namespace.is_none() && !catalog.functions.iter().any(|f| f.direct_eval) {
-        module_reads(&parsed.program, &parsed.module_record, checked.semantic.scoping(), &constants)
-    } else { ModuleReads::default() };
-    let mut alias_sites = if namespace.is_none() && !crate::tier2::enabled()
+    let (mut reads, mut alias_sites) = if namespace.is_none()
         && !catalog.functions.iter().any(|f| f.direct_eval)
     {
-        linked_alias_sites(&parsed.program, checked.semantic.scoping())
+        let scope = checked.semantic.scoping();
+        (
+            module_reads(&parsed.program, &parsed.module_record, scope, &constants),
+            linked_alias_sites(&parsed.program, scope),
+        )
     } else {
-        Vec::new()
+        (ModuleReads::default(), Vec::new())
     };
     drop(checked);
     let mut statements = oxc_allocator::Vec::new_in(&builder);

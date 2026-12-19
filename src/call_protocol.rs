@@ -1922,12 +1922,9 @@ fn direct_calls(
         return;
     }
     let mut targets = direct_targets(module, entries, base, marks);
-    // Live linked instrumentation learns the original wide call sites.
-    let wide_targets = if base != 0 && crate::tier2::enabled() {
-        HashMap::new()
-    } else {
-        wide_direct_targets(module, entries, base, marks)
-    };
+    // Like narrow calls, the direct arm is visible to the live tier's
+    // table rewrite. The identity guard keeps the generic wide fallback.
+    let wide_targets = wide_direct_targets(module, entries, base, marks);
     let poly_targets = poly_direct_targets(module, entries, base, marks);
     let new_bindings: BTreeSet<_> = inferred.keys().filter(|key| !targets.contains_key(key)).copied().collect();
     for (key, target) in inferred { targets.entry(key).or_insert(target); }

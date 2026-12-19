@@ -5,8 +5,11 @@ and [direct construction with a final named assignment](compact-property-guards.
 Both optimizations operate on lowered JavaScript. The compiler accepts the
 unit's local string comparisons and truth tests, and preserves the relocated
 operands for both the appended key and the write site's address. Literal
-filters still require static string offsets. Live Tier 2 keeps the original
-operations for instrumentation.
+filters still require static string offsets. A linked unit can use the
+guard with live Tier 2 enabled. The original loop remains available on
+a miss, with the usual instrumentation. Whole-program receiver guards
+remain disabled during live compilation to keep repeated reads visible
+to the slot hoister.
 
 ## Sharing code and owning proofs
 

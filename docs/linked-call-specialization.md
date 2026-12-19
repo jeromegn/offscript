@@ -45,7 +45,11 @@ actual function's closure scope and delegates call-depth accounting to
 the existing body.
 
 A null receiver selects the stored receiver of the function, matching
-the wide frontend. Live Tier 2 retains its instrumented linked sites.
+the wide frontend. Linked calls retain their identity guards with live
+Tier 2 enabled. Instrumentation runs after this transformation. Direct
+calls to tiering candidates are routed through the appropriate table
+so an installed replacement stays visible. Alias calls keep the same
+callee checks before using an intrinsic.
 
 ## Measurement
 
@@ -84,3 +88,18 @@ The `whole-program-calls` fixture covers a built-in replaced before
 an alias initializer, argument order, strict receiver handling and wide
 recursion followed by rebinding. Its existing cases cover shadowing,
 mutable aliases, proxies and a revoked proxy.
+
+## Live tiering
+
+A linked VM serving the 12-product page dropped from 1,152,331 to
+1,030,304 user instructions per request when the compiler kept its
+guarded wide calls, alias intrinsics and [compact copy guards](linked-object-copies.md)
+during live compilation. Both runs installed a specialization using
+eight property sites, including seven negative reads. Removing all
+instrumentation as a diagnostic brought the latter count to 1,016,651.
+
+These counts are medians of three warmed intervals with one worker
+pinned to CPU 7 and 16 concurrent requests. They compare switches in
+the same diagnostic binary. Both servers returned the expected response
+bodies and headers for all six reference routes. The released path keeps
+live instrumentation and the original fallbacks.

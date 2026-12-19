@@ -1533,12 +1533,13 @@ fn cleanup(
     let has_array_type = named.get("$Array").is_some();
     let can_branch_whole = can_branch_whole && named.get("$Number").is_some() && named.get("$Object").is_some();
     let mut guard_budget = GuardBudget::default();
-    // Live Tier 2 must see the original site sequence to learn the receiver
-    // and hoist its slots. A successful static guard would hide those hits.
+    // Whole-program receiver guards can hide the reads that live Tier 2
+    // needs to hoist slots. Linked copies use the shared helper instead.
+    // Its miss path preserves the original loop for instrumentation.
     let mut copies = crate::object_cse::for_in::Copies::new(linked);
-    let static_shapes = !crate::tier2::enabled();
-    let can_copy = static_shapes && (!linked || module.is_frozen("fs_shared_for_in_copy"));
-    let mut shape_budget = (!linked && static_shapes)
+    let static_shapes = !linked && !crate::tier2::enabled();
+    let can_copy = static_shapes || (linked && module.is_frozen("fs_shared_for_in_copy"));
+    let mut shape_budget = static_shapes
         .then(crate::object_cse::WholeBudget::default);
     let invariant_test = if linked {
         crate::loop_invariants::UNIT_TEST
