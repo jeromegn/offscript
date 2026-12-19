@@ -8,7 +8,8 @@
 //! | --- | ------------------- | ------ |
 //! | 102 | `ArrayBuffer` body  | stashes the raw body of the next `B` request |
 //! | 100 | request string      | egress string, `\0P` (pending) or `\0B` + head (byte body follows) |
-//! | 101 | —                   | poll a pending handler: same results as 100 |
+//! | 101 | "" on final poll   | poll a pending handler: same results as 100 |
+//! | 111 | "" on final poll   | fast poll, same idle marker as 101 |
 //! | 103 | —                   | next body chunk: `Uint8Array`, `\0P`, `\0E` (end) or `\0X` + error |
 //! | 104 | —                   | abandon the in-flight request (stalled or failed host side) |
 //!
@@ -1155,7 +1156,7 @@ impl JsRequestBridge {
                 Reply::Pending => {
                     if !self.pump(store, egress, &mut wait)? {
                         // Idle event loop: one final drain + poll, then give up.
-                        reply = self.call_op(store, OP_POLL, out, &mut |_| {})?;
+                        reply = self.call_op(store, OP_POLL, true, out, &mut |_| {})?;
                         if matches!(reply, Reply::Pending) {
                             self.abandon(store)?;
                             out.clear();
@@ -1165,7 +1166,7 @@ impl JsRequestBridge {
                         }
                         continue;
                     }
-                    reply = self.call_op(store, OP_POLL, out, &mut |_| {})?;
+                    reply = self.call_op(store, OP_POLL, false, out, &mut |_| {})?;
                 }
                 Reply::Bytes => {
                     out.drain(..2);
@@ -1775,7 +1776,8 @@ impl JsRequestBridge {
             }
             let step = {
                 let mut scope = wasmtime::RootScope::new(&mut *store);
-                let resp = self.module_host.call(&mut scope, (OP_FAST_POLL, None))?;
+                let idle = if progressed { None } else { Some(self.make_text(&mut scope, b"")?) };
+                let resp = self.module_host.call(&mut scope, (OP_FAST_POLL, idle))?;
                 let bulk = self.bulk.as_ref();
                 if let Some(val) = resp
                     && let Some(bulk) = bulk
@@ -1841,7 +1843,7 @@ impl JsRequestBridge {
         let mut wait = TimerWait::default();
         loop {
             let progressed = self.pump(store, egress, &mut wait)?;
-            let reply = self.call_op(store, OP_POLL, out, &mut |_| {})?;
+            let reply = self.call_op(store, OP_POLL, !progressed, out, &mut |_| {})?;
             match reply {
                 Reply::Egress => {
                     if let Some(slot4) = egress.slot4_egress_mut()
@@ -2130,12 +2132,16 @@ impl JsRequestBridge {
         &self,
         store: &mut Store<UnikernelHostState>,
         op: i32,
+        final_poll: bool,
         out: &mut Vec<u8>,
         on_bytes: &mut dyn FnMut(&[u8]),
     ) -> Result<Reply> {
         out.clear();
         let mut scope = wasmtime::RootScope::new(&mut *store);
-        let resp = self.module_host.call(&mut scope, (op, None))?;
+        // The idle marker requests a diagnostic only in place of a stall.
+        // Older epilogues ignore this argument and keep the generic error.
+        let idle = if final_poll { Some(self.make_text(&mut scope, b"")?) } else { None };
+        let resp = self.module_host.call(&mut scope, (op, idle))?;
         self.read_reply(&mut scope, resp, out, on_bytes)
     }
 
@@ -2189,7 +2195,7 @@ impl JsRequestBridge {
                     stream.flush(out, egress, 0)?;
                     if !self.pump(store, egress, wait)? {
                         let mut failed = None;
-                        let again = self.call_op(store, OP_NEXT_CHUNK, &mut msg, &mut |bytes| {
+                        let again = self.call_op(store, OP_NEXT_CHUNK, false, &mut msg, &mut |bytes| {
                             if let Err(e) = stream.push(out, bytes, egress) {
                                 failed = Some(e);
                             }

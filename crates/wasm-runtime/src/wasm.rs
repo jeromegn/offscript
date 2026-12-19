@@ -19645,13 +19645,42 @@ pub fn generate_module() -> WatModule {
             return ref_test!(value, ArgumentsObject) || ref_test!(value, Promise) || ref_test!(value, Generator) || ref_test!(value, AsyncGenerator);
         }
 
-        // Owner of the job being registered or run: the HTTP runtime's request
-        // id. async_lower::install replaces both bodies in HTTP builds.
+        // Script VM bridge only. One pending turn per worker, with an identity
+        // minted on the first async registration. A late timer keeps just the
+        // old empty token, never the request, response or exception. HTTP and
+        // Node replace both job owner hooks with their own context machinery.
+        static mut fs_script_timer_turn: anyref = null;
+        static mut fs_script_in_turn: i32 = 0;
         fn fs_job_owner_get() -> anyref {
-            return null;
+            if !fs_script_in_turn { return null; }
+            if ref_test!(fs_script_timer_turn, null) {
+                let token: AnyrefArray = [null, null];
+                fs_script_timer_turn = token;
+            }
+            return fs_script_timer_turn;
         }
 
         fn fs_job_owner_set(owner: anyref) {
+            fs_script_in_turn = 0;
+            if ref_test!(owner, AnyrefArray) && ref_test!(fs_script_timer_turn, AnyrefArray) {
+                fs_script_in_turn = (owner as AnyrefArray) == (fs_script_timer_turn as AnyrefArray);
+            }
+        }
+
+        // 0 starts a turn, 1 checks an otherwise pending promise, 2 retires
+        // the token. A real fulfillment or rejection wins over diagnostics.
+        fn fs_vm_timer_scope(op: i32) {
+            if ref_test!(fs_script_timer_turn, AnyrefArray) {
+                let token: AnyrefArray = fs_script_timer_turn as AnyrefArray;
+                if op == 1 {
+                    if !ref_test!(token[0], null) { throw!(JSException, token[1]); }
+                    return;
+                }
+                token[0] = null;
+                token[1] = null;
+                fs_script_timer_turn = null;
+            }
+            fs_script_in_turn = op == 0;
         }
 
         fn fs_jobs_grow() {
@@ -58325,9 +58354,23 @@ pub fn generate_module() -> WatModule {
             // The callback runs as its scheduler's job owner; the catch below
             // keeps the restore on both outcomes. An interval keeps its owner.
             let owner: anyref = fs_job_owner_get();
-            fs_job_owner_set(record[8]);
+            // clearTimeout(id) may empty the record during its own callback.
+            let timer_owner: anyref = record[8];
+            fs_job_owner_set(timer_owner);
             try { call_function(callback, global_this, args, null); }
-            catch(JSException, error: anyref) { fs_report_uncaught(error); }
+            catch(JSException, error: anyref) {
+                // Save the first throw only for the timer's own active turn.
+                // Still dispatch the normal error event, even if no response
+                // is waiting or the listener cancels default reporting.
+                if ref_test!(fs_script_timer_turn, AnyrefArray) && ref_test!(timer_owner, AnyrefArray) {
+                    let token: AnyrefArray = fs_script_timer_turn as AnyrefArray;
+                    if token == (timer_owner as AnyrefArray) && ref_test!(token[0], null) {
+                        token[0] = 1 as i31ref;
+                        token[1] = error;
+                    }
+                }
+                fs_report_uncaught(error);
+            }
             fs_job_owner_set(owner);
             fs_web_timer_nesting = previous;
             if repeat && !ref_test!(record[1], null) {

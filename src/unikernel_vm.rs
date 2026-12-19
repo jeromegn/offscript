@@ -246,6 +246,7 @@ if (__offscript_vm_handler) (function() {
   const resolvePromise = __es.promise_resolve, rejectPromise = __es.promise_reject;
   const performThen = __es.promise_perform_then;
   const drain = __fsDrain;
+  const timerScope = __es.vm_timer_scope;
   const noop = function() {};
   const TEXT_500 = "500\ncontent-type\ttext/plain;charset=UTF-8\n\n";
   // Markers are built (flat runtime strings, read by the host in one copy).
@@ -317,6 +318,7 @@ if (__offscript_vm_handler) (function() {
     throw new TypeError("response body chunk is not a BufferSource or string");
   }
   function abandon() {
+    timerScope(2);
     turn = null; pendingText = null; deferred = null; deferredFast = null;
     const s = stream;
     stream = null;
@@ -675,6 +677,7 @@ if (__offscript_vm_handler) (function() {
   function handle(raw) {
     turn = null; pendingText = null;
     if (stream !== null) abandon();
+    timerScope(0);
     let res = handler(parseRequest(raw));
     const then = (res !== null && (typeof res === "object" || typeof res === "function")) ? res.then : undefined;
     if (typeof then === "function") {
@@ -715,8 +718,10 @@ if (__offscript_vm_handler) (function() {
         if (t.failed) throw t.err;
         res = t.val;
       }
+      timerScope(2);
       return serialize(res, true);
     }
+    timerScope(2);
     return serialize(res, false);
   }
 
@@ -759,11 +764,12 @@ if (__offscript_vm_handler) (function() {
   }
 
   // Op 101: one microtask checkpoint, then the pending response if settled.
-  function poll() {
+  function poll(idle) {
     drain();
     const t = turn;
     if (t !== null) {
-      if (!t.settled) return PENDING;
+      if (!t.settled) { if (idle) timerScope(1); return PENDING; }
+      timerScope(2);
       turn = null;
       if (t.failed) throw t.err;
       return serialize(t.val, true);
@@ -941,6 +947,7 @@ if (__offscript_vm_handler) (function() {
   function handleFast(op, raw) {
     turn = null; pendingText = null;
     if (stream !== null) abandon();
+    timerScope(0);
     let res = handler(parseFastRequest(op, raw));
     const then = (res !== null && (typeof res === "object" || typeof res === "function")) ? res.then : undefined;
     if (typeof then === "function") {
@@ -981,17 +988,20 @@ if (__offscript_vm_handler) (function() {
         if (t.failed) throw t.err;
         res = t.val;
       }
+      timerScope(2);
       return serializeFast(res, true);
     }
+    timerScope(2);
     return serializeFast(res, false);
   }
 
   // Op 111: poll a pending fast request into a response tuple, `PENDING`, or `BYTES + head`.
-  function pollFast() {
+  function pollFast(idle) {
     drain();
     const t = turn;
     if (t !== null) {
-      if (!t.settled) return PENDING;
+      if (!t.settled) { if (idle) timerScope(1); return PENDING; }
+      timerScope(2);
       turn = null;
       if (t.failed) throw t.err;
       return serializeFast(t.val, true);
@@ -1102,6 +1112,7 @@ if (__offscript_vm_handler) (function() {
   function handleFastText(op, raw) {
     turn = null; pendingText = null;
     if (stream !== null) abandon();
+    timerScope(0);
     let res = handler(parseFastRequest(op, raw));
     const then = (res !== null && (typeof res === "object" || typeof res === "function")) ? res.then : undefined;
     if (typeof then === "function") {
@@ -1142,8 +1153,10 @@ if (__offscript_vm_handler) (function() {
         if (t.failed) throw t.err;
         res = t.val;
       }
+      timerScope(2);
       return serializeFastText(res, true);
     }
+    timerScope(2);
     return serializeFastText(res, false);
   }
 
@@ -1229,7 +1242,7 @@ if (__offscript_vm_handler) (function() {
       }
     }
     if (op === 111) {
-      try { return pollFast(); } catch (e) {
+      try { return pollFast(arg === ""); } catch (e) {
         abandon();
         return [500, TEXT_PLAIN_HDRS, describe(e)];
       }
@@ -1240,7 +1253,7 @@ if (__offscript_vm_handler) (function() {
     if (op === 102) { ingressBody = arg; return null; }
     if (op === 104) { abandon(); ingressBody = null; return null; }
     try {
-      if (op === 101) return poll();
+      if (op === 101) return poll(arg === "");
       const c0 = arg.charCodeAt(0);
       return c0 === 77 ? batch(arg) : c0 === 67 ? resume() : handle(arg);
     } catch (e) {
@@ -3534,9 +3547,46 @@ pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
 // Deliverable 4: Live Multi-Tenant HTTP MicroVM Daemon (`offscript vm serve`)
 // ---------------------------------------------------------------------------
 
+#[cfg(any(feature = "http", test))]
+mod affinity {
+    /// Return the CPU IDs currently allowed by the process affinity mask (so we
+    /// honor `taskset` / cgroup pinning and stay off reserved benchmark cores).
+    pub(super) fn allowed_cpus() -> Vec<usize> {
+        let mut cpus = Vec::new();
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+                for cpu in 0..libc::CPU_SETSIZE as usize {
+                    if libc::CPU_ISSET(cpu, &set) {
+                        cpus.push(cpu);
+                    }
+                }
+            }
+        }
+        cpus
+    }
+
+    pub(super) fn pin_current_thread(cpu: usize) {
+        set_current_thread_cpus(&[cpu]);
+    }
+
+    pub(super) fn set_current_thread_cpus(cpus: &[usize]) {
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            for &cpu in cpus {
+                libc::CPU_SET(cpu, &mut set);
+            }
+            let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+        }
+    }
+}
+
 #[cfg(feature = "http")]
 pub mod serve {
     use super::*;
+    use super::affinity::{allowed_cpus, pin_current_thread};
     use offscript_unikernel_abi::{
         HTTP_EGRESS_BIN_MAGIC, HTTP_EGRESS_FLAG_IN_FLIGHT, HTTP_INGRESS_BIN_MAGIC,
         HTTP_INGRESS_PACKET_BATCH_MAGIC, HTTP_METHOD_CUSTOM, HTTP_METHOD_DELETE,
@@ -3801,33 +3851,6 @@ pub mod serve {
     fn bump(counter: &AtomicU64, by: u64) {
         // Only the owning worker writes: a plain load + store, no locked RMW.
         counter.store(counter.load(Ordering::Relaxed).wrapping_add(by), Ordering::Relaxed);
-    }
-
-    /// Return the CPU IDs currently allowed by the process affinity mask (so we
-    /// honor `taskset` / cgroup pinning and stay off reserved benchmark cores).
-    fn allowed_cpus() -> Vec<usize> {
-        let mut cpus = Vec::new();
-        unsafe {
-            let mut set: libc::cpu_set_t = std::mem::zeroed();
-            libc::CPU_ZERO(&mut set);
-            if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
-                for cpu in 0..libc::CPU_SETSIZE as usize {
-                    if libc::CPU_ISSET(cpu, &set) {
-                        cpus.push(cpu);
-                    }
-                }
-            }
-        }
-        cpus
-    }
-
-    fn pin_current_thread(cpu: usize) {
-        unsafe {
-            let mut set: libc::cpu_set_t = std::mem::zeroed();
-            libc::CPU_ZERO(&mut set);
-            libc::CPU_SET(cpu, &mut set);
-            let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
-        }
     }
 
     type Chunk = std::io::Result<Bytes>;
@@ -7728,6 +7751,59 @@ serve(async (req) => {
         assert!(single[9].ends_with("POST:body 9:10"), "{}", single[9]);
     }
 
+    /// Script fallback timers keep their scheduling turn across awaits. Errors
+    /// from a completed request must still dispatch, without failing a later one.
+    #[test]
+    fn vm_script_timer_exceptions_belong_to_the_scheduling_request() {
+        let app = r#"
+let seen = [];
+addEventListener("error", e => { seen.push(e.error.message); e.preventDefault(); });
+serve(async req => {
+  if (req.url.endsWith("/old")) {
+    setTimeout(() => { throw new Error("old"); }, 2);
+    return new Response("scheduled");
+  }
+  if (req.url.endsWith("/wait")) {
+    await new Promise(resolve => setTimeout(resolve, 12));
+    return new Response(seen.join(","));
+  }
+  if (req.url.endsWith("/recover")) {
+    setTimeout(() => { throw new Error("early"); }, 1);
+    return new Promise(resolve => setTimeout(() => resolve(new Response("later")), 12));
+  }
+  if (req.url.endsWith("/reject")) {
+    return new Promise((resolve, reject) => setTimeout(() => reject(new Error("rejected")), 1));
+  }
+  await Promise.resolve();
+  return new Promise(() => {
+    const id = setTimeout(() => { clearTimeout(id); throw new Error("current"); }, 2);
+  });
+});
+"#;
+        let (unit, tmpl, _, kind) = request_loop_template(shared_test_cache(), "script_timer_error", app, true);
+        assert_eq!(kind, HandlerKind::Http);
+        let mut vm = fresh_request_vm(&unit, &tmpl);
+        for (path, status, body) in [
+            ("old", "200", "scheduled"),
+            ("wait", "200", "old"),
+            ("throw", "500", "current"),
+            ("reject", "500", "rejected"),
+            ("recover", "200", "later"),
+            ("wait", "200", "old,current,early"),
+        ] {
+            let req = format!("LGET\thttp://localhost/{path}\n\n");
+            let reply = vm.serve_request(req.as_bytes()).unwrap().response;
+            let (head, text) = reply.split_once("\n\n").expect("HTTP response");
+            assert_eq!(head.lines().next(), Some(status), "{path}: {reply}");
+            if status == "500" {
+                assert!(text.contains(body), "{path}: {reply}");
+            } else {
+                assert_eq!(text, body, "{path}: {reply}");
+            }
+        }
+        vm.shutdown().unwrap();
+    }
+
     /// `vm serve` on a stateful HTTP worker: requests of concurrent
     /// keep-alive connections that are ready together share VM turns
     /// (`stats.batches`), with timer and stream handlers mixed in, and every
@@ -8050,6 +8126,30 @@ serve(() => {
         vm.shutdown().unwrap();
     }
 
+    // The adaptive guest waits as little as 25 µs. If both peers share one
+    // run queue, a scheduler timeslice can therefore cost one exit per post.
+    // Only pin this two-thread benchmark, inside the caller's original mask.
+    struct SpscAffinity(Vec<usize>);
+
+    impl Drop for SpscAffinity {
+        fn drop(&mut self) {
+            affinity::set_current_thread_cpus(&self.0);
+        }
+    }
+
+    fn separate_spsc_peers() -> Option<(SpscAffinity, usize)> {
+        let cpus = affinity::allowed_cpus();
+        let current = unsafe { libc::sched_getcpu() } as usize;
+        let runner = cpus.iter().copied().find(|&cpu| cpu == current).or_else(|| cpus.first().copied())?;
+        let siblings = |cpu| fs::read_to_string(format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")).ok();
+        let core = siblings(runner);
+        let producer = cpus.iter().copied().filter(|&cpu| cpu != runner)
+            .max_by_key(|&cpu| siblings(cpu) != core)?;
+        affinity::pin_current_thread(runner);
+        eprintln!("SPSC runner CPU {runner}, producer CPU {producer}");
+        Some((SpscAffinity(cpus), producer))
+    }
+
     /// WarmVm-level A/B of one request turn: classic 1-`VMEXIT` `serve_request`,
     /// `--stateless-reset` (delta reset + request), and the adaptive SPSC ring.
     #[test]
@@ -8121,10 +8221,15 @@ serve(() => {
             // SPSC ring: back-to-back producer on its own thread.
             let mut vm = fresh_request_vm(&unit, &tmpl);
             let n = 3000usize;
+            let affinity = separate_spsc_peers();
+            let producer_cpu = affinity.as_ref().map(|(_, cpu)| *cpu);
             let ((mut rlats, wall, first_resp), stats) = vm
                 .serve_spsc(
                     SpscConfig::default(),
                     |ring| {
+                        if let Some(cpu) = producer_cpu {
+                            affinity::pin_current_thread(cpu);
+                        }
                         let first = ring.call(ingress).unwrap().response;
                         let t = Instant::now();
                         let mut v = Vec::with_capacity(n);
@@ -8137,6 +8242,7 @@ serve(() => {
                     |vm| vm.reset_to_template(&tmpl, fresh_rng_seed()).map(|_| ()),
                 )
                 .unwrap();
+            drop(affinity);
             vm.shutdown().unwrap();
             rlats.sort_unstable();
             if !http || name.starts_with("serve-json") {

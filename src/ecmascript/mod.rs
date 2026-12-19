@@ -466,6 +466,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 call $fs_promise_resolve_intrinsic",
         ),
         ("promise_drain", vec![], "call $fs_promise_drain ref.null any"),
+        ("vm_timer_scope", vec![T::I32], "local.get $a0 call $fs_vm_timer_scope ref.null any"),
         // A job calling fn(value) with the given owner (FinalizationRegistry
         // cleanup), and the poll a drain calls when its queue is empty.
         (

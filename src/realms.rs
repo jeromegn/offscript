@@ -41,6 +41,8 @@ const AGENT_GLOBALS: &[&str] = &[
     // The queue's head/count/mask are agent-wide numeric globals. Splitting
     // its backing array by realm corrupts the ring during cross-realm jobs.
     "$fs_jobs",
+    // Script VM timer ownership travels with the agent-wide job queue.
+    "$fs_script_timer_turn",
     // Passed to an await continuation before its call switches realms.
     "$fs_async_resume_value",
     "$pollables",
@@ -3567,6 +3569,7 @@ mod tests {
             ("$fs_shape_names", "$fs_shape_names_budget"),
             ("$fs_array_return_checked", "$fs_array_return_epoch"),
             ("$global_object_prototype", "$fs_json_protos"),
+            ("$fs_script_timer_turn", "$fs_script_in_turn"),
             ("$global_array_prototype", "$fs_json_protos_epoch"),
             ("$fs_holder_refs", "$fs_watch_epoch"),
             ("$fs_regex_held_refs", "$fs_regex_subject_slot"), ("$fs_regex_held_ints", "$fs_regex_held_clock"),
