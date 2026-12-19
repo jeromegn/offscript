@@ -8143,12 +8143,8 @@ pub fn generate_module() -> WatModule {
             let result: Array = create_array(len!(strings));
             let result_array: AnyrefArray = fs_array_cells(result);
             let length: i32 = len!(strings);
-            let mut i: i32 = 0;
-            while i < length {
-                result_array[i] = strings[i];
-                i+=1;
-            }
-
+            if length == 1 { result_array[0] = strings[0]; }
+            else if length > 1 { array_copy(AnyrefArray, StringArray, result_array, 0, strings, 0, length); }
             return result;
         }
 
@@ -8162,51 +8158,69 @@ pub fn generate_module() -> WatModule {
             return fs_object_values_or_entries(ToObject(first_argument_or_null(arguments)), 1);
         }
 
-        // A plain Object whose compact shape holds only default-attribute
-        // data properties (attributes null: writable, enumerable,
-        // configurable) under names that are not array indices: its own
-        // string keys, in slot order, are exactly its enumerable names in
-        // property order, and reading them runs no user code. Its map then,
-        // or null.
-        fn fs_plain_data_map(target: anyref) -> Nullable<PropertyMap> {
-            if !ref_test!(target, Object) { return null; }
+        // Two scalar words cache one immutable layout, never an object or
+        // a snapshot. Positive IDs never repeat, even across shape censuses.
+        static mut fs_data_order_id: i32 = 0;
+        static mut fs_data_order_kind: i32 = 0;
+
+        // A compact default data layout has no getters or hidden string
+        // properties. A digit-leading key could be an array index, so use
+        // the ordered snapshot and each name's checked slot for that case.
+        // Return 0 for general reflection, 1 for slot order and 2 for keys
+        // which may require reordering.
+        fn fs_plain_data_order(target: anyref) -> i32 {
+            if !ref_test!(target, Object) { return 0; }
             let object: Object = target as Object;
-            if !ref_test!(object.value, null) { return null; }
+            if !ref_test!(object.value, null) { return 0; }
             let map: PropertyMap = object;
             let maybe_shape: Nullable<PropertyShape> = map.shape;
-            if ref_test!(maybe_shape, null) { return null; }
+            if ref_test!(maybe_shape, null) { return 0; }
             let shape: PropertyShape = maybe_shape as PropertyShape;
-            if !ref_test!(shape.attributes, null) || map.size != (shape.count & 127) { return null; }
+            if !ref_test!(shape.attributes, null) || map.size != (shape.count & 127) { return 0; }
+            if map.size <= 1 { return 1; }
+            let id: i32 = shape.id;
+            if id > 0 && fs_data_order_id == id { return fs_data_order_kind; }
             let keys: I32Array = shape.keys;
+            let order: i32 = 1;
             let i: i32 = 0;
             while i < map.size {
                 let key: i32 = keys[i];
-                if key <= 0 { return null; }
-                if !fs_name_not_array_index(key) { return null; }
+                if key <= 0 { return 0; }
+                if !fs_name_not_array_index(key) { order = 2; }
                 i += 1;
             }
-            return map;
+            if id > 0 {
+                fs_data_order_id = id;
+                fs_data_order_kind = order;
+            }
+            return order;
         }
+
+        fn fs_entry_pair(name: anyref, value: anyref) -> Array {
+            let pair: AnyrefArray = [name, value];
+            return fs_array_from_literal(pair, 2);
+        }
+
         fn fs_object_values_or_entries(target: anyref, entries: i32) -> anyref {
-            let plain: Nullable<PropertyMap> = fs_plain_data_map(target);
-            if !ref_test!(plain, null) {
-                let map: PropertyMap = plain as PropertyMap;
+            let order: i32 = fs_plain_data_order(target);
+            if order != 0 {
+                let map: PropertyMap = target as Object;
                 let count_direct: i32 = map.size;
                 let values: PropertyValuesArray = map.values;
                 let direct: Array = create_array(count_direct);
                 let direct_data: AnyrefArray = fs_array_cells(direct);
-                if entries == 0 {
+                if entries == 0 && order == 1 {
                     if count_direct > 0 { array_copy(AnyrefArray, PropertyValuesArray, direct_data, 0, values, 0, count_direct); }
                     return direct;
                 }
                 let names: StringArray = fs_own_enumerable_names_shared(target);
                 let k: i32 = 0;
                 while k < count_direct {
-                    let pair_direct: Array = create_array(2);
-                    let pair_cells: AnyrefArray = fs_array_cells(pair_direct);
-                    pair_cells[0] = names[k];
-                    pair_cells[1] = values[k];
-                    direct_data[k] = pair_direct;
+                    let item: anyref = null;
+                    if order == 1 { item = values[k]; }
+                    else { item = fs_read_enumerated(target, names[k]); }
+                    if entries { direct_data[k] = fs_entry_pair(names[k], item); }
+                    else { direct_data[k] = item; }
                     k += 1;
                 }
                 return direct;
@@ -8225,11 +8239,7 @@ pub fn generate_module() -> WatModule {
                 if fs_is_own_enumerable_string(target, key) {
                     let value: anyref = get_property_or_array_value(target, key);
                     if entries {
-                        let pair: Array = create_array(2);
-                        let pair_data: AnyrefArray = fs_array_cells(pair);
-                        pair_data[0] = key;
-                        pair_data[1] = value;
-                        result_data[count] = pair;
+                        result_data[count] = fs_entry_pair(key, value);
                     } else {
                         result_data[count] = value;
                     }
