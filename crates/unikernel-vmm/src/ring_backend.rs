@@ -13,7 +13,8 @@
 //! ([`crate::run_cwasm_once`]) and every [`crate::snapshot::WarmVm`]:
 //!
 //! - `auto` (default): the ring module when `/dev/offscript-ring` opens and
-//!   speaks [`OFFSCRIPT_RING_ABI_VERSION`], otherwise KVM;
+//!   speaks [`OFFSCRIPT_RING_ABI_VERSION`], otherwise KVM. Package deployment
+//!   requests KVM for tenants with NVMe volumes;
 //! - `kvm`, `ring`: force one (`ring` fails when the device is missing);
 //! - `ring-emu`: the ring ABI emulated on KVM ([`crate::ring_emu`]), which
 //!   runs the guest at CPL3 behind a shadow MMU so the CPL3 guest paths and
@@ -112,54 +113,89 @@ pub fn with_backend<R>(backend: UnikernelBackend, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// A snapshot of the caller's backend choice. Pass this across worker
+/// boundaries so that a thread-local override remains an explicit request.
+#[derive(Clone, Copy, Debug)]
+pub struct BackendSelection {
+    default: UnikernelBackend,
+    automatic: bool,
+}
+
+impl BackendSelection {
+    /// The default for a guest without port I/O devices.
+    pub fn backend(self) -> UnikernelBackend {
+        self.default
+    }
+
+    /// PCI configuration, NVMe and virtio-net require Ring 0. Only an
+    /// automatic selection may switch away from the caller's default.
+    pub fn for_port_io(self) -> Result<UnikernelBackend> {
+        ensure!(
+            self.automatic || !self.default.is_ring(),
+            "virtio-net and NVMe require KVM port I/O, unsupported by the explicitly selected `{}` backend (set {BACKEND_ENV}=kvm)",
+            self.default.name()
+        );
+        Ok(UnikernelBackend::Kvm)
+    }
+
+    /// Open the handle used by this selection and indicate whether it is
+    /// real. Mixed deployments must reject PCI tenants during admission if a
+    /// ring-only host has only the API-compatible placeholder.
+    pub fn open_kvm(self) -> Result<(Kvm, bool)> {
+        match Kvm::new() {
+            Ok(kvm) => Ok((kvm, true)),
+            Err(_) if self.default == UnikernelBackend::Ring => {
+                let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+                ensure!(fd >= 0, "opening /dev/null: {}", io::Error::last_os_error());
+                // SAFETY: `fd` is a fresh descriptor owned by the returned `Kvm`.
+                Ok((unsafe { Kvm::from_raw_fd(fd) }, false))
+            }
+            Err(e) => Err(e).context("opening /dev/kvm"),
+        }
+    }
+}
+
+/// Capture the [`with_backend`] override or the process-wide environment choice.
+pub fn backend_selection() -> Result<BackendSelection> {
+    if let Some(default) = BACKEND_OVERRIDE.get() {
+        return Ok(BackendSelection { default, automatic: false });
+    }
+    static SELECTED: OnceLock<Result<BackendSelection, String>> = OnceLock::new();
+    SELECTED.get_or_init(select_from_env).clone().map_err(anyhow::Error::msg)
+}
+
 /// The backend new microVMs use: the [`with_backend`] override, else
 /// `OFFSCRIPT_UNIKERNEL_BACKEND` (resolved once per process).
 pub fn selected_backend() -> Result<UnikernelBackend> {
-    if let Some(backend) = BACKEND_OVERRIDE.get() {
-        return Ok(backend);
-    }
-    static SELECTED: OnceLock<Result<UnikernelBackend, String>> = OnceLock::new();
-    SELECTED
-        .get_or_init(select_from_env)
-        .clone()
-        .map_err(anyhow::Error::msg)
+    Ok(backend_selection()?.backend())
 }
 
-fn select_from_env() -> Result<UnikernelBackend, String> {
+fn select_from_env() -> Result<BackendSelection, String> {
     let value = std::env::var(BACKEND_ENV).unwrap_or_default();
-    match value.trim() {
-        "" | "auto" => Ok(if OffscriptRingDevice::open().is_ok() {
+    let default = match value.trim() {
+        "" | "auto" => if OffscriptRingDevice::open().is_ok() {
             UnikernelBackend::Ring
         } else {
             UnikernelBackend::Kvm
-        }),
-        "kvm" => Ok(UnikernelBackend::Kvm),
-        "ring" => match OffscriptRingDevice::open() {
-            Ok(_) => Ok(UnikernelBackend::Ring),
-            Err(e) => Err(format!("{BACKEND_ENV}=ring: {e:#}")),
         },
-        "ring-emu" => Ok(UnikernelBackend::RingEmu),
-        other => Err(format!(
+        "kvm" => UnikernelBackend::Kvm,
+        "ring" => {
+            OffscriptRingDevice::open().map_err(|e| format!("{BACKEND_ENV}=ring: {e:#}"))?;
+            UnikernelBackend::Ring
+        }
+        "ring-emu" => UnikernelBackend::RingEmu,
+        other => return Err(format!(
             "unknown {BACKEND_ENV}={other:?} (expected auto, kvm, ring or ring-emu)"
         )),
-    }
+    };
+    Ok(BackendSelection { default, automatic: matches!(value.trim(), "" | "auto") })
 }
 
 /// Open `/dev/kvm`, or (when the ring module is selected and the host has
 /// no KVM) a placeholder handle that is never used for an ioctl: ring
 /// microVMs take a `&Kvm` only for API compatibility.
 pub fn open_kvm() -> Result<Kvm> {
-    match Kvm::new() {
-        Ok(kvm) => Ok(kvm),
-        Err(e) if selected_backend()? == UnikernelBackend::Ring => {
-            let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-            ensure!(fd >= 0, "opening /dev/null: {}", io::Error::last_os_error());
-            let _ = e;
-            // SAFETY: `fd` is a fresh descriptor owned by the returned `Kvm`.
-            Ok(unsafe { Kvm::from_raw_fd(fd) })
-        }
-        Err(e) => Err(e).context("opening /dev/kvm"),
-    }
+    Ok(backend_selection()?.open_kvm()?.0)
 }
 
 /// `KVM_GET_SUPPORTED_CPUID`, or an empty list on the ring (which has no

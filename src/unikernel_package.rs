@@ -2308,6 +2308,7 @@ pub mod deploy {
     use offscript_unikernel_abi::SLOT2_INGRESS_MAX_LEN;
     use offscript_unikernel_vmm::host_capabilities::{FetchResponseSpec, OutboundFetchRequest};
     use offscript_unikernel_vmm::snapshot::{HttpStreamEvent, HttpStep, HttpTurn};
+    use offscript_unikernel_vmm::ring_backend::{self, BackendSelection, UnikernelBackend};
     use offscript_unikernel_vmm::async_storage::drive_pending_io;
     use offscript_unikernel_vmm::nvme_backend::{PendingNvmeIoMeta, PendingNvmeCompletion};
     use std::collections::HashMap;
@@ -2654,8 +2655,13 @@ pub mod deploy {
             self
         }
 
-        pub async fn start(self) -> Result<DeployServer> {
-            DeployServer::start(self.opts, self.factory, self.startup_pause).await
+        pub fn start(self) -> impl std::future::Future<Output = Result<DeployServer>> {
+            // Capture before returning the future: the caller may poll it and
+            // run our blocking workers outside a thread-local with_backend.
+            let backends = ring_backend::backend_selection();
+            async move {
+                DeployServer::start(self.opts, self.factory, self.startup_pause, backends?).await
+            }
         }
     }
 
@@ -2676,9 +2682,12 @@ pub mod deploy {
         /// requests, but no tenant (or volume) is started again.
         closed: std::sync::atomic::AtomicBool,
         kvm: Arc<Kvm>,
+        has_kvm: bool,
+        backends: BackendSelection,
         cpu: CpuPool,
-        /// Shared `L0`s, materialized once: `[script, node-compat]`.
-        l0: Mutex<[Option<Arc<LoadedL0Cache>>; 2]>,
+        /// Script and Node L0s for the default backend and, on mixed hosts,
+        /// a separate pair for volume tenants booted on KVM.
+        l0: Mutex<[Option<Arc<LoadedL0Cache>>; 4]>,
         elf: Mutex<Option<Arc<Vec<u8>>>>,
     }
 
@@ -2687,13 +2696,32 @@ pub mod deploy {
             PrewarmOptions { cache_dir: self.opts.cache_dir.clone(), unikernel_elf: self.opts.unikernel_elf.clone() }
         }
 
+        fn backend_for(&self, nvme: bool) -> Result<UnikernelBackend> {
+            if !nvme {
+                return Ok(self.backends.backend());
+            }
+            let backend = self.backends.for_port_io()?;
+            ensure!(self.has_kvm, "NVMe app volumes require access to /dev/kvm for PCI port I/O");
+            Ok(backend)
+        }
+
         fn shared_l0(&self, manifest: &PackageManifest) -> Result<Arc<LoadedL0Cache>> {
-            let idx = usize::from(manifest.kind == PackageKind::L0Node);
+            let backend = self.backend_for(!manifest.volumes.is_empty())?;
+            let separate = backend != self.backends.backend();
+            let idx = usize::from(manifest.kind == PackageKind::L0Node) + 2 * usize::from(separate);
             let mut guard = self.l0.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(c) = &guard[idx] {
                 return Ok(c.clone());
             }
-            let cache = Arc::new(load_l0_for(manifest, &self.prewarm())?);
+            let mut opts = self.prewarm();
+            if separate {
+                // Ring snapshots need not have the Ring-0 boot/IDT state that
+                // KVM restores. Keep both memory and disk caches independent.
+                let base = resolve_cache_dir(opts.cache_dir.as_deref())?;
+                opts.unikernel_elf = Some(find_unikernel_elf(opts.unikernel_elf.as_deref(), Some(&base))?);
+                opts.cache_dir = Some(base.join("kvm-volumes"));
+            }
+            let cache = Arc::new(ring_backend::with_backend(backend, || load_l0_for(manifest, &opts))?);
             guard[idx] = Some(cache.clone());
             Ok(cache)
         }
@@ -2716,6 +2744,9 @@ pub mod deploy {
         /// volume exists and is large enough. Custom backends are checked
         /// when the tenant starts.
         fn preflight_volumes(&self, app: &str, volumes: &[VolumeRequirement]) -> Result<()> {
+            // Reject an unsupported replacement before taking its lock or
+            // detaching the running version's disk.
+            self.backend_for(!volumes.is_empty())?;
             for v in volumes {
                 let req = self.volume_request(app, v);
                 if self.factory.is_none() {
@@ -2925,6 +2956,7 @@ pub mod deploy {
 
     /// Everything a tenant's workers boot from, built on its first request.
     struct TenantRuntime {
+        backend: UnikernelBackend,
         kernel: Arc<UnikernelImage>,
         unit: UnitCode,
         manifest: PackageManifest,
@@ -2997,7 +3029,10 @@ pub mod deploy {
             }
             let t = Instant::now();
             let (tenant, c) = (self.clone(), ctx.clone());
-            let runtime = Arc::new(ctx.cpu.run(move || tenant.prepare(&c)).await??);
+            let backend = ctx.backend_for(self.uses_nvme())?;
+            let runtime = Arc::new(ctx.cpu.run(move || {
+                ring_backend::with_backend(backend, || tenant.prepare(&c, backend))
+            }).await??);
             let workers = if self.uses_nvme() { 1 } else { ctx.opts.workers };
             let (tx, rx) = mpsc::channel(ctx.opts.queue_capacity.max(1));
             let rx = Arc::new(AsyncMutex::new(rx));
@@ -3046,7 +3081,7 @@ pub mod deploy {
             Ok(tx)
         }
 
-        fn prepare(&self, ctx: &Ctx) -> Result<TenantRuntime> {
+        fn prepare(&self, ctx: &Ctx, backend: UnikernelBackend) -> Result<TenantRuntime> {
             let m = &self.pkg.manifest;
             let env = ctx.env_for(&self.name);
             let tenant_dir = ctx.state_dir.join(&self.name);
@@ -3090,6 +3125,7 @@ pub mod deploy {
             };
             let l1 = l1.as_ref();
             let mut rt = TenantRuntime {
+                backend,
                 kernel,
                 unit: self.pkg.unit.clone(),
                 manifest: m.clone(),
@@ -3297,7 +3333,7 @@ pub mod deploy {
     async fn boot_worker(ctx: &Ctx, rt: &Arc<TenantRuntime>, generation: u64) -> Result<Box<WarmVm>> {
         let (kvm, runtime) = (ctx.kvm.clone(), rt.clone());
         let (mut vm, mut console, mut step) = ctx.cpu.run(move || -> Result<_> {
-            let mut vm = Box::new(runtime.boot(&kvm, generation)?);
+            let mut vm = Box::new(ring_backend::with_backend(runtime.backend, || runtime.boot(&kvm, generation))?);
             let mut console = String::new();
             let step = if runtime.template.is_none() { vm.step_ready(&mut console, "$init") } else { Ok(None) };
             Ok((vm, console, step))
@@ -4470,6 +4506,7 @@ pub mod deploy {
             opts: DeployOptions,
             factory: Option<NvmeBackendFactory>,
             startup_pause: Option<oneshot::Receiver<()>>,
+            backends: BackendSelection,
         ) -> Result<Self> {
             opts.validate()?;
             let state_dir = match &opts.state_dir {
@@ -4480,14 +4517,17 @@ pub mod deploy {
             if let Some(dir) = &opts.apps_dir {
                 fs::create_dir_all(dir)?;
             }
+            let (kvm, has_kvm) = backends.open_kvm()?;
             let ctx = Arc::new(Ctx {
                 factory,
                 state_dir,
                 volume_locks: Mutex::new(HashMap::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
-                kvm: Arc::new(offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm")?),
+                kvm: Arc::new(kvm),
+                has_kvm,
+                backends,
                 cpu: CpuPool(Arc::new(Semaphore::new(opts.vcpu_threads))),
-                l0: Mutex::new([None, None]),
+                l0: Mutex::new([None, None, None, None]),
                 elf: Mutex::new(None),
                 opts,
             });
@@ -5713,6 +5753,27 @@ serve(async (req) => {
                 tokio::try_join!(service.stop(), server.shutdown()).unwrap();
                 store.close().await.unwrap();
             });
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deploy_rejects_forced_ring_volume_before_worker_boot() {
+        use offscript_unikernel_vmm::ring_backend::{UnikernelBackend, with_backend};
+        let dir = scratch("forced_ring_volume");
+        let pkg = package_vault(&dir);
+        let state = dir.join("state");
+        crate::unikernel_volume::create(&state, "vault", "data", 16).unwrap();
+        let rt = runtime();
+        for backend in [UnikernelBackend::Ring, UnikernelBackend::RingEmu] {
+            let opts = deploy_opts(vec![pkg.clone()], &state);
+            // Poll outside the override. Spawned admission and boot workers
+            // must still honor the backend requested at start().
+            let start = with_backend(backend, || DeployServerBuilder::new(opts).start());
+            let err = rt.block_on(start).err().expect("the ring cannot emulate PCI");
+            let message = format!("{err:#}");
+            assert!(message.contains("NVMe") && message.contains("port I/O"), "{message}");
+            assert!(message.contains(backend.name()), "{message}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
