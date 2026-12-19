@@ -274,7 +274,10 @@ pub(crate) fn locate_optimized_frames(
 ) -> Result<Vec<u8>> {
     // Full label names and branch hints use original instruction indices
     // and offsets. Leave their bodies untouched.
-    let edits = if sites.is_empty() || keep_all() || crate::tier2::enabled() || crate::branch_hints::enabled() {
+    // Split units have already saved their Tier 2 templates from the AST.
+    // Their counters use data addresses and function indices, both unchanged
+    // by these private body edits. Keep the whole-program tiering policy.
+    let edits = if sites.is_empty() || keep_all() || (!unit && crate::tier2::enabled()) || crate::branch_hints::enabled() {
         Default::default()
     } else {
         crate::timings::time("inline runtime helpers", || inline_helpers::run(&module, sites, unit))?

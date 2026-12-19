@@ -356,9 +356,14 @@ mod tests {
                     {} local.get 0 call $fs_unit_dense_key i32.const 1 i32.add))"#,
             "nop ".repeat(8_000)
         ))?;
-        let edits = run(&wasm, &HashMap::from([("large", ((1, 1), 0))]), true)?;
+        let sites = HashMap::from([("large", ((1, 1), 0))]);
+        let edits = run(&wasm, &sites, true)?;
         assert_eq!(edits.keys().copied().collect::<Vec<_>>(), [2]);
-        let (inlined, _) = super::super::strip_call_sites(wasm, edits)?;
+        let _scope = crate::tier2::CompileScope::enter();
+        let inlined = super::super::locate_optimized_frames(wasm.clone(), &sites, true)?;
+        if !super::super::keep_all() && !crate::branch_hints::enabled() {
+            assert_eq!(inlined, super::super::locate(wasm, &sites, &Default::default(), edits)?);
+        }
         let engine = wasmtime::Engine::new(wasmtime::Config::new().wasm_tail_call(true)).unwrap();
         let module = wasmtime::Module::new(&engine, inlined).unwrap();
         let mut store = wasmtime::Store::new(&engine, ());
