@@ -3461,7 +3461,13 @@ impl WasmTranslator {
         if let Some(finalizer) = &statement.finalizer {
             let completion = self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")).then(|| {
                 let saved = self.current_function().add_local("$saved_completion", WasmType::Anyref);
-                cleanup.extend([W::local_get("$__oxc_script_completion"), W::local_set(&saved)]);
+                // Normal exit restores the try/catch completion below. A break or
+                // continue out of finally skips that restore and must only see
+                // values produced inside finally (undefined for an empty exit).
+                cleanup.extend([
+                    W::local_get("$__oxc_script_completion"), W::local_set(&saved),
+                    W::ref_null_any(), W::local_set("$__oxc_script_completion"),
+                ]);
                 saved
             });
             cleanup.extend(self.oxc_block(finalizer));
