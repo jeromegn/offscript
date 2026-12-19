@@ -1,12 +1,12 @@
 # Offscript
 
-**Offscript compiles ES2025+ JavaScript and TypeScript 7
-([`tsrs`](https://github.com/oxc-project/tsrs)) ahead of time to WebAssembly
-GC and native executables — no V8, Node.js, or C++ JavaScript JIT required.**
+**Run JavaScript and checked TypeScript with one user-space CLI.**
+Offscript includes a Wasm GC runtime, a bytecode interpreter and a native
+compiler. You can run your source directly without installing Node.js, V8,
+Wasmtime, a VM or a kernel module.
 
-Built with [Oxc](https://oxc.rs/), Offscript compiles scripts, ES module graphs
-and `node_modules` packages to Wasm GC, with a Tier-0 interpreter and background
-native promotion for `eval`/`Function`. It ships built-in
+Built with [Oxc](https://oxc.rs/) and [TypeScript 7](https://github.com/oxc-project/tsrs),
+Offscript supports scripts, ES module graphs and `node_modules` packages. It ships built-in
 [Web Platform APIs](docs/web-platform.md), a
 [Node.js compatibility layer](docs/node-compat.md) (`--node`, 46 built-in
 modules), HTTP serving (`offscript serve`), and single-file native executables
@@ -21,16 +21,15 @@ modules), HTTP serving (`offscript serve`), and single-file native executables
 
 ## How it works
 
-```text
-.js / .mjs ──► Oxc ───────────────┐
-                                  ├──► Wasm GC module ──► Cranelift AOT ──► native code
-.ts / .mts ──► TypeScript 7 check ┘   (+ shared runtime)
-```
+`offscript run` starts eligible JavaScript in the Tier 0 bytecode interpreter.
+It counts calls and compiles hot functions in the background through Wasm GC
+and Cranelift. The same process can start using native code on later calls.
+Dynamic code from `eval` and `Function` also supports tiering.
 
-Offscript lowers JavaScript values to Wasm GC `struct`s, `array`s and `i31ref`s
-and links each program against a precompiled runtime written in the same
-representation. Cranelift compiles the result ahead of time to native code,
-which is cached (`~/.cache/offscript`) or bundled into a standalone executable.
+Some constructs need native code immediately. Module graphs need a loader,
+and TypeScript goes through type checking and compilation first. The shared
+runtime and cached code live in the executable or in the private cache
+(`$OFFSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/offscript` or `~/.cache/offscript`).
 
 **Note on Wasm runtimes:** Offscript emits standard W3C Wasm GC bytecode with
 small host imports (`offscript:*`) for weak references and optional host I/O.
@@ -69,20 +68,27 @@ without JSPI stack switching.
 
 ### Install
 
+The CLI is a single executable. Release builds include the user-space HTTP
+server and precompiled runtimes for both standard JS/TS and `--node`.
+You can extract a build archive and put `offscript` on your PATH, or use the
+installer from this checkout. Keep the matching `.sha256` beside the archive.
+
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jeromegn/offscript/main/scripts/install.sh | sh
+sh scripts/install.sh --from ./offscript-VERSION-TARGET.tar.gz
+export PATH="$HOME/.local/bin:$PATH"
+offscript --version
+offscript help run
 ```
 
-The installer downloads the release binary for your platform from GitHub
-Releases (`offscript-VERSION-TARGET.tar.gz`, verified against its `.sha256`)
-into `~/.local/bin` (set `OFFSCRIPT_INSTALL_DIR` or `OFFSCRIPT_VERSION` to
-change the directory or pin a release).
-Release binaries include the HTTP server and embed precompiled runtimes for both
-standard JS/TS and `--node`, so the first run starts in about **0.1 s**.
+The installer verifies the archive and runs the binary before replacing
+`~/.local/bin/offscript`. Set `OFFSCRIPT_INSTALL_DIR` to choose another directory.
+Once a GitHub release is available, `sh scripts/install.sh` downloads the latest
+version for your platform. Set `OFFSCRIPT_VERSION` to pin a release tag.
 
 ### Build from source
 
-With the pinned Rust 1.99.0 toolchain (`rust-toolchain.toml`):
+Use the pinned Rust 1.99.0 toolchain (`rust-toolchain.toml`). Cargo fetches the
+exact Wasmtime fork revision, so a single Offscript checkout is sufficient.
 
 ```sh
 ./scripts/build-release.sh                              # release build with embedded precompiled runtimes
@@ -102,10 +108,19 @@ cargo build --locked --release --bin offscript          # plain release build (r
 ### Run
 
 ```sh
-offscript run app.js                       # classic script (ES module graph for .mjs or --module)
+offscript run app.js                       # start a JavaScript script
+offscript run app.mjs                      # load an ES module graph
 offscript run app.ts                       # TypeScript: checked by TypeScript 7, then compiled
 offscript run --node cli.ts -- --port 8080 # Node.js APIs and node_modules; args after -- go to process.argv
 ```
+
+Classic JavaScript and explicit ES modules (`.mjs` or `--module`) use tiered
+execution by default. A `.js` entry with static imports or exports keeps the
+checked graph loader. Checked TypeScript and `--node` also keep their existing
+compilation paths. Pass `--link runtime` for eager compilation with the shared
+runtime or `--link whole` to optimize across the program before execution.
+Whole-program compilation is a separate choice. A running script does not
+automatically switch to that layout.
 
 `.ts` and `.mts` files are type-checked with TypeScript 7 and compiled through
 the full JavaScript backend; their types become runtime-guarded optimization
@@ -156,13 +171,17 @@ export default {
 offscript serve hello.ts --listen 127.0.0.1:8000 --workers 4
 ```
 
+`serve` compiles the HTTP program before listening, then can optimize hot
+functions during requests. It runs in user space. The optional Linux
+`unikernel-vm` build is separate.
+
 `serve` (and `compile --runtime http`) accepts `.js`, `.mjs`, `.ts`, and `.mts`
 (or a module compiled with `compile --wasm --runtime http`) and resolves npm
 packages such as `hono` and `zod` directly from `node_modules/` with no
 external bundler. Service Worker
 `addEventListener("fetch", event => event.respondWith(...))` and legacy
 `serve(handler)` are also supported. Other flags: `--timeout-ms`,
-`--max-requests`, `--gc-heap-mib` (default 2 MiB per worker),
+`--max-requests`, `--gc-heap-mib` (default 16 MiB per worker),
 `--gc-target-percent`, `--gc-idle-ms`, and `--memory-details`.
 
 ### REPL

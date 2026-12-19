@@ -3,13 +3,16 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/jeromegn/offscript/main/scripts/install.sh | sh
 #
+# Or install an archive and its adjacent .sha256 file without network access:
+#   sh scripts/install.sh --from ./offscript-VERSION-TARGET.tar.gz
+#
 # Environment knobs:
 #   OFFSCRIPT_VERSION      Release tag to install (default: the latest release).
 #   OFFSCRIPT_INSTALL_DIR  Directory for the `offscript` binary
 #                          (default: $HOME/.local/bin).
 #
 # Supported platforms: Linux (x86_64, aarch64) and macOS (aarch64).
-# Needs curl or wget, tar, and sha256sum or shasum.
+# Needs tar and sha256sum or shasum. Downloads also need curl or wget.
 set -eu
 
 REPO="jeromegn/offscript"
@@ -67,42 +70,71 @@ case "$os" in
     *) fail "unsupported operating system: $os (supported: Linux, macOS)" ;;
 esac
 
-version="${OFFSCRIPT_VERSION:-}"
-[ -n "$version" ] || version=$(latest_version)
-name="offscript-$version-$target"
 install_dir="${OFFSCRIPT_INSTALL_DIR:-$HOME/.local/bin}"
-
 tmp=$(mktemp -d 2>/dev/null || mktemp -d -t offscript-install)
-trap 'rm -rf "$tmp"' EXIT
+staged=
+cleanup() {
+    if [ -n "$staged" ]; then rm -f "$staged"; fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-say "downloading $name"
-download "$BASE_URL/download/$version/$name.tar.gz" "$tmp/$name.tar.gz" \
-    || fail "download failed: $BASE_URL/download/$version/$name.tar.gz"
-download "$BASE_URL/download/$version/$name.tar.gz.sha256" "$tmp/$name.tar.gz.sha256" \
-    || fail "checksum download failed"
+case $# in
+    0)
+        version="${OFFSCRIPT_VERSION:-}"
+        [ -n "$version" ] || version=$(latest_version)
+        name="offscript-$version-$target"
+        archive="$tmp/$name.tar.gz"
+        say "downloading $name"
+        download "$BASE_URL/download/$version/$name.tar.gz" "$archive" \
+            || fail "download failed: $BASE_URL/download/$version/$name.tar.gz"
+        download "$BASE_URL/download/$version/$name.tar.gz.sha256" "$archive.sha256" \
+            || fail "checksum download failed"
+        ;;
+    2)
+        [ "$1" = --from ] || fail "usage: install.sh [--from ARCHIVE.tar.gz]"
+        archive=$2
+        case "$archive" in
+            /*) ;;
+            *) archive="$PWD/$archive" ;;
+        esac
+        file=${archive##*/}
+        case "$file" in
+            offscript-?*-"$target".tar.gz) name=${file%.tar.gz} ;;
+            *) fail "expected offscript-VERSION-$target.tar.gz" ;;
+        esac
+        [ -f "$archive" ] || fail "missing archive $archive"
+        [ -f "$archive.sha256" ] || fail "missing checksum $archive.sha256"
+        ;;
+    *) fail "usage: install.sh [--from ARCHIVE.tar.gz]" ;;
+esac
 
-expected=$(awk '{print $1; exit}' "$tmp/$name.tar.gz.sha256")
+expected=$(awk '{print $1; exit}' "$archive.sha256")
 if have sha256sum; then
-    actual=$(sha256sum "$tmp/$name.tar.gz" | awk '{print $1}')
+    actual=$(sha256sum "$archive" | awk '{print $1}')
 elif have shasum; then
-    actual=$(shasum -a 256 "$tmp/$name.tar.gz" | awk '{print $1}')
+    actual=$(shasum -a 256 "$archive" | awk '{print $1}')
 else
     fail "need sha256sum or shasum to verify the download"
 fi
 [ -n "$expected" ] && [ "$expected" = "$actual" ] \
     || fail "checksum mismatch for $name.tar.gz (expected $expected, got $actual)"
 
-tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+tar -xzf "$archive" -C "$tmp" "$name/offscript"
 [ -f "$tmp/$name/offscript" ] || fail "archive does not contain $name/offscript"
 
 mkdir -p "$install_dir"
-# Install through a temporary name so a running binary is replaced atomically.
-cp "$tmp/$name/offscript" "$install_dir/.offscript.new"
-chmod 0755 "$install_dir/.offscript.new"
-mv -f "$install_dir/.offscript.new" "$install_dir/offscript"
+# Verify that the binary runs on this machine before replacing an installation.
+staged=$(mktemp "$install_dir/.offscript.XXXXXXXX")
+cp "$tmp/$name/offscript" "$staged"
+chmod 0755 "$staged"
+build=$("$staged" --version) || fail "cannot run $name on this machine"
+mv -f "$staged" "$install_dir/offscript"
+staged=
 
-say "installed $("$install_dir/offscript" --version 2>/dev/null || printf 'offscript %s' "$version") to $install_dir/offscript"
+say "installed $build to $install_dir/offscript"
+say "try: offscript repl  or  offscript run app.js"
 
 case ":${PATH:-}:" in
     *":$install_dir:"*) ;;

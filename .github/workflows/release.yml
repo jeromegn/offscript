@@ -95,6 +95,23 @@ jobs:
           (cd dist && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi) > "dist/$name.tar.gz.sha256"
           cat "dist/$name.tar.gz.sha256"
           echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Verify the packaged user-space CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke="$(mktemp -d)"
+          export OFFSCRIPT_INSTALL_DIR="$smoke/bin" OFFSCRIPT_CACHE_DIR="$smoke/cache"
+          sh scripts/install.sh --from "dist/${{ steps.package.outputs.name }}.tar.gz"
+          cd "$smoke"
+          bin="$OFFSCRIPT_INSTALL_DIR/offscript"
+          "$bin" help run
+          "$bin" --help > help.txt
+          grep -q 'offscript serve' help.txt
+          if grep -q 'offscript vm' help.txt; then exit 1; fi
+          echo 'const k = {}; const m = new WeakMap([[k, 40]]); console.log(m.get(new WeakRef(k).deref()) + eval("1+1"));' > weak.js
+          OFFSCRIPT_TIER_STATS=1 "$bin" run weak.js > result.txt 2> tier.txt
+          grep -qx 42 result.txt
+          grep -q 'offscript-tier0: ' tier.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.package.outputs.name }}
