@@ -3,21 +3,11 @@ use super::*;
 
 pub(crate) fn distribution_stem(variant: Variant, options: crate::JavascriptOptions) -> String {
     format!(
-        "runtime-package-{}-v{VERSION}-{}-{:03x}{}{}{}",
+        "runtime-package-{}-v{VERSION}-{}-{:03x}{}",
         crate::precompiled::BUILD_ID,
         variant.name(),
         option_bits(options),
-        if crate::wasm_names::keep_all() {
-            "-names"
-        } else {
-            ""
-        },
-        if variant == Variant::Browser {
-            crate::browser::page::binding_key()
-        } else {
-            String::new()
-        },
-        crate::call_protocol::leaf_budget_cache_tag(),
+        runtime_policy_tag(variant),
     )
 }
 pub(super) fn runtime_key(variant: Variant, options: crate::JavascriptOptions, id: &str) -> String {

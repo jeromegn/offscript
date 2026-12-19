@@ -478,7 +478,12 @@ fn run_loads_es_module_graphs_as_linked_units() {
 
 #[test]
 fn module_live_bindings_across_tiers() {
-    let dir = Directory::new();
+    // A native distribution must not have a world-writable ancestor such
+    // as /tmp. Use the same private build directory as the package tests.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
+        .join(format!("tiered-module-test-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let dir = Directory(root);
     fs::create_dir(dir.0.join("tiered-modules")).unwrap();
     for (path, source) in [
         ("tiered-modules.mjs", include_str!("js/tiered-modules.mjs")),
@@ -488,6 +493,15 @@ fn module_live_bindings_across_tiers() {
     ] {
         fs::write(dir.0.join(path), source).unwrap();
     }
+    // A package built for the normal feedback layout can serve finite
+    // thresholds. Interpreter-only mode needs its own runtime manifest.
+    #[cfg(unix)]
+    success(Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+        .env_remove("OFFSCRIPT_TIER_THRESHOLD")
+        .args(["precompile", "--out", "package", "--config", "cli", "--runtime", "script", "--target", "baseline"])
+        .output().unwrap());
     for (policy, threshold, enabled) in [
         ("--lazy", None, "1"), ("--tiered", Some("inf"), "1"),
         ("--tiered", Some("2"), "1"), ("--tiered", Some("2"), "1"),
@@ -495,6 +509,7 @@ fn module_live_bindings_across_tiers() {
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
         command.current_dir(&dir.0)
+            .env("OFFSCRIPT_PRECOMPILED_DIR", dir.0.join("package"))
             .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
             .env("OFFSCRIPT_TIER_ASYNC", "0")
             .env("OFFSCRIPT_TIERED_MODULES", enabled)

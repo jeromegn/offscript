@@ -34,8 +34,8 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-// Version 24 banks JSTag and retains displayed source locations in native batches.
-const VERSION: u32 = 24;
+// Version 25 adds the module registration recipe and generator handoff.
+const VERSION: u32 = 25;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "offscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -6024,16 +6024,23 @@ fn stored_name(variant: Variant, options: crate::JavascriptOptions) -> Option<St
     stored(variant, options).map(|stored| stored.name)
 }
 
+/// Runtime installers change the interpreter's functions and globals with
+/// the feedback policy. Match this suffix in both private and distributed
+/// caches so a packaged manifest cannot describe a different runtime view.
+fn runtime_policy_tag(variant: Variant) -> String {
+    let names = if crate::wasm_names::keep_all() { "-names" } else { "" };
+    let bindings = if variant == Variant::Browser { crate::browser::page::binding_key() } else { String::new() };
+    let scopes = if crate::tier0::scope_stats::enabled() { "-scope-stats-v1" } else { "" };
+    format!("{names}{bindings}{}{}{scopes}{}", crate::call_feedback::cache_tag(),
+        crate::param_feedback::cache_tag(), crate::call_protocol::leaf_budget_cache_tag())
+}
+
 fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored> {
     let (owner, current) = build_tokens()?;
     Some(Stored {
         name: format!(
             "runtime-v{VERSION}-{}-{:03x}{current}{}",
-            variant.name(),
-            option_bits(options),
-            format!("{}{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
-                if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()},
-                format!("{}{}{}{}", crate::call_feedback::cache_tag(), crate::param_feedback::cache_tag(), if crate::tier0::scope_stats::enabled() { "-scope-stats-v1" } else { "" }, crate::call_protocol::leaf_budget_cache_tag()))
+            variant.name(), option_bits(options), runtime_policy_tag(variant),
         ),
         owner,
         current,
