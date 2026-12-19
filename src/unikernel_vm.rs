@@ -53,7 +53,10 @@ const NATIVE_GC_HEAP_BYTES: u64 = 512 << 10;
 //    `Response` stream/headers, and fused `VM_HTTP_EPILOGUE` egress.
 // 10: PropertyShape stores enumerable names and the native compiler uses
 //     the revised GC safepoints and cast lowering.
-const CACHE_FORMAT_VERSION: u32 = 10;
+// 11: native modules can read the reserved null header. Both the guest
+// and all compiled engines must use the corresponding Wasmtime ABI.
+const CACHE_FORMAT_VERSION: u32 = 11;
+const SHARED_ENGINE_VERSION: &str = "engines.version";
 const UKSNAP_MAGIC: [u8; 8] = *b"OFFSUKS1";
 const UKSNAP_VERSION: u32 = 1;
 
@@ -1550,8 +1553,8 @@ pub fn find_unikernel_elf(
     candidates.push(PathBuf::from(
         "target/x86_64-unknown-none/test262/offscript-unikernel",
     ));
-    // 3. Cached copy in cache_dir
-    if let Some(dir) = cache_dir {
+    // 3. Only use a cached guest from the same native artifact format.
+    if let Some(dir) = cache_dir.filter(|dir| shared_version_matches(dir)) {
         candidates.push(dir.join("offscript-unikernel"));
     }
     // 4. Build-time manifest directory (handy for unit tests invoked from another cwd)
@@ -1621,8 +1624,18 @@ fn read_cache_manifest(cache_dir: &Path) -> Option<CacheManifest> {
     Some(manifest)
 }
 
+// A variant can have no manifest yet, and the engines-only path never
+// loads one. Check the shared files separately before reusing native code.
+fn shared_version_matches(base_dir: &Path) -> bool {
+    let mut version = [0; 4];
+    fs::File::open(base_dir.join(SHARED_ENGINE_VERSION))
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut version))
+        .is_ok() && u32::from_le_bytes(version) == CACHE_FORMAT_VERSION
+}
+
 fn shared_engines_exist(base_dir: &Path) -> bool {
-    base_dir.join("regex_engine.cwasm").is_file()
+    shared_version_matches(base_dir)
+        && base_dir.join("regex_engine.cwasm").is_file()
         && base_dir.join("normalizer.cwasm").is_file()
         && base_dir.join("temporal.cwasm").is_file()
         && base_dir.join("intl.cwasm").is_file()
@@ -1805,6 +1818,7 @@ pub fn prewarm_variant(
         write_atomic(&base_dir.join("temporal.cwasm"), &temporal_cwasm)?;
         write_atomic(&base_dir.join("intl.cwasm"), &intl_cwasm)?;
         write_atomic(&base_dir.join("tzif.bin"), &tz_data)?;
+        write_atomic(&base_dir.join(SHARED_ENGINE_VERSION), &CACHE_FORMAT_VERSION.to_le_bytes())?;
     }
     write_atomic(&vdir.join("runtime.cwasm"), &runtime_cwasm)?;
     write_atomic(&vdir.join("es2025-base.snap"), &l0_bytes_zstd)?;
