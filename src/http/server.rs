@@ -1173,8 +1173,9 @@ struct Job {
 enum Outcome {
     Complete(CompleteResponse),
     Pending(PendingRequest),
-    Failed(String),
+    Failed,
 }
+const DISPATCH_FAILURE: &str = "Internal Server Error";
 /// A worker thread's guest and the state its connections share. Lives on
 /// that thread only; dispatch borrows the guest for one synchronous call.
 struct Local {
@@ -1183,6 +1184,7 @@ struct Local {
     guest: RefCell<Worker>,
     next: Cell<u32>,
     last_event: Cell<Instant>,
+    last_failure_log: Cell<Option<Instant>>,
     idle_reclaimed: Cell<bool>,
     // Startup dispatch is excluded from serving counters.
     baseline: [u64; 11],
@@ -1289,8 +1291,35 @@ impl Local {
         }
         self.last_event.set(Instant::now());
     }
+    // This is a dispatch failure, distinct from a valid JS Response, an
+    // application exception, or an explicit handler error. The HTTP client
+    // gets no engine details, even when the operator opts into backtraces.
+    #[cold]
+    fn log_dispatch_failure(&self, error: &anyhow::Error) {
+        let now = Instant::now();
+        if self.last_failure_log.get().is_some_and(|last| now.duration_since(last) < Duration::from_secs(1)) {
+            return;
+        }
+        self.last_failure_log.set(Some(now));
+        let worker = self.index;
+        if std::env::var_os("OFFSCRIPT_WASM_BACKTRACE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            eprintln!("HTTP worker {worker}: {error:#}");
+            return;
+        }
+        let trap = error.downcast_ref::<wasmtime::Error>()
+            .and_then(|guest| guest.downcast_ref::<wasmtime::Trap>());
+        match trap {
+            Some(wasmtime::Trap::Interrupt) => eprintln!(
+                "HTTP worker {worker}: handler exceeded the {} ms request deadline",
+                self.hub.timeout.as_millis()
+            ),
+            Some(trap) => eprintln!("HTTP worker {worker}: {trap}"),
+            None => eprintln!("HTTP worker {worker}: {error}. Set OFFSCRIPT_WASM_BACKTRACE=1 for details."),
+        }
+    }
     fn failed(&self, owner: Key, kind: u32, error: anyhow::Error) {
-        self.hub.fail_response(owner, format!("{error:#}"));
+        self.log_dispatch_failure(&error);
+        self.hub.fail_response(owner, DISPATCH_FAILURE.into());
         self.hub.cancel_request(owner);
         // Traps bypass the guest's JS error handler. Clear its
         // request state even if the host has already sent a 500.
@@ -1500,7 +1529,7 @@ async fn handle(
         Ok(match outcome.await {
             Ok(Outcome::Complete(response)) => complete_reply(response, permit),
             Ok(Outcome::Pending(pending)) => wait(pending, permit).await,
-            Ok(Outcome::Failed(message)) => {
+            Ok(Outcome::Failed) => {
                 let mut headers = hyper::HeaderMap::new();
                 headers.insert(
                     hyper::header::CONTENT_TYPE,
@@ -1510,7 +1539,7 @@ async fn handle(
                     CompleteResponse {
                         status: 500,
                         headers,
-                        body: Bytes::from(message),
+                        body: Bytes::from_static(DISPATCH_FAILURE.as_bytes()),
                     },
                     permit,
                 )
@@ -1566,7 +1595,8 @@ impl Local {
                 self.shard().stats.errors.fetch_add(1, Ordering::Relaxed);
                 self.hub
                     .event(key, Packet::new(7, job.id, 0, json!({}), vec![]));
-                Outcome::Failed(format!("{error:#}"))
+                self.log_dispatch_failure(&error);
+                Outcome::Failed
             }
         };
         // A disconnected request's outcome drops here; a pending one cancels.
@@ -2006,6 +2036,7 @@ async fn start_inner(
                     guest: RefCell::new(guest),
                     next: Cell::new(2),
                     last_event: Cell::new(Instant::now()),
+                    last_failure_log: Cell::new(None),
                     idle_reclaimed: Cell::new(false),
                     trace_gc,
                     jobs: RefCell::new(Vec::new()),

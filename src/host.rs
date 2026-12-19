@@ -1002,6 +1002,13 @@ pub(crate) fn initialize_tiered_http(
     Ok((store, runtime))
 }
 
+// A private WASI descriptor for the CLI's top-level catch, passed only
+// to runtimes that support it. Program stdout and stderr stay streamed.
+// There is no additional buffer in the normal path. The unused output
+// vector of a streaming Store holds at most one bounded diagnostic.
+const UNCAUGHT_FD: i32 = 3;
+const UNCAUGHT_LIMIT: usize = 16 * 1024;
+
 fn run_module_preloaded(
     engine: &Engine, module: &Module, options: RunOptions,
     mut script: Option<(crate::embedding::LazyScriptUnit, Module)>,
@@ -1130,6 +1137,10 @@ fn run_module_preloaded(
             if let Some(depth) = options.max_call_depth {
                 set_max_call_depth(&mut store, &runtime, depth)?;
             }
+            let diagnostics = store.data().stream_output && crate::cli_process_exit::diagnostics();
+            if diagnostics && let Some(set) = runtime.get_cached_func(&mut store, export_key!("offscript.uncaught_fd")) {
+                set.typed::<i32, ()>(&*store)?.call(&mut store, UNCAUGHT_FD)?;
+            }
             let result = (|| -> Result<i32> {
                 if let Some((unit, module)) = &script {
                     if page == 0 && crate::load_timings::enabled() {
@@ -1163,10 +1174,11 @@ fn run_module_preloaded(
                     Ok(code)
                 }
             })().with_context(|| {
-                format!(
-                    "guest execution; output: {}",
-                    String::from_utf8_lossy(&store.data().stdout)
-                )
+                if diagnostics {
+                    "guest execution".to_owned()
+                } else {
+                    format!("guest execution; output: {}", String::from_utf8_lossy(&store.data().stdout))
+                }
             });
             drop(instantiated);
             if page == 0 {
@@ -1191,6 +1203,18 @@ fn run_module_preloaded(
             // the CLI may retain the Store for process exit.
             settle_tier_up(&mut store);
             crate::dynamic::flush_module_bodies(&mut store);
+            if diagnostics && !store.data().stdout.is_empty() {
+                // The page shell catches and counts failures; native units
+                // rethrow. Both have already rendered the actual JS value.
+                let text = String::from_utf8_lossy(&store.data().stdout);
+                let message = text.trim_end_matches('\n');
+                if std::env::var_os("OFFSCRIPT_WASM_BACKTRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
+                    && let Err(error) = &result
+                {
+                    bail!("{message}\n{error:#}");
+                }
+                bail!("{message}");
+            }
             let code = result?;
             crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             // No guest code runs on this store after its page has finished,
@@ -1610,7 +1634,8 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
          written: i32|
          -> Result<i32> {
             caller.data_mut().import_calls += 1;
-            ensure!(fd == 1 || fd == 2, "unsupported file descriptor {fd}");
+            let diagnostic = fd == UNCAUGHT_FD && caller.data().stream_output && crate::cli_process_exit::diagnostics();
+            ensure!(fd == 1 || fd == 2 || diagnostic, "unsupported file descriptor {fd}");
             ensure!(
                 iovs >= 0 && count >= 0 && written >= 0,
                 "invalid fd_write arguments"
@@ -1619,7 +1644,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
                 .get_cached_export(export_key!("memory"))
                 .and_then(|e| e.into_memory())
                 .context("missing guest memory")?;
-            let data = memory.data(&caller);
+            let (data, host) = memory.data_and_store_mut(&mut caller);
             let read_u32 = |offset: usize| -> Result<usize> {
                 let bytes = data
                     .get(offset..offset.checked_add(4).context("pointer overflow")?)
@@ -1627,6 +1652,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
                 Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
             };
             let mut bytes = Vec::new();
+            let mut total = 0u32;
             for index in 0..count as usize {
                 let iovec = (iovs as usize)
                     .checked_add(index.checked_mul(8).context("iovec overflow")?)
@@ -1634,13 +1660,24 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
                 let start = read_u32(iovec)?;
                 let len = read_u32(iovec + 4)?;
                 let end = start.checked_add(len).context("buffer overflow")?;
-                bytes.extend_from_slice(data.get(start..end).context("out-of-bounds write")?);
+                let slice = data.get(start..end).context("out-of-bounds write")?;
+                total = total.checked_add(len as u32).context("fd_write size overflow")?;
+                if diagnostic {
+                    // Bound the copy itself, even for a single huge iovec.
+                    // A long message can span several fd_write calls.
+                    let remaining = UNCAUGHT_LIMIT.saturating_sub(host.stdout.len());
+                    host.stdout.extend_from_slice(&slice[..len.min(remaining)]);
+                    if len > remaining && host.stdout.len() == UNCAUGHT_LIMIT {
+                        host.stdout.extend_from_slice(b"... [truncated]");
+                    }
+                } else {
+                    bytes.extend_from_slice(slice);
+                }
             }
-            memory.write(
-                &mut caller,
-                written as usize,
-                &(u32::try_from(bytes.len())?).to_le_bytes(),
-            )?;
+            memory.write(&mut caller, written as usize, &total.to_le_bytes())?;
+            if diagnostic {
+                return Ok(0);
+            }
             if caller.data().stream_output {
                 use std::io::Write;
                 if fd == 1 {

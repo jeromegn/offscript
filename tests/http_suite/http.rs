@@ -410,7 +410,7 @@ async fn disconnect_cancels_outbound_work_and_cpu_deadlines_interrupt_loops() {
     );
     server.shutdown().await.unwrap();
 
-    let mut c = config("serve(function () { while (true) {} });");
+    let mut c = config("serve(function () { console.log('worker log'); while (true) {} });");
     c.timeout = Duration::from_millis(100);
     let server = http::start(c).await.unwrap();
     let response = tokio::time::timeout(
@@ -420,7 +420,8 @@ async fn disconnect_cancels_outbound_work_and_cpu_deadlines_interrupt_loops() {
     .await
     .unwrap()
     .unwrap();
-    assert!(response.status().is_server_error());
+    assert_eq!(response.status(), 500);
+    assert_eq!(response.text().await.unwrap(), "Internal Server Error");
     tokio::time::timeout(Duration::from_secs(2), server.shutdown())
         .await
         .unwrap()

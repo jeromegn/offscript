@@ -3,7 +3,17 @@
 use std::cell::Cell;
 use wasmtime::{AsContext, AsContextMut, Store, StoreContext, StoreContextMut};
 
-thread_local! { static EXITING: Cell<bool> = const { Cell::new(false) }; }
+thread_local! {
+    static EXITING: Cell<bool> = const { Cell::new(false) };
+    static DIAGNOSTICS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Opt in only on the CLI guest thread. Both normal and fast process exit
+/// use the same diagnostics. Embedders keep their existing stream behavior.
+#[doc(hidden)]
+pub fn enable_diagnostics() { DIAGNOSTICS.with(|enabled| enabled.set(true)); }
+
+pub(crate) fn diagnostics() -> bool { DIAGNOSTICS.with(Cell::get) }
 
 /// Execute the CLI command, report/flush its result, then exit the process.
 /// This never returns: retained Stores cannot escape into a live embedder.

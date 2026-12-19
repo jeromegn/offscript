@@ -52798,6 +52798,37 @@ pub fn generate_module() -> WatModule {
             });
         }
 
+        // Only the streaming CLI opts in. The guest can still be run by
+        // embedders with an ordinary WASI stdout/stderr pair. The CLI
+        // receives an uncaught value separately from any program output.
+        static mut fs_uncaught_fd: i32 = 0;
+        #[export("offscript.uncaught_fd")]
+        fn fs_set_uncaught_fd(fd: i32) { fs_uncaught_fd = fd; }
+
+        fn fs_script_report_failure(error: anyref) {
+            if fs_uncaught_fd != 0 {
+                // The console inspector reads data descriptors and original
+                // JS frames without invoking .message, .stack or toString.
+                fs_console_values(fs_uncaught_fd, create_arguments_2(new_static_string(data!("Uncaught"), 8), error));
+                return;
+            }
+            let message: anyref = get_property_value(error, data!("message"));
+
+            if !ref_test!(message, null) {
+                let args: JSArgs = create_arguments_2(
+                    new_static_string(data!("error encountered"), 17),
+                    message
+                );
+                log(args);
+            } else {
+                let args: JSArgs = create_arguments_2(
+                    new_static_string(data!("error encountered"), 17),
+                    error
+                );
+                log(args);
+            }
+        }
+
         #[export("wasi:cli/run@0.2.1#run")]
         fn outer_init() -> i32 {
             try {
@@ -52819,21 +52850,7 @@ pub fn generate_module() -> WatModule {
             }
             catch(JSException, error: anyref) {
                 if fs_script_exception_canceled(error) { fs_promise_drain(); return 0; }
-                let message: anyref = get_property_value(error, data!("message"));
-
-                if !ref_test!(message, null) {
-                    let args: JSArgs = create_arguments_2(
-                        new_static_string(data!("error encountered"), 17),
-                        message
-                    );
-                    log(args);
-                } else {
-                    let args: JSArgs = create_arguments_2(
-                        new_static_string(data!("error encountered"), 17),
-                        error
-                    );
-                    log(args);
-                }
+                fs_script_report_failure(error);
                 throw!(JSException, error);
                 return 1;
             }

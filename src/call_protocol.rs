@@ -3817,6 +3817,7 @@ fn host_entry(name: &str) -> bool {
                 | "canonical_abi_free"
                 | "offscript.max_call_depth"
                 | "offscript.microtask_budget"
+                | "offscript.uncaught_fd"
                 | "code_constructor"
                 | "func/fs_string_from_units"
                 | "func/fs_regex_string_length"

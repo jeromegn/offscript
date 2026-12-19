@@ -278,6 +278,12 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("wasi", "node:wasi", include_str!("node_compat/mod_wasi.js")),
 ];
 
+/// Whether Offscript provides a built-in module for this specifier when
+/// Node.js compatibility is enabled.
+pub fn is_builtin(specifier: &str) -> bool {
+    resolve_builtin(specifier).is_some()
+}
+
 /// The canonical `node:` key and ES module source of a built-in module named
 /// by `node:<name>` or a bare `<name>`.
 pub(crate) fn resolve_builtin(specifier: &str) -> Option<(&'static str, &'static str)> {

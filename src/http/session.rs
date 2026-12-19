@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 use wasmtime::{
-    ArrayRef, ArrayRefPre, AsContext, AsContextMut, Global, Memory, Module, RootScope, Rooted,
+    ArrayRef, ArrayRefPre, AsContextMut, Global, Memory, Module, RootScope, Rooted,
     Store, TypedFunc, Val,
 };
 
@@ -474,12 +474,9 @@ impl Session {
         };
         self.metrics.guest_nanoseconds += start.elapsed().as_nanos() as u64;
         self.metrics.dispatches += 1;
-        let size = usize::try_from(result.map_err(|e| {
-            anyhow::anyhow!(
-                "HTTP guest: {e:#}; {}",
-                String::from_utf8_lossy(&scope.as_context().data().stdout)
-            )
-        })?)?;
+        // Keep the typed trap for the worker's diagnostic. Guest logs are
+        // flushed separately, including on failure, and never enter a reply.
+        let size = usize::try_from(result.map_err(anyhow::Error::msg).context("HTTP guest")?)?;
         ensure!(size <= guest::FRAME_CAPACITY, "HTTP output size");
         let count = if let Some(bulk) = &self.bulk {
             usize::try_from(

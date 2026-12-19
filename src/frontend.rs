@@ -100,7 +100,20 @@ pub fn check_with_host_files(
             crate::typescript_version(),
             diagnostics
                 .into_iter()
-                .map(|d| tsrs_compiler::diagnosticwriter::flatten_diagnostic_message(d, "\n"))
+                .map(|d| {
+                    let text = tsrs_compiler::diagnosticwriter::flatten_diagnostic_message(d, "\n");
+                    if let Some(file) = d.file()
+                        && file.file_name() == "/input.ts"
+                        && let Some(pos) = d.pos()
+                    {
+                        // Reuse the checker's line map across diagnostics.
+                        let pos = file.text().floor_char_boundary(pos as usize) as u32;
+                        let (line, column) = tsrs_scanner::get_ecma_line_and_utf16_character_of_position(&*file, pos);
+                        format!("{text} at line {}, col {}", line + 1, column + 1)
+                    } else {
+                        text
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         );
