@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light" data-channel="preview">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Offscript — a JavaScript &amp; TypeScript engine without the JIT</title>
-<meta name="description" content="Offscript compiles TypeScript 7 and ES2025+ JavaScript ahead of time to standard WebAssembly GC: low, predictable memory, fast cold start, real npm packages, and capability-safe Rust embedding.">
+<title>Offscript — JavaScript &amp; TypeScript on WebAssembly GC</title>
+<meta name="description" content="Run JavaScript, check TypeScript and serve HTTP with one executable. Offscript optimizes hot code in the background and can compile your app ahead of time.">
 <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHJ4PSIyMTIiIGZpbGw9IiNmZjc5NDciLz48ZyBmaWxsPSIjMTkxYjFhIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg3MCA3MCkgc2NhbGUoLjg2MykiPjxwYXRoIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTUxMy42MTk4LDM3LjE1NjQgQzQ1NS43ODI2LDM3LjIyOTEgMzk4Ljg0OTgsNDguNTk5NSAzNDQuODkxNSw2OC45ODc2IEMzMTAuNjAyNiw4MS45NDM1IDI3OC42NTg0LDEwMS4yMzA3IDI0OC41OTAzLDEyMS44MzY4IEMxNDguNjE0NywxOTAuMzUyNyA3Mi4yMTE4LDI5Ni45NzQ1IDQzLjczNzMsNDE1LjAzMzkgQzkuMzU0Miw1NTcuNjAyOCA1Mi4wMDY3LDcxMy41NDc1IDE1Mi4wOTI2LDgyMC4wMjM5IEMxNjUuNjMsODM0LjQyNTMgMjA4LjIzMTMsODc4LjcwMzcgMjI3LjI0MTIsODc4LjcwOTEgQzI1Ny45OTU3LDg3OC43MTcxIDI1NC44MTkzLDgzOC44MDUgMjYxLjkwNDIsODE4LjIzMTEgQzI4MC42OTM0LDc2My42NzI1IDMwNy43ODcsNzI5LjgxNyAzNTcuNzQ1MSw3MDAuNDIyIEMzODIuMjU0NSw2ODYuMDAxNyA0MTAuMTQyMSw2NzYuMzQzMyA0MzcuNjEyNSw2NjkuNDcxIEM0NjMuMTY5LDY2My4wNzc4IDQ4OS40MDkzLDY1OC45MTA4IDUxNS4xMDU3LDY1My4wNDUzIEM1MjUuNDUzMiw2NTAuNjg0NSA1MzYuMTk5MSw2NDguMzYxNCA1NDUuNzA5NSw2NDMuNDAzIEM1NjYuMDU5OSw2MzIuNzkxNyA1NzcuNTYyMiw2MTAuOTIwNCA1NzAuODkxOCw1ODguNjIzNyBDNTY1LjgwOTYsNTcxLjY0NjIgNTUzLjAwOTgsNTY2LjUwNzQgNTMzLjg5NzYsNTY2LjUwNzQgTDM2Ni4xOTQ5LDU2Ni41MDc0IEMzMzUuNTA3Nyw1NjYuNTA3NCAzMDkuOTM1MSw1NjguNjY2MyAyODIuMDM5Myw1NTcuNjI5NyBDMjU3LjQ3ODgsNTQ3LjkwNCAyMzcuNDQ4Nyw1MjcuNjc0NyAyMjYuMDY0OSw1MDQuMDUxIEMyMTUuMDMzNiw0ODEuMTU2NyAyMTAuMTM0NCw0NTQuOTAzIDIxMy42NzY5LDQyOS41NTM4IEMyMjQuNjExMywzNTEuMjU1OCAyODYuNTU5LDI4Ny42ODIyIDM1OC43ODQyLDI2MC4wNjM3IEMzODEuOTc5OSwyNTEuMTk0MSA0MDUuNzQ2MywyNDUuOTI4OCA0MzAuMTM0NiwyNDEuNjA4MyBDNDc4Ljg3MzMsMjMyLjk3MjkgNTI2LjI2ODksMjM3LjcyOTQgNTY5LjUwMDEsMjA3LjU1MSBDNTg1LjA3MjUsMTk2LjY4MTIgNTk3Ljk2MTEsMTgwLjcwNTEgNjA3LjUyNTMsMTY0LjQ2NTEgQzYxOS4yMzIyLDE0NC41ODg0IDYzMi4xMDQ2LDk2LjI1ODggNjI2LjU3NTUsNzMuNjY4OCBDNjI0Ljc3NzQsNjYuMzIgNjIwLjU5MTUsNTkuMzkzOCA2MTQuNjkxLDU0LjY1MDggQzU5OS4wMDAyLDQyLjAzOTQgNTM0LjkyMDUsMzcuMTI5NSA1MTMuNjE5OCwzNy4xNTY0IFoiLz48cGF0aCBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik03NjcuNDUzOSwxMTkuNTIxOSBDNzM3LjE2NTEsMTE5LjQxNDIgNzM5LjAwMzcsMTU4Ljg4NDkgNzM0LjUyNDQsMTc5LjQyNjQgQzcyMy4wMTY3LDIzMi4yMTY1IDY4OC40ODU2LDI4Mi43MjY1IDY0NS4xNjI4LDMxNC41OSBDNjE5LjAyNzYsMzMzLjgxMjUgNTg4Ljk5NDUsMzQ4LjY4MjQgNTU4LjIzMiwzNTguOTUxOCBDNTQyLjUzMzEsMzY0LjE5MjggNTI2LjQwMzUsMzY4LjEyMjkgNTEwLjM2LDM3Mi4xMDk2IEM0ODEuNDQ2NywzNzkuMjkxNSA0MzguMzQ3NCwzODQuMzUyMiA0MzMuMjc4Nyw0MjEuMzI0OCBDNDMyLjI4MjcsNDI4LjU5MjggNDMyLjIzMTUsNDM2Ljk1NjQgNDM0LjY3NTcsNDQzLjk3MTQgQzQzOS4yMTE1LDQ1Ni45OTczIDQ0OS40MTYzLDQ2OS42MzAyIDQ4MS40MDY0LDQ2OS42MzAyIEw2NzMuMTQ3NCw0NjkuNjMwMiBDNjg5LjAyOTMsNDY5LjYzMDIgNzAyLjgxNyw0NzAuNTQgNzE3LjM1Myw0NzUuNjg5NiBDNzQxLjM4MzMsNDg0LjIwMzkgNzYxLjk4MTMsNTAyLjIzNjcgNzc1LjA3NzIsNTIzLjg0MTUgQzc5MS41MjQ1LDU1MC45NzgxIDc5NS4yMjg1LDU4Mi4wMjMzIDc5MS4yMjU3LDYxMy4xNjU0IEM3ODcuMTM2OCw2NDUuMDAyIDc2OS4wMjU5LDY3NC42Mzk0IDc0OS4zMTA4LDY5OS4wOTIyIEM2OTYuMjQ4OSw3NjQuODk3MyA2MjEuMzIzNyw3ODQuNzc5NCA1NDAuODQyNiw3OTIuMDMxMiBDNTAxLjAxMzksNzk1LjYxOTUgNDU5LjE1ODIsNzk3LjczMjYgNDI0LjQ3NjMsODE5Ljg5MiBDNDEwLjk2NTgsODI4LjUyNDggNDAwLjAwNDYsODQxLjM3ODQgMzkxLjczMjUsODU0Ljk5MTEgQzM3OC4xMDYzLDg3Ny40MTk3IDM1Ni4yMzc3LDk0My40Mjk0IDM4MC4wMDQxLDk2My42MDc1IEMzOTkuMjU5LDk3OS45NTUyIDQ3OS4yMzY3LDk4Ni44MzAyIDUwNS42ODQyLDk4Ni44NDM3IEM2MTAuNzkzMiw5ODYuODk0OCA3MTEuNDA0LDk1MS4wODUgNzk1LjE4ODEsODg3Ljg5OTEgQzkyMy4zMjU5LDc5MS4yNjY4IDEwMDQuOTM3Niw2MzYuMDg5MyA5OTAuMzEwMSw0NzMuNTE5OSBDOTgwLjcyNDQsMzY2Ljk2MDEgOTMwLjY2MzksMjY3Ljg3MDEgODU5LjE3MzUsMTg5LjU2NjcgQzg0My42MiwxNzIuNTI5OSA3ODkuNDU0NCwxMTkuNjAyNiA3NjcuNDUzOSwxMTkuNTIxOSBaIi8+PC9nPjwvc3ZnPg==">
 <script>
 /* Daylight is the default; a saved choice (this browser only) wins. */
@@ -175,6 +175,11 @@ svg{display:block}
 .gut{padding:0 var(--gutter)}
 
 .label{font:500 11.5px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+/* Switch data-channel to stable only after the public installer is live. */
+html:not([data-channel="stable"]) .stable-only,
+html[data-channel="stable"] .preview-only{display:none}
+.text-link{color:var(--cobalt);text-decoration:underline;text-underline-offset:.18em}
+.text-link:hover{color:var(--ink)}
 .inl{font-size:.875em;background:var(--canvas);border:1px solid var(--hair);padding:.08em .38em;white-space:nowrap}
 
 /* ───────────── Masthead ───────────── */
@@ -214,7 +219,7 @@ svg{display:block}
 .eyebrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
 .eyebrow .sq{width:9px;height:9px;background:var(--vermilion);flex:none}
 .eyebrow .sep{width:18px;height:1px;background:var(--ink-3)}
-h1{font:600 clamp(40px,6.3vw,86px)/.98 var(--display);letter-spacing:-.035em;margin-top:22px;max-width:15ch;text-wrap:balance}
+h1{font:600 clamp(40px,6.3vw,86px)/.98 var(--display);letter-spacing:-.035em;margin-top:22px;max-width:19ch;text-wrap:balance}
 h1 em{font-style:normal;color:var(--cobalt)}
 
 .hero-strip{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
@@ -228,15 +233,14 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .btn.line:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}
 .btn .ar{font-family:var(--mono);font-size:13px}
 
-.install{display:grid;grid-template-rows:1fr 1fr}
-.inst{display:grid;grid-template-columns:92px minmax(0,1fr) auto;align-items:center;gap:16px;padding:22px var(--pad)}
-.inst+.inst{border-top:1px solid var(--hair)}
-.inst-k .label{display:block}
-.inst-k small{display:block;font-size:12.5px;color:var(--ink-3);margin-top:3px}
-/* Long commands wrap at one chosen point; the second line hangs under the first word, clear of the prompt. */
+.install{display:grid;grid-template-columns:minmax(0,1fr)}
+.inst{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px 18px;padding:22px var(--pad)}
+.inst:last-child{border-top:1px solid var(--hair)}
+.inst-k{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;grid-column:1/-1}
+.inst-k small{font-size:13px;color:var(--ink-2)}
 .cmd{display:block;font-size:14px;line-height:1.5;overflow-wrap:anywhere;min-width:0;padding-left:1.6ch;text-indent:-1.6ch}
-.cmd .pr{color:var(--ink-3);user-select:none;margin-right:.6ch}
-.cmd .nb{white-space:nowrap}
+.cmd::before{content:"$ ";color:var(--ink-3);white-space:pre}
+.setup-note{grid-column:1/-1;font-size:13px;color:var(--ink-2);overflow-wrap:anywhere}
 .copy{font:500 12px/1 var(--mono);letter-spacing:.04em;text-transform:uppercase;min-width:74px;padding:9px 10px;background:var(--cell);border:1px solid var(--hair);cursor:pointer;text-align:center}
 .copy:hover{border-color:var(--ink)}
 .copy.ok{background:var(--cobalt);border-color:var(--cobalt);color:var(--on-cobalt)}
@@ -275,22 +279,21 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .way h3{font:600 25px/1.1 var(--display);letter-spacing:-.02em}
 .way-txt p{font-size:15px;color:var(--ink-2);margin-top:10px;max-width:54ch}
 .code{border:1px solid var(--hair);background:var(--canvas);margin-top:auto;min-width:0}
-.code-h{display:flex;justify-content:space-between;gap:12px;padding:7px 12px;border-bottom:1px solid var(--hair);font:11.5px/1.4 var(--mono);color:var(--ink-3)}
+.code-h{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 12px;border-bottom:1px solid var(--hair);font:11.5px/1.4 var(--mono);color:var(--ink-3)}
+.code-h .copy{font-size:11px;min-width:60px;padding:6px}
 .code pre{padding:14px 14px 15px;font-size:12px;line-height:1.65;overflow-x:auto;tab-size:2}
 .code pre+pre{border-top:1px solid var(--hair)}
+.code .sh{white-space:pre-wrap;overflow-wrap:anywhere}
 .c{color:var(--ink-3)}.k{color:var(--cobalt)}.s{color:var(--str)}.pr{color:var(--ink-3);user-select:none}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
-.chips li{font:12px/1.3 var(--mono);border:1px solid var(--hair);padding:4px 8px;color:var(--ink-2);white-space:nowrap}
+.key{display:flex;flex-wrap:wrap;align-items:center;gap:8px 22px;padding:22px var(--pad);background:var(--cell);border-top:1px solid var(--hair);font-size:14px;color:var(--ink-2)}
+.key h3{font:600 19px/1.2 var(--display);color:var(--ink)}
+.key p{flex:1 1 42ch}
+.key .cmd{flex:1 1 32ch;color:var(--ink)}
 
 /* ───────────── Benchmarks ───────────── */
-.key{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 28px;padding:14px var(--pad);background:var(--cell);border-top:1px solid var(--hair)}
-.legend{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:13px;color:var(--ink)}
-.legend li{display:flex;align-items:center;gap:7px}
-.legend small{font-size:12.5px;color:var(--ink-3)}
 .sw{width:10px;height:10px;flex:none;background:var(--neutral-1)}
-.os{background:var(--cobalt)}.jt{background:var(--vermilion)}.nj,.n1{background:var(--neutral-1)}
+.os{background:var(--cobalt)}.jt{background:var(--vermilion)}
 .os.x{background:var(--cobalt-2)}.jt.x{background:var(--vermilion-2)}
-.board{grid-template-columns:repeat(2,minmax(0,1fr))}
 .chart{padding:30px var(--pad) 26px;display:flex;flex-direction:column}
 .chart-h{display:flex;justify-content:space-between;align-items:baseline;gap:6px 16px;flex-wrap:wrap;margin-bottom:24px}
 .chart h3{font:600 22px/1.15 var(--display);letter-spacing:-.015em}
@@ -304,9 +307,8 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .rank .sw{width:7px;height:7px}
 .rows{position:relative;display:grid;gap:var(--rg);--lw:140px;--vp:70px;--bh:14px;--rg:5px}
 .rows::before{content:"";position:absolute;left:var(--lw);top:-3px;bottom:-3px;width:1px;background:var(--ink)}
-.rows.ref::after{content:"";position:absolute;top:-5px;bottom:-5px;left:calc(var(--lw) + (100% - var(--lw) - var(--vp)) / var(--max));border-left:1.5px dashed var(--ink-3);pointer-events:none}
 .r{display:grid;grid-template-columns:var(--lw) minmax(0,1fr);align-items:center;font-size:13px;line-height:1.3;transition:opacity .15s}
-.r .l{color:var(--ink-2);padding-right:10px;white-space:nowrap}
+.r .l{color:var(--ink-2);padding-right:10px}
 .r .l small{font:400 11px/1 var(--mono);color:var(--ink-3);margin-left:1px}
 .r .t{display:flex;align-items:center;gap:8px;padding:2px var(--vp) 2px 0;min-width:0}
 .r .b{flex:none;height:var(--bh);width:calc(var(--v) / var(--max) * 100%);min-width:2px;border-radius:0 2px 2px 0;transform-origin:left center}
@@ -314,20 +316,14 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .r.hl .l{color:var(--ink);font-weight:700}
 .r.hl .l small{color:var(--ink-2);font-weight:400}
 .r.hl .v{font-weight:700;color:var(--cobalt)}
-.chart:has(.r:hover) .r:not(:hover){opacity:.45}
+@media (hover:hover){.chart:has(.r:hover) .r:not(:hover){opacity:.55}}
 .chart-f{margin-top:auto;padding-top:22px;font-size:13px;line-height:1.5;color:var(--ink-3)}
 .chart-f>span{display:block;border-top:1px solid var(--hair);padding-top:13px}
 .chart-f b{color:var(--ink-2);font-weight:600}
 .chart-f code{font-size:.92em;color:var(--ink-2);white-space:nowrap}
-/* Full-width panel: two workloads side by side, each on its own scale. */
-.chart.wide{grid-column:1/-1}
-/* Groups that carry their own unit and direction put them on a second line. */
 .duo .grp-h small{display:block;margin-top:2px}
-.mix .grp-h small{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 16px;margin-top:2px;overflow:hidden}
-.mix .grp-h small .dir{position:relative}
-/* Separator sits in the gap; when the direction wraps to its own line it falls outside and is clipped. */
-.mix .grp-h small .dir::before{content:"·";position:absolute;left:-11px;color:var(--ink-3)}
-.mix .rows{--vp:88px}
+.ssr .r:not(.hl) .b{background:var(--neutral-1)}
+.ssr .rows{--rg:12px;--vp:80px;--bh:17px}
 /* Stacked rows: base + marginal segments on one scale, two-line labels either side. */
 .segkey{flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:8px;font-size:13px;line-height:1.3;color:var(--ink)}
 .segkey li{display:flex;align-items:baseline;gap:8px;min-width:0}
@@ -342,26 +338,12 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .stack .r .v{display:grid;gap:5px;justify-items:start}
 .stack .r .v small{font:400 11px/1 var(--mono);color:var(--ink-3)}
 @media (min-width:1041px){
-  /* Columns line up with the two half-width cards below. */
   .duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--pad)*2 + 1px)}
   .duo .grp+.grp{margin-top:0}
   .stack .rows{--lw:140px}
-  .chart.wide .chart-f>span{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--pad)*2 + 1px)}
-  .chart.wide .chart-f>span>span{text-wrap:pretty}
-  /* The paired HTTP cards share row tracks: headers, groups and notes line up across the pair. */
-  @supports (grid-template-rows:subgrid){
-    .chart.mix{display:grid;grid-row:span 5;grid-template-rows:subgrid;row-gap:0}
-    /* Notes start on the shared track, so their rules line up even when one runs a line longer. */
-    .chart.mix .chart-f{margin-top:0}
-  }
+  .chart-f>span{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--pad)*2 + 1px)}
 }
-@media (min-width:1041px){
-  /* Balance the last row: 18 compact rows beside 10 roomier ones. */
-  .chart.dense .rows{--bh:12px;--rg:3px}
-  .chart.dense .grp+.grp{margin-top:18px}
-  .chart.roomy .rows{--bh:20px;--rg:11px}
-  .chart.roomy .grp+.grp{margin-top:36px}
-}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @keyframes grow{from{transform:scaleX(0)}}
 @media (prefers-reduced-motion:no-preference){.chart.in .b{animation:grow .8s cubic-bezier(.2,.75,.2,1) both}.chart.in .r:nth-child(2) .b{animation-delay:.05s}.chart.in .r:nth-child(3) .b{animation-delay:.1s}.chart.in .r:nth-child(4) .b{animation-delay:.15s}.chart.in .r:nth-child(5) .b{animation-delay:.2s}.chart.in .r:nth-child(6) .b{animation-delay:.25s}}
 #tip{position:fixed;z-index:60;pointer-events:none;background:var(--ink);color:var(--canvas);font:12px/1.4 var(--mono);padding:7px 9px;max-width:280px}
@@ -380,6 +362,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .meter .no{flex:103 0 3px;background:var(--neutral-1)}
 .meter-k{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;margin-top:10px;font:12px/1.4 var(--mono);color:var(--ink-2)}
 .meter-k span{display:flex;align-items:center;gap:7px}
+.works p{font-size:15px;color:var(--ink-2);margin-top:12px}
 .works h3{font:600 25px/1.1 var(--display);letter-spacing:-.02em;margin-top:14px}
 .tagrows{margin-top:22px;border-top:1px solid var(--hair)}
 .tagrow{display:grid;grid-template-columns:112px minmax(0,1fr);gap:14px;align-items:baseline;padding:13px 0;border-bottom:1px solid var(--hair)}
@@ -400,13 +383,14 @@ h1 em{font-style:normal;color:var(--cobalt)}
 @media (max-width:1040px){
   :root{--pad:28px}
   .hero-strip{grid-template-columns:minmax(0,1fr)}
+  .nav a{padding-left:7px;padding-right:7px}
   .pipe{display:block}
   .p-cap{margin-bottom:8px}
   .p-conn{display:block;height:38px;padding:5px 0 5px 22px}
   .p-conn .arr{display:none}
   .p-conn .arr-v{display:block}
   .p-stack li{min-height:0;padding:11px 16px}
-  .board,.eco{grid-template-columns:minmax(0,1fr)}
+  .eco{grid-template-columns:minmax(0,1fr)}
   .sec-head{grid-template-columns:minmax(0,1fr);gap:16px;align-items:start;padding-top:44px;padding-bottom:28px}
   .sec-head .aside{justify-self:start}
 }
@@ -417,41 +401,51 @@ h1 em{font-style:normal;color:var(--cobalt)}
 @media (min-width:800px) and (max-width:1279px){
   .way{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);gap:14px 40px;align-items:start}
   .way-n{grid-column:1/-1}
-  .way .code{grid-column:2;grid-row:2/span 2;margin-top:0}
-  .way .chips{grid-column:1}
+  .way .code{grid-column:2;grid-row:2;margin-top:0}
+}
+@media (max-width:780px){
+  html{scroll-padding-top:120px}
+  .mast-in{flex-wrap:wrap;height:auto;gap:0 12px;padding-top:12px}
+  .brand svg{height:22px}
+  .theme{margin-left:auto}
+  .nav{flex-wrap:wrap;order:3;flex-basis:100%;margin:10px -7px 0;justify-content:space-between;gap:0}
+  .nav a{font-size:13px;padding:8px 7px}
+  .nav a.ext::after{display:none}
 }
 @media (max-width:640px){
   :root{--gutter:0px;--pad:20px}
   .frame{border-left:0;border-right:0}
   .sec::before,.sec::after{display:none}
-  .mast-in{flex-wrap:wrap;height:auto;gap:0 12px;padding-top:12px}
-  .brand svg{height:22px}
-  .theme{margin-left:auto}
-  .nav{order:3;flex-basis:100%;margin:10px -9px 0;justify-content:space-between;gap:0}
-  .nav a{font-size:13px;padding:8px 9px}
-  .nav a.ext::after{display:none}
   .hero-head{padding-top:44px;padding-bottom:40px}
   .lede{padding-top:28px;padding-bottom:28px}
   .lede p{font-size:17px}
-  .inst{grid-template-columns:minmax(0,1fr) auto;gap:10px 12px;padding-top:18px;padding-bottom:18px}
-  /* Scale the command so its two chosen lines hold down to 370px. */
-  .inst .cmd{grid-column:1/-1;grid-row:2;font-size:clamp(11px,calc((100vw - 40px) / 30),13px)}
+  .inst{gap:10px 12px;padding-top:18px;padding-bottom:18px}
+  .inst-k{grid-column:1}
+  .key .cmd{order:1;flex-basis:100%;font-size:13px}
+  .key .label{order:2}
+  .key .copy{margin-left:auto}
+  .cmd{grid-column:1/-1;grid-row:2;font-size:13px}
+  .inst .copy{grid-column:2;grid-row:1}
   .pipeline{padding-top:28px;padding-bottom:30px}
   .way{display:flex;padding:28px var(--pad) 30px}
   .way .code{margin-top:4px}
-  .code pre{padding:12px}
+  .code pre{padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
   .chart{padding-top:26px}
+  .ssr .rows{--lw:106px}
+  .stack .rows{--lw:105px;--vp:93px}
+  .stack .r .l small{overflow-wrap:anywhere}
+  .r .v{font-size:11.5px}
   .grp-h{gap:10px}
   .eyebrow .sep{display:none}
   .tagrow{grid-template-columns:minmax(0,1fr);gap:8px}
   .eco>*{padding-top:30px;padding-bottom:32px}
 }
-@media (max-width:369px){
-  .cmd .nb{white-space:normal}
-}
 @media (max-width:380px){
-  .nav{margin-left:-6px;margin-right:-6px;flex-wrap:wrap;justify-content:flex-start}
+  .nav{margin-left:-6px;margin-right:-6px}
+  .nav a[href="#rust"]{display:none}
+  .dir{white-space:normal}
   .nav a{font-size:12.5px;padding:8px 6px}
+  .eyebrow{font-size:10px}
 }
 </style>
 </head>
@@ -462,11 +456,13 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <div class="frame mast-in">
     <a class="brand" href="#top" aria-label="Offscript home"><svg role="img" aria-label="Offscript" viewBox="-0 -0 3722.3783 820.5238"><g id="wm"><path fill-rule="evenodd" d="M307.638,84.9165 C274.5369,84.9582 241.9533,91.4656 211.0724,103.1341 C191.4482,110.549 173.166,121.5873 155.9577,133.3803 C98.7402,172.5932 55.0137,233.6143 38.7174,301.1814 C19.0395,382.7758 43.4501,472.0252 100.7306,532.9631 C108.4782,541.2054 132.8595,566.5465 143.7392,566.5496 C161.3406,566.554 159.5226,543.7117 163.5773,531.937 C174.3308,500.7124 189.8369,481.3363 218.4285,464.5133 C232.4558,456.2604 248.4163,450.7327 264.1378,446.7994 C278.7644,443.1406 293.782,440.7556 308.4884,437.3989 C314.4103,436.0476 320.5604,434.7181 326.0035,431.8804 C337.6503,425.8075 344.2331,413.29 340.4157,400.5293 C337.5068,390.813 330.1814,387.8718 319.2432,387.8718 L223.2644,387.8718 C205.7019,387.8718 191.066,389.1075 175.101,382.7909 C161.0448,377.225 149.5814,365.6474 143.066,352.1271 C136.7526,339.0245 133.949,323.9989 135.9762,309.4914 C142.2342,264.6803 177.6879,228.2961 219.0233,212.4896 C232.2986,207.4136 245.9003,204.4001 259.8581,201.9274 C287.752,196.9852 314.8771,199.7076 339.619,182.4361 C348.5313,176.2152 355.9077,167.0716 361.3815,157.7771 C368.0816,146.4014 375.4487,118.7417 372.2842,105.8132 C371.255,101.6074 368.8593,97.6435 365.4826,94.929 C356.5025,87.7112 319.8287,84.901 307.638,84.9165 Z"></path><path fill-rule="evenodd" d="M452.9109,132.0555 C435.5761,131.994 436.6284,154.5834 434.0649,166.34 C427.479,196.5524 407.7162,225.4598 382.9221,243.6959 C367.9642,254.6974 350.7759,263.2076 333.17,269.0848 C324.1854,272.0842 314.9542,274.3336 305.7721,276.6153 C289.2247,280.7255 264.5585,283.6219 261.6576,304.7817 C261.0876,308.9414 261.0583,313.7281 262.457,317.7426 C265.0529,325.1978 270.8933,332.4276 289.2017,332.4276 L398.938,332.4276 C408.0275,332.4276 415.9182,332.9484 424.2375,335.8955 C437.9903,340.7682 449.7788,351.0889 457.2739,363.4537 C466.6867,378.9842 468.8068,396.7518 466.5158,414.5748 C464.1755,432.7955 453.8105,449.7574 442.5273,463.752 C412.1593,501.4135 369.2783,512.7923 323.2181,516.9423 C300.4233,518.996 276.4688,520.2055 256.6197,532.8878 C248.8876,537.8283 242.6144,545.1847 237.88,552.9753 C230.0815,565.8117 217.5657,603.5898 231.1678,615.1382 C242.1875,624.4943 287.9602,628.429 303.0962,628.4365 C363.2518,628.4658 420.8329,607.9713 468.7838,571.809 C542.1187,516.5051 588.8264,427.6946 580.4548,334.6536 C574.9687,273.668 546.3183,216.9575 505.4033,172.1432 C496.5019,162.3929 465.502,132.1016 452.9109,132.0555 Z"></path><path fill-rule="evenodd" d="M2977.588,788.027 C2972.8532,787.0638 2969.8912,785.2522 2968.4292,782.4254 C2965.4372,776.6394 2965.864,247.3962 2968.8648,242.5706 C2972.38,236.9182 2974.0724,236.6558 3011.088,236.0222 C3078.4308,234.8694 3076.2812,234.093 3077.2156,259.899 C3077.5608,269.4322 3077.8984,277.3446 3077.9656,277.4822 C3078.8356,279.2606 3083.8896,276.183 3091.9256,268.9822 C3186.7192,184.039 3345.5136,226.2238 3393.4772,349.0914 C3417.1284,409.6782 3419.23,467.325 3399.8624,524.2322 C3354.0844,658.7414 3192.998,711.027 3091.3596,624.3662 C3075.6912,611.0066 3077.088,603.6406 3077.088,699.6194 C3077.088,784.2506 3077.1476,783.1526 3072.3876,786.2714 C3070.112,787.7626 2984.1172,789.355 2977.588,788.027 Z M3204.25,562.311 C3295.372,544.6626 3329.7044,427.9198 3263.75,359.989 C3203.156,297.579 3098.238,330.4622 3077.9184,418.2322 C3059.0344,499.8002 3126.9692,577.2786 3204.25,562.311 Z M1021.588,672.0878 C1019.938,671.8986 1013.638,671.2622 1007.588,670.6746 C885.4916,658.8098 771.3828,554.7234 745.09,431.2322 C743.9192,425.7322 742.0996,417.1822 741.0468,412.2322 C728.9188,355.2138 736.09,288.3282 760.3452,232.2322 C862.5156,-4.0598 1176.5584,-27.255 1309.6132,191.663 C1352.89,262.8678 1365.316,352.9342 1343.512,437.3718 C1339.68,452.2118 1334.6712,466.2026 1327.0944,483.2322 C1314.1636,512.2958 1306.168,526.3002 1291.982,544.7322 C1289.2304,548.307 1284.5228,554.423 1281.5204,558.323 C1246.514,603.7962 1178.472,648.0806 1121.1064,662.7274 C1089.8708,670.7026 1045.6984,674.8574 1021.588,672.0878 Z M1058.088,549.7462 C1153.6008,541.8202 1228.3712,459.7726 1230.7928,360.2322 C1234.376,212.9506 1087.1832,117.9562 957.6872,183.9774 C931.968,197.0898 909.3776,217.6594 890.9632,244.7322 C801.0908,376.8642 902.8744,562.6262 1058.088,549.7462 Z M3576.088,665.7122 C3505.8828,657.4642 3463.5996,618.2914 3454,552.6046 C3452.0768,539.4462 3451.9588,533.419 3451.7784,439.2554 C3451.5532,321.651 3454.4064,336.4426 3431.8036,335.6982 C3405.1604,334.8214 3407.1344,338.6978 3407.1248,287.2322 C3407.1152,234.0994 3405.4216,237.5226 3432.1112,236.7322 C3454.0864,236.0814 3451.4964,243.381 3452.088,180.433 C3452.7396,111.0994 3444.768,119.4738 3510.248,119.3354 C3574.4596,119.1994 3567.0036,111.129 3566.984,180.7466 C3566.9764,208.5294 3567.2612,232.0202 3567.6172,232.9482 C3569.0416,236.6602 3573.4416,236.9218 3628.5416,236.5714 C3698.0072,236.1298 3690.0528,229.7362 3690.0732,286.0318 C3690.0936,342.273 3698.5148,335.7558 3625.4716,336.0266 C3573.328,336.2198 3569.8464,336.3422 3568.614,338.0274 C3564.954,343.0326 3565.084,519.6674 3568.7556,530.4802 C3578.6576,559.6418 3610.932,571.0542 3659.2672,562.485 C3683.7632,558.1422 3685.3592,559.7634 3686.5716,590.2322 C3686.922,599.0322 3687.8556,612.5322 3688.6464,620.2322 C3691.5912,648.909 3690.5896,657.2526 3683.7636,660.9058 C3676.6,664.7398 3597.7636,668.2586 3576.088,665.7122 Z M2391.588,664.6398 C2249.3012,655.6954 2154.8164,535.2646 2182.1844,397.7322 C2208.3752,266.1138 2328.9632,200.7174 2485.536,233.2206 C2515.9272,239.5294 2514.7996,236.7278 2505.6132,283.1058 C2494.128,341.0898 2495.0788,339.6914 2470.8596,334.2246 C2366.38,310.6394 2289.9704,357.1482 2290.1264,444.2322 C2290.282,530.9118 2363.4284,580.2478 2459.088,558.1938 C2496.4376,549.583 2494.8936,548.4042 2502.5164,591.3582 C2503.8704,598.989 2506.3532,611.8522 2508.0332,619.9434 C2511.708,637.6414 2511.9732,645.337 2509.0368,649.0702 C2502.0376,657.9682 2432.3712,667.2034 2391.588,664.6398 Z M1403.476,653.7662 C1396.5316,650.9134 1397.088,664.8546 1397.088,493.7522 C1397.088,315.1014 1398.884,336.2818 1383.726,336.157 C1360.8096,335.9682 1362.0876,338.8966 1362.0896,286.5822 C1362.0916,233.6154 1362.3824,232.7394 1379.986,232.7266 C1397.5744,232.7138 1397.088,233.747 1397.088,196.3874 C1397.088,83.9966 1444.8072,35.6394 1555.588,35.7678 C1601.1468,35.8206 1598.5496,32.723 1598.706,87.1886 C1598.872,145.1418 1601.0416,141.2234 1568.7716,141.2514 C1521.9112,141.2926 1511.088,153.3978 1511.088,205.7678 C1511.088,235.7034 1502.7192,232.4562 1578.6468,231.9822 C1629.1048,231.6674 1622.46,238.3734 1623.1528,187.0638 C1623.8512,135.3366 1625.9564,124.5474 1641.6568,92.2322 C1661.8716,50.6242 1707.6132,29.9534 1774.588,32.1598 C1841.68,34.3702 1834.588,27.813 1834.588,87.6334 C1834.588,145.7306 1837.4472,141.213 1801.3388,140.165 C1747.9112,138.6138 1735.3996,151.0442 1736.2316,204.8482 C1736.6936,234.7282 1731.2024,231.237 1779.0332,232.0618 C1831.3992,232.9646 1826.0056,227.0994 1826.1972,283.3518 C1826.394,341.0434 1831.0372,335.7234 1780.4872,335.7286 C1743.748,335.7322 1739.1016,336.1446 1737.418,339.5522 C1736.9616,340.4762 1736.3632,410.4566 1736.088,495.0642 C1735.588,648.8966 1735.588,648.8966 1732.3224,651.8142 C1728.8036,654.9582 1637.6324,656.561 1629.216,653.627 C1623.2668,651.553 1623.6292,661.0354 1623.088,493.4014 C1622.5928,340.0682 1622.5688,338.5566 1620.59,337.1098 C1618.334,335.4606 1517.2244,335.427 1513.876,337.0746 C1510.8488,338.5642 1510.822,339.977 1510.924,492.1866 C1511.0288,648.7478 1511.0624,647.5282 1506.5192,651.7974 C1503.8152,654.3386 1409.2668,656.145 1403.476,653.7662 Z M1842.4688,652.8394 C1837.2944,649.6566 1837.0832,647.8086 1837.1444,606.333 C1837.2052,565.3186 1837.4612,562.9962 1842.3196,559.3942 C1845.014,557.3966 1846.3696,557.3666 1941.3196,557.1778 C2037.3356,556.987 2037.6028,556.981 2043.2352,554.8258 C2071.1652,544.1402 2070.4108,502.4542 2042.1144,492.8986 C2036.1492,490.8842 2033.7332,490.7302 2007.644,490.703 C1900.8452,490.5918 1851.1752,461.4706 1836.9044,390.599 C1821.0556,311.8918 1866.5768,243.3566 1941.088,233.7438 C1965.0196,230.6562 2139.8576,233.0398 2143.3192,236.5006 C2147.1676,240.3482 2149.1644,315.8162 2145.6,322.709 C2142.0164,329.6386 2148.2476,329.1778 2050.6328,329.7322 C1962.588,330.2322 1962.588,330.2322 1957.4684,332.933 C1937.9412,343.2342 1937.164,374.0778 1956.1868,383.7826 C1961.7508,386.6214 1970.8188,387.541 1999.6168,388.1874 C2053.7856,389.403 2073.8884,392.5482 2100.588,403.9842 C2153.3084,426.5658 2181.5632,480.421 2172.154,540.3938 C2162.7544,600.3038 2131.7264,636.5126 2076.588,651.915 C2064.7948,655.2094 1847.7152,656.0662 1842.4688,652.8394 Z M2540.8632,653.1734 C2539.3644,652.3602 2537.6208,650.7274 2536.988,649.545 C2535.5828,646.9194 2535.6312,248.0638 2537.0372,244.3662 C2540.246,235.9258 2545.2408,235.2466 2598.7032,235.9806 C2648.5352,236.6646 2645.958,235.5926 2646.1832,255.7322 C2646.5996,293.0014 2646.9828,293.6198 2659.9496,277.953 C2674.3068,260.607 2697.3176,243.541 2714.7596,237.3038 C2730.9916,231.4994 2748.4648,228.5974 2768.556,228.369 C2792.074,228.1018 2790.4988,224.3154 2790.9324,282.1498 C2791.4476,350.8866 2794.3716,344.9742 2759.4216,345.8658 C2727.1992,346.6882 2715.9148,348.927 2698.588,357.9338 C2673.4744,370.9882 2658.928,389.9866 2650.8852,420.2358 C2647.6956,432.2322 2647.6956,432.2322 2647.1176,538.7322 C2646.472,657.6998 2646.966,650.2138 2639.5536,653.311 C2634.42,655.4558 2544.8392,655.331 2540.8632,653.1734 Z M2828.588,653.8014 C2822.0024,651.0586 2822.588,671.2722 2822.588,446.7002 C2822.588,219.9602 2821.8548,241.6374 2829.6548,237.819 C2835.008,235.1982 2921.3768,234.8818 2927.2088,237.4614 C2935.844,241.281 2935.0884,222.5378 2935.0844,432.8834 C2935.08,643.921 2935.0292,646.647 2931.0076,651.149 C2928.2812,654.201 2835.3268,656.6078 2828.588,653.8014 Z M2866.588,187.1922 C2823.1864,179.267 2798.6536,129.1382 2818.7396,89.423 C2847.826,31.9122 2929.306,41.2382 2943.5136,103.7042 C2954.076,150.145 2912.2572,195.5318 2866.588,187.1922 Z"></path></g></svg></a>
     <nav class="nav" aria-label="Primary">
-      <a href="#overview">Overview</a>
+      <a href="#use">Quickstart</a>
       <a href="#benchmarks">Benchmarks</a>
       <a href="#rust">Rust SDK</a>
-      <a class="ext" href="https://github.com/jeromegn/offscript#documentation">Docs</a>
-      <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
+      <a class="preview-only" href="../README.md">Docs</a>
+      <a class="preview-only" href="#ecosystem">Packages</a>
+      <a class="ext stable-only" href="https://github.com/jeromegn/offscript#documentation">Docs</a>
+      <a class="ext stable-only" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
     <button class="theme" id="theme" type="button" aria-pressed="false" aria-label="Switch to dark theme">
       <svg class="sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" aria-hidden="true"><circle cx="8" cy="8" r="2.9"/><path d="M8 1v1.8M8 13.2V15M1 8h1.8M13.2 8H15M3.05 3.05l1.3 1.3M11.65 11.65l1.3 1.3M3.05 12.95l1.3-1.3M11.65 4.35l1.3-1.3"/></svg>
@@ -481,44 +477,52 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <!-- ═════════ Hero ═════════ -->
   <section class="sec hero" id="overview">
     <div class="hero-head">
-      <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript 0.1<span class="sep" aria-hidden="true"></span>Open source · MIT / Apache-2.0</p>
-      <h1>A JavaScript &amp; TypeScript engine <em>without the JIT.</em></h1>
+      <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript <span class="preview-only">Developer preview</span><span class="sep" aria-hidden="true"></span>MIT / Apache-2.0</p>
+      <h1>JavaScript &amp; TypeScript on <em>WebAssembly GC.</em></h1>
     </div>
 
     <div class="grid hero-strip">
       <div class="lede">
-        <p>Offscript compiles <b>full ES2025+ and TypeScript&nbsp;7</b> ahead of time to standard WebAssembly GC, using your types as optimization hints. You get low, predictable memory, fast cold start, real npm packages, and capability-safe Rust embedding.</p>
+        <p><b>Run scripts and serve HTTP with one executable.</b> Offscript checks TypeScript and optimizes frequently used JavaScript functions while your app runs. The CLI includes its own Wasm runtime and runs entirely in user space.</p>
         <div class="cta">
-          <a class="btn solid" href="https://github.com/jeromegn/offscript#documentation">Read the docs <span class="ar" aria-hidden="true">→</span></a>
-          <a class="btn line" href="#benchmarks">See the benchmarks</a>
+          <a class="btn solid" href="#use">Try it in a terminal <span class="ar" aria-hidden="true">→</span></a>
+          <a class="btn line" href="#benchmarks">See benchmarks</a>
         </div>
       </div>
-      <div class="install" aria-label="Install">
-        <div class="inst">
-          <div class="inst-k"><span class="label">CLI</span><small>macOS · Linux</small></div>
-          <code class="cmd" id="cmd-cli"><span class="pr">$</span>curl -fsSL https://raw.githubusercontent.com/<wbr><span class="nb">jeromegn/offscript/main/scripts/install.sh | sh</span></code>
-          <button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/jeromegn/offscript/main/scripts/install.sh | sh" data-target="cmd-cli" aria-label="Copy the CLI install command">Copy</button>
+      <div class="install" id="install" role="region" aria-label="Install Offscript">
+        <div class="inst preview-only">
+          <div class="inst-k"><span class="label">Local install</span><small>Before the first public release</small></div>
+          <code class="cmd" id="cmd-local">sh ./install.sh --from ./offscript-*.tar.gz</code>
+          <button class="copy" type="button" data-target="cmd-local" aria-label="Copy the local install command">Copy</button>
+          <p class="setup-note">Keep install.sh, one archive for <a class="text-link" href="../README.md#platform-support">your platform</a> and its .sha256 file together. You can also <a class="text-link" href="../README.md#build-from-source">build from a checkout</a>.</p>
+        </div>
+        <div class="inst stable-only">
+          <div class="inst-k"><span class="label">Install</span><small>Linux x86-64 or ARM64 · macOS on Apple silicon</small></div>
+          <code class="cmd" id="cmd-install">curl -fsSL https://github.com/jeromegn/offscript/releases/latest/download/install.sh | sh</code>
+          <button class="copy" type="button" data-target="cmd-install" aria-label="Copy the installer command">Copy</button>
+          <p class="setup-note">Linux requires glibc 2.35 or newer. The embedded x86-64 runtime targets x86-64-v2. <a class="text-link" href="https://github.com/jeromegn/offscript#install">Installation guide</a></p>
         </div>
         <div class="inst">
-          <div class="inst-k"><span class="label">Rust</span><small>GitHub</small></div>
-          <code class="cmd" id="cmd-rust"><span class="pr">$</span>cargo add --git <span class="nb">https://github.com/jeromegn/offscript offscript</span></code>
-          <button class="copy" type="button" data-copy="cargo add --git https://github.com/jeromegn/offscript offscript" data-target="cmd-rust" aria-label="Copy the cargo add command">Copy</button>
+          <div class="inst-k"><span class="label">Verify</span><small>Check the installed version</small></div>
+          <code class="cmd" id="cmd-version">offscript --version</code>
+          <button class="copy" type="button" data-target="cmd-version" aria-label="Copy the version check">Copy</button>
+          <p class="setup-note">If your shell can’t find Offscript, run <code>export PATH="$HOME/.local/bin:$PATH"</code> in this terminal. <span class="stable-only">Use <code>offscript upgrade</code> to update a direct install.</span></p>
         </div>
       </div>
     </div>
 
     <figure class="pipeline" aria-labelledby="pipe-title">
       <div class="pipe-top">
-        <h2 id="pipe-title">One pipeline, from source to shipped</h2>
-        <span class="label">Compiled once · no warm-up</span>
+        <h2 id="pipe-title">How Offscript runs your code</h2>
+        <span class="label">Automatic tiering · Optional precompilation</span>
       </div>
 
       <div class="pipe">
         <div class="p-cap c1 label">Source</div>
         <ul class="p-box p-stack c1">
-          <li>TypeScript 7</li>
-          <li>ES2025+ JavaScript</li>
-          <li>node_modules</li>
+          <li>JavaScript<span>Scripts and ES modules</span></li>
+          <li>TypeScript<span>Checked with TypeScript 7</span></li>
+          <li>npm packages<span>From node_modules</span></li>
         </ul>
 
         <div class="p-conn c2" aria-hidden="true">
@@ -528,10 +532,10 @@ h1 em{font-style:normal;color:var(--cobalt)}
           <svg class="arr-v" width="12" height="28" viewBox="0 0 12 28"><path d="M6 0v22" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 20 6 27l4.5-7z" fill="currentColor"/></svg>
         </div>
 
-        <div class="p-cap c3 label">Compile ahead of time</div>
+        <div class="p-cap c3 label">Start</div>
         <div class="p-box p-node primary c3">
-          <strong>Offscript AOT compiler</strong>
-          <span>Types become optimization hints, automatically.</span>
+          <strong>Tier 0 interpreter</strong>
+          <span>Eligible JavaScript starts as bytecode. Offscript tracks which functions run most often.</span>
         </div>
 
         <div class="p-conn one c4" aria-hidden="true">
@@ -539,10 +543,10 @@ h1 em{font-style:normal;color:var(--cobalt)}
           <svg class="arr-v" width="12" height="28" viewBox="0 0 12 28"><path d="M6 0v22" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 20 6 27l4.5-7z" fill="currentColor"/></svg>
         </div>
 
-        <div class="p-cap c5 label">Target</div>
+        <div class="p-cap c5 label">Optimize</div>
         <div class="p-box p-node c5">
-          <strong>Wasm GC</strong>
-          <span>Standard WebAssembly GC.</span>
+          <strong>Native code</strong>
+          <span>The JIT compiles hot functions through Wasm GC and Cranelift in the background.</span>
         </div>
 
         <div class="p-conn c6" aria-hidden="true">
@@ -552,85 +556,85 @@ h1 em{font-style:normal;color:var(--cobalt)}
           <svg class="arr-v" width="12" height="28" viewBox="0 0 12 28"><path d="M6 0v22" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 20 6 27l4.5-7z" fill="currentColor"/></svg>
         </div>
 
-        <div class="p-cap c7 label">Ship as</div>
+        <div class="p-cap c7 label">Run</div>
         <ul class="p-box p-stack c7">
-          <li>Single-file native binary<span>offscript compile</span></li>
-          <li>Multi-worker HTTP server<span>offscript serve</span></li>
-          <li>Rust host or browser / V8<span>offscript::embedding · --wasm</span></li>
+          <li>Scripts<span>offscript run app.js</span></li>
+          <li>ES modules<span>offscript run app.mjs</span></li>
+          <li>HTTP workers<span>offscript serve server.mjs</span></li>
         </ul>
       </div>
 
-      <figcaption class="pipe-note"><span><b>One engine for everything.</b> <code class="inl">offscript compile</code> builds a standalone native executable by default; <code class="inl">--wasm</code> emits a Wasm GC module that also runs on V8 in browsers and Node.js.</span></figcaption>
+      <figcaption class="pipe-note"><span><b>While your app runs, hot functions can switch to native code without a restart.</b> Some inputs, including checked TypeScript scripts, need compilation up front. Use <code class="inl">offscript compile</code> to build an executable ahead of time, or add <code class="inl">--wasm</code> to emit a module for an Offscript-compatible host.</span></figcaption>
     </figure>
   </section>
 
-  <!-- ═════════ Three ways ═════════ -->
+  <!-- ═════════ Quickstart ═════════ -->
   <section class="sec" id="use">
     <div class="sec-head">
-      <div><span class="label">Use it</span><h2>Three ways to use Offscript</h2></div>
-      <p class="aside">Same compiler, same runtime. Pick the shape that fits what you are shipping.</p>
+      <div><span class="label">Quickstart</span><h2>Your first five minutes</h2></div>
+      <p class="aside">Start in an empty directory with the CLI on your PATH. These examples use only built-in APIs. Run only code you trust.</p>
+    </div>
+    <div class="key">
+      <h3>Try JavaScript</h3>
+      <code class="cmd" id="cmd-eval">offscript -e 'console.log(6 * 7)'</code>
+      <span class="label">Output 42</span>
+      <button class="copy" type="button" data-target="cmd-eval" aria-label="Copy JavaScript command">Copy</button>
     </div>
     <div class="grid ways">
 
       <article class="way">
-        <div class="way-n"><b>01</b><code>offscript compile</code></div>
+        <div class="way-n"><b>01</b><code>offscript run</code></div>
         <div class="way-txt">
-          <h3>Single-binary CLI</h3>
-          <p>Compile a <code class="inl">.ts</code> entry point and its <code class="inl">node_modules</code> into one self-contained executable, or just run the file.</p>
+          <h3>Run TypeScript</h3>
+          <p>Save this as <code class="inl">app.ts</code>. Offscript checks the types, runs the script and prints <b>Hello, Offscript!</b> You can also run <code class="inl">offscript app.ts</code>.</p>
         </div>
         <div class="code">
-          <div class="code-h"><span>terminal</span><span>sh</span></div>
-<pre><span class="c"># run TypeScript directly</span>
-<span class="pr">$ </span>offscript run app.ts
-
-<span class="c"># app + node_modules → one executable</span>
-<span class="pr">$ </span>offscript compile <span class="k">--node</span> cli.ts -o ./cli
-<span class="pr">$ </span>./cli --version</pre>
+          <div class="code-h"><span>app.ts</span><button class="copy" type="button" data-target="app-ts" aria-label="Copy app.ts">Copy</button></div>
+<pre id="app-ts"><span class="k">const</span> greet = (name: <span class="k">string</span>) =&gt;
+  <span class="s">`Hello, ${name}!`</span>;
+console.log(greet(<span class="s">"Offscript"</span>));</pre>
+<pre class="sh"><span class="pr">$ </span>offscript run app.ts</pre>
         </div>
       </article>
 
       <article class="way">
         <div class="way-n"><b>02</b><code>offscript serve</code></div>
         <div class="way-txt">
-          <h3>Low-memory HTTP &amp; Node</h3>
-          <p>Serve Web <code class="inl">fetch</code> handlers, Hono, Express or React&nbsp;19 SSR across multi-threaded workers. <code class="inl">--node</code> adds 46 <code class="inl">node:*</code> built-ins.</p>
+          <h3>Serve HTTP</h3>
+          <p>Save this as <code class="inl">server.mjs</code> and start the server. Run curl in a second terminal to see the greeting. Press Ctrl+C to stop the server.</p>
         </div>
         <div class="code">
-          <div class="code-h"><span>api.ts</span><span>ts</span></div>
-<pre><span class="k">import</span> { Hono } <span class="k">from</span> <span class="s">"hono"</span>;
-
-<span class="k">const</span> app = <span class="k">new</span> Hono();
-app.get(<span class="s">"/"</span>, (c) =&gt; c.json({ ok: <span class="k">true</span> }));
-
-<span class="k">export default</span> app;</pre>
-<pre><span class="pr">$ </span>offscript serve api.ts <span class="k">--workers</span> 4</pre>
+          <div class="code-h"><span>server.mjs</span><button class="copy" type="button" data-target="server-mjs" aria-label="Copy server.mjs">Copy</button></div>
+<pre id="server-mjs"><span class="k">export default</span> {
+  fetch() {
+    <span class="k">return new</span> Response(<span class="s">"Hello, Offscript!"</span>);
+  }
+};</pre>
+<pre class="sh"><span class="pr">$ </span>offscript serve server.mjs
+<span class="pr">$ </span>curl http://127.0.0.1:8000/</pre>
         </div>
       </article>
 
-      <article class="way" id="rust">
-        <div class="way-n"><b>03</b><code>offscript::embedding</code></div>
+      <article class="way">
+        <div class="way-n"><b>03</b><code>offscript compile</code></div>
         <div class="way-txt">
-          <h3>Embed in Rust</h3>
-          <p>Isolate untrusted scripts and plugins per tenant. Every I/O hook is denied until you grant it, and there are zero C++ dependencies.</p>
+          <h3>Build an executable</h3>
+          <p>Compile the first script for your machine. The executable includes the runtime, so it can run independently of the CLI and the original source file.</p>
         </div>
-        <ul class="chips" aria-label="Embedding controls">
-          <li>embedding::Host</li>
-          <li>StdFs::rooted("/jail")</li>
-          <li>HttpFetch</li>
-          <li>memory caps</li>
-          <li>CPU budgets</li>
-        </ul>
         <div class="code">
-          <div class="code-h"><span>main.rs</span><span>rust</span></div>
-<pre><span class="k">use</span> offscript::RunOptions;
-
-<span class="k">let mut</span> limits = RunOptions::default();
-limits.fuel = Some(<span class="s">5_000_000</span>); <span class="c">// CPU budget</span>
-<span class="k">let</span> js = offscript::compile_javascript(src)?;
-offscript::run_program(&amp;js.wasm, limits)?;</pre>
+          <div class="code-h"><span>terminal</span><button class="copy" type="button" data-target="build-app" aria-label="Copy build and run commands">Copy</button></div>
+<pre class="sh" id="build-app">offscript compile app.ts -o ./hello &amp;&amp;
+  ./hello</pre>
+<pre class="sh"><span class="c"># Expected output</span>
+Hello, Offscript!</pre>
         </div>
       </article>
-
+    </div>
+    <div class="key" id="rust">
+      <h3>Embedding in Rust</h3>
+      <p>Use <code class="inl">offscript::embedding</code> to supply I/O hooks and set resource limits in your own host.</p>
+      <a class="text-link preview-only" href="../README.md#embedding-in-rust">Rust guide ↗</a>
+      <a class="text-link stable-only" href="https://github.com/jeromegn/offscript#embedding-in-rust">Rust guide ↗</a>
     </div>
   </section>
 
@@ -638,28 +642,47 @@ offscript::run_program(&amp;js.wasm, limits)?;</pre>
   <section class="sec" id="benchmarks">
     <div class="sec-head">
       <div><span class="label">Measured</span><h2>Benchmarks</h2></div>
-      <p class="aside">One machine for every run: AMD Ryzen 9 7950X, Linux x86_64. Each chart shows the whole field, including the places where Offscript trails.</p>
+      <p class="aside">These measurements use a Ryzen 9 7950X running Linux x86-64. Your application, hardware and traffic will affect results.</p>
     </div>
 
-    <div class="key">
-      <ul class="legend" aria-label="Series">
-        <li><i class="sw os"></i>Offscript</li>
-        <li><i class="sw jt"></i>Runtime JIT <small>Node.js, Deno, Bun</small></li>
-        <li><i class="sw nj"></i>Non-JIT / AOT <small>Node --jitless, Hermes, QuickJS</small></li>
-      </ul>
-      <span class="label">Rows sorted best to worst</span>
-    </div>
-
-    <div class="grid board">
-
-      <!-- A · Multi-tenant sandbox density (full width, stacked bars) -->
-      <article class="chart wide stack">
+    <div class="grid">
+      <article class="chart ssr">
         <div class="chart-h">
-          <h3>Multi-tenant sandbox density</h3><span class="dir">↓ lower is better</span>
-          <p>Total process RSS holding 100 live, warm, isolated JS tenants in one host process, MiB · stacked: <b>base (1 tenant)</b> + <b>+99 extra tenants</b></p>
+          <h3>Server-side rendering in user space</h3><span class="dir">Offscript 160d5a303</span>
+          <p>Hono, Zod and Preact · 12 products · 3,489 bytes of HTML · 4 workers · 128 concurrent clients</p>
+        </div>
+        <div class="duo">
+          <div class="grp">
+            <div class="grp-h"><span>Time to first response <small>Fresh Offscript cache · lower is better</small></span></div>
+            <div class="rows" style="--max:4600">
+              <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:79.6"></i><span class="v">79.6 ms</span></span></div>
+              <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4453.6"></i><span class="v">4,453.6 ms</span></span></div>
+              <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:2981.2"></i><span class="v">2,981.2 ms</span></span></div>
+            </div>
+          </div>
+          <div class="grp">
+            <div class="grp-h"><span>Requests per second <small>After five seconds of traffic · higher is better</small></span></div>
+            <div class="rows" style="--max:70000">
+              <div class="r hl" data-d="Range 51,524–51,908 req/s"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:51778"></i><span class="v">51,778</span></span></div>
+              <div class="r" data-d="Range 56,105–57,049 req/s"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:56736"></i><span class="v">56,736</span></span></div>
+              <div class="r" data-d="Range 65,625–65,925 req/s"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:65767"></i><span class="v">65,767</span></span></div>
+            </div>
+          </div>
+        </div>
+        <p class="chart-f"><span><span>Default tiering starts from JavaScript and optimizes as traffic arrives. <code>--link whole</code> compiles the whole program before listening. The Wasm result excludes the separate build and includes native compilation at launch.</span>
+          <span>Each mode used the same CLI. We report the median of three launches and six four-second throughput samples.
+            <a class="text-link preview-only" href="../docs/benchmarks.md#user-space-catalogpage-ssr">See the method</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">See the method</a>
+          </span></span></p>
+      </article>
+
+      <article class="chart stack">
+        <div class="chart-h">
+          <h3>Memory for 100 embedded tenants</h3><span class="dir">Historical comparison · lower is better</span>
+          <p>Process RSS for 100 live tenants in one host process · median of three runs</p>
           <ul class="segkey" aria-label="Bar segments">
-            <li><span class="sws" aria-hidden="true"><i class="sw os"></i><i class="sw jt"></i></span><span>Base (1 tenant) <small>1st tenant + shared engine/runtime</small></span></li>
-            <li><span class="sws" aria-hidden="true"><i class="sw os x"></i><i class="sw jt x"></i></span><span>+99 isolated tenants <small>RSS(100) − RSS(1)</small></span></li>
+            <li><span class="sws" aria-hidden="true"><i class="sw os"></i><i class="sw jt"></i></span><span>First tenant <small>Includes the shared runtime</small></span></li>
+            <li><span class="sws" aria-hidden="true"><i class="sw os x"></i><i class="sw jt x"></i></span><span>99 additional tenants <small>RSS(100) − RSS(1)</small></span></li>
           </ul>
         </div>
         <div class="duo">
@@ -682,152 +705,12 @@ offscript::run_program(&amp;js.wasm, limits)?;</pre>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>Offscript maps its shared runtime native code once per host process; each linked tenant program is <b>28&nbsp;KiB</b> Wasm (webhook) or <b>800&nbsp;KiB</b> (Hono + Zod + Preact), isolated in its own Wasm GC heap with memory caps and CPU fuel budgets.</span></span></p>
+        <p class="chart-f"><span><span>This earlier embedding benchmark used one Wasmtime store per tenant, sharing a precompiled runtime. Offscript used a 16 MiB heap cap for webhooks and a 2 MiB cap for the Hono app.</span>
+          <span>The other runtimes used one worker per tenant. The smaller labels show the average cost per additional tenant in MiB.
+            <a class="text-link preview-only" href="../docs/benchmarks.md">Historical results and settings</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md">Historical results and settings</a>
+          </span></span></p>
       </article>
-
-      <!-- B · HTTP/1.1 server -->
-      <article class="chart dense mix">
-        <div class="chart-h">
-          <h3>HTTP/1.1 server</h3><span class="dir">4 workers · c = 128</span>
-          <p>Bare fetch handler over real TCP: static plaintext &amp; 1 KB JSON</p>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Peak memory — POST /json <small>peak RSS, MiB <span class="dir">↓ lower is better</span></small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
-          <div class="rows" style="--max:420">
-            <div class="r hl" data-d="37.3 MiB idle → 43.5 MiB peak RSS (GET /fixed: 36.5 → 42.7 MiB) · offscript compile --runtime http, --workers 4"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:43.5"></i><span class="v">44 MiB</span></span></div>
-            <div class="r" data-d="68.9 MiB idle → 91.4 MiB peak RSS (GET /fixed: 66.8 → 78.9 MiB) · Bun.serve reusePort, 4 workers"><span class="l">Bun 1.3</span><span class="t"><i class="b jt" style="--v:91.4"></i><span class="v">91 MiB</span></span></div>
-            <div class="r" data-d="87.2 MiB idle → 351.5 MiB peak RSS (GET /fixed: 64.0 → 73.5 MiB) · deno serve --parallel, 4 workers"><span class="l">Deno 2.9</span><span class="t"><i class="b jt" style="--v:351.5"></i><span class="v">352 MiB</span></span></div>
-            <div class="r" data-d="318.0 MiB idle → 410.3 MiB peak RSS (GET /fixed: 315.5 → 402.1 MiB) · node:cluster, 4 workers"><span class="l">Node.js 26 <small>cluster</small></span><span class="t"><i class="b jt" style="--v:410.3"></i><span class="v">410 MiB</span></span></div>
-          </div>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Throughput — POST /json <small>1 KB parse + serialize, req/s <span class="dir">↑ higher is better</span></small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>3rd of 4</span></div>
-          <div class="rows" style="--max:440">
-            <div class="r" data-d="339,199 req/s · p99 3.02 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b jt" style="--v:339.2"></i><span class="v">339k req/s</span></span></div>
-            <div class="r" data-d="298,881 req/s · p99 1.13 ms"><span class="l">Node.js 26 <small>cluster</small></span><span class="t"><i class="b jt" style="--v:298.9"></i><span class="v">299k req/s</span></span></div>
-            <div class="r hl" data-d="217,631 req/s · p99 0.91 ms (lowest p99 of all 4)"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:217.6"></i><span class="v">218k req/s</span></span></div>
-            <div class="r" data-d="215,359 req/s · p99 2.21 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b jt" style="--v:215.4"></i><span class="v">215k req/s</span></span></div>
-          </div>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Throughput — GET /fixed <small>static plaintext, req/s <span class="dir">↑ higher is better</span></small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>4th of 4</span></div>
-          <div class="rows" style="--max:440">
-            <div class="r" data-d="429,876 req/s · p99 0.66 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b jt" style="--v:429.9"></i><span class="v">430k req/s</span></span></div>
-            <div class="r" data-d="419,928 req/s · p99 0.83 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b jt" style="--v:419.9"></i><span class="v">420k req/s</span></span></div>
-            <div class="r" data-d="407,400 req/s · p99 0.69 ms"><span class="l">Node.js 26 <small>cluster</small></span><span class="t"><i class="b jt" style="--v:407.4"></i><span class="v">407k req/s</span></span></div>
-            <div class="r hl" data-d="355,556 req/s · p99 0.69 ms"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:355.6"></i><span class="v">356k req/s</span></span></div>
-          </div>
-        </div>
-        <p class="chart-f"><span>On <code>POST /json</code>, Offscript edges past Deno (<b>218k</b> vs 215k&nbsp;req/s) with the lowest p99 latency (<b>0.91&nbsp;ms</b> vs 1.13–3.02&nbsp;ms) in <b>1/8th</b> the memory (<b>43.5&nbsp;MiB</b> vs 351.5&nbsp;MiB).</span></p>
-      </article>
-
-      <!-- C · HTTP app: Hono + Zod + Preact -->
-      <article class="chart dense mix">
-        <div class="chart-h">
-          <h3>HTTP app: Hono + Zod + Preact</h3><span class="dir">4 workers · c = 128</span>
-          <p>Unbundled npm app over real TCP: byte-identical JSON &amp; 3.5 KB SSR HTML</p>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Peak memory — under load <small>max peak RSS across routes, MiB <span class="dir">↓ lower is better</span></small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
-          <div class="rows" style="--max:615">
-            <div class="r hl" data-d="49.0–49.6 MiB idle → 53.7–54.7 MiB peak RSS across all routes · offscript compile --runtime http app.mjs"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:54.7"></i><span class="v">55 MiB</span></span></div>
-            <div class="r" data-d="91.6–112.8 MiB idle → 394.2 MiB peak RSS (JSON) / 356.7 MiB (SSR) · deno serve --parallel"><span class="l">Deno 2.9</span><span class="t"><i class="b jt" style="--v:394.2"></i><span class="v">394 MiB</span></span></div>
-            <div class="r" data-d="99.6–139.3 MiB idle → 442.8 MiB peak RSS (JSON) / 429.7 MiB (SSR) · Bun.serve reusePort"><span class="l">Bun 1.3</span><span class="t"><i class="b jt" style="--v:442.8"></i><span class="v">443 MiB</span></span></div>
-            <div class="r" data-d="360.1–363.2 MiB idle → 578.4 MiB peak RSS (JSON) / 603.2 MiB (SSR) · node:cluster"><span class="l">Node.js 26 <small>cluster</small></span><span class="t"><i class="b jt" style="--v:603.2"></i><span class="v">603 MiB</span></span></div>
-          </div>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>JSON API — Hono + Zod .parse() <small>1 KB validated POST, req/s <span class="dir">↑ higher is better</span></small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>3rd of 4</span></div>
-          <div class="rows" style="--max:245">
-            <div class="r" data-d="236,428 req/s · p50 0.49 ms · p99 2.29 ms · 394.2 MiB peak RSS"><span class="l">Deno 2.9</span><span class="t"><i class="b jt" style="--v:236.4"></i><span class="v">236k req/s</span></span></div>
-            <div class="r" data-d="200,733 req/s · p50 0.48 ms · p99 4.63 ms · 442.8 MiB peak RSS"><span class="l">Bun 1.3</span><span class="t"><i class="b jt" style="--v:200.7"></i><span class="v">201k req/s</span></span></div>
-            <div class="r hl" data-d="137,655 req/s (+54% vs Node.js; Hono GET /fixed: 240k vs Node 190k) · p50 0.83 ms · p99 1.76 ms (lowest p99 of all 4) · 54.1 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:137.7"></i><span class="v">138k req/s</span></span></div>
-            <div class="r" data-d="89,545 req/s · p50 1.27 ms · p99 4.65 ms · 578.4 MiB peak RSS"><span class="l">Node.js 26 <small>cluster</small></span><span class="t"><i class="b jt" style="--v:89.5"></i><span class="v">90k req/s</span></span></div>
-          </div>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>SSR — Hono + Preact <small>12 component cards → 3.5 KB HTML, req/s <span class="dir">↑ higher is better</span></small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>4th of 4</span></div>
-          <div class="rows" style="--max:105">
-            <div class="r" data-d="99,422 req/s · p50 1.25 ms · p99 4.72 ms · 356.7 MiB peak RSS (2,787 req/s per 10 MiB)"><span class="l">Deno 2.9</span><span class="t"><i class="b jt" style="--v:99.4"></i><span class="v">99.4k req/s</span></span></div>
-            <div class="r" data-d="69,169 req/s · p50 1.65 ms · p99 5.57 ms · 603.2 MiB peak RSS (1,147 req/s per 10 MiB)"><span class="l">Node.js 26 <small>cluster</small></span><span class="t"><i class="b jt" style="--v:69.2"></i><span class="v">69.2k req/s</span></span></div>
-            <div class="r" data-d="66,096 req/s · p50 1.63 ms · p99 9.67 ms · 429.7 MiB peak RSS (1,538 req/s per 10 MiB)"><span class="l">Bun 1.3</span><span class="t"><i class="b jt" style="--v:66.1"></i><span class="v">66.1k req/s</span></span></div>
-            <div class="r hl" data-d="20,937 req/s · p50 5.40 ms · p99 11.04 ms · 54.7 MiB peak RSS (3,828 req/s per 10 MiB — highest throughput/MiB)"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:20.9"></i><span class="v">20.9k req/s</span></span></div>
-          </div>
-        </div>
-        <p class="chart-f"><span>Offscript outpaces Node.js by <b>+54%</b> on Zod JSON validation (<b>138k</b> vs 90k&nbsp;req/s) with the tightest p99 (<b>1.76&nbsp;ms</b>) at <b>7–11×</b> less RAM. On Preact SSR, runtime JITs lead raw throughput by <b>3.2–4.7×</b>, while Offscript leads req/s per MiB (<b>55&nbsp;MiB</b> peak).</span></p>
-      </article>
-
-      <!-- D · Standalone CLI overhead -->
-      <article class="chart dense">
-        <div class="chart-h">
-          <h3>Standalone CLI overhead</h3><span class="dir">↓ lower is better</span>
-          <p>Minimal compiled CLI: console.log("ok")</p>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Memory overhead <small>peak RSS, MiB</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>4th of 6</span></div>
-          <div class="rows" style="--max:45">
-            <div class="r" data-d="The qjs executable"><span class="l">QuickJS</span><span class="t"><i class="b nj" style="--v:3.2"></i><span class="v">3.2 MiB</span></span></div>
-            <div class="r" data-d="Hermes VM running precompiled .hbc bytecode"><span class="l">Hermes <small>AOT</small></span><span class="t"><i class="b nj" style="--v:3.9"></i><span class="v">3.9 MiB</span></span></div>
-            <div class="r" data-d="bun build --compile"><span class="l">Bun 1.3 <small>compile</small></span><span class="t"><i class="b jt" style="--v:26.4"></i><span class="v">26.4 MiB</span></span></div>
-            <div class="r hl" data-d="offscript compile, native executable"><span class="l">Offscript <small>compile</small></span><span class="t"><i class="b os" style="--v:26.9"></i><span class="v">26.9 MiB</span></span></div>
-            <div class="r" data-d="deno compile"><span class="l">Deno 2.9 <small>compile</small></span><span class="t"><i class="b jt" style="--v:33.8"></i><span class="v">33.8 MiB</span></span></div>
-            <div class="r" data-d="The node executable"><span class="l">Node.js 26</span><span class="t"><i class="b jt" style="--v:43.7"></i><span class="v">43.7 MiB</span></span></div>
-          </div>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Cold start <small>wall time, ms</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>3rd of 6</span></div>
-          <div class="rows" style="--max:25">
-            <div class="r" data-d="The qjs executable"><span class="l">QuickJS</span><span class="t"><i class="b nj" style="--v:2.7"></i><span class="v">2.7 ms</span></span></div>
-            <div class="r" data-d="Hermes VM running precompiled .hbc bytecode"><span class="l">Hermes <small>AOT</small></span><span class="t"><i class="b nj" style="--v:6.7"></i><span class="v">6.7 ms</span></span></div>
-            <div class="r hl" data-d="offscript compile, native executable"><span class="l">Offscript <small>compile</small></span><span class="t"><i class="b os" style="--v:8.3"></i><span class="v">8.3 ms</span></span></div>
-            <div class="r" data-d="bun build --compile"><span class="l">Bun 1.3 <small>compile</small></span><span class="t"><i class="b jt" style="--v:11.3"></i><span class="v">11.3 ms</span></span></div>
-            <div class="r" data-d="deno compile"><span class="l">Deno 2.9 <small>compile</small></span><span class="t"><i class="b jt" style="--v:13.3"></i><span class="v">13.3 ms</span></span></div>
-            <div class="r" data-d="The node executable"><span class="l">Node.js 26</span><span class="t"><i class="b jt" style="--v:23.1"></i><span class="v">23.1 ms</span></span></div>
-          </div>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Standalone binary size <small>stripped executable on disk, MiB</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>3rd of 6</span></div>
-          <div class="rows" style="--max:115">
-            <div class="r" data-d="The qjs executable"><span class="l">QuickJS <small>qjs</small></span><span class="t"><i class="b nj" style="--v:1.1"></i><span class="v">1.1 MiB</span></span></div>
-            <div class="r" data-d="Hermes VM plus the .hbc bytecode file"><span class="l">Hermes <small>vm + .hbc</small></span><span class="t"><i class="b nj" style="--v:36"></i><span class="v">36 MiB</span></span></div>
-            <div class="r hl" data-d="offscript compile, native executable"><span class="l">Offscript <small>compile</small></span><span class="t"><i class="b os" style="--v:92"></i><span class="v">92 MiB</span></span></div>
-            <div class="r" data-d="bun build --compile"><span class="l">Bun 1.3 <small>compile</small></span><span class="t"><i class="b jt" style="--v:97"></i><span class="v">97 MiB</span></span></div>
-            <div class="r" data-d="deno compile"><span class="l">Deno 2.9 <small>compile</small></span><span class="t"><i class="b jt" style="--v:100"></i><span class="v">100 MiB</span></span></div>
-            <div class="r" data-d="The node executable"><span class="l">Node.js 26 <small>node</small></span><span class="t"><i class="b jt" style="--v:112"></i><span class="v">112 MiB</span></span></div>
-          </div>
-        </div>
-        <p class="chart-f"><span>Standalone binaries bundle the Offscript runtime and native code; <code>offscript compile --wasm</code> emits a <b>1.0&nbsp;MiB</b> Wasm GC module (4.6&nbsp;KiB linked).</span></p>
-      </article>
-
-      <!-- E · JS compute: JIT vs AOT -->
-      <article class="chart roomy">
-        <div class="chart-h">
-          <h3>JS compute: JIT vs AOT</h3><span class="dir">↑ higher is better</span>
-          <p>Geomean speedup relative to QuickJS = 1.00× (dashed line) · each group has its own scale</p>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>17 app &amp; tooling workloads <small>acorn, esprima, marked, VDOM, JSON, async, classes, RegExp</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>2nd of 5</span></div>
-          <div class="rows ref" style="--max:9;--vp:52px">
-            <div class="r" data-d="V8 with its runtime JIT enabled"><span class="l">Node.js 26 <small>V8 JIT</small></span><span class="t"><i class="b jt" style="--v:8.54"></i><span class="v">8.54×</span></span></div>
-            <div class="r hl" data-d="Compiled ahead of time, no runtime JIT"><span class="l">Offscript <small>AOT</small></span><span class="t"><i class="b os" style="--v:2.77"></i><span class="v">2.77×</span></span></div>
-            <div class="r" data-d="V8 with the JIT disabled"><span class="l">Node.js 26 <small>--jitless</small></span><span class="t"><i class="b nj" style="--v:2.31"></i><span class="v">2.31×</span></span></div>
-            <div class="r" data-d="Precompiled Hermes bytecode"><span class="l">Hermes <small>AOT</small></span><span class="t"><i class="b nj" style="--v:1.16"></i><span class="v">1.16×</span></span></div>
-            <div class="r" data-d="Baseline, 1.00×"><span class="l">QuickJS</span><span class="t"><i class="b nj" style="--v:1"></i><span class="v">1.00×</span></span></div>
-          </div>
-        </div>
-        <div class="grp">
-          <div class="grp-h"><span>Octane / Zoo <small>13-benchmark compute geomean</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>2nd of 5</span></div>
-          <div class="rows ref" style="--max:24;--vp:52px">
-            <div class="r" data-d="V8 with its runtime JIT enabled"><span class="l">Node.js 26 <small>V8 JIT</small></span><span class="t"><i class="b jt" style="--v:23.8"></i><span class="v">23.8×</span></span></div>
-            <div class="r hl" data-d="Compiled ahead of time, no runtime JIT"><span class="l">Offscript <small>AOT</small></span><span class="t"><i class="b os" style="--v:2.07"></i><span class="v">2.07×</span></span></div>
-            <div class="r" data-d="V8 with the JIT disabled"><span class="l">Node.js 26 <small>--jitless</small></span><span class="t"><i class="b nj" style="--v:1.73"></i><span class="v">1.73×</span></span></div>
-            <div class="r" data-d="Precompiled Hermes bytecode"><span class="l">Hermes <small>AOT</small></span><span class="t"><i class="b nj" style="--v:1.2"></i><span class="v">1.20×</span></span></div>
-            <div class="r" data-d="Baseline, 1.00×"><span class="l">QuickJS</span><span class="t"><i class="b nj" style="--v:1"></i><span class="v">1.00×</span></span></div>
-          </div>
-        </div>
-        <p class="chart-f"><span>Offscript has no runtime JIT: V8's JIT is <b>~3×</b> faster across real app/tooling workloads and <b>~11.5×</b> faster on tight Octane loops. Offscript leads every JIT-less engine.</span></p>
-      </article>
-
     </div>
   </section>
 
@@ -837,18 +720,23 @@ offscript::run_program(&amp;js.wasm, limits)?;</pre>
       <div class="conf">
         <span class="label">Conformance · Test262</span>
         <p class="conf-n">99.89<small>%</small></p>
-        <p>of the standard ES2025 Test262 suite passes.</p>
-        <div class="meter" role="img" aria-label="91,595 of 91,698 Test262 variants pass">
+        <p>of the standard Test262 variants passed in the November 2026 run (core and Annex B).
+          <a class="text-link preview-only" href="../README.md#test262">Test details</a>
+          <a class="text-link stable-only" href="https://github.com/jeromegn/offscript#test262">Test details</a></p>
+        <div class="meter" role="img" aria-label="91,595 of 91,698 standard Test262 variants passed in November 2026">
           <i class="ok"></i><i class="no"></i>
         </div>
         <div class="meter-k">
-          <span><i class="sw os"></i>91,595 / 91,698 variants pass</span>
-          <span><i class="sw n1"></i>103 to go</span>
+          <span><i class="sw os"></i>91,595 / 91,698 passed</span>
+          <span><i class="sw"></i>103 did not pass</span>
         </div>
       </div>
       <div class="works">
         <span class="label">Ecosystem</span>
-        <h3>Runs the packages you already use</h3>
+        <h3>Using npm packages</h3>
+        <p>Install dependencies with your package manager first. Offscript resolves them from <code class="inl">node_modules</code>. For scripts that use Node.js APIs, try <code>offscript run --node app.js</code>. Node.js compatibility is experimental.
+          <a class="text-link preview-only" href="../README.md#use-npm-packages">Package example</a>
+          <a class="text-link stable-only" href="https://github.com/jeromegn/offscript#use-npm-packages">Package example</a></p>
         <div class="tagrows">
           <div class="tagrow"><span class="label">Frameworks</span>
             <ul class="tags"><li>Hono</li><li>Express</li><li>React 19</li><li>Vue 3</li></ul></div>
@@ -867,12 +755,15 @@ offscript::run_program(&amp;js.wasm, limits)?;</pre>
   <div class="foot-in">
     <div class="foot-l">
       <a class="brand" href="#top" aria-label="Offscript, back to top"><svg viewBox="-0 -0 3722.3783 820.5238" aria-hidden="true"><use href="#wm"/></svg></a>
-      <span>TypeScript &amp; JavaScript, compiled ahead of time.</span>
+      <span>JavaScript &amp; TypeScript on WebAssembly GC.</span>
     </div>
     <nav class="foot-nav" aria-label="Footer">
-      <a href="https://github.com/jeromegn/offscript#documentation">Docs</a>
-      <a href="https://github.com/jeromegn/offscript">GitHub</a>
-      <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
+      <a href="#install">Install</a>
+      <a href="#use">Quickstart</a>
+      <a class="preview-only" href="../README.md">Docs</a>
+      <a class="stable-only" href="https://github.com/jeromegn/offscript#documentation">Docs</a>
+      <a class="stable-only" href="https://github.com/jeromegn/offscript">GitHub</a>
+      <a class="stable-only" href="https://github.com/jeromegn/offscript/releases">Releases</a>
       <a href="#benchmarks">Benchmarks</a>
     </nav>
   </div>
@@ -880,6 +771,7 @@ offscript::run_program(&amp;js.wasm, limits)?;</pre>
 </div>
 
 <div id="tip" aria-hidden="true" hidden></div>
+<div class="vh" id="copy-status" role="status"></div>
 
 <script>
 (function(){
@@ -919,13 +811,19 @@ offscript::run_program(&amp;js.wasm, limits)?;</pre>
   document.querySelectorAll('.copy').forEach(function(b){
     var timer;
     b.addEventListener('click',function(){
-      copy(b.getAttribute('data-copy')).then(function(){
+      var el=document.getElementById(b.getAttribute('data-target'));
+      if(!el)return;
+      var status=document.getElementById('copy-status');
+      status.textContent='';
+      copy(el.textContent).then(function(){
         b.textContent='Copied';b.classList.add('ok');
+        status.textContent='Copied to clipboard.';
       },function(){
-        /* Clipboard blocked: select the command so one keystroke copies it. */
-        var el=document.getElementById(b.getAttribute('data-target'));
-        if(el&&window.getSelection){var r=document.createRange();r.selectNodeContents(el);var s=getSelection();s.removeAllRanges();s.addRange(r)}
-        b.textContent='Selected';
+        /* Clipboard blocked. Keep the displayed text ready for manual copy. */
+        var s=window.getSelection&&window.getSelection();
+        if(s){var r=document.createRange();r.selectNodeContents(el);s.removeAllRanges();s.addRange(r)}
+        b.textContent=s?'Selected':'Copy';
+        status.textContent=s?'Text selected. Copy it with your keyboard.':'Select and copy this text manually.';
       }).then(function(){
         clearTimeout(timer);
         timer=setTimeout(function(){b.textContent='Copy';b.classList.remove('ok')},1600);
