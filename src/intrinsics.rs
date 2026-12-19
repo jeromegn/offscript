@@ -526,22 +526,8 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
         // (fs_regexp_test_fast, which declines with -1 when the built-in
         // could observe anything or the pattern needs the engine).
         ("test", 1) if emit.regexp_test => Body {
-            locals: vec![
-                ("$object", T::r#ref("$Object")),
-                ("$proto", T::r#ref("$Object")),
-                ("$record", T::r#ref("$RegExpRecord")),
-                ("$words", T::r#ref("$I32Array")),
-                ("$str", T::r#ref("$String")),
-                ("$bytes", T::r#ref("$StringBytes")),
-                ("$lit", T::r#ref("$StaticString")),
-                ("$lo", T::I64),
-                ("$hi", T::I64),
-                ("$p", T::I32),
-                ("$end", T::I32),
-                ("$c", T::I32),
-                ("$wlen", T::I32),
-            ],
-            text: regexp_test(emit.other_result()),
+            locals: regexp_locals(),
+            text: regexp_test(emit.other_result(), None),
         },
         ("push", 1) => Body {
             locals: vec![("$i0", T::I32)],
@@ -664,6 +650,69 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
     Some(body)
 }
 
+fn regexp_locals() -> Vec<(&'static str, T)> {
+    vec![
+        ("$object", T::r#ref("$Object")),
+        ("$proto", T::r#ref("$Object")),
+        ("$record", T::r#ref("$RegExpRecord")),
+        ("$words", T::r#ref("$I32Array")),
+        ("$str", T::r#ref("$String")),
+        ("$bytes", T::r#ref("$StringBytes")),
+        ("$lit", T::r#ref("$StaticString")),
+        ("$lo", T::I64),
+        ("$hi", T::I64),
+        ("$p", T::I32),
+        ("$end", T::I32),
+        ("$c", T::I32),
+        ("$wlen", T::I32),
+    ]
+}
+
+// The frontend assigns private $callee and $arg temporaries per method call.
+// Only move a plain Wasm local read ahead of the lookup. A JavaScript getter
+// can change a captured binding or global, but cannot write the caller's local.
+// Keep effectful arguments, scope loads and conversions in source order.
+fn regexp_site(list: &mut Vec<W>, p: usize) -> bool {
+    let [
+        W::LocalTee(recv),
+        W::I32Const(_),
+        W::I32Const(_),
+        W::Call(read),
+        W::LocalSet(callee),
+        W::LocalGet(value),
+        W::LocalSet(arg),
+        W::LocalGet(f),
+        W::LocalGet(r),
+        W::LocalGet(a),
+        W::Call(call),
+        ..,
+    ] = &list[p..]
+    else {
+        return false;
+    };
+    if call != "$fs_intrinsic_test_1"
+        || read != "$fs_read_method_at"
+        || f != callee
+        || r != recv
+        || a != arg
+        || !callee.starts_with("$callee")
+        || !arg.starts_with("$arg")
+        || value == callee
+        || arg == recv
+        || callee == recv
+        || callee == arg
+    {
+        return false;
+    }
+    let replacement = [
+        W::local_get(value),
+        W::local_tee(arg),
+        W::call("$fs_test_method"),
+    ];
+    list.splice(p + 3..p + 11, replacement);
+    true
+}
+
 fn regexp_test_ready(module: &WatModule) -> bool {
     module.get_function("fs_regex_ascii_scan").is_some()
         && module.globals.contains_key("$fs_regexp_shape")
@@ -678,7 +727,18 @@ fn regexp_test_ready(module: &WatModule) -> bool {
 /// an inline branchless 128-bit ASCII bitmap scan for 4- and 5-word classes on
 /// `$StringBytes` and `$StaticString` and delegating wider classes/UTF-16/ropes
 /// to `$fs_regex_ascii_scan`.
-fn regexp_test(other: &str) -> String {
+fn regexp_test(other: &str, test_method: Option<usize>) -> String {
+    // fs_regexp_protect pins a shape with exec and all nine flag getters.
+    // Validate the key as well as the current function in the expected slot
+    // before eliding the separate prototype lookup. An accessor is never a Function.
+    let method = test_method.map(|code| format!(
+        "local.get $proto struct.get $PropertyMap $shape ref.as_non_null
+         struct.get $PropertyShape $keys i32.const 2 array.get $I32Array local.get $name i32.ne br_if $fs_slow
+         (block $fs_test (result (ref $Function))
+           local.get $proto struct.get $PropertyMap $values i32.const 2 array.get $PropertyValuesArray
+           br_on_cast $fs_test anyref (ref $Function) drop br $fs_slow)
+         struct.get $Function $func i32.const {code} i32.ne br_if $fs_slow"
+    )).unwrap_or_default();
     format!(
         "(block $fs_receiver (result (ref $Object))
            local.get $this br_on_cast $fs_receiver anyref (ref $Object) drop br $fs_slow)
@@ -702,7 +762,7 @@ fn regexp_test(other: &str) -> String {
            global.get $fs_regexp_prototype
            br_on_cast $fs_intrinsic anyref (ref $Object) drop br $fs_slow)
          ref.eq i32.eqz br_if $fs_slow
-         local.get $proto struct.get $PropertyMap $shape
+         local.get $proto struct.get $PropertyMap $shape br_on_null $fs_slow
          global.get $fs_regexp_prototype_shape ref.eq i32.eqz br_if $fs_slow
          (block $fs_exec_val (result (ref $Function))
            local.get $proto struct.get $PropertyMap $values i32.const 1 array.get $PropertyValuesArray
@@ -711,6 +771,7 @@ fn regexp_test(other: &str) -> String {
            global.get $fs_regexp_exec
            br_on_cast $fs_exec_orig anyref (ref $Function) drop br $fs_slow)
          ref.eq i32.eqz br_if $fs_slow
+         {method}
          (block $fs_call_scan
            local.get $words array.len local.tee $wlen i32.const 5 i32.gt_u br_if $fs_call_scan
            (block $fs_lit_case (result (ref $StaticString))
@@ -1344,7 +1405,8 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         stats.lowered += 1;
     }
     if let Some(code) = entries.iter().position(|entry| entry == "$String_charCodeAt") {
-        fuse_char_code_at(module, code, box_number, small_numbers);
+        let test = entries.iter().position(|entry| entry == "$RegExp_test").filter(|_| regexp_test);
+        fuse_string_methods(module, code, box_number, small_numbers, test);
     }
     Ok(stats)
 }
@@ -1414,7 +1476,15 @@ pub(crate) fn localize_object_calls(module: &mut WatModule, entries: &crate::fun
 /// Cranelift's 50-CLIF-op small-callee inlining threshold. Avoids testing the
 /// string receiver twice per character while preserving full lookup + call
 /// fallback on cold sites, StaticString, UTF-16, ropes, OOB, or prototype edits.
-fn fuse_char_code_at(module: &mut WatModule, code: usize, box_number: &'static str, small_numbers: bool) {
+/// The same walk handles a local argument passed to RegExp.prototype.test
+/// when a whole program owns its method lookup and intrinsic.
+fn fuse_string_methods(
+    module: &mut WatModule,
+    code: usize,
+    box_number: &'static str,
+    small_numbers: bool,
+    test_code: Option<usize>,
+) {
     if !module.globals.contains_key("$global_string_prototype")
         || module.get_function("fs_read_method_at").is_none()
     {
@@ -1460,9 +1530,19 @@ fn fuse_char_code_at(module: &mut WatModule, code: usize, box_number: &'static s
             _ => None,
         }
     }
-    fn rewrite(list: &mut Vec<W>, used: &mut std::collections::BTreeMap<&'static str, (&'static str, Variant)>) {
+    fn rewrite(
+        list: &mut Vec<W>,
+        used: &mut std::collections::BTreeMap<&'static str, (&'static str, Variant)>,
+        test: bool,
+        used_test: &mut bool,
+    ) {
         let mut p = 0;
         while p < list.len() {
+            if test && matches!(list[p], W::LocalTee(_)) && regexp_site(list, p) {
+                *used_test = true;
+                p += 6;
+                continue;
+            }
             let mut matched = None;
             if p + 8 < list.len()
                 && let W::LocalTee(recv) = &list[p]
@@ -1513,16 +1593,30 @@ fn fuse_char_code_at(module: &mut WatModule, code: usize, box_number: &'static s
                 continue;
             }
             for nested in tarnik_ast::rewrite::nested_lists(&list[p]) {
-                rewrite(&mut nested.borrow_mut(), used);
+                rewrite(&mut nested.borrow_mut(), used, test, used_test);
             }
             p += 1;
         }
     }
     let mut used = std::collections::BTreeMap::new();
+    let mut used_test = false;
     for f in module.functions_mut() {
         if !f.name.starts_with("fs_intrinsic_") && !f.name.starts_with("fs_native_fs_intrinsic_") && !f.name.starts_with("fs_fused_") {
-            rewrite(&mut f.body.borrow_mut(), &mut used);
+            rewrite(&mut f.body.borrow_mut(), &mut used, test_code.is_some(), &mut used_test);
         }
+    }
+    if used_test {
+        let scan = regexp_test("return", test_code);
+        crate::ecmascript::raw(
+            module,
+            "fs_test_method",
+            &[("$this", T::Anyref), ("$name", T::I32), ("$site", T::I32), ("$a0", T::Anyref)],
+            Some(T::Anyref),
+            &regexp_locals(),
+            &format!("block $fs_slow {scan} end
+                local.get $this local.get $name local.get $site call $fs_read_method_at
+                local.get $this local.get $a0 return_call $fs_intrinsic_test_1"),
+        );
     }
     for (fused_name, (orig_name, variant)) in used {
         if module.get_function(fused_name.trim_start_matches('$')).is_some() {
@@ -1601,7 +1695,7 @@ pub(crate) fn localize_strings(module: &mut WatModule, entries: &crate::function
     if !crate::native_ops::enabled("STRING") { return; }
     let small_numbers = module.globals.contains_key("$fs_small_numbers");
     if let Some(code) = entries.get("$String_charCodeAt") {
-        fuse_char_code_at(module, code as usize, "struct.new $Number", small_numbers);
+        fuse_string_methods(module, code as usize, "struct.new $Number", small_numbers, None);
     }
     let can_test = regexp_test_ready(module) && entries.get("$RegExp_test").is_some();
     fn visit(list: &mut Vec<W>, looping: bool, can_test: bool, used: &mut std::collections::BTreeSet<String>) {
