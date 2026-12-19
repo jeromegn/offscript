@@ -633,6 +633,7 @@ fn whole_list(list: &mut Vec<W>, budget: &mut WholeBudget, outer_or_loop: bool) 
     }
     enum Plan {
         Reads(std::ops::Range<usize>),
+        Callbacks(std::ops::Range<usize>),
         Store(usize),
         Predicate(usize, i32),
     }
@@ -674,6 +675,17 @@ fn whole_list(list: &mut Vec<W>, budget: &mut WholeBudget, outer_or_loop: bool) 
                 at += 1;
                 continue;
             };
+            // Consecutive optional callbacks can share the shape check
+            // when every value is an own data slot holding undefined.
+            if budget.reads >= 2
+                && let Some((_, len, reads)) = checks::callbacks(&list[at..])
+                && reads > 1 && reads <= budget.reads
+            {
+                budget.reads -= reads;
+                spans.push(Plan::Callbacks(at..at + len));
+                at += len;
+                continue;
+            }
             let start = at;
             at += 4;
             let mut sites = 1;
@@ -703,6 +715,10 @@ fn whole_list(list: &mut Vec<W>, budget: &mut WholeBudget, outer_or_loop: bool) 
     }
     for plan in spans.into_iter().rev() {
         match plan {
+            Plan::Callbacks(span) => {
+                let guarded = checks::group(&list[span.clone()]);
+                list.splice(span, [guarded]);
+            }
             Plan::Reads(span) => {
                 let guarded = guarded_reads(&list[span.clone()]);
                 list.splice(span, guarded);

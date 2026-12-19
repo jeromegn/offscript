@@ -53,6 +53,33 @@ fn callback(code: &[W]) -> Option<&str> {
     read(code)
 }
 
+// A source location reset between statements is a no-op at runtime.
+// Keep it in the original fallback, where the calls still need it.
+fn after_callback(code: &[W]) -> &[W] {
+    match &code[6..] {
+        [W::I32Const(marker), W::Drop, rest @ ..]
+            if *marker == jawsm::SITE_MARKER | jawsm::SITE_RESET => rest,
+        rest => rest,
+    }
+}
+
+// Receiver, length in instructions (including intervening resets), and
+// number of reads charged against the whole-program budget.
+pub(super) fn callbacks(code: &[W]) -> Option<(&str, usize, usize)> {
+    let receiver = callback(code)?;
+    let mut last = code;
+    let mut reads = 1;
+    while reads < 6 {
+        let next = after_callback(last);
+        if callback(next) != Some(receiver) {
+            break;
+        }
+        last = next;
+        reads += 1;
+    }
+    Some((receiver, code.len() - last.len() + 6, reads))
+}
+
 // Compare the currently trained primary with shape id + 1. As in
 // super::emit, inherited entries and accessors occupy disjoint ranges.
 // The slot is usable only after this check, before any call or store.
@@ -136,11 +163,13 @@ fn reuse(code: &[W]) -> W {
 // All fields must be own data slots containing undefined. A single
 // miss falls back to the entire sequence, since an earlier arm may
 // modify any later field before it would have been read.
-fn group(code: &[W]) -> W {
+pub(super) fn group(code: &[W]) -> W {
     let mut hit = plain_receiver(code);
-    for read in code.chunks_exact(6) {
-        own(&mut hit, read);
+    let mut rest = code;
+    while !rest.is_empty() {
+        own(&mut hit, rest);
         hit.extend([W::ref_test(T::NullRef), W::I32Eqz, W::br_if(MISS)]);
+        rest = after_callback(rest);
     }
     hit.push(W::br(DONE));
     let mut body = vec![W::block(MISS, Signature::default(), hit)];
@@ -258,13 +287,9 @@ fn rewrite(code: &mut Vec<W>, globals: &Globals, budget: &mut Budget) {
             continue;
         }
         if budget.groups + budget.methods < CALLBACKS
-            && let Some(x) = callback(rest)
+            && let Some((x, len, reads)) = callbacks(rest)
         {
-            let mut len = 6;
-            while len < 36 && callback(&rest[len..]) == Some(x) {
-                len += 6;
-            }
-            if len > 6 {
+            if reads > 1 {
                 plans.push(Plan::Group(at..at + len));
                 budget.groups += 1;
                 at += len;

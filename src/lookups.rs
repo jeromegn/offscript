@@ -3108,30 +3108,30 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
         own = map_lacks("$callee"),
         held = map_lacks("$holder"),
     ))?;
-    // `value.peek` on an Array (preact-render-to-string's signal test): a
-    // name that is neither `length` nor an index, on an Array without own
-    // named properties, is the [[Get]] of its prototype chain. A cell
-    // marked -1 (no holder) otherwise takes the complete walk every time.
-    guard_runtime_path(module, "fs_read_primitive_holder_at", &["$target", "$name", "$site"], &[
-        ("$array", reference("$Array")),
-    ], &format!("(block $general
-        local.get $site i32.load offset=8 i32.const -1 i32.ne br_if $general
-        local.get $name i32.const 0 i32.le_s br_if $general
+    // A non-index name other than length cannot be own on an array with
+    // no named property map. Check the current prototype, even at sites
+    // that alternate between plain objects and arrays.
+    let array_absent = format!("
         local.get $name i32.const {length} i32.eq br_if $general
         local.get $name i32.load16_u i32.const 48 i32.sub i32.const 10 i32.lt_u br_if $general
         (block $array_case (result (ref $Array))
           local.get $target br_on_cast $array_case anyref (ref $Array) drop br $general)
         local.tee $array struct.get $Array $properties ref.is_null i32.eqz br_if $general
-        local.get $array struct.get $Array $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
+        local.get $array struct.get $Array $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general");
+    guard_runtime_path(module, "fs_read_primitive_holder_at", &["$target", "$name", "$site"], &[
+        ("$array", reference("$Array")),
+    ], &format!("(block $general
+        local.get $site i32.load offset=8 i32.const -1 i32.ne br_if $general
+        local.get $name i32.const 0 i32.le_s br_if $general
+        {array_absent}
         ref.null any return)"))?;
-    // `typeof obj.peek === "function"` (Preact's signal check `O(e)`): a
-    // frameless polymorphic watched negative-absence leaf that handles any
-    // compact shape whose `$filter` lacks `name` on the watched chain without
-    // calling `fs_read_named_property_at`.
+    // For typeof obj.name === "function" an absent property answers
+    // the question without materializing undefined or invoking ToBoolean.
     let typeof_neg = method_sites::compact_negative_absence(
         "$object", "$shape", "$shape_word", "$name", "$site", "$hint", "i32.const 0 return",
     );
     guard_runtime_path(module, "fs_typeof_named_function_at", &["$target", "$name", "$site"], &[
+        ("$array", reference("$Array")),
         ("$object", reference("$Object")),
         ("$shape", reference("$PropertyShape")),
         ("$shape_word", WasmType::I32),
@@ -3141,7 +3141,9 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
         local.get $name i32.const 0 i32.le_s br_if $general
         global.get $fs_lookup_cache_enabled i32.eqz br_if $general
         (block $obj (result (ref $Object))
-          local.get $target br_on_cast $obj anyref (ref $Object) drop br $general)
+          local.get $target br_on_cast $obj anyref (ref $Object) drop
+          {array_absent}
+          i32.const 0 return)
         local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $general
         local.get $object struct.get $PropertyMap $shape br_on_null $general
         local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
