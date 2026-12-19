@@ -435,3 +435,148 @@ pub(crate) fn run(function: &mut WatFunction) -> usize {
     }
     SITE_BUDGET - budget
 }
+
+// Whole-program functions can inline an isolated read themselves. Reserve
+// explicit guards for repeated reads of the same local. A guarded group
+// uses three scratch locals regardless of the number of properties.
+pub(crate) const WHOLE_SITE_BUDGET: usize = 192;
+// Avoid consuming most of the module budget in large initializers. Eight
+// sites cover a typical field cluster with under 1 KiB of additional code.
+const WHOLE_FUNCTION_BUDGET: usize = 8;
+
+fn named_receiver(list: &[W]) -> Option<&str> {
+    match list {
+        [
+            W::LocalGet(receiver),
+            W::I32Const(_),
+            W::I32Const(_),
+            W::Call(helper),
+            ..,
+        ] if helper == "$fs_read_named_property_at" => Some(receiver),
+        _ => None,
+    }
+}
+
+// Recognize "get r.x, set a, get r.y, set b, get r.z". Check every
+// primary before writing any destination. Thus a miss, even on the last
+// field, re-enters the original sequence with all locals intact. No JS
+// code can run after a successful guard until the final value is read.
+fn guarded_reads(code: &[W]) -> [W; 2] {
+    let mut hit = vec![
+        code[0].clone(),
+        W::Identifier(crate::allocator::flat_body(&format!(
+            "block $fs_cse_cast (param anyref) (result (ref $Object))
+               br_on_cast $fs_cse_cast anyref (ref $Object)
+               drop br {MISS}
+             end
+             local.tee {OBJECT} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
+             local.get {OBJECT} struct.get $PropertyMap $shape br_on_null {MISS}
+             struct.get $PropertyShape $id i32.const 1 i32.add local.set {SHAPE}"
+        ))),
+    ];
+    // The shape word uniquely identifies an own data slot. Accessors,
+    // inherited entries and uninitialized sites have disjoint encodings.
+    for read in code.chunks(5) {
+        let W::I32Const(site) = read[2] else {
+            unreachable!()
+        };
+        hit.extend([
+            W::local_get(SHAPE),
+            W::I32Const(site + 24),
+            W::I32Load(None),
+            W::I32Ne,
+            W::br_if(MISS),
+        ]);
+    }
+    for read in code.chunks(5) {
+        let W::I32Const(site) = read[2] else {
+            unreachable!()
+        };
+        hit.extend([
+            W::local_get(OBJECT),
+            W::struct_get("$PropertyMap", "$values"),
+            W::I32Const(site + 28),
+            W::I32Load(None),
+            W::array_get("$PropertyValuesArray"),
+        ]);
+        if let Some(set) = read.get(4) {
+            hit.push(set.clone());
+        }
+    }
+    hit.extend([W::local_set(VALUE), W::br(DONE)]);
+    let mut body = vec![W::block(MISS, Signature::default(), hit)];
+    body.extend_from_slice(code);
+    body.push(W::local_set(VALUE));
+    [
+        W::block(DONE, Signature::default(), body),
+        W::local_get(VALUE),
+    ]
+}
+
+fn whole_list(list: &mut Vec<W>, budget: &mut usize, outer_or_loop: bool) {
+    if *budget == 0 {
+        return;
+    }
+    let mut spans = Vec::new();
+    if list.len() >= 9 {
+        let mut uses = std::collections::HashMap::new();
+        // Cover separate reads at function and loop level. A single cold
+        // arm rarely repays another guard, but can still share a decode
+        // across adjacent reads. This also leaves room in the module
+        // budget for functions compiled after large third-party libraries.
+        if outer_or_loop {
+            for receiver in list.windows(4).filter_map(named_receiver) {
+                *uses.entry(receiver).or_insert(0usize) += 1;
+            }
+        }
+        let mut at = 0;
+        while at < list.len() && *budget != 0 {
+            let Some(receiver) = named_receiver(&list[at..]) else {
+                at += 1;
+                continue;
+            };
+            let start = at;
+            at += 4;
+            let mut sites = 1;
+            while sites < *budget
+                && matches!(list.get(at), Some(W::LocalSet(dst)) if dst != receiver)
+                && named_receiver(&list[at + 1..]) == Some(receiver)
+            {
+                sites += 1;
+                at += 5;
+            }
+            // A callback or intervening store may change the layout. Recheck
+            // at each separate read, even if the Wasm local hasn't changed.
+            if sites >= 2 || (outer_or_loop && uses[receiver] >= 3) {
+                *budget -= sites;
+                spans.push(start..at);
+            }
+        }
+    }
+    // Prefer outer reads. An inner branch is often a cold error path.
+    for w in list.iter() {
+        if *budget == 0 {
+            break;
+        }
+        crate::late_cleanup::for_each_list(w, |body| {
+            whole_list(body, budget, matches!(w, W::Loop { .. }))
+        });
+    }
+    for span in spans.into_iter().rev() {
+        let guarded = guarded_reads(&list[span.clone()]);
+        list.splice(span, guarded);
+    }
+}
+
+pub(crate) fn run_whole(function: &mut WatFunction, remaining: &mut usize) -> usize {
+    let initial = WHOLE_FUNCTION_BUDGET.min(*remaining);
+    let mut budget = initial;
+    whole_list(&mut function.body.borrow_mut(), &mut budget, true);
+    if budget < initial {
+        function.add_local_exact(OBJECT, T::ref_null("$Object"));
+        function.add_local_exact(SHAPE, T::I32);
+        function.add_local_exact(VALUE, T::Anyref);
+        *remaining -= initial - budget;
+    }
+    initial - budget
+}

@@ -1427,6 +1427,7 @@ pub(crate) fn run_with_program(
     let has_array_type = named.get("$Array").is_some();
     let can_branch_whole = can_branch_whole && named.get("$Number").is_some() && named.get("$Object").is_some();
     let mut guard_budget = GuardBudget::default();
+    let mut shape_budget = crate::object_cse::WHOLE_SITE_BUDGET;
     let invariant_test = if linked {
         crate::loop_invariants::UNIT_TEST
     } else {
@@ -1460,7 +1461,11 @@ pub(crate) fn run_with_program(
         let invariants = crate::loop_invariants::run(function, invariant_test);
         stats.invariant_locals += invariants.locals;
         stats.invariant_sites += invariants.sites;
-        if linked { stats.receiver_reads += crate::object_cse::run(function); }
+        if linked {
+            stats.receiver_reads += crate::object_cse::run(function);
+        } else if is_prog && has_gc_types && shape_budget != 0 {
+            stats.receiver_reads += crate::object_cse::run_whole(function, &mut shape_budget);
+        }
         if linked_predicates || (can_branch_whole && is_prog) {
             branch_comparisons(&mut function.body.borrow_mut(), &mut branches, can_branch_whole && is_prog);
         }
