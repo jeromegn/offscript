@@ -13,6 +13,7 @@ use tarnik_ast::{
 /// pool costs more than its rarely used literals save
 /// (docs/flat-constant-strings.md).
 const MAX_CONSTANTS: usize = 512;
+const PROGRAM_LOOP_WEIGHT: u64 = 256;
 // The flat empty/ASCII primitives have a separate, fixed limit. Bound the
 // number of static globals even if equal characters have different addresses.
 const MAX_STATIC_CONSTANTS: usize = MAX_CONSTANTS + 129;
@@ -167,7 +168,7 @@ fn collect_program_functions(
 struct SiteScore {
     weight: u64,
     count: usize,
-    program: bool,
+    preferred: bool,
 }
 
 /// Count and score `i32.const offset; i32.const length; call $new_static_string`
@@ -187,9 +188,27 @@ fn count_slice(
         {
             let entry = counts.entry(pair).or_default();
             entry.count += 1;
-            let weight = if in_loop { loop_weight } else { base_weight };
+            // A pooled prefix can let string_fusion remove the entire
+            // temporary, including its header and backing storage. Prefer
+            // these short joins over equally frequent standalone literals
+            // when a large program fills the pool. Some entry points do
+            // not expose the program via init's ref.func graph. Give a
+            // nearby multipart join the weight of a program loop there too.
+            // Only the later fusion pass decides whether a rewrite is safe.
+            let join = (1..=32).contains(&pair.1)
+                && matches!(list.get(at + 1), Some(W::LocalGet(_)))
+                && list[at + 2..].iter().take(8).any(|op| {
+                    matches!(op, W::Call(call) if call == "$fs_string_concat_parts")
+                });
+            let weight = if join {
+                PROGRAM_LOOP_WEIGHT
+            } else if in_loop {
+                loop_weight
+            } else {
+                base_weight
+            };
             entry.weight = entry.weight.saturating_add(weight);
-            entry.program |= is_program;
+            entry.preferred |= is_program || join;
         }
         for nested in nested_lists(instruction) {
             count_slice(
@@ -346,9 +365,9 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
         if name == "init"
             && let Some(start) = init_program_start
         {
-            count_slice(&body[start..], 1, 256, true, false, &mut counts);
+            count_slice(&body[start..], 1, PROGRAM_LOOP_WEIGHT, true, false, &mut counts);
         } else if is_unit || program_funcs.contains(&key) {
-            count_slice(&body, 64, 256, true, false, &mut counts);
+            count_slice(&body, 64, PROGRAM_LOOP_WEIGHT, true, false, &mut counts);
         } else if !is_setup_function(name) {
             count_slice(&body, 1, 8, false, false, &mut counts);
         }
@@ -356,7 +375,7 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
     let mut selected: Vec<_> = counts.iter().map(|(pair, score)| (*pair, *score)).collect();
     selected.sort_by_key(|(pair, score)| {
         (
-            std::cmp::Reverse(score.program),
+            std::cmp::Reverse(score.preferred),
             std::cmp::Reverse(score.weight),
             std::cmp::Reverse(score.count),
             *pair,
@@ -425,7 +444,7 @@ fn pool_literals(module: &mut WatModule) -> Result<()> {
             // Never spend global-root slots on cold error/setup literals or
             // low-frequency runtime-only literals when user program code exists.
             _ if slots == MAX_CONSTANTS
-                || (init_program_start.is_some() && !score.program && score.weight < 8) =>
+                || (init_program_start.is_some() && !score.preferred && score.weight < 8) =>
             {
                 continue;
             }
@@ -687,6 +706,34 @@ fn memory_kind(module: &mut WatModule) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_join_prefixes_get_priority_outside_the_init_graph() {
+        use super::{PROGRAM_LOOP_WEIGHT, W, count_slice};
+        let mut counts = Default::default();
+        let mut body = vec![
+            W::I32Const(32),
+            W::I32Const(2),
+            W::call("$new_static_string"),
+            W::local_get("$key"),
+            W::I32Const(48),
+            W::I32Const(1),
+            W::call("$new_static_string"),
+            W::ref_null_any(),
+            W::ref_null_any(),
+            W::I32Const(3),
+            W::call("$fs_string_concat_parts"),
+        ];
+        count_slice(&body, 1, 8, false, false, &mut counts);
+        assert!(counts[&(32, 2)].preferred);
+        assert_eq!(counts[&(32, 2)].weight, PROGRAM_LOOP_WEIGHT);
+        assert!(!counts[&(48, 1)].preferred);
+
+        body[1] = W::I32Const(33);
+        count_slice(&body, 1, 8, false, false, &mut counts);
+        assert!(!counts[&(32, 33)].preferred);
+        assert_eq!(counts[&(32, 33)].weight, 1);
+    }
+
     #[test]
     fn empty_results_reuse_the_existing_primitive_pool() {
         for optimize_strings in [false, true] {
