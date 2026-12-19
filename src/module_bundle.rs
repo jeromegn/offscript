@@ -2385,7 +2385,6 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
             for f in &analysis.all_m_funcs {
                 let Some(func) = module.get_function(f) else {
                     eligible = false;
-
                     break;
                 };
                 let is_top = analysis.top_set.contains(f);
@@ -2401,10 +2400,9 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
                     }
                     match analysis.shadowed_cache.get(f).and_then(Option::as_ref) {
                         Some(sh) if !sh.contains(&var_key) => {}
-                        sh => {
+                        _ => {
                             if list_mentions_var_call(&func.body.borrow(), var_key, &const_i32) {
                                 eligible = false;
-
                                 break;
                             }
                             continue;
@@ -2424,7 +2422,6 @@ pub(crate) fn place_sites(module: &mut tarnik_ast::WatModule, typed: &[(String, 
                     &mut saw_inner,
                 ) {
                     eligible = false;
-
                     break;
                 }
             }
