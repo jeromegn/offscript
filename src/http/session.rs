@@ -687,6 +687,64 @@ mod tests {
     }
 
     #[test]
+    fn mixed_width_response_ropes_preserve_surrogate_boundaries() {
+        let module = super::super::prepared::compile_application(
+            r#"
+            var prefix = 'a'.repeat(2049), suffix = 'z'.repeat(2049);
+            function halves(a, b) {
+                var left = prefix + String.fromCharCode(a);
+                var right = String.fromCharCode(b) + suffix;
+                return left + right;
+            }
+            serve(function (request) {
+                if (request.url === 'http://test/split')
+                    return new Response(halves(0xd83d, 0xde80));
+                if (request.url === 'http://test/lone')
+                    return new Response(halves(0xdc00, 0xd800));
+                if (request.url === 'http://test/slice') {
+                    var wide = String.fromCharCode(1, 0x100, 0x7ff, 0x800, 0xd83d, 0xde80, 2);
+                    return new Response(prefix + wide.slice(1, 6) + suffix);
+                }
+                return new Response(prefix + 'áθ☀🚀' + suffix);
+            });
+            "#,
+            false,
+        )
+        .unwrap()
+        .module;
+        for bulk in [false, true] {
+            let mut session =
+                Session::with_options(&module, Duration::from_secs(30), bulk, false).unwrap();
+            for (path, middle) in [
+                ("literal", "áθ☀🚀"),
+                ("split", "🚀"),
+                ("lone", "\u{fffd}\u{fffd}"),
+                ("slice", "Ā\u{07ff}\u{0800}🚀"),
+                ("literal", "áθ☀🚀"),
+            ] {
+                let packet = Packet::new(
+                    1,
+                    2,
+                    1,
+                    json!({
+                        "url": format!("http://test/{path}"), "method": "GET", "headers": []
+                    }),
+                    vec![],
+                );
+                let replies = session.dispatch(&packet).unwrap();
+                assert_eq!(replies.len(), 1);
+                assert_eq!(replies[0].aux, 200);
+                let expected = format!("{}{middle}{}", "a".repeat(2049), "z".repeat(2049));
+                assert_eq!(
+                    replies[0].body.as_ref(),
+                    expected.as_bytes(),
+                    "{path}, bulk={bulk}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bulk_packets_preserve_snapshots_retention_limits_and_root_cleanup() {
         let module = super::super::prepared::compile_application_with_gc_heap(
             r#"
