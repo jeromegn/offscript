@@ -198,7 +198,20 @@ impl FileStore {
     }
 
     pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        self.write_with(name, |file| Ok(file.write_all(bytes)?))
+        self.write_with(name, |file| {
+            // On Linux a large contiguous write can populate large file
+            // folios. A subsequent mmap then faults in substantially more
+            // native code than the worker touches. Bound each write while
+            // retaining the same temporary file and atomic publication.
+            if cfg!(target_os = "linux") && name.ends_with(".cwasm") {
+                for chunk in bytes.chunks(64 * 1024) {
+                    file.write_all(chunk)?;
+                }
+            } else {
+                file.write_all(bytes)?;
+            }
+            Ok(())
+        })
     }
 
     /// Publish only after the complete record is written successfully.
