@@ -1,6 +1,8 @@
 //! Reuse compact receiver metadata across a straight-line run of property accesses.
 //! A validated own data hit leaves the receiver layout in place. A miss
 //! invalidates the run before the original helper can invoke user code.
+pub(crate) mod for_in;
+
 use tarnik_ast::{Signature, WasmType as T, WatFunction, WatInstruction as W};
 
 const OBJECT: &str = "$fs_cse_object";

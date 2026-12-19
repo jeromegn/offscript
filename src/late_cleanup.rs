@@ -1445,6 +1445,7 @@ pub(crate) fn run_with_program(
     let mut guard_budget = GuardBudget::default();
     // Live Tier 2 must see the original site sequence to learn the receiver
     // and hoist its slots. A successful static guard would hide those hits.
+    let mut copies = crate::object_cse::for_in::Copies::default();
     let mut shape_budget = if !linked && !crate::tier2::enabled() {
         crate::object_cse::WHOLE_SITE_BUDGET
     } else {
@@ -1487,6 +1488,7 @@ pub(crate) fn run_with_program(
         if linked {
             stats.receiver_reads += crate::object_cse::run(function);
         } else if is_prog && has_gc_types && shape_budget != 0 {
+            copies.rewrite(function);
             stats.receiver_reads += crate::object_cse::run_whole(function, &mut shape_budget);
         }
         if is_prog && !linked { crate::string_fusion::run(function); }
@@ -1582,6 +1584,7 @@ pub(crate) fn run_with_program(
     }
     module.globals = globals;
     module.types = types;
+    copies.install(module);
     if stats.invariant_locals != 0 && module.get_function(invariant_test.trim_start_matches('$')).is_none() {
         module.add_function(crate::loop_invariants::number_test(invariant_test));
     }
