@@ -167,14 +167,10 @@ pub(super) fn install(module: &mut WatModule) {
 
 /// `fs_http_utf8_encode`: a string's UTF-8 bytes in one exact allocation.
 ///
-/// A one-byte string (flat or a rope without two-byte leaves) has no
-/// surrogates, so it is encoded without flattening: ASCII runs are found by the
-/// bulk scan kernel and copied with `array.copy`, and only bytes from 0x80 take
-/// two output bytes. Rope subtrees and flat strings flagged ASCII are sized in
-/// O(1). Two-byte strings (where a surrogate pair may span rope leaves) are
-/// flattened once and encoded unit by unit from the array, without per-unit
-/// calls. Every path writes the same bytes as the general UTF-16 algorithm
-/// (lone surrogates become U+FFFD).
+/// Size known ASCII subtrees in O(1), copy ASCII runs with `array.copy`,
+/// and encode Latin-1 and UTF-16 leaves directly. A high surrogate at
+/// the end of a leaf forces flattening so a pair across two leaves encodes
+/// as one scalar. Lone surrogates become U+FFFD.
 fn install_utf8_encode(module: &mut WatModule) {
     // Bytes from 0x80 among `count` one-byte units of `src` from `from`.
     raw(
