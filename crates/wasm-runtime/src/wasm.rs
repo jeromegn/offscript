@@ -199,6 +199,13 @@ pub fn generate_module() -> WatModule {
             ascii: mut i32,
         }
 
+        // A non-escaping append loop uses a RegexBuilder directly until it
+        // fills one chunk. Only the current tail remains mutable.
+        struct StringLoopChunks {
+            prefix: String,
+            tail: RegexBuilder,
+        }
+
         struct StringIteratorRecord {
             target: mut anyref,
             next_index: mut i32
@@ -33337,6 +33344,163 @@ pub fn generate_module() -> WatModule {
                 return fs_string_concat_literal_prefix(a as StaticString, b as StaticString, 0);
             }
             return fs_string_concat2_slow(a, b);
+        }
+
+        // A wide initial piece must not allocate and immediately discard
+        // a whole narrow chunk. The initial piece is at most 32 units.
+        fn fs_string_loop_seed(value: anyref, count: i32, capacity: i32) -> RegexBuilder {
+            let kind: i32 = fs_regex_range_kind(value, 0, count);
+            let data: anyref = fs_string_alloc(capacity, kind == 2);
+            fs_string_write(data, 0, value, 0, count);
+            return RegexBuilder { data: data, length: count, ascii: kind == 0 };
+        }
+
+        // A private append loop starts with the usual string result. Only
+        // after two short, nonempty pieces is a growable buffer worthwhile.
+        // Copy the initial prefix: it can still be visible through an alias.
+        fn fs_string_loop_start(left: anyref, right: anyref) -> anyref {
+            if ref_test!(left, String) {
+                let text: String = left as String;
+                let n: i32 = text.length;
+                if n > 0 && n <= 32 {
+                    right = fs_concat_operand(right);
+                    let count: i32 = fs_regex_string_length(right);
+                    if count > 0 && count <= 32 {
+                        let data: anyref = text.data;
+                        if ref_test!(data, StringBytes) {
+                            let info: i32 = text.info;
+                            let capacity: i32 = 64;
+                            if n + count <= 8 { capacity = 32; }
+                            let bytes: StringBytes = [0; capacity];
+                            array_copy(StringBytes, StringBytes, bytes, 0, data as StringBytes, info & FS_STRING_START, n);
+                            let builder: RegexBuilder = RegexBuilder {
+                                data: bytes, length: n, ascii: (info & FS_STRING_ASCII) != 0,
+                            };
+                            return fs_string_loop_append(builder, right);
+                        }
+                        return fs_string_loop_append(fs_string_loop_seed(text, n, 64), right);
+                    }
+                }
+            }
+            if ref_test!(right, String) { return fs_concat_string_values(left, right); }
+            return fs_string_concat2(left, right);
+        }
+
+        // The compiler emits this once on exit from the enclosing block.
+        // Transfer at most 32 spare units, otherwise trim to the live length.
+        fn fs_string_loop_finish(value: anyref) -> anyref {
+            if ref_test!(value, StringLoopChunks) {
+                let chunks: StringLoopChunks = value as StringLoopChunks;
+                return fs_concat_string_values(chunks.prefix, fs_string_loop_finish(chunks.tail));
+            }
+            if !ref_test!(value, RegexBuilder) { return value; }
+            let builder: RegexBuilder = value as RegexBuilder;
+            let length: i32 = builder.length;
+            let spare: i32 = fs_units_capacity(builder.data) - length;
+            if spare > 32 { return fs_regex_builder_string(builder); }
+            let info: i32 = 0;
+            if builder.ascii { info = FS_STRING_ASCII; }
+            if spare > 0 { info = info | FS_STRING_OWNER; }
+            return String { data: builder.data, info: info, length: length };
+        }
+
+        // Only the compiler-proven accumulator can observe this builder.
+        // Convert before changing its length. A throw leaves the old prefix
+        // intact, including when caught by another iteration of the loop.
+        fn fs_string_loop_append(left: anyref, right: anyref) -> anyref {
+            let tail: anyref = left;
+            if !ref_test!(left, RegexBuilder) {
+                if !ref_test!(left, StringLoopChunks) { return fs_string_loop_start(left, right); }
+                tail = (left as StringLoopChunks).tail;
+            }
+            let builder: RegexBuilder = tail as RegexBuilder;
+            let data: anyref = builder.data;
+            if ref_test!(data, StringBytes) {
+                let bytes: StringBytes = data as StringBytes;
+                let at: i32 = builder.length;
+                let available: i32 = len!(bytes) - at;
+                if ref_test!(right, StaticString) {
+                    let literal: StaticString = right as StaticString;
+                    let n: i32 = literal.length;
+                    if n <= available {
+                        let kind: i32 = fs_write_narrow_literal(bytes, at, literal.offset, n);
+                        if kind < 2 {
+                            if kind != 0 { builder.ascii = 0; }
+                            builder.length = at + n;
+                            return left;
+                        }
+                    }
+                } else if ref_test!(right, String) {
+                    let text: String = right as String;
+                    let n: i32 = text.length;
+                    let source: anyref = text.data;
+                    if n <= available && ref_test!(source, StringBytes) {
+                        let info: i32 = text.info;
+                        array_copy(StringBytes, StringBytes, bytes, at, source as StringBytes, info & FS_STRING_START, n);
+                        if (info & FS_STRING_ASCII) == 0 { builder.ascii = 0; }
+                        builder.length = at + n;
+                        return left;
+                    }
+                }
+            }
+            let part: anyref = fs_concat_operand(right);
+            let count: i32 = fs_regex_string_length(part);
+            if count > 32 {
+                return fs_concat_string_values(fs_string_loop_finish(left), part);
+            }
+            // Starting at 32 or more and appending at most 32 on growth
+            // keeps doubling exact. Reserve a full chunk of length budget
+            // on rollover so even a direct append can never overflow.
+            if builder.length + count > 4096 {
+                let prefix: String = fs_string_loop_finish(left) as String;
+                if prefix.length > 2147483647 - 4096 {
+                    return fs_concat_string_values(prefix, part);
+                }
+                let next: RegexBuilder = fs_string_loop_seed(part, count, 4096);
+                return StringLoopChunks { prefix: prefix, tail: next };
+            }
+            fs_regex_builder_append(builder, part, 0, count);
+            return left;
+        }
+
+        // The RHS of a private append can be a two-to-five-part join.
+        // Commit all pieces together. On failure, only unused capacity
+        // was touched and the original join still handles every coercion.
+        fn fs_string_loop_parts(left: anyref, a: anyref, b: anyref, c: anyref, d: anyref, e: anyref, count: i32) -> anyref {
+            while 1 {
+                let tail: anyref = left;
+                if !ref_test!(left, RegexBuilder) {
+                    if !ref_test!(left, StringLoopChunks) { break; }
+                    tail = (left as StringLoopChunks).tail;
+                }
+                let builder: RegexBuilder = tail as RegexBuilder;
+                let data: anyref = builder.data;
+                if !ref_test!(data, StringBytes) { break; }
+                let bytes: StringBytes = data as StringBytes;
+                let cap: i32 = len!(bytes);
+                let end: i32 = builder.length | (builder.ascii << 29);
+                end = fs_try_append_narrow(bytes, end, cap, a);
+                if end < 0 { break; }
+                end = fs_try_append_narrow(bytes, end, cap, b);
+                if end < 0 { break; }
+                if count >= 3 {
+                    end = fs_try_append_narrow(bytes, end, cap, c);
+                    if end < 0 { break; }
+                }
+                if count >= 4 {
+                    end = fs_try_append_narrow(bytes, end, cap, d);
+                    if end < 0 { break; }
+                }
+                if count == 5 {
+                    end = fs_try_append_narrow(bytes, end, cap, e);
+                    if end < 0 { break; }
+                }
+                builder.ascii = end >> 29;
+                builder.length = end & FS_STRING_START;
+                return left;
+            }
+            if count == 2 { return fs_string_loop_append(left, fs_string_concat2(a, b)); }
+            return fs_string_loop_append(left, fs_string_concat_parts(a, b, c, d, e, count));
         }
 
         // Direct binary rope node for two non-empty all-ASCII operands whose

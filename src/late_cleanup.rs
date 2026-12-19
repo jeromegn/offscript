@@ -1454,6 +1454,8 @@ fn cleanup(
         "fs_string_concat_parts", "fs_concat_checked_operand",
         "fs_string_concat_fields", "fs_string_concat_start", "fs_string_concat2",
     ].into_iter().all(|name| module.is_frozen(name));
+    let loop_joins = ["fs_string_loop_append", "fs_string_loop_parts", "fs_string_loop_finish"]
+        .into_iter().all(|name| module.is_frozen(name) || module.get_function(name).is_some());
     let has_smi_inc = !linked
         && module.get_function("fs_is_small_integer").is_some()
         && module.get_function("fs_small_integer_value").is_some()
@@ -1519,6 +1521,8 @@ fn cleanup(
         let invariants = crate::loop_invariants::run(function, invariant_test);
         stats.invariant_locals += invariants.locals;
         stats.invariant_sites += invariants.sites;
+        // Inspect loop accesses before object CSE emits opaque code.
+        if is_prog && !within && loop_joins { crate::string_fusion::append_loops(function); }
         // Copies have their own limit and can still specialize after all
         // read sites are used. Linked units share the runtime's helpers.
         if can_copy && is_prog && has_gc_types {

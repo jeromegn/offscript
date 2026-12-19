@@ -378,6 +378,169 @@ pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
     }
 }
 
+// Preserve a private loop accumulator as an internal builder across appends.
+// A canonical empty string dominates the whole outer block. Every access in
+// it must be the receiver or discarded result of a recognized self-append.
+// Materialize the string before the next instruction outside the block.
+struct AppendSite {
+    list: tarnik_ast::InstructionsListWrapped,
+    start: usize,
+    end: usize,
+    operands: usize,
+    temp: Option<tarnik_ast::Name>,
+}
+
+fn temporary_uses(code: &[W], name: &str) -> Option<usize> {
+    let mut count = 0;
+    for w in code {
+        match w {
+            W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) if n == name => count += 1,
+            W::Identifier(raw) if raw.contains(name) || raw.contains("local.") => return None,
+            W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_) => return None,
+            _ => {}
+        }
+        if w.is_block_type() {
+            for child in tarnik_ast::rewrite::nested_lists(w) {
+                count += temporary_uses(&child.borrow(), name)?;
+            }
+        }
+    }
+    Some(count)
+}
+
+// Only operations with known stack effects. The RHS must
+// produce exactly one value without ever consuming the receiver below it.
+fn append_join(rhs: &[W], name: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, w) in rhs.iter().take(32).enumerate() {
+        let inputs = match w {
+            W::Call(op) if op == "$fs_string_concat2" && depth == 1 => return Some(i),
+            W::LocalGet(n) if n != name => 0,
+            W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) => 0,
+            W::LocalTee(n) if n != name => 1,
+            W::RefCast(_) | W::StructGet(_, _) | W::F64ConvertI32S | W::I64ReinterpretF64 => 1,
+            W::I32And | W::I64Shl | W::I64LtU | W::F64Add | W::F64Sub | W::F64Mul => 2,
+            // A linked unit inlines ToInt32 for indexed reads. A Wasm
+            // if consumes its condition, with no block inputs or results.
+            W::If { .. } => {
+                for arm in tarnik_ast::rewrite::nested_lists(w) {
+                    if temporary_uses(&arm.borrow(), name)? != 0 { return None; }
+                }
+                depth = depth.checked_sub(1)?;
+                continue;
+            }
+            W::ArrayNewFixed(ty, count @ 2..=5) if ty == "$JSArgs" => usize::from(*count),
+            W::Call(op) => match op.as_str() {
+                "$fs_box_number" | "$fs_number_to_int32" | "$fs_add_empty_string"
+                | "$fs_concat_string" | "$fs_template_concat" => 1,
+                "$fs_string_concat2" | "$fs_get_numeric_index" | "$get_property_or_array_value"
+                | "$fs_unit_dense_number" | "$fs_unit_dense_i32" | "$fs_unit_dense_u32"
+                | "$fs_read_named_property" | "$mod_op" => 2,
+                "$fs_read_named_property_at" => 3,
+                PARTS => 6,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        depth = depth.checked_sub(inputs)? + 1;
+    }
+    None
+}
+
+fn collect_appends(
+    list: &tarnik_ast::InstructionsListWrapped,
+    name: &str,
+    in_loop: bool,
+    sites: &mut Vec<AppendSite>,
+) -> Option<()> {
+    let body = list.borrow();
+    let mut i = 0;
+    while let Some(w) = body.get(i) {
+        match w {
+            W::LocalGet(n) if n == name => {
+                if !in_loop || sites.len() == 8 { return None; }
+                let join = i + 1 + append_join(&body[i + 1..], name)?;
+                let (end, temp) = match &body[join + 1..] {
+                    [W::LocalSet(dst), ..] if dst == name => (join + 2, None),
+                    [W::LocalSet(t), W::LocalGet(a), W::LocalSet(dst), W::LocalGet(b), W::Drop, ..]
+                        if dst == name && t != name && t == a && t == b => (join + 6, Some(t.clone())),
+                    _ => return None,
+                };
+                // The template operands were already converted, with string
+                // hint, at their original positions. Remove only their array
+                // and final concatenation. Six operands include a part count.
+                let (remove, operands) = match &body[..join] {
+                    [.., W::ArrayNewFixed(ty, count @ 2..=5), W::Call(op)]
+                        if ty == "$JSArgs" && op == "$fs_template_concat" => (2, usize::from(*count)),
+                    [.., W::Call(op)] if op == PARTS => (1, 6),
+                    [.., W::Call(op)] if op == "$fs_string_concat2" => (1, 2),
+                    _ => (0, 1),
+                };
+                sites.push(AppendSite {
+                    list: list.clone(),
+                    start: join - remove,
+                    end,
+                    operands,
+                    temp,
+                });
+                i = end;
+                continue;
+            }
+            W::LocalSet(n) | W::LocalTee(n) if n == name => return None,
+            W::Identifier(_) | W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_) => return None,
+            _ if w.is_block_type() => {
+                for child in tarnik_ast::rewrite::nested_lists(w) {
+                    collect_appends(&child, name, in_loop || w.is_loop(), sites)?;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Some(())
+}
+
+pub(crate) fn append_loops(function: &WatFunction) {
+    let mut body = function.body.borrow_mut();
+    let mut budget = 4;
+    for init in (1..body.len()).rev() {
+        let (W::GlobalGet(empty), W::LocalSet(name)) = (&body[init - 1], &body[init]) else { continue };
+        if !(empty == "$fs_constant_string_empty" || empty.strip_prefix("$fs_constant_string_")
+                .and_then(|s| s.strip_suffix("_0")).is_some_and(|offset| offset.parse::<i32>().is_ok()))
+            || !(name.starts_with("$fs_binding_") || name.starts_with("$fs_lexical_"))
+            || function.locals.get(name) != Some(&T::Anyref)
+        {
+            continue;
+        }
+        if budget == 0 { break; }
+        budget -= 1;
+        let Some(block) = (init + 1..body.len()).find(|&i| body[i].is_block_type()) else { continue };
+        if temporary_uses(&body[init + 1..block], name) != Some(0) { continue; }
+        let (W::Block { instructions, .. } | W::Loop { instructions, .. }) = &body[block] else { continue };
+        let mut sites = Vec::new();
+        if collect_appends(instructions, name, body[block].is_loop(), &mut sites).is_none()
+            || sites.is_empty()
+            || sites.iter().any(|site| site.temp.as_ref().is_some_and(|t| temporary_uses(&body, t) != Some(3)))
+        {
+            continue;
+        }
+        // The assignment temporary is used only to write the accumulator
+        // and drop the expression result. Never let it carry a builder.
+        for site in sites.into_iter().rev() {
+            let mut code = Vec::new();
+            if (2..=5).contains(&site.operands) {
+                code.extend((site.operands..5).map(|_| W::ref_null_any()));
+                code.push(W::I32Const(site.operands as i32));
+            }
+            let op = if site.operands > 1 { "$fs_string_loop_parts" } else { "$fs_string_loop_append" };
+            code.extend([W::call(op), W::local_set(name)]);
+            site.list.borrow_mut().splice(site.start..site.end, code);
+        }
+        let finish = [W::local_get(name), W::call("$fs_string_loop_finish"), W::local_set(name)];
+        body.splice(block + 1..block + 1, finish);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
