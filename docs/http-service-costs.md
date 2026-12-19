@@ -76,3 +76,113 @@ surrogate boundaries. An additional one-worker stress run checked 168
 responses in each of the standalone and VM servers, including mixed
 widths, lone and paired surrogates, and sizes through 512 KiB. The run
 also disconnected eight slow readers while serving concurrent requests.
+
+## Concurrency and host costs
+
+A development build with the other compiler changes in this round was
+measured on one pinned worker with one separate load-generator core.
+Both servers received the same HTTP requests. Each entry is the median
+of three warmed runs of the 12-product SSR route. Timing varied with
+host load, so the values describe this investigation.
+
+| Connections | VM requests/s | Standalone requests/s | VM CPU µs/request | VM guest µs/request | VM exits/request |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8,695 | 7,986 | 98.79 | 71.85 | 1.000 |
+| 4 | 13,430 | 12,161 | 74.43 | 59.84 | 0.483 |
+| 8 | 13,946 | 12,858 | 71.55 | 60.10 | 0.222 |
+| 16 | 15,952 | 13,643 | 62.61 | 53.21 | 0.104 |
+| 32 | 16,122 | 14,368 | 61.99 | 53.40 | 0.050 |
+| 64 | 16,064 | 13,734 | 61.82 | 53.36 | 0.033 |
+
+At 16 connections the client used 20% of a core on SSR and 84% on
+the fixed response. Short routes need more load-generator capacity
+per server core. Doubling from 16 to 32 connections gained about 1%
+in throughput and increased median p99 latency from 1.40 to 3.63 ms.
+The standalone server and the VM use different engine configurations,
+including epoch deadlines in the standalone server and fixed memory
+layouts in the VM.
+
+Separate hardware counter samples showed nearly constant VM user
+instructions from one to 32 connections, around 1.02 million per
+request. User cycles dropped from 403,000 to 284,000, branch misses
+from 1,732 to 307 and instruction cache fills from beyond L2 from
+13,336 to 1,656. The standalone server showed a similar effect.
+Grouping sampled hot functions nearly halved instruction TLB misses
+on the standalone server but did not improve CPU time.
+
+A single-connection control sent requests over one keep-alive socket,
+checking the status, application header and exact bytes of every
+response. Keeping 32 HTTP/1.1 requests in flight on that socket reduced
+user cycles from 395,000 to 328,000 and kernel cycles from 85,000 to
+52,000 per request, even though each request still needed its own VM
+exit. Separate connections let the VM batch guest work, saving another
+44,000 user cycles and 19,000 kernel cycles in the 32-connection run.
+The measurements include different client request patterns and do not
+isolate the cost of a single VM exit.
+
+At 16 connections the VM reported 54.25 µs inside guest execution out of
+63.60 µs of total CPU per SSR request. A separate sample assigned 86% of
+cycles to that boundary. Host HTTP parsing, headers and writing accounted
+for about 1.5%, Tokio for 0.8%, VM framing for 0.6%, and memory copies
+for 0.4%. The fixed response spent only 43% inside the guest and about
+37% in other kernel work. Optimizing host framing alone therefore has
+little room to improve the SSR route.
+
+## Request text and short runs of ASCII
+
+The HTTP decoder used to build an array of 32-bit values and convert it
+again before wrapping a string. It now writes UTF-16 units straight into
+a single packed array using the runtime's UTF-8 kernel. Invalid input
+restarts the replacement decoder in that same array. A complete initial
+BOM is stripped once when requested. Latin-1 output gets an exact byte
+array. Wider output is trimmed when more than a quarter of its allocated
+capacity would be unused. The input and output packet copies use the
+existing codec kernels, preserving the diagnostic byte counter and the
+portable Wasm fallback.
+
+Both shared codec directions used to scan until a non-ASCII byte or
+code unit and then discard the result if fewer than 16 ASCII units were
+found. The next position repeated almost all that work. The kernels
+now consume the short run as soon as it is known. The two-unit probe
+and remaining-space checks still prevent speculation past a source or
+destination limit. The HTTP rope writer separately skips 32 positions
+after a run shorter than four units to avoid repeated bulk calls in
+densely mixed text.
+
+A warmed call to the shared TextEncoder kernel with an existing input
+string and destination buffer isolated this effect. The driver checked
+the byte count, code-unit count and final output bytes. These are the
+medians of three 4,000-minus-1,000 call pairs, with only the minimum
+accepted run changed. All inputs repeated the given pattern to about
+8 KiB of UTF-8.
+
+| Repeated pattern | Instructions before | After | User cycles before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 2 ASCII + ☀ | 425,759 | 365,337 | 75,501 | 67,990 |
+| 4 ASCII + ☀ | 612,740 | 269,641 | 105,385 | 50,879 |
+| 8 ASCII + é | 783,415 | 226,542 | 121,053 | 51,383 |
+| 12 ASCII + ☀ | 922,175 | 169,001 | 151,460 | 34,586 |
+| 16 ASCII + ☀ | 107,469 | 107,472 | 18,290 | 18,334 |
+
+A separate driver dispatched complete POST requests to a handler that
+returns the result of `request.text()` as its response. This comparison
+replaced the codec and packet copy helpers in a fixed whole-program
+module, with bulk request arrays and three warmed 4,000-minus-1,000
+request pairs. Re-encoding both modules the same way gave 1,569,408
+bytes before and 1,569,320 after.
+
+| Input, about 8 KiB | Instructions before | After | GC bytes before | After |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII | 51,219 | 51,236 | 27,328 | 27,328 |
+| One ☀ between ASCII halves | 812,504 | 113,578 | 68,304 | 35,520 |
+| Bytes ED A0 80 between ASCII halves | 812,799 | 123,475 | 68,312 | 35,528 |
+| Repeated 12 ASCII + ☀ | 785,426 | 396,396 | 66,104 | 35,512 |
+| Repeated é | 934,984 | 470,048 | 56,016 | 39,632 |
+| Repeated 世界 | 690,795 | 482,290 | 57,368 | 40,992 |
+
+The measured helper bodies matched the final CLI output. A separate
+one-worker socket check compared exact response bytes and a per-request
+header across 936 POST inputs in each server, including all single-byte
+inputs, malformed sequences, BOMs, short runs, random bytes and bodies
+over 512 KiB. Both servers also passed the 168 mixed-width response
+checks with concurrent readers and disconnected clients.

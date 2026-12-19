@@ -53798,7 +53798,9 @@ pub fn generate_module() -> WatModule {
                                 let raw: anyref = bytes;
                                 run = fs_codec_ascii_gc(raw as ArrayBufferBytes, start + read, 0, available);
                             } else { run = fs_codec_ascii_chars(chars, start + read, 0, available); }
-                            if run >= 16 {
+                            // Even a short run has already been scanned. Consuming it
+                            // here avoids probing the same prefix at every code unit.
+                            if run >= 2 {
                                 if narrow { fs_codec_copy_ascii(storage, offset + written, bytes, start + read, run); }
                                 else if linear { fs_codec_narrow_memory(chars, start + read, address + written, run); }
                                 else { fs_codec_narrow_gc(output, offset + written, chars, start + read, run); }
@@ -54228,7 +54230,9 @@ pub fn generate_module() -> WatModule {
                             let run: i32 = 0;
                             if linear { run = fs_codec_ascii_memory(address + at, length - at); }
                             else { run = fs_codec_ascii_gc(input, offset + at, 0, length - at); }
-                            if run >= 16 {
+                            // Even a short run has already been scanned. Consuming it
+                            // here avoids probing the same prefix at every byte.
+                            if run >= 2 {
                                 if linear { fs_codec_widen_memory(output, written, address + at, run); }
                                 else { fs_codec_widen_gc(output, written, input, offset + at, run); }
                                 at += run; written += run; largest = largest | 127;

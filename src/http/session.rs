@@ -687,6 +687,74 @@ mod tests {
     }
 
     #[test]
+    fn request_text_decodes_utf8_across_bulk_and_malformed_sequences() {
+        let module = super::super::prepared::compile_application(
+            r#"
+            serve(function (request) {
+                return request.text().then(function (text) {
+                    return new Response(text);
+                });
+            });
+            "#,
+            false,
+        )
+        .unwrap()
+        .module;
+
+        let mut bodies = vec![
+            vec![],
+            b"\xef\xbb\xbf".to_vec(),
+            b"\xef\xbb\xbf\xef\xbb\xbftext".to_vec(),
+            b"a\xc0\x80\xc2x\xe0\x80\x80\xf4\x90\x80\x80".to_vec(),
+            b"\xf0\x9f\x9a".to_vec(),
+            "é".repeat(2048).into_bytes(),
+            "Ā☀🚀".repeat(512).into_bytes(),
+        ];
+        for n in [15, 16, 17, 31, 32, 33, 511, 1022, 1023, 1024, 4093] {
+            for middle in ["é".as_bytes(), "🚀".as_bytes(), b"\xed\xa0\x80", b"\xe0\xa0"] {
+                let mut bytes = vec![b'x'; n];
+                bytes.extend_from_slice(middle);
+                bytes.extend(std::iter::repeat_n(b'y', n + 1));
+                bodies.push(bytes);
+            }
+        }
+        for n in [2, 4, 8, 12, 15] {
+            for tail in ["é".as_bytes(), "☀".as_bytes(), "😀".as_bytes(), b"\xf5"] {
+                let mut run = vec![b'x'; n];
+                run.extend_from_slice(tail);
+                bodies.push(run.repeat(32));
+            }
+        }
+        for bulk in [false, true] {
+            let mut session =
+                Session::with_options(&module, Duration::from_secs(30), bulk, true).unwrap();
+            for (i, input) in bodies.iter().enumerate() {
+                let request = Packet::new(
+                    1,
+                    i as u32 + 1,
+                    1,
+                    json!({"url": "http://test/text", "method": "POST", "headers": []}),
+                    input.clone(),
+                );
+                let copies = session.metrics.guest_copy_bytes;
+                let replies = session.dispatch(&request).unwrap();
+                assert_eq!(replies.len(), 1);
+                assert_eq!(replies[0].aux, 200);
+                if !bulk {
+                    let minimum = session.input_packet.len() + replies[0].body.len();
+                    assert!(session.metrics.guest_copy_bytes - copies >= minimum as u64);
+                }
+                let bytes = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
+                assert_eq!(
+                    replies[0].body.as_ref(),
+                    String::from_utf8_lossy(bytes).as_bytes(),
+                    "case {i}, bulk={bulk}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn mixed_width_response_ropes_preserve_surrogate_boundaries() {
         let module = super::super::prepared::compile_application(
             r#"

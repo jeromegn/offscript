@@ -61,50 +61,51 @@ pub(super) fn install(module: &mut WatModule) {
       end end
     "#))]);
     install_utf8_encode(module);
+    // On invalid input, overwrite the partial valid prefix in the same
+    // array. Leave invalid continuation bytes for the next iteration.
+    // Return the same packed (code point bits, length) as the fast kernel.
     raw(
         module,
-        "fs_http_utf8_decode_impl",
+        "fs_http_utf8_replace",
         &[
             ("$bytes", T::r#ref("$fs_http_bytes")),
-            ("$offset", T::I32),
-            ("$length", T::I32),
-            ("$strip_bom", T::I32),
-        ],
-        Some(T::r#ref("$String")),
-        &[
-            ("$data", T::r#ref("$I32Array")),
-            ("$ascii", T::ref_null("$String")),
             ("$i", T::I32),
             ("$end", T::I32),
+            ("$data", T::r#ref("$StringChars")),
+        ],
+        Some(T::I64),
+        &[
             ("$n", T::I32),
             ("$c", T::I32),
             ("$cp", T::I32),
             ("$need", T::I32),
             ("$j", T::I32),
             ("$next", T::I32),
+            ("$largest", T::I32),
+            ("$run", T::I32),
         ],
         r#"
-      local.get $offset local.get $bytes array.len i32.gt_u if unreachable end
-      local.get $length local.get $bytes array.len local.get $offset i32.sub i32.gt_u if unreachable end
-      local.get $offset local.set $i
-      local.get $offset local.get $length i32.add local.set $end
-      local.get $length i32.const 3 i32.ge_u local.get $strip_bom i32.and
-      if
-        local.get $bytes local.get $i array.get_u $fs_http_bytes i32.const 239 i32.eq
-        local.get $bytes local.get $i i32.const 1 i32.add array.get_u $fs_http_bytes i32.const 187 i32.eq i32.and
-        local.get $bytes local.get $i i32.const 2 i32.add array.get_u $fs_http_bytes i32.const 191 i32.eq i32.and
-        if local.get $i i32.const 3 i32.add local.set $i end
-      end
-      local.get $bytes local.get $i local.get $end local.get $i i32.sub call $fs_ascii_bytes_string
-      local.tee $ascii ref.is_null i32.eqz if local.get $ascii ref.as_non_null return end
-      local.get $end local.get $i i32.sub array.new_default $I32Array local.set $data
       block $done loop $chars
         local.get $i local.get $end i32.ge_u br_if $done
         local.get $bytes local.get $i array.get_u $fs_http_bytes local.set $c
         local.get $i i32.const 1 i32.add local.set $i
         local.get $c i32.const 128 i32.lt_u
         if
-          local.get $data local.get $n local.get $c array.set $I32Array
+          local.get $end local.get $i i32.sub i32.const 16 i32.ge_u
+          if
+            local.get $bytes local.get $i array.get_u $fs_http_bytes i32.const 128 i32.lt_u
+            if
+              local.get $bytes local.get $i i32.const 0 local.get $end local.get $i i32.sub
+              call $fs_codec_ascii_gc local.tee $run
+              if
+                local.get $data local.get $n local.get $bytes local.get $i i32.const 1 i32.sub
+                local.get $run i32.const 1 i32.add call $fs_codec_widen_gc
+                local.get $i local.get $run i32.add local.set $i
+                local.get $n local.get $run i32.add i32.const 1 i32.add local.set $n br $chars
+              end
+            end
+          end
+          local.get $data local.get $n local.get $c array.set $StringChars
           local.get $n i32.const 1 i32.add local.set $n br $chars
         end
         i32.const 0 local.set $need
@@ -138,15 +139,75 @@ pub(super) fn install(module: &mut WatModule) {
         local.get $cp i32.const 65535 i32.gt_u
         if
           local.get $cp i32.const 65536 i32.sub local.set $cp
-          local.get $data local.get $n local.get $cp i32.const 10 i32.shr_u i32.const 55296 i32.add array.set $I32Array
+          local.get $data local.get $n local.get $cp i32.const 10 i32.shr_u i32.const 55296 i32.add array.set $StringChars
           local.get $n i32.const 1 i32.add local.set $n
           local.get $cp i32.const 1023 i32.and i32.const 56320 i32.add local.set $cp
         end
-        local.get $data local.get $n local.get $cp array.set $I32Array
+        local.get $largest local.get $cp i32.or local.set $largest
+        local.get $data local.get $n local.get $cp array.set $StringChars
         local.get $n i32.const 1 i32.add local.set $n br $chars
       end end
-      local.get $data local.get $n
-      call $fs_string_from_prefix
+      local.get $largest i64.extend_i32_u i64.const 32 i64.shl local.get $n i64.extend_i32_u i64.or
+    "#,
+    );
+    // At most one UTF-16 unit per byte. Narrow Latin-1, and trim wide
+    // output when more than a quarter of the buffer would be unused.
+    raw(
+        module,
+        "fs_http_utf8_decode_impl",
+        &[
+            ("$bytes", T::r#ref("$fs_http_bytes")),
+            ("$offset", T::I32),
+            ("$length", T::I32),
+            ("$strip_bom", T::I32),
+        ],
+        Some(T::r#ref("$String")),
+        &[
+            ("$data", T::r#ref("$StringChars")),
+            ("$ascii", T::ref_null("$String")),
+            ("$i", T::I32),
+            ("$end", T::I32),
+            ("$n", T::I32),
+            ("$counts", T::I64),
+            ("$largest", T::I32),
+            ("$narrow", T::r#ref("$StringBytes")),
+            ("$exact", T::r#ref("$StringChars")),
+        ],
+        r#"
+      local.get $offset local.get $bytes array.len i32.gt_u if unreachable end
+      local.get $length local.get $bytes array.len local.get $offset i32.sub i32.gt_u if unreachable end
+      local.get $offset local.set $i
+      local.get $offset local.get $length i32.add local.set $end
+      local.get $length i32.const 3 i32.ge_u local.get $strip_bom i32.and
+      if
+        local.get $bytes local.get $i array.get_u $fs_http_bytes i32.const 239 i32.eq
+        local.get $bytes local.get $i i32.const 1 i32.add array.get_u $fs_http_bytes i32.const 187 i32.eq i32.and
+        local.get $bytes local.get $i i32.const 2 i32.add array.get_u $fs_http_bytes i32.const 191 i32.eq i32.and
+        if local.get $i i32.const 3 i32.add local.set $i end
+      end
+      local.get $bytes local.get $i local.get $end local.get $i i32.sub call $fs_ascii_bytes_string
+      local.tee $ascii ref.is_null i32.eqz if local.get $ascii ref.as_non_null return end
+      local.get $end local.get $i i32.sub array.new_default $StringChars local.set $data
+      local.get $bytes local.get $i i32.const -1 local.get $end local.get $i i32.sub local.get $data
+      call $fs_codec_utf8_kernel local.tee $counts i64.const 0 i64.lt_s
+      if
+        local.get $bytes local.get $i local.get $end local.get $data call $fs_http_utf8_replace local.set $counts
+      end
+      local.get $counts i32.wrap_i64 local.set $n
+      local.get $counts i64.const 32 i64.shr_u i32.wrap_i64 local.set $largest
+      local.get $largest i32.const 256 i32.lt_u
+      if
+        local.get $n array.new_default $StringBytes local.tee $narrow
+        i32.const 0 local.get $data i32.const 0 local.get $n call $fs_codec_narrow_gc
+        local.get $narrow local.get $n i32.const 0 call $fs_string_wrap return
+      end
+      local.get $n local.get $data array.len local.get $data array.len i32.const 2 i32.shr_u i32.sub i32.lt_u
+      if
+        local.get $n array.new_default $StringChars local.tee $exact i32.const 0
+        local.get $data i32.const 0 local.get $n array.copy $StringChars $StringChars
+        local.get $exact local.set $data
+      end
+      local.get $data local.get $n i32.const 0 call $fs_string_wrap
     "#,
     );
     raw(
@@ -172,6 +233,8 @@ pub(super) fn install(module: &mut WatModule) {
 /// the end of a leaf forces flattening so a pair across two leaves encodes
 /// as one scalar. Lone surrogates become U+FFFD.
 fn install_utf8_encode(module: &mut WatModule) {
+    // Probe an ASCII run only after seeing two consecutive ASCII bytes.
+    // A dense Latin-1 input then needs no bulk scan per non-ASCII byte.
     // Bytes from 0x80 among `count` one-byte units of `src` from `from`.
     raw(
         module,
@@ -182,10 +245,20 @@ fn install_utf8_encode(module: &mut WatModule) {
         r#"
       local.get $from local.get $count i32.add local.set $end
       block $done loop $runs
-        local.get $from
-        local.get $src local.get $from i32.const 0 local.get $end local.get $from i32.sub call $fs_codec_ascii_gc
-        i32.add local.tee $from local.get $end i32.ge_u br_if $done
-        local.get $n i32.const 1 i32.add local.set $n
+        local.get $from local.get $end i32.ge_u br_if $done
+        local.get $src local.get $from array.get_u $StringBytes i32.const 128 i32.ge_u
+        if
+          local.get $n i32.const 1 i32.add local.set $n
+        else
+          local.get $end local.get $from i32.sub i32.const 16 i32.ge_u
+          if
+            local.get $src local.get $from i32.const 1 i32.add array.get_u $StringBytes i32.const 128 i32.lt_u
+            if
+              local.get $src local.get $from i32.const 0 local.get $end local.get $from i32.sub call $fs_codec_ascii_gc
+              local.get $from i32.add local.set $from br $runs
+            end
+          end
+        end
         local.get $from i32.const 1 i32.add local.set $from br $runs
       end end
       local.get $n
@@ -207,19 +280,29 @@ fn install_utf8_encode(module: &mut WatModule) {
         r#"
       local.get $from local.get $count i32.add local.set $end
       block $done loop $runs
-        local.get $src local.get $from i32.const 0 local.get $end local.get $from i32.sub call $fs_codec_ascii_gc
-        local.tee $run
-        if
-          local.get $out local.get $at local.get $src local.get $from local.get $run
-          array.copy $fs_http_bytes $StringBytes
-          local.get $at local.get $run i32.add local.set $at
-          local.get $from local.get $run i32.add local.set $from
-        end
         local.get $from local.get $end i32.ge_u br_if $done
-        local.get $src local.get $from array.get_u $StringBytes local.set $b
-        local.get $out local.get $at local.get $b i32.const 6 i32.shr_u i32.const 192 i32.or array.set $fs_http_bytes
-        local.get $out local.get $at i32.const 1 i32.add local.get $b i32.const 63 i32.and i32.const 128 i32.or array.set $fs_http_bytes
-        local.get $at i32.const 2 i32.add local.set $at
+        local.get $src local.get $from array.get_u $StringBytes local.tee $b i32.const 128 i32.ge_u
+        if
+          local.get $out local.get $at
+          local.get $b i32.const 6 i32.shr_u
+          local.get $b i32.const 63 i32.and i32.const 8 i32.shl i32.or
+          i32.const 32960 i32.or i32.const 2 call $fs_codec_write_bytes
+          local.get $at i32.const 2 i32.add local.set $at
+        else
+          local.get $end local.get $from i32.sub i32.const 16 i32.ge_u
+          if
+            local.get $src local.get $from i32.const 1 i32.add array.get_u $StringBytes i32.const 128 i32.lt_u
+            if
+              local.get $src local.get $from i32.const 0 local.get $end local.get $from i32.sub call $fs_codec_ascii_gc
+              local.set $run
+              local.get $out local.get $at local.get $src local.get $from local.get $run array.copy $fs_http_bytes $StringBytes
+              local.get $at local.get $run i32.add local.set $at
+              local.get $from local.get $run i32.add local.set $from br $runs
+            end
+          end
+          local.get $out local.get $at local.get $b array.set $fs_http_bytes
+          local.get $at i32.const 1 i32.add local.set $at
+        end
         local.get $from i32.const 1 i32.add local.set $from br $runs
       end end
       local.get $at
@@ -463,6 +546,11 @@ fn install_utf8_encode(module: &mut WatModule) {
     // Only the rope sizing pass must detect a possible cross-leaf pair.
     // One byte per unit plus one at 128 and one at 2048 also works for
     // surrogate pairs if only the high half contributes extra bytes.
+    // Consume runs of four or more ASCII units in bulk, including the
+    // current unit. After shorter runs, skip probes for the next 32 units.
+    // Static literals use the linear reader and skip GC probes entirely.
+    // Packed UTF-8 stores use little-endian 0x80c0, 0x8080e0 and
+    // 0x808080f0 masks, with the exact byte count for the last write.
     raw(
         module,
         "fs_http_utf8_wide_part",
@@ -481,7 +569,8 @@ fn install_utf8_encode(module: &mut WatModule) {
             ("$i", T::I32),
             ("$cp", T::I32),
             ("$low", T::I32),
-            ("$need", T::I32),
+            ("$run", T::I32),
+            ("$probe", T::I32),
             ("$out", T::r#ref("$fs_http_bytes")),
         ],
         r#"
@@ -489,6 +578,8 @@ fn install_utf8_encode(module: &mut WatModule) {
       if local.get $from local.set $base i32.const 0 local.set $from end
       local.get $from local.get $length i32.add local.set $end
       local.get $from local.set $i
+      local.get $chars ref.is_null local.get $length i32.const 32 i32.lt_u i32.or
+      if i32.const -1 local.set $probe end
       local.get $bytes ref.is_null
       if
         local.get $n local.get $length i32.add local.set $n
@@ -498,7 +589,18 @@ fn install_utf8_encode(module: &mut WatModule) {
           if local.get $base local.get $i i32.const 1 i32.shl i32.add i32.load16_u local.set $cp
           else local.get $chars ref.as_non_null local.get $i array.get_u $StringChars local.set $cp end
           local.get $i i32.const 1 i32.add local.set $i
-          local.get $n local.get $cp i32.const 128 i32.ge_u i32.add
+          local.get $cp i32.const 128 i32.lt_u
+          if
+            local.get $i local.get $probe i32.ge_u
+            if
+              local.get $chars ref.as_non_null local.get $i i32.const 0 local.get $end local.get $i i32.sub
+              call $fs_codec_ascii_chars local.tee $run local.get $i i32.add local.set $i
+              local.get $run i32.const 3 i32.lt_u
+              if local.get $i i32.const 32 i32.add local.set $probe end
+            end
+            br $count
+          end
+          local.get $n i32.const 1 i32.add
           local.get $cp i32.const 2048 i32.ge_u i32.add local.set $n
           local.get $cp i32.const 64512 i32.and i32.const 55296 i32.ne br_if $count
           local.get $i local.get $end i32.eq
@@ -523,15 +625,27 @@ fn install_utf8_encode(module: &mut WatModule) {
         local.get $i i32.const 1 i32.add local.set $i
         local.get $cp i32.const 128 i32.lt_u
         if
+          local.get $i local.get $probe i32.ge_u
+          if
+            local.get $chars ref.as_non_null local.get $i i32.const 0 local.get $end local.get $i i32.sub
+            call $fs_codec_ascii_chars local.tee $run i32.const 3 i32.ge_u
+            if
+              local.get $out local.get $n local.get $chars ref.as_non_null local.get $i i32.const 1 i32.sub
+              local.get $run i32.const 1 i32.add call $fs_codec_narrow_gc
+              local.get $n local.get $run i32.add i32.const 1 i32.add local.set $n
+              local.get $i local.get $run i32.add local.set $i br $chars
+            end
+            local.get $i i32.const 32 i32.add local.set $probe
+          end
           local.get $out local.get $n local.get $cp array.set $fs_http_bytes
           local.get $n i32.const 1 i32.add local.set $n br $chars
         end
         local.get $cp i32.const 2048 i32.lt_u
         if
           local.get $out local.get $n
-          local.get $cp i32.const 6 i32.shr_u i32.const 192 i32.or array.set $fs_http_bytes
-          local.get $out local.get $n i32.const 1 i32.add
-          local.get $cp i32.const 63 i32.and i32.const 128 i32.or array.set $fs_http_bytes
+          local.get $cp i32.const 6 i32.shr_u
+          local.get $cp i32.const 63 i32.and i32.const 8 i32.shl i32.or
+          i32.const 32960 i32.or i32.const 2 call $fs_codec_write_bytes
           local.get $n i32.const 2 i32.add local.set $n br $chars
         end
         local.get $cp i32.const 63488 i32.and i32.const 55296 i32.eq
@@ -550,23 +664,22 @@ fn install_utf8_encode(module: &mut WatModule) {
             local.get $i i32.const 1 i32.add local.set $i
           else i32.const 65533 local.set $cp end
         end
-        i32.const 3 local.set $need
-        local.get $cp i32.const 65536 i32.ge_u if i32.const 4 local.set $need end
-        local.get $need i32.const 3 i32.eq
+        local.get $cp i32.const 65536 i32.lt_u
         if
           local.get $out local.get $n
-          local.get $cp i32.const 12 i32.shr_u i32.const 224 i32.or array.set $fs_http_bytes
-        else
-          local.get $out local.get $n
-          local.get $cp i32.const 18 i32.shr_u i32.const 240 i32.or array.set $fs_http_bytes
-          local.get $out local.get $n i32.const 1 i32.add
-          local.get $cp i32.const 12 i32.shr_u i32.const 63 i32.and i32.const 128 i32.or array.set $fs_http_bytes
+          local.get $cp i32.const 12 i32.shr_u
+          local.get $cp i32.const 6 i32.shr_u i32.const 63 i32.and i32.const 8 i32.shl i32.or
+          local.get $cp i32.const 63 i32.and i32.const 16 i32.shl i32.or
+          i32.const 8421600 i32.or i32.const 3 call $fs_codec_write_bytes
+          local.get $n i32.const 3 i32.add local.set $n br $chars
         end
-        local.get $out local.get $n local.get $need i32.add i32.const 2 i32.sub
-        local.get $cp i32.const 6 i32.shr_u i32.const 63 i32.and i32.const 128 i32.or array.set $fs_http_bytes
-        local.get $out local.get $n local.get $need i32.add i32.const 1 i32.sub
-        local.get $cp i32.const 63 i32.and i32.const 128 i32.or array.set $fs_http_bytes
-        local.get $n local.get $need i32.add local.set $n br $chars
+        local.get $out local.get $n
+        local.get $cp i32.const 18 i32.shr_u
+        local.get $cp i32.const 12 i32.shr_u i32.const 63 i32.and i32.const 8 i32.shl i32.or
+        local.get $cp i32.const 6 i32.shr_u i32.const 63 i32.and i32.const 16 i32.shl i32.or
+        local.get $cp i32.const 63 i32.and i32.const 24 i32.shl i32.or
+        i32.const -2139062032 i32.or i32.const 4 call $fs_codec_write_bytes
+        local.get $n i32.const 4 i32.add local.set $n br $chars
       end end
       local.get $n
     "#,

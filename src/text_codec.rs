@@ -227,10 +227,25 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
         // The optional VM response helper also calls fs_codec_encode and
         // fs_codec_encoded_length. Omit it with those kernels in a runtime
         // without codecs. The HTTP bridge has its own rope walker.
+        let http = module.get_function("fs_http_utf8_decode_impl").is_some();
         module.retain_functions(|f| {
             (!f.name.starts_with("fs_codec_") && f.name != "fs_rope_utf8_scratch")
                 || bridge && bridge_kernel(&f.name)
                 || buffer_transfer(&f.name)
+                || http
+                    && matches!(
+                        f.name.as_str(),
+                        "fs_codec_utf8_kernel"
+                            | "fs_codec_ascii_gc"
+                            | "fs_codec_ascii_memory"
+                            | "fs_codec_ascii_chars"
+                            | "fs_codec_widen_gc"
+                            | "fs_codec_widen_memory"
+                            | "fs_codec_narrow_gc"
+                            | "fs_codec_read_bytes"
+                            | "fs_codec_write_units"
+                            | "fs_codec_write_bytes"
+                    )
         });
         module
             .globals

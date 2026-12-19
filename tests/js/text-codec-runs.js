@@ -40,6 +40,22 @@
       roundTrip(text, new Uint8Array(external, offset, enc.encode(text).length));
     }
   }
+  // Short ASCII runs sit inside large buffers. An incomplete final scalar
+  // must leave both the input and destination at the preceding boundary.
+  for (const run of [2, 4, 8, 12, 15]) {
+    for (const [tail, width] of [['é', 2], ['中', 3], ['😀', 4]]) {
+      const text = ('a'.repeat(run) + tail).repeat(10);
+      const length = (run + width) * 10;
+      const view = new Uint8Array(external, 17, length);
+      roundTrip(text, view);
+      view.fill(77);
+      const result = enc.encodeInto(text, view.subarray(0, length - 1));
+      check(result.read === text.length - tail.length && result.written === length - width);
+      check(new TextDecoder().decode(view.subarray(0, result.written)) === text.slice(0, result.read));
+      for (let i = result.written; i < length; i++) check(view[i] === 77);
+      cases++;
+    }
+  }
   for (const words of [new Uint32Array([0x61616161, 0x61616161, 0x61616161, 0x61616161, 0x61a9c361]),
                        new Float64Array([0, 0, 0, 0])]) {
     const copy = new Uint8Array(words.byteLength);
