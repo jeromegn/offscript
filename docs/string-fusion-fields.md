@@ -99,3 +99,43 @@ split results, size boundaries, wide characters, UTF-8 encoding,
 reentrant conversions and exceptions. The compiler test in
 `src/string_fusion.rs` checks the actual fused operation and conversion
 order.
+
+## Shared backing and direct rope joins
+
+Against `0372c55ae`, counters on a 12-product render showed 201 field
+joins. Forty initially fell back to multiple helpers. Sharing the two
+ends of a rope and reserving room for flat prefixes reduced retries to
+three. Calls to the general binary join fell from 216 to 35.
+
+The isolated comparison used one reference engine and matched Wasm
+text round trips. Only the generated string helpers and corresponding
+join instructions changed. CPU 3 ran six alternating pairs after module
+initialization with warm native caches. Each sample subtracts the count
+for 1,000 renders from the count for 4,000 and divides by 3,000.
+
+| Median per render | Before | After |
+| --- | ---: | ---: |
+| User instructions | 1,083,788 | 968,904 |
+| User cycles | 306,370 | 260,524 |
+| Run time | 59.90 µs | 51.22 µs |
+| GC allocation traffic | 74,344 B | 72,880 B |
+
+Independent runs at 4 and 96 products used five alternating pairs.
+Instructions fell by 9.9% and 10.9% respectively. The larger input used
+125 and 500 renders per pair. A small record formatter with only a
+direct field join used about 0.5% more instructions and allocated four
+extra bytes per record.
+
+The 12-product Wasm grew by 1,616 bytes and its native cache by 8,440
+bytes. The minimal Wasm grew by 624 bytes. Sampled resident memory for
+the warmed 4,000-render processes was about 42 MiB in both builds.
+A separate generation of the same source showed about 7 MiB more
+resident file-backed pages in the candidate, primarily in the native
+code mapping. Median anonymous RSS differed by 52 KiB in that run.
+Allocation savings alone do not establish lower resident memory.
+
+`tests/js/string-join-shared-ends.js` exercises aliases, slices, deep
+nesting, reentrant conversion, and failed short literal copies. The
+single-unit builder check verifies that the live backing fits an
+exact-length allocation through 64 units. The 64-unit run allocated
+73 objects with string optimization disabled and 71 with it enabled.
