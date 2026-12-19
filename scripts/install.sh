@@ -97,7 +97,7 @@ install_offscript() {
             *) fail "expected offscript-VERSION-$target.tar.gz for this machine" ;;
         esac
         version=${name#offscript-}
-        version=${version%-$target}
+        version=${version%-"$target"}
         [ -f "$archive" ] || fail "missing archive $archive"
         [ -f "$archive.sha256" ] || fail "missing checksum $archive.sha256"
     else

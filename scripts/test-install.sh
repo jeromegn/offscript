@@ -53,6 +53,8 @@ fixture() { # tag version [--version exit status]
     name=offscript-$1-$target
     archive=releases/$1/$name.tar.gz
     mkdir -p "releases/$1" "$name"
+    # The fixture checks its own arguments when the installer runs it.
+    # shellcheck disable=SC2016
     printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 1' \
         "echo 'offscript $2 (fixture)'" "exit ${3:-0}" > "$name/offscript"
     tar -czf "$archive" "$name/offscript"
