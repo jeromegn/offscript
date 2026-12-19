@@ -30180,8 +30180,8 @@ pub fn generate_module() -> WatModule {
         // Replace a rope's data with one flat array of its units. The walk
         // is iterative: it continues into the shorter child and pushes the
         // longer one, so each stack entry at least halves the remaining
-        // length. Rope children of at least a quarter of the result become
-        // slices of the new array, so they are never walked again either.
+        // length. Large children can reuse a slice of the new array when
+        // its element width agrees with their existing representation.
         fn fs_string_flatten(text: String) -> anyref {
             let rope: StringRope = text.data as StringRope;
             let total: i32 = text.length;
@@ -30214,7 +30214,10 @@ pub fn generate_module() -> WatModule {
                         let right_length: i32 = 0;
                         if ref_test!(right, String) { right_length = (right as String).length; }
                         else { right_length = (right as StaticString).length; }
-                        if node != text {
+                        // A different rope can still reference this child.
+                        // Its width bit must continue to describe every leaf
+                        // after we flatten the current tree.
+                        if node != text && (pair.info & 1) == wide {
                             if node.length >= (total >> 2) && at <= FS_STRING_START - node.length {
                                 node.data = output;
                                 if (pair.info & 2) != 0 { node.info = at | FS_STRING_ASCII; }

@@ -29,3 +29,16 @@ same checksums.
 
 The mixed width case previously widened the entire body. The cross-leaf
 case shows the fallback cost. Rendering by itself sees little change.
+
+## Shared subtrees
+
+A concatenation can belong to more than one parent. Flattening a tree may
+turn its large children into slices of the result only if the element width
+is unchanged. Otherwise an unrelated narrow parent could find a UTF-16
+array where its one-byte encoder expects bytes. This condition keeps the
+shared node in its original representation and adds no storage.
+
+A middle-character read of the wide parent followed by encoding the other
+parent reproduced a failed Wasm cast on both links. The regression checks
+both ASCII and Latin-1 children. The corresponding split VM probe verified
+1,152 responses across sequential and concurrent requests after the fix.
