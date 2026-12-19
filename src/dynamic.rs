@@ -998,11 +998,16 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
 fn module_variable_sites(module: &mut WatModule) {
     let locals = crate::module_sites::locals();
     let walk = crate::module_sites::walk_boxed();
-    // Where `scope`'s chain holds `name`, into the cell.
+    let stable = crate::module_sites::STABLE_IMPORT;
+    // Reserve bit 31 for stable imports. A cell stores up to 15 bits
+    // of depth plus a 16-bit slot. Leave the maximum depth unmarked so
+    // a valid lookup can never collide with the global sentinel (-1).
+    // Clear any prior marker even if this lookup cannot be encoded.
     crate::ecmascript::raw(module, "fs_module_site",
         &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], None,
         &[("$current", T::ref_null("$Scope")), ("$hops", T::I32), ("$slot", T::I32)],
-        "local.get $scope local.set $current
+        &format!("local.get $scope local.set $current
+         local.get $cell i32.const 0 i32.store
          block $done loop $up
            local.get $current global.get $global_scope ref.eq
            if local.get $cell i32.const -1 i32.store return end
@@ -1013,7 +1018,13 @@ fn module_variable_sites(module: &mut WatModule) {
            local.get $hops i32.const 1 i32.add local.set $hops br $up
          end end
          local.get $hops i32.const 32767 i32.lt_u local.get $slot i32.const 65536 i32.lt_u i32.and
-         if local.get $cell local.get $hops i32.const 1 i32.add i32.const 16 i32.shl local.get $slot i32.or i32.store end");
+         if
+           local.get $cell
+           local.get $hops i32.const 1 i32.add i32.const 16 i32.shl local.get $slot i32.or
+           local.get $current ref.as_non_null local.get $slot call $fs_scope_flags i32.const {stable} i32.and i32.eqz i32.eqz
+           local.get $hops i32.const 32766 i32.lt_u i32.and
+           i32.const 31 i32.shl i32.or i32.store
+         end"));
     // `get_variable(scope, name)`. An import binding's value is a
     // `$ModuleImport`: the exporter's binding, read through the module
     // runtime's scope read (its TDZ included).
@@ -1218,8 +1229,12 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
     // An import binding (`live`) has the boxed metadata form, which the
     // cached sites of modules and tier 0 never take as an ordinary binding:
     // its `$ModuleImport` value is followed, not returned.
+    // Native 10 is a named import (1) with the exporter's stability proof.
+    let stable = crate::module_sites::STABLE_IMPORT;
+    let marked = format!("global.get $VARIABLE_CONST local.get $op i32.const 10 i32.eq
+        i32.const {stable} i32.mul i32.or local.get $key struct.new $BindingMetadata");
     let bind = |value: &str, live: bool| {
-        let metadata = if live { "global.get $VARIABLE_CONST local.get $key struct.new $BindingMetadata" }
+        let metadata = if live { marked.as_str() }
             else { "local.get $key global.get $VARIABLE_CONST call $fs_binding_metadata" };
         format!(
             "{env1} local.set $env {key2} local.set $key
@@ -1262,7 +1277,7 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
                local.get $arguments i32.const 1 call $get_arguments_element call $fs_string_key_offset
                f64.convert_i32_s call $new_number return
              end
-             local.get $op i32.const 1 i32.eq if {import} end
+             local.get $op i32.const 1 i32.eq local.get $op i32.const 10 i32.eq i32.or if {import} end
              local.get $op i32.const 2 i32.eq if {bound} end
              local.get $op i32.const 3 i32.eq
              if

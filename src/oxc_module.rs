@@ -405,18 +405,28 @@ fn import_write_functions(catalog: &crate::function_catalog::FunctionCatalog, sc
 
 /// Only these write forms use oxc_reference's single committed PutValue.
 /// Patterns, for-of targets and repeated declarations keep the scope path.
+enum PrivateWrite { Literal, Update, Other }
+
 #[derive(Default)]
-struct PrivateWrites(std::collections::HashSet<oxc_syntax::reference::ReferenceId>);
+struct PrivateWrites(std::collections::HashMap<oxc_syntax::reference::ReferenceId, PrivateWrite>);
+
 impl<'a> Visit<'a> for PrivateWrites {
     fn visit_assignment_expression(&mut self, expr: &AssignmentExpression<'a>) {
-        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &expr.left {
-            self.0.extend(id.reference_id.get());
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &expr.left
+            && let Some(reference) = id.reference_id.get()
+        {
+            let kind = if expr.operator.is_assign() && matches!(expr.right, Expression::NumericLiteral(_)) {
+                PrivateWrite::Literal
+            } else { PrivateWrite::Other };
+            self.0.insert(reference, kind);
         }
         walk::walk_assignment_expression(self, expr);
     }
     fn visit_update_expression(&mut self, expr: &UpdateExpression<'a>) {
-        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &expr.argument {
-            self.0.extend(id.reference_id.get());
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &expr.argument
+            && let Some(reference) = id.reference_id.get()
+        {
+            self.0.insert(reference, PrivateWrite::Update);
         }
         walk::walk_update_expression(self, expr);
     }
@@ -460,6 +470,103 @@ fn name_counts(catalog: &crate::function_catalog::FunctionCatalog) -> std::colle
         *names.entry(name).or_default() += 1;
     }
     names
+}
+
+/// Exact OXC uses of module bindings. Other bindings can have the same
+/// spelling. Keep this proof separate from the by-name constant set.
+#[derive(Default)]
+struct ModuleReads {
+    exports: Vec<bool>,
+    references: std::collections::HashMap<oxc_syntax::reference::ReferenceId, &'static str>,
+}
+
+fn module_reads(
+    program: &Program,
+    record: &oxc_syntax::module_record::ModuleRecord<'_>,
+    scoping: &oxc_semantic::Scoping,
+    constants: &[u32],
+) -> ModuleReads {
+    use crate::module_sites::{IMPORT_READ, STABLE_READ};
+    use oxc_syntax::reference::ReferenceId;
+    use std::collections::{HashMap, HashSet};
+
+    // A top-level assignment in an expression statement executes at most
+    // once. Do not descend into loops, branches, functions or their callees.
+    fn direct(expression: &Expression, writes: &mut HashSet<ReferenceId>) {
+        match expression {
+            Expression::SequenceExpression(e) => {
+                for part in &e.expressions {
+                    direct(part, writes);
+                }
+            }
+            Expression::ParenthesizedExpression(e) => direct(&e.expression, writes),
+            Expression::AssignmentExpression(e) if e.operator.is_assign() => {
+                if let AssignmentTarget::AssignmentTargetIdentifier(id) = &e.left {
+                    writes.extend(id.reference_id.get());
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut vars = HashMap::new();
+    let mut direct_writes = HashSet::new();
+    for statement in &program.body {
+        match statement {
+            Statement::VariableDeclaration(decl) if decl.kind == VariableDeclarationKind::Var => {
+                for d in &decl.declarations {
+                    if let BindingPattern::BindingIdentifier(id) = &d.id
+                        && let Some(symbol) = id.symbol_id.get()
+                    {
+                        vars.insert(symbol, d.init.is_some());
+                    }
+                }
+            }
+            Statement::ExpressionStatement(e) => direct(&e.expression, &mut direct_writes),
+            _ => {}
+        }
+    }
+    let local = constants.iter().copied().collect::<HashSet<_>>();
+    let mut stable = HashSet::new();
+    let mut references = HashMap::new();
+    for &symbol in scoping.get_bindings(scoping.root_scope_id()).values() {
+        let flags = scoping.symbol_flags(symbol);
+        let uses = scoping.get_resolved_reference_ids(symbol);
+        let reader = if flags.is_import() {
+            // The importing module cannot prove stability on its own.
+            // Check the actual export's metadata when resolving the cell.
+            IMPORT_READ
+        } else {
+            if flags.is_class() || !scoping.symbol_redeclarations(symbol).is_empty() {
+                continue;
+            }
+            let mut writes = uses.iter().copied().filter(|&id| scoping.get_reference(id).is_write());
+            let first = writes.next();
+            if flags.is_function_scoped_declaration() {
+                // A hoisted var can yield undefined before being assigned.
+                // Undefined is the miss marker, so it cannot stick.
+                match (vars.get(&symbol), first) {
+                    (Some(false), Some(id)) if direct_writes.contains(&id) && writes.next().is_none() => {}
+                    (Some(true), None) => {}
+                    _ => continue,
+                }
+            } else if first.is_some() {
+                continue;
+            }
+            stable.insert(symbol);
+            if local.contains(&(symbol.index() as u32)) {
+                continue;
+            }
+            STABLE_READ
+        };
+        references.extend(uses.iter().copied()
+            .filter(|&id| scoping.get_reference(id).is_read())
+            .map(|id| (id, reader)));
+    }
+    let exports = record.local_export_entries.iter().map(|entry| {
+        let ExportLocalName::Name(name) = &entry.local_name else { return false; };
+        scoping.get_root_binding(name.name.as_str().into()).is_some_and(|s| stable.contains(&s))
+    }).collect();
+    ModuleReads { exports, references }
 }
 
 /// The never-written top-level bindings of a module without direct eval
@@ -581,6 +688,7 @@ fn with_module_in<T>(
     // every reference of the name reads them; none when a direct eval
     // could write one.
     let mut private = Vec::new();
+    let mut counters = Vec::new();
     let constants: Vec<u32> = if catalog.functions.iter().any(|function| function.direct_eval) {
         Vec::new()
     } else {
@@ -588,8 +696,14 @@ fn with_module_in<T>(
         let names = name_counts(&catalog);
         let mut constants = constant_symbols(&catalog, scoping, &names);
         if lazy.is_none() {
+            let exported: std::collections::HashSet<_> = parsed.module_record.local_export_entries.iter()
+                .filter_map(|entry| match &entry.local_name {
+                    ExportLocalName::Name(name) => Some(name.name.as_str()),
+                    _ => None,
+                }).collect();
             let mut writes = PrivateWrites::default();
             writes.visit_program(&parsed.program);
+            let select_numbers = namespace.is_none() && !crate::tier2::enabled();
             for statement in &parsed.program.body {
                 let Statement::VariableDeclaration(decl) = statement else { continue; };
                 if !matches!(decl.kind, VariableDeclarationKind::Let | VariableDeclarationKind::Var) { continue; }
@@ -598,6 +712,21 @@ fn with_module_in<T>(
                     let Some(symbol) = id.symbol_id.get() else { continue; };
                     let binding = &catalog.bindings[symbol.index()];
                     let name = id.name.as_str();
+                    // Every access to this private, hoisted var is a numeric reset or
+                    // update. Before the first reset, ToNumeric(undefined) is NaN.
+                    // Direct eval and deferred bodies disable the proof above.
+                    if select_numbers && binding.scope == 0 && decl.kind == VariableDeclarationKind::Var
+                        && declarator.init.is_none() && scoping.symbol_redeclarations(symbol).is_empty()
+                    {
+                        let uses = scoping.get_resolved_reference_ids(symbol);
+                        if uses.iter().any(|r| matches!(writes.0.get(r), Some(PrivateWrite::Update)))
+                            && uses.iter().all(|r| matches!(writes.0.get(r), Some(PrivateWrite::Update | PrivateWrite::Literal)))
+                            && !exported.contains(name)
+                        {
+                            counters.push((symbol.index(), uses.to_vec()));
+                            continue;
+                        }
+                    }
                     if binding.scope != 0 || names[&binding.name] != 1
                         || !scoping.symbol_redeclarations(symbol).is_empty()
                     {
@@ -616,10 +745,9 @@ fn with_module_in<T>(
                         }
                         continue;
                     }
-                    if !parsed.module_record.local_export_entries.iter().any(|entry|
-                            matches!(&entry.local_name, ExportLocalName::Name(n) if n.name.as_str() == name))
+                    if !exported.contains(name)
                         && scoping.get_resolved_reference_ids(symbol).iter().all(|r|
-                            !scoping.get_reference(*r).is_write() || writes.0.contains(r))
+                            !scoping.get_reference(*r).is_write() || writes.0.contains_key(r))
                     {
                         private.push(binding.name);
                     }
@@ -681,6 +809,9 @@ fn with_module_in<T>(
         "too many module requests"
     );
     let facts = namespace.map(|_| module_facts(&parsed.program, &parsed.module_record, &checked.semantic, &catalog, &requests, &request_by_statement));
+    let mut reads = if namespace.is_none() && !catalog.functions.iter().any(|f| f.direct_eval) {
+        module_reads(&parsed.program, &parsed.module_record, checked.semantic.scoping(), &constants)
+    } else { ModuleReads::default() };
     let mut alias_sites = if namespace.is_none() && !crate::tier2::enabled()
         && !catalog.functions.iter().any(|f| f.direct_eval)
     {
@@ -798,7 +929,7 @@ fn with_module_in<T>(
             .collect();
         let mut local = Vec::new();
         let mut indirect = Vec::new();
-        for entry in &record.local_export_entries {
+        for (position, entry) in record.local_export_entries.iter().enumerate() {
             let export = match &entry.export_name {
                 ExportExportName::Default(_) => "default",
                 ExportExportName::Name(n) => n.name.as_str(),
@@ -820,7 +951,10 @@ fn with_module_in<T>(
                     continue;
                 }
             }
-            local.push(json!([export, local_key(translator, name)]));
+            let key = local_key(translator, name);
+            local.push(if reads.exports.get(position) == Some(&true) {
+                json!([export, key, true])
+            } else { json!([export, key]) });
         }
         for entry in &record.indirect_export_entries {
             let export = match &entry.export_name {
@@ -933,14 +1067,33 @@ fn with_module_in<T>(
         for &name in &private {
             crate::module_sites::private_var(translator, catalog.name(name), namespace);
         }
+        let use_reads = !reads.references.is_empty() && translator.module_reads.is_empty();
+        if use_reads {
+            for alias in [crate::module_sites::STABLE_READ, crate::module_sites::IMPORT_READ] {
+                if reads.references.values().any(|&reader| reader == alias) {
+                    crate::module_sites::install_module_read(&mut translator.module, alias);
+                }
+            }
+            std::mem::swap(&mut translator.module_reads, &mut reads.references);
+        }
         let use_sites = !alias_sites.is_empty() && translator.object_intrinsic_sites.is_empty();
         if use_sites { std::mem::swap(&mut translator.object_intrinsic_sites, &mut alias_sites); }
+        for (symbol, uses) in &counters {
+            let name: tarnik_ast::Name = format!("$fs_private_counter_{symbol}").into();
+            translator.module.globals.insert(name.to_string(), tarnik_ast::Global {
+                name: name.to_string(), ty: tarnik_ast::WasmType::F64, mutable: true,
+                init: vec![tarnik_ast::WatInstruction::F64Nan],
+            });
+            translator.module_counters.extend(uses.iter().map(|&r| (r, name.clone())));
+        }
         if sources.is_empty() {
             translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
         } else {
             translator.translate_oxc_module_sources(&function, metadata, &info, Some(non_global), Some(&json!(sources).to_string()));
         }
+        if !counters.is_empty() { translator.module_counters.clear(); }
         if use_sites { std::mem::swap(&mut translator.object_intrinsic_sites, &mut alias_sites); }
+        if use_reads { std::mem::swap(&mut translator.module_reads, &mut reads.references); }
         for &symbol in &constants {
             let name = catalog.name(catalog.bindings[symbol as usize].name);
             let sym = translator.interner.get_or_intern(name);

@@ -5821,6 +5821,23 @@ impl WasmTranslator {
         if let SimpleAssignmentTarget::CallExpression(call) = &e.argument {
             return self.oxc_invalid_call_target(call);
         }
+        let counter = match &e.argument {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) if !self.module_counters.is_empty() =>
+                id.reference_id.get().and_then(|id| self.module_counters.get(&id)),
+            _ => None,
+        };
+        if let Some(name) = counter {
+            let mut code = Vec::with_capacity(6);
+            if used && !e.prefix { code.push(W::global_get(name)); }
+            code.extend([W::global_get(name), W::F64Const(1.0),
+                if e.operator == UpdateOperator::Increment { W::F64Add } else { W::F64Sub },
+                W::global_set(name)]);
+            if used {
+                if e.prefix { code.push(W::global_get(name)); }
+                code.push(W::call("$new_number"));
+            }
+            return code;
+        }
         let old = (used && !e.prefix)
             .then(|| self.current_function().add_local("$old", WasmType::Anyref));
         let value = self
@@ -6098,7 +6115,18 @@ impl WasmTranslator {
                 read.push(W::local_set(crate::CLASS_SELF_LOCAL));
                 vec![W::block(label, Signature::default(), read), W::local_get(crate::CLASS_SELF_LOCAL)]
             }
-            Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
+            Expression::Identifier(e) => {
+                let mut read = self.oxc_read(e.name.as_str(), false);
+                if self.with_depth == 0 && !self.module_reads.is_empty() {
+                    let reader = e.reference_id.get().and_then(|id| self.module_reads.get(&id));
+                    if let (Some(&reader), [W::LocalGet(_), key, W::Call(name)]) = (reader, read.as_mut_slice()) {
+                        if key.i32_identity().is_some() && name == "$get_variable" {
+                            *name = reader.into();
+                        }
+                    }
+                }
+                read
+            },
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             original @ Expression::BinaryExpression(e) => {
                 if e.operator == B::In && self.optimize_scalar_arguments {
@@ -6338,6 +6366,14 @@ impl WasmTranslator {
             }
             Expression::UpdateExpression(e) => self.oxc_update(e, true),
             Expression::AssignmentExpression(e) => {
+                if !self.module_counters.is_empty() && e.operator.is_assign() {
+                    if let (AssignmentTarget::AssignmentTargetIdentifier(id), Expression::NumericLiteral(n)) = (&e.left, &e.right) {
+                        if let Some(name) = id.reference_id.get().and_then(|id| self.module_counters.get(&id)) {
+                            return vec![W::F64Const(n.value), W::global_set(name),
+                                W::global_get(name), W::call("$new_number")];
+                        }
+                    }
+                }
                 if let AssignmentTarget::CallExpression(call) = &e.left {
                     return self.oxc_invalid_call_target(call);
                 }

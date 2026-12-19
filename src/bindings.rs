@@ -17,6 +17,7 @@
 //! same packed storage. Globals keep their dynamic lookup semantics.
 use crate::name_collections::{NameMap, NameSet};
 use tarnik_ast::Name;
+use crate::module_sites::{STABLE_READ, IMPORT_READ};
 use std::collections::{BTreeMap, BTreeSet};
 
 use tarnik_ast::{
@@ -283,7 +284,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                 name.as_str(),
                 "$declare_variable"
                     | "$assign_variable"
-                    | "$get_variable"
+                    | "$get_variable" | STABLE_READ | IMPORT_READ
                     | "$get_variable_for_typeof"
             );
             let resolves_binding = name == "$fs_resolve_binding";
@@ -1087,7 +1088,7 @@ pub(crate) fn optimize_lazy(
                 "$new_scope"
                     | "$extract_parent_scope"
                     | "$declare_arguments"
-                    | "$get_variable"
+                    | "$get_variable" | STABLE_READ | IMPORT_READ
                     | "$get_variable_for_typeof"
                     | "$assign_variable"
                     | "$declare_variable"
@@ -1131,7 +1132,7 @@ pub(crate) fn optimize_lazy(
             }
             if !matches!(
                 target.as_str(),
-                "$get_variable"
+                "$get_variable" | STABLE_READ | IMPORT_READ
                     | "$get_variable_for_typeof"
                     | "$assign_variable"
                     | "$declare_variable"
@@ -1143,13 +1144,13 @@ pub(crate) fn optimize_lazy(
             }
             let args = rewriter.arguments(&instruction);
             let id = identifier(&args).unwrap();
-            if readonly.contains(&id) && !matches!(target.as_str(), "$get_variable" | "$get_variable_for_typeof") {
+            if readonly.contains(&id) && !matches!(target.as_str(), "$get_variable" | STABLE_READ | IMPORT_READ | "$get_variable_for_typeof") {
                 return Some(instruction);
             }
             if !cells.contains(&id) && !locals.contains(&id) {
                 // Globals or a reference crossing an unoptimized scope. A read
                 // skips the environments that cannot hold the name.
-                if matches!(target.as_str(), "$get_variable" | "$get_variable_for_typeof")
+                if matches!(target.as_str(), "$get_variable" | STABLE_READ | IMPORT_READ | "$get_variable_for_typeof")
                     && scope_argument(&args)
                     && let Some(OuterBinding::Dynamic { depth }) = resolved.get(&id).copied()
                     && (depth > 0 || !info.captures.is_empty())
@@ -1171,7 +1172,7 @@ pub(crate) fn optimize_lazy(
             }
             let read = matches!(
                 target.as_str(),
-                "$get_variable" | "$get_variable_for_typeof" | "$fs_get_binding_reference"
+                "$get_variable" | STABLE_READ | IMPORT_READ | "$get_variable_for_typeof" | "$fs_get_binding_reference"
             );
             let code = if target == "$declare_variable" && args[3] == [W::i32_const(4)] {
                 // Hoisted vars start undefined. Cells and Wasm locals already do.
@@ -1633,7 +1634,7 @@ fn index_list(
             W::Call(name)
                 if matches!(
                     name.as_str(),
-                    "$new_function" | "$get_variable" | "$get_variable_for_typeof"
+                    "$new_function" | "$get_variable" | STABLE_READ | IMPORT_READ | "$get_variable_for_typeof"
                 ) =>
             {
                 let scope = if name == "$new_function" {

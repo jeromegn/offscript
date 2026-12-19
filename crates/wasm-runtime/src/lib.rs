@@ -657,6 +657,11 @@ pub struct WasmTranslator {
     /// reference of the name in the module reads that binding
     /// (src/module_sites.rs keeps its value once read).
     pub module_constants: std::collections::BTreeSet<i32>,
+    /// Exact OXC update/reset references to private numeric-only module vars.
+    pub module_counters: HashMap<oxc_syntax::reference::ReferenceId, tarnik_ast::Name>,
+    /// Read helpers for resolved module references, even when an unrelated scope
+    /// shadows the binding name.
+    pub module_reads: HashMap<oxc_syntax::reference::ReferenceId, &'static str>,
     /// Read helpers and disposable value globals of private eager module bindings.
     pub module_vars: std::collections::BTreeMap<i32, (String, String)>,
     /// Those of `global_lexical_names` declared `const`: once initialized,
@@ -912,7 +917,9 @@ impl WasmTranslator {
             translated_functions: Vec::new(),
             program_functions: None,
             global_lexical_names: Default::default(),
+            module_counters: Default::default(),
             module_constants: Default::default(),
+            module_reads: Default::default(),
             module_vars: Default::default(),
             global_const_names: Default::default(),
             function_hints: HashMap::new(),

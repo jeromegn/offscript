@@ -54,7 +54,11 @@ pub(crate) const WALK: &str = "local.get $scope local.set $current
 /// `WALK` that also takes boxed metadata (an import binding's): its flags
 /// in `$flags`, as an i31's low bits are.
 pub(crate) fn walk_boxed() -> String {
-    let boxed = WALK.replacen("ref.test (ref i31) i32.eqz br_if $slow
+    // Runtime cells reserve the sign bit for stable imported values.
+    // Unit-local reads already forward every nonpositive cell here.
+    let boxed = WALK.replacen("local.get $cache i32.const 16 i32.shr_u",
+        "local.get $cache i32.const 16 i32.shr_u i32.const 32767 i32.and", 1)
+        .replacen("ref.test (ref i31) i32.eqz br_if $slow
          local.get $meta ref.cast (ref i31) i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow",
         "ref.test (ref i31)
          if
@@ -64,7 +68,7 @@ pub(crate) fn walk_boxed() -> String {
            local.get $meta ref.cast (ref $BindingMetadata) struct.get $BindingMetadata $key local.get $name i32.ne br_if $slow
            local.get $meta ref.cast (ref $BindingMetadata) struct.get $BindingMetadata $flags local.set $flags
          end", 1);
-    debug_assert_ne!(boxed, WALK);
+    debug_assert!(boxed.contains("$BindingMetadata"));
     boxed
 }
 
@@ -124,9 +128,25 @@ fn local_entries(module: &mut WatModule, used: [bool; 4]) {
 }
 
 const LOCAL_READ: &str = "$fs_local_module_read_at";
+pub(crate) const STABLE_READ: &str = "$fs_proven_module_read";
+pub(crate) const IMPORT_READ: &str = "$fs_proven_import_read";
+
+/// Distinct callees carry the lexical resolution through lowering. They
+/// perform the normal lookup when the variable-site pass is disabled.
+pub(crate) fn install_module_read(module: &mut WatModule, reader: &str) {
+    if module.get_function(reader).is_none() {
+        crate::ecmascript::raw(module, &reader[1..],
+            &[("$scope", T::r#ref("$Scope")), ("$name", T::I32)], Some(T::Anyref), &[],
+            "local.get $scope local.get $name return_call $get_variable");
+    }
+}
+
 /// Shared by the binding emitter and `dynamic::unit_gc_caches`. The
 /// environment owns the value. A native unit can drop its cached copy at GC.
 pub(crate) const CONSTANT_PREFIX: &str = "$fs_module_constant_";
+/// Only on boxed import metadata. The exporting record guarantees that
+/// the binding cannot change after yielding a non-undefined value.
+pub(crate) const STABLE_IMPORT: i32 = 1 << 8;
 
 pub(crate) const VAR_PREFIX: &str = "$fs_module_var_";
 
@@ -213,7 +233,12 @@ fn constant_entry(module: &mut WatModule, key: i32, namespace: Option<usize>, re
     function.add_param("$cell", &T::I32);
     function.add_result(T::Anyref);
     function.add_local_exact("$value", T::Anyref);
-    let keep = if settled {
+    let keep = if !use_sentinel && reader == "$fs_module_read_at" {
+        // Only the exporting record can vouch for an import. The cell's
+        // high bit carries that proof, except -1 (global lookup).
+        format!("local.set $value local.get $cell i32.load i32.const -1 i32.lt_s
+            if local.get $value global.set {global} end")
+    } else if settled {
         format!("local.set $value global.get {EVALUATED} if local.get $value global.set {global} end")
     } else {
         format!("local.tee $value global.set {global}")
@@ -254,6 +279,8 @@ const LOCAL_REFERENCE_GET: &str = "$fs_local_module_reference_get_at";
 fn cached(name: &str, compound: bool) -> Option<&'static str> {
     Some(match name {
         "$get_variable" => LOCAL_READ,
+        STABLE_READ => STABLE_READ,
+        IMPORT_READ => IMPORT_READ,
         "$fs_resolve_binding" if compound => LOCAL_RESOLVE,
         "$fs_resolve_binding" => "$fs_module_resolve_at",
         "$fs_get_binding_reference" if compound => LOCAL_REFERENCE_GET,
@@ -360,11 +387,16 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: b
         (target, instruction.is_block_type())
     }) {
         if let Some(target) = target {
-            let mut target = target.to_owned();
+            let exact = match target {
+                STABLE_READ => Some(Kept::Local),
+                IMPORT_READ => Some(Kept::Import),
+                _ => None,
+            };
+            let mut target = if exact.is_some() { LOCAL_READ } else { target }.to_owned();
             if target == LOCAL_READ {
                 let position = cursor.current_position();
                 let key = cursor.current_instructions_list().borrow().get(position.wrapping_sub(1)).and_then(W::i32_identity);
-                if let Some((key, kind)) = key.and_then(|key| Some((key, sites.kept(key)?))) {
+                if let Some(key) = key && let Some(kind) = exact.or_else(|| sites.kept(key)) {
                     read.insert(key, kind);
                     target = format!("{CONSTANT_PREFIX}{}{key}", prefix(sites.namespace));
                 } else if key.is_some_and(|key| sites.imports.is_some_and(|imports| imports.contains(&key))) {

@@ -181,7 +181,10 @@ function __fsModuleResolve(m, name, set) {
   __fsModulePush(set, m); __fsModulePush(set, name);
   var local = m.local;
   for (i = 0; i < local.length; i++) {
-    if (local[i][0] === name) return [m, local[i][1]];
+    if (local[i][0] === name) {
+      if (local[i].length === 3 && local[i][2] === true) return [m, local[i][1], true];
+      return [m, local[i][1]];
+    }
   }
   var indirect = m.indirect;
   for (i = 0; i < indirect.length; i++) {
@@ -257,7 +260,7 @@ function __fsModuleInitialize(m) {
     resolution = __fsModuleResolve(imported, entry[1], []);
     if (resolution === null || resolution === __fsModuleAmbiguous) __fsModuleUnresolvable(entry[1]);
     if (resolution[1] === null) __fsModuleNative(2, m.env, entry[2], __fsModuleNamespace(resolution[0]));
-    else __fsModuleNative(1, m.env, entry[2], resolution[0].env, resolution[1]);
+    else __fsModuleNative(resolution.length === 3 ? 10 : 1, m.env, entry[2], resolution[0].env, resolution[1]);
   }
 }
 

@@ -5,7 +5,8 @@
 import { counter, bump, label, setLabel, Shape, area, frozen } from "./lib.js";
 import * as lib from "./lib.js";
 import { plus, renamed, Shape as Again, counter as viaStar } from "./mid.js";
-import { cycleA, aValue, earlyReads } from "./cycle-a.js";
+import { cycleA, aValue, earlyReads, pending, advance } from "./cycle-a.js";
+import { current } from "./cycle-b.js";
 import { touch as touchOne, box as boxOne } from "./twin-a.js";
 import { touch as touchTwo, box as boxTwo } from "./twin-b.js";
 
@@ -46,6 +47,11 @@ log("import writes " + typeErrors + " " + counter + " " + writeImported(7));
 let cycle = 0;
 for (let i = 0; i < 1000; i++) cycle += cycleA(i) + aValue.n;
 log("cycle " + earlyReads() + " " + cycle);
+for (let i = 0; i < 30; i++) {
+  const pair = current();
+  if (pair[0] !== pending || pair[1] !== i) throw new Error("live import");
+  advance();
+}
 
 // Two module records of one source keep their own bindings.
 let twins = 0;
@@ -61,4 +67,20 @@ log("collected " + after + " " + (before[0] === boxOne) + " " + (before[1] === f
 bump(1);
 log("final " + readCounter() + " " + counter + " " + lib.counter);
 
+// An update-only var starts at undefined. A sibling shadow is independent.
+var serial, owner;
+function increment() { return ++serial; }
+function next() { return serial++; }
+function decrement() { return --serial; }
+function readOwner() { return owner; }
+function shadow(serial, owner) { return [++serial, owner]; }
+if (!Number.isNaN(next()) || readOwner() !== undefined) throw new Error("hoist");
+serial = 2, owner = {};
+for (let i = 0; i < 40; i++) {
+  const local = shadow(i, i);
+  if (increment() !== i + 3 || next() !== i + 3 || decrement() !== i + 3
+      || local[0] !== i + 1 || local[1] !== i || readOwner() !== owner) {
+    throw new Error("captured counter");
+  }
+}
 console.log(out.join("\n"));

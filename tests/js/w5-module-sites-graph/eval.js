@@ -30,4 +30,10 @@ let reads = 0;
 for (let i = 0; i < 300; i++) { if (i % 100 === 0) eval("viaEval = " + i); reads += readViaEval(); }
 log("eval-written " + reads + " " + viaEval);
 try { eval("fixedObject = 1"); } catch (error) { log(error.constructor.name); }
+var serial;
+function increment() { return ++serial; }
+serial = 7;
+if (increment() !== 8 || evalRead("serial") !== 8) throw new Error("eval counter");
+eval("serial = 1");
+if (increment() !== 2) throw new Error("eval write");
 console.log(out.join("\n"));

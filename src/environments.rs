@@ -34,6 +34,7 @@
 //! direct eval, `with`, a module environment, a scope passed to code this
 //! pass does not model, or raw instruction text. Its references still find every binding by name,
 //! since environments keep each binding's key.
+use crate::module_sites::{STABLE_READ, IMPORT_READ};
 use std::collections::{BTreeMap, BTreeSet};
 
 use tarnik_ast::{
@@ -198,7 +199,7 @@ pub(crate) fn numbered(name: &str) -> bool {
             name,
             "$new_scope"
                 | "$extract_parent_scope"
-                | "$get_variable"
+                | "$get_variable" | STABLE_READ | IMPORT_READ
                 | "$get_variable_for_typeof"
                 | "$assign_variable"
                 | "$declare_variable"
@@ -889,7 +890,7 @@ impl Walker<'_> {
                 }
                 Kind::ExtractParent
             }
-            "$get_variable" => Kind::Read,
+            "$get_variable" | STABLE_READ | IMPORT_READ => Kind::Read,
             "$get_variable_for_typeof" => Kind::Typeof,
             "$assign_variable" => Kind::Write,
             // The flags may follow code clearing a pattern's temporary.
