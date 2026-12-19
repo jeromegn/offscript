@@ -379,7 +379,7 @@ pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
 }
 
 // Preserve a private loop accumulator as an internal builder across appends.
-// A short literal dominates the whole outer block. Every access in
+// A short literal dominates the whole loop region. Every access in
 // it must be the receiver or discarded result of a recognized self-append.
 // Materialize the string before the next instruction outside the block.
 struct AppendSite {
@@ -516,8 +516,16 @@ fn collect_appends(
 }
 
 pub(crate) fn append_loops(function: &WatFunction) {
-    let mut body = function.body.borrow_mut();
     let mut budget = 4;
+    append_loops_in(function, &function.body, &mut budget);
+}
+
+fn append_loops_in(
+    function: &WatFunction,
+    list: &tarnik_ast::InstructionsListWrapped,
+    budget: &mut usize,
+) {
+    let mut body = list.borrow();
     for init in (1..body.len()).rev() {
         let (W::GlobalGet(literal), W::LocalSet(name)) = (&body[init - 1], &body[init]) else { continue };
         if !(units(&body[init - 1]).is_some() || literal == "$fs_constant_string_empty" || literal.strip_prefix("$fs_constant_string_")
@@ -527,16 +535,28 @@ pub(crate) fn append_loops(function: &WatFunction) {
         {
             continue;
         }
-        if budget == 0 { break; }
-        budget -= 1;
+        if *budget == 0 { return; }
+        *budget -= 1;
         let Some(block) = (init + 1..body.len()).find(|&i| body[i].is_block_type()) else { continue };
         if temporary_uses(&body[init + 1..block], name) != Some(0) { continue; }
         let (W::Block { instructions, .. } | W::Loop { instructions, .. }) = &body[block] else { continue };
         let mut sites = Vec::new();
         if collect_appends(instructions, name, body[block].is_loop(), &mut sites).is_none()
             || sites.is_empty()
-            || sites.iter().any(|site| site.temp.as_ref().is_some_and(|t| temporary_uses(&body, t) != Some(3)))
         {
+            continue;
+        }
+        // A branch to an enclosing label or a throw could bypass the
+        // finish below. For an inner list, the entire local lifetime must
+        // be inside this suffix. Re-entry then overwrites any unfinished
+        // builder before the next use. A catch or an outer read rejects it.
+        if !std::rc::Rc::ptr_eq(list, &function.body) {
+            let Some(uses) = temporary_uses(&body[init..], name) else { continue };
+            if temporary_uses(&function.body.borrow(), name) != Some(uses) { continue; }
+        }
+        if sites.iter().any(|site| {
+            site.temp.as_ref().is_some_and(|t| temporary_uses(&function.body.borrow(), t) != Some(3))
+        }) {
             continue;
         }
         // The assignment temporary is used only to write the accumulator
@@ -561,7 +581,29 @@ pub(crate) fn append_loops(function: &WatFunction) {
             site.list.borrow_mut().splice(site.start..site.end, code);
         }
         let finish = [W::local_get(name), W::call("$fs_string_loop_finish"), W::local_set(name)];
-        body.splice(block + 1..block + 1, finish);
+        drop(body);
+        list.borrow_mut().splice(block + 1..block + 1, finish);
+        body = list.borrow();
+    }
+    // Most instructions have no children. Avoid allocating a list of
+    // children for every loop, block and conditional in the program.
+    for w in body.iter() {
+        if *budget == 0 { return; }
+        match w {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                append_loops_in(function, instructions, budget);
+            }
+            W::If { then, r#else } => {
+                append_loops_in(function, then, budget);
+                if let Some(other) = r#else { append_loops_in(function, other, budget); }
+            }
+            W::Try { .. } => {
+                for child in tarnik_ast::rewrite::nested_lists(w) {
+                    append_loops_in(function, &child, budget);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

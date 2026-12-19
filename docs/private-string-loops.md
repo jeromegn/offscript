@@ -22,13 +22,22 @@ function format(rows) {
 ## Eligibility and behavior
 
 The compiler checks a local initialized with a pooled string literal of
-up to 32 code units before a top-level block. Every use inside that
+up to 32 code units before a loop region. Every use inside that
 block must be a self-append in a loop. The compiler checks the stack
 effects of the right operand and accounts for every reference to the
 discarded assignment temporary.
 Reading a prefix, exposing an assignment result, reassigning the local,
 or encountering unknown instructions in the expression keeps the ordinary
 operations. A linked unit also needs the corresponding runtime helpers.
+
+In a nested block, all accesses to the local must occur in that same
+instruction list starting at its initializer, including child statements.
+This covers a row built afresh by an inner loop on every outer iteration.
+A labeled break, continue or throw can skip the final conversion. An outer
+read, a read in a surrounding exception handler or a read before the next
+initializer rules out the optimization, so such exits cannot expose an
+unfinished buffer. The function-wide search budget remains four candidate
+initializers.
 
 With an empty seed the first append produces an ordinary string.
 Once two short pieces have accumulated, the runtime copies the first
@@ -149,3 +158,28 @@ sides. In a separate pressure check, 64 and 512 calls
 producing 47,360-unit Latin-1 outputs had equal post-collection occupancy
 in each mode under a 2 MiB heap. A 4,514,000-unit output crossed the rope
 depth limit and grew the heap.
+
+
+## Nested-loop measurements
+
+The inner list-item loop of `bench/gc/strings.js` starts from an empty
+string in each outer iteration, then splits the result and joins the
+parts. Median per-item work in three alternating, warmed CPU 3 pairs
+used the 250-minus-50 outer iteration difference, with 500 items in
+each iteration.
+
+| Link mode | Instructions before | Instructions after | GC bytes before | GC bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| Whole | 4,077 | 3,126 | 330 | 197 |
+| Runtime | 4,149 | 3,159 | 330 | 197 |
+
+The whole module grew by 7,244 bytes as the private append helpers
+became reachable. Peak RSS stayed at 32 MiB. End-of-run resident GC
+memory fell from 4.56 to 4.41 MiB. These are integrated source builds.
+An isolated Wasm rewrite of the same loop also yielded 3,126
+instructions per item.
+
+For a 256-row nested serializer using a five-part list-item template,
+the same change reduced whole-linked instructions from 1,919 to 1,011
+per row. An example reading previous prefixes remained on the original
+path at about 470 GC bytes per row.
