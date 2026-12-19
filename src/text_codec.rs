@@ -224,14 +224,17 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
     // A host boundary installed before this selection still calls its kernels.
     let bridge = module.get_function("br_encode").is_some();
     if !enabled && !crypto {
+        // The optional VM response helper also calls fs_codec_encode and
+        // fs_codec_encoded_length. Omit it with those kernels in a runtime
+        // without codecs. The HTTP bridge has its own rope walker.
         module.retain_functions(|f| {
-            !f.name.starts_with("fs_codec_")
+            (!f.name.starts_with("fs_codec_") && f.name != "fs_rope_utf8_scratch")
                 || bridge && bridge_kernel(&f.name)
                 || buffer_transfer(&f.name)
         });
         module
             .globals
-            .retain(|name, _| !name.starts_with("$fs_codec_"));
+            .retain(|name, _| !name.starts_with("$fs_codec_") && name != "$fs_egress_utf8_scratch");
         module.types.retain(|ty| match ty {
             TypeDefinition::Type(name, _) => !name.starts_with("$FsCodec"),
             TypeDefinition::Rec(_) => true,
