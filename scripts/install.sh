@@ -1,145 +1,170 @@
 #!/bin/sh
-# Install the latest Offscript release:
-#
-#   curl -fsSL https://raw.githubusercontent.com/jeromegn/offscript/main/scripts/install.sh | sh
-#
-# Or install an archive and its adjacent .sha256 file without network access:
+# Install the latest release or a local archive with its adjacent .sha256 file.
+#   curl -fsSL https://github.com/jeromegn/offscript/releases/latest/download/install.sh | sh
 #   sh scripts/install.sh --from ./offscript-VERSION-TARGET.tar.gz
 #
-# Environment knobs:
-#   OFFSCRIPT_VERSION      Release tag to install (default: the latest release).
-#   OFFSCRIPT_INSTALL_DIR  Directory for the `offscript` binary
-#                          (default: $HOME/.local/bin).
-#
-# Supported platforms: Linux (x86_64, aarch64) and macOS (aarch64).
-# Needs tar and sha256sum or shasum. Downloads also need curl or wget.
+# OFFSCRIPT_VERSION selects a release tag, e.g. v0.1.0.
+# OFFSCRIPT_INSTALL_DIR defaults to $HOME/.local/bin.
+# Also embedded in the CLI for "offscript upgrade".
 set -eu
 
-REPO="jeromegn/offscript"
-BASE_URL="https://github.com/$REPO/releases"
+repo=jeromegn/offscript
+releases=https://github.com/$repo/releases
+usage='usage: install.sh [--from ARCHIVE.tar.gz]'
 
 say() { printf 'offscript-install: %s\n' "$*" >&2; }
 fail() { say "error: $*"; exit 1; }
-
 have() { command -v "$1" >/dev/null 2>&1; }
 
 download() { # URL DEST
     if have curl; then
-        curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+        curl -q --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 600 \
+            -fsSL -o "$2" "$1"
     elif have wget; then
-        wget -q --https-only -O "$2" "$1"
+        wget -q --https-only -T 30 -t 2 -O "$2" "$1"
     else
-        fail "need curl or wget"
+        fail "install curl or wget to download a release, or use --from ARCHIVE.tar.gz"
     fi
 }
 
 latest_version() {
-    # The /latest redirect names the tag without using the rate-limited API.
+    # Prefer the redirect over the rate-limited API. Resolve once so both
+    # downloads refer to the same tag even if a release lands between them.
     if have curl; then
-        url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "$BASE_URL/latest") || url=""
+        url=$(curl -q --proto '=https' --tlsv1.2 --max-time 30 -fsLI \
+            -o /dev/null -w '%{url_effective}' "$releases/latest") || url=""
         case "$url" in
-            */releases/tag/*) printf '%s\n' "${url##*/}"; return 0 ;;
+            "$releases/tag/"*) printf '%s\n' "${url##*/}"; return ;;
         esac
     fi
-    api="https://api.github.com/repos/$REPO/releases/latest"
-    if have curl; then
-        json=$(curl --proto '=https' --tlsv1.2 -fsSL "$api") || json=""
-    elif have wget; then
-        json=$(wget -q --https-only -O - "$api") || json=""
-    else
-        fail "need curl or wget"
+    if download "https://api.github.com/repos/$repo/releases/latest" "$tmp/latest.json"; then
+        sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1
     fi
-    tag=$(printf '%s\n' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-    [ -n "$tag" ] || fail "could not determine the latest release; set OFFSCRIPT_VERSION"
-    printf '%s\n' "$tag"
 }
 
-os=$(uname -s)
-arch=$(uname -m)
-case "$arch" in
-    x86_64 | amd64) arch=x86_64 ;;
-    aarch64 | arm64) arch=aarch64 ;;
-    *) fail "unsupported architecture: $arch" ;;
-esac
-case "$os" in
-    Linux) target="$arch-unknown-linux-gnu" ;;
-    Darwin)
-        [ "$arch" = aarch64 ] || fail "only Apple silicon (aarch64) macOS is supported"
-        target="aarch64-apple-darwin"
-        ;;
-    *) fail "unsupported operating system: $os (supported: Linux, macOS)" ;;
-esac
-
-install_dir="${OFFSCRIPT_INSTALL_DIR:-$HOME/.local/bin}"
-tmp=$(mktemp -d 2>/dev/null || mktemp -d -t offscript-install)
-staged=
 cleanup() {
     if [ -n "$staged" ]; then rm -f "$staged"; fi
-    rm -rf "$tmp"
+    if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
-trap cleanup EXIT
-trap 'exit 1' INT TERM
 
-case $# in
-    0)
-        version="${OFFSCRIPT_VERSION:-}"
-        [ -n "$version" ] || version=$(latest_version)
-        name="offscript-$version-$target"
-        archive="$tmp/$name.tar.gz"
-        say "downloading $name"
-        download "$BASE_URL/download/$version/$name.tar.gz" "$archive" \
-            || fail "download failed: $BASE_URL/download/$version/$name.tar.gz"
-        download "$BASE_URL/download/$version/$name.tar.gz.sha256" "$archive.sha256" \
-            || fail "checksum download failed"
-        ;;
-    2)
-        [ "$1" = --from ] || fail "usage: install.sh [--from ARCHIVE.tar.gz]"
+install_offscript() {
+    case "$#:${1:-}" in
+        0:|2:--from) ;;
+        1:--help|1:-h)
+            say "$usage"
+            say "Set OFFSCRIPT_VERSION to pin a release tag and OFFSCRIPT_INSTALL_DIR to change the destination."
+            return
+            ;;
+        *) fail "$usage" ;;
+    esac
+    os=$(uname -s)
+    arch=$(uname -m)
+    case "$os/$arch" in
+        Linux/x86_64|Linux/amd64) target=x86_64-unknown-linux-gnu ;;
+        Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-gnu ;;
+        Darwin/arm64|Darwin/aarch64) target=aarch64-apple-darwin ;;
+        Darwin/x86_64) fail "macOS builds require Apple Silicon. If using Rosetta, retry in a native arm64 terminal." ;;
+        *) fail "unsupported platform $os/$arch. Choose Linux x86_64 or arm64 (glibc 2.35+), or Apple Silicon macOS." ;;
+    esac
+
+    install_dir="${OFFSCRIPT_INSTALL_DIR:-}"
+    if [ -z "$install_dir" ]; then
+        [ -n "${HOME:-}" ] || fail "set HOME or OFFSCRIPT_INSTALL_DIR"
+        install_dir="$HOME/.local/bin"
+    fi
+    case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
+    dest="$install_dir/offscript"
+    [ ! -d "$dest" ] || fail "$dest is a directory. Choose another OFFSCRIPT_INSTALL_DIR."
+    have tar || fail "install tar to extract the archive"
+    if have sha256sum; then
+        hash=sha256sum
+    elif have shasum; then
+        hash='shasum -a 256'
+    else
+        fail "install sha256sum or shasum to verify the archive"
+    fi
+
+    tmp=
+    staged=
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    if [ "$#" -eq 2 ]; then
         archive=$2
-        case "$archive" in
-            /*) ;;
-            *) archive="$PWD/$archive" ;;
-        esac
+        case "$archive" in /*) ;; *) archive="$PWD/$archive" ;; esac
         file=${archive##*/}
         case "$file" in
             offscript-?*-"$target".tar.gz) name=${file%.tar.gz} ;;
-            *) fail "expected offscript-VERSION-$target.tar.gz" ;;
+            *) fail "expected offscript-VERSION-$target.tar.gz for this machine" ;;
         esac
+        version=${name#offscript-}
+        version=${version%-$target}
         [ -f "$archive" ] || fail "missing archive $archive"
         [ -f "$archive.sha256" ] || fail "missing checksum $archive.sha256"
-        ;;
-    *) fail "usage: install.sh [--from ARCHIVE.tar.gz]" ;;
-esac
+    else
+        [ "${OFFSCRIPT_OFFLINE:-}" != 1 ] || fail "OFFSCRIPT_OFFLINE=1. Use --from ARCHIVE.tar.gz."
+        tmp=$(mktemp -d)
+        version=${OFFSCRIPT_VERSION:-}
+        [ -n "$version" ] || version=$(latest_version)
+        [ -n "$version" ] || fail "cannot find a stable release at $releases. Set OFFSCRIPT_VERSION to a published tag or use --from ARCHIVE.tar.gz."
+        version=v${version#v}
+        case "$version" in
+            *[!a-zA-Z0-9.-]*) fail "invalid OFFSCRIPT_VERSION. Use a release tag such as v0.1.0." ;;
+        esac
+        printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$' \
+            || fail "invalid OFFSCRIPT_VERSION. Use a release tag such as v0.1.0."
+        name="offscript-$version-$target"
+        archive="$tmp/$name.tar.gz"
+        url="$releases/download/$version/$name.tar.gz"
+        say "downloading $name"
+        download "$url.sha256" "$archive.sha256" || fail "cannot download checksum $url.sha256. Check the release tag and platform at $releases."
+        download "$url" "$archive" || fail "cannot download $url. Check the release tag and platform at $releases."
+    fi
 
-expected=$(awk '{print $1; exit}' "$archive.sha256")
-if have sha256sum; then
-    actual=$(sha256sum "$archive" | awk '{print $1}')
-elif have shasum; then
-    actual=$(shasum -a 256 "$archive" | awk '{print $1}')
-else
-    fail "need sha256sum or shasum to verify the download"
-fi
-[ -n "$expected" ] && [ "$expected" = "$actual" ] \
-    || fail "checksum mismatch for $name.tar.gz (expected $expected, got $actual)"
+    expected=$(awk '{print $1; exit}' "$archive.sha256")
+    actual=$($hash < "$archive") || fail "cannot calculate SHA-256 for $archive"
+    [ -n "$expected" ] && [ "$expected" = "${actual%% *}" ] \
+        || fail "checksum mismatch for $name.tar.gz. Download the archive and matching .sha256 file again."
 
-tar -xzf "$archive" -C "$tmp" "$name/offscript"
-[ -f "$tmp/$name/offscript" ] || fail "archive does not contain $name/offscript"
+    # Extract only the binary, directly into the destination filesystem.
+    # A failed check leaves the previous install intact, including on upgrade.
+    mkdir -p "$install_dir" || fail "cannot create $install_dir. Choose a writable OFFSCRIPT_INSTALL_DIR."
+    staged=$(mktemp "$install_dir/.offscript.XXXXXXXX") || fail "cannot write to $install_dir"
+    tar -xzOf "$archive" "$name/offscript" > "$staged" || fail "cannot extract $name/offscript"
+    chmod 0755 "$staged"
+    if ! build=$("$staged" --version </dev/null); then
+        case "$os" in
+            Linux) fail "cannot run $name on this machine. Linux releases require glibc 2.35+." ;;
+            Darwin) fail "cannot run $name on this Mac. Check that the destination permits execution." ;;
+        esac
+    fi
+    case "$build" in
+        'offscript '?*) ;;
+        *) fail "$name did not report an Offscript version" ;;
+    esac
+    case "$version" in
+        v[0-9]*|[0-9]*)
+            reported=${build#offscript }
+            [ "${reported%% *}" = "${version#v}" ] || fail "expected $version, got $build"
+            ;;
+    esac
 
-mkdir -p "$install_dir"
-# Verify that the binary runs on this machine before replacing an installation.
-staged=$(mktemp "$install_dir/.offscript.XXXXXXXX")
-cp "$tmp/$name/offscript" "$staged"
-chmod 0755 "$staged"
-build=$("$staged" --version) || fail "cannot run $name on this machine"
-mv -f "$staged" "$install_dir/offscript"
-staged=
+    if [ -x "$dest" ] && cmp -s "$staged" "$dest"; then
+        say "$build is already installed at $dest"
+    else
+        mv -f "$staged" "$dest"
+        staged=
+        say "installed $build to $dest"
+    fi
 
-say "installed $build to $install_dir/offscript"
-say "try: offscript repl  or  offscript run app.js"
+    active=$(command -v offscript || true)
+    if [ -z "$active" ] || ! [ "$active" -ef "$dest" ]; then
+        if [ -n "$active" ]; then say "your PATH currently selects $active"; fi
+        say "to use this installation, add the following to your shell profile and run it now"
+        quoted=$(printf '%s' "$install_dir" | sed "s/'/'\\\\''/g")
+        printf '%s\n' "  export PATH='$quoted':\"\$PATH\"" >&2
+    fi
+    say "try offscript repl or offscript run app.js"
+}
 
-case ":${PATH:-}:" in
-    *":$install_dir:"*) ;;
-    *)
-        say "$install_dir is not on your PATH; add it with:"
-        say "  export PATH=\"$install_dir:\$PATH\""
-        ;;
-esac
+# Wait for the entire script before modifying anything when piped to sh.
+install_offscript "$@"
