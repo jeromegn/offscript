@@ -268,6 +268,16 @@ fn apply(
             && let Some(pooled) = pool.get(&pair)
         {
             let flat = pooled.flat.as_ref().and_then(|name| {
+                // A short literal prefix and a static right operand can go
+                // straight to the two-literal copy. A flat character here
+                // would force the generic binary join even for two literals.
+                // If the static pool is full, retain the pooled character.
+                if pair.1 == 1
+                    && matches!(&input[at..], [W::LocalGet(_), W::Call(op), ..] if op == "$fs_string_concat2")
+                    && (fixed.len() < MAX_STATIC_CONSTANTS || fixed.contains(&pair))
+                {
+                    return None;
+                }
                 // A typed constructor may be part of an internal sequence
                 // that relies on the value retaining its exact GC type.
                 matches!(instruction, W::Call(_))
@@ -680,7 +690,10 @@ mod tests {
     #[test]
     fn empty_results_reuse_the_existing_primitive_pool() {
         for optimize_strings in [false, true] {
-            let artifact = crate::compile_javascript_with_options("", crate::JavascriptOptions {
+            // Keep the helper reachable when pruning the generated runtime.
+            // The injected calls below still use a genuinely empty parts array.
+            let artifact = crate::compile_javascript_with_options(
+                "function template(x) { return `[${x}]`; } template(1);", crate::JavascriptOptions {
                 optimize_strings, ..Default::default()
             }).unwrap();
             let mut wat = artifact.wat;

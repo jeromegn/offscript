@@ -1427,7 +1427,13 @@ pub(crate) fn run_with_program(
     let has_array_type = named.get("$Array").is_some();
     let can_branch_whole = can_branch_whole && named.get("$Number").is_some() && named.get("$Object").is_some();
     let mut guard_budget = GuardBudget::default();
-    let mut shape_budget = crate::object_cse::WHOLE_SITE_BUDGET;
+    // Live Tier 2 must see the original site sequence to learn the receiver
+    // and hoist its slots. A successful static guard would hide those hits.
+    let mut shape_budget = if !linked && !crate::tier2::enabled() {
+        crate::object_cse::WHOLE_SITE_BUDGET
+    } else {
+        0
+    };
     let invariant_test = if linked {
         crate::loop_invariants::UNIT_TEST
     } else {
@@ -1466,6 +1472,7 @@ pub(crate) fn run_with_program(
         } else if is_prog && has_gc_types && shape_budget != 0 {
             stats.receiver_reads += crate::object_cse::run_whole(function, &mut shape_budget);
         }
+        if is_prog && !linked { crate::string_fusion::run(function); }
         if linked_predicates || (can_branch_whole && is_prog) {
             branch_comparisons(&mut function.body.borrow_mut(), &mut branches, can_branch_whole && is_prog);
         }

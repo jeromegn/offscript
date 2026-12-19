@@ -33,6 +33,11 @@ The whole-program budget is eight sites per function and 192 per module.
 Three scratch locals are shared by all groups within a function. Limiting
 expansion in large initializers leaves room for application code compiled
 later. Separately linked units retain their existing receiver-sharing pass.
+When live Tier 2 is enabled, whole-program code keeps the original sites
+so the profiler can count repeated hits and learn when to hoist a load.
+Otherwise a successful early guard would hide the hits needed to trigger
+recompilation. The live Tier 2 test checks specialization and deoptimization
+across a deletion, a getter and a prototype change.
 
 ## Verification
 
@@ -41,6 +46,6 @@ separate reads around a callback, reassignment of the receiver, reordered
 fields, changes from data to accessors, inherited getters, exceptions,
 dictionary promotion, a null receiver and a proxy. The optimized triplet
 uses one receiver guard for three reads. Inspection of the 12-card
-catalog's HTTP and script bundles confirmed that both contain one
+catalog's HTTP and script bundles with live Tier 2 off confirmed that both contain one
 guard shared by the two VNode field reads, independent guards for three
 renderer hooks and seven guarded field reads in the product component.

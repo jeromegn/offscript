@@ -22,6 +22,24 @@ A failed append may have written beyond the prefix's visible length. Those
 bytes stay unpublished and the general path rechecks ownership after any
 user code has run.
 
+## Fusing a delayed suffix
+
+Whole-program compilation can fold a temporary like `const end = "</" + tag + ">"`
+into a later `open + body + end`. Conversion of `tag` and the length check stay at
+the assignment. The local holds the converted primitive. A consumer that was
+already a string join receives four or five operands. A different branch that
+returns the temporary reconstructs it. Captured bindings, uses in loops, writes,
+and multiple uses on the same path stay on the original path. The scan considers
+up to four candidates per function and four mutually exclusive reads per
+candidate. Only compiler-owned pooled delimiters qualify.
+
+A long prefix followed by three short ASCII pieces can use one flat tail
+leaf. This avoids adding two extra rope nodes for most fused closing tags.
+For two-part joins the compiler can also retain a one-unit static prefix
+within the existing constant budget, preserving the direct literal copy.
+The delayed-suffix regression checks observable conversion order, aliases,
+branch results, exceptions, wide input, unpaired surrogates and long ropes.
+
 ## Isolated measurement
 
 The control was the 12-card renderer at Offscript `d26e44fef` with Wasmtime
