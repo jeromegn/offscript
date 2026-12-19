@@ -721,10 +721,7 @@ fn unit_baseline_from(
     translator.module.data = names.into();
     translator.function_name_counters =
         manifest.counters.iter().map(|(name, count)| (name.clone(), *count)).collect();
-    // Browser runtime bindings and the Node.js prelude contain literal-site
-    // caches. Units own their regex/template/new-site/field globals, rather
-    // than aliasing those host sites.
-    if let Some(namespace) = unit_site_namespace(variant, options) { translator.tagged_template_namespace = namespace.into(); }
+    translator.tagged_template_namespace = unit_site_namespace(variant, options).into();
     translator.tagged_template_source = manifest.template_source;
     translator.tagged_template_site_count = manifest.template_sites;
     translator.new_sites = manifest.new_sites;
@@ -5766,17 +5763,16 @@ impl RuntimeImage {
     }
 }
 
-/// The site-global namespace of units of a runtime whose own sources
-/// translated literal sites (regex, template, `new`, constructor field runs)
-/// into runtime globals named in the default namespace. Units of such a
-/// runtime name theirs apart, so they never collide with the runtime's.
-fn unit_site_namespace(variant: Variant, options: crate::JavascriptOptions) -> Option<&'static str> {
+/// Even the script prelude defines constructor field caches. Their counters
+/// restart in each translator, so keep unit-local sites out of the runtime's
+/// `module` namespace in both fresh and cached translators.
+fn unit_site_namespace(variant: Variant, options: crate::JavascriptOptions) -> &'static str {
     if variant == Variant::Browser {
-        Some("bowser_unit")
+        "bowser_unit"
     } else if crate::node_compat::enabled(options, Some(variant)) {
-        Some("node_unit")
+        "node_unit"
     } else {
-        None
+        "unit"
     }
 }
 
@@ -5806,7 +5802,7 @@ impl RuntimeBaseline {
         translator.data_literal_text_keys = self.text_keys;
         translator.functions = self.functions.clone();
         translator.function_name_counters = self.counters.clone();
-        if let Some(namespace) = unit_site_namespace(variant, options) { translator.tagged_template_namespace = namespace.into(); }
+        translator.tagged_template_namespace = unit_site_namespace(variant, options).into();
         translator.tagged_template_source = manifest.template_source;
         translator.tagged_template_site_count = manifest.template_sites;
         translator.new_sites = manifest.new_sites;
