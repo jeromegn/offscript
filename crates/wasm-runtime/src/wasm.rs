@@ -47422,6 +47422,26 @@ pub fn generate_module() -> WatModule {
             return ToString(primitive);
         }
 
+        // The caller has tested the resolved RHS after the module read.
+        // An empty RHS only converts the left operand, including user code
+        // and Symbol errors. Existing static text can stay in linear memory.
+        fn fs_add_string_rhs(left: anyref, right: String) -> anyref {
+            if right.length == 0 {
+                if ref_test!(left, StaticString) { return left; }
+                return fs_add_empty_string(left);
+            }
+            return add(left, right);
+        }
+
+        // Strict equality with a string never coerces the other operand.
+        fn fs_strict_equal_string_rhs(left: anyref, right: String) -> i32 {
+            if ref_test!(left, String) { return fs_string_equals(left as String, right); }
+            if ref_test!(left, StaticString) {
+                return compare_string_and_static_string(right, left as StaticString);
+            }
+            return 0;
+        }
+
         fn add(arg1: anyref, arg2: anyref) -> anyref {
             // Two small integers; a sum or difference of two cannot overflow.
             if fs_is_small_integer(arg1) && fs_is_small_integer(arg2) {

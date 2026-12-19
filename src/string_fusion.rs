@@ -193,6 +193,74 @@ fn rewrite(body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W, checke
     }
 }
 
+// A primitive check on the path into an append remains valid until the
+// first operand load. The only allowed prelude clears an unrelated local.
+// The general addition still handles every non-string accumulator.
+fn guarded_append(arm: &mut Vec<W>, tested: &str) {
+    let at = match &arm[..] {
+        [W::RefNull(_), W::LocalSet(other), ..] if other != tested => 2,
+        _ => 0,
+    };
+    let [
+        W::LocalGet(left),
+        W::LocalGet(right),
+        W::Call(add),
+        W::LocalSet(_),
+        ..,
+    ] = &arm[at..]
+    else {
+        return;
+    };
+    if right != tested || add != "$add" {
+        return;
+    }
+    let slow = arm[at..at + 4].to_vec();
+    let mut fast = slow.clone();
+    fast[2] = W::call("$fs_concat_string_values");
+    let replacement = [
+        W::LocalGet(left.clone()),
+        W::ref_test(T::r#ref("$String")),
+        W::r#if(fast, Some(slow)),
+    ];
+    arm.splice(at..at + 4, replacement);
+}
+
+// Run after object predicate sharing and before the module-read inliner.
+// The normal lookup still runs exactly once, in its original position.
+// Only the operation consuming the resolved RHS changes.
+pub(crate) fn specialize(body: &mut Vec<W>) {
+    for at in (0..body.len()).rev() {
+        crate::late_cleanup::for_each_list(&body[at], specialize);
+        match &body[at..] {
+            [W::Call(read), W::Call(op), ..]
+                if read.starts_with(crate::module_sites::CONSTANT_PREFIX) =>
+            {
+                let (result, helper) = match op.as_str() {
+                    "$add" => ("anyref", "$fs_add_string_rhs"),
+                    "$fs_branch_strict_equal" => ("i32", "$fs_strict_equal_string_rhs"),
+                    _ => continue,
+                };
+                // Carry the two already evaluated operands on the stack.
+                // Non-strings enter their original call without a wrapper.
+                body[at + 1] = W::Identifier(crate::allocator::flat_body(&format!(
+                    "block $fs_join_done (param anyref anyref) (result {result})
+                       block $fs_join_slow (param anyref anyref) (result anyref anyref)
+                         br_on_cast_fail $fs_join_slow anyref (ref $String)
+                         call {helper}
+                         br $fs_join_done
+                       end
+                       call {op}
+                     end"
+                )));
+            }
+            [W::LocalGet(rhs), W::Call(test), W::If { then, .. }, ..] if test == "$is_string" => {
+                guarded_append(&mut then.borrow_mut(), rhs);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn run(function: &WatFunction) {
     let mut body = function.body.borrow_mut();
     // Restrict producers to the straight-line outer list. In particular an
@@ -308,6 +376,82 @@ pub(crate) fn run(function: &WatFunction) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserve_esm_read_and_only_specialize_immediate_rhs_uses() {
+        let read = W::call("$fs_module_constant_m8_13");
+        let mut body = vec![
+            read.clone(),
+            W::call("$add"),
+            read.clone(),
+            W::call("$fs_branch_strict_equal"),
+            read.clone(),
+            W::call("$fs_branch_loose_equal"),
+            read.clone(),
+            W::local_get("$other"),
+            W::call("$add"),
+            W::call("$fs_module_read_at"),
+            W::call("$add"),
+        ];
+        let original = body.clone();
+        specialize(&mut body);
+        for (at, typed, slow) in [
+            (1, "$fs_add_string_rhs", "$add"),
+            (3, "$fs_strict_equal_string_rhs", "$fs_branch_strict_equal"),
+        ] {
+            assert_eq!(body[at - 1], read);
+            let W::Identifier(text) = &body[at] else {
+                unreachable!()
+            };
+            assert!(text.contains("br_on_cast_fail $fs_join_slow anyref (ref $String)"));
+            assert!(text.contains(&format!("call {typed}")));
+            assert!(text.contains(&format!("call {slow}")));
+        }
+        assert_eq!(&body[4..], &original[4..]);
+    }
+
+    #[test]
+    fn append_requires_the_same_unmodified_guarded_rhs() {
+        for (tested, clear, changed) in [
+            ("$right", "$scope", true),
+            ("$other", "$scope", false),
+            ("$right", "$right", false),
+        ] {
+            let mut body = vec![
+                W::local_get(tested),
+                W::call("$is_string"),
+                W::r#if(
+                    vec![
+                        W::ref_null_any(),
+                        W::local_set(clear),
+                        W::local_get("$left"),
+                        W::local_get("$right"),
+                        W::call("$add"),
+                        W::local_set("$sum"),
+                    ],
+                    None,
+                ),
+            ];
+            specialize(&mut body);
+            let W::If { then, .. } = &body[2] else {
+                unreachable!()
+            };
+            let arm = then.borrow();
+            if changed {
+                let W::If {
+                    then,
+                    r#else: Some(slow),
+                } = &arm[4]
+                else {
+                    unreachable!()
+                };
+                assert_eq!(then.borrow()[2], W::call("$fs_concat_string_values"));
+                assert_eq!(slow.borrow()[2], W::call("$add"));
+            } else {
+                assert_eq!(arm[4], W::call("$add"));
+            }
+        }
+    }
 
     fn producer() -> WatFunction {
         let mut f = WatFunction::new("join");

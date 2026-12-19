@@ -1529,6 +1529,7 @@ pub(crate) fn run_with_program(
             if !linked && !is_esm_top_fn && has_array_type && typeof_names.is_some() {
                 stats.inline_guards += predicate_regions::guard_objects(function, &globals);
             }
+            if !linked { crate::string_fusion::specialize(&mut function.body.borrow_mut()); }
             let (used_tmp, used_lit, used_bool, guards) = {
                 let operands = Operands {
                     function_params: &function.params,

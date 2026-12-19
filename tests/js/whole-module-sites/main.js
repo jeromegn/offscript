@@ -85,4 +85,48 @@ log("shadow " + shadowed);
 function writeImport() { value = 1; }
 try { writeImport(); } catch (error) { log("write " + error.constructor.name + " " + value); }
 
+// Reading a constant is still a normal binding lookup. The shortcut for
+// an empty string must preserve strict equality and + with the default hint.
+function withSuffix(x) { return x + emptySuffix; }
+function isEmpty(x) { if (x === emptySuffix) return true; return false; }
+let beforeSuffix;
+try { withSuffix("early"); } catch (e) { beforeSuffix = e.name; }
+if (beforeSuffix !== "ReferenceError") throw Error("uninitialized suffix");
+const emptySuffix = "";
+let hints = "";
+const converted = {
+  [Symbol.toPrimitive](hint) { hints += hint; return "value"; }
+};
+if (!isEmpty("") || !isEmpty("abc".slice(1, 1)) || isEmpty("text") ||
+    isEmpty(new String("")) || isEmpty(0) || isEmpty(null) || isEmpty(converted) || hints)
+  throw Error("strict string comparison coerced an operand");
+if (withSuffix(converted) !== "value" || hints !== "default" ||
+    withSuffix("雪") !== "雪" || withSuffix(-0) !== "0" ||
+    withSuffix(42n) !== "42" || withSuffix(undefined) !== "undefined")
+  throw Error("empty suffix coercion");
+let symbolError;
+try { withSuffix(Symbol("token")); } catch (e) { symbolError = e.name; }
+if (symbolError !== "TypeError") throw Error("implicit Symbol coercion");
+
+const delta = 5;
+function plusDelta(x) { return x + delta; }
+function equalsDelta(x) { if (x === delta) return true; return false; }
+if (plusDelta(5) !== 10 || plusDelta("5") !== "55" || !equalsDelta(5) || equalsDelta("5"))
+  throw Error("nonstring constant fallback");
+
+const letter = "x";
+function withLetter(x) { return x + letter; }
+function isLetter(x) { if (x === letter) return true; return false; }
+if (withLetter("z") !== "zx" || !isLetter("ax".slice(1)) || isLetter("y"))
+  throw Error("nonempty string constant");
+
+function appendIfString(accumulator, piece) {
+  if (typeof piece === "string") accumulator += piece;
+  return accumulator;
+}
+if (appendIfString("abc", "def") !== "abcdef" || appendIfString(2, "x") !== "2x" ||
+    appendIfString(converted, "x") !== "valuex" || hints !== "defaultdefault" ||
+    appendIfString(2, new String("x")) !== 2)
+  throw Error("guarded append");
+
 console.log(out.join("\n"));
