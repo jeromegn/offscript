@@ -262,12 +262,22 @@ pub(crate) fn locate_whole_frames(
     module: Vec<u8>,
     sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
 ) -> Result<Vec<u8>> {
+    locate_optimized_frames(module, sites, false)
+}
+
+/// Eager ESM units can inline their private helpers before frame locations
+/// are fixed. Runtime imports have no definition here and remain calls.
+pub(crate) fn locate_optimized_frames(
+    module: Vec<u8>,
+    sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
+    unit: bool,
+) -> Result<Vec<u8>> {
     // Full label names and branch hints use original instruction indices
     // and offsets. Leave their bodies untouched.
     let edits = if sites.is_empty() || keep_all() || crate::tier2::enabled() || crate::branch_hints::enabled() {
         Default::default()
     } else {
-        crate::timings::time("inline runtime helpers", || inline_helpers::run(&module, sites))?
+        crate::timings::time("inline runtime helpers", || inline_helpers::run(&module, sites, unit))?
     };
     locate(module, sites, &Default::default(), edits)
 }

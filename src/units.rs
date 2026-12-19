@@ -4981,7 +4981,14 @@ fn compile_dynamic_unit(
     let wasm = if let Some(wasm) = data_entry { wasm } else { emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?.1 };
     let mut wasm = if data_only { wasm } else {
         let wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
-        crate::wasm_names::locate_frames(wasm, &frame_sites(&translator, std::iter::empty()))?
+        let sites = frame_sites(&translator, std::iter::empty());
+        if request.kind == DynamicKind::Module && lazy_program.is_none() && tier0.is_none()
+            && options.optimize_function_tables && wasm.len() >= 64 * 1024
+        {
+            crate::wasm_names::locate_optimized_frames(wasm, &sites, true)?
+        } else {
+            crate::wasm_names::locate_frames(wasm, &sites)?
+        }
     };
     append_data_literal_keys(&mut wasm, &relocations);
     crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;

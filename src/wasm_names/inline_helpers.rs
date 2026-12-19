@@ -1,8 +1,9 @@
-//! Inline small, high-frequency operations into large whole-program JS bodies.
+//! Inline small, high-frequency helpers in large JS functions.
 //!
 //! Once the native compiler's caller budget is exhausted even the Boolean
-//! predicates and call-depth checks stay out of line. Copy the linked Wasm
-//! bodies so this sees the selected runtime, including custom intrinsics.
+//! predicates and call-depth checks stay out of line. Copy only helpers
+//! defined in this Wasm module. A whole program includes the selected
+//! runtime, while a linked unit can inline its private helpers.
 //! This runs before call-site markers become instruction offsets.
 
 use anyhow::{Context, Result};
@@ -30,6 +31,12 @@ const MAX_LOCALS: u32 = 256;
 // several tests whose operands are already live in the caller.
 fn helper_limit(name: &str) -> Option<usize> {
     match name {
+        "fs_local_call_enter" | "fs_local_call_leave" | "fs_local_direct_target"
+        | "fs_local_cast_ref_to_i32_bool" | "fs_local_loose_equal" | "fs_local_fs_loose_nullish"
+        | "fs_local_is_boolean" | "fs_local_is_string" | "fs_local_fs_typeof_is_object"
+        | "fs_local_fs_typeof_is_function" => Some(192),
+        "fs_unit_dense_key" | "fs_unit_dense_key_boxed" | "fs_unit_dense_number"
+        | "fs_unit_dense_store_key" | "fs_unit_dense_i32" => Some(MAX_HELPER),
         "is_boolean"
         | "is_string"
         | "is_null_or_undefined"
@@ -223,7 +230,7 @@ fn rewrite(
 /// The helper definitions, types and indices stay in place for all other
 /// direct calls, table entries and ref.func uses. Only the selected code
 /// bodies change, and the work is bounded even for very large bundles.
-pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>) -> Result<Edits> {
+pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>, unit: bool) -> Result<Edits> {
     let Some((_, range)) = super::name_section(module)? else {
         return Ok(Edits::new());
     };
@@ -311,7 +318,9 @@ pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>) -> Re
     callers.sort_unstable_by_key(|(idx, body)| (std::cmp::Reverse(body.as_bytes().len()), *idx));
     let mut scan = MAX_SCAN;
     let mut growth = 0usize;
-    let limit = MAX_GROWTH.min(module.len() / 160); // 0.625% of the linked module.
+    // A separate unit excludes the runtime itself. Allow 1.5% of that
+    // smaller image, keeping the same absolute cap as for whole programs.
+    let limit = MAX_GROWTH.min(module.len() / if unit { 67 } else { 160 });
     let mut edits = Edits::new();
     for (idx, body) in callers {
         if body.as_bytes().len() > scan || growth + 64 > limit {
@@ -331,6 +340,35 @@ pub(super) fn run(module: &[u8], sites: &HashMap<&str, ((u64, u32), u32)>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_expands_private_helper_and_keeps_imported_fallback() -> Result<()> {
+        // The imported function occupies index zero but has no code body.
+        let wasm = wat::parse_str(format!(
+            r#"(module
+                (import "runtime" "fallback" (func $fs_call_enter (param i32) (result i32)))
+                (func $fs_unit_dense_key (param i32) (result i32)
+                    local.get 0 i32.const 0 i32.lt_s if
+                        local.get 0 return_call $fs_call_enter
+                    end
+                    local.get 0)
+                (func $large (export "probe") (param i32) (result i32)
+                    {} local.get 0 call $fs_unit_dense_key i32.const 1 i32.add))"#,
+            "nop ".repeat(8_000)
+        ))?;
+        let edits = run(&wasm, &HashMap::from([("large", ((1, 1), 0))]), true)?;
+        assert_eq!(edits.keys().copied().collect::<Vec<_>>(), [2]);
+        let (inlined, _) = super::super::strip_call_sites(wasm, edits)?;
+        let engine = wasmtime::Engine::new(wasmtime::Config::new().wasm_tail_call(true)).unwrap();
+        let module = wasmtime::Module::new(&engine, inlined).unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let fallback = wasmtime::Func::wrap(&mut store, |x: i32| -x);
+        let instance = wasmtime::Instance::new(&mut store, &module, &[fallback.into()]).unwrap();
+        let probe = instance.get_typed_func::<i32, i32>(&mut store, "probe").unwrap();
+        assert_eq!(probe.call(&mut store, 3).unwrap(), 4);
+        assert_eq!(probe.call(&mut store, -8).unwrap(), 9);
+        Ok(())
+    }
 
     #[test]
     fn restores_local_defaults_and_preserves_indirect_uses() -> Result<()> {
@@ -371,7 +409,7 @@ mod tests {
         );
         let wasm = wat::parse_str(text)?;
         let original = wasm.len();
-        let edits = run(&wasm, &HashMap::from([("large", ((1, 1), 0))]))?;
+        let edits = run(&wasm, &HashMap::from([("large", ((1, 1), 0))]), false)?;
         assert_eq!(edits.len(), 1);
         let (inlined, sites) = super::super::strip_call_sites(wasm, edits)?;
         assert_eq!(
