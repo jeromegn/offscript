@@ -53,11 +53,12 @@ fn helper_limit(name: &str) -> Option<usize> {
         | "fs_write_enumerated"
         | "fs_add_empty_string"
         | "fs_concat_checked_operand"
+        | "fs_string_checked_seed"
         | "fs_box_number"
         | "fs_call_enter"
         | "fs_call_leave"
         | "fs_direct_target" => Some(192),
-        "get_property_or_array_value" | "fs_string_concat_start" | "fs_concat_string_values" => {
+        "get_property_or_array_value" | "fs_string_concat_seed" | "fs_string_concat_start" | "fs_concat_string_values" => {
             Some(MAX_HELPER)
         }
         _ => None,

@@ -33832,6 +33832,76 @@ pub fn generate_module() -> WatModule {
             return fs_string_concat2_slow(a, b);
         }
 
+        // While the accumulator has no observable aliases, byte 63
+        // records its length and a separate String header is unnecessary.
+        fn fs_string_concat_seed(a: StaticString, b: anyref) -> anyref {
+            while a.length == 1 {
+                let prefix: i32 = memory::<u16>[a.offset];
+                if prefix >= 128 { break; }
+                if ref_test!(b, StaticString) {
+                    let lit: StaticString = b as StaticString;
+                    let n: i32 = lit.length;
+                    if n == 0 || n >= 63 { break; }
+                    let offset: i32 = lit.offset;
+                    // Two overlapping word reads cover short names. The
+                    // overlapping stores always write identical bytes.
+                    let first: i32 = 0;
+                    let last: i32 = 0;
+                    if n >= 2 && n <= 4 {
+                        first = memory[offset];
+                        last = memory[offset + n * 2 - 4];
+                        if ((first | last) & -8323200) != 0 { break; }
+                    } else if fs_static_memory_kind(offset, n) != 0 { break; }
+                    let bytes: StringBytes = [0; 64];
+                    bytes[0] = prefix;
+                    if n >= 2 && n <= 4 {
+                        bytes[1] = first;
+                        bytes[2] = first >> 16;
+                        bytes[n - 1] = last;
+                        bytes[n] = last >> 16;
+                    } else {
+                        fs_string_narrow_from_memory(bytes, 1, offset, n);
+                    }
+                    bytes[63] = n + 1;
+                    return bytes;
+                }
+                if !ref_test!(b, String) { break; }
+                let text: String = b as String;
+                let size: i32 = text.length;
+                if size == 0 || size >= 63 { break; }
+                let info: i32 = text.info;
+                if (info & FS_STRING_ASCII) == 0 { break; }
+                let data: anyref = text.data;
+                if !ref_test!(data, StringBytes) { break; }
+                let out: StringBytes = [0; 64];
+                out[0] = prefix;
+                array_copy(StringBytes, StringBytes, out, 1, data as StringBytes, info & FS_STRING_START, size);
+                out[63] = size + 1;
+                return out;
+            }
+            if ref_test!(b, StaticString) {
+                return fs_string_concat_literal_prefix(a, b as StaticString, 1);
+            }
+            return fs_string_concat2_slow(a, b);
+        }
+
+        // Only private accumulator locals may contain an unpublished byte
+        // array. Materialize its sole owner on the first ordinary read.
+        fn fs_string_finish_seed(value: anyref) -> anyref {
+            if !ref_test!(value, StringBytes) { return value; }
+            let bytes: StringBytes = value as StringBytes;
+            return String { data: bytes, info: FS_STRING_OWNER | FS_STRING_ASCII, length: bytes[63] };
+        }
+
+        // A successful write always produced a String or a byte array
+        // of at most 63 bytes, and this check reserves one delimiter.
+        fn fs_string_checked_seed(value: anyref, limit: i32) -> anyref {
+            if ref_test!(value, String) && (value as String).length > limit {
+                fs_generated_string_limit();
+            }
+            return value;
+        }
+
         // A flat ASCII string is a leaf. For a rope the width flags live
         // on the pair, and the depth is needed before creating a new pair.
         fn fs_concat_ascii_depth(text: String) -> i32 {
@@ -33849,18 +33919,38 @@ pub fn generate_module() -> WatModule {
         // each other and use two immutable slices around it. Never publish
         // those writes until every operand has passed its guards.
         fn fs_string_concat_fields(a: anyref, b: anyref, middle: anyref, c: anyref, delimiters: i32) -> String {
+            return fs_string_private_fields(a, b, middle, c, delimiters | 131072) as String;
+        }
+
+        // The compiler sets bit 16 for a discarded self-assignment, so a
+        // flat ASCII result can remain private. The final join may consume
+        // byte 63 after its guards succeed. Bit 17 marks ordinary callers
+        // whose receiver can never be interpreted as a private buffer.
+        fn fs_string_private_fields(a: anyref, b: anyref, middle: anyref, c: anyref, delimiters: i32) -> anyref {
             while 1 {
-                if !ref_test!(a, String) { break; }
-                let text: String = a as String;
-                let info: i32 = text.info;
-                if info >= 0 { break; }
-                let data: anyref = text.data;
-                if !ref_test!(data, StringBytes) { break; }
-                let bytes: StringBytes = data as StringBytes;
-                let length: i32 = text.length;
-                let capacity: i32 = len!(bytes);
+                let storage: anyref = a;
+                let length: i32 = 0;
+                let capacity: i32 = 0;
+                let ascii: i32 = 0;
+                let info: i32 = 0;
+                if delimiters < 131072 && ref_test!(a, StringBytes) {
+                    length = (a as StringBytes)[63];
+                    capacity = 64 - ((delimiters >> 16) & 1);
+                    ascii = FS_STRING_ASCII;
+                } else {
+                    if !ref_test!(a, String) { break; }
+                    let text: String = a as String;
+                    info = text.info;
+                    if info >= 0 { break; }
+                    let data: anyref = text.data;
+                    if !ref_test!(data, StringBytes) { break; }
+                    storage = data;
+                    length = text.length;
+                    capacity = len!(data as StringBytes);
+                    ascii = info & FS_STRING_ASCII;
+                }
                 if capacity >= 128 || length + 2 > capacity { break; }
-                let ascii: i32 = info & FS_STRING_ASCII;
+                let bytes: StringBytes = storage as StringBytes;
                 let at: i32 = length + 1;
                 let depth: i32 = -1;
                 if ref_test!(b, String) {
@@ -33928,7 +34018,13 @@ pub fn generate_module() -> WatModule {
                 }
                 bytes[length] = delimiters;
                 bytes[at] = delimiters >> 8;
-                text.info = info & FS_STRING_ASCII;
+                if info < 0 {
+                    let owner: String = a as String;
+                    owner.info = info & FS_STRING_ASCII;
+                } else if depth < 0 && ascii != 0 && (delimiters & 65536) != 0 {
+                    bytes[63] = at + 1;
+                    return bytes;
+                }
                 if depth < 0 {
                     return String { data: bytes, info: ascii | FS_STRING_OWNER, length: at + 1 };
                 }
@@ -33937,8 +34033,14 @@ pub fn generate_module() -> WatModule {
                 let pair: String = fs_rope_pair_ascii_depth(head, b, gap + length + 1, depth + 1);
                 return fs_rope_pair_ascii_depth(pair, tail, gap + at + 1, depth + 2);
             }
+            if delimiters < 131072 && ref_test!(a, StringBytes) {
+                // Coercion can throw. Keep the old private prefix and its
+                // length byte intact in the handler's original local.
+                let old: StringBytes = a as StringBytes;
+                a = String { data: old, info: FS_STRING_ASCII, length: old[63] };
+            }
             let first: String = fs_string_concat2(a, fs_char_string(delimiters & 255));
-            return fs_string_concat_parts(first, b, middle, c, fs_char_string(delimiters >> 8), 5);
+            return fs_string_concat_parts(first, b, middle, c, fs_char_string((delimiters >> 8) & 255), 5);
         }
 
         // Existing narrow owners can append with one header allocation.

@@ -267,6 +267,166 @@ pub(crate) fn specialize(body: &mut Vec<W>) {
     }
 }
 
+fn unnamed_local(raw: &str) -> bool {
+    raw.split("local.").skip(1).any(|op| {
+        !op.split_whitespace().nth(1).is_some_and(|n| n.starts_with('$'))
+    })
+}
+
+// Count the uses of a bounded set of assignment temporaries in one walk.
+// Raw inlined helpers can reference unrelated named locals, but never a
+// numeric local slot or one of the names participating in the rewrite.
+fn seed_uses(code: &[W], names: &[&str], counts: &mut [usize]) -> Option<()> {
+    for w in code {
+        match w {
+            W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) => {
+                if let Some(i) = names.iter().position(|&name| n == name) {
+                    counts[i] += 1;
+                }
+            }
+            W::Identifier(raw) if unnamed_local(raw) || names.iter().any(|n| raw.contains(*n)) => return None,
+            W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_) => return None,
+            _ if w.is_block_type() => {
+                for child in tarnik_ast::rewrite::nested_lists(w) {
+                    seed_uses(&child.borrow(), names, counts)?;
+                }
+            }
+            _ => ()
+        }
+    }
+    Some(())
+}
+
+fn seed_unused(code: &[W], name: &str) -> bool {
+    let mut count = [0];
+    seed_uses(code, &[name], &mut count).is_some() && count == [0]
+}
+
+// A field accumulator can keep its length in the last byte of its
+// private backing until a read needs the String header. The only write
+// allowed between initialization and the delayed prefix is a discarded
+// string self-assignment. Check both arms of conditional assignments.
+fn seed_arm(arm: &[W], owner: &str, temp: &str) -> Option<bool> {
+    let [W::LocalGet(first), rhs @ .., W::Call(join), W::LocalSet(dst)] = arm else { return None };
+    if first != owner || dst != temp { return None; }
+    if join == PARTS || join == "$fs_string_concat2" { return Some(false); }
+    if join != FIELDS || rhs.len() > 48 || !matches!(rhs.last(), Some(W::I32Const(0..=32767))) {
+        return None;
+    }
+    // The original receiver must still be on the stack below all four
+    // remaining arguments. Another read could expose the private bytes.
+    let mut depth = 0usize;
+    for w in rhs {
+        match w {
+            W::LocalGet(n) if n != owner => depth += 1,
+            W::GlobalGet(_) | W::I32Const(_) | W::RefNull(_) => depth += 1,
+            W::LocalSet(n) if n != owner => depth = depth.checked_sub(1)?,
+            W::Drop => depth = depth.checked_sub(1)?,
+            W::Call(op) if op == "$fs_add_empty_string" && depth >= 1 => (),
+            W::Call(op) if op == "$add" => depth = depth.checked_sub(2)? + 1,
+            W::Call(op) if op.starts_with(crate::module_sites::CONSTANT_PREFIX) => depth = depth.checked_sub(3)? + 1,
+            W::Block { signature, instructions, .. }
+                if signature.params.is_empty() && signature.result.is_none()
+                    && seed_unused(&instructions.borrow(), owner) => (),
+            _ => return None,
+        }
+    }
+    (depth == 4).then_some(true)
+}
+
+#[derive(Default)]
+struct SeedSites {
+    reads: usize,
+    temporaries: Vec<tarnik_ast::Name>,
+    conditions: Vec<tarnik_ast::Name>,
+}
+
+impl SeedSites {
+    // Each conditional has two definitions and one read. Its assignment
+    // has one definition and two reads (the store and discarded result).
+    fn private(&self, root: &[W]) -> bool {
+        if self.conditions.is_empty() { return false; }
+        let names: Vec<_> = self.temporaries.iter().chain(&self.conditions).map(|n| n.as_str()).collect();
+        let mut counts = [0; 8];
+        seed_uses(root, &names, &mut counts).is_some() && counts[..names.len()].iter().all(|&n| n == 3)
+    }
+}
+
+fn seed_writes(list: &[W], name: &str, sites: &mut SeedSites) -> Option<()> {
+    for (i, w) in list.iter().enumerate() {
+        match w {
+            // Each ordinary read can insert a materialization and a tee.
+            // Bound both code growth and the number of list insertions.
+            W::LocalGet(src) if src == name => {
+                sites.reads += 1;
+                if sites.reads > 16 { return None; }
+            }
+            W::LocalTee(dst) if dst == name => return None,
+            W::LocalSet(dst) if dst == name => {
+                let [before @ .., W::LocalSet(tmp), W::LocalGet(load)] = &list[..i] else { return None };
+                if tmp != load || !matches!(&list[i + 1..], [W::LocalGet(v), W::Drop, ..] if v == tmp)
+                    || sites.temporaries.len() >= 4 { return None; }
+                sites.temporaries.push(tmp.clone());
+                if matches!(before.last(), Some(W::Call(op)) if op == "$fs_string_concat2" || op == PARTS) {
+                    continue;
+                }
+                let [.., W::If { then, r#else: Some(other) }, W::LocalGet(value)] = before else { return None };
+
+                let a = seed_arm(&then.borrow(), name, value)?;
+                let b = seed_arm(&other.borrow(), name, value)?;
+                if a || b { sites.conditions.push(value.clone()); }
+            }
+            W::Identifier(text) if text.contains(name) || unnamed_local(text) => return None,
+            W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_) => return None,
+            _ if w.is_block_type() => {
+                for child in tarnik_ast::rewrite::nested_lists(w) {
+                    seed_writes(&child.borrow(), name, sites)?;
+                }
+            }
+            _ => (),
+        }
+    }
+    Some(())
+}
+
+fn seed_reads(list: &mut Vec<W>, range: std::ops::Range<usize>, name: &str, sites: &[tarnik_ast::Name]) {
+    let mut skip_first = false;
+    if let [W::LocalGet(source), .., W::I32Const(bits), W::Call(op), W::LocalSet(dst)] = &mut list[range.clone()]
+        && source == name && op == FIELDS && sites.contains(dst)
+    {
+        *bits |= 65536;
+        *op = "$fs_string_private_fields".into();
+        skip_first = true;
+    }
+    for i in (range.start + usize::from(skip_first)..range.end).rev() {
+        if let W::LocalGet(n) = &list[i] && n == name {
+            list.splice(i + 1..i + 1, [W::call("$fs_string_finish_seed"), W::local_tee(name)]);
+        } else {
+            crate::late_cleanup::for_each_list(&list[i], |arm| {
+                let end = arm.len();
+                seed_reads(arm, 0..end, name, sites);
+            });
+        }
+    }
+}
+
+fn finish_split_reads(list: &mut Vec<W>, start: usize, name: &str) {
+    for i in (start..list.len()).rev() {
+        if let W::LocalGet(n) = &list[i] && n == name {
+            // rewrite() has already classified each use. A field join
+            // consumes the final private value, other uses need a String.
+            match &mut list[i + 1..] {
+                [W::LocalGet(_), W::GlobalGet(_), W::LocalGet(_), W::I32Const(_), W::Call(op) | W::ReturnCall(op), ..]
+                | [W::LocalGet(_), W::Call(_), W::GlobalGet(_), W::LocalGet(_), W::I32Const(_), W::Call(op) | W::ReturnCall(op), ..]
+                    if op == FIELDS => *op = "$fs_string_private_fields".into(),
+                _ => list.insert(i + 1, W::call("$fs_string_finish_seed")),
+            }
+        } else {
+            crate::late_cleanup::for_each_list(&list[i], |arm| finish_split_reads(arm, 0, name));
+        }
+    }
+}
+
 pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
     let mut body = function.body.borrow_mut();
     // Restrict producers to the straight-line outer list. In particular an
@@ -372,7 +532,21 @@ pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
                 && !lit.starts_with("$fs_constant_string_ascii_")
                 && matches!(units(&body[pos]), Some(1 | 2))
             {
-                body[pos + 2] = W::call("$fs_string_concat_start");
+                let mut sites = SeedSites::default();
+                if source.starts_with("$fs_binding_")
+                    && function.locals.get(&source) == Some(&T::Anyref)
+                    && seed_unused(&body[at + 4..], &source)
+                    && seed_writes(&body[pos + 4..at], &source, &mut sites).is_some()
+                    && sites.private(&body)
+                {
+                    body[pos + 2] = W::call("$fs_string_concat_seed");
+                    body[at + 2] = W::call("$fs_string_checked_seed");
+                    // Later insertions first, so the earlier range remains valid.
+                    finish_split_reads(&mut body, at + 4, &name);
+                    seed_reads(&mut body, pos + 4..at, &source, &sites.conditions);
+                } else {
+                    body[pos + 2] = W::call("$fs_string_concat_start");
+                }
                 break;
             }
         }
@@ -799,6 +973,79 @@ mod tests {
                 W::return_call(FIELDS),
             ]
         );
+    }
+
+    #[test]
+    fn private_prefix_requires_discarded_assignments_and_no_later_alias() {
+        const HEAD: &str = "$fs_binding_1";
+        const PREFIX: &str = "$fs_binding_2";
+        for expose in [None, Some(HEAD), Some("$branch"), Some("$assigned")] {
+            let mut f = WatFunction::new("format");
+            for n in [HEAD, PREFIX, "$branch", "$assigned"] {
+                f.add_local_exact(n, T::Anyref);
+            }
+            let mut body = vec![
+                W::global_get("$fs_constant_string_10_1"),
+                W::local_get("$key"),
+                W::call("$fs_string_concat2"),
+                W::local_set(HEAD),
+                W::local_get("$flag"),
+                W::r#if(
+                    vec![
+                        W::local_get(HEAD),
+                        W::local_get("$key"),
+                        W::global_get("$fs_constant_string_20_2"),
+                        W::local_get("$value"),
+                        W::I32Const(58 | (33 << 8)),
+                        W::call(FIELDS),
+                        W::local_set("$branch"),
+                    ],
+                    Some(vec![
+                        W::local_get(HEAD),
+                        W::local_get("$key"),
+                        W::call("$fs_string_concat2"),
+                        W::local_set("$branch"),
+                    ]),
+                ),
+                W::local_get("$branch"),
+                W::local_set("$assigned"),
+                W::local_get("$assigned"),
+                W::local_set(HEAD),
+                W::local_get("$assigned"),
+                W::Drop,
+                W::local_get(HEAD),
+                W::global_get("$fs_constant_string_ascii_58"),
+                W::call("$fs_string_concat2"),
+                W::local_set(PREFIX),
+            ];
+            if let Some(name) = expose {
+                body.extend([W::local_get(name), W::call("$observe")]);
+            }
+            body.extend([
+                W::local_get(PREFIX),
+                W::local_get("$text"),
+                W::call("$fs_add_empty_string"),
+                W::global_get("$fs_constant_string_20_2"),
+                W::local_get("$value"),
+                W::global_get("$fs_constant_string_ascii_62"),
+                W::I32Const(5),
+                W::return_call(PARTS),
+            ]);
+            f.set_body(body);
+            run(&f);
+            let body = f.body.borrow();
+            if expose.is_some() {
+                assert_eq!(body[2], W::call("$fs_string_concat_start"));
+                continue;
+            }
+            assert_eq!(body[2], W::call("$fs_string_concat_seed"));
+            let W::If { then, r#else: Some(other) } = &body[5] else { unreachable!() };
+            assert_eq!(then.borrow()[4], W::I32Const(58 | (33 << 8) | (1 << 16)));
+            assert_eq!(then.borrow()[5], W::call("$fs_string_private_fields"));
+            assert_eq!(other.borrow()[1], W::call("$fs_string_finish_seed"));
+            assert_eq!(body[body.len() - 2], W::I32Const(58 | (62 << 8)));
+            assert_eq!(body.last(), Some(&W::return_call("$fs_string_private_fields")));
+        }
     }
 
     #[test]

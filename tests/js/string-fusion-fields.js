@@ -97,4 +97,48 @@ if (typeof evaluate === "function") {
         check(formatters[j](tag, text, true).join(""), expected);
     }
 }
+// A prefix is updated in a conditional, then reused by two mutually
+// exclusive return paths. A failed coercion must leave the prefix intact.
+function envelope(tag, keys, values, text, split, snapshots) {
+    var head = "#" + tag;
+    for (var i = 0; i < keys.length; ++i) {
+        var key = keys[i], value = values[i];
+        if (snapshots) snapshots.push(head);
+        try {
+            head = value === true ? head + ":" + key : head + ":" + key + "=>" + value + "!";
+        } catch (e) {
+            if (e !== "field") throw e;
+            return head;
+        }
+    }
+    var end = "<<" + tag + "]";
+    var start = head + "[";
+    if (split) return [start, text, end];
+    else return start + text + end;
+}
+for (const size of [0, 1, 51, 54, 55, 56, 57, 61, 62, 63, 64, 80]) {
+    const tag = "x".repeat(size);
+    for (const val of ["v", "é", "中", "💡"]) {
+        const key = ["a", "b", "c"];
+        const values = [val, "z", true];
+        const first = ["#", tag].join("");
+        const next = [first, ":a=>", val, "!"].join("");
+        const last = [next, ":b=>z!"].join("");
+        const text = size % 2 === 0 ? "t" : "r".repeat(1024);
+        const expected = [last, ":c[", text, "<<", tag, "]"].join("");
+        check(envelope(tag, key, values, text, false), expected);
+        check(envelope(tag, key, values, text, true).join(""), expected);
+        const snapshots = [];
+        check(envelope(tag, key, values, text, false, snapshots), expected);
+        check(snapshots.join(","), [first, next, last].join(","));
+        const bad = { [Symbol.toPrimitive]() { throw "field"; } };
+        check(envelope(tag, key, [val, bad], text, false), next);
+    }
+}
+// The two short word loads overlap for two- and three-unit literals.
+// Check the first, middle and last code units before narrowing.
+for (const tag of ["ab", "abc", "abcd", "λb", "aéz", "abΩd", "abc💡", "abcÿ", "a\0b"]) {
+    const expected = ["#", tag, ":k=>v![body<<", tag, "]"].join("");
+    check(envelope(tag, ["k"], ["v"], "body", false), expected);
+}
 console.log("fields ok");

@@ -1524,6 +1524,7 @@ fn cleanup(
     let joins = !linked || [
         "fs_string_concat_parts", "fs_concat_checked_operand",
         "fs_string_concat_fields", "fs_string_concat_start", "fs_string_concat2",
+        "fs_string_concat_seed", "fs_string_finish_seed", "fs_string_checked_seed", "fs_string_private_fields",
     ].into_iter().all(|name| module.is_frozen(name));
     let loop_joins = ["fs_string_loop_append", "fs_string_loop_parts", "fs_string_loop_template", "fs_string_loop_finish"]
         .into_iter().all(|name| module.is_frozen(name) || module.get_function(name).is_some());
