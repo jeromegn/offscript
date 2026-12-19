@@ -32969,11 +32969,16 @@ pub fn generate_module() -> WatModule {
                 }
             }
             if !left_rope && !right_rope {
+                // Single-unit builders can reuse alignment padding without
+                // retaining a larger array than an exact string. Keep short
+                // UTF-16 builders flat as well, bounded at 64 code units.
+                let unit_append: i32 = right_length == 1 && total <= 64;
                 if kind < 2 {
-                    if total < 64 {
+                    if total < 64 || unit_append {
                         let capacity: i32 = total;
                         let info: i32 = 0;
-                        if total > 16 { capacity = 64; }
+                        if unit_append { capacity = (total + 7) & -8; }
+                        else if total > 16 { capacity = 64; }
                         else if total > 8 { capacity = 32; }
                         else { capacity = 8; }
                         if capacity > total { info = FS_STRING_OWNER; }
@@ -32983,7 +32988,7 @@ pub fn generate_module() -> WatModule {
                         fs_put_narrow_leaf(output, left_length, right_bytes, right_off, right_length);
                         return String { data: output, info: info, length: total };
                     }
-                } else if total < 40 {
+                } else if total < 40 || unit_append {
                     if (total & 3) != 0 {
                         let capacity: i32 = (total + 3) & -4;
                         let wide_owned: StringChars = [0; capacity];
@@ -33017,12 +33022,32 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
-        fn fs_try_append_literal_bulk(out: StringBytes, at: i32, ascii: i32, offset: i32, count: i32) -> i32 {
-            let kind: i32 = fs_static_memory_kind(offset, count);
-            if kind == 2 { return -1; }
-            fs_string_narrow_from_memory(out, at, offset, count);
-            if kind != 0 { ascii = 0; }
-            return (at + count) | ascii;
+        // Write into unpublished owner slack only. Classifying short
+        // literals while copying avoids a second pass and a bulk call.
+        // A wide unit rejects the entire tentative append.
+        fn fs_write_narrow_literal(out: StringBytes, at: i32, offset: i32, count: i32) -> i32 {
+            if count > 8 {
+                let kind: i32 = fs_static_memory_kind(offset, count);
+                if kind < 2 { fs_string_narrow_from_memory(out, at, offset, count); }
+                return kind;
+            }
+            let bits: i32 = 0;
+            while count >= 2 {
+                let pair: i32 = memory[offset];
+                bits = bits | pair;
+                out[at] = pair;
+                out[at + 1] = pair >> 16;
+                at += 2;
+                offset += 4;
+                count -= 2;
+            }
+            if count != 0 {
+                let unit: i32 = memory::<u16>[offset];
+                bits = bits | unit;
+                out[at] = unit;
+            }
+            if (bits & -16711936) != 0 { return 2; }
+            return (bits & -8323200) != 0;
         }
 
         // Append one narrow leaf into unobservable spare capacity. A
@@ -33037,7 +33062,12 @@ pub fn generate_module() -> WatModule {
                 if count == 0 { return state; }
                 if count > capacity - at { return -1; }
                 let offset: i32 = literal.offset;
-                if count > 2 { return fs_try_append_literal_bulk(out, at, ascii, offset, count); }
+                if count > 2 {
+                    let kind: i32 = fs_write_narrow_literal(out, at, offset, count);
+                    if kind == 2 { return -1; }
+                    if kind != 0 { ascii = 0; }
+                    return (at + count) | ascii;
+                }
                 let units: i32 = memory::<u16>[offset];
                 if count == 2 { units = memory[offset]; }
                 if (units & -16711936) != 0 { return -1; }
@@ -33116,18 +33146,73 @@ pub fn generate_module() -> WatModule {
             return fs_string_concat_known(left, 0, right, 0);
         }
 
-        // Only for a short literal prefix feeding further concatenations.
-        // Keep the usual sizing for a standalone pair of small literals.
+        // A fused assignment still performs conversion and checks the
+        // length limit before any intervening JS executes. Read the length
+        // while we have the concrete primitive, avoiding a second dispatch.
+        fn fs_concat_checked_operand(value: anyref, limit: i32) -> anyref {
+            let length: i32 = 0;
+            if ref_test!(value, String) { length = (value as String).length; }
+            else if ref_test!(value, StaticString) { length = (value as StaticString).length; }
+            else {
+                value = fs_add_empty_string(value);
+                length = fs_regex_string_length(value);
+            }
+            if length > limit { fs_generated_string_limit(); }
+            return value;
+        }
+
+        // The compiler has identified this short literal prefix as an
+        // accumulator. Reserve the same space for flat and literal operands.
         fn fs_string_concat_start(a: StaticString, b: anyref) -> String {
+            while a.length == 1 {
+                let prefix: i32 = memory::<u16>[a.offset];
+                if prefix >= 128 { break; }
+                if ref_test!(b, StaticString) {
+                    let lit: StaticString = b as StaticString;
+                    let n: i32 = lit.length;
+                    if n == 0 || n >= 63 { break; }
+                    let offset: i32 = lit.offset;
+                    if fs_static_memory_kind(offset, n) != 0 { break; }
+                    let bytes: StringBytes = [0; 64];
+                    bytes[0] = prefix;
+                    fs_string_narrow_from_memory(bytes, 1, offset, n);
+                    return String { data: bytes, info: FS_STRING_OWNER | FS_STRING_ASCII, length: n + 1 };
+                }
+                if !ref_test!(b, String) { break; }
+                let text: String = b as String;
+                let size: i32 = text.length;
+                if size == 0 || size >= 63 { break; }
+                let info: i32 = text.info;
+                if (info & FS_STRING_ASCII) == 0 { break; }
+                let data: anyref = text.data;
+                if !ref_test!(data, StringBytes) { break; }
+                let out: StringBytes = [0; 64];
+                out[0] = prefix;
+                array_copy(StringBytes, StringBytes, out, 1, data as StringBytes, info & FS_STRING_START, size);
+                return String { data: out, info: FS_STRING_OWNER | FS_STRING_ASCII, length: size + 1 };
+            }
             if ref_test!(b, StaticString) {
                 return fs_string_concat_literal_prefix(a, b as StaticString, 1);
             }
             return fs_string_concat2_slow(a, b);
         }
 
-        // Keep a single view of the owner's spare bytes across a six-part
-        // join. The compiler packs the ASCII delimiters at positions two
-        // and six into one immediate. Account for both before appending.
+        // A flat ASCII string is a leaf. For a rope the width flags live
+        // on the pair, and the depth is needed before creating a new pair.
+        fn fs_concat_ascii_depth(text: String) -> i32 {
+            if (text.info & FS_STRING_ASCII) != 0 { return 0; }
+            let data: anyref = text.data;
+            if ref_test!(data, StringRope) {
+                let info: i32 = (data as StringRope).info;
+                if (info & 2) != 0 { return info >> 2; }
+            }
+            return -1;
+        }
+
+        // Six pieces share one owner's spare bytes. If the second field is
+        // a rope or large ASCII string, write the prefix and suffix next to
+        // each other and use two immutable slices around it. Never publish
+        // those writes until every operand has passed its guards.
         fn fs_string_concat_fields(a: anyref, b: anyref, middle: anyref, c: anyref, delimiters: i32) -> String {
             while 1 {
                 if !ref_test!(a, String) { break; }
@@ -33141,23 +33226,81 @@ pub fn generate_module() -> WatModule {
                 let capacity: i32 = len!(bytes);
                 if capacity >= 128 || length + 2 > capacity { break; }
                 let ascii: i32 = info & FS_STRING_ASCII;
-                let next: i32 = fs_try_append_narrow(bytes, (length + 1) | ascii, capacity - 1, b);
-                if next < 0 { break; }
-                next = fs_try_append_narrow(bytes, next, capacity - 1, middle);
-                if next < 0 { break; }
-                next = fs_try_append_narrow(bytes, next, capacity - 1, c);
-                if next < 0 { break; }
-                // Until all appends succeed no header has changed. A
-                // coercion in the fallback can still append to the original.
-                let end: i32 = next & FS_STRING_START;
+                let at: i32 = length + 1;
+                let depth: i32 = -1;
+                if ref_test!(b, String) {
+                    let part: String = b as String;
+                    let n: i32 = part.length;
+                    let src: anyref = part.data;
+                    if n <= capacity - at - 1 && ref_test!(src, StringBytes) {
+                        let flags: i32 = part.info;
+                        array_copy(StringBytes, StringBytes, bytes, at, src as StringBytes, flags & FS_STRING_START, n);
+                        at += n;
+                        ascii = ascii & flags;
+                    } else {
+                        depth = fs_concat_ascii_depth(part);
+                        if depth < 0 || depth > 1022 || (depth == 0 && n < 64) { break; }
+                    }
+                } else {
+                    if !ref_test!(b, StaticString) { break; }
+                    let literal: StaticString = b as StaticString;
+                    let size: i32 = literal.length;
+                    if size > capacity - at - 1 { break; }
+                    let width: i32 = fs_write_narrow_literal(bytes, at, literal.offset, size);
+                    if width == 2 { break; }
+                    if width != 0 { ascii = 0; }
+                    at += size;
+                }
+                if ref_test!(middle, StaticString) && (middle as StaticString).length == 2 {
+                    if at + 3 > capacity { break; }
+                    let units: i32 = memory[(middle as StaticString).offset];
+                    if (units & -16711936) != 0 { break; }
+                    bytes[at] = units;
+                    bytes[at + 1] = units >> 16;
+                    if (units & -8323200) != 0 { ascii = 0; }
+                    at += 2;
+                } else {
+                    let next: i32 = fs_try_append_narrow(bytes, at | ascii, capacity - 1, middle);
+                    if next < 0 { break; }
+                    at = next & FS_STRING_START;
+                    ascii = next & FS_STRING_ASCII;
+                }
+                if ref_test!(c, StaticString) {
+                    let lit: StaticString = c as StaticString;
+                    let count: i32 = lit.length;
+                    if count > capacity - at - 1 { break; }
+                    let kind: i32 = fs_write_narrow_literal(bytes, at, lit.offset, count);
+                    if kind == 2 { break; }
+                    if kind != 0 { ascii = 0; }
+                    at += count;
+                } else {
+                    if !ref_test!(c, String) { break; }
+                    let end: String = c as String;
+                    let units_end: i32 = end.length;
+                    if units_end > capacity - at - 1 { break; }
+                    let source: anyref = end.data;
+                    if !ref_test!(source, StringBytes) { break; }
+                    let end_info: i32 = end.info;
+                    array_copy(StringBytes, StringBytes, bytes, at, source as StringBytes, end_info & FS_STRING_START, units_end);
+                    ascii = ascii & end_info;
+                    at += units_end;
+                }
+                let gap: i32 = 0;
+                if depth >= 0 {
+                    if ascii == 0 { break; }
+                    gap = (b as String).length;
+                    if gap + at + 1 < 0 { fs_generated_string_limit(); }
+                }
                 bytes[length] = delimiters;
-                bytes[end] = delimiters >> 8;
-                text.info = ascii;
-                return String {
-                    data: bytes,
-                    info: (next & FS_STRING_ASCII) | FS_STRING_OWNER,
-                    length: end + 1
-                };
+                bytes[at] = delimiters >> 8;
+                text.info = info & FS_STRING_ASCII;
+                if depth < 0 {
+                    return String { data: bytes, info: ascii | FS_STRING_OWNER, length: at + 1 };
+                }
+                let head: String = String { data: bytes, info: FS_STRING_ASCII, length: length + 1 };
+                let tail: String = String { data: bytes, info: FS_STRING_ASCII | (length + 1), length: at - length };
+                let pair: String = fs_rope_pair_ascii_depth(head, b, gap + length + 1, depth + 1);
+                return fs_rope_pair_ascii_depth(pair, tail, gap + at + 1, depth + 2);
             }
             let first: String = fs_string_concat2(a, fs_char_string(delimiters & 255));
             return fs_string_concat_parts(first, b, middle, c, fs_char_string(delimiters >> 8), 5);
@@ -46510,7 +46653,37 @@ pub fn generate_module() -> WatModule {
         // Operands have already passed ToPrimitive and ToString. Preserve
         // literal strings in linear memory until copying into the final result.
         fn fs_concat_string_values(left: anyref, right: anyref) -> String {
-            return fs_string_concat(left, right);
+            if ref_test!(right, String) {
+                let r: String = right as String;
+                let n: i32 = r.length;
+                if n == 0 {
+                    if ref_test!(left, String) { return left as String; }
+                    return convert_static_string_to_string(left as StaticString);
+                }
+                if ref_test!(left, String) {
+                    let l: String = left as String;
+                    let size: i32 = l.length;
+                    if size == 0 { return r; }
+                    let total: i32 = size + n;
+                    if total >= 64 {
+                        let dl: i32 = fs_concat_ascii_depth(l);
+                        if dl >= 0 {
+                            let dr: i32 = fs_concat_ascii_depth(r);
+                            // A leaf filling at least half a 64-byte tail
+                            // can stand alone. Keep merging shorter appends
+                            // so single-byte writes do not grow rope depth.
+                            if dr >= 0 && (dl == 0 || dr > 0 || n >= 32) {
+                                if l.info < 0 && total <= fs_units_capacity(l.data) {
+                                    return fs_string_concat2(l, r);
+                                }
+                                if dr > dl { dl = dr; }
+                                return fs_rope_pair_ascii_depth(l, r, total, dl + 1);
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_string_concat2(left, right);
         }
 
         fn is_string(value: anyref) -> i32 {

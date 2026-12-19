@@ -9,14 +9,37 @@ In particular, an arbitrary argument in place of `head` is a poor
 predictor of reusable storage and keeps the usual grouping.
 
 The helper checks the prefix's ownership, width and available space
-once. It reserves both delimiter positions, then appends the remaining
-pieces with the existing narrow-string copier. A successful join transfers
-ownership to one new header, leaving earlier prefixes readable with their
-original lengths. No intermediate header or list of pieces is needed.
-A failed append may have touched spare bytes, but it has changed no
-visible characters or ownership flags. The existing helpers handle
-coercions, ropes, wider strings and insufficient capacity. The compiler
-keeps conversion of the second value before evaluation of the third.
+once. It reserves both delimiter positions and writes the remaining
+pieces into unpublished bytes. Short literals are classified while
+copying up to eight UTF-16 units. A wide unit rejects the tentative
+copy. Until every piece fits, neither visible characters nor ownership
+flags change. Coercions and unsupported layouts keep the general path.
+
+A successful flat join transfers ownership to one new header. Earlier
+prefixes retain their original lengths. When the first field is an
+ASCII rope or a large flat ASCII string, the helper can instead put
+the prefix and suffix next to each other in the same small backing
+array. Two immutable slices surround the field in the result rope.
+For example, `head + "[" + body + "::" + key + "]"` stores the visible
+pieces `head + "["` and `"::" + key + "]"` consecutively. Neither slice
+owns the spare bytes. The helper checks the combined length before
+publishing the slices and leaves room for both nodes within the rope
+depth limit of 1,024. Backings of 128 bytes or more stay on the general
+path.
+
+## Binary joins
+
+When both operands have already passed string conversion, an empty
+operand can return the other heap string directly. A literal result
+uses the existing decoded-literal cache to preserve the addition
+helper's concrete string result. Two large ASCII operands can form a
+rope with the known lengths and depths. The usual coalescing path
+remains available for short appends and for a fitting owned buffer.
+
+For single-unit appends through 64 units, narrow and UTF-16 builders
+use only the padding available at the next eight-byte boundary. This
+can require more growth steps than reserving 32 or 64 bytes early.
+The final backing fits the allocation size of an exact-length string.
 
 ## Delayed assembly
 
@@ -32,17 +55,20 @@ return start + text + end;
 
 After the existing suffix pass, the leading temporary can hold the
 converted primitive instead of a concatenated string. Conversion and the
-length check still run at the assignment. The split branch reconstructs
+length check still run at the assignment, together in a single helper.
+A string guard can remove a second conversion only when the same local
+is read immediately in the guarded arm. The split branch reconstructs
 the original value when read. Reassignment, repeated reads, loop uses
 and opaque accesses prevent the rewrite. The passes share the existing
 budget of four candidate temporaries per function.
 
 When a short static prefix initialized this accumulator, the compiler
-can reserve 64 bytes at the start. A previously eight-byte buffer may
+can reserve 64 bytes at the start for a literal or flat ASCII operand.
+A previously eight-byte buffer may
 keep up to 56 extra bytes live. The maximum capacity for this producer
 remains 64 bytes. No new roots or caches are introduced.
 
-## Measurement
+## Initial measurements
 
 The isolated 12-product SSR comparison used the same reference engine,
 warm caches and CPU 5. A text round trip of the reference module served

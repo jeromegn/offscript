@@ -9,6 +9,7 @@ use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
 const PARTS: &str = "$fs_string_concat_parts";
 const FIELDS: &str = "$fs_string_concat_fields";
+const CHECKED: &str = "$fs_concat_checked_operand";
 
 fn ascii(w: &W) -> Option<i32> {
     let W::GlobalGet(name) = w else { return None };
@@ -128,14 +129,25 @@ fn analyze(body: &[W], name: &str, uses: &mut Uses) -> Option<bool> {
 
 // With two delimiters the temporary is the trailing operand. With
 // only one it is the leading operand and the saved local holds its base.
-fn rewrite(body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W) {
+fn rewrite(body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W, checked: Option<&str>) {
     // Walk backwards so splicing call arguments does not invalidate a later use.
     for at in (0..body.len()).rev() {
         match &body[at] {
             W::If { then, r#else } => {
-                rewrite(&mut then.borrow_mut(), name, prefix, suffix);
+                // Only the immediately following arm can rely on this
+                // test. Its first instruction must begin the fused join.
+                let (yes, no) = match &body[..at] {
+                    [.., W::LocalGet(value), W::Call(test)] if test == "$is_string" => {
+                        (Some(value.as_str()), None)
+                    }
+                    [.., W::LocalGet(value), W::Call(test), W::I32Eqz] if test == "$is_string" => {
+                        (None, Some(value.as_str()))
+                    }
+                    _ => (None, None),
+                };
+                rewrite(&mut then.borrow_mut(), name, prefix, suffix, yes);
                 if let Some(arm) = r#else {
-                    rewrite(&mut arm.borrow_mut(), name, prefix, suffix);
+                    rewrite(&mut arm.borrow_mut(), name, prefix, suffix, no);
                 }
             }
             W::LocalGet(local) if local == name => {
@@ -148,6 +160,11 @@ fn rewrite(body: &mut Vec<W>, name: &str, prefix: Option<&W>, suffix: &W) {
                             W::call(FIELDS)
                         };
                         body.splice(at + 5..at + 8, [W::I32Const(packed), op]);
+                        if at == 0
+                            && matches!(&body[1], W::LocalGet(value) if Some(value.as_str()) == checked)
+                        {
+                            body.remove(2); // The guarded primitive needs no conversion.
+                        }
                     } else {
                         body.splice(
                             at + 1..at + 1,
@@ -191,7 +208,8 @@ pub(crate) fn run(function: &WatFunction) {
             W::I32Const(3),
             W::Call(join),
             W::LocalSet(target),
-        ] = &body[at..at + 8]
+            ..,
+        ] = &body[at..]
         else {
             continue;
         };
@@ -218,16 +236,13 @@ pub(crate) fn run(function: &WatFunction) {
         }
         let replacement = [
             W::local_get(source),
-            W::call("$fs_add_empty_string"),
-            W::local_tee(target),
-            W::call("$fs_regex_string_length"),
             W::I32Const(i32::MAX - a - b),
-            W::I32GtU,
-            W::r#if(vec![W::call("$fs_generated_string_limit")], None),
+            W::call(CHECKED),
+            W::local_set(target),
         ];
         let (name, prefix, suffix) = (target.clone(), pre.clone(), post.clone());
         body.splice(at..at + 8, replacement);
-        rewrite(&mut body, &name, Some(&prefix), &suffix);
+        rewrite(&mut body, &name, Some(&prefix), &suffix, None);
     }
 
     // Fuse a separately computed leading field after the trailing-field
@@ -262,15 +277,12 @@ pub(crate) fn run(function: &WatFunction) {
         let (source, name, suffix) = (source.clone(), target.clone(), sep.clone());
         let replacement = [
             W::local_get(&source),
-            W::call("$fs_add_empty_string"),
-            W::local_tee(&name),
-            W::call("$fs_regex_string_length"),
             W::I32Const(i32::MAX - 1),
-            W::I32GtU,
-            W::r#if(vec![W::call("$fs_generated_string_limit")], None),
+            W::call(CHECKED),
+            W::local_set(&name),
         ];
         body.splice(at..at + 4, replacement);
-        rewrite(&mut body, &name, None, &suffix);
+        rewrite(&mut body, &name, None, &suffix, None);
 
         // A small literal pair initializing the accumulator often cannot
         // even fit the first delimiter. Reserve only for such producers.
@@ -328,11 +340,11 @@ mod tests {
         ]);
         run(&f);
         let body = f.body.borrow();
-        assert_eq!(body[1], W::call("$fs_add_empty_string"));
-        assert_eq!(body[4], W::I32Const(i32::MAX - 3));
-        assert_eq!(body[7], W::call("$side_effect"));
+        assert_eq!(body[1], W::I32Const(i32::MAX - 3));
+        assert_eq!(body[2], W::call(CHECKED));
+        assert_eq!(body[4], W::call("$side_effect"));
         assert_eq!(
-            &body[8..],
+            &body[5..],
             &[
                 W::local_get("$head"),
                 W::local_get("$text"),
@@ -370,11 +382,11 @@ mod tests {
         ]);
         run(&f);
         let body = f.body.borrow();
-        assert_eq!(body[9], W::call("$fs_string_concat_start"));
-        assert_eq!(body[12], W::call("$fs_add_empty_string"));
-        assert_eq!(body[15], W::I32Const(i32::MAX - 1));
+        assert_eq!(body[6], W::call("$fs_string_concat_start"));
+        assert_eq!(body[9], W::I32Const(i32::MAX - 1));
+        assert_eq!(body[10], W::call(CHECKED));
         assert_eq!(
-            &body[18..],
+            &body[12..],
             &[
                 W::call("$side_effect"),
                 W::local_get("$fs_binding_2"),
@@ -386,6 +398,73 @@ mod tests {
                 W::return_call(FIELDS),
             ]
         );
+    }
+
+    #[test]
+    fn shrinking_producer_with_uses_only_in_a_nested_arm() {
+        // The outer list loses four instructions. Earlier scan positions
+        // can now have fewer than eight instructions remaining.
+        let f = producer();
+        f.body.borrow_mut().insert(0, W::I32Const(1));
+        f.body.borrow_mut().push(W::r#if(
+            vec![
+                W::local_get("$head"),
+                W::local_get("$fs_binding_1"),
+                W::return_call("$fs_string_concat2"),
+            ],
+            None,
+        ));
+        run(&f);
+        let body = f.body.borrow();
+        assert_eq!(body[3], W::call(CHECKED));
+        assert_eq!(body.len(), 6);
+    }
+
+    #[test]
+    fn remove_conversion_only_on_an_immediate_guarded_read() {
+        for (tested, write, expected) in [
+            ("$value", false, false),
+            ("$other", false, true),
+            ("$value", true, true),
+        ] {
+            let mut arm = Vec::new();
+            if write {
+                arm.extend([W::local_get("$other"), W::local_set("$value")]);
+            }
+            arm.extend([
+                W::local_get("$target"),
+                W::local_get("$value"),
+                W::call("$fs_add_empty_string"),
+                W::global_get("$fs_constant_string_10_2"),
+                W::local_get("$key"),
+                W::global_get("$fs_constant_string_ascii_62"),
+                W::I32Const(5),
+                W::return_call(PARTS),
+            ]);
+            let mut body = vec![
+                W::local_get(tested),
+                W::call("$is_string"),
+                W::I32Eqz,
+                W::r#if(vec![], Some(arm)),
+            ];
+            rewrite(
+                &mut body,
+                "$target",
+                None,
+                &W::global_get("$fs_constant_string_ascii_58"),
+                None,
+            );
+            let W::If {
+                r#else: Some(alternative),
+                ..
+            } = &body[3]
+            else {
+                unreachable!()
+            };
+            let result = alternative.borrow();
+            assert_eq!(result.last(), Some(&W::return_call(FIELDS)));
+            assert_eq!(result.contains(&W::call("$fs_add_empty_string")), expected);
+        }
     }
 
     #[test]
