@@ -234,3 +234,31 @@ instructions per request fell from 1,777,430 to 1,580,409. The host was
 busy during this experiment, so only the isolated work counts are used
 for attribution. The switch was removed. Both link modes produced
 byte-identical pages at 4, 12 and 96 products and with an escaped title.
+
+## Single-use lexical bindings
+
+A separately saved prefix and suffix can use the same join when declared
+with `const` or `let`. The compiler requires an ordinary local with one
+dominating initialization, no conflicting accesses and at most one read
+on each path. It leaves reassigned temporaries and reads before
+initialization alone. Conversions, including throws from user code, still
+happen in source order. An arm that returns the components independently
+reconstructs the corresponding strings.
+
+Eleven pairs of warmed whole-program runs on a pinned core measured the
+following medians per level. Each level wrapped a string in a prefix and
+suffix built from an alternating short key. For the encoding rows, a
+single `TextEncoder.encodeInto` after the last level wrote into an existing
+buffer. Each sample subtracts a shorter run to remove fixed costs.
+
+| Input and operation | Instructions before | After | Cycles before | After | GC bytes before | After |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 units, one level | 2,052 | 1,014 | 413 | 210 | 256 | 144 |
+| 512 units, 24 levels | 2,111 | 1,056 | 433 | 227 | 256 | 288 |
+| 512 units, 24 levels and encoding | 2,606 | 1,551 | 540 | 326 | 259 | 291 |
+| 4,096 units, 96 levels and encoding | 2,619 | 1,568 | 539 | 334 | 304 | 336 |
+
+The nested inputs keep a 64-byte buffer for each pair of affixes and
+allocate 32 more bytes per level. Process peak RSS ranged from 32 to
+34 MiB. In this probe, runtime linking left the temporary bindings
+unchanged. The catalog renderer already used the optimized form.

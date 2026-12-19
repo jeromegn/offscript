@@ -288,7 +288,7 @@ pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
         };
         if join != PARTS
             || source == target
-            || !target.starts_with("$fs_binding_")
+            || !(target.starts_with("$fs_binding_") || target.starts_with("$fs_lexical_"))
             || function.locals.get(target) != Some(&T::Anyref)
         {
             continue;
@@ -328,7 +328,7 @@ pub(crate) fn run(function: &WatFunction, chars: &Delimiters) {
         if join != "$fs_string_concat2"
             || ascii(chars, sep).is_none()
             || source == target
-            || !target.starts_with("$fs_binding_")
+            || !(target.starts_with("$fs_binding_") || target.starts_with("$fs_lexical_"))
             || function.locals.get(target) != Some(&T::Anyref)
         {
             continue;
