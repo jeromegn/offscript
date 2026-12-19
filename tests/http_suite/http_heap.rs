@@ -300,8 +300,15 @@ async fn diagnostic_gc_distinguishes_retained_live_bytes_and_free_capacity() {
     let module = http::prepared::compile_application_with_gc_heap(r#"
         var retained = [];
         serve(async function (request) {
-            if (request.url.indexOf('/keep') >= 0) retained.push(new ByteBuffer(1024 * 1024));
-            if (request.url.indexOf('/drop') >= 0) retained = [];
+            if (request.url.indexOf('/keep') >= 0) {
+                retained.push(new ByteBuffer(1024 * 1024));
+                return new Response(String(retained.length));
+            }
+            if (request.url.indexOf('/drop') >= 0) {
+                const count = retained.length;
+                retained = [];
+                return new Response(String(count));
+            }
             if (request.url.indexOf('/wait') >= 0) await new Promise(function (resolve) { setTimeout(resolve, 100); });
             return new Response('ok');
         });
@@ -314,7 +321,13 @@ async fn diagnostic_gc_distinguishes_retained_live_bytes_and_free_capacity() {
     })
     .await
     .unwrap();
-    let client = reqwest::Client::new();
+    // Workers own their heaps. The server assigns new connections in
+    // round-robin order, but pooled requests can revisit the same worker
+    // twice. Give each worker exactly one keep and one drop.
+    let client = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
     let base = format!("http://{}", server.address);
     let diagnostic = format!("{base}/__offscript/diagnostics/gc");
     assert_eq!(client.get(&diagnostic).send().await.unwrap().status(), 405);
@@ -350,7 +363,7 @@ async fn diagnostic_gc_distinguishes_retained_live_bytes_and_free_capacity() {
                 .text()
                 .await
                 .unwrap(),
-            "ok"
+            "1"
         );
     }
     let kept = collect(&client, &diagnostic).await;
@@ -363,7 +376,7 @@ async fn diagnostic_gc_distinguishes_retained_live_bytes_and_free_capacity() {
         sum(&again, "live_after_gc_bytes")
     );
     for _ in 0..2 {
-        client
+        let dropped = client
             .get(format!("{base}/drop"))
             .send()
             .await
@@ -371,6 +384,7 @@ async fn diagnostic_gc_distinguishes_retained_live_bytes_and_free_capacity() {
             .text()
             .await
             .unwrap();
+        assert_eq!(dropped, "1");
     }
     let dropped = collect(&client, &diagnostic).await;
     assert!(
