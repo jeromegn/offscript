@@ -247,7 +247,7 @@ fn classify_arg(operand: &[W]) -> Option<Arg> {
     }
 }
 
-fn parse_const_number(name: &str) -> Option<f64> {
+pub(crate) fn parse_const_number(name: &str) -> Option<f64> {
     let hex = name.strip_prefix("$fs_constant_number_")?;
     let bits = u64::from_str_radix(hex, 16).ok()?;
     let v = f64::from_bits(bits);
