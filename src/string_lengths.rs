@@ -69,50 +69,137 @@ fn constructors(cursor: &mut InstructionsCursor<'_>) {
 // receiver, and its current data slot before doing a single array access.
 fn enumerated_access(module: &mut WatModule, store: bool) {
     let name = if store { "fs_write_enumerated" } else { "fs_read_enumerated" };
+    if !store {
+        if module.get_function("fs_read_enumerated_miss").is_none() {
+            crate::ecmascript::raw(
+                module,
+                "fs_read_enumerated_miss",
+                &[
+                    ("$object", T::r#ref("$Object")),
+                    ("$shape", T::r#ref("$PropertyShape")),
+                    ("$name", T::I32),
+                ],
+                Some(T::Anyref),
+                &[
+                    ("$slot", T::I32),
+                    ("$size", T::I32),
+                    ("$keys", T::r#ref("$I32Array")),
+                    ("$parent", T::r#ref("$Object")),
+                    ("$proof", T::r#ref("$I32Array")),
+                    ("$i", T::I32),
+                ],
+                &format!(
+                    "local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                     if
+                       local.get $object struct.get $Object $size local.tee $size
+                       i32.const 8 i32.le_u
+                       if
+                         local.get $shape struct.get $PropertyShape $keys local.set $keys
+                         i32.const 0 local.set $i
+                         block $scan_done loop $scan
+                           local.get $i local.get $size i32.ge_u br_if $scan_done
+                           local.get $keys local.get $i array.get $I32Array local.get $name i32.eq
+                           if
+                             local.get $object struct.get $Object $values local.get $i
+                             array.get $PropertyValuesArray return
+                           end
+                           local.get $i i32.const 1 i32.add local.set $i br $scan
+                         end end
+                       end
+                     end
+                     block $miss
+                       local.get $shape struct.get $PropertyShape $filter i64.const 1 local.get $name
+                       i32.const -1028477387 i32.mul i32.const 26 i32.shr_u i64.extend_i32_u i64.shl i64.and
+                       i64.eqz i32.eqz br_if $miss
+                       {TERMINAL_PROOF} ref.null any return
+                     end
+                     local.get $object local.get $name call $fs_compact_slot local.tee $slot i32.const 0 i32.ge_s
+                     if
+                       local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                       if local.get $object struct.get $Object $values local.get $slot array.get $PropertyValuesArray return end
+                     end
+                     local.get $object local.get $shape local.get $name return_call $fs_read_enumerated_other"
+                ),
+            );
+        }
+        let function = module.get_function_mut(name).unwrap();
+        for (local, ty) in [
+            ("$object", T::r#ref("$Object")),
+            ("$shape", T::r#ref("$PropertyShape")),
+            ("$hint", T::I32),
+            ("$slot", T::I32),
+        ] {
+            function.add_local_exact(local, ty);
+        }
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            block $slow
+                block $tag (result (ref i31))
+                    block $text (result (ref $String))
+                        local.get $key br_on_cast $text anyref (ref $String) drop br $slow
+                    end
+                    struct.get $String $length_box br_on_cast $tag anyref (ref i31) drop br $slow
+                end
+                i31.get_u local.set $hint
+                block $plain (result (ref $Object))
+                    local.get $target br_on_cast $plain anyref (ref $Object) drop br $slow
+                end
+                local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
+                local.get $object struct.get $Object $shape br_on_null $slow local.set $shape
+                block $own_miss
+                    local.get $hint i32.const 63 i32.and local.tee $slot
+                    local.get $object struct.get $Object $size i32.ge_u br_if $own_miss
+                    local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $own_miss
+                    local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                    local.get $hint i32.const 6 i32.shr_u i32.ne br_if $own_miss
+                    local.get $object struct.get $Object $values local.get $slot array.get $PropertyValuesArray return
+                end
+                local.get $object local.get $shape local.get $hint i32.const 6 i32.shr_u
+                return_call $fs_read_enumerated_miss
+            end
+            local.get $target local.get $key return_call $get_property_or_array_value
+            "#,
+        )));
+        return;
+    }
+    if module.get_function("fs_write_enumerated_miss").is_none() {
+        crate::ecmascript::raw(
+            module,
+            "fs_write_enumerated_miss",
+            &[
+                ("$object", T::r#ref("$Object")),
+                ("$shape", T::r#ref("$PropertyShape")),
+                ("$name", T::I32),
+                ("$value", T::Anyref),
+            ],
+            None,
+            &[],
+            "local.get $object local.get $shape local.get $name local.get $value call $fs_append_enumerated if return end
+             local.get $object local.get $name local.get $value return_call $set_property_value",
+        );
+    }
     let function = module.get_function_mut(name).unwrap();
     for (local, ty) in [
         ("$object", T::r#ref("$Object")),
         ("$shape", T::r#ref("$PropertyShape")),
         ("$hint", T::I32),
         ("$slot", T::I32),
-    ] { function.add_local_exact(local, ty); }
-    for (name, ty) in [
-        ("$name", T::I32), ("$parent", T::r#ref("$Object")),
-        ("$proof", T::r#ref("$I32Array")), ("$i", T::I32),
-    ] { function.add_local_exact(name, ty); }
-    let miss = if store {
-        for (name, ty) in [
-            ("$child", T::r#ref("$PropertyShape")), ("$values", T::r#ref("$PropertyValuesArray")),
-            ("$size", T::I32), ("$identity", T::I32),
-            ("$hints", T::r#ref("$PropertyShapes")), ("$mask", T::I32), ("$probes", T::I32),
-        ] { function.add_local_exact(name, ty); }
-        enumerated_add_body()
-    } else {
-        format!("block $miss
-            local.get $shape struct.get $PropertyShape $filter i64.const 1 local.get $name
-            i32.const -1028477387 i32.mul i32.const 26 i32.shr_u i64.extend_i32_u i64.shl i64.and
-            i64.eqz i32.eqz br_if $miss
-            {TERMINAL_PROOF} ref.null any return end")
-    };
-    let (check_value, access, name_miss, slow) = if store {
-        ("local.get $value ref.test (ref $AccessorMethod) br_if $slow",
-         "local.get $value array.set $PropertyValuesArray return",
-         "local.get $object local.get $shape local.get $name local.get $value call $fs_append_enumerated if return end
-          local.get $object local.get $name local.get $value return_call $set_property_value",
-         "local.get $value return_call $set_property_or_array_value")
-    } else {
-        ("", "array.get $PropertyValuesArray return",
-         // The key's hint names another layout's slot (a shared name
-         // enumerated from objects of different shapes): this shape's own
-         // data slot before the general walk.
-         "local.get $object local.get $name call $fs_compact_slot local.tee $slot i32.const 0 i32.ge_s
-          if
-            local.get $shape struct.get $PropertyShape $attributes ref.is_null
-            if local.get $object struct.get $Object $values local.get $slot array.get $PropertyValuesArray return end
-          end
-          local.get $object local.get $shape local.get $name return_call $fs_read_enumerated_other",
-         "return_call $get_property_or_array_value")
-    };
+        ("$name", T::I32),
+        ("$parent", T::r#ref("$Object")),
+        ("$proof", T::r#ref("$I32Array")),
+        ("$i", T::I32),
+        ("$child", T::r#ref("$PropertyShape")),
+        ("$values", T::r#ref("$PropertyValuesArray")),
+        ("$size", T::I32),
+        ("$identity", T::I32),
+        ("$hints", T::r#ref("$PropertyShapes")),
+        ("$mask", T::I32),
+        ("$probes", T::I32),
+    ] {
+        function.add_local_exact(local, ty);
+    }
+    let miss = enumerated_add_body();
     function.body.borrow_mut().clear();
     function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(r#"
         block $slow
@@ -127,21 +214,22 @@ fn enumerated_access(module: &mut WatModule, store: bool) {
                 local.get $target br_on_cast $plain anyref (ref $Object) drop br $slow
             end
             local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
-            {check_value}
+            local.get $value ref.test (ref $AccessorMethod) br_if $slow
             local.get $object struct.get $Object $shape br_on_null $slow local.set $shape
+            local.get $hint i32.const 6 i32.shr_u local.set $name
+            local.get $object struct.get $Object $size local.set $size
             block $own_miss
                 local.get $hint i32.const 63 i32.and local.tee $slot
-                local.get $object struct.get $Object $size i32.ge_u br_if $own_miss
+                local.get $size i32.ge_u br_if $own_miss
                 local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $own_miss
                 local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-                local.get $hint i32.const 6 i32.shr_u i32.ne br_if $own_miss
-                local.get $object struct.get $Object $values local.get $slot {access}
+                local.get $name i32.ne br_if $own_miss
+                local.get $object struct.get $Object $values local.get $slot local.get $value array.set $PropertyValuesArray return
             end
-            local.get $hint i32.const 6 i32.shr_u local.set $name
             {miss}
-            {name_miss}
+            local.get $object local.get $shape local.get $name local.get $value return_call $fs_write_enumerated_miss
         end
-        local.get $target local.get $key {slow}
+        local.get $target local.get $key local.get $value return_call $set_property_or_array_value
     "#))));
 }
 
@@ -151,7 +239,7 @@ fn enumerated_access(module: &mut WatModule, store: bool) {
 fn enumerated_add_body() -> String {
     format!("block $miss
           local.get $object struct.get $Object $identity local.tee $identity i32.const 0 i32.lt_s br_if $miss
-          local.get $object struct.get $Object $size local.tee $size
+          local.get $size
           local.get $shape struct.get $PropertyShape $count i32.const 127 i32.and i32.ne br_if $miss
           block $found (result (ref $PropertyShape))
             block $probe
@@ -172,7 +260,7 @@ fn enumerated_add_body() -> String {
           local.get $values local.get $size local.get $value array.set $PropertyValuesArray
           local.get $object local.get $child struct.set $Object $shape
           local.get $object local.get $size i32.const 1 i32.add struct.set $Object $size
-          local.get $identity i32.const 1073741824 i32.and if call $fs_watch_bump end
+          local.get $identity i32.const 1073741824 i32.and if return_call $fs_watch_bump end
           return
         end", proof = TERMINAL_PROOF, shared = SHARED_CHILD)
 }
@@ -212,7 +300,7 @@ const TERMINAL_PROOF: &str = "block $allowed
             end
             local.set $parent
             global.get $fs_terminal_misses br_on_null $miss local.tee $proof
-            local.get $name local.get $name i32.const 7 i32.shr_u i32.xor i32.const 63 i32.and i32.const 3 i32.mul local.tee $i
+            local.get $name local.get $name i32.const 7 i32.shr_u i32.xor i32.const 255 i32.and i32.const 3 i32.mul local.tee $i
             array.get $I32Array local.get $name i32.ne br_if $miss
             local.get $proof local.get $i i32.const 1 i32.add array.get $I32Array
             local.get $parent struct.get $Object $identity i32.const 536870911 i32.and i32.ne br_if $miss
@@ -387,6 +475,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if !module.is_frozen("fs_enumerated_name") {
         let function = module.get_function_mut("fs_enumerated_name").unwrap();
         function.add_local_exact("$text", T::ref_null("$String"));
+        function.add_local_exact("$fresh", T::r#ref("$String"));
+        function.add_local_exact("$tag", T::I32);
         function.body.borrow_mut().clear();
         function.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
             local.get $map local.get $key call $get_property_name local.set $text
@@ -394,13 +484,71 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             if
                 local.get $text ref.is_null i32.eqz
                 if
-                    local.get $key local.get $text ref.as_non_null call $fs_decimal_name local.tee $text
-                    local.get $key i32.const 6 i32.shl local.get $slot i32.or
-                    ref.i31 struct.set $String $length_box
+                    local.get $key local.get $text ref.as_non_null call $fs_decimal_name local.set $fresh
+                    local.get $key i32.const 6 i32.shl local.get $slot i32.or local.set $tag
+                    block $done
+                        block $set_in_place
+                            local.get $fresh struct.get $String $length_box br_on_null $set_in_place
+                            block $boxed (param (ref any)) (result (ref i31))
+                                br_on_cast $boxed (ref any) (ref i31) drop br $set_in_place
+                            end
+                            i31.get_u local.get $tag i32.eq br_if $done
+                            local.get $fresh struct.get $String $data
+                            local.get $fresh struct.get $String $info
+                            local.get $fresh struct.get $String $length
+                            local.get $tag ref.i31
+                            local.get $fresh struct.get $String $hash
+                            struct.new $String local.set $fresh
+                            br $done
+                        end
+                        local.get $fresh local.get $tag ref.i31 struct.set $String $length_box
+                    end
+                    local.get $fresh local.set $text
                 end
             end
             local.get $text
         "#)));
+        if !module.is_frozen("fs_for_in_native_keys")
+            && let Some(keys_fn) = module.get_function_mut("fs_for_in_native_keys")
+        {
+            for (local, ty) in [
+                ("$object", T::r#ref("$Object")),
+                ("$shape", T::r#ref("$PropertyShape")),
+                ("$names", T::r#ref("$StringArray")),
+                ("$epoch", T::I32),
+            ] {
+                keys_fn.add_local_exact(local, ty);
+            }
+            keys_fn.body.borrow_mut().clear();
+            keys_fn.add_instruction(W::Identifier(crate::allocator::flat_body(
+                r#"
+                local.get $target ref.is_null
+                if global.get $fs_empty_string_array return end
+                block $slow
+                    block $obj (result (ref $Object))
+                        local.get $target br_on_cast $obj anyref (ref $Object) drop br $slow
+                    end
+                    local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
+                    local.get $object struct.get $Object $shape br_on_null $slow local.tee $shape
+                    struct.get $PropertyShape $names br_on_null $slow local.set $names
+                    local.get $object struct.get $Object $size
+                    local.get $shape struct.get $PropertyShape $count i32.const 127 i32.and i32.ne br_if $slow
+                    block $ok
+                        block $parent (result (ref $Object))
+                            local.get $object struct.get $Object $own_prototype br_on_null $ok
+                            br_on_cast $parent (ref any) (ref $Object) drop br $slow
+                        end
+                        struct.get $Object $identity i32.const 536870911 i32.and
+                        global.get $fs_for_in_parent_id i32.ne br_if $slow
+                        global.get $fs_for_in_parent_epoch local.tee $epoch i32.const 0 i32.le_s br_if $slow
+                        local.get $epoch global.get $fs_watch_epoch i32.ne br_if $slow
+                    end
+                    local.get $names return
+                end
+                local.get $target return_call $fs_for_in_native_keys_slow
+                "#,
+            )));
+        }
         let hint = module.get_function_mut("fs_enumerated_hint").unwrap();
         hint.body.borrow_mut().clear();
         hint.add_instruction(W::Identifier(crate::allocator::flat_body(

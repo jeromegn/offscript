@@ -427,6 +427,9 @@ pub fn generate_module() -> WatModule {
                 // addressing from a key's hash to its slot + 1, so that such a
                 // miss no longer scans keys[0..count].
                 index: mut Nullable<I32Array>,
+                // Cached ordered own enumerable string keys (fs_own_enumerable_names_shared),
+                // fitting in the existing 4-byte alignment padding after `index`.
+                names: mut Nullable<StringArray>,
             }
         }
         type PropertyShapes = [mut Nullable<PropertyShape>];
@@ -1124,7 +1127,7 @@ pub fn generate_module() -> WatModule {
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
         static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
-            parent: null, key: 0, keys: [], count: 896, id: 0, transition: null, attributes: null, filter: 0 as i64, index: null
+            parent: null, key: 0, keys: [], count: 896, id: 0, transition: null, attributes: null, filter: 0 as i64, index: null, names: null
         };
         // The transition cache owns its entries until linked-unit maintenance
         // detaches them for a full GC and reindexes the surviving shapes.
@@ -34444,7 +34447,7 @@ pub fn generate_module() -> WatModule {
             if count > 5 { keys[5] = k5; }
             return PropertyShape {
                 parent: null, key: k0, keys: keys, count: count, id: -1,
-                transition: null, attributes: null, filter: 0 as i64, index: null,
+                transition: null, attributes: null, filter: 0 as i64, index: null, names: null,
             };
         }
 
@@ -38742,10 +38745,8 @@ pub fn generate_module() -> WatModule {
             return len!(names) != 0;
         }
 
-        // Ordered own enumerable names of compact shapes, by shape id
-        // (shapes are immutable and ids are never reused, so an entry never
-        // goes stale). Holds at most fs_shape_names_budget names in all.
-        static mut fs_shape_names: AnyrefArray = [];
+        // Charge each cached array and its names until the shape census
+        // clears the registered shapes' caches.
         static mut fs_shape_names_budget: i32 = 8192;
 
         // get_own_enumerable_property_names(target) for a caller that only
@@ -38759,15 +38760,11 @@ pub fn generate_module() -> WatModule {
                     let maybe_shape: Nullable<PropertyShape> = map.shape;
                     if !ref_test!(maybe_shape, null) {
                         let shape: PropertyShape = maybe_shape as PropertyShape;
-                        let id: i32 = shape.id;
                         if map.size == (shape.count & 127) {
-                            let cache: AnyrefArray = fs_shape_names;
-                            if id < len!(cache) {
-                                let cached: anyref = cache[id];
-                                if !ref_test!(cached, null) { return cached as StringArray; }
-                            }
+                            let cached: Nullable<StringArray> = shape.names;
+                            if !ref_test!(cached, null) { return cached as StringArray; }
                             let names: StringArray = fs_compact_for_in_names(object, shape);
-                            fs_shape_names_remember(id, names);
+                            fs_shape_names_remember(shape, names);
                             return names;
                         }
                     }
@@ -38789,20 +38786,12 @@ pub fn generate_module() -> WatModule {
             return fs_order_ordinary_property_names(object, names, count);
         }
 
-        fn fs_shape_names_remember(id: i32, names: StringArray) {
-            if id > FS_SHAPE_LIMIT || len!(names) >= fs_shape_names_budget { return; }
-            let cache: AnyrefArray = fs_shape_names;
-            if id >= len!(cache) {
-                let capacity: i32 = 64;
-                while capacity <= id { capacity = capacity * 2; }
-                let grown: AnyrefArray = [null; capacity];
-                if len!(cache) != 0 { array_copy(AnyrefArray, AnyrefArray, grown, 0, cache, 0, len!(cache)); }
-                fs_shape_names = grown;
-                cache = grown;
-            }
+        fn fs_shape_names_remember(shape: PropertyShape, names: StringArray) {
+            let id: i32 = shape.id;
+            if id < 0 || id > FS_SHAPE_LIMIT || len!(names) >= fs_shape_names_budget { return; }
             // Each entry costs its names and one for the array itself.
             fs_shape_names_budget = fs_shape_names_budget - len!(names) - 1;
-            cache[id] = names;
+            shape.names = names;
         }
 
         fn fs_get_enumerable_property_names_with_strategy(target: anyref, strategy: i32) -> StringArray {
@@ -38818,25 +38807,21 @@ pub fn generate_module() -> WatModule {
         }
 
         // Return either a read-only snapshot or the observable Proxy cursor.
-        // The common snapshot needs one shared-runtime lookup for both the
-        // prototype proof and the shape's previously ordered names.
+        // The common snapshot reads the shape's cached ordered names directly.
         fn fs_for_in_native_keys(target: anyref) -> anyref {
+            if ref_test!(target, null) { return fs_empty_string_array; }
             if ref_test!(target, Object) {
                 let object: Object = target as Object;
                 let layout: Nullable<PropertyShape> = object.shape;
                 if ref_test!(object.value, null) && !ref_test!(layout, null) {
                     let shape: PropertyShape = layout as PropertyShape;
-                    let id: i32 = shape.id;
-                    let names: AnyrefArray = fs_shape_names;
-                    if object.size == (shape.count & 127) && id < len!(names) {
-                        let cached: anyref = names[id];
-                        if !ref_test!(cached, null) {
-                            let parent: anyref = object.own_prototype;
-                            if ref_test!(parent, null) { return cached; }
-                            let epoch: i32 = fs_for_in_parent_epoch;
-                            if epoch > 0 && epoch == fs_watch_epoch && ref_test!(parent, Object) {
-                                if ((parent as Object).identity & FS_MAP_ID_MASK) == fs_for_in_parent_id { return cached; }
-                            }
+                    let cached: Nullable<StringArray> = shape.names;
+                    if object.size == (shape.count & 127) && !ref_test!(cached, null) {
+                        let parent: anyref = object.own_prototype;
+                        if ref_test!(parent, null) { return cached; }
+                        let epoch: i32 = fs_for_in_parent_epoch;
+                        if epoch > 0 && epoch == fs_watch_epoch && ref_test!(parent, Object) {
+                            if ((parent as Object).identity & FS_MAP_ID_MASK) == fs_for_in_parent_id { return cached; }
                         }
                     }
                 }
@@ -42378,7 +42363,7 @@ pub fn generate_module() -> WatModule {
             set_property_or_array_value(target, key, value);
         }
 
-        // Positive canonical names only. Each of the 64 entries records an
+        // Positive canonical names only. Each of the 256 entries records an
         // exact absence on one ordinary terminal prototype. Epoch changes
         // include adding a property or replacing a prototype link.
         static mut fs_terminal_misses: Nullable<I32Array> = null;
@@ -42386,7 +42371,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(parent, null) { return 1; }
             if !ref_test!(parent, Object) { return 0; }
             let object: Object = parent as Object;
-            let index: i32 = ((name ^ (name >> 7)) & 63) * 3;
+            let index: i32 = ((name ^ (name >> 7)) & 255) * 3;
             let epoch: i32 = fs_watch_epoch;
             if epoch > 0 && !ref_test!(fs_terminal_misses, null) {
                 let entries: I32Array = fs_terminal_misses as I32Array;
@@ -42396,7 +42381,7 @@ pub fn generate_module() -> WatModule {
             let id: i32 = fs_watch_map(object);
             if id != 0 {
                 if ref_test!(fs_terminal_misses, null) {
-                    let fresh: I32Array = [0; 192];
+                    let fresh: I32Array = [0; 768];
                     fs_terminal_misses = fresh;
                 }
                 let slots: I32Array = fs_terminal_misses as I32Array;
@@ -44232,15 +44217,17 @@ pub fn generate_module() -> WatModule {
             let i: i32 = 0;
             while i < len!(hints) {
                 if !ref_test!(hints[i], null) {
-                    (hints[i] as PropertyShape).transition = null;
+                    let s: PropertyShape = hints[i] as PropertyShape;
+                    s.transition = null;
+                    s.names = null;
                     hints[i] = null;
                 }
                 i += 1;
             }
             let root: PropertyShape = fs_empty_property_shape;
             root.transition = null;
+            root.names = null;
             fs_literal_shapes = [];
-            fs_shape_names = [];
             fs_shape_names_budget = 8192;
             return 1;
         }
@@ -44411,7 +44398,7 @@ pub fn generate_module() -> WatModule {
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
                 parent: parent, key: key, keys: keys, count: (size + 1) | (flags << 7), id: id, transition: null,
-                attributes: attributes, filter: parent.filter | fs_property_key_bit(key), index: null
+                attributes: attributes, filter: parent.filter | fs_property_key_bit(key), index: null, names: null
             };
             parent.transition = shape;
             fs_property_shape_last_id = id;
