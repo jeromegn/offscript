@@ -22,4 +22,6 @@ if (typeof globalThis.eval === "function") {
         }
         check("outer: { try { 7; } finally { break outer; } }", undefined);
     }
+    // The VM server fixture calls this after its startup snapshot.
+    globalThis.dynamicResult = () => String(direct("6 * 7"));
 }

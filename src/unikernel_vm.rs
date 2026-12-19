@@ -5710,10 +5710,11 @@ pub mod serve {
         source_hashes: Vec<(String, String)>,
     }
 
-    fn inspect_module_entry_kind(js: &str) -> (bool, bool, bool, HandlerKind) {
+    fn inspect_module_entry_kind(js: &str) -> Result<(bool, bool, bool, HandlerKind)> {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, js, SourceType::mjs()).parse();
         let semantic = oxc_semantic::SemanticBuilder::new().build(&parsed.program);
+        crate::module_bundle::check_static_vm_source(&parsed.program, semantic.semantic.scoping())?;
         let unresolved = semantic.semantic.scoping().root_unresolved_references();
         let mut is_module = false;
         let mut exports_default = false;
@@ -5741,7 +5742,7 @@ pub mod serve {
         } else {
             HandlerKind::Http
         };
-        (is_module, exports_default, calls_serve, kind)
+        Ok((is_module, exports_default, calls_serve, kind))
     }
 
     /// Compile a single dedicated app + runtime as one whole-program `.cwasm`
@@ -5866,7 +5867,7 @@ pub mod serve {
         }
 
         let (wasm, handler_kind, variant_http, source_paths) = if !is_ts {
-            let (is_module, exports_default, calls_serve, kind) = inspect_module_entry_kind(&raw);
+            let (is_module, exports_default, calls_serve, kind) = inspect_module_entry_kind(&raw)?;
             if (is_module || exports_default) && kind == HandlerKind::Http {
                 if let Some((artifact, paths)) =
                     crate::module_bundle::try_compile_whole_http_vm(&canonical_input)
@@ -5939,7 +5940,7 @@ pub mod serve {
             let (js, hints) =
                 crate::checked_javascript_with_node_compat_and_hints(&raw, true, false)
                     .with_context(|| format!("type-checking {}", input.display()))?;
-            let (ts_mod, ts_def, ts_serve, ts_kind) = inspect_module_entry_kind(&js);
+            let (ts_mod, ts_def, ts_serve, ts_kind) = inspect_module_entry_kind(&js)?;
             if !ts_mod
                 && !ts_def
                 && ts_serve
@@ -6056,17 +6057,26 @@ pub mod serve {
         module_base_dir: Option<PathBuf>,
         gc_cfg: GcRuntimeConfig,
     ) -> Result<ServeImage> {
-        let kvm = offscript_unikernel_vmm::ring_backend::open_kvm().context("opening /dev/kvm for VM workers")?;
+        let open_kvm = || offscript_unikernel_vmm::ring_backend::open_kvm()
+            .context("opening /dev/kvm for VM workers");
         if whole_program {
-            return prepare_whole_program_image(
-                kvm,
+            match prepare_whole_program_image(
+                open_kvm()?,
                 input,
                 mode_js,
                 legacy_linear_memory,
                 prewarm_opts,
                 gc_cfg,
-            );
+            ) {
+                Err(error) if error.is::<crate::module_bundle::NeedsDynamicRuntime>() => {
+                    // Linked units share a runtime with eval's compiler and
+                    // preserve the caller's lexical environment.
+                    eprintln!("offscript vm serve: {error:#}, using a split image");
+                }
+                result => return result,
+            }
         }
+        let kvm = open_kvm()?;
         if is_uksnap_path(input) {
             let bundle = UksnapBundle::read_from_file(input)?;
             ensure!(
@@ -9783,6 +9793,28 @@ export default {{
 
             let fb_stats = fb_srv.shutdown().await.unwrap();
             assert_eq!(fb_stats.errors, 0);
+
+            // An imported module can require dynamic compilation even if the
+            // entry itself is eligible for whole-program HTTP.
+            fs::write(tmp.join("dynamic.mjs"), include_str!("../tests/js/eval-finally-completion.js")).unwrap();
+            let entry = tmp.join("with-dynamic.mjs");
+            fs::write(&entry, r#"
+                import "./dynamic.mjs";
+                export default { fetch() { return new Response(globalThis.dynamicResult()); } };
+            "#).unwrap();
+            let dynamic = serve::VmHttpServer::start(&serve::VmServeOptions {
+                input: entry,
+                listen: ([127, 0, 0, 1], 0).into(),
+                workers: 1,
+                whole_program: true,
+                cache_dir: Some(cache_dir.clone()),
+                ..Default::default()
+            }).await.expect("starting linked server for eval in an imported module");
+            assert!(!dynamic.variant_http);
+            let reply = client.get(format!("http://{}/", dynamic.address)).send().await.unwrap();
+            assert_eq!(reply.status(), 200);
+            assert_eq!(reply.text().await.unwrap(), "42");
+            assert_eq!(dynamic.shutdown().await.unwrap().errors, 0);
 
             let _ = fs::remove_dir_all(&tmp);
         });

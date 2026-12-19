@@ -233,8 +233,70 @@ pub(crate) fn external_modules(
 }
 
 /// What the graph needs from the runtime.
+/// Only this capability miss can select the linked VM server. Other graph
+/// or compilation failures must keep their original diagnostics.
+#[derive(Debug)]
+pub(crate) struct NeedsDynamicRuntime;
+
+impl std::fmt::Display for NeedsDynamicRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("eval and Function require the linked JavaScript runtime")
+    }
+}
+
+impl std::error::Error for NeedsDynamicRuntime {}
+
+/// Reuse the scope analysis already performed for this source. The standalone
+/// VM image has no dynamic compiler, even with the full Fetch prelude.
+pub(crate) fn check_static_vm_source(
+    program: &Program<'_>,
+    scoping: &oxc_semantic::Scoping,
+) -> Result<()> {
+    let globals = scoping.root_unresolved_references();
+    if globals.contains_key("eval") || globals.contains_key("Function") {
+        return Err(NeedsDynamicRuntime.into());
+    }
+    if !globals.contains_key("globalThis") && !globals.contains_key("self") {
+        return Ok(());
+    }
+    struct Scan<'a> {
+        scoping: &'a oxc_semantic::Scoping,
+        found: bool,
+    }
+    impl Scan<'_> {
+        fn global(&self, expr: &Expression<'_>) -> bool {
+            matches!(expr.without_parentheses(), Expression::Identifier(id)
+                if matches!(id.name.as_str(), "globalThis" | "self")
+                && self.scoping.get_reference(id.reference_id()).symbol_id().is_none())
+        }
+    }
+    impl<'a> Visit<'a> for Scan<'_> {
+        fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+            if matches!(member.property.name.as_str(), "eval" | "Function") && self.global(&member.object) {
+                self.found = true;
+            } else {
+                walk::walk_static_member_expression(self, member);
+            }
+        }
+        fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+            if matches!(member.expression.without_parentheses(), Expression::StringLiteral(key)
+                if matches!(key.value.as_str(), Some("eval" | "Function"))) && self.global(&member.object)
+            {
+                self.found = true;
+            } else {
+                walk::walk_computed_member_expression(self, member);
+            }
+        }
+    }
+    let mut scan = Scan { scoping, found: false };
+    scan.visit_program(program);
+    if scan.found { return Err(NeedsDynamicRuntime.into()); }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Needs {
+    whole_vm: bool,
     /// Top-level await or async iteration: the async generator driver.
     asynchronous: bool,
     /// The first module with top-level await, for-await-of or an async
@@ -266,6 +328,9 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
         .with_stats(crate::early_errors::capacity_stats(source, &arena, parsed.semantic_identifiers)).build(&parsed.program);
     if let Some(error) = checked.diagnostics.first() {
         bail!("{name}: {}", crate::early_errors::diagnostic(source, error));
+    }
+    if needs.whole_vm {
+        check_static_vm_source(&parsed.program, checked.semantic.scoping())?;
     }
     crate::syntax_support::check_module_oxc(&parsed.program, units).with_context(|| name.to_owned())?;
     let mut requests = Vec::new();
@@ -338,14 +403,13 @@ enum Pending {
 }
 
 /// Also returns the path of each file module, for the CLI's output check.
-fn graph(entry: &Path, units: bool, policy:crate::WebLinking, node: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, Vec<PathBuf>)> {
+fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, Vec<PathBuf>)> {
     let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
     let base = entry.parent().context("entry directory")?.to_path_buf();
     let mut modules = Vec::new();
     let mut paths = Vec::new();
     let mut table = BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
-    let mut needs = Needs{policy,..Default::default()};
     let mut queue = VecDeque::from([(Pending::File(entry.clone()), 0u8)]);
     let entry_key = relative(&base, &entry);
     seen.insert(entry_key.clone());
@@ -452,7 +516,7 @@ pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
 /// `node:` built-ins (and their bare names) are embedded in the bundle.
 pub fn compile_linked_with_options(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let node = crate::node_compat::enabled(options, Some(crate::units::Variant::Script));
-    let (modules, table, _, _) = graph(entry, true, crate::WebLinking::Names, node)?;
+    let (modules, table, _, _) = graph(entry, true, Needs::default(), node)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -507,7 +571,7 @@ __es.module_set_file_urls({base});
 
 /// Compile the module graph at `entry` into one whole module.
 pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs, _) = graph(entry, false, options.web_linking, crate::node_compat::enabled(options, None))?;
+    let (modules, table, needs, _) = graph(entry, false, Needs { policy: options.web_linking, ..Default::default() }, crate::node_compat::enabled(options, None))?;
     // import.meta.url: the compile-time location of each module.
     let base = std::fs::canonicalize(entry)?
         .parent()
@@ -573,7 +637,7 @@ pub(crate) fn compile_whole_vm_module(
     wrap_default_export: bool,
 ) -> Result<(crate::Artifact, Vec<PathBuf>)> {
     let (mut modules, mut table, mut needs, paths) =
-        graph(entry, false, crate::WebLinking::Names, false)?;
+        graph(entry, false, Needs { whole_vm: true, policy: crate::WebLinking::Names, ..Default::default() }, false)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -620,7 +684,7 @@ pub(crate) fn compile_whole_vm_module(
 /// one whole HTTP program; also returns the canonical paths of its files.
 #[cfg(feature = "http")]
 pub fn compile_http(entry: &Path) -> Result<(crate::Artifact, Vec<PathBuf>)> {
-    let (modules, table, needs, paths) = graph(entry, false, crate::WebLinking::Names, false)?;
+    let (modules, table, needs, paths) = graph(entry, false, Needs { policy: crate::WebLinking::Names, ..Default::default() }, false)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -686,7 +750,7 @@ pub(crate) fn try_compile_whole_http_vm(
     entry: &Path,
 ) -> Result<Option<(crate::Artifact, Vec<PathBuf>)>> {
     let (mut modules, mut table, needs, paths) =
-        graph(entry, false, crate::WebLinking::Names, false)?;
+        graph(entry, false, Needs { whole_vm: true, policy: crate::WebLinking::Names, ..Default::default() }, false)?;
     if needs.async_iteration_in.is_some() || modules.is_empty() {
         return Ok(None);
     }
