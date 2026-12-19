@@ -791,6 +791,8 @@ mod tests {
             )
             .unwrap();
             let mut wat = artifact.wat;
+            // Exercise the primitive read directly. The unused legacy
+            // String_length wrapper may be pruned from an empty script.
             wat.insert_str(
                 wat.rfind(')').unwrap(),
                 r#"
@@ -802,9 +804,7 @@ mod tests {
             call $create_string_from_array global.set $test_string
         end
         loop $again
-            global.get $global_scope ref.as_non_null
-            global.get $test_string array.new_fixed $JSArgs 0 ref.null any
-            call $String_length local.set $value
+            global.get $test_string call $fs_primitive_string_length local.set $value
             local.get $i i32.const 1 i32.add local.tee $i i32.const 1000 i32.lt_u
             br_if $again
         end

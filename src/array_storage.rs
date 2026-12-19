@@ -169,7 +169,7 @@ fn empty_arrays_share_only_unwritable_backing_storage() {
             ref.null any i32.const 1000 array.new $AnyrefArray global.set $held_arrays)
         (func (export "populate") (local $i i32)
             loop $next
-                global.get $held_arrays local.get $i call $create_empty_array array.set $AnyrefArray
+                global.get $held_arrays local.get $i i32.const 0 call $create_array array.set $AnyrefArray
                 local.get $i i32.const 1 i32.add local.tee $i i32.const 1000 i32.lt_u br_if $next
             end)
         (func (export "verify") (local $a (ref $Array)) (local $b (ref $Array)) (local $copy (ref $Array))
@@ -208,7 +208,7 @@ fn shrinking_releases_truncated_roots_even_when_storage_is_reused() {
     let (mut store, instance) = instance(
         r#"
         (global $held_array (mut (ref null $Array)) (ref.null $Array))
-        (func (export "setup") call $create_empty_array global.set $held_array)
+        (func (export "setup") i32.const 0 call $create_array global.set $held_array)
         (func (export "populate") (local $i i32)
             global.get $held_array ref.as_non_null i32.const 256 call $array_set_length drop
             loop $next
@@ -262,7 +262,7 @@ fn incremental_growth_is_amortized_and_reusing_capacity_does_not_allocate() {
     let (mut store, instance) = instance(
         r#"
         (global $growing_array (mut (ref null $Array)) (ref.null $Array))
-        (func (export "setup") call $create_empty_array global.set $growing_array)
+        (func (export "setup") i32.const 0 call $create_array global.set $growing_array)
         (func (export "grow") (local $n i32) (local $capacity i32)
             loop $next
                 local.get $n i32.const 1 i32.add local.set $n

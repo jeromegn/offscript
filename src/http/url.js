@@ -194,7 +194,7 @@ function __fsIPv4Number(text) {
 }
 function __fsURLHost(text) {
   if (!text.length) throw new TypeError('Empty URL host');
-  if (text[0] === '[') return __fsIPv6(text);
+  if (text[0] === '[') return __fsIPv6Address(text);
   text = __fsLower(__fsURLDecode(text, false));
   if (__native.url_host) {
     var nativeHost = __native.url_host(text);
@@ -221,7 +221,7 @@ function __fsURLHost(text) {
   }
   return '' + Math.floor(address / 16777216) + '.' + (Math.floor(address / 65536) % 256) + '.' + (Math.floor(address / 256) % 256) + '.' + (address % 256);
 }
-function __fsIPv6(text) {
+function __fsIPv6Address(text) {
   if (text[text.length - 1] !== ']') throw new TypeError('Invalid IPv6');
   var body = text.slice(1, -1), split = body.indexOf('::'), left = [], right = [];
   if (split >= 0) { if (body.indexOf('::', split + 2) >= 0) throw new TypeError('Invalid IPv6'); left = body.slice(0, split).split(':'); right = body.slice(split + 2).split(':'); if (left.length === 1 && left[0] === '') left = []; if (right.length === 1 && right[0] === '') right = []; }

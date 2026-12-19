@@ -774,11 +774,11 @@ var __fsFlatArrayPrototype = Array.prototype;
 var __fsFlatSpeciesSymbol = Symbol.species;
 var __fsFlatDefineProperty = Object.defineProperty;
 var __fsFlatDefineArrayDataProperty = __es.define_array_data_property;
-var __fsFlatCall3 = __es.call3;
+var __fsFlatCallMapper = __es.call3;
 function __fsFlatIsObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
 var __fsFlatDataDescriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
 
-function __fsFlatIntegerOrInfinity(value) {
+function __fsFlatDepth(value) {
   var number = +value;
   if (number !== number || number === 0) return 0;
   if (number === 1 / 0 || number === -1 / 0) return number;
@@ -813,7 +813,7 @@ function __fsFlattenIntoArray(target, source, sourceLength, targetIndex, depth, 
   for (var sourceIndex = 0; sourceIndex < sourceLength; sourceIndex++) {
     if (!(sourceIndex in source)) continue;
     var element = source[sourceIndex];
-    if (mapper !== undefined) element = __fsFlatCall3(mapper, thisArg, element, sourceIndex, original);
+    if (mapper !== undefined) element = __fsFlatCallMapper(mapper, thisArg, element, sourceIndex, original);
     if (depth > 0 && __fsFlatArrayIsArray(element)) {
       var elementLength = __fsFlatLength(element.length);
       targetIndex = __fsFlattenIntoArray(target, element, elementLength, targetIndex, depth === 1 / 0 ? 1 / 0 : depth - 1, undefined, undefined, original, fastTarget);
@@ -838,7 +838,7 @@ var __fsArrayFlat = ({ flat(depth) {
   if (this === null || this === undefined) throw new __fsFlatTypeError('Array.prototype.flat called on null or undefined');
   var source = __fsFlatObject(this);
   var sourceLength = __fsFlatLength(source.length);
-  var depthNum = arguments.length === 0 || depth === undefined ? 1 : __fsFlatIntegerOrInfinity(depth);
+  var depthNum = arguments.length === 0 || depth === undefined ? 1 : __fsFlatDepth(depth);
   var target = __fsFlatSpeciesCreate(source);
   __fsFlattenIntoArray(target, source, sourceLength, 0, depthNum);
   return target;
