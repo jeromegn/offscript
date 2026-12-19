@@ -1,6 +1,7 @@
 //! Reuse compact receiver metadata across a straight-line run of property accesses.
 //! A validated own data hit leaves the receiver layout in place. A miss
 //! invalidates the run before the original helper can invoke user code.
+pub(crate) mod checks;
 pub(crate) mod for_in;
 
 use tarnik_ast::{Signature, WasmType as T, WatFunction, WatInstruction as W};
@@ -551,48 +552,72 @@ fn guarded_reads(code: &[W]) -> [W; 2] {
     ]
 }
 
-// For a direct predicate on a whole-program module constant, an absence
-// hit also determines the predicate. Use the read site's ordinary watched
-// chain proof. The receiver itself is *not* watched, so check its current
-// plain layout and immutable key filter on every hit. A sentinel, positive
-// key or prototype change leaves the module read and property lookup intact.
-fn module_predicate(code: &[W]) -> Option<i32> {
-    let [W::LocalGet(_), W::I32Const(_), W::I32Const(_), W::Call(binding),
-         W::I32Const(name), W::I32Const(site), W::Call(read), W::Call(test), ..] = code else { return None };
-    if !binding.strip_prefix(crate::module_sites::CONSTANT_PREFIX)?.starts_with('m')
-        || *name <= 0 || *site <= 0 || read != "$fs_read_named_property_at" {
+// A direct predicate on a cached module constant can use the read site's
+// watched chain proof. The receiver itself is mutable, so recheck its
+// layout and immutable key filter. A sentinel, possible own key or
+// prototype change leaves both reads intact.
+fn module_predicate(code: &[W], linked: Option<&tarnik_ast::Globals>) -> Option<i32> {
+    let [W::LocalGet(_), key, cell, W::Call(binding), name, site, W::Call(read), W::Call(test), ..] = code else {
+        return None;
+    };
+    let suffix = binding.strip_prefix(crate::module_sites::CONSTANT_PREFIX)?;
+    if name.data_identity()? <= 0 || site.data_identity()? <= 0
+        || !matches!(read.as_str(), "$fs_unit_read_at" | "$fs_read_named_property_at")
+    {
         return None;
     }
+    key.data_identity()?;
+    cell.data_identity()?;
     let absent = match test.as_str() {
-        "$fs_loose_nullish" => 1,
-        "$cast_ref_to_i32_bool" | "$fs_typeof_is_function" => 0,
+        "$fs_loose_nullish" | "$fs_local_fs_loose_nullish" => 1,
+        "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool"
+        | "$fs_typeof_is_function" | "$fs_local_fs_typeof_is_function" => 0,
         _ => return None,
     };
+    if let Some(globals) = linked {
+        // Live imports have no cache. GC clears a linked cache to null.
+        let global = globals.get(format!("{binding}_value").as_str())?;
+        if global.ty != T::Anyref || global.init != [W::ref_null_any()] {
+            return None;
+        }
+    } else if !suffix.starts_with('m') {
+        return None;
+    }
     Some(absent)
 }
 
 fn guarded_predicate(code: &[W], absent: i32) -> [W; 2] {
-    let [_, _, _, W::Call(binding), W::I32Const(name), W::I32Const(site), _, _] = code else { unreachable!() };
+    let [_, _, _, W::Call(binding), name, site, _, _] = code else { unreachable!() };
     // Same bit as fs_read_compact_miss. A set bit means "possibly
     // present", even if the record once missed on this very layout.
-    let bit = 1i64 << ((name.wrapping_mul(-1028477387) as u32) >> 26);
+    // A relocatable unit supplies the final key and site at link time.
+    let bit = match name {
+        W::I32Const(name) => format!("i64.const {}", 1i64 << ((name.wrapping_mul(-1028477387) as u32) >> 26)),
+        W::GlobalGet(g) => format!("i64.const 1 global.get {g} i32.const -1028477387 i32.mul i32.const 26 i32.shr_u i64.extend_i32_u i64.shl"),
+        _ => unreachable!(),
+    };
+    let site = match site {
+        W::I32Const(site) => format!("i32.const {site}"),
+        W::GlobalGet(g) => format!("global.get {g}"),
+        _ => unreachable!(),
+    };
     let hit = vec![
         W::Identifier(crate::allocator::flat_body(&format!(
-            "i32.const {site} i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if {MISS}
-             i32.const {site} i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if {MISS}
-             i32.const {site} i32.load offset=8 i32.const 0 i32.le_s br_if {MISS}
+            "{site} i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if {MISS}
+             {site} i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if {MISS}
+             {site} i32.load offset=8 i32.const 0 i32.le_s br_if {MISS}
              block $fs_module_object (result (ref $Object))
                global.get {binding}_value br_on_cast $fs_module_object anyref (ref $Object) drop br {MISS}
              end
              local.tee {OBJECT} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
              local.get {OBJECT} struct.get $Object $shape br_on_null {MISS}
-             struct.get $PropertyShape $filter i64.const {bit} i64.and i64.const 0 i64.ne br_if {MISS}
+             struct.get $PropertyShape $filter {bit} i64.and i64.const 0 i64.ne br_if {MISS}
              block $fs_module_parent (result (ref $Object))
                local.get {OBJECT} struct.get $Object $own_prototype
                br_on_cast $fs_module_parent anyref (ref $Object) drop br {MISS}
              end
              struct.get $PropertyMap $identity i32.const 1610612735 i32.and
-             i32.const {site} i32.load offset=12 i32.const 1073741824 i32.or i32.ne br_if {MISS}"
+             {site} i32.load offset=12 i32.const 1073741824 i32.or i32.ne br_if {MISS}"
         ))),
         W::I32Const(absent), W::local_set(SHAPE), W::br(DONE),
     ];
@@ -625,7 +650,7 @@ fn whole_list(list: &mut Vec<W>, budget: &mut WholeBudget, outer_or_loop: bool) 
         }
         let mut at = 0;
         while at < list.len() && !budget.exhausted() {
-            if budget.stores_and_tests != 0 && let Some(absent) = module_predicate(&list[at..]) {
+            if budget.stores_and_tests != 0 && let Some(absent) = module_predicate(&list[at..], None) {
                 budget.stores_and_tests -= 1;
                 spans.push(Plan::Predicate(at, absent));
                 at += 8;

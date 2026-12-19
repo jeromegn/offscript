@@ -436,3 +436,40 @@ pub(super) fn guard_objects(function: &WatFunction, globals: &tarnik_ast::Global
     }
     count
 }
+
+/// Large linked bodies often run out of space for ordinary truthiness
+/// guards. Give a local already tested as a string a bounded shortcut.
+/// This is a prediction, never a fact about the current contents. Every
+/// use rechecks the actual value and its current length.
+pub(super) fn string_test(out: &mut Vec<W>, call: &str, inputs: &[tarnik_ast::Name]) -> bool {
+    let Some(W::LocalGet(x)) = out.last() else {
+        return false;
+    };
+    let body = match call {
+        "$fs_local_is_string" => format!(
+            "local.get {x} ref.test (ref $String)
+             if (result i32) i32.const 1 else local.get {x} ref.test (ref $StaticString) end"
+        ),
+        "$fs_local_cast_ref_to_i32_bool" if inputs.contains(x) => format!(
+            "block $fs_test_result (result i32)
+               block $fs_undefined
+                 block $fs_other (result anyref)
+                   local.get {x} br_on_null $fs_undefined
+                   br_on_cast_fail $fs_other (ref any) (ref $String)
+                   struct.get $String $length i32.const 0 i32.ne br $fs_test_result
+                 end
+                 block $fs_slow (param anyref) (result anyref)
+                   br_on_cast_fail $fs_slow anyref (ref $StaticString)
+                   struct.get $StaticString $length i32.const 0 i32.ne br $fs_test_result
+                 end
+                 call {call} br $fs_test_result
+               end
+               i32.const 0
+             end"
+        ),
+        _ => return false,
+    };
+    out.pop();
+    out.push(W::Identifier(crate::allocator::flat_body(&body)));
+    true
+}

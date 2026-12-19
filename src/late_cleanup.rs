@@ -832,6 +832,8 @@ const GUARD_LIT: &str = "$fs_guard_lit";
 
 #[derive(Default)]
 struct GuardBudget {
+    string_checks: usize,
+    string_inputs: Vec<tarnik_ast::Name>,
     string_sites: usize,
     loop_sites: usize,
     flat_sites: usize,
@@ -877,10 +879,20 @@ fn body_has_i32_const(list: &[W], target: i32) -> bool {
     })
 }
 
-fn instruction_count(list: &[W]) -> usize {
+// Collect a small set of likely string locals during the size walk.
+// Reuse its storage across functions. Only linked units have this helper.
+fn guard_inputs(list: &[W], strings: &mut Vec<tarnik_ast::Name>) -> usize {
     let mut n = list.len();
-    for w in list {
-        for_each_list(w, |child| n += instruction_count(child));
+    for (at, w) in list.iter().enumerate() {
+        if let W::Call(f) = w
+            && f == "$fs_local_is_string"
+            && strings.len() < 16
+            && let Some(W::LocalGet(x)) = list.get(at.wrapping_sub(1))
+            && !strings.contains(x)
+        {
+            strings.push(x.clone());
+        }
+        for_each_list(w, |child| n += guard_inputs(child, strings));
     }
     n
 }
@@ -1025,6 +1037,14 @@ impl GuardContext<'_, '_, '_> {
                         self.count += 1;
                         continue;
                     }
+                }
+                if self.linked && self.has_string_type && self.fn_insns >= MEGA_FUNC_MIN_INSNS
+                    && self.budget.string_checks < 64
+                    && predicate_regions::string_test(&mut out, callee, &self.budget.string_inputs)
+                {
+                    self.budget.string_checks += 1;
+                    self.count += 1;
+                    continue;
                 }
                 if self.linked && callee == "$fs_local_fs_pair_local_box"
                     && self.budget.module_updates < 64
@@ -1533,6 +1553,7 @@ fn cleanup(
     let has_array_type = named.get("$Array").is_some();
     let can_branch_whole = can_branch_whole && named.get("$Number").is_some() && named.get("$Object").is_some();
     let mut guard_budget = GuardBudget::default();
+    let mut property_checks = crate::object_cse::checks::Budget::default();
     // Whole-program receiver guards can hide the reads that live Tier 2
     // needs to hoist slots. Linked copies use the shared helper instead.
     // Its miss path preserves the original loop for instrumentation.
@@ -1602,7 +1623,11 @@ fn cleanup(
         stats.function_creations += calls.1;
         if has_gc_types && is_prog {
             if let Some(sites) = &mut regexp { stats.inline_guards += sites.rewrite(function); }
-            let fn_insns = instruction_count(&function.body.borrow());
+            if linked && linked_tags {
+                stats.receiver_reads += crate::object_cse::checks::run(function, &globals, &mut property_checks);
+            }
+            guard_budget.string_inputs.clear();
+            let fn_insns = guard_inputs(&function.body.borrow(), &mut guard_budget.string_inputs);
             let is_esm_top_fn = !esm_top_fns.is_empty() && {
                 let mut base = function.name.as_str();
                 for tag in ["_split", "_nested"] {
