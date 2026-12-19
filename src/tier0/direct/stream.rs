@@ -368,7 +368,7 @@ fn prepare_with(source: &str, legacy_timers: bool, selected: &[u32], automatic: 
     }
     utf16_positions(source, &mut catalog.functions);
     names.include_names(catalog.names.iter().map(|name| name.as_ref()));
-    Ok(Prepared { catalog, root, bodies, names: names.finish(), declarations, deferred_root: false, independent: false })
+    Ok(Prepared { catalog, root, module_info: None, bodies, names: names.finish(), declarations, deferred_root: false, independent: false })
 }
 
 #[cfg(test)]

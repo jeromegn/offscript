@@ -484,7 +484,7 @@ fn module_reads(
     program: &Program,
     record: &oxc_syntax::module_record::ModuleRecord<'_>,
     scoping: &oxc_semantic::Scoping,
-    constants: &[u32],
+    constants: Option<&[u32]>,
 ) -> ModuleReads {
     use crate::module_sites::{IMPORT_READ, STABLE_READ};
     use oxc_syntax::reference::ReferenceId;
@@ -525,7 +525,7 @@ fn module_reads(
             _ => {}
         }
     }
-    let local = constants.iter().copied().collect::<HashSet<_>>();
+    let local = constants.unwrap_or_default().iter().copied().collect::<HashSet<_>>();
     let mut stable = HashSet::new();
     let mut references = HashMap::new();
     for &symbol in scoping.get_bindings(scoping.root_scope_id()).values() {
@@ -558,9 +558,13 @@ fn module_reads(
             }
             STABLE_READ
         };
-        references.extend(uses.iter().copied()
-            .filter(|&id| scoping.get_reference(id).is_read())
-            .map(|id| (id, reader)));
+        // Bytecode startup only needs the stability of local exports.
+        // Defer the per-reference table to native compilation or promotion.
+        if constants.is_some() {
+            references.extend(uses.iter().copied()
+                .filter(|&id| scoping.get_reference(id).is_read())
+                .map(|id| (id, reader)));
+        }
     }
     let exports = record.local_export_entries.iter().map(|entry| {
         let ExportLocalName::Name(name) = &entry.local_name else { return false; };
@@ -594,6 +598,64 @@ fn constant_symbols(catalog: &crate::function_catalog::FunctionCatalog, scoping:
 pub(crate) struct ModuleNames {
     pub constants: Box<[String]>,
     pub imports: Box<[String]>,
+    // The wrapper used to reparse a promoted function has different
+    // ReferenceIds. Only original byte offsets survive that boundary.
+    stable_reads: Box<[u32]>,
+    import_reads: Box<[u32]>,
+    aliases: Box<[(u32, &'static str)]>,
+}
+
+impl ModuleNames {
+    /// Remap the original module's proofs onto a freshly parsed, byte-identical
+    /// body. A parameter or nested binding with the same spelling has no entry.
+    pub(crate) fn prepare_body(
+        &self,
+        translator: &mut jawsm::WasmTranslator,
+        native: &jawsm::oxc::Function<'_, '_>,
+        span: std::ops::Range<u32>,
+        prefix: u32,
+    ) {
+        use crate::module_sites::{IMPORT_READ, STABLE_READ};
+        let aliases = &self.aliases[self.aliases.partition_point(|&(at, _)| at < span.start)..];
+        if aliases.first().is_some_and(|&(at, _)| at < span.end) {
+            translator.object_intrinsic_sites.extend(aliases.iter()
+                .take_while(|&&(at, _)| at < span.end)
+                .map(|&(at, method)| (prefix + (at - span.start), method)));
+            translator.object_intrinsic_sites.sort_unstable();
+            translator.object_intrinsic_sites.dedup_by_key(|entry| entry.0);
+        }
+        struct Reads<'s> {
+            target: &'s mut std::collections::HashMap<oxc_syntax::reference::ReferenceId, &'static str>,
+            sites: [&'s [u32]; 2],
+            start: u32,
+            prefix: u32,
+        }
+        impl<'a> Visit<'a> for Reads<'_> {
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                let Some(reference) = id.reference_id.get() else { return };
+                let Some(at) = id.span.start.checked_sub(self.prefix).and_then(|at| self.start.checked_add(at)) else { return };
+                for (sites, reader) in self.sites.into_iter().zip([STABLE_READ, IMPORT_READ]) {
+                    if sites.binary_search(&at).is_ok() {
+                        self.target.insert(reference, reader);
+                        break;
+                    }
+                }
+            }
+        }
+        let sites = [&*self.stable_reads, &*self.import_reads].map(|sites| {
+            &sites[sites.partition_point(|&at| at < span.start)..sites.partition_point(|&at| at < span.end)]
+        });
+        if sites.iter().all(|sites| sites.is_empty()) { return; }
+        for (sites, reader) in sites.into_iter().zip([STABLE_READ, IMPORT_READ]) {
+            if !sites.is_empty() {
+                crate::module_sites::install_module_read(&mut translator.module, reader);
+            }
+        }
+        let mut reads = Reads { target: &mut translator.module_reads, sites, start: span.start, prefix };
+        reads.visit_formal_parameters(native.params);
+        if let Some(body) = native.body { reads.visit_function_body(body); }
+        if let Some(expression) = native.expression { reads.visit_expression(expression); }
+    }
 }
 
 /// Modules whose names a promoted batch looked up, by source identity;
@@ -634,17 +696,320 @@ pub(crate) fn module_names(source: &str, identity: (u64, u32)) -> std::sync::Arc
         let imports = parsed.module_record.import_entries.iter().map(|entry| entry.local_name.name.as_str().to_owned()).collect();
         let scoping = checked.semantic.scoping();
         let catalog = crate::function_catalog::FunctionCatalog::build(source, &parsed.program, scoping);
-        if catalog.functions.iter().any(|function| function.direct_eval) { return ModuleNames { constants: Box::default(), imports }; }
+        if catalog.functions.iter().any(|function| function.direct_eval) { return ModuleNames { imports, ..Default::default() }; }
         let names = name_counts(&catalog);
-        let constants = constant_symbols(&catalog, scoping, &names).into_iter()
+        let symbols = constant_symbols(&catalog, scoping, &names);
+        let constants = symbols.iter().copied()
             .map(|symbol| catalog.name(catalog.bindings[symbol as usize].name).to_owned()).collect();
-        ModuleNames { constants, imports }
+        let reads = module_reads(&parsed.program, &parsed.module_record, scoping, Some(&symbols));
+        struct Positions<'s> {
+            reads: &'s ModuleReads,
+            stable: Vec<u32>,
+            imports: Vec<u32>,
+        }
+        impl<'a> Visit<'a> for Positions<'_> {
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                match id.reference_id.get().and_then(|id| self.reads.references.get(&id)).copied() {
+                    Some(crate::module_sites::STABLE_READ) => self.stable.push(id.span.start),
+                    Some(crate::module_sites::IMPORT_READ) => self.imports.push(id.span.start),
+                    _ => {}
+                }
+            }
+        }
+        // Keep at most 32 KiB of read positions and 12 KiB of alias sites
+        // per cached module. Larger modules keep the existing name caches.
+        let mut positions = Positions { reads: &reads, stable: Vec::new(), imports: Vec::new() };
+        if !reads.references.is_empty() && reads.references.len() <= 8192 {
+            positions.visit_program(&parsed.program);
+            positions.stable.sort_unstable();
+            positions.imports.sort_unstable();
+        }
+        let mut aliases = linked_alias_sites(&parsed.program, scoping);
+        aliases.truncate(512);
+        ModuleNames {
+            constants, imports,
+            stable_reads: positions.stable.into_boxed_slice(),
+            import_reads: positions.imports.into_boxed_slice(),
+            aliases: aliases.into_boxed_slice(),
+        }
     }));
     let mut guard = MODULE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = guard.get_or_insert_with(Default::default);
     if cache.len() >= MODULE_NAME_ENTRIES { cache.clear(); }
     cache.insert(identity, names.clone());
     names
+}
+
+type Requests<'a> = (Vec<(&'a str, u8)>, std::collections::HashMap<u32, usize>);
+
+fn module_requests<'a>(program: &Program<'a>) -> Result<Requests<'a>> {
+    let mut requests = Vec::<(&str, u8)>::new();
+    let mut request_indices = std::collections::HashMap::new();
+    let mut request_by_statement = std::collections::HashMap::new();
+    for statement in &program.body {
+        let request = match statement {
+            Statement::ImportDeclaration(d) if d.phase != Some(ImportPhase::Defer) => {
+                Some((&d.source, d.with_clause.as_deref()))
+            }
+            Statement::ImportDeclaration(_) => bail!("unsupported module import phase"),
+            Statement::ExportFromDeclaration(d) => Some((&d.source, d.with_clause.as_deref())),
+            Statement::ExportAllDeclaration(d) => Some((&d.source, d.with_clause.as_deref())),
+            _ => None,
+        };
+        if let Some((source, clause)) = request {
+            let Some(name) = source.value.as_str() else {
+                bail!("module specifier contains an unpaired surrogate");
+            };
+            let phase = match statement {
+                Statement::ImportDeclaration(d) if d.phase == Some(ImportPhase::Source) => 16,
+                _ => 0,
+            };
+            let item = (name, attributes(clause) | phase);
+            let index = *request_indices.entry(item).or_insert_with(|| {
+                let index = requests.len();
+                requests.push(item);
+                index
+            });
+            request_by_statement.insert(statement.span().start, index);
+        }
+    }
+    anyhow::ensure!(
+        requests.len() <= u16::MAX as usize,
+        "too many module requests"
+    );
+    Ok((requests, request_by_statement))
+}
+
+/// Reuse the checked source tree and linker record for both kinds of entry.
+/// The only synthetic declarations are the imports, the host metadata and
+/// the "default" binding of an anonymous/default-expression export.
+fn module_statements<'a>(
+    builder: &oxc_ast::builder::AstBuilder<'a>, program: &mut Program<'a>, record: &ModuleRecord<'a>,
+    meta: bool, import: bool,
+) -> Result<(oxc_allocator::Vec<'a, Statement<'a>>, bool)> {
+    let mut statements = oxc_allocator::Vec::new_in(builder);
+    if meta {
+        statements.push(binding(builder, "*import.meta*", None));
+    }
+    if import {
+        statements.push(binding(builder, "*referrer*", None));
+    }
+    for entry in &record.import_entries {
+        statements.push(binding(builder, entry.local_name.name.as_str(), None));
+    }
+    let mut default_function = false;
+    for statement in std::mem::replace(
+        &mut program.body,
+        oxc_allocator::Vec::new_in(builder),
+    ) {
+        match statement {
+            Statement::ImportDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportAllDeclaration(_)
+            | Statement::ExportNamedDeclaration(_) => {}
+            Statement::ExportDeclaration(d) => statements.push(d.unbox().declaration.into()),
+            Statement::ExportDefaultDeclaration(d) => match d.unbox().declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(mut f) => {
+                    if f.id.is_none() {
+                        f.id = Some(BindingIdentifier::new(SPAN, "default", builder));
+                        default_function = true;
+                    }
+                    statements.push(Statement::FunctionDeclaration(f));
+                }
+                ExportDefaultDeclarationKind::ClassDeclaration(mut c) => {
+                    if c.id.is_none() {
+                        c.id = Some(BindingIdentifier::new(SPAN, "default", builder));
+                    }
+                    statements.push(Statement::ClassDeclaration(c));
+                }
+                d => {
+                    let Ok(expression) = Expression::try_from(d) else {
+                        bail!("unsupported module default declaration");
+                    };
+                    statements.push(binding(builder, "default", Some(expression)));
+                }
+            },
+            s => statements.push(s),
+        }
+    }
+    Ok((statements, default_function))
+}
+
+fn module_info(
+    record: &ModuleRecord<'_>, requests: &[(&str, u8)], request_by_statement: &std::collections::HashMap<u32, usize>,
+    key: &str, stable_exports: &[bool], tla: bool, default_function: bool, meta: bool, import: bool,
+    mut local_key: impl FnMut(&str) -> Value,
+) -> Result<(String, Vec<Value>)> {
+    let imported_name = |entry: &ImportEntry<'_>| match &entry.import_name {
+        ImportImportName::NamespaceObject => Value::Null,
+        ImportImportName::Default(_) => json!("default"),
+        ImportImportName::Name(n) => json!(n.name.as_str()),
+    };
+    let imports: Vec<_> = record
+        .import_entries
+        .iter()
+        .filter(|e| requests[request_by_statement[&e.statement_span.start]].1 & 16 == 0)
+        .map(|e| {
+            json!([
+                request_by_statement[&e.statement_span.start],
+                imported_name(e),
+                local_key(e.local_name.name.as_str())
+            ])
+        })
+        .collect();
+    let imported: std::collections::HashMap<_, _> = record
+        .import_entries
+        .iter()
+        .filter(|e| requests[request_by_statement[&e.statement_span.start]].1 & 16 == 0)
+        .map(|e| (e.local_name.name.as_str(), e))
+        .collect();
+    let mut local = Vec::new();
+    let mut indirect = Vec::new();
+    for (position, entry) in record.local_export_entries.iter().enumerate() {
+        let export = match &entry.export_name {
+            ExportExportName::Default(_) => "default",
+            ExportExportName::Name(n) => n.name.as_str(),
+            _ => unreachable!("local export name"),
+        };
+        // Default expressions export a snapshot in a synthetic binding, even
+        // when that expression is an imported identifier.
+        let name = match &entry.local_name {
+            ExportLocalName::Name(n) => n.name.as_str(),
+            _ => "default",
+        };
+        if !entry.export_name.is_default() {
+            if let Some(import) = imported.get(name) {
+                indirect.push(json!([
+                    export,
+                    request_by_statement[&import.statement_span.start],
+                    imported_name(import)
+                ]));
+                continue;
+            }
+        }
+        let key = local_key(name);
+        local.push(if stable_exports.get(position) == Some(&true) {
+            json!([export, key, true])
+        } else { json!([export, key]) });
+    }
+    for entry in &record.indirect_export_entries {
+        let export = match &entry.export_name {
+            ExportExportName::Name(n) => n.name.as_str(),
+            ExportExportName::Default(_) => "default",
+            _ => unreachable!("indirect export name"),
+        };
+        let name = match &entry.import_name {
+            ExportImportName::Name(n) => json!(n.name.as_str()),
+            _ => Value::Null,
+        };
+        let request = request_by_statement[&entry.statement_span.start];
+        if requests[request].1 & 16 != 0 {
+            // Oxc normalizes `export { sourceBinding }` to an indirect
+            // export. Source imports instead export their local Module
+            // object binding, never an export of the imported module.
+            let binding = record.import_entries.iter().find(|e| e.statement_span == entry.statement_span)
+                .ok_or_else(|| anyhow::anyhow!("missing source-phase import binding"))?;
+            local.push(json!([export, local_key(binding.local_name.name.as_str())]));
+        } else {
+            indirect.push(json!([export, request, name]));
+        }
+    }
+    let star: Vec<_> = record
+        .star_export_entries
+        .iter()
+        .map(|e| request_by_statement[&e.statement_span.start])
+        .collect();
+    let mut imports = imports;
+    let mut indirect = indirect;
+    let mut star = star;
+    // Ordinary graphs keep their existing request indices. Only source
+    // imports need a compact evaluation graph; remap it in linear time.
+    if requests.iter().any(|r| r.1 & 16 != 0) {
+        let mut next = 0;
+        let remap: Vec<_> = requests.iter().map(|r| {
+            let index = next;
+            if r.1 & 16 == 0 { next += 1; }
+            index
+        }).collect();
+        for entry in &mut imports { entry[0] = json!(remap[entry[0].as_u64().unwrap() as usize]); }
+        for entry in &mut indirect { entry[1] = json!(remap[entry[1].as_u64().unwrap() as usize]); }
+        for index in &mut star { *index = remap[*index]; }
+    }
+    let sources: Vec<_> = record.import_entries.iter().filter_map(|e| {
+        let request = requests[request_by_statement[&e.statement_span.start]];
+        (request.1 & 16 != 0).then(|| json!([request.0, request.1 & 15, local_key(e.local_name.name.as_str())]))
+    }).collect();
+    let info = json!({"k": key, "r": requests.iter().filter(|r| r.1 & 16 == 0).map(|r| r.0).collect::<Vec<_>>(),
+    "a": requests.iter().filter(|r| r.1 & 16 == 0).map(|r| r.1).collect::<Vec<_>>(), "i": imports, "l": local, "x": indirect, "s": star,
+    "t": tla, "d": if default_function { json!(local_key("default")) } else { json!(false) }, "m": if meta { json!(local_key("*import.meta*")) } else { json!(false) }, "q": if import { json!(local_key("*referrer*")) } else { json!(false) }});
+    let info = info.to_string();
+    Ok((info, sources))
+}
+
+/// A keyless module can use a data-only script entry. Check it as a module
+/// first, retaining the original source spans for first calls and tier-up.
+pub(crate) fn prepare_tier0(source: &str, legacy_timers: bool) -> Result<Option<crate::tier0::direct::Prepared>> {
+    use oxc_syntax::{node::NodeId, symbol::SymbolFlags};
+    let arena = crate::preparation_memory::Arena::new();
+    let context = crate::early_errors::Context::default();
+    let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
+        .with_options(crate::early_errors::options(context)).parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
+    }
+    let checked = crate::early_errors::semantics(context)
+        .with_reusable_scoping(crate::preparation_memory::scoping(source.len())).build(&parsed.program);
+    if let Some(error) = checked.diagnostics.first() {
+        return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
+    }
+    let mut scopes = checked.semantic.into_scoping();
+    let mut tla = Await(false);
+    tla.visit_program(&parsed.program);
+    // Async module evaluation and source-phase linkage have their own host
+    // protocols. Import writes need the native immutable-binding error path.
+    if tla.0 || scopes.symbol_ids().any(|symbol| scopes.symbol_flags(symbol).is_import()
+        && scopes.get_resolved_references(symbol).any(|reference| reference.is_write()))
+    {
+        return Ok(None);
+    }
+    let (requests, indices) = module_requests(&parsed.program)?;
+    if requests.iter().any(|request| request.1 & 16 != 0) { return Ok(None); }
+    let record = &parsed.module_record;
+    let meta = !record.import_metas.is_empty();
+    let import = !record.dynamic_imports.is_empty();
+    let reads = module_reads(&parsed.program, record, &scopes, None);
+    let builder = oxc_ast::builder::AstBuilder::new(&arena);
+    let (body, default_function) = module_statements(&builder, &mut parsed.program, record, meta, import)?;
+    parsed.program.body = body;
+    // The native wrapper declares these by name. The interpreter needs a
+    // symbol for every declaration, including synthetic ones. Reuse import
+    // symbols so all references keep their existing binding identities.
+    let root = scopes.root_scope_id();
+    for statement in &parsed.program.body {
+        let (id, flags) = match statement {
+            Statement::VariableDeclaration(v) if v.span == SPAN => {
+                let BindingPattern::BindingIdentifier(id) = &v.declarations[0].id else { return Ok(None) };
+                (id.as_ref(), if v.kind == VariableDeclarationKind::Const {
+                    SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable
+                } else { SymbolFlags::FunctionScopedVariable })
+            }
+            Statement::FunctionDeclaration(f) if f.id.as_ref().is_some_and(|id| id.span == SPAN) =>
+                (f.id.as_ref().unwrap(), SymbolFlags::Function),
+            Statement::ClassDeclaration(c) if c.id.as_ref().is_some_and(|id| id.span == SPAN) =>
+                (c.id.as_ref().unwrap(), SymbolFlags::Class),
+            _ => continue,
+        };
+        let name = id.name.as_str();
+        let symbol = scopes.get_root_binding(name.into()).unwrap_or_else(|| {
+            let symbol = scopes.create_symbol(SPAN, name.into(), flags, root, NodeId::DUMMY);
+            scopes.add_binding(root, name.into(), symbol);
+            symbol
+        });
+        id.symbol_id.set(Some(symbol));
+    }
+    let (info, _) = module_info(record, &requests, &indices, "", &reads.exports, false, default_function,
+        meta, import, |name| json!(name))?;
+    crate::tier0::direct::prepare_module(&arena, parsed.program, scopes, legacy_timers, info)
 }
 
 pub(crate) fn with_module<T>(
@@ -774,98 +1139,21 @@ fn with_module_in<T>(
     let fingerprints = crate::layout::active()
         .then(|| crate::layout::source_fingerprints([(source, &parsed.program)]));
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
-    let mut requests = Vec::<(&str, u8)>::new();
-    let mut request_indices = std::collections::HashMap::new();
-    let mut request_by_statement = std::collections::HashMap::new();
-    for statement in &parsed.program.body {
-        let request = match statement {
-            Statement::ImportDeclaration(d) if d.phase != Some(ImportPhase::Defer) => {
-                Some((&d.source, d.with_clause.as_deref()))
-            }
-            Statement::ImportDeclaration(_) => bail!("unsupported module import phase"),
-            Statement::ExportFromDeclaration(d) => Some((&d.source, d.with_clause.as_deref())),
-            Statement::ExportAllDeclaration(d) => Some((&d.source, d.with_clause.as_deref())),
-            _ => None,
-        };
-        if let Some((source, clause)) = request {
-            let Some(name) = source.value.as_str() else {
-                bail!("module specifier contains an unpaired surrogate");
-            };
-            let phase = match statement {
-                Statement::ImportDeclaration(d) if d.phase == Some(ImportPhase::Source) => 16,
-                _ => 0,
-            };
-            let item = (name, attributes(clause) | phase);
-            let index = *request_indices.entry(item).or_insert_with(|| {
-                let index = requests.len();
-                requests.push(item);
-                index
-            });
-            request_by_statement.insert(statement.span().start, index);
-        }
-    }
-    anyhow::ensure!(
-        requests.len() <= u16::MAX as usize,
-        "too many module requests"
-    );
+    let (requests, request_by_statement) = module_requests(&parsed.program)?;
     let facts = namespace.map(|_| module_facts(&parsed.program, &parsed.module_record, &checked.semantic, &catalog, &requests, &request_by_statement));
     let (mut reads, mut alias_sites) = if namespace.is_none()
         && !catalog.functions.iter().any(|f| f.direct_eval)
     {
         let scope = checked.semantic.scoping();
         (
-            module_reads(&parsed.program, &parsed.module_record, scope, &constants),
+            module_reads(&parsed.program, &parsed.module_record, scope, Some(&constants)),
             linked_alias_sites(&parsed.program, scope),
         )
     } else {
         (ModuleReads::default(), Vec::new())
     };
     drop(checked);
-    let mut statements = oxc_allocator::Vec::new_in(&builder);
-    if meta {
-        statements.push(binding(&builder, "*import.meta*", None));
-    }
-    if import {
-        statements.push(binding(&builder, "*referrer*", None));
-    }
-    for entry in &parsed.module_record.import_entries {
-        statements.push(binding(&builder, entry.local_name.name.as_str(), None));
-    }
-    let mut default_function = false;
-    for statement in std::mem::replace(
-        &mut parsed.program.body,
-        oxc_allocator::Vec::new_in(&builder),
-    ) {
-        match statement {
-            Statement::ImportDeclaration(_)
-            | Statement::ExportFromDeclaration(_)
-            | Statement::ExportAllDeclaration(_)
-            | Statement::ExportNamedDeclaration(_) => {}
-            Statement::ExportDeclaration(d) => statements.push(d.unbox().declaration.into()),
-            Statement::ExportDefaultDeclaration(d) => match d.unbox().declaration {
-                ExportDefaultDeclarationKind::FunctionDeclaration(mut f) => {
-                    if f.id.is_none() {
-                        f.id = Some(BindingIdentifier::new(SPAN, "default", &builder));
-                        default_function = true;
-                    }
-                    statements.push(Statement::FunctionDeclaration(f));
-                }
-                ExportDefaultDeclarationKind::ClassDeclaration(mut c) => {
-                    if c.id.is_none() {
-                        c.id = Some(BindingIdentifier::new(SPAN, "default", &builder));
-                    }
-                    statements.push(Statement::ClassDeclaration(c));
-                }
-                d => {
-                    let Ok(expression) = Expression::try_from(d) else {
-                        bail!("unsupported module default declaration");
-                    };
-                    statements.push(binding(&builder, "default", Some(expression)));
-                }
-            },
-            s => statements.push(s),
-        }
-    }
+    let (statements, default_function) = module_statements(&builder, &mut parsed.program, &parsed.module_record, meta, import)?;
     let body = FunctionBody::new(
         parsed.program.span,
         std::mem::replace(
@@ -905,109 +1193,8 @@ fn with_module_in<T>(
             let offset = translator.add_identifier_symbol(sym);
             if keyless { json!(name) } else { json!(offset) }
         };
-        let imported_name = |entry: &ImportEntry<'_>| match &entry.import_name {
-            ImportImportName::NamespaceObject => Value::Null,
-            ImportImportName::Default(_) => json!("default"),
-            ImportImportName::Name(n) => json!(n.name.as_str()),
-        };
-        let imports: Vec<_> = record
-            .import_entries
-            .iter()
-            .filter(|e| requests[request_by_statement[&e.statement_span.start]].1 & 16 == 0)
-            .map(|e| {
-                json!([
-                    request_by_statement[&e.statement_span.start],
-                    imported_name(e),
-                    local_key(translator, e.local_name.name.as_str())
-                ])
-            })
-            .collect();
-        let imported: std::collections::HashMap<_, _> = record
-            .import_entries
-            .iter()
-            .filter(|e| requests[request_by_statement[&e.statement_span.start]].1 & 16 == 0)
-            .map(|e| (e.local_name.name.as_str(), e))
-            .collect();
-        let mut local = Vec::new();
-        let mut indirect = Vec::new();
-        for (position, entry) in record.local_export_entries.iter().enumerate() {
-            let export = match &entry.export_name {
-                ExportExportName::Default(_) => "default",
-                ExportExportName::Name(n) => n.name.as_str(),
-                _ => unreachable!("local export name"),
-            };
-            // Default expressions export a snapshot in a synthetic binding, even
-            // when that expression is an imported identifier.
-            let name = match &entry.local_name {
-                ExportLocalName::Name(n) => n.name.as_str(),
-                _ => "default",
-            };
-            if !entry.export_name.is_default() {
-                if let Some(import) = imported.get(name) {
-                    indirect.push(json!([
-                        export,
-                        request_by_statement[&import.statement_span.start],
-                        imported_name(import)
-                    ]));
-                    continue;
-                }
-            }
-            let key = local_key(translator, name);
-            local.push(if reads.exports.get(position) == Some(&true) {
-                json!([export, key, true])
-            } else { json!([export, key]) });
-        }
-        for entry in &record.indirect_export_entries {
-            let export = match &entry.export_name {
-                ExportExportName::Name(n) => n.name.as_str(),
-                ExportExportName::Default(_) => "default",
-                _ => unreachable!("indirect export name"),
-            };
-            let name = match &entry.import_name {
-                ExportImportName::Name(n) => json!(n.name.as_str()),
-                _ => Value::Null,
-            };
-            let request = request_by_statement[&entry.statement_span.start];
-            if requests[request].1 & 16 != 0 {
-                // Oxc normalizes `export { sourceBinding }` to an indirect
-                // export. Source imports instead export their local Module
-                // object binding, never an export of the imported module.
-                let binding = record.import_entries.iter().find(|e| e.statement_span == entry.statement_span)
-                    .ok_or_else(|| anyhow::anyhow!("missing source-phase import binding"))?;
-                local.push(json!([export, local_key(translator, binding.local_name.name.as_str())]));
-            } else {
-                indirect.push(json!([export, request, name]));
-            }
-        }
-        let star: Vec<_> = record
-            .star_export_entries
-            .iter()
-            .map(|e| request_by_statement[&e.statement_span.start])
-            .collect();
-        let mut imports = imports;
-        let mut indirect = indirect;
-        let mut star = star;
-        // Ordinary graphs keep their existing request indices. Only source
-        // imports need a compact evaluation graph; remap it in linear time.
-        if requests.iter().any(|r| r.1 & 16 != 0) {
-            let mut next = 0;
-            let remap: Vec<_> = requests.iter().map(|r| {
-                let index = next;
-                if r.1 & 16 == 0 { next += 1; }
-                index
-            }).collect();
-            for entry in &mut imports { entry[0] = json!(remap[entry[0].as_u64().unwrap() as usize]); }
-            for entry in &mut indirect { entry[1] = json!(remap[entry[1].as_u64().unwrap() as usize]); }
-            for index in &mut star { *index = remap[*index]; }
-        }
-        let sources: Vec<_> = record.import_entries.iter().filter_map(|e| {
-            let request = requests[request_by_statement[&e.statement_span.start]];
-            (request.1 & 16 != 0).then(|| json!([request.0, request.1 & 15, local_key(translator, e.local_name.name.as_str())]))
-        }).collect();
-        let info = json!({"k": key, "r": requests.iter().filter(|r| r.1 & 16 == 0).map(|r| r.0).collect::<Vec<_>>(),
-        "a": requests.iter().filter(|r| r.1 & 16 == 0).map(|r| r.1).collect::<Vec<_>>(), "i": imports, "l": local, "x": indirect, "s": star,
-        "t": tla.0, "d": if default_function { json!(local_key(translator, "default")) } else { json!(false) }, "m": if meta { json!(local_key(translator, "*import.meta*")) } else { json!(false) }, "q": if import { json!(local_key(translator, "*referrer*")) } else { json!(false) }});
-        let info = info.to_string();
+        let (info, sources) = module_info(record, &requests, &request_by_statement, key, &reads.exports,
+            tla.0, default_function, meta, import, |name| local_key(translator, name))?;
         let source_sites = catalog.functions.len() > 1 || !catalog.classes.is_empty();
         let identity = if source_sites {
             jawsm::script_identity(source)
@@ -1150,6 +1337,24 @@ mod tests {
         imports.sort();
         assert_eq!(imports, ["a", "c", "d"]);
         assert_eq!(super::import_names(source).len(), 3);
+    }
+
+    #[test]
+    fn module_names_retain_exact_reads_for_promoted_bodies() {
+        let source = r#"import { item } from "./lib.js";
+            var check = Array.isArray, value = "☃";
+            function use(arg = item) {
+                const inner = (item, value) => item + value;
+                return check(arg) ? value : item;
+            }"#;
+        let names = super::module_names(source, jawsm::script_identity(source));
+        let at = |s| source.find(s).unwrap() as u32;
+        assert_eq!(&*names.stable_reads, &[at("check(arg)"), at("value :")]);
+        assert_eq!(&*names.import_reads, &[at("item)"), at("item;")]);
+        assert_eq!(&*names.aliases, &[(at("check(arg)"), "isArray")]);
+        let dynamic = format!("{source} eval('value = 3');");
+        let names = super::module_names(&dynamic, jawsm::script_identity(&dynamic));
+        assert!(names.stable_reads.is_empty() && names.import_reads.is_empty() && names.aliases.is_empty());
     }
 
     fn run(directory: &std::path::Path, files: &[(&str, &str)]) -> crate::conformance::Outcome {

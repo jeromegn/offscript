@@ -344,6 +344,21 @@ fn literal_unit(segments: &[(usize, &[u8])], offset: i32) -> Option<u16> {
     Some(u16::from_le_bytes(pair))
 }
 
+/// A promoted unit often reuses a literal that the interpreter already
+/// installed. Its bytes are absent from the unit's own data segments.
+/// Confirm the exact canonical address through the normal tracked lookup,
+/// so cached code that packs the byte depends on that address and value.
+fn linked_ascii(module: &WatModule, names: &[(u32, Vec<u8>)], offset: i32) -> Option<u8> {
+    let offset = u32::try_from(offset).ok()?;
+    if module.unit_data_base.is_some_and(|base| offset as usize >= base) {
+        return None; // a private, relocatable address
+    }
+    let at = names.binary_search_by_key(&offset, |(at, _)| *at).ok()?;
+    let bytes = names[at].1.as_slice();
+    let &[unit @ 0..=127, 0] = bytes else { return None };
+    (module.data_offset_of(bytes) == Some(offset as usize)).then_some(unit)
+}
+
 /// Replace sites of up to `MAX_CONSTANTS` literals, prioritizing program
 /// functions and loops, and sites of empty and ASCII character literals by
 /// immutable globals. Where a site's value may be
@@ -352,7 +367,7 @@ fn literal_unit(segments: &[(usize, &[u8])], offset: i32) -> Option<u16> {
 /// concatenation copies without scanning linear memory; elsewhere, and in
 /// separately compiled units (whose tier-0 recipes read pooled values as
 /// `$StaticString`s) or relocatable code, a literal is a `$StaticString`.
-fn pool_literals(module: &mut WatModule, chars: &mut Delimiters) -> Result<()> {
+fn pool_literals(module: &mut WatModule, chars: &mut Delimiters, names: &[(u32, Vec<u8>)]) -> Result<()> {
     let keys = module.function_keys();
     let flat_pooling =
         module.unit_data_base.is_none() && !module.is_frozen("convert_static_string_to_string");
@@ -454,8 +469,12 @@ fn pool_literals(module: &mut WatModule, chars: &mut Delimiters) -> Result<()> {
                 continue;
             }
             _ => {
-                if !flat_pooling && let Some(unit) = units.filter(|v| *v < 128) {
-                    chars.insert(offset, unit as u8);
+                if !flat_pooling && length == 1 {
+                    let ascii = match units {
+                        Some(unit) => (unit < 128).then_some(unit as u8),
+                        None => linked_ascii(module, names, offset),
+                    };
+                    if let Some(unit) = ascii { chars.insert(offset, unit); }
                 }
                 slots += 1;
                 None
@@ -505,10 +524,10 @@ fn pool_literals(module: &mut WatModule, chars: &mut Delimiters) -> Result<()> {
 }
 
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
-    install_recording(module, &mut Delimiters::new())
+    install_recording(module, &mut Delimiters::new(), &[])
 }
 
-pub(crate) fn install_recording(module: &mut WatModule, chars: &mut Delimiters) -> Result<()> {
+pub(crate) fn install_recording(module: &mut WatModule, chars: &mut Delimiters, names: &[(u32, Vec<u8>)]) -> Result<()> {
     ensure!(
         matches!(module.get_type_by_name("$StaticString"),Some(T::Struct(fields)) if fields.len()==2 && fields.iter().all(|f|f.ty==T::I32&&!f.mutable)),
         "string pooling requires immutable StaticString fields"
@@ -527,7 +546,7 @@ pub(crate) fn install_recording(module: &mut WatModule, chars: &mut Delimiters) 
             ],
         "static string constructor changed"
     );
-    pool_literals(module, chars)?;
+    pool_literals(module, chars, names)?;
     memory_kind(module);
     // Character primitives are views into one dedicated, bounded backing.
     // Its units are initialized once and never written again; no view owns
@@ -721,6 +740,36 @@ fn memory_kind(module: &mut WatModule) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn linked_delimiters_require_a_tracked_canonical_ascii_literal() {
+        use super::{Delimiters, W, WatFunction, WatModule, pool_literals};
+        let mut module = WatModule::default();
+        module.unit_data_base = Some(128);
+        let names = vec![
+            (32, vec![b':', 0]),
+            (36, vec![b'>', 0]),
+            (40, vec![0, 1]),       // wider than ASCII
+            (44, vec![b'!', 0]),    // stale address
+            (128, vec![b'?', 0]),   // overlaps a private relocation
+        ];
+        let mut canonical = tarnik_ast::DataOffsets::default();
+        for (at, bytes) in &names {
+            canonical.insert(bytes.clone(), if *at == 44 { 48 } else { *at as usize });
+        }
+        module.shared_data_offsets.push(canonical.into());
+        let lookups = module.track_data_lookups();
+        let mut body = WatFunction::new("join");
+        for at in [32, 36, 40, 44, 52, 128] {
+            body.add_instructions(vec![W::I32Const(at), W::I32Const(1), W::call("$new_static_string"), W::Drop]);
+        }
+        module.add_function(body);
+        let mut chars = Delimiters::new();
+        pool_literals(&mut module, &mut chars, &names).unwrap();
+        assert_eq!(chars, Delimiters::from([(32, b':'), (36, b'>')]));
+        assert!(lookups.borrow().contains(&32) && lookups.borrow().contains(&36));
+        assert!(!lookups.borrow().contains(&128));
+    }
+
     #[test]
     fn short_join_prefixes_get_priority_outside_the_init_graph() {
         use super::{PROGRAM_LOOP_WEIGHT, W, count_slice};

@@ -8,6 +8,119 @@ use std::sync::{
 type Native = dyn Fn(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module> + Send + Sync;
 type Completion = (TierUpTicket, Result<CompiledTierUp>);
 
+#[derive(Clone)]
+struct Destination {
+    ticket: TierUpTicket,
+    done: mpsc::SyncSender<Completion>,
+    ready: Arc<AtomicBool>,
+}
+
+impl Destination {
+    fn send(&self, result: Result<CompiledTierUp>) {
+        // Admission reserves one slot in this Store's channel per ticket.
+        if self.done.send((self.ticket, result)).is_ok() {
+            self.ready.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Coalesce concurrent exact module probes, including cold misses. A follower
+/// gives the owner its completion slot and drops its source and name pins.
+/// Never wait inside Rayon: a native compile can need the same worker for
+/// nested parallel work. Overflow simply takes the ordinary compiler path.
+struct Flight {
+    owner: TierUpTicket,
+    engine: wasmtime::Engine,
+    record: String,
+    followers: Vec<Destination>,
+}
+
+static FLIGHTS: std::sync::Mutex<Vec<Flight>> = std::sync::Mutex::new(Vec::new());
+const MAX_FLIGHTS: usize = 64;
+const MAX_FOLLOWERS: usize = 64;
+
+#[derive(PartialEq, Eq)]
+enum Admission { Independent, Owner, Follower }
+
+fn admit(engine: &wasmtime::Engine, record: String, dest: &Destination) -> Admission {
+    let mut flights = FLIGHTS.lock().unwrap();
+    if let Some(flight) = flights.iter_mut().find(|f| {
+        f.record == record && wasmtime::Engine::same(&f.engine, engine)
+    }) {
+        if flight.followers.len() == MAX_FOLLOWERS { return Admission::Independent; }
+        flight.followers.push(dest.clone());
+        return Admission::Follower;
+    }
+    if flights.len() == MAX_FLIGHTS { return Admission::Independent; }
+    flights.push(Flight { owner: dest.ticket, engine: engine.clone(), record, followers: Vec::new() });
+    Admission::Owner
+}
+
+fn publish(owner: TierUpTicket, result: &Result<CompiledTierUp>) {
+    let flight = {
+        let mut flights = FLIGHTS.lock().unwrap();
+        let at = flights.iter().position(|f| f.owner == owner).unwrap();
+        flights.swap_remove(at)
+    };
+    // No module, Engine or channel is retained after publication. Like a
+    // disk hit, another Store's result must pass local dependency validation.
+    for dest in flight.followers {
+        dest.send(match result {
+            Ok(hit) => Ok(CompiledTierUp {
+                ticket: dest.ticket,
+                unit: hit.unit.clone(),
+                module: hit.module.clone(),
+                cached: true,
+            }),
+            Err(error) => Err(anyhow::anyhow!("{error:#}")),
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn module_flights_share_only_same_engine_and_release_waiters() {
+    let destination = |serial| {
+        let (done, rx) = mpsc::sync_channel(1);
+        (Destination {
+            ticket: TierUpTicket { store: u64::MAX, serial },
+            done, ready: Arc::new(AtomicBool::new(false)),
+        }, rx)
+    };
+    let engine = crate::units::testing::engine();
+    let other = wasmtime::Engine::default();
+    let (owner, _) = destination(1);
+    let (second, _) = destination(2);
+    let (peer, rx) = destination(3);
+    let record = "module-flight-test";
+    assert!(admit(engine, record.into(), &owner) == Admission::Owner);
+    assert!(admit(&other, record.into(), &second) == Admission::Owner);
+    assert!(admit(engine, record.into(), &peer) == Admission::Follower);
+    publish(second.ticket, &Err(anyhow::anyhow!("independent failure")));
+    assert!(!peer.ready.load(Ordering::Acquire));
+    let unit = Arc::new(ScriptUnit {
+        cache_ownership: None, position_independent: true, wasm: vec![], data: vec![],
+        names: vec![], data_start: 0, table_length: 0, names_digest: [0; 32], dependencies: vec![],
+    });
+    let module = wasmtime::Module::new(engine, b"\0asm\x01\0\0\0").unwrap();
+    publish(owner.ticket, &Ok(CompiledTierUp {
+        ticket: owner.ticket, unit: unit.clone(), module: module.clone(), cached: false,
+    }));
+    assert!(peer.ready.load(Ordering::Acquire));
+    let (ticket, result) = rx.try_recv().unwrap();
+    let hit = result.unwrap();
+    assert_eq!(ticket, peer.ticket);
+    assert_eq!(hit.ticket, peer.ticket);
+    assert!(hit.cached && Arc::ptr_eq(&hit.unit, &unit) && wasmtime::Module::same(&hit.module, &module));
+    drop(hit);
+    assert_eq!(Arc::strong_count(&unit), 1);
+    // A compiler failure also removes the flight and completes each ticket.
+    assert!(admit(engine, record.into(), &owner) == Admission::Owner);
+    assert!(admit(engine, record.into(), &peer) == Admission::Follower);
+    publish(owner.ticket, &Err(anyhow::anyhow!("failed")));
+    assert!(rx.try_recv().unwrap().1.is_err());
+}
+
 pub(super) struct Workers {
     engine: wasmtime::Engine,
     native: Arc<Native>,
@@ -16,7 +129,7 @@ pub(super) struct Workers {
     pool: Option<Pool>,
     pub(super) reclaim: Option<fn() -> bool>,
     #[cfg(feature = "http")]
-    pub(super) http_heat: Option<Box<[u32]>>,
+    pub(super) http_heat: Option<(u64, Box<[u32]>)>,
     // Linking may partially modify the live realm before a trap. Unlike
     // compilation failures, installation errors require discarding it.
     install_failed: bool,
@@ -240,6 +353,13 @@ fn dispatch_to<T: crate::embedding::Host>(
     workers: &mut Workers,
     finish: bool,
 ) -> Result<()> {
+    // While sampling the first HTTP request, leave demand work open so
+    // the boundary can group active siblings with the functions already hot.
+    // Explicit drains must always be able to make progress.
+    #[cfg(feature = "http")]
+    if !finish && workers.http_heat.is_some() {
+        return Ok(());
+    }
     if workers
         .pool
         .as_ref()
@@ -268,8 +388,7 @@ fn dispatch_to<T: crate::embedding::Host>(
     let pool = workers.pool.as_mut().unwrap();
     // Snapshot only available slots; leave other namespaces coalescible.
     for mut request in take_requests(store, workers.threads - pool.outstanding, finish)? {
-        let done = pool.done.clone();
-        let ready = pool.ready.clone();
+        let dest = Destination { ticket: request.ticket(), done: pool.done.clone(), ready: pool.ready.clone() };
         let engine = workers.engine.clone();
         let native = workers.native.clone();
         // The CLI's preparation reserve belongs to another thread. Release
@@ -280,15 +399,19 @@ fn dispatch_to<T: crate::embedding::Host>(
         // At most `threads` jobs can be queued/running/completed. Rayon's own
         // queue cannot accumulate requests beyond this admission bound.
         pool.compiler.spawn(move || {
-            let ticket = request.ticket();
+            let mut admission = Admission::Independent;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                request.compile_on_worker(&engine, reclaim, |engine, wasm, full| native(engine, wasm, full))
+                if let Some(record) = request.prepare_worker_cache(&engine) {
+                    admission = admit(&engine, record, &dest);
+                    if admission == Admission::Follower { return None; }
+                }
+                Some(request.compile_on_worker(&engine, reclaim, |engine, wasm, full| native(engine, wasm, full)))
             }))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("tier-up worker panicked")));
+            .unwrap_or_else(|_| Some(Err(anyhow::anyhow!("tier-up worker panicked"))));
             drop(request);
-            if done.send((ticket, result)).is_ok() {
-                ready.store(true, Ordering::Release);
-            }
+            let Some(result) = result else { return };
+            if admission == Admission::Owner { publish(dest.ticket, &result); }
+            dest.send(result);
         });
     }
     Ok(())

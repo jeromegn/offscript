@@ -1527,7 +1527,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         end", get(5), rd(5), get(1), get(3), rd(5)));
     // Suspension snapshots only this invocation. Promotion affects new calls;
     // no saved callback enters the function's mutable lazy/tier entry.
-    handlers.push("local.get $frame ref.as_non_null local.get $pc i32.const 1 i32.add local.get $base local.get $scope local.get $function_scope local.get $handler local.get $handler_slot i32.const 5 call $fs_tier0_save ref.null any return".into());
+    // Publish exactly the module's initialized Scope before the loader
+    // links imports. Ordinary generators never write the handoff slot.
+    let module_scope = if module.globals.contains_key("$fs_module_environment") {
+        format!("local.get $record i32.load offset=20 i32.const {} i32.and if local.get $scope call $fs_module_environment end", super::MODULE_ROOT)
+    } else { String::new() };
+    handlers.push(format!("{module_scope} local.get $frame ref.as_non_null local.get $pc i32.const 1 i32.add local.get $base local.get $scope local.get $function_scope local.get $handler local.get $handler_slot i32.const 5 call $fs_tier0_save ref.null any return"));
     handlers.push("local.get $frame ref.as_non_null local.get $pc i32.const 2 i32.add local.get $base local.get $scope local.get $function_scope local.get $handler local.get $handler_slot local.get $pc i32.load8_u offset=1 call $fs_tier0_save local.get $acc return".into());
     handlers.push(format!("local.get $frame struct.get $fs_tier0_frame $resume_kind local.set $count
         local.get $frame i32.const 0 struct.set $fs_tier0_frame $resume_kind

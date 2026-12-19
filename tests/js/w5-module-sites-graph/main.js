@@ -30,6 +30,20 @@ for (let i = 0; i < 3000; i++) {
 }
 log("live " + live + " " + readCounter() + " " + readLabel() + " " + lib.label);
 
+// Reparsed bodies have their own reference IDs. Keep a multibyte literal
+// before the module reads and shadow both bindings in the nested closure.
+var fixedNumber = 13, arrayCheck = Array.isArray;
+function checkScope(i) {
+  const shadow = (counter, fixedNumber) => counter + fixedNumber;
+  const list = ["☃", counter, fixedNumber, shadow(i, i)];
+  return arrayCheck(list) && list[1] === lib.counter && list[2] === 13 && list[3] === i * 2;
+}
+for (let i = 0; i < 100; i++) {
+  bump(1);
+  if (!checkScope(i)) throw new Error("shadowed module read");
+}
+bump(-100);
+
 // Re-exports, a renamed one and a class through two paths.
 let viaMid = 0;
 for (let i = 0; i < 2000; i++) viaMid += plus(i, 1) + renamed(i) + area(new Shape(i & 3)) + new Again(1).side;

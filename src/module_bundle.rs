@@ -914,7 +914,7 @@ impl crate::http::tiered_modules::Modules {
         ensure!(!modules.is_empty(), "empty HTTP module graph");
         prepare_http_entry(&mut modules, &mut table, &needs)?;
         Self::new(
-            modules[0].key.clone(), modules.into_iter().map(|m| (m.key, m.source)), table, base, needs.meta,
+            modules[0].key.clone(), modules.into_iter().map(|m| (m.key, m.source)), table, base, needs.meta, !needs.import,
         )
     }
 }

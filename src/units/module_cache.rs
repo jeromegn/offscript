@@ -32,7 +32,7 @@ pub(crate) fn trace() -> bool {
 }
 
 /// The content key of a module unit.
-#[cfg(test)]
+#[cfg(any(test, feature = "http"))]
 pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate::JavascriptOptions, source: &str, lazy: Option<&crate::lazy::LazyOptions>) -> Option<[u8; 32]> {
     digest_with_source_hash(engine, variant, options, source, crate::param_feedback::source_hash(source), lazy)
 }
@@ -189,7 +189,13 @@ pub(crate) fn load(engine: &wasmtime::Engine, digest: &[u8; 32], source: &str) -
         Unit::Eager(crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?)
     };
     if !unit.script().position_independent { return None; }
-    let module = super::map_native(engine, &files, &native)?;
+    let module = if unit.lazy().is_some() && let Some(entry) = super::script_record::read(wasm).ok()? {
+        // A fixed entry has no application code. All modules use the same
+        // template, with the root and policy supplied by each instance.
+        super::script_record::lookup(engine, &wasm[..entry.code_end], true, false).ok()??
+    } else {
+        super::map_native(engine, &files, &native)?
+    };
     Some((unit, module))
 }
 
@@ -219,8 +225,14 @@ impl std::error::Error for ModuleCacheWriteError {
 pub(crate) fn store(digest: &[u8; 32], unit: &Unit, module: &wasmtime::Module, fill: bool) -> Result<()> {
     let files = FileStore::open().context("module cache directory unavailable").map_err(ModuleCacheWriteError)?;
     let (record, native) = names(digest).context("module cache key unavailable")?;
-    let code = module.serialize().map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    ensure!(code.len() as u64 <= super::NATIVE_LIMIT, "module native cache entry exceeds limit");
+    // The runtime already caches the template by its code bytes. Repeating
+    // it under each source digest would also map one copy per import on restart.
+    let shared = unit.lazy().map(|lazy| lazy.uses_shared_entry()).transpose()?.unwrap_or(false);
+    let code = if shared { None } else {
+        let code = module.serialize().map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        ensure!(code.len() as u64 <= super::NATIVE_LIMIT, "module native cache entry exceeds limit");
+        Some(code)
+    };
     let metadata = match unit {
         Unit::Eager(unit) => unit.link_metadata(),
         Unit::Lazy(unit) => unit.link_metadata(),
@@ -228,10 +240,10 @@ pub(crate) fn store(digest: &[u8; 32], unit: &Unit, module: &wasmtime::Module, f
     let encoded = encode(digest, &metadata, &unit.script().wasm);
     ensure!(encoded.len() as u64 <= RECORD_LIMIT, "module link record exceeds cache limit");
     if fill {
-        ensure!(code.len() as u64 + encoded.len() as u64 <= crate::runtime_cache::UNIT_BYTES,
+        ensure!(code.as_ref().map_or(0, Vec::len) as u64 + encoded.len() as u64 <= crate::runtime_cache::UNIT_BYTES,
             "module pair exceeds the unit cache budget");
     }
-    files.write(&native, &code).map_err(ModuleCacheWriteError)?;
+    if let Some(code) = code { files.write(&native, &code).map_err(ModuleCacheWriteError)?; }
     Ok(files.write(&record, &encoded).map_err(ModuleCacheWriteError)?)
 }
 
@@ -252,7 +264,13 @@ pub(crate) fn require_eager(digest: &[u8; 32]) -> Result<()> {
     files.write(&name, digest)
 }
 
-/// Probe the committed record and its code without decoding either.
+#[cfg(test)]
+pub(crate) fn record_exists(files: &FileStore, digest: &[u8; 32]) -> bool {
+    names(digest).is_some_and(|(record, _)| files.open_file(&record, RECORD_LIMIT).is_some())
+}
+
+/// Probe an eager record and its native code without decoding either.
+/// Lazy records may instead share a runtime entry template.
 pub(crate) fn present(files: &FileStore, digest: &[u8; 32]) -> bool {
     names(digest).is_some_and(|(record, native)| {
         files.open_file(&record, RECORD_LIMIT).is_some()

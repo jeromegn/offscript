@@ -95,6 +95,9 @@ impl TieredApplication {
             runtime.exports().any(|e| e.name() == "offscript.http.dispatch"),
             "linked runtime lacks HTTP dispatch"
         );
+        if let TieredEntry::Modules(modules) = &entry {
+            modules.prepare_startup(&engine, &lazy);
+        }
         crate::preparation_memory::release();
         Ok(Some(Self { runtime, shell, lazy: Arc::new(lazy), entry, intl_parts }))
     }

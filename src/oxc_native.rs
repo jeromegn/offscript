@@ -229,6 +229,7 @@ pub(crate) fn translate(
     insertion: Option<(u32, u32)>,
     undefined_constant: bool,
     module: bool,
+    module_names: Option<&crate::oxc_module::ModuleNames>,
     outer_names: impl FnOnce() -> Option<OuterNames>,
 ) -> Result<Option<String>> {
     with_function(
@@ -285,6 +286,10 @@ pub(crate) fn translate(
             // Call sites are offsets from the root's start (docs/error-stack.md).
             translator.oxc_pending_anchor = catalog.functions.get(root).map(|function| function.start.byte);
             let previous_module = std::mem::replace(&mut translator.module_code, module);
+            if let Some(names) = module_names {
+                debug_assert!(translator.module_reads.is_empty());
+                names.prepare_body(translator, native, function.candidate.start..function.candidate.end, source.prefix_units);
+            }
             let name = translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
@@ -307,6 +312,8 @@ pub(crate) fn translate(
             );
             translator.oxc_class_self = previous_class_self;
             translator.module_code = previous_module;
+            // Reference IDs restart at zero for the next wrapper in the batch.
+            if module_names.is_some() { translator.module_reads.clear(); }
             if matches!(
                 function.candidate.kind,
                 jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor

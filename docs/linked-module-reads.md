@@ -38,6 +38,19 @@ A successful import read can fill the value cache only with this proof.
 Mutable exports, synthetic bindings and unmarked module records keep live
 reads. Mutating the fields of an exported object still affects every reader.
 
+## Promoted functions
+
+Reparsing a function in isolation gives its references new OXC IDs. The
+compiler matches identifier byte offsets against the original module, so
+a nested parameter can shadow a cached binding. It only does this when the
+wrapper preserves the original body bytes at the expected offset. The same
+mapping carries hints for aliases such as `const check = Array.isArray`.
+The generated call still checks the current callee.
+
+The 64-entry source cache keeps at most 8,192 read offsets and 512 alias
+sites per module. Larger read sets fall back to the existing name analysis.
+The cache holds no JavaScript values.
+
 ## Private counters
 
 An eager linked module can keep a private uninitialized var in an f64 global

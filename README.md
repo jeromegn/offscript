@@ -172,8 +172,10 @@ offscript serve hello.ts --listen 127.0.0.1:8000 --workers 4
 ```
 
 `serve` runs in user space. Eligible source starts in the Tier 0 interpreter
-against the shared HTTP runtime. Workers use request activity to compile
-functions in the background and install them without restarting the app.
+against the shared HTTP runtime. Workers group hot functions by module,
+compile them in the background and install them without restarting the app.
+They can reuse matching code across workers and restarts. Each worker
+keeps its own JavaScript state.
 Type checking, module loading and native-only code still take startup time.
 No training run, kernel module or separate build command is required.
 

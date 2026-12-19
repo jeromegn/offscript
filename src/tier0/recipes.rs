@@ -177,6 +177,8 @@ const ROOT_STRING: u8 = 24;
 const NEW_ARGS: u8 = 25;
 const SET_ARGS: u8 = 26;
 const I31_SIGNED: u8 = 27;
+// Reserve an unused opcode, keeping every typed call/global index stable.
+const MODULE_REGISTER: u8 = 28;
 const CALL: u8 = 32;
 
 fn operand_bytes(op: u8) -> usize {
@@ -184,6 +186,7 @@ fn operand_bytes(op: u8) -> usize {
         1..=4 | 7 | 8 | 12..=14 | 19 | STORE_GLOBAL | ROOT_STRING => 4,
         15 => 8,
         REGEXP => 16,
+        MODULE_REGISTER => 20,
         _ => 0,
     }
 }
@@ -1203,8 +1206,33 @@ fn install_script_bindings(module: &mut WatModule) {
     }
 }
 
+/// One shared implementation for the strict module generator passed to
+/// __es.module_register. Its private receiver holds the relocated bytecode
+/// address. The module itself always observes undefined as its receiver.
+fn install_module_entry(module: &mut WatModule) {
+    crate::ecmascript::raw(module, "fs_tier0_module_entry",
+        &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)],
+        Some(T::Anyref), &[],
+        "local.get $this call $fs_tier0_recipe_int local.get $scope ref.null any
+         local.get $arguments i32.const -1 ref.null any call $fs_tier0_run");
+    crate::ecmascript::raw(module, "fs_tier0_module_register",
+        &[("$pc", T::I32)], Some(T::Anyref), &[("$receiver", T::Anyref)],
+        "global.get $global_scope ref.as_non_null local.get $pc i32.load offset=5 call $get_variable
+         local.tee $receiver local.get $pc i32.load offset=9 call $fs_get_call_property
+         local.get $receiver local.get $pc i32.load offset=13 local.get $pc i32.load offset=17 call $new_static_string");
+    // Keep ref.func structured for the shared runtime's table lowering.
+    module.get_function_mut("fs_tier0_module_register").unwrap().add_instructions(vec![
+        W::global_get("$global_scope"), W::ref_cast(T::r#ref("$Scope")), W::ref_func("$fs_tier0_module_entry"),
+        W::Identifier(crate::allocator::flat_body("local.get $pc i32.load offset=1 call $fs_tier0_recipe_box")),
+        W::call("$new_function"), W::i32_const(1), W::call("$fs_function_with_strict"),
+        W::i32_const(0), W::call("$fs_function_with_length"), W::call("$fs_generator_function"),
+        W::call("$create_arguments_2"), W::ref_null_any(), W::call("$call_function"),
+    ]);
+}
+
 pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {
     install_script_bindings(module);
+    install_module_entry(module);
     if function_tables {
         // new_function's code parameter becomes i32 in table lowering. This
         // private bridge supplies exactly that lowered ABI; source-created
@@ -1400,6 +1428,8 @@ fn install_loop(module: &mut WatModule) {
     handlers.push(format!("{pop} call $fs_tier0_recipe_int local.set $index {top} {top} table.get $fs_tier0_registers local.get $index array.new $JSArgs table.set $fs_tier0_registers"));
     handlers.push(format!("local.get $sp i32.const 3 i32.sub local.tee $sp table.get $fs_tier0_registers ref.cast (ref $JSArgs) local.get $sp i32.const 1 i32.add table.get $fs_tier0_registers call $fs_tier0_recipe_int local.get $sp i32.const 2 i32.add table.get $fs_tier0_registers array.set $JSArgs"));
     handlers.push(format!("{top} {top} table.get $fs_tier0_registers ref.cast (ref i31) i31.get_s call $fs_tier0_recipe_box table.set $fs_tier0_registers"));
+    assert_eq!(handlers.len(), MODULE_REGISTER as usize);
+    handlers.push(format!("local.get $pc call $fs_tier0_module_register local.set $value {push}"));
     handlers.resize(CALL as usize, "unreachable".into());
     for (name, signature) in CALLS.iter().zip(signatures) {
         let Some((params, results)) = signature else {
@@ -1510,6 +1540,14 @@ impl Direct {
         let operand = start + TEMPLATE.1;
         code[operand..operand + 4].copy_from_slice(&site.to_le_bytes());
         operand
+    }
+    pub fn module_register(&mut self, root: u32, es: u32, register: u32, info: u32, length: u32) {
+        self.code.push(MODULE_REGISTER);
+        for address in [root, es, register, info] {
+            self.relocations.push(self.code.len());
+            self.code.extend(address.to_le_bytes());
+        }
+        self.code.extend(length.to_le_bytes());
     }
     pub fn encoded_len(&self) -> usize { self.code.len() + 1 }
     fn word(&mut self, op: u8, value: u32) { self.code.push(op); self.code.extend(value.to_le_bytes()); }

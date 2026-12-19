@@ -1571,6 +1571,7 @@ struct LazyUnit<'a> {
 /// (`lookups::place_read_sites`), which the caller places after its data.
 fn unit_passes(
     chars: &mut crate::constant_strings::Delimiters,
+    linked_names: &[(u32, Vec<u8>)],
     translator: &mut WasmTranslator,
     options: crate::JavascriptOptions,
     arities: &crate::numeric_locals::RuntimeArities,
@@ -1710,7 +1711,7 @@ fn unit_passes(
         time("constant numbers", || crate::constant_numbers::pool(&mut module))?;
     }
     if options.optimize_strings {
-        time("constant strings", || crate::constant_strings::install_recording(&mut module, chars))?;
+        time("constant strings", || crate::constant_strings::install_recording(&mut module, chars, linked_names))?;
         time("string lengths", || crate::string_lengths::install(&mut module))?;
     }
     if options.optimize_lookups {
@@ -1871,7 +1872,7 @@ fn finish_unit(
     } else {
         let _passes = crate::timings::phase("passes");
         let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false, true));
-        unit_passes(&mut chars, &mut translator, options, runtime.arities()?, &lazy_bindings, setup, false)?
+        unit_passes(&mut chars, &[], &mut translator, options, runtime.arities()?, &lazy_bindings, setup, false)?
     };
     let layout = crate::layout::active() && lazy.is_none();
     if layout {
@@ -4244,6 +4245,19 @@ impl Runtime {
             return Err(DynamicError::Unsupported("oxc eval rejected syntax or caller context".into()));
         }
         if request.kind == DynamicKind::Module {
+            if request.parameters.is_empty() && relocatable
+                && let Some(policy) = lazy.filter(|policy| policy.tier_threshold.is_some_and(|t| t != 0))
+            {
+                match compile_direct_source(self, request, policy, track, relocatable, &request.body, None) {
+                    Ok(Some(unit)) => return Ok(unit),
+                    Err(error) if error.is::<crate::oxc_module::Syntax>() =>
+                        return Err(DynamicError::Syntax(error.to_string())),
+                    // Unsupported bytecode or a failed speculative setup
+                    // must leave diagnostics and lowering to the native path.
+                    Err(error) if crate::lazy::stats() => eprintln!("offscript-module-entry: native fallback {error:#}"),
+                    _ => {}
+                }
+            }
             let text = Text { parsed: &request.body, shown: None };
             let lazy = lazy.filter(|policy| policy.tier_threshold != Some(0));
             return crate::oxc_module::with_module(&request.body, &request.parameters, lazy, |emit, fingerprints| {
@@ -4354,8 +4368,12 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let (data_start, table_length) = if relocatable { runtime.independent_layout() }
         else { (request.data_start, request.table_length) };
     let request_names = if relocatable { &[][..] } else { request.names.as_slice() };
-    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare_code(source, crate::web_global::legacy_timers(runtime.variant, runtime.options),
-        request.kind == DynamicKind::DirectEval))?;
+    let module_entry = request.kind == DynamicKind::Module;
+    let prepared = time("tier0 direct preparation", || {
+        let legacy_timers = crate::web_global::legacy_timers(runtime.variant, runtime.options);
+        if module_entry { crate::oxc_module::prepare_tier0(source, legacy_timers) }
+        else { crate::tier0::direct::prepare_code(source, legacy_timers, request.kind == DynamicKind::DirectEval) }
+    })?;
     let Some(prepared) = prepared else { return Ok(None) };
     let eval_code = match request.kind {
         DynamicKind::Eval => crate::tier0::direct::EvalCode::Indirect,
@@ -4366,7 +4384,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     // registry entry (a dropped hold would keep its text for the process).
     if !crate::tier0::direct::eval_eligible(&prepared, eval_code) { return Ok(None); }
     let reclaimable = reclaimable_kind(request) && !relocatable;
-    let suspends = crate::tier0::direct::may_suspend(&prepared);
+    let suspends = module_entry || crate::tier0::direct::may_suspend(&prepared);
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
     // runtime names shared, without cloning the native compiler's whole view.
@@ -4401,14 +4419,22 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
         crate::script_sources::register_identified(source_identity, source);
         Ok((emitted, crate::script_sources::retain(source_identity).context("direct source text")?))
     });
+    // A rejected or failed speculative translation has no owner. Releasing
+    // its holds here also covers packing/link-record errors below.
+    let mut sources = crate::script_sources::ProgramSources(sources);
     let (emitted, script) = prepared?;
-    let Some(mut emitted) = emitted else {
-        // Nothing will own the text this preparation registered.
-        drop(script);
-        sources.into_iter().for_each(crate::script_sources::HeldScript::release);
-        return Ok(None);
-    };
+    let Some(mut emitted) = emitted else { return Ok(None); };
     let identity = lazy_identity(runtime.variant, &[source], runtime.options, policy);
+    // A script, a native-root lazy module, and an interpreted module may
+    // have identical source bytes but different declaration/descriptor IDs.
+    let identity = if module_entry {
+        use sha2::Digest;
+        let mut digest = sha2::Sha256::new();
+        digest.update(b"offscript tier0 module descriptors v1");
+        digest.update(crate::dynamic::script_compiler_policy());
+        digest.update(identity.bytes());
+        LazyIdentity(digest.finalize().into())
+    } else { identity };
     let batches = crate::lazy::preparation_batches(&mut emitted.functions, &emitted.contexts, policy, &[source]);
     if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
         eprintln!("allocation-program: functions len={} cap={} element={}; free len={} cap={} element={}; batches len={} cap={} members-cap={}",
@@ -4421,7 +4447,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     emitted.free.shrink_to_fit();
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
-        scripts: vec![crate::lazy::ProgramScript { module: false, text: script, identity: source_identity,
+        scripts: vec![crate::lazy::ProgramScript { module: module_entry, text: script, identity: source_identity,
             undefined_constant: emitted.undefined_constant, nested: emitted.global_names }],
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(emitted.functions, emitted.free, batches)),
         contexts: emitted.contexts.into_iter().collect(), coalesced: false, tiered: true,
@@ -4447,8 +4473,9 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
             Some(request_names[at].clone())
         }).collect()
     }).unwrap_or_default();
+    let sources = std::mem::take(&mut sources.0);
     Ok(Some(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources },
-        dependencies, lazy_program: Some(program), lazy_sites, eval_root: (request.kind != DynamicKind::Script).then_some(emitted.root),
+        dependencies, lazy_program: Some(program), lazy_sites, eval_root: (!matches!(request.kind, DynamicKind::Script | DynamicKind::Module)).then_some(emitted.root),
         reclaimable, suspends }))
 }
 
@@ -4735,7 +4762,7 @@ fn compile_dynamic_unit(
     // the releasable eval entry. Only classic scripts use early script roots.
     let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true, request.kind == DynamicKind::Script));
     let mut chars = crate::constant_strings::Delimiters::new();
-    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut chars, &mut translator, options, runtime.arities()?, &bindings, setup, true)?;
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut chars, &request.names, &mut translator, options, runtime.arities()?, &bindings, setup, true)?;
     if layout {
         let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
         let unit_types = module.types.iter().flat_map(type_names).filter(|name| !runtime_types.contains(name.as_str())).collect();
@@ -5266,6 +5293,9 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     // complete (every free name spelled), from linked names alone (as before
     // the runtime's names were consulted), partial, none (no free-name table).
     let mut resolution = [0usize; 4];
+    let module_names = (runtime.options.optimize_lookups && program.scripts.iter().all(|script| script.module)).then(|| {
+        program.scripts.iter().map(|script| crate::oxc_module::module_names(&script.text, script.identity)).collect::<Vec<_>>()
+    });
     let parsing = crate::timings::phase("lazy parse and lower");
     for id in ids.iter() {
         let function = program.function(id as usize).context("lazy function")?;
@@ -5372,6 +5402,11 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 translator.object_intrinsic_sites.sort_unstable();
             }
             let outer_names = || spelled;
+            // Prefixes are expressed in UTF-16 for source locations. Only use
+            // them as byte offsets when the original body actually starts
+            // there, including after rewriting computed method headers.
+            let reads = module_names.as_ref().map(|names| names[function.candidate.script as usize].as_ref())
+                .filter(|_| wrapped.get(prefix as usize..).is_some_and(|body| body.starts_with(text)));
             let wat = crate::oxc_native::translate(
                 &mut translator,
                 jawsm::lazy::LazySource {
@@ -5380,7 +5415,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 },
                 &function, environment, frame.shown.and_then(|(_, at, length)|
                     (start_unit < at).then(|| (prefix + at - start_unit, length))),
-                script.undefined_constant, script.module, outer_names,
+                script.undefined_constant, script.module, reads, outer_names,
             )?.with_context(|| format!("oxc deferred function {id} (bytes {}..{}, preparation={preparation:?}) is unsupported",
                 function.candidate.start, function.candidate.end))?;
             let table = program.free(id).iter()
@@ -5431,19 +5466,17 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer, tier0_owners: BTreeMap::new() };
     let mut chars = crate::constant_strings::Delimiters::new();
-    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut chars, &mut translator, runtime.options, runtime.arities()?, &lazy, None, false))?;
+    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut chars, &request.names, &mut translator, runtime.options, runtime.arities()?, &lazy, None, false))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let sites_end = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
-    let module_batch = program.scripts.iter().all(|script| script.module);
-    module.data_offset = if module_batch && runtime.options.optimize_lookups {
+    module.data_offset = if let Some(module_names) = module_names {
         // These cells cache a Scope position. The helper still follows
         // ModuleImport through fs_scope_read and honors TDZ/write flags.
         // The module's never-written bindings and imports, by this unit's
         // keys: only names the batch already holds can be read by it.
         let (mut constants, mut imports) = (BTreeSet::new(), BTreeSet::new());
-        for script in &program.scripts {
-            let names = crate::oxc_module::module_names(&script.text, script.identity);
+        for names in module_names {
             constants.extend(held_keys(&translator, names.constants.iter()));
             imports.extend(held_keys(&translator, names.imports.iter()));
         }

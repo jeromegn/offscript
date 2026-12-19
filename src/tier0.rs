@@ -428,6 +428,8 @@ pub(crate) const PARAM_FEEDBACK_OPEN: u32 = 1 << 17;
 pub(crate) const HAS_PARAM_FEEDBACK: u32 = 1 << 18;
 pub(crate) const PARAM_FEEDBACK_SECOND: u32 = 1 << 19;
 pub(crate) const HAS_SCRIPT_CALL_FEEDBACK: u32 = 1 << 20;
+// Only an interpreter-owned module entry publishes its generator scope.
+const MODULE_ROOT: u32 = 1 << 21;
 
 /// Certify the first instructions of a fully placed body. Deferred and eager
 /// placement use the same proof. Keep the original bytecode for ordinary entry.

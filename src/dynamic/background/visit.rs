@@ -291,6 +291,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
             bytes: 0,
             opened_at: tier_stats().then(std::time::Instant::now),
             cached: true,
+            cache_rejected: false,
             heat: e.heat,
         });
         queue.manual.as_mut().unwrap().replay.push((

@@ -1,4 +1,4 @@
-//! Source-independent entry code for guarded, data-only classic scripts.
+//! Source-independent entry code for guarded, data-only scripts and modules.
 //! Data, names, source pins and namespace placement stay in the script link record.
 use super::*;
 
@@ -268,11 +268,21 @@ pub(super) fn module(
     let Some(record) = read(wasm)? else {
         return Ok(None);
     };
+    lookup(engine, &wasm[..record.code_end], full, true)
+}
+
+/// Bundle entries may share the same native template. A cache lookup must
+/// never bypass the host's compile hook when that template is missing.
+pub(super) fn lookup(
+    engine: &wasmtime::Engine,
+    code: &[u8],
+    full: bool,
+    compile: bool,
+) -> Result<Option<wasmtime::Module>> {
     // The quick path falls back to the primary compiler when absent. Share
     // its artifact too, rather than compiling identical fixed code twice.
     let full = full || !engine.offscript_has_quick_compiler();
 
-    let code = &wasm[..record.code_end];
     let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(at) = cache.iter().position(|(cached, mode, bytes, _)| {
         *mode == full && wasmtime::Engine::same(cached, engine) && bytes == code
@@ -293,6 +303,7 @@ pub(super) fn module(
     let module = if let Some(module) = mapped {
         module
     } else {
+        if !compile { return Ok(None); }
         crate::runtime::note_compiled(name.as_deref());
         let module = if full {
             wasmtime::Module::new(engine, code).map_err(convert)?

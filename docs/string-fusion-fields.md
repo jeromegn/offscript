@@ -43,8 +43,8 @@ The final backing fits the allocation size of an exact-length string.
 
 ## Delayed assembly
 
-Whole-program compilation can also combine two temporaries around a
-value when each temporary is consumed at most once on each path.
+The compiler can combine two temporaries around a value when each
+temporary is consumed at most once on each path.
 
 ```js
 const end = " /" + key + ".";
@@ -67,6 +67,13 @@ can reserve 64 bytes at the start for a literal or flat ASCII operand.
 A previously eight-byte buffer may
 keep up to 56 extra bytes live. The maximum capacity for this producer
 remains 64 bytes. No new roots or caches are introduced.
+
+In a promoted function, the interpreter may already have installed the
+delimiter in the store. When the unit has no local bytes for that literal,
+the compiler looks up its offset in the store's sorted name table. Packing
+requires exactly one ASCII code unit and a canonical lookup that returns
+the same offset. This lookup records the bytes and address for validation
+on cache reuse. Private relocatable literals use the unit's own bytes.
 
 ## Initial measurements
 

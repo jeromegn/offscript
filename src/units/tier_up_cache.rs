@@ -7,7 +7,9 @@
 //! (`unit_tokens`), the engine's compatibility hash, the variant, options and
 //! environment switches, the program's native digest (every script's text and
 //! every descriptor, including capture-slot layouts), the namespace base, the
-//! batch's sorted function ids and its tier. Tier-up units are position
+//! batch's sorted function ids and its tier. Linked module workers also
+//! require identical call feedback and published scalar-entry proofs, and
+//! use only exact probes (never a script replay index). Tier-up units are position
 //! independent: their data and code-table indices are relocated at linking,
 //! so the store's data/table sizes are not part of the name. The canonical
 //! names the code embeds by offset are recorded with it (dependencies) and
@@ -49,6 +51,7 @@ pub(crate) struct Identity {
     source: (u64, u32),
     files: Option<FileStore>,
     history: Option<TierUpHistory>,
+    module_feedback: Option<[u8; 32]>,
 }
 
 /// A batch the index lists: its function ids (sorted), program batches, and
@@ -154,11 +157,40 @@ impl Identity {
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.
         let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest));
-        Some(Self { stem, source: program.scripts.first()?.identity, files, history })
+        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None })
     }
 
-    fn record_name(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> String {
+    /// The module namespace already binds the exact source, descriptors,
+    /// resolved capture keys and fixed lazy-ID base. Also distinguish the
+    /// call-site feedback used to generate direct calls and the two sets
+    /// of scalar entry points proven available in the requesting Store.
+    pub(crate) fn bind_module_batch(&mut self, request: &crate::lazy::LazyRequest) {
         let mut digest = Sha256::new();
+        digest.update(b"offscript module tier-up v1\0");
+        digest.update(crate::dynamic::script_compiler_policy());
+        digest.update((request.call_feedback.len() as u64).to_le_bytes());
+        for (id, sites) in &request.call_feedback {
+            digest.update(id.to_le_bytes());
+            digest.update((sites.len() as u64).to_le_bytes());
+            for site in sites {
+                digest.update(site.offset.to_le_bytes());
+                digest.update(site.target.to_le_bytes());
+                digest.update([u8::from(site.construct)]);
+            }
+        }
+        for targets in [&request.compiled_call_targets, &request.compiled_construct_targets] {
+            digest.update((targets.len() as u64).to_le_bytes());
+            for target in targets { digest.update(target.to_le_bytes()); }
+        }
+        self.module_feedback = Some(digest.finalize().into());
+    }
+
+    pub(crate) fn record_name(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> String {
+        let mut digest = Sha256::new();
+        if let Some(feedback) = self.module_feedback {
+            digest.update(b"module");
+            digest.update(feedback);
+        }
         digest.update([u8::from(full)]);
         for id in ids { digest.update(id.to_le_bytes()); }
         if param_digest != [0u8; 32] {
@@ -221,6 +253,9 @@ impl Identity {
         // cannot pair one compile's code with another's link metadata.
         if files.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
         if files.write(&self.record_name(&entry.ids, full, param_digest), &record).is_err() { return; }
+        // The module worker knows the exact batch. Publishing a replay
+        // index would serialize writers and invite selection by heat alone.
+        if self.module_feedback.is_some() { return; }
         // Independent workers in this process must publish both index entries.
         // Writers in different processes can still race, costing a later miss.
         static INDEX_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -2194,6 +2194,45 @@ fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str
 }
 
 #[cfg(feature = "http")]
+fn start_traced_http(dir: &Directory, entry: &str, workers: usize, eager: bool)
+    -> (CliServer, String, fs::File, String)
+{
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let log = dir.0.join("server.log");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
+    command.current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+        .env("OFFSCRIPT_TIER_STATS", "1")
+        .env("OFFSCRIPT_TIER_THREADS", "1")
+        .env_remove("OFFSCRIPT_TIER_THRESHOLD")
+        .env_remove("OFFSCRIPT_TIER_CACHE")
+        .env_remove("OFFSCRIPT_LAZY_NATIVE_CACHE")
+        .env_remove("OFFSCRIPT_MODULE_CACHE")
+        .args(["serve", entry, "--listen", "127.0.0.1:0", "--workers"])
+        .arg(workers.to_string())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).unwrap());
+    if eager { command.args(["--link", "whole"]); }
+    let mut server = CliServer(command.spawn().unwrap());
+    let mut stderr = fs::File::open(&log).unwrap();
+    let mut trace = String::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        stderr.read_to_string(&mut trace).unwrap();
+        if let Some((addr, _)) = trace.lines()
+            .find_map(|line| line.strip_prefix("Listening on http://")?.split_once(' '))
+        {
+            assert!(!trace.contains("offscript-tier-http:") && !trace.contains("offscript-tier-up-install:"), "{trace}");
+            return (server, addr.to_owned(), stderr, trace);
+        }
+        assert!(server.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "{entry} failed to start (eager={eager}): {trace}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(feature = "http")]
 #[test]
 fn serve_promotes_live_handler_without_losing_closures_or_pending_requests() {
     use std::io::Read;
@@ -2233,33 +2272,7 @@ fn serve_promotes_live_handler_without_losing_closures_or_pending_requests() {
     "#)).unwrap();
 
     for (entry, eager) in [("app.js", false), ("app.mjs", false), ("app.js", true)] {
-        let log = dir.0.join("server.log");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
-        command.current_dir(&dir.0)
-            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
-            .env("OFFSCRIPT_TIER_STATS", "1")
-            .env_remove("OFFSCRIPT_TIER_THRESHOLD")
-            .args(["serve", entry, "--listen", "127.0.0.1:0", "--workers", "1"])
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(&log).unwrap());
-        if eager { command.args(["--link", "whole"]); }
-        let mut server = CliServer(command.spawn().unwrap());
-        let mut stderr = fs::File::open(&log).unwrap();
-        let mut trace = String::new();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let address = loop {
-            stderr.read_to_string(&mut trace).unwrap();
-            if let Some((addr, _)) = trace.lines()
-                .find_map(|line| line.strip_prefix("Listening on http://")?.split_once(' '))
-            {
-                break addr.to_owned();
-            }
-            assert!(server.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
-                "{entry} failed to start (eager={eager}): {trace}");
-            std::thread::sleep(Duration::from_millis(10));
-        };
-
-        assert!(!trace.contains("offscript-tier-http:") && !trace.contains("offscript-tier-up-install:"), "{trace}");
+        let (_server, address, mut stderr, mut trace) = start_traced_http(&dir, entry, 1, eager);
         let held = http_send(&address, "POST", "/hold", "");
         let request = |method| http_receive(http_send(&address, method, "/counter", ""));
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -2303,6 +2316,93 @@ fn serve_promotes_live_handler_without_losing_closures_or_pending_requests() {
         let expected = format!("{}:{}:true", calls + 1, 40 + calls + 7);
         assert_eq!(request("PUT"), format!("HTTP/1.1 200 OK {expected}"));
         assert_eq!(http_receive(held), format!("HTTP/1.1 200 OK released {expected}"));
+    }
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_promotes_active_modules_and_reuses_code_without_sharing_state() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    fn events(trace: &str, prefix: &str) -> impl Iterator<Item = serde_json::Value> {
+        // The worker may still be writing the last line.
+        trace.split_inclusive('\n')
+            .filter_map(move |line| line.strip_suffix('\n')?.strip_prefix(prefix))
+            .map(|json| serde_json::from_str(json).unwrap())
+    }
+
+    let dir = Directory::new();
+    // Exceed the small-program limit, so only modules used by a request
+    // qualify. The first call to read() happens *after* installation.
+    let cold: String = (0..65).map(|i| format!("export function cold{i}(x) {{ return x + {i}; }}\n")).collect();
+    fs::write(dir.0.join("cold.mjs"), cold).unwrap();
+    fs::write(dir.0.join("app.mjs"), r#"
+        import "./cold.mjs";
+        import { n, state, tick, read } from "./state.mjs";
+        const alias = state;
+        export default {
+            fetch(request) {
+                tick();
+                const value = request.method === "PUT" ? read() : n;
+                return new Response(value + ":" + alias.calls + ":" + (alias === state));
+            }
+        };
+    "#).unwrap();
+
+    // Two workers share a compilation. Restart once with the same graph,
+    // then edit only the dependency without changing its source length.
+    for (workers, step, hits) in [(2, 1, 1), (1, 1, 1), (1, 2, 0)] {
+        fs::write(dir.0.join("state.mjs"), format!(r#"
+            if (globalThis.ready) throw new Error("initialization repeated");
+            globalThis.ready = true;
+            export let n = 0;
+            export const state = {{ calls: 0 }};
+            export function tick() {{ n += {step}; state.calls++; }}
+            export function read() {{ return n; }}
+        "#)).unwrap();
+        let (_server, address, mut stderr, mut trace) = start_traced_http(&dir, "app.mjs", workers, false);
+        let entries = trace.lines().filter_map(|line| line.strip_prefix("offscript-tier0: interpreted module entry "));
+        assert_eq!(entries.filter(|key| key.ends_with("state.mjs")).count(), workers, "{trace}");
+
+        // The HTTP acceptor assigns fresh connections round-robin.
+        let request = |method, calls| {
+            for _ in 0..workers {
+                let response = http_receive(http_send(&address, method, "/", ""));
+                assert_eq!(response, format!("HTTP/1.1 200 OK {}:{calls}:true", step * calls));
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut calls = 0;
+        let installs = loop {
+            calls += 1;
+            request("GET", calls);
+            stderr.read_to_string(&mut trace).unwrap();
+            let batches = events(&trace, "offscript-tier-http: ").collect::<Vec<_>>();
+            if batches.len() == workers {
+                let queued: u64 = batches.iter().map(|b| b["namespaces"].as_u64().unwrap()).sum();
+                let installs = events(&trace, "offscript-tier-up-install: ").collect::<Vec<_>>();
+                if installs.len() as u64 >= queued {
+                    assert!(batches.iter().all(|b|
+                        b["sampled"].as_u64().unwrap() > 64 && b["siblings"] == 1
+                    ), "{trace}");
+                    break installs;
+                }
+            }
+            assert!(Instant::now() < deadline, "no module installation after {calls} requests: {trace}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // Only the active dependency has two functions. Its cold sibling
+        // must have joined the batch on both workers.
+        let state = events(&trace, "offscript-tier-dispatch: ")
+            .find(|e| e["ids"].as_array().unwrap().len() == 2)
+            .unwrap_or_else(|| panic!("read() was not promoted with tick(): {trace}"));
+        let installed = installs.iter()
+            .filter(|e| e["base"] == state["base"] && e["module"] == true)
+            .collect::<Vec<_>>();
+        assert_eq!(installed.len(), workers, "{trace}");
+        assert_eq!(installed.iter().filter(|e| e["cached"] == true).count(), hits, "{trace}");
+        request("PUT", calls + 1);
     }
 }
 

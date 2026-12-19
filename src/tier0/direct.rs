@@ -39,6 +39,9 @@ impl std::error::Error for Syntax {}
 pub(crate) struct Prepared {
     pub catalog: PlacementCatalog,
     pub root: Body,
+    /// The keyless linker record of a module generator. Ordinary scripts
+    /// instantiate their declarations in the supplied global environment.
+    module_info: Option<String>,
     pub bodies: Bodies,
     pub names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
@@ -84,7 +87,7 @@ impl PlacementCatalog {
         // Preserve only real top-level declarations before retiring scopes.
         // Block functions share the root's function parent, but applicable
         // Annex B var copies are already part of the emitted root bindings.
-        let mut global_declarations: Vec<u32> = if deferred_root { Vec::new() } else {
+        let mut global_declarations: Vec<u32> = if deferred_root || catalog.module_code { Vec::new() } else {
             root.statements.iter().filter_map(|statement| {
                 let function = super::statement_function(statement)?;
                 let symbol = function.id.as_ref()?.symbol_id.get()?;
@@ -343,6 +346,25 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
     emit_prepared(&arena, parsed.program, scoping, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting, regions.as_ref().filter(|_| consume_regions))
 }
 
+pub(crate) fn prepare_module<'a>(
+    arena: &'a oxc_allocator::Allocator, program: Program<'a>, scopes: oxc_semantic::Scoping,
+    legacy_timers: bool, info: String,
+) -> Result<Option<Prepared>> {
+    let (mut catalog, names) = FunctionCatalog::build_with_names(program.source_text, &program, &scopes);
+    // Dynamic scope can change the proof for exported bindings. Keep the
+    // native module path for programs with a direct eval anywhere.
+    if catalog.functions.iter().any(|function| function.direct_eval) { return Ok(None); }
+    catalog.legacy_timers = legacy_timers;
+    catalog.direct = true;
+    catalog.module_code = true;
+    discover_fields(&mut catalog, &program.body);
+    let (names, declarations) = names.into_names(&catalog);
+    let mut prepared = emit_prepared(arena, program, crate::preparation_memory::Scopes::new(scopes),
+        catalog, names, declarations, FastMap::default(), &[], None, None)?;
+    if let Some(prepared) = &mut prepared { prepared.module_info = Some(info); }
+    Ok(prepared)
+}
+
 fn emit_prepared<'a>(
     arena: &'a oxc_allocator::Allocator,
     mut program: Program<'a>,
@@ -404,8 +426,11 @@ fn emit_prepared<'a>(
                 span: root_body.span,
                 scope_id: Some(scopes.root_scope_id()),
                 private_name: None,
+                // Module instantiation is a strict generator prologue with
+                // lexical this and no arguments object. The linker resumes
+                // it only after resolving every import, including cycles.
                 arrow: true,
-                suspension: 0,
+                suspension: u8::from(catalog.module_code),
                 constructor: 0,
                 completion: false,
                 script: true,
@@ -419,6 +444,7 @@ fn emit_prepared<'a>(
     let deferred_root = root.is_none();
     let root = if deferred_root {
         if crate::lazy::stats() { eprintln!("offscript-direct-root-native: {reason}"); }
+        if catalog.module_code { return Ok(None); }
         // The script still validates in full. Only execution asks the native
         // compiler for an unsupported root; preparation retains no native AST.
         super::emit_body_scoped(
@@ -455,6 +481,7 @@ fn emit_prepared<'a>(
         accounting.report(scopes, &catalog, &bodies, &root);
     }
     Ok(Some(Prepared {
+        module_info: None,
         catalog: PlacementCatalog::new(catalog, &root_body, deferred_root),
         root,
         bodies,
@@ -1084,6 +1111,7 @@ pub(crate) fn emit_showing(
     eval_code: EvalCode,
 ) -> Result<Option<Emitted>> {
     let eval = eval_code != EvalCode::No;
+    let module_entry = prepared.module_info.is_some();
     if !eval_eligible(&prepared, eval_code) {
         return Ok(None);
     }
@@ -1160,7 +1188,7 @@ pub(crate) fn emit_showing(
     // Dynamic environments retain the complete by-name fallback. Store only
     // non-global captures, not one NONE placement for every identifier.
     let global_names = prepared.catalog.global_names;
-    let undefined_constant = eval_code == EvalCode::No && global_names && prepared.catalog.undefined_unbound;
+    let undefined_constant = !module_entry && eval_code == EvalCode::No && global_names && prepared.catalog.undefined_unbound;
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
     let dynamic = dynamic_enclosing(&prepared.catalog);
@@ -1191,7 +1219,9 @@ pub(crate) fn emit_showing(
             for capture in
                 &prepared.catalog.captures[f.captures.start as usize..f.captures.end as usize]
             {
-                if capture.scope().is_some_and(|scope| scope != root_scope) {
+                if capture.scope().is_some_and(|scope| module_entry || scope != root_scope)
+                    || module_entry && prepared.catalog.name(capture.name) == "arguments"
+                {
                     let name = prepared.catalog.name(capture.name);
                     let key = name_keys.borrowed(&mut translator.module, name);
                     free.push((key, crate::lazy::Placed::new(slots.resolve(record, name))));
@@ -1203,6 +1233,10 @@ pub(crate) fn emit_showing(
             Kind::BaseConstructor => jawsm::lazy::LazyKind::BaseConstructor,
             Kind::DerivedConstructor => jawsm::lazy::LazyKind::DerivedConstructor,
             _ if f.method => jawsm::lazy::LazyKind::Method,
+            // An anonymous default is hoisted and named by the module, but
+            // its raw source span only parses in an expression context.
+            _ if module_entry && f.name.is_some_and(|name| prepared.catalog.name(name) == "default") =>
+                jawsm::lazy::LazyKind::Expression,
             _ if is_declaration(&prepared.catalog, &prepared.declarations, record) => {
                 jawsm::lazy::LazyKind::Declaration
             }
@@ -1215,7 +1249,7 @@ pub(crate) fn emit_showing(
                 end: f.end.byte,
                 start_unit: f.start.utf16,
                 kind,
-                global_name: kind == jawsm::lazy::LazyKind::Declaration && f.parent == Some(0),
+                global_name: !module_entry && kind == jawsm::lazy::LazyKind::Declaration && f.parent == Some(0),
                 initializers: matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor),
             },
             enclosing_strict: f.strict && !f.own_strict,
@@ -1710,16 +1744,19 @@ pub(crate) fn emit_showing(
     }
     stubs.push(stub(root_id, prepared.catalog.functions[0].strict));
     let root_body = bodies.get_mut(&root_id).unwrap().full_mut().unwrap();
-    let root_bindings: Vec<_> = root_body.scope_keys
-        .iter()
-        .zip(&root_body.binding_flags)
-        .map(|(&key, &flags)| (name_keys.key(&mut translator.module, &root_body.names[key as usize]) as u32, flags))
-        .collect();
-    root_body.own_scope = false;
     root_body.arguments = false;
-    root_body.scope_keys.clear();
-    root_body.binding_flags.clear();
+    // The module namespace and imports may observe any binding after the
+    // generator has completed, even those uncaptured by this source's code.
     root_body.release.clear();
+    let root_bindings: Vec<_> = if module_entry {
+        debug_assert!(root_body.own_scope && root_body.suspension == 1);
+        Vec::new()
+    } else {
+        root_body.own_scope = false;
+        root_body.scope_keys.drain(..).zip(root_body.binding_flags.drain(..))
+            .map(|(key, flags)| (name_keys.key(&mut translator.module, &root_body.names[key as usize]) as u32, flags))
+            .collect()
+    };
     // Reuse the compact name-id buffer for relocated keys; no second set or
     // descriptor representation survives into setup.
     for key in &mut declarations {
@@ -1728,7 +1765,7 @@ pub(crate) fn emit_showing(
     // Account for every relocation appended after placement as well, so the
     // last root recipe cannot grow the just-filled vector again.
     let binding_count = root_bindings.len() + declarations.len();
-    let setup_relocations = if binding_count >= 8 { binding_count + 2 }
+    let setup_relocations = if module_entry { 4 } else if binding_count >= 8 { binding_count + 2 }
         else { binding_count * 2 + 1 };
     let relocation_tail = patches.len() + setup_relocations;
     let (directory, _, native_patches) =
@@ -1739,6 +1776,13 @@ pub(crate) fn emit_showing(
         native_patches.is_empty(),
         "direct preparation produced native creators"
     );
+    let finalize_root = |header: &mut [u8]| {
+        header[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        if module_entry {
+            let flags = u32::from_le_bytes(header[20..24].try_into().unwrap());
+            header[20..24].copy_from_slice(&(flags | MODULE_ROOT).to_le_bytes());
+        }
+    };
     let root_record;
     if let Some((base, bytes)) = translator.module.packed_data_mut() {
         // The directory already indexes the packed bytes. Patch in place and
@@ -1754,8 +1798,7 @@ pub(crate) fn emit_showing(
             let at = *id as usize - base + *operand;
             bytes[at..at + 4].copy_from_slice(&recipe.to_le_bytes());
         }
-        let at = root_record as usize - base + 12;
-        bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        finalize_root(&mut bytes[root_record as usize - base..]);
         translator.module.unit_data_relocations.extend(patches.into_iter()
             .map(|(record, operand, _)| (record as usize + operand, 0)));
     } else {
@@ -1799,10 +1842,47 @@ pub(crate) fn emit_showing(
             segments[(root_id - id_base) as usize] as usize
         } else { find(root_record, &translator.module.data).context("direct root")? };
         let data = &mut translator.module.data[index];
-        data.1[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        finalize_root(&mut data.1);
     }
+    let root = if let Some(info) = prepared.module_info {
+        let es = name_keys.key(&mut translator.module, "__es") as u32;
+        let register = name_keys.key(&mut translator.module, "module_register") as u32;
+        // The registration JSON is consumed as a whole string exactly
+        // once. Only the binding names it contains need canonical keys.
+        // Its address relocates like every other private data operand.
+        let length = if info.is_ascii() { info.len() } else { info.encode_utf16().count() };
+        let bytes = length.checked_mul(2).context("module record length overflow")?;
+        ensure!(translator.module.data_offset.checked_add(bytes).is_some_and(|end| end <= i32::MAX as usize),
+            "module record exceeds address space");
+        let offset = translator.module.add_raw_data_with(bytes, |output| {
+            for (word, unit) in output.chunks_exact_mut(2).zip(info.encode_utf16()) {
+                word.copy_from_slice(&unit.to_le_bytes());
+            }
+        });
+        let mut entry = recipes::Direct::with_capacity(4, 30);
+        entry.module_register(root_record, es, register, offset as u32, length as u32);
+        entry.finish(&mut translator.module)?
+    } else {
+        script_entry(translator, prepared.catalog.functions[0].strict, eval, root_record, root_bindings, declarations)?
+    };
+    Ok(Some(Emitted {
+        root,
+        directory,
+        count: functions.len(),
+        functions,
+        free,
+        contexts,
+        global_names,
+        undefined_constant,
+    }))
+}
+
+fn script_entry(
+    translator: &mut jawsm::WasmTranslator, strict: bool, eval: bool, root_record: u32,
+    root_bindings: Vec<(u32, u32)>, declarations: Vec<u32>,
+) -> Result<u32> {
     let mut root = recipes::Direct::new(4);
-    root.int(u32::from(prepared.catalog.functions[0].strict));
+    root.int(u32::from(strict));
     root.global_set("$global_strict_mode");
     // A compact table avoids re-encoding the same binding keys in four
     // recipe passes. Small roots retain the existing general recipe.
@@ -1877,17 +1957,7 @@ pub(crate) fn emit_showing(
     root.int(u32::MAX);
     root.local(3);
     root.call("$fs_tier0_run");
-    let root = root.finish(&mut translator.module)?;
-    Ok(Some(Emitted {
-        root,
-        directory,
-        count: functions.len(),
-        functions,
-        free,
-        contexts,
-        global_names,
-        undefined_constant,
-    }))
+    root.finish(&mut translator.module)
 }
 
 // Direct descriptor IDs are consecutive. Keep their bodies in the same order
@@ -2128,6 +2198,68 @@ mod tests {
         lazy::LazyOptions,
         units::{self, Variant, testing},
     };
+
+    #[test]
+    fn module_entry_keeps_live_bindings_and_marks_only_the_root() {
+        let source = r#"
+            import { counter } from './☃-other.mjs';
+            export let value = 0;
+            export const published = 42;
+            export function read() { return value + counter; }
+            export function* iter() { yield value; }
+            export default function () { return read(); }
+        "#;
+        let prepared = crate::oxc_module::prepare_tier0(source, false).unwrap().unwrap();
+        assert!(prepared.root.own_scope && !prepared.root.arguments);
+        assert_eq!(prepared.root.suspension, 1);
+        assert!(prepared.catalog.global_declarations.is_empty());
+        assert!(prepared.catalog.functions.iter().all(|f| f.strict));
+        let mut module = tarnik_ast::WatModule::new();
+        let base = module.data_offset;
+        module.unit_data_base = Some(base);
+        module.unit_lazy_sites = Some(Vec::new());
+        module.pack_data();
+        let mut translator = jawsm::WasmTranslator::new(offscript_interner::Interner::default(), module);
+        let emitted = super::emit(prepared, &mut translator, source, jawsm::script_identity(source), 2, 0, 0)
+            .unwrap().unwrap();
+        assert!(emitted.functions.iter().all(|f| !f.candidate.global_name));
+        let read = emitted.functions.iter().find(|f| source[f.candidate.start as usize..].starts_with("function read")).unwrap();
+        assert_eq!(read.free.1, 2);
+        let default = emitted.functions.iter().find(|f| source[f.candidate.start as usize..].starts_with("function (")).unwrap();
+        assert_eq!(default.candidate.kind, jawsm::lazy::LazyKind::Expression);
+        let (data, names) = translator.module.take_packed_data();
+        let word = |at: usize| u32::from_le_bytes(data[at - base..at - base + 4].try_into().unwrap());
+        let info_at = word(emitted.root as usize + 8 + 13) as usize;
+        let info_len = word(emitted.root as usize + 8 + 17) as usize;
+        assert!(!names.iter().any(|(at, _)| *at == info_at));
+        let info = &data[info_at - base..info_at - base + info_len * 2];
+        let units = info.chunks_exact(2).map(|word| u16::from_le_bytes(word.try_into().unwrap())).collect::<Vec<_>>();
+        let json: serde_json::Value = serde_json::from_str(&String::from_utf16(&units).unwrap()).unwrap();
+        assert_eq!(json["r"][0], "./☃-other.mjs");
+        for i in 0..emitted.count {
+            let record = word(emitted.directory + i * 4) as usize;
+            if record != 0 { assert_eq!(word(record + 20) & super::MODULE_ROOT, 0); }
+        }
+        let root = word(emitted.directory + emitted.count * 4) as usize;
+        assert_ne!(word(root + 20) & super::MODULE_ROOT, 0);
+        // Even the otherwise unobserved 'published' survives evaluation.
+        assert_eq!(word(root + 28), 6);
+        let keys = word(root + 24) as usize;
+        for i in 0..6 { assert_eq!(word(keys + i * 8) >> 31, 0); }
+    }
+
+    #[test]
+    fn module_entry_preserves_syntax_errors_and_native_fallbacks() {
+        for source in [
+            "import { value } from './a.mjs'; function write() { value = 5; }",
+            "export let n = 1; export function write() { eval('n = 2'); }",
+            "export const result = await Promise.resolve(1);",
+        ] {
+            assert!(crate::oxc_module::prepare_tier0(source, false).unwrap().is_none(), "{source}");
+        }
+        let invalid = crate::oxc_module::prepare_tier0("export const value = ;", false);
+        assert!(matches!(invalid, Err(error) if error.is::<crate::oxc_module::Syntax>()));
+    }
 
     #[test]
     fn statement_regions_rewinds_keep_regions_until_ast_destruction() {

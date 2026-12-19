@@ -52,8 +52,11 @@ struct Pending {
     opened: u64,
     bytes: usize,
     opened_at: Option<std::time::Instant>,
-    /// Try loading an indexed or exact batch. Clear on stale name dependencies.
+    /// An indexed or speculative batch is ready to probe immediately.
     cached: bool,
+    /// Demand ESM probes only after coalescing. Never probe a rejected batch
+    /// again before compiling it against this Store's canonical names.
+    cache_rejected: bool,
 }
 
 /// One namespace's tier-up cache: its identity and the batches it lists.
@@ -121,7 +124,8 @@ impl Window {
         if queue.deterministic { self.crossings } else { self.idle_crossings }
     }
     fn ready(&self, pending: &Pending, queue: &Queue) -> bool {
-        pending.cached || self.full(pending) || queue.crossings.saturating_sub(pending.opened) >= self.crossings(queue)
+        pending.cached || pending.cache_rejected || self.full(pending)
+            || queue.crossings.saturating_sub(pending.opened) >= self.crossings(queue)
     }
 }
 
@@ -137,6 +141,8 @@ pub(super) struct Queue {
     pending: Vec<Pending>,
     #[cfg(feature = "http")]
     http_seeded: bool,
+    #[cfg(feature = "http")]
+    http_promotions: Option<Box<http::Promotions>>,
     totals: TierUpTotals,
     workers: Option<Box<workers::Workers>>,
     /// Per namespace base, built at its first request; `None` without a cache.
@@ -172,7 +178,6 @@ pub struct TierUpRequest {
     ids: Vec<u32>,
     batches: Vec<u32>,
     cache: Option<Arc<crate::units::tier_up_cache::Identity>>,
-    #[cfg(feature = "http")]
     worker_cache: bool,
     cached: bool,
 }
@@ -248,22 +253,31 @@ impl TierUpRequest {
         }
     }
 
+    /// Hash and open the cache only on the compiler worker. Demand batches
+    /// have now coalesced and all scalar-entry proofs have been collected.
+    /// A stale retry still publishes the corrected record but must neither
+    /// read the rejected code nor join another worker loading it.
+    fn prepare_worker_cache(&mut self, engine: &wasmtime::Engine) -> Option<String> {
+        if !self.worker_cache || self.cache.is_some() { return None; }
+        let mut cache = crate::units::tier_up_cache::Identity::new(
+            engine, self.variant, self.options, &self.request.program, self.request.id_base,
+        )?;
+        let module = self.is_module();
+        if module { cache.bind_module_batch(&self.request); }
+        let flight = (module && self.cached).then(|| cache.record_name(
+            &self.ids, self.full_tier(), crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback),
+        ));
+        self.cache = Some(Arc::new(cache));
+        flight
+    }
+
     fn compile_on_worker(
-        &mut self,
+        &self,
         engine: &wasmtime::Engine,
         reclaim: Option<fn() -> bool>,
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         crate::load_timings::mark("tier worker start");
-        // HTTP has already selected the exact batch. Hash the namespace and
-        // probe by sorted IDs on the worker without reading the disk index on
-        // the request thread. On a stale hit, still store the fresh result.
-        #[cfg(feature = "http")]
-        if self.worker_cache && self.cache.is_none() {
-            self.cache = crate::units::tier_up_cache::Identity::new(
-                engine, self.variant, self.options, &self.request.program, self.request.id_base,
-            ).map(Arc::new);
-        }
         if let Some(hit) = self.load_cached(engine) { return Ok(hit); }
         let stats = tier_stats();
         let started = stats.then(thread_cpu_ms);
@@ -377,6 +391,8 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         pending: Vec::new(),
         #[cfg(feature = "http")]
         http_seeded: false,
+        #[cfg(feature = "http")]
+        http_promotions: None,
         totals: TierUpTotals::default(),
         workers: None,
         manual: None,
@@ -482,12 +498,14 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             bytes: 0,
             opened_at: tier_stats().then_some(entered),
             cached: true,
+            cache_rejected: false,
         });
     } else if total < queue.limit {
         if let Some(pending) = queue
             .pending
             .iter_mut()
-            .find(|pending| pending.base == base && !pending.cached && pending.origin == Origin::Demand && !pending.dispatched && !window.full(pending))
+            .find(|pending| pending.base == base && !pending.cached && !pending.cache_rejected
+                && pending.origin == Origin::Demand && !pending.dispatched && !window.full(pending))
         {
             pending.heat = pending.heat.saturating_add(u64::from(threshold));
             pending.batches.push(batch);
@@ -509,6 +527,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
                 bytes,
                 opened_at: tier_stats().then_some(entered),
                 cached: false,
+                cache_rejected: false,
             });
         }
     } else {
@@ -552,14 +571,15 @@ fn cached_batch<T: crate::embedding::Host>(
     program: &Arc<crate::lazy::Program>,
     batch: u32,
 ) -> Result<Option<Vec<u32>>> {
+    // A linked module uses an exact probe on the compiler worker. Never
+    // replay the script index or open the disk cache on a hot ESM entry.
+    if program.scripts.first().is_some_and(|script| script.module) { return Ok(None); }
     let known = caller.data().offscript().dynamic.as_ref().unwrap()
         .background.as_ref().unwrap().caches.contains_key(&base);
     if !known {
         let state = caller.data().offscript().dynamic.as_ref().unwrap();
         let dynamic = state.eval_key(base);
-        // Modules train eager precompiles through the source history.
-        // Their lazy batches and sidecars retain the module cache policy.
-        let identity = if !state.namespace_shares_history(base) || program.scripts.first().is_some_and(|script| script.module) {
+        let identity = if !state.namespace_shares_history(base) {
                 None
             } else if let Some(manual) = &state.background.as_ref().unwrap().manual {
                 crate::units::tier_up_cache::Identity::for_visit(manual.history.clone(), caller.data().dynamic_disk_cache(), caller.engine(), state.variant, state.options, program, dynamic)
@@ -643,6 +663,9 @@ fn take_requests<T: crate::embedding::Host>(
         .context("runtime memory")?;
     let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
     let capture_allowed = queue.manual.is_some() && store.data().share_tier_up_history();
+    let cache_modules = queue.manual.is_none() && store.data().dynamic_disk_cache()
+        && store.data().module_cache() && crate::units::module_cache::enabled()
+        && crate::units::tier_up_cache::enabled();
     let stable = queue.manual.is_none().then(|| queue.stable_names.clone()).flatten();
     let (names, names_generation) = match stable {
         Some(stable) => stable,
@@ -662,6 +685,11 @@ fn take_requests<T: crate::embedding::Host>(
     let queue = state.background.as_mut().unwrap();
     let mut ready: Vec<_> = queue.pending.iter().enumerate().filter(|(_, p)| dispatchable(queue, finish)(p)).map(|(at, _)| at).collect();
     if queue.manual.is_some() { ready.sort_by_key(|at| std::cmp::Reverse(queue.pending[*at].heat)); }
+    #[cfg(feature = "http")]
+    if queue.http_promotions.is_some() {
+        let added = http::expand_demand(queue, &state.lazy_scripts, data, directory, &ready[..ready.len().min(limit)], cache_modules)?;
+        if started.is_some() { queue.totals.requests += added as u64; }
+    }
     let queue_caches = &queue.caches;
     for at in ready.into_iter().take(limit) {
         let pending = &mut queue.pending[at];
@@ -758,6 +786,18 @@ fn take_requests<T: crate::embedding::Host>(
         };
         let compiled_call_targets: std::collections::BTreeSet<u32> = call_feedback.values().flatten()
             .map(|site| site.target).filter(installed).collect();
+        // Module policy is pinned at link time and can also be withdrawn
+        // by the host before dispatch. Generated code is never a module hit.
+        let module = pending.program.scripts.first().is_some_and(|s| s.module);
+        let worker_cache = match pending.origin {
+            Origin::Demand => module,
+            #[cfg(feature = "http")]
+            Origin::Http { disk_cache } => disk_cache,
+        };
+        let worker_cache = worker_cache && (!module || cache_modules && linked_at.is_some_and(|at| {
+            let script = &state.lazy_scripts[at];
+            script.share_history && script.dynamic_key.is_none()
+        }));
         requests.push(TierUpRequest {
             ticket: pending.ticket,
             opened_at: pending.opened_at,
@@ -768,9 +808,8 @@ fn take_requests<T: crate::embedding::Host>(
             ids,
             batches: pending.batches.clone(),
             cache: queue_caches.get(&pending.base).and_then(|index| index.as_ref()).map(|index| index.identity.clone()),
-            #[cfg(feature = "http")]
-            worker_cache: pending.origin == Origin::Http { disk_cache: true },
-            cached: pending.cached,
+            worker_cache,
+            cached: (pending.cached || worker_cache) && !pending.cache_rejected,
             request: crate::lazy::LazyRequest {
                 compiled_construct_targets: call_feedback.values().flatten().filter(|s| s.construct && crate::call_feedback::constructs()).map(|s| s.target).filter(installed).collect(),
                 call_feedback,
@@ -970,6 +1009,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     let runtime = state.runtime;
     let base = pending.base;
     let opened_at = pending.opened_at;
+    let module = pending.program.scripts.first().is_some_and(|script| script.module);
     if !state.options.optimize_function_tables {
         ensure!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? == 0,
             "unindexed tier-up installs between guest turns");
@@ -983,12 +1023,10 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         let dependencies = compiled.unit.dependencies.iter().map(|(offset, text)| (*offset, text.as_slice()));
         if !validate_native_names(&mut store, runtime, memory, std::iter::empty(), dependencies)? {
             let queue = store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
-            let crossings = queue.crossings;
-            let window = Window::get().crossings(queue);
             if let Some(pending) = queue.pending.iter_mut().find(|p| p.ticket == compiled.ticket) {
                 pending.cached = false;
+                pending.cache_rejected = true;
                 pending.dispatched = false;
-                pending.opened = crossings.saturating_sub(window);
             }
             if tier_stats() { eprintln!("offscript-tier-up-cached: {{\"ticket\":{},\"stale\":true}}", compiled.ticket.serial); }
             return Ok(false);
@@ -1011,7 +1049,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     if let (Some(started), Some(linked)) = (stats, linked) {
         let generated = store.data().offscript().dynamic.as_ref().unwrap().eval_key(base).is_some();
         eprintln!("offscript-tier-up-install: {}", serde_json::json!({
-            "ticket": compiled.ticket.serial, "base": base, "generated": generated, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
+            "ticket": compiled.ticket.serial, "base": base, "module": module, "generated": generated, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
             "data": compiled.unit.data.len(), "names": compiled.unit.names.len(),
             "since_open_ms": opened_at.map_or(0., |at| at.elapsed().as_secs_f64() * 1e3), "cached": compiled.cached,
         }));
@@ -1076,7 +1114,7 @@ mod tests {
     use super::*;
     use crate::units::testing;
 
-    fn turn(store: &mut wasmtime::Store<crate::host::Host>, source: &str) {
+    pub(super) fn turn(store: &mut wasmtime::Store<crate::host::Host>, source: &str) {
         let unit = compile_script_unit(store, source).unwrap();
         let module = crate::units::quick_module(testing::engine(), &unit.wasm).unwrap();
         let entry = link_script_unit(store, &unit, &module).unwrap();
@@ -1184,6 +1222,7 @@ mod tests {
             let engine = store.engine().clone();
             crate::units::on_compiler_thread(|| {
                 TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "http".into())));
+                request.prepare_worker_cache(&engine);
                 let result = request.compile_on_worker(&engine, None, crate::units::script_module);
                 TEST_STORE.with(|slot| *slot.borrow_mut() = None);
                 result
@@ -1206,6 +1245,75 @@ mod tests {
             assert!(install_tier_up(&mut store, compiled).unwrap());
             turn(&mut store, "print(bgPendingOnly(7));");
             assert_eq!(store.data().stdout, b"6\n14\n");
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_module_cache_shares_exact_demand_batches_and_rejects_stale_names() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() { return; }
+        let directory = cache_directory("http-module");
+        const SOURCES: &[(&str, &str)] = &[("counter.mjs", "
+            let n = 0;
+            export function next(v) { n += v; return n; }
+            globalThis.cachedNext = next;
+        ")];
+        let compile = |store: &mut wasmtime::Store<crate::host::Host>, rejected: bool| {
+            let mut requests = take_tier_up_requests(store).unwrap();
+            assert_eq!(requests.len(), 1);
+            let mut request = requests.pop().unwrap();
+            assert!(request.is_module() && request.worker_cache && request.cache.is_none());
+            let engine = store.engine().clone();
+            crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                let key = request.prepare_worker_cache(&engine);
+                assert_eq!(key.is_none(), rejected);
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module)?;
+                if let Some(key) = key {
+                    // The same body set with another direct-call proof or
+                    // feedback observation must be a separate record.
+                    request.cache = None;
+                    request.request.compiled_call_targets.insert(42);
+                    let scalar = request.prepare_worker_cache(&engine).unwrap();
+                    assert_ne!(key, scalar);
+                    request.cache = None;
+                    request.request.call_feedback.entry(0).or_default().push(
+                        crate::call_feedback::Site { offset: 1, target: 42, construct: false },
+                    );
+                    assert_ne!(scalar, request.prepare_worker_cache(&engine).unwrap());
+                }
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                Ok(result)
+            }).unwrap()
+        };
+        for run in 0..3 {
+            let mut store = super::http::tests::modules(64, SOURCES, true);
+            turn(&mut store, "print(cachedNext(1)); print(cachedNext(2));");
+            if run == 0 {
+                // Publish the HTTP batch, then probe it as ordinary demand.
+                super::http::enqueue_program(&mut store).unwrap();
+            }
+            let mut compiled = compile(&mut store, false);
+            assert_eq!(compiled.cached, run != 0);
+            if run == 1 {
+                Arc::get_mut(&mut compiled.unit).unwrap().dependencies.push((u32::MAX, vec![65, 0]));
+                assert!(!install_tier_up(&mut store, compiled).unwrap());
+                compiled = compile(&mut store, true);
+                assert!(!compiled.cached);
+            }
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+            turn(&mut store, "print(cachedNext(3));");
+            assert_eq!(store.data().stdout, b"1\n3\n6\n");
+        }
+        for allowed_at_link in [true, false] {
+            let mut store = super::http::tests::modules(64, SOURCES, allowed_at_link);
+            store.data_mut().module_cache = Some(!allowed_at_link);
+            turn(&mut store, "cachedNext(1); cachedNext(2);");
+            let request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            assert!(!request.worker_cache && request.cache.is_none());
         }
         let _ = std::fs::remove_dir_all(directory);
     }

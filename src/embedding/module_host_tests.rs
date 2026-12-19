@@ -164,6 +164,35 @@ fn module_lazy_bindings_and_stacks_match_eager() {
 }
 
 #[test]
+fn shared_module_code_keeps_separate_urls_and_live_environments() {
+    // One source digest, two module records. Running and promoting a closure
+    // in the first record must not redirect it to the second record's Scope.
+    let source = "let n = 0; export function step() { return ++n; } export const url = import.meta.url;";
+    let entry = r#"
+        import * as a from "./one.js";
+        import * as b from "./two.js";
+        import * as again from "./one.js";
+        console.log(a.url, b.url, a === again, a === b, a.step === b.step);
+        const f = a.step;
+        for (let i = 0; i < 10; i++) f();
+        console.log(f(), b.step(), again.step(), b.step());
+    "#;
+    let sources = [
+        (format!("{BASE}main.js"), entry.to_owned()),
+        (format!("{BASE}one.js"), source.to_owned()),
+        (format!("{BASE}two.js"), source.to_owned()),
+    ].into_iter().collect::<HashMap<_, _>>();
+    for threshold in [u32::MAX, 2, 2] {
+        let mut page = Page::new("", sources.clone(), true);
+        page.store.data_mut().module_lazy = Some(std::sync::Arc::new(crate::lazy::LazyOptions {
+            tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
+        }));
+        assert_eq!(page.import("./main.js"), ModuleEntry::Evaluated);
+        assert_eq!(page.output(), format!("{BASE}one.js {BASE}two.js true false false\n11 1 12 2\n"));
+    }
+}
+
+#[test]
 fn module_batches_do_not_record_in_site_history() {
     if !crate::dynamic::tiered_modules() { return; }
 
@@ -235,7 +264,12 @@ fn first_visit_uses_eager_module_cache_after_publication() {
     let policy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
     let lazy_digest = module_cache::digest(engine, Variant::Script, Default::default(), &source, Some(&policy)).unwrap();
     let files = crate::runtime_cache::FileStore::open().unwrap();
-    assert!(module_cache::present(&files, &lazy_digest));
+    // Reload the published record without the in-process unit cache. A
+    // data-only module uses the runtime's template, so there is no private
+    // native file under its source digest.
+    let (stored, _) = module_cache::load(engine, &lazy_digest, &source).unwrap();
+    assert!(stored.lazy().unwrap().uses_shared_entry().unwrap());
+    assert!(!module_cache::present(&files, &lazy_digest));
     let bodies = module_cache::deferred_bodies_name(&lazy_digest).unwrap();
     files.write(&bodies, b"old body sidecar").unwrap();
     let job = jobs.pop().unwrap();
@@ -247,7 +281,7 @@ fn first_visit_uses_eager_module_cache_after_publication() {
     assert!(background.lazy().is_none());
     drop(cold);
     assert!(module_cache::find(engine, &lazy_digest, &source).is_none());
-    assert!(!module_cache::present(&files, &lazy_digest));
+    assert!(!module_cache::record_exists(&files, &lazy_digest));
     assert!(files.open_file(&bodies, u64::MAX).is_none());
     let warm = make_page(true);
     assert!(warm.store.data().module_precompiles.as_ref().unwrap().is_empty());

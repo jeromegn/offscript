@@ -11,29 +11,40 @@ HTTP runtime and a small entry module. Release builds embed native copies
 of both, compiled with epoch interruption enabled for request deadlines.
 An incompatible engine or missing package can build those artifacts locally.
 
-Classic scripts supply a Tier 0 entry and lazy function descriptions.
-For module applications the loader resolves a closed graph before starting
-workers. It shares source and resolved imports across workers, and keeps
-module instances, live bindings and JavaScript heaps local to each worker.
-Typed JSON and text import graphs use the whole-program path. TypeScript
-is checked first. Modules still require native entry code. Simple instance
-methods in module class declarations can start in Tier 0 while constructors,
-private fields and methods that access `super` keep their native context.
+Classic scripts and eligible ES modules can start in the Tier 0 interpreter.
+For module applications the loader resolves a closed graph, then prepares
+bytecode and a description of each module's imports and exports. A fixed
+entry in the shared runtime runs that bytecode. Small static graphs can
+prepare independent units in parallel. Dynamic imports remain on demand.
+Modules that need features such as writes to imported bindings keep the
+native entry path. Typed JSON and text import graphs use the whole-program
+path. TypeScript is checked first.
 
-On subsequent starts unchanged module units can come from the private cache.
-For classic scripts the compiler also looks up previously promoted batches
-on its background thread. Before installation the worker checks that their
-name references still match the running application. A mismatch triggers
-recompilation.
+Each worker links and evaluates its own module records in JavaScript order.
+Two URLs with identical source can share code and still have different
+`import.meta.url` values, bindings and closures. Initialization runs once per
+module record. The worker compares call counts after initialization and
+after the first successful request dispatch to identify active modules.
+It groups the functions these requests called, then adds eligible siblings
+when a complete set fits. This lets the compiler optimize calls within a
+module. Small classic scripts can promote together.
 
-Each worker runs initialization once. After the first incoming request
-dispatch, the compiler groups eligible functions within each module. A small
-app can promote all its bytecode functions together. For larger graphs, the
-worker compares call counts with a snapshot taken after initialization.
-The first batch is limited to 64 functions, 32 KiB of source spans and eight
-modules. Sampling is capped at 4,096 counters (16 KiB) across 256 modules
-per worker. The snapshot is released after the first successful request
-dispatch. Other functions can still promote when they become hot.
+The worker samples at most 4,096 counters (16 KiB) across 256 modules and
+releases the snapshot after the first successful dispatch. It can open up
+to eight extra compilation jobs alongside functions that have already
+reached their normal heat threshold. The worker can expand up to eight
+modules with sibling functions, including those reached on later routes.
+All speculative selections share a budget of 64 functions and 32 KiB of
+source spans. Ordinary demand compilation continues after the budget runs
+out, so the first request can be a health check.
+
+A worker can join a matching in-flight compilation in the same engine.
+On restart, background workers look up selected batches in the private
+cache. Reuse requires matching source, capture layout, function IDs,
+compiler settings and call feedback. Before installation, each worker
+validates the cached names against its own store. A mismatch triggers
+recompilation. Only code and link metadata are shared. Every new worker
+initializes its own application state and observes its own traffic.
 
 Compiler workers produce native code in the background. The serving worker
 links completed batches into the live store at host callbacks or between

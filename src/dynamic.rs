@@ -5259,11 +5259,17 @@ fn link_independent_script<T:crate::embedding::Host>(
     let table_end=data_end.checked_add(u32::try_from(keys.len()*4)?).context("unit key table overflow")?;
     drop(names_phase);
     let imports_phase = crate::timings::phase("script link: imports");
+    // The template imports two words from a single record. They belong to
+    // this instance, even when another URL or worker shares the same code.
+    let mut entry_record = None;
     let imports=runtime_imports_with(store,runtime,module, |_,import| {
         if import.module()=="offscript:unit" {
             let name=import.name();
             let value=if name=="fs_unit_record" || name=="fs_unit_policy_threshold" {
-                let record = crate::units::script_record::read(&unit.wasm)?.context("script entry record missing")?;
+                if entry_record.is_none() {
+                    entry_record = crate::units::script_record::read(&unit.wasm)?;
+                }
+                let record = entry_record.context("script entry record missing")?;
                 if name=="fs_unit_record" { address(record.root)? } else { record.threshold }
             } else if name=="fs_unit_lazy_base" {
                 match owner { InstanceOwner::Lazy(base) => base, _ => lazy.context("lazy namespace missing")?.1 }
@@ -5681,6 +5687,34 @@ fn compile_module_unit(
     Ok(Ok(unit))
 }
 
+/// Populate the regular HTTP host's source cache. No Store, module map,
+/// JavaScript values or per-instance relocations cross compiler threads.
+#[cfg(feature = "http")]
+pub(crate) fn prepare_http_module(
+    engine: &wasmtime::Engine, source: &str, policy: &crate::lazy::LazyOptions,
+) -> Result<()> {
+    use crate::units::module_cache;
+    let options = crate::http::guest::runtime_options();
+    let variant = Variant::Script;
+    let Some(key) = module_cache::digest(engine, variant, options, source, Some(policy)) else {
+        return Ok(());
+    };
+    if module_cache::reused(engine, &key).is_some() { return Ok(()) }
+    if let Some(shared) = module_cache::load(engine, &key, source) {
+        module_cache::keep(key, std::sync::Arc::new(shared));
+        return Ok(());
+    }
+    let Ok(unit) = crate::units::on_compiler_thread(|| {
+        compile_module_unit(variant, options, source, Some(policy), &ModuleFeedback::default())
+    })? else { return Ok(()) };
+    let module = crate::timings::time("module unit: Wasmtime compile", || {
+        crate::units::script_module(engine, &unit.script().wasm, true)
+    })?;
+    let _ = module_cache::store(&key, &unit, &module, false);
+    module_cache::keep(key, std::sync::Arc::new((unit, module)));
+    Ok(())
+}
+
 fn module_unit<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     variant: Variant, options: crate::JavascriptOptions, key: &str, source: &str, module_realm: i32,
@@ -5795,6 +5829,9 @@ fn module_unit<T: crate::embedding::Host>(
     let entry = link_independent_script(caller, runtime, memory, data_start, table_length,
         shared.0.script(), &shared.1, lazy, None, owner)?;
     if let Some((unit, base)) = lazy {
+        if background::tier_stats() && unit.uses_shared_entry()? {
+            eprintln!("offscript-tier0: interpreted module entry {key}");
+        }
         let state = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         if let Some(script) = state.lazy_scripts.last_mut().filter(|script| script.base == base) {
             script.share_history &= cache;
