@@ -1320,6 +1320,9 @@ impl<'a> Emitter<'a, '_> {
         let saved = if let Some(completion) = self.completion_register {
             let saved = self.temp()?;
             self.reg_op(Op::Load, completion); self.reg_op(Op::Store, saved);
+            // A jump out of finally skips the restore below. Its completion
+            // belongs to the finalizer, independently of the try/catch value.
+            self.clear(completion);
             Some((completion, saved))
         } else { None };
         self.block(block)?;
@@ -1354,6 +1357,8 @@ impl<'a> Emitter<'a, '_> {
             } else { false };
             let name = catch.param.as_ref().and_then(|p| if let BindingPattern::BindingIdentifier(id) = &p.pattern { Some(id.name.as_str()) } else { None });
             if let Some(name) = name { self.catch_names.push(name); }
+            // Catch replaces the thrown completion, even for an empty block.
+            if let Some(slot) = self.completion_register { self.clear(slot); }
             self.block(&catch.body)?;
             if name.is_some() { self.catch_names.pop()?; }
             self.leave_block(entered)?;
