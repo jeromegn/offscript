@@ -31,6 +31,8 @@
 use anyhow::{Result, ensure};
 use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 
+#[path = "linked_string_guards.rs"]
+mod linked_string_guards;
 #[path = "module_updates.rs"]
 mod module_updates;
 #[path = "predicate_regions.rs"]
@@ -830,6 +832,7 @@ const GUARD_LIT: &str = "$fs_guard_lit";
 
 #[derive(Default)]
 struct GuardBudget {
+    string_sites: usize,
     loop_sites: usize,
     flat_sites: usize,
     mega_flat_sites: usize,
@@ -842,6 +845,7 @@ struct GuardBudget {
 struct GuardContext<'a, 'f, 't> {
     operands: &'a Operands<'f, 't>,
     budget: &'a mut GuardBudget,
+    empty_reads: &'a linked_string_guards::EmptyReads,
     linked: bool,
     is_esm_top_fn: bool,
     fn_insns: usize,
@@ -999,7 +1003,11 @@ impl GuardContext<'_, '_, '_> {
 
     fn rewrite(&mut self, list: &mut InstructionsList, in_loop: bool) {
         let mut out = Vec::with_capacity(list.len());
+        // Remember the original call before the module-read inliner
+        // replaces it. A different instruction or control edge breaks the pair.
+        let mut empty_read = None;
         for instruction in std::mem::take(list) {
+            let rhs = empty_read.take();
             let child_loop = in_loop || matches!(&instruction, W::Loop { .. });
             for_each_list(&instruction, |child| self.rewrite(child, child_loop));
 
@@ -1008,6 +1016,16 @@ impl GuardContext<'_, '_, '_> {
                 let is_local = bare.starts_with("fs_local_");
                 let base = bare.strip_prefix("fs_local_").unwrap_or(bare);
 
+                if self.linked && self.has_string_type && self.budget.string_sites < linked_string_guards::MAX_SITES {
+                    if callee.starts_with(crate::module_sites::CONSTANT_PREFIX) {
+                        empty_read = self.empty_reads.get(callee.as_str());
+                    }
+                    if linked_string_guards::rewrite(&mut out, callee, rhs, &mut self.used_tmp) {
+                        self.budget.string_sites += 1;
+                        self.count += 1;
+                        continue;
+                    }
+                }
                 if self.linked && callee == "$fs_local_fs_pair_local_box"
                     && self.budget.module_updates < 64
                     && module_updates::rewrite(&mut out, &instruction)
@@ -1527,7 +1545,13 @@ fn cleanup(
     } else {
         crate::loop_invariants::MODULE_TEST
     };
-    for function in module.functions_mut() {
+    let functions = module.functions_mut();
+    let empty_reads = if linked && has_gc_types && has_string_type {
+        linked_string_guards::candidates(&functions, &globals)
+    } else {
+        Default::default()
+    };
+    for function in functions {
         let is_prog = is_program_function(&function.name, program);
         let casts = narrow_casts(
             &mut function.body.borrow_mut(),
@@ -1606,6 +1630,7 @@ fn cleanup(
                 let mut ctx = GuardContext {
                     operands: &operands,
                     budget: &mut guard_budget,
+                    empty_reads: &empty_reads,
                     linked,
                     is_esm_top_fn,
                     fn_insns,

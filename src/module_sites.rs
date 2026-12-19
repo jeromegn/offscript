@@ -447,12 +447,14 @@ mod tests {
         let single = sources(&[
             ("bindings.js", include_str!("../tests/js/w5-module-sites-bindings.js")),
             ("updates.js", include_str!("../tests/js/module-number-updates.js")),
+            ("strings.js", include_str!("../tests/js/linked-empty-strings.js")),
             ("eval.js", include_str!("../tests/js/w5-module-sites-graph/eval.js")),
         ]);
         for threshold in [None, Some(u32::MAX), Some(1), Some(2)] {
             assert_eq!(run(&graph, "./main.js", threshold), include_str!("../tests/js/w5-module-sites-graph/main.stdout"), "graph, threshold {threshold:?}");
             assert_eq!(run(&single, "./bindings.js", threshold), include_str!("../tests/js/w5-module-sites-bindings.stdout"), "bindings, threshold {threshold:?}");
             assert_eq!(run(&single, "./updates.js", threshold), include_str!("../tests/js/module-number-updates.stdout"), "updates, threshold {threshold:?}");
+            assert_eq!(run(&single, "./strings.js", threshold), include_str!("../tests/js/linked-empty-strings.stdout"), "strings, threshold {threshold:?}");
             assert_eq!(run(&single, "./eval.js", threshold), include_str!("../tests/js/w5-module-sites-graph/eval.stdout"), "eval, threshold {threshold:?}");
         }
     }
