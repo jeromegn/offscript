@@ -2968,14 +2968,14 @@ impl VariantHttpBridge {
         }
     }
 
-    /// Copy the single bulk output body (`bulk_count == 1`, slot `0`) straight
-    /// from its GC `$fs_http_bytes` array into `dst` with zero intermediate `Vec`.
+    /// Borrow the single checked GC byte range just long enough to copy
+    /// into the slot or the owned frame for one deferred reply.
     #[inline]
-    fn copy_single_bulk_body(
+    fn with_single_bulk_body(
         &self,
         store: &mut Store<UnikernelHostState>,
         expected_len: usize,
-        dst: &mut [u8],
+        copy: impl FnOnce(&[u8]),
     ) -> Result<()> {
         let bulk = self
             .bulk
@@ -3017,13 +3017,10 @@ impl VariantHttpBridge {
                     .ok_or_else(|| format_err!("bulk range overflow"))?
             };
             ensure!(
-                (range.end - range.start) as usize == expected_len && dst.len() == expected_len,
+                (range.end - range.start) as usize == expected_len,
                 "bulk HTTP body length mismatch"
             );
-            array.with_i8_range(&mut scope, range, |src| {
-                dst.copy_from_slice(src);
-            })?;
-            Ok(())
+            array.with_i8_range(&mut scope, range, copy)
         })();
         let _ = self.clear_bulk_roots(store);
         copy_res
@@ -3257,24 +3254,37 @@ impl VariantHttpBridge {
                     }
                     let has_headers = (flags & 4) != 0;
                     let meta_body = &frame[24..VARIANT_HTTP_HEADER_SIZE + ml];
-                    // Ensure headers + body fit in remaining Slot 4 capacity.
-                    if s4_pos.checked_add(8 + meta_body.len() + bl)? > slot4.len() {
-                        return Some(Err((ml, bl)));
+                    let write_head = |dst: &mut [u8]| {
+                        let (body_pos, kept) =
+                            write_variant_headers_to_fsb1(meta_body, has_headers, dst, 8)?;
+                        dst[..2].copy_from_slice(&(status as u16).to_le_bytes());
+                        dst[2..4].copy_from_slice(&kept.to_le_bytes());
+                        dst[4..8].copy_from_slice(&(bl as u32).to_le_bytes());
+                        Some(body_pos)
+                    };
+                    // FSB1 header lengths never exceed the compact input.
+                    // A deferred response needs just one owned frame. Avoid
+                    // decoding the same packet and cloning its body again.
+                    let bound = 8 + meta_body.len() + bl;
+                    if bound > slot4.len() - s4_pos {
+                        if idx == 0 || bound > slot4.len() - 8 {
+                            return None;
+                        }
+                        let mut owned = Vec::with_capacity(bound);
+                        owned.resize(8 + meta_body.len(), 0);
+                        let body_pos = write_head(&mut owned)?;
+                        owned.truncate(body_pos);
+                        if !is_bulk {
+                            owned.extend_from_slice(&frame[VARIANT_HTTP_HEADER_SIZE + ml..expected_end]);
+                        }
+                        return Some(Err((owned, is_bulk, bl)));
                     }
-                    let (body_pos, kept_hdrs) =
-                        write_variant_headers_to_fsb1(meta_body, has_headers, slot4, s4_pos + 8)?;
-                    let frame_end = body_pos.checked_add(bl)?;
-                    if frame_end > slot4.len() {
-                        return Some(Err((ml, bl)));
-                    }
+                    let body_pos = s4_pos + write_head(&mut slot4[s4_pos..])?;
+                    let frame_end = body_pos + bl;
                     if !is_bulk && bl > 0 {
-                        slot4[body_pos..frame_end].copy_from_slice(
-                            &frame[VARIANT_HTTP_HEADER_SIZE + ml..expected_end],
-                        );
+                        slot4[body_pos..frame_end]
+                            .copy_from_slice(&frame[VARIANT_HTTP_HEADER_SIZE + ml..expected_end]);
                     }
-                    slot4[s4_pos..s4_pos + 2].copy_from_slice(&(status as u16).to_le_bytes());
-                    slot4[s4_pos + 2..s4_pos + 4].copy_from_slice(&kept_hdrs.to_le_bytes());
-                    slot4[s4_pos + 4..s4_pos + 8].copy_from_slice(&(bl as u32).to_le_bytes());
                     Some(Ok((body_pos, frame_end, is_bulk, bl)))
                 })
             };
@@ -3282,17 +3292,26 @@ impl VariantHttpBridge {
             match fast {
                 Some(Ok((body_pos, frame_end, is_bulk, bl))) => {
                     if is_bulk {
-                        self.copy_single_bulk_body(store, bl, &mut slot4[body_pos..frame_end])?;
+                        self.with_single_bulk_body(store, bl, |src| {
+                            slot4[body_pos..frame_end].copy_from_slice(src);
+                        })?;
                     }
+                    // Stop at a settled boundary when another frame this
+                    // size would force a second turn. The host requeues the
+                    // untouched suffix in order. Mixed sizes can still need
+                    // the ordinary deferred-frame path.
+                    let frame_len = frame_end - s4_pos;
                     s4_pos = frame_end;
                     done += 1;
+                    if slot4.len() - frame_end < frame_len {
+                        break;
+                    }
                     continue;
                 }
-                Some(Err((ml, bl))) if idx > 0 && 16 + ml + bl <= slot4.len() => {
-                    // Remaining Slot 4 window cannot fit this completed response;
-                    // materialize an exact-sized `ReadyFrame` for the host's `C` resume turn.
-                    let cap_hint = (64 + ml + bl).min(slot4.len().saturating_sub(8));
-                    let stashed = self.materialize_current_output_frame(store, req_id, cap_hint)?;
+                Some(Err((mut stashed, is_bulk, bl))) => {
+                    if is_bulk {
+                        self.with_single_bulk_body(store, bl, |src| stashed.extend_from_slice(src))?;
+                    }
                     *self.deferred.borrow_mut() = DeferredVariantTurn::ReadyFrame(stashed);
                     in_flight = true;
                     break;
@@ -3389,24 +3408,6 @@ impl VariantHttpBridge {
         pkt[12..16].copy_from_slice(&4u32.to_le_bytes());
         let _ = self.call_packet(store, &pkt);
         let _ = self.clear_bulk_roots(store);
-    }
-
-    fn materialize_current_output_frame(
-        &self,
-        store: &mut Store<UnikernelHostState>,
-        req_id: u32,
-        cap_hint: usize,
-    ) -> Result<Vec<u8>> {
-        let out_len = self.out_len_global.get(&mut *store).i32().unwrap_or(0).max(0) as usize;
-        let mut buf = alloc::vec![0u8; cap_hint.clamp(64, VARIANT_HTTP_FRAME_CAPACITY)];
-        let commands = self.decode_output_commands(store, out_len)?;
-        match self.finish_general_request(store, req_id, commands, Vec::new(), false, &mut buf, 0)? {
-            GeneralStep::Completed(end) => {
-                buf.truncate(end);
-                Ok(buf)
-            }
-            GeneralStep::Deferred(_) => bail!("unexpected deferral in standalone buffer"),
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3739,8 +3740,7 @@ impl VariantHttpBridge {
             .get(out_off..out_off + out_len)
             .ok_or_else(|| format_err!("fs_http_out out of bounds"))?
             .to_vec();
-        let bulk_bodies = self.collect_bulk_bodies(store)?;
-        let mut used_bulk = 0usize;
+        let mut bulk_bodies = self.collect_bulk_bodies(store)?.into_iter().enumerate();
         let mut cmds = Vec::new();
         let mut s = raw_envelope.as_slice();
         while !s.is_empty() {
@@ -3762,9 +3762,10 @@ impl VariantHttpBridge {
             let flags = read_u32_le(meta, 0);
             let body = if is_bulk {
                 let slot = read_u32_le(s, VARIANT_HTTP_HEADER_SIZE + ml) as usize;
-                ensure!(slot == used_bulk && slot < bulk_bodies.len(), "invalid bulk slot");
-                used_bulk += 1;
-                bulk_bodies[slot].clone()
+                let (index, bytes) = bulk_bodies.next().ok_or_else(|| format_err!("missing bulk body"))?;
+                ensure!(slot == index, "invalid bulk slot");
+                ensure!(bytes.len() == bl, "bulk HTTP body length mismatch");
+                bytes
             } else {
                 s[VARIANT_HTTP_HEADER_SIZE + ml..end].to_vec()
             };

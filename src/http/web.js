@@ -302,6 +302,7 @@ Response.prototype.bytes = Request.prototype.bytes;
 Response.prototype.arrayBuffer = __fsArrayBuffer;
 Response.prototype.text = Request.prototype.text;
 Response.prototype.json = Request.prototype.json;
+var __fsVmBufferedResponse, __fsVmFlush;
 function __fsVmEnableUint8Bytes() {
   function u8() {
     var queue = this.arrayBuffer === __fsArrayBuffer ? __fsTakeBuffered(this) : undefined;
@@ -310,7 +311,108 @@ function __fsVmEnableUint8Bytes() {
     return Promise.resolve(new Uint8Array(__native.bytes_to_buffer(b._data, b._offset, b.byteLength)));
   }
   __fsDefaultBytes = Request.prototype.bytes = Response.prototype.bytes = u8;
+  __fsVmBufferedResponse = __fsVmSendLocal;
 }
+// Capture methods before the application or its imports can replace them.
+var __fsVmSendLocal = (function () {
+  // The VM buffers a complete reply in its 2 MiB egress slot. A single
+  // finished local chunk of at most 1 MiB leaves room for framing and
+  // metadata. Open the reader and evaluate headers in the usual order.
+  // Retain ordinary pulls for streams and overridden reader/slice hooks.
+  var eligible = __native.buffer_candidate;
+  var bodyProto = __fsBody.prototype, byteProto = ByteBuffer.prototype, objectProto = Object.prototype;
+  var open = bodyProto.getReader, read = bodyProto._read, slice = byteProto.slice;
+  var call = Function.prototype.call.bind(Function.prototype.call);
+  var own = Function.prototype.call.bind(objectProto.hasOwnProperty);
+  var descriptor = Object.getOwnPropertyDescriptor, prototype = Object.getPrototypeOf;
+  var array = Array.isArray, arrayProto = Array.prototype, shift = arrayProto.shift;
+  var globals = globalThis, promise = Promise, resolve = promise.resolve;
+  var promiseProto = promise.prototype, then = promiseProto.then;
+  var species = Symbol.species, speciesGetter = descriptor(promise, species).get;
+  var object = Object, create = object.create, math = Math, floor = math.floor, buffer = ByteBuffer;
+  // Probe only data slots. An accessor descriptor can inherit a value getter.
+  function field(object, name, writable, configurable) {
+    var slot = descriptor(object, name);
+    if (slot && own(slot, 'value') && (!writable || slot.writable) &&
+        (!configurable || slot.configurable)) return slot.value;
+  }
+  function original(object, proto, name, method) {
+    return prototype(object) === proto && !own(object, name) && field(proto, name) === method;
+  }
+  function localBody(body) {
+    return eligible(body) && prototype(body) === bodyProto && prototype(bodyProto) === objectProto &&
+           !own(body, '_source') && !own(bodyProto, '_source') && !own(objectProto, '_source') &&
+           field(body, '_id') === 0 && field(body, '_done') === true && field(body, '_errored') === false;
+  }
+  function snapshot(list) {
+    if (!eligible(list) || !array(list) || prototype(arrayProto) !== objectProto) return;
+    var length = field(list, 'length');
+    if (typeof length !== 'number' || length > 512) return;
+    // Native packet encoding reads dense entries. Avoid getters on the
+    // source and inherited setters on the private destination.
+    var headers = [];
+    for (var i = 0; i < length; i++) {
+      var text = field(list, i);
+      if (typeof text !== 'string' || own(arrayProto, i) || own(objectProto, i)) return;
+      headers[i] = text;
+    }
+    return headers;
+  }
+  // Each skipped pull would construct two views via ByteBuffer.slice and
+  // assimilate a result object through Promise.resolve(...).then(...).
+  function standardPull() {
+    var spec = descriptor(promise, species);
+    return spec && own(spec, 'get') && spec.get === speciesGetter && !own(objectProto, 'then') &&
+           field(globals, 'Promise') === promise && field(promise, 'resolve') === resolve &&
+           field(promiseProto, 'then') === then && field(promiseProto, 'constructor') === promise &&
+           field(globals, 'Math') === math && field(math, 'floor') === floor &&
+           field(globals, 'Object') === object && field(object, 'create') === create &&
+           ByteBuffer === buffer && field(buffer, 'prototype') === byteProto && prototype(byteProto) === objectProto &&
+           !own(byteProto, '_data') && !own(byteProto, '_offset') && !own(byteProto, 'byteLength') &&
+           !own(objectProto, '_data') && !own(objectProto, '_offset') && !own(objectProto, 'byteLength');
+  }
+  function chunk(body, reader, method) {
+    if (!localBody(body) || !original(body, bodyProto, '_read', read) ||
+        field(body, 'locked') !== true || field(body, '_disturbed', true) !== false ||
+        !eligible(reader) || field(reader, 'read') !== method || !standardPull()) return;
+    var queue = field(body, '_queue', true);
+    if (!eligible(queue) || !array(queue) || field(queue, 'length', true) !== 1 ||
+        !original(queue, arrayProto, 'shift', shift)) return;
+    var bytes = field(queue, 0, true, true);
+    if (!eligible(bytes) || !original(bytes, byteProto, 'slice', slice)) return;
+    var length = field(bytes, 'byteLength'), offset = field(bytes, '_offset');
+    if (typeof length === 'number' && length === (length | 0) && length > 65536 && length <= 1048576 &&
+        typeof offset === 'number' && offset === (offset | 0) && offset >= 0 && field(bytes, '_data') !== undefined) {
+      // Empty the same queue a reader would drain, including exposed aliases.
+      body._disturbed = true;
+      call(shift, queue);
+      return bytes;
+    }
+  }
+  return function (id, response, body) {
+    var local = eligible && localBody(body) && original(body, bodyProto, 'getReader', open);
+    var getReader = body.getReader, reader = call(getReader, body);
+    // An inherited _owner setter could expose the reader to application code.
+    var method = local && getReader === open && eligible(reader) && !own(objectProto, '_owner') &&
+                 field(reader, 'read');
+    reader._owner = id; __fsResponses[id] = reader;
+    var status = response.status, list = response.headers._list;
+    // Headers are fixed now. The first body pull normally follows the end
+    // of this event's microtask checkpoint, when user code may have changed
+    // the bytes, replaced a reader hook or cancelled the response.
+    var headers = typeof method === 'function' && !__fsVmFlush && typeof status === 'number' && snapshot(list);
+    if (!headers) { __fsEmitResponse(id, status, list, false, null); return; }
+    __fsVmFlush = function () {
+      try {
+        var bytes = chunk(body, reader, method);
+        if (bytes) {
+          delete __fsResponses[id]; delete __fsRequests[id];
+          __fsEmitResponse(id, status, headers, true, bytes);
+        } else __fsEmitResponse(id, status, headers, false, null);
+      } catch (error) { delete __fsResponses[id]; __fsFail(id, error); }
+    };
+  };
+})();
 Response.json = function (value, init) { var text = JSON.stringify(value); if (text === undefined) throw new TypeError('Value is not JSON serializable'); var r = new Response(text, init); if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json'); return r; };
 function serve(handler) { if (typeof handler !== 'function' || __fsHandler !== null) throw new TypeError('One handler required'); __fsHandler = handler; }
 function __fsReady() { return typeof __fsHandler === 'function'; }
@@ -418,6 +520,9 @@ function __fsSendResponse(id, response) {
   var body = response.body; if (body._errored) throw body._error;
   var size = 0; for (var i = 0; i < body._queue.length; i++) size += body._queue[i].byteLength;
   if (body._done && size <= 65536) { var bytes = __fsBufferedChunk(body); body._disturbed = true; body._queue = []; delete __fsRequests[id]; __fsEmitResponse(id, response.status, response.headers._list, true, bytes); }
+  else if (__fsVmBufferedResponse && size > 65536 && size <= 1048576) {
+    __fsVmBufferedResponse(id, response, body);
+  }
   else { var reader = body.getReader(); reader._owner = id; __fsResponses[id] = reader; __fsEmitResponse(id, response.status, response.headers._list, false, null); }
 }
 function __fsFail(id, error) {
@@ -482,6 +587,8 @@ function __fsEvent(data) {
     var reader = __fsResponses[id];
     if (reader) { __fsOwner = reader._owner; reader.read().then(function (chunk) { if (chunk.done) { delete __fsRequests[id]; delete __fsResponses[id]; __fsEmit(8, id, 0, null, null); } else __fsEmit(7, id, 0, null, chunk.value); }, function (e) { delete __fsResponses[id]; __fsFail(id, e); }); }
   } else if (kind === 7) {
+    // A trapped checkpoint can leave the previous turn unfinished.
+    __fsVmFlush = undefined;
     var abandoned = __fsRequests[id]; delete __fsRequests[id];
     if (abandoned) {
       if (abandoned._lazySignal === true) { if (abandoned._cancelled === undefined) abandoned._cancelled = new Error('Request cancelled'); }
@@ -496,5 +603,10 @@ function __fsEvent(data) {
     for (var i = 0; i < ids.length; i++) { var p = __fsPending[ids[i]]; if (p[2] === id) { delete __fsPending[ids[i]]; p[3](); p[1](new Error('Request cancelled')); __fsEmit(4, +ids[i], 0, null, null); } }
   }
   __fsDrain();
+  if (__fsVmFlush) {
+    var finish = __fsVmFlush;
+    __fsVmFlush = undefined;
+    finish();
+  }
   __fsTimerNesting = 0;
 }

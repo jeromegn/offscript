@@ -365,6 +365,21 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
             vec![T::Anyref],
             "local.get $a0 call $fs_http_bytes_read call $fs_packet_metadata",
         ),
+        // Descriptor probes on local bodies, queues and flat headers must
+        // avoid proxy traps. A pending packet may already consume this
+        // turn's byte budget, so only the first packet is eligible.
+        (
+            "buffer_candidate",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object)
+             if (result i32)
+               local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.is_null
+               local.get $a0 ref.cast (ref $Object) struct.get $Object $shape ref.is_null i32.eqz i32.and
+             else
+               local.get $a0 ref.test (ref $Array)
+             end
+             global.get $fs_http_out_logical i32.eqz i32.and call $new_boolean",
+        ),
         // A packet in at most four arguments, so that calls take the scalar
         // ABI: `code` is the kind plus (complete + 1) << 8, and `extra` the
         // headers (kinds 1 and 2), error (6) or delay (9). A body and a

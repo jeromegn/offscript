@@ -90,7 +90,7 @@ intermediate heap allocations and zero UTF-8 validation/UTF-16 string slicing.
      `$fs_http_bytes` array via `ArrayRef::new_from_i8_slice` and call
      `offscript.http.dispatch_ref`, skipping the linear-memory copy.
    - **Fast Path 1 (inline body `< 1 KiB`) & Fast Path 2 (`BulkTransfer` body
-     `1 KiB..=64 KiB`):** When `fs_http_out` holds a single settled
+     `1 KiB..=1 MiB`):** When `fs_http_out` holds a single settled
      `kind = 1 | COMPACT` response (`flags` complete), `write_variant_headers_to_fsb1`
      filters hop-by-hop headers (`connection`, `content-length`,
      `transfer-encoding`, …), decodes any non-ASCII Latin-1 header values, and
@@ -98,13 +98,32 @@ intermediate heap allocations and zero UTF-8 validation/UTF-16 string slicing.
      bodies copy straight from `fs_http_out` into Slot 4; bulk bodies copy
      straight from the Wasm GC `$fs_http_bytes` array into Slot 4 via
      `ArrayRef::with_i8_range` with **zero intermediate `Vec` allocations**.
+   - The VM already buffers an entire reply before sending it. Above 64 KiB
+     it can send one completed local chunk of at most 1 MiB in a single
+     packet. The reader still locks before the headers are read. A bounded
+     copy of up to 256 header pairs captures them at that point. Bytes are
+     consumed after queued jobs finish, when the first pull would have run.
+     The VM checks for cancellation, proxy objects, custom readers or slice
+     hooks, accessors, and other output packets. It also checks the built-ins
+     used to create sliced views and resolve reader promises. The fast path
+     requires writable queue slots and the original array shift method,
+     then shifts the original queue so that existing aliases see it empty.
+     Failed checks keep the ordinary pull path. Only one pending body can
+     wait for this checkpoint.
+     The standalone server keeps its 64 KiB threshold and chunked framing.
+   - If the next frame would overflow the slot at the current frame size,
+     the guest ends the batch and the host requeues the untouched suffix in
+     order. Mixed sizes can still require deferring a completed response.
+   - If the completed response needs a fresh slot, the guest writes headers
+     to one bounded frame and appends the checked byte range directly. The
+     general command decoder takes ownership of each bulk array copy once.
    - `clear_bulk_roots` resets `$fs_http_bulk_head = null` and
      `$fs_http_bulk_count = 0` at the end of every dispatch so GC arrays never
      stay rooted across turns.
 3. **General fallback & batch deferral (`finish_general_request`):**
-   - Responses `> 64 KiB` (`complete == false`) pull `64 KiB` chunks (`kind = 6`
-     → `kind = 7` chunk / `kind = 8` EOF) directly into the open `FSB1` frame in
-     Slot 4 (up to `2 MiB`).
+   - Streams, bodies larger than 1 MiB, and other incomplete responses pull
+     64 KiB chunks (`kind = 6` → `kind = 7` chunk / `kind = 8` EOF) into the
+     open `FSB1` frame in Slot 4 (up to 2 MiB).
    - A stream has no known final size. If earlier responses already occupy
      Slot 4, the bridge defers the decoded commands before the first pull.
      The host flushes earlier replies and resumes the same reader with a

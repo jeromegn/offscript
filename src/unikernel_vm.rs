@@ -9394,6 +9394,7 @@ let startupRan = false;
 setTimeout(() => { startupRan = true; }, 0);
 let counter = 0;
 let pressureCalls = 0;
+let tracked, observed, restore;
 
 export default {
   async fetch(req) {
@@ -9405,9 +9406,127 @@ export default {
       // Each body fits in a fresh 2 MiB slot, but a pair never fits together.
       const tag = url.searchParams.get("tag");
       pressureCalls += 1;
-      return new Response(tag + "x".repeat(1048576), {
+      const padding = url.searchParams.get("bulk") === "1" ? 1048576 - tag.length : 1048576;
+      return new Response(tag + "x".repeat(padding), {
         headers: { "x-calls": String(pressureCalls) },
       });
+    }
+
+    if (p === "/buffered") {
+      const mode = url.searchParams.get("mode");
+      const backing = new TextEncoder().encode("!" + "x".repeat(131072) + "!");
+      const view = backing.slice(1, 131073);
+      const payload = mode === "proxy" ? new Proxy(view, {
+        getOwnPropertyDescriptor(target, key) {
+          observed += "D";
+          return Object.getOwnPropertyDescriptor(target, key);
+        },
+      }) : view;
+      const response = new Response(payload, { headers: { "x-snapshot": "early" } });
+      tracked = response;
+      observed = "";
+      const stream = response.body;
+      const headers = response.headers;
+      if (mode === "view") {
+        const queue = stream._queue;
+        restore = () => {
+          if (stream._queue !== queue || queue.length !== 0) observed += "!";
+        };
+      }
+      if (mode === "shift") {
+        const original = stream._queue.shift;
+        stream._queue.shift = function () {
+          observed += "S" + this[0].byteLength;
+          return original.call(this);
+        };
+      }
+      if (mode === "headers") {
+        Object.defineProperty(response, "headers", { get() { observed += "H"; return headers; } });
+      }
+      if (mode === "source") {
+        const proto = Object.getPrototypeOf(stream);
+        Object.defineProperty(proto, "_source", {
+          configurable: true,
+          get() { observed += "S"; return undefined; },
+        });
+        restore = () => { delete proto._source; };
+      }
+      if (mode === "queue") {
+        stream._queue = new Proxy(stream._queue, {
+          getOwnPropertyDescriptor(target, key) {
+            observed += "Q";
+            return Object.getOwnPropertyDescriptor(target, key);
+          },
+        });
+      }
+      if (mode === "open") {
+        const original = stream.getReader;
+        stream.getReader = function () { observed += "O"; return original.call(this); };
+      }
+      if (mode === "read") {
+        const original = stream._read;
+        stream._read = function () { observed += "R"; return original.call(this); };
+      }
+      if (mode === "slice") {
+        const original = view.slice;
+        view.slice = function (a, b) { observed += "V"; return original.call(this, a, b); };
+      }
+      // This job runs between the response head and the first body pull.
+      Promise.resolve().then(() => 0).then(() => {
+        observed += stream.locked && !response.bodyUsed ? "L" : "!";
+        headers.set("x-snapshot", "late");
+        if (mode === "promise") {
+          const original = Promise.resolve;
+          Promise.resolve = function (value) {
+            if (value && typeof value.done === "boolean") observed += "P";
+            return original.call(this, value);
+          };
+          restore = () => { Promise.resolve = original; };
+        }
+        if (mode === "create") {
+          const original = Object.create, proto = Object.getPrototypeOf(view);
+          Object.create = function (base) {
+            if (base === proto) observed += "C";
+            return original.apply(this, arguments);
+          };
+          restore = () => { Object.create = original; };
+        }
+        if (mode === "species") {
+          const key = Symbol.species;
+          const original = Object.getOwnPropertyDescriptor(Promise, key);
+          Object.defineProperty(Promise, key, {
+            configurable: true,
+            get() { observed += "S"; return Promise; },
+          });
+          restore = () => { Object.defineProperty(Promise, key, original); };
+        }
+        if (mode === "prototype") {
+          const proto = Object.getPrototypeOf(stream);
+          const original = Object.getOwnPropertyDescriptor(proto, "_read");
+          Object.defineProperty(proto, "_read", {
+            configurable: true,
+            get() { observed += "R"; return original.value; },
+          });
+          // An accessor descriptor has no own value. A guard must not
+          // fall through to an inherited getter while examining it.
+          Object.defineProperty(Object.prototype, "value", {
+            configurable: true,
+            get() { observed += "!"; return original.value; },
+          });
+          restore = () => {
+            delete Object.prototype.value;
+            Object.defineProperty(proto, "_read", original);
+          };
+        }
+        backing.set(1, 65);
+        backing.set(131072, 90);
+        if (mode === "cancel") stream.cancel();
+      });
+      return response;
+    }
+    if (p === "/buffered-state") {
+      if (restore) { restore(); restore = undefined; }
+      return new Response(observed + "|" + tracked.body.locked + "|" + tracked.bodyUsed);
     }
 
     if (p === "/query-headers") {
@@ -9677,6 +9796,52 @@ export default {
                 joined.unwrap();
             }
 
+            // Local, finished ByteBuffer responses can use one bulk transfer
+            // without bypassing readers or moving consumption ahead of jobs.
+            for (mode, marks) in [
+                ("view", "L"),
+                ("proxy", "L"),
+                ("headers", "HL"),
+                ("source", "L"),
+                ("queue", "LQQQ"),
+                ("prototype", "LRRR"),
+                ("shift", "LS65536"),
+                ("create", "LCC"),
+                ("species", "LSSS"),
+                ("promise", "LPPP"),
+                ("open", "OL"),
+                ("read", "LRRR"),
+                ("slice", "LVV"),
+                ("cancel", "L"),
+            ] {
+                let response = client
+                    .get(format!("http://{addr}/buffered?mode={mode}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                assert_eq!(response.headers()["x-snapshot"], "early");
+                let body = response.bytes().await.unwrap();
+                if mode == "cancel" {
+                    assert!(body.is_empty());
+                } else {
+                    assert_eq!(body.len(), 131_072);
+                    assert_eq!(body[0], b'A');
+                    assert_eq!(body[131_071], b'Z');
+                    assert!(body[1..131_071].iter().all(|&b| b == b'x'));
+                }
+                let state = client
+                    .get(format!("http://{addr}/buffered-state"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                assert_eq!(state, format!("{marks}|true|true"), "mode {mode}");
+            }
+
+            // Mix exact 1 MiB buffered replies with slightly larger streams.
             // An unknown-size response that follows another frame must resume
             // in a fresh slot. Check both byte routing and exactly-once execution.
             let mut requests = tokio::task::JoinSet::new();
@@ -9686,16 +9851,17 @@ export default {
                 let gate = gate.clone();
                 requests.spawn(async move {
                     let tag = format!("r{i}-");
+                    let bulk = i % 2;
                     gate.wait().await;
                     let response = client
-                        .get(format!("http://{addr}/pressure?tag={tag}"))
+                        .get(format!("http://{addr}/pressure?tag={tag}&bulk={bulk}"))
                         .send()
                         .await
                         .unwrap();
                     assert_eq!(response.status(), 200);
                     let call = response.headers()["x-calls"].to_str().unwrap().parse::<u32>().unwrap();
                     let body = response.bytes().await.unwrap();
-                    assert_eq!(body.len(), tag.len() + 1_048_576);
+                    assert_eq!(body.len(), 1_048_576 + if bulk == 0 { tag.len() } else { 0 });
                     assert!(body.starts_with(tag.as_bytes()));
                     assert!(body[tag.len()..].iter().all(|&b| b == b'x'));
                     call
