@@ -14,6 +14,9 @@
 //! what the built-in returns for them, without running any user code.
 //! Everything else makes exactly the call the site used to make, through
 //! `fs_call_scalar`.
+#[path = "regexp_tests.rs"]
+pub(crate) mod regexp_tests;
+
 use anyhow::{Result, ensure};
 use jawsm::intrinsics::{INTRINSICS, Intrinsic};
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
@@ -587,7 +590,7 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
         // could observe anything or the pattern needs the engine).
         ("test", 1) if emit.regexp_test => Body {
             locals: regexp_locals(),
-            text: regexp_test(emit.other_result(), None),
+            text: regexp_test(emit.other_result(), None, ""),
         },
         ("push", 1) => Body {
             locals: vec![("$i0", T::I32)],
@@ -787,7 +790,7 @@ fn regexp_test_ready(module: &WatModule) -> bool {
 /// an inline branchless 128-bit ASCII bitmap scan for 4- and 5-word classes on
 /// `$StringBytes` and `$StaticString` and delegating wider classes/UTF-16/ropes
 /// to `$fs_regex_ascii_scan`.
-fn regexp_test(other: &str, test_method: Option<usize>) -> String {
+fn regexp_test(other: &str, test_method: Option<usize>, bind: &str) -> String {
     // fs_regexp_protect pins a shape with exec and all nine flag getters.
     // Validate the key as well as the current function in the expected slot
     // before eliding the separate prototype lookup. An accessor is never a Function.
@@ -834,6 +837,7 @@ fn regexp_test(other: &str, test_method: Option<usize>) -> String {
          {method}
          (block $fs_call_scan
            local.get $words array.len local.tee $wlen i32.const 5 i32.gt_u br_if $fs_call_scan
+           {bind}
            (block $fs_lit_case (result (ref $StaticString))
              (block $fs_str_case (result (ref $String))
                local.get $a0
@@ -895,6 +899,26 @@ fn regexp_test(other: &str, test_method: Option<usize>) -> String {
          local.tee $c i32.const 0 i32.lt_s br_if $fs_slow
          local.get $c ref.i31 {other}"
     )
+}
+
+// Keep the original method ABI at value sites. A branch that has a plan
+// passes it to the miss entry, which can bind it after the same checks.
+fn define_regexp_method(module: &mut WatModule, test: usize, planned: bool) {
+    let mut params = vec![("$this", T::Anyref), ("$name", T::I32), ("$site", T::I32), ("$a0", T::Anyref)];
+    let (name, bind) = if planned {
+        params.push(("$plan", T::r#ref(regexp_tests::PLAN)));
+        ("fs_test_plan_miss", "local.get $plan local.get $object local.get $proto local.get $record
+                              local.get $words local.get $a0 call $fs_test_plan_bind")
+    } else {
+        ("fs_test_method", "")
+    };
+    let scan = regexp_test("return", Some(test), bind);
+    crate::ecmascript::raw(
+        module, name, &params, Some(T::Anyref), &regexp_locals(),
+        &format!("block $fs_slow {scan} end
+            local.get $this local.get $name local.get $site call $fs_read_method_at
+            local.get $this local.get $a0 return_call $fs_intrinsic_test_1"),
+    );
 }
 
 /// Resolve the actual callee once. Methods with the same name share one
@@ -1665,18 +1689,8 @@ fn fuse_string_methods(
             rewrite(&mut f.body.borrow_mut(), &mut used, test_code.is_some(), &mut used_test);
         }
     }
-    if used_test {
-        let scan = regexp_test("return", test_code);
-        crate::ecmascript::raw(
-            module,
-            "fs_test_method",
-            &[("$this", T::Anyref), ("$name", T::I32), ("$site", T::I32), ("$a0", T::Anyref)],
-            Some(T::Anyref),
-            &regexp_locals(),
-            &format!("block $fs_slow {scan} end
-                local.get $this local.get $name local.get $site call $fs_read_method_at
-                local.get $this local.get $a0 return_call $fs_intrinsic_test_1"),
-        );
+    if used_test && let Some(test) = test_code {
+        define_regexp_method(module, test, false);
     }
     for (fused_name, (orig_name, variant)) in used {
         if module.get_function(fused_name.trim_start_matches('$')).is_some() {

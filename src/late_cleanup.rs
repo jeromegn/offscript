@@ -1444,6 +1444,7 @@ pub(crate) fn run_with_program(
     let typeof_names = if can_branch_whole { predicate_regions::TypeNames::new(module) } else { None };
     let mut branches = std::collections::BTreeSet::new();
     let array_code = crate::intrinsics::array_is_array_code(module);
+    let mut regexp = crate::intrinsics::regexp_tests::Sites::new(module);
     let globals = std::mem::take(&mut module.globals);
     let types = std::mem::take(&mut module.types);
     let named = NamedTypes { types: &types, index: Default::default() };
@@ -1509,6 +1510,7 @@ pub(crate) fn run_with_program(
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
         if has_gc_types && is_prog {
+            if let Some(sites) = &mut regexp { stats.inline_guards += sites.rewrite(function); }
             let fn_insns = instruction_count(&function.body.borrow());
             let is_esm_top_fn = !esm_top_fns.is_empty() && {
                 let mut base = function.name.as_str();
@@ -1603,6 +1605,7 @@ pub(crate) fn run_with_program(
     module.globals = globals;
     module.types = types;
     copies.install(module);
+    if let Some(sites) = regexp { sites.install(module); }
     if stats.invariant_locals != 0 && module.get_function(invariant_test.trim_start_matches('$')).is_none() {
         module.add_function(crate::loop_invariants::number_test(invariant_test));
     }
