@@ -19,6 +19,7 @@ import subprocess
 import sys
 
 SCRIPTS = Path(__file__).resolve().parent
+DEFAULT_BASE = 'main'
 AGENT_ROOT = Path(os.environ.get('OFFSCRIPT_AGENT_ROOT', '/data/ferro-agents'))
 GOLDEN = AGENT_ROOT / 'golden'
 METADATA = AGENT_ROOT / 'golden.json'
@@ -44,7 +45,8 @@ CLONE_MTIME = 946684800  # 2000-01-01T00:00:00Z
 def git(*args, cwd=None, capture=True):
     result = subprocess.run(['git', *args], cwd=cwd, check=True, text=True,
                             capture_output=capture)
-    return result.stdout.strip() if capture else None
+    # The leading space in " M path" is the index column of git status --porcelain.
+    return result.stdout.rstrip('\n') if capture else None
 
 
 def repository():
@@ -157,7 +159,7 @@ def listing(_args):
         worktree = Path(fields.get('worktree', ''))
         if worktree.parent == AGENT_ROOT / 'agents':
             branch = fields.get('branch', 'detached').removeprefix('refs/heads/')
-            ahead = git('rev-list', '--count', 'test262/trunk..HEAD', cwd=worktree)
+            ahead = git('rev-list', '--count', f'{DEFAULT_BASE}..HEAD', cwd=worktree)
             print(f'{worktree.name:24} {branch:32} {fields["HEAD"][:12]} +{ahead}')
 
 
@@ -165,7 +167,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     build = commands.add_parser('golden', help=golden.__doc__)
-    build.add_argument('--commit', default='main')
+    build.add_argument('--commit', default=DEFAULT_BASE)
     build.add_argument('--seed', help='reflink an existing target directory before the first build')
     build.set_defaults(run=golden)
     new = commands.add_parser('create', help=create.__doc__)
@@ -181,9 +183,11 @@ def main():
     verify = commands.add_parser('check', help=check.__doc__)
     verify.add_argument('name', nargs='?')
     verify.add_argument('--path', help='worktree to check instead of an agent name')
-    verify.add_argument('--base', default='test262/trunk')
+    verify.add_argument('--base', default=DEFAULT_BASE,
+                        help='comparison branch or commit (default: %(default)s)')
     verify.set_defaults(run=check)
-    commands.add_parser('list').set_defaults(run=listing)
+    show = commands.add_parser('list', help=f'List agent worktrees and commits ahead of {DEFAULT_BASE}.')
+    show.set_defaults(run=listing)
     args = parser.parse_args()
     if args.command == 'check' and not (args.name or args.path):
         parser.error('check needs an agent name or --path')

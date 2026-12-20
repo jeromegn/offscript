@@ -140,10 +140,8 @@ The older tests used different placements. Those percentages are approximate.
   2% for Wasm growth. Splay had the largest score decline (3.4%) and
   used 1.2% more fixed-work instructions. Maximum compile-time growth
   was 3.3% and maximum Wasm growth in the gate was 0.4%.
-* The branch check passes against `d26e44fef` and `origin/main`. Against
-  `test262/trunk` it reports exactly the protected-path diagnostics already
-  present on the reference. No Test262 runs or competitor measurements
-  were made in this round.
+* The branch check passed against `d26e44fef` and `origin/main`.
+  No Test262 runs or competitor measurements were made in this round.
 
 ## Remaining cost
 

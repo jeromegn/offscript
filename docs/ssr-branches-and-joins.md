@@ -193,6 +193,5 @@ They do not implement general speculative optimization of arbitrary JavaScript.
   than 0.01%, the largest compile-time increase was 2.3% and the Wasm
   increase was 11 bytes per workload. Quadrupling the append count
   multiplied instructions by 4.07.
-* The branch checks against `01c70e939` and `origin/main` pass. The
-  default comparison with `test262/trunk` reports the same protected
-  paths as the starting branch. No Test262 or competitor benchmarks ran.
+* The branch checks against `01c70e939` and `origin/main` passed.
+  No Test262 or competitor benchmarks ran.

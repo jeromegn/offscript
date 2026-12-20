@@ -182,10 +182,8 @@ under-load PSS samples measure different things.
   timed VM ring test passed on an isolated rerun, as did the HTTP fallback
   matrix and linked module eval test. The ring reported zero remaining
   VMs, pinned pages and table pages after the runs.
-* The branch check passes against both the integration base and
-  `origin/main`. The default `test262/trunk` comparison reports inherited
-  protected paths. The diagnostic list is identical on the unmodified
-  integration base. No conformance runner or gate changes are included.
+* The branch check passed against both the integration base and
+  `origin/main`. No conformance runner or gate changes are included.
 
 ## Remaining work
 

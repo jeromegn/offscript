@@ -910,7 +910,7 @@ Each cell: user-space instructions and cycles (G) above an empty script, time fr
 
 ```sh
 # a release build of the commit to measure, in its own worktree and target directory (jemalloc needs make on PATH)
-git worktree add --detach ../perf-rerun test262/trunk
+git worktree add --detach ../perf-rerun 93595ce1b3e27051be459f7b069bd2d7b89c1356
 (cd ../perf-rerun && CARGO_TARGET_DIR=../perf-rerun-target scripts/cargo.sh build --release --bin offscript)
 
 # Offscript only; the reference engines come from bench/results/baseline.json after their hashes are checked
