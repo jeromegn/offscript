@@ -136,6 +136,7 @@ impl TierUpHistory {
                 .map(|(_, v)| v.capacity())
                 .sum::<usize>()
             + (entry.ids.len() + entry.batches.len()) * 4
+            + size_of_val(entry.param_tags.as_ref())
             + stem.len()
             + size_of::<Batch>()
             + size_of::<ScriptUnit>();
@@ -336,6 +337,7 @@ mod tests {
             ids: vec![0],
             batches: vec![0],
             param_digest: [0; 32],
+            param_tags: Box::default(),
         };
         for (wasm_capacity, expected_count) in [(0, BATCHES), (BYTES / 3, 2)] {
             let history = TierUpHistory::default();

@@ -318,6 +318,29 @@ fn fact_tag(fact: Option<Fact>) -> u8 {
     }
 }
 
+/// One byte per parameter, with zeroes for the unused suffix. The same
+/// function in an identical program has the same formal parameter count.
+pub(crate) fn hint_tags(params: &[ParamKind]) -> u64 {
+    let mut tags = [0; MAX_PARAMS];
+    for (tag, param) in tags.iter_mut().zip(params) {
+        *tag = fact_tag(param.fact());
+    }
+    u64::from_le_bytes(tags)
+}
+
+/// A short prefix of calls may have seen only one side of a nullable
+/// value guard. A generic parameter makes no assumption about its input.
+pub(crate) fn accepts_observations(tags: u64, params: &[ParamKind]) -> bool {
+    tags.to_le_bytes().into_iter().zip(params).all(|(tag, param)| {
+        if tag == 0 || tag == fact_tag(param.fact()) { return true; }
+        if tag < 0x20 { return false; }
+        let nullish = KIND_NULL | KIND_UNDEFINED;
+        if param.kinds & !nullish == 0 { return true; }
+        let widened = ParamKind { kinds: param.kinds | nullish, ..*param };
+        tag == fact_tag(widened.fact())
+    })
+}
+
 /// Canonical digest of the code-affecting specialization hints in a batch
 /// `Snapshot`. Returns `[0; 32]` when no function has a hint (`function_hint`)
 /// so unhinted batches share one cache key.
@@ -328,18 +351,16 @@ pub(crate) fn hint_digest_snapshot(snapshot: &Snapshot) -> [u8; 32] {
     let mut digest = Sha256::new();
     let mut any = false;
     for (&id, params) in snapshot {
-        let Some(hint) = function_hint(params, false) else {
-            continue;
-        };
+        let tags = hint_tags(params);
+        if tags == 0 { continue; }
         if !any {
             digest.update(b"pfb-hint-v1\0");
             any = true;
         }
+        let count = params.len().min(MAX_PARAMS);
         digest.update(id.to_le_bytes());
-        digest.update((hint.facts.len() as u32).to_le_bytes());
-        for &fact in &hint.facts {
-            digest.update([fact_tag(fact)]);
-        }
+        digest.update((count as u32).to_le_bytes());
+        digest.update(&tags.to_le_bytes()[..count]);
     }
     if any { digest.finalize().into() } else { [0; 32] }
 }
@@ -745,6 +766,23 @@ mod tests {
         let rec2 = snap.get(&2).expect("valid record must snapshot");
         assert_eq!(rec2.len(), MAX_PARAMS, "param count must be clamped to MAX_PARAMS");
         assert!(rec2.iter().all(|p| p.kinds == KIND_SMALL_INT));
+    }
+
+    #[test]
+    fn cached_guards_accept_only_covered_values() {
+        let kind = |kinds| ParamKind { kinds, shape: SHAPE_NONE };
+        let nullable = hint_tags(&[kind(KIND_OBJECT | KIND_NULL)]);
+        if value_facts() {
+            for kinds in [KIND_OBJECT, KIND_NULL, KIND_UNDEFINED, KIND_OBJECT | KIND_UNDEFINED] {
+                assert!(accepts_observations(nullable, &[kind(kinds)]));
+            }
+            assert!(!accepts_observations(nullable, &[kind(KIND_BOOLEAN)]));
+            assert!(!accepts_observations(nullable, &[kind(KIND_ARRAY | KIND_NULL)]));
+            assert!(!accepts_observations(hint_tags(&[kind(KIND_OBJECT)]), &[kind(KIND_NULL)]));
+        }
+        let numeric = hint_tags(&[kind(KIND_NUMBER), kind(KIND_SMALL_INT | KIND_OBJECT)]);
+        assert!(accepts_observations(numeric, &[kind(KIND_SMALL_INT), kind(KIND_ARRAY)]));
+        assert!(!accepts_observations(numeric, &[kind(KIND_SMALL_INT | KIND_STRING), kind(KIND_OBJECT)]));
     }
 
     #[test]

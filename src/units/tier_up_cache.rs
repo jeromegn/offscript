@@ -27,7 +27,7 @@ use super::{FileStore, Variant};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"fstierU4";
-const INDEX_MAGIC: &[u8; 8] = b"fstierI5";
+const INDEX_MAGIC: &[u8; 8] = b"fstierI6";
 const RECORD_LIMIT: u64 = 64 << 20;
 const INDEX_LIMIT: u64 = 4 << 20;
 pub(crate) const INDEX_ENTRIES: usize = 4096;
@@ -62,9 +62,31 @@ pub(crate) struct Entry {
     pub ids: Vec<u32>,
     pub batches: Vec<u32>,
     pub param_digest: [u8; 32],
+    /// Aligned with ids for specialized fixed-script batches. Never persist
+    /// store-local shape ids or raw parameter observations.
+    pub param_tags: Box<[u64]>,
 }
 
 impl Entry {
+    /// The first hot member of a stored batch can request it before other
+    /// members have run. Require an unseen specialized sibling and check
+    /// every observed value kind against the stored guards. Polymorphic
+    /// feedback counts as observed even when it gives no specialization.
+    pub(crate) fn replay_digest(&self, live: &crate::param_feedback::Snapshot) -> Option<[u8; 32]> {
+        if self.param_tags.len() != self.ids.len() || !crate::param_feedback::enabled() {
+            return None;
+        }
+        let mut missing = false;
+        for (&id, &tags) in self.ids.iter().zip(&self.param_tags) {
+            if let Some(params) = live.get(&id) {
+                if !crate::param_feedback::accepts_observations(tags, params) { return None; }
+            } else {
+                missing |= tags != 0;
+            }
+        }
+        missing.then_some(self.param_digest)
+    }
+
     pub(crate) fn valid(&self, program: &crate::lazy::Program) -> bool {
         !self.batches.is_empty() && !self.ids.is_empty() && self.ids.is_sorted()
             && self.ids.last().is_some_and(|&id| (id as usize) < program.functions())
@@ -152,6 +174,9 @@ impl Identity {
         digest.update([u8::from(std::env::var_os("OFFSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
         digest.update([u8::from(crate::call_feedback::script::enabled())]);
         digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline()), u8::from(crate::param_feedback::enabled()), u8::from(crate::param_feedback::collecting()), u8::from(crate::call_protocol::leaf_budget_elision()), u8::from(crate::spec_inline::enabled())]);
+        // An unobserved sibling cannot distinguish which facts were enabled
+        // when the stored batch was compiled.
+        digest.update([crate::param_feedback::value_facts() as u8, crate::param_feedback::string_facts() as u8]);
         digest.update(crate::loop_invariants::cache_tag().as_bytes());
         digest.update(super::engine_content_hash(engine).as_bytes());
         let digest = digest.finalize();
@@ -233,6 +258,7 @@ impl Identity {
         let unit = Arc::new(unit);
         if let Some(history) = &self.history {
             let mut stored = entry.clone();
+            if stored.param_digest != param_digest { stored.param_tags = Box::default(); }
             stored.param_digest = param_digest;
             history.insert(&self.stem, self.source, &stored, full, param_digest, &unit, &module);
         }
@@ -328,8 +354,10 @@ fn encode_index(entries: &[Entry]) -> Vec<u8> {
 fn decode_index(bytes: &[u8]) -> Option<Vec<Entry>> {
     let payload = verified(bytes)?;
     let entries: Vec<Entry> = postcard::from_bytes(payload.strip_prefix(INDEX_MAGIC)?).ok()?;
-    (entries.len() <= INDEX_ENTRIES && entries.iter().all(|entry| entry.ids.is_sorted() && !entry.ids.is_empty()))
-        .then_some(entries)
+    (entries.len() <= INDEX_ENTRIES && entries.iter().all(|entry| {
+        entry.ids.is_sorted() && !entry.ids.is_empty()
+            && (entry.param_tags.is_empty() || entry.param_tags.len() == entry.ids.len())
+    })).then_some(entries)
 }
 
 #[cfg(test)]
@@ -343,7 +371,7 @@ mod tests {
         let unit = Arc::new(crate::dynamic::ScriptUnit { cache_ownership: None, position_independent: true,
             wasm: vec![], data: vec![], names: vec![], data_start: 0, table_length: 0,
             names_digest: [0; 32], dependencies: vec![] });
-        let entry = Entry { heat: 32, ids: vec![0], batches: vec![0], param_digest: [0; 32] };
+        let entry = Entry { param_tags: Box::default(), heat: 32, ids: vec![0], batches: vec![0], param_digest: [0; 32] };
         let history = TierUpHistory::default();
         // Hold the source, build token, engine and executable digest constant.
         // Only the dispatch ABI in the shared history key changes.
@@ -380,17 +408,43 @@ mod tests {
             options, &compiled.program, None, None).unwrap();
         let d_disk = [42u8; 32];
         let d_stale = [99u8; 32];
-        let stored_entry = Entry { heat: 10, ids: vec![0], batches: vec![0], param_digest: d_disk };
+        let stored_entry = Entry { param_tags: Box::default(), heat: 10, ids: vec![0], batches: vec![0], param_digest: d_disk };
         writer.store(&stored_entry, true, d_disk, &unit, &module);
         let fresh_history = TierUpHistory::default();
         let reader = Identity::identity(Some(FileStore::for_test(&dir).unwrap()), Some(fresh_history.clone()), "-test", engine, Variant::Script,
             options, &compiled.program, None, None).unwrap();
-        let stale_query = Entry { heat: 10, ids: vec![0], batches: vec![0], param_digest: d_stale };
+        let stale_query = Entry { param_tags: Box::default(), heat: 10, ids: vec![0], batches: vec![0], param_digest: d_stale };
         assert!(reader.load(engine, &stale_query, true, d_disk).is_some());
         let indexed = fresh_history.index(&reader.stem, engine);
         assert_eq!(indexed.len(), 1);
         assert_eq!(indexed[0].param_digest, d_disk, "history Entry must record the loaded param_digest");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_accepts_only_missing_feedback_and_matching_observations() {
+        use crate::param_feedback::{self as feedback, ParamKind, KIND_SMALL_INT, KIND_STRING, KIND_NUMBER};
+        let params = |kinds| vec![ParamKind { kinds, shape: 0 }];
+        let mut live = feedback::Snapshot::from([(3, params(KIND_SMALL_INT)), (7, params(KIND_NUMBER))]);
+        let entry = Entry {
+            heat: 10,
+            ids: vec![3, 7],
+            batches: vec![1, 2],
+            param_digest: feedback::hint_digest_snapshot(&live),
+            param_tags: live.values().map(|p| feedback::hint_tags(p)).collect(),
+        };
+        let mut entries = decode_index(&encode_index(&[entry])).unwrap();
+        let mut prior = entries.pop().unwrap();
+        assert_eq!(prior.replay_digest(&live), None, "exact profile needs no fallback");
+        live.remove(&7);
+        live.insert(3, params(KIND_NUMBER));
+        assert_eq!(prior.replay_digest(&live), Some(prior.param_digest), "same numeric hint");
+        live.insert(3, params(KIND_SMALL_INT | KIND_STRING));
+        assert_eq!(prior.replay_digest(&live), None, "observed polymorphism is not missing data");
+        live.clear();
+        prior.param_tags = Box::new([1]);
+        assert_eq!(prior.replay_digest(&live), None, "misaligned metadata");
+        assert!(decode_index(&encode_index(&[prior])).is_none());
     }
 
     #[test]
@@ -404,7 +458,7 @@ mod tests {
             assert!(decode_record(&corrupt).is_none(), "corruption at {at}");
         }
         assert!(decode_record(&record[..record.len() - 1]).is_none());
-        let entries = vec![Entry { heat: 1, ids: vec![1, 2], batches: vec![1, 2], param_digest: [0; 32] }, Entry { heat: 1, ids: vec![4], batches: vec![4], param_digest: [2; 32] }];
+        let entries = vec![Entry { param_tags: Box::default(), heat: 1, ids: vec![1, 2], batches: vec![1, 2], param_digest: [0; 32] }, Entry { param_tags: Box::default(), heat: 1, ids: vec![4], batches: vec![4], param_digest: [2; 32] }];
         assert_eq!(decode_index(&encode_index(&entries)).unwrap(), entries);
         // A previous writer produced a valid checksum for its own version.
         // Even placed under today's filename, neither old record can be used.
@@ -417,7 +471,8 @@ mod tests {
             assert!(decode_record(&legacy(&record, unit)).is_none());
             assert!(decode_index(&legacy(&encode_index(&entries), index)).is_none());
         }
-        let unsorted = vec![Entry { heat: 1, ids: vec![2, 1], batches: vec![2, 1], param_digest: [0; 32] }];
+        assert!(decode_index(&legacy(&encode_index(&entries), b"fstierI5")).is_none());
+        let unsorted = vec![Entry { param_tags: Box::default(), heat: 1, ids: vec![2, 1], batches: vec![2, 1], param_digest: [0; 32] }];
         assert!(decode_index(&encode_index(&unsorted)).is_none());
     }
 }
