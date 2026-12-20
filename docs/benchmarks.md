@@ -96,6 +96,37 @@ high-water marks across each server’s process tree.
 
 The [HTTP tables](../bench/results/96f22a009/README.md#http-and-node-apis)
 also cover one worker, lower concurrency and separate `--node` workloads.
+The [earlier four-runtime comparison](#four-way-http) includes Bun and Deno.
+It used a different Offscript build, so compare rates within each run.
+
+## Hono HTTP
+
+On December 19, 2026, the [same Hono app](../bench/ssr/app.mjs) ran in
+four user-space servers. `GET /fixed` runs the router and middleware and
+returns 13 bytes of plaintext. `POST /json` parses 1,024 bytes, validates
+two fields with Zod, prices six items and returns 88 bytes. The standalone
+JSON handler above only parses the body and serializes a response.
+
+| Server | Plaintext req/s | Plaintext p99 | JSON req/s | JSON p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Offscript `024cfa393` | 283,184 | 0.71 ms | 168,714 | 1.26 ms |
+| Node.js 26.13.0 | 191,473 | 1.48 ms | 99,505 | 2.72 ms |
+| Bun 1.3.13 | 280,798 | 3.92 ms | 194,729 | 4.67 ms |
+| Deno 2.9.8 | 419,189 | 0.71 ms | 207,771 | 3.85 ms |
+
+The [24 samples](../bench/results/024cfa393/hono.csv) cover these two
+routes from a larger comparison. Offscript (`host` in the CSV) used
+`offscript serve` with Wasmtime `80a27fa2cd`. Node used cluster workers,
+Bun used port reuse and Deno used parallel workers. Each server used four
+workers on CPUs 12–15 of the Ryzen 9 7950X. Three load generators on
+CPUs 6–11 held 128 concurrent connections.
+
+We restarted each server three times, rotating the order. After SSR
+traffic, each route received three seconds of warmup and four seconds
+of measured traffic. We checked response bodies before and after load.
+Each row reports the median of the three summed client rates and the
+median of the three worst-client p99s. The CSV records latency in ms and
+process-tree proportional set size in MiB during load.
 
 <a id="headlines"></a>
 
@@ -132,6 +163,8 @@ Same-window, identical-input comparisons of Offscript against Node.js 26 (V8 JIT
 ## 1. HTTP server & real web applications
 
 **4-way TCP HTTP/1.1 & Hono + Zod + Preact (`be70598dd`, 4 workers on CPUs 12–15, 3 `http-bench` clients on CPUs 6–11, `c=128`, medians of 3 interleaved runs):**
+
+<a id="four-way-http"></a>
 
 ### Bare HTTP/1.1 (`GET /fixed` & 1 KB `POST /json`)
 

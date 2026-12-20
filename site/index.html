@@ -319,11 +319,19 @@ h1 em{font-style:normal;color:var(--cobalt)}
 @media (hover:hover){.chart:has(.r:hover) .r:not(:hover){opacity:.55}}
 .chart-f{margin-top:auto;padding-top:22px;font-size:13px;line-height:1.5;color:var(--ink-3)}
 .chart-f>span{display:block;border-top:1px solid var(--hair);padding-top:13px}
+.chart-f>span>span{display:block}
+@media (max-width:1040px){.chart-f>span>span+span{margin-top:9px}}
 .chart-f b{color:var(--ink-2);font-weight:600}
 .chart-f code{font-size:.92em;color:var(--ink-2);white-space:nowrap}
 .duo .grp-h small{display:block;margin-top:2px}
 .ssr .r:not(.hl) .b{background:var(--neutral-1)}
 .ssr .rows{--rg:12px;--vp:80px;--bh:17px}
+#http-ssr .l small{display:block;margin:2px 0 0}
+.earlier-http{border-top:1px solid var(--hair);margin-top:18px;font-size:13px}
+.earlier-http summary{cursor:pointer;padding-top:14px;color:var(--cobalt);font-weight:600}
+.earlier-http summary:hover{color:var(--ink)}
+.earlier-http p{color:var(--ink-3);margin-top:12px}
+.earlier-http .duo{margin-top:18px}
 /* Stacked rows: base + marginal segments on one scale, two-line labels either side. */
 .segkey{flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:8px;font-size:13px;line-height:1.3;color:var(--ink)}
 .segkey li{display:flex;align-items:baseline;gap:8px;min-width:0}
@@ -339,7 +347,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .stack .r .v small{font:400 11px/1 var(--mono);color:var(--ink-3)}
 @media (min-width:1041px){
   .duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--pad)*2 + 1px)}
-  .duo .grp+.grp{margin-top:0}
+  .duo>.grp+.grp{margin-top:0}
   .stack .rows{--lw:140px}
   .chart-f>span{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:calc(var(--pad)*2 + 1px)}
 }
@@ -646,33 +654,131 @@ Hello, Offscript!</pre>
     </div>
 
     <div class="grid">
-      <article class="chart ssr">
+      <article class="chart ssr" id="http-ssr">
         <div class="chart-h">
           <h3>Server-side rendering in user space</h3><span class="dir">Offscript 96f22a009</span>
           <p>Hono, Zod and Preact · 12 products · 3,489 bytes of HTML · 4 workers · 128 concurrent clients</p>
         </div>
         <div class="duo">
           <div class="grp">
-            <div class="grp-h"><span>Time to first response <small>Fresh Offscript cache · lower is better</small></span></div>
-            <div class="rows" style="--max:4900">
-              <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:81.9"></i><span class="v">81.9 ms</span></span></div>
-              <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4822.5"></i><span class="v">4,822.5 ms</span></span></div>
-              <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:3223.9"></i><span class="v">3,223.9 ms</span></span></div>
+            <div class="grp">
+              <div class="grp-h"><span>Time to first response <small>Fresh Offscript cache · lower is better</small></span></div>
+              <div class="rows" style="--max:4900">
+                <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:81.9"></i><span class="v">81.9 ms</span></span></div>
+                <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4822.5"></i><span class="v">4,822.5 ms</span></span></div>
+                <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:3223.9"></i><span class="v">3,223.9 ms</span></span></div>
+              </div>
+            </div>
+            <div class="grp">
+              <div class="grp-h"><span>First 250 ms of traffic <small>Offscript with default tiering · requests per second</small></span></div>
+              <div class="rows" style="--max:100000">
+                <div class="r hl"><span class="l">Empty cache</span><span class="t"><i class="b os" style="--v:7795"></i><span class="v">7,795</span></span></div>
+                <div class="r hl"><span class="l">Populated cache</span><span class="t"><i class="b os" style="--v:46619"></i><span class="v">46,619</span></span></div>
+              </div>
             </div>
           </div>
           <div class="grp">
-            <div class="grp-h"><span>Requests per second <small>After five seconds of traffic · higher is better</small></span></div>
-            <div class="rows" style="--max:65000">
-              <div class="r hl" data-d="Range 50,829–51,143 req/s"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:50950"></i><span class="v">50,950</span></span></div>
-              <div class="r" data-d="Range 54,490–55,141 req/s"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:54840"></i><span class="v">54,840</span></span></div>
-              <div class="r" data-d="Range 62,799–64,513 req/s"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:64272"></i><span class="v">64,272</span></span></div>
+            <div class="grp-h"><span>Steady requests per second <small>After five seconds of traffic · higher is better</small></span></div>
+            <div class="rows" style="--max:100000">
+              <div class="r" data-d="Range 97,561–99,817 req/s"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:98604"></i><span class="v">98,604</span></span></div>
+              <div class="r" data-d="Range 76,381–77,189 req/s"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:76928"></i><span class="v">76,928</span></span></div>
+              <div class="r" data-d="Range 67,199–70,124 req/s"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:68254"></i><span class="v">68,254</span></span></div>
+              <div class="r hl" data-d="Range 62,799–64,513 req/s"><span class="l">Offscript <small>Precompiled Wasm</small></span><span class="t"><i class="b os" style="--v:64272"></i><span class="v">64,272</span></span></div>
+              <div class="r hl" data-d="Range 54,490–55,141 req/s"><span class="l">Offscript <small>Whole program</small></span><span class="t"><i class="b os" style="--v:54840"></i><span class="v">54,840</span></span></div>
+              <div class="r hl" data-d="Range 50,829–51,143 req/s"><span class="l">Offscript <small>Default tiering</small></span><span class="t"><i class="b os" style="--v:50950"></i><span class="v">50,950</span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>Default tiering starts from JavaScript and optimizes as traffic arrives. <code>--link whole</code> compiles the whole program before listening. The Wasm result excludes the separate build and includes native compilation at startup.</span>
-          <span>Each mode used the same static Linux CLI. We report the median of three launches and six four-second throughput samples.
-            <a class="text-link preview-only" href="../docs/benchmarks.md#user-space-catalogpage-ssr">Method and other runtimes</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">Method and other runtimes</a>
+        <p class="chart-f"><span><span>After the first verified response, we measured the next 250 ms of traffic. The two rates show the median of three launches with a fresh cache and three restarts with the same cache.</span>
+          <span>All servers returned the same HTML. Steady rates are medians of six samples. <code>--link whole</code> compiles before listening. Wasm startup includes native compilation and excludes the separate build.
+            <a class="text-link preview-only" href="../docs/benchmarks.md#user-space-catalogpage-ssr">SSR method and results</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">SSR method and results</a>
+          </span></span></p>
+      </article>
+
+      <article class="chart ssr" id="http-standalone">
+        <div class="chart-h">
+          <h3>Plaintext and JSON over HTTP/1.1</h3><span class="dir">Offscript 96f22a009</span>
+          <p>Standalone server · 4 workers · 128 concurrent clients · requests per second · higher is better</p>
+        </div>
+        <div class="duo">
+          <div class="grp">
+            <div class="grp-h"><span>Plaintext · GET /fixed <small>13-byte response</small></span></div>
+            <div class="rows" style="--max:440000">
+              <div class="r hl" data-d="p99 0.62 ms · 53.4 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:383357"></i><span class="v">383,357</span></span></div>
+              <div class="r" data-d="p99 1.38 ms · 412.8 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:366377"></i><span class="v">366,377</span></span></div>
+            </div>
+          </div>
+          <div class="grp">
+            <div class="grp-h"><span>JSON · POST /json <small>1 KiB request · parse and serialize</small></span></div>
+            <div class="rows" style="--max:440000">
+              <div class="r" data-d="p99 1.02 ms · 423.6 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:300285"></i><span class="v">300,285</span></span></div>
+              <div class="r hl" data-d="p99 0.81 ms · 53.9 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:234245"></i><span class="v">234,245</span></span></div>
+            </div>
+          </div>
+        </div>
+        <p class="chart-f"><span><span>Offscript ran a standalone executable built with <code>compile --runtime http</code>. Node.js used four cluster workers. We measured each route three times over loopback TCP.</span>
+          <span>On JSON, Offscript used <b>53.9 MiB</b> of peak RSS and Node.js used <b>423.6 MiB</b>. Their p99 latencies were 0.81 ms and 1.02 ms, respectively.
+            <a class="text-link preview-only" href="../docs/benchmarks.md#standalone-http">Latency and memory</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#standalone-http">Latency and memory</a>
+          </span></span></p>
+        <details class="earlier-http">
+          <summary>Earlier four-runtime comparison with Bun and Deno</summary>
+          <p>Offscript be70598dd · 4 workers · 128 concurrent clients · requests per second. Compare these four servers within this run.</p>
+          <div class="duo">
+            <div class="grp">
+              <div class="grp-h"><span>Plaintext · GET /fixed <small>13-byte response</small></span></div>
+              <div class="rows" style="--max:440000">
+                <div class="r" data-d="p99 0.66 ms · 73.5 MiB peak RSS"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:429876"></i><span class="v">429,876</span></span></div>
+                <div class="r" data-d="p99 0.83 ms · 78.9 MiB peak RSS"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:419928"></i><span class="v">419,928</span></span></div>
+                <div class="r" data-d="p99 0.69 ms · 402.1 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:407400"></i><span class="v">407,400</span></span></div>
+                <div class="r hl" data-d="p99 0.69 ms · 42.7 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:355556"></i><span class="v">355,556</span></span></div>
+              </div>
+            </div>
+            <div class="grp">
+              <div class="grp-h"><span>JSON · POST /json <small>1 KiB request · parse and serialize</small></span></div>
+              <div class="rows" style="--max:440000">
+                <div class="r" data-d="p99 3.02 ms · 91.4 MiB peak RSS"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:339199"></i><span class="v">339,199</span></span></div>
+                <div class="r" data-d="p99 1.13 ms · 410.3 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:298881"></i><span class="v">298,881</span></span></div>
+                <div class="r hl" data-d="p99 0.91 ms · 43.5 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:217631"></i><span class="v">217,631</span></span></div>
+                <div class="r" data-d="p99 2.21 ms · 351.5 MiB peak RSS"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:215359"></i><span class="v">215,359</span></span></div>
+              </div>
+            </div>
+          </div>
+          <p><a class="text-link preview-only" href="../docs/benchmarks.md#four-way-http">Earlier HTTP results</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#four-way-http">Earlier HTTP results</a></p>
+        </details>
+      </article>
+
+      <article class="chart ssr" id="http-hono">
+        <div class="chart-h">
+          <h3>Plaintext and JSON with Hono</h3><span class="dir">Offscript 024cfa393</span>
+          <p>December 19, 2026 · 4 workers · 128 concurrent clients · requests per second · higher is better</p>
+        </div>
+        <div class="duo">
+          <div class="grp">
+            <div class="grp-h"><span>Plaintext · GET /fixed <small>Router and middleware · 13-byte response</small></span></div>
+            <div class="rows" style="--max:440000">
+              <div class="r" data-d="p99 0.71 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:419189"></i><span class="v">419,189</span></span></div>
+              <div class="r hl" data-d="p99 0.71 ms"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:283184"></i><span class="v">283,184</span></span></div>
+              <div class="r" data-d="p99 3.92 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:280798"></i><span class="v">280,798</span></span></div>
+              <div class="r" data-d="p99 1.48 ms"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:191473"></i><span class="v">191,473</span></span></div>
+            </div>
+          </div>
+          <div class="grp">
+            <div class="grp-h"><span>JSON · POST /json <small>1 KiB request · Zod validation and pricing</small></span></div>
+            <div class="rows" style="--max:440000">
+              <div class="r" data-d="p99 3.85 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:207771"></i><span class="v">207,771</span></span></div>
+              <div class="r" data-d="p99 4.67 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:194729"></i><span class="v">194,729</span></span></div>
+              <div class="r hl" data-d="p99 1.26 ms"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:168714"></i><span class="v">168,714</span></span></div>
+              <div class="r" data-d="p99 2.72 ms"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:99505"></i><span class="v">99,505</span></span></div>
+            </div>
+          </div>
+        </div>
+        <p class="chart-f"><span><span>All four servers ran the same unbundled Hono app. The JSON route validated two fields, calculated prices for six products and returned 88 bytes.</span>
+          <span>This earlier test used <code>offscript serve</code> in user space. Each rate is the median of three runs with the app already warm.
+            <a class="text-link preview-only" href="../docs/benchmarks.md#hono-http">Hono method and samples</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#hono-http">Hono method and samples</a>
           </span></span></p>
       </article>
 
