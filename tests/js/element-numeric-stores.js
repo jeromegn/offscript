@@ -17,7 +17,16 @@ check(put(a, 3, object), object, 'growth result');
 check(a.length, 4, 'growth length');
 check(1 in a, false, 'growth hole');
 check(a[3], object, 'growth value');
-for (var i of [-2147483649, -2147483648, -1, 0.5, 2147483648,
+// The last array index is 2**32 - 2, beyond the signed i32 range.
+for (var i of [2147483647, 2147483648, 4294967294]) {
+    for (var a of [[0], [object]]) {
+        put(a, i, symbol);
+        check(a[i], symbol, 'sparse index');
+        check(a.length, i + 1, 'sparse index length');
+        check(a[0] === symbol, false, 'no saturated store');
+    }
+}
+for (var i of [-2147483649, -2147483648, -1, 0.5,
     4294967295, 4294967296, NaN, Infinity, -Infinity]) {
     for (var a of [[0], [object]]) {
         put(a, i, symbol);
