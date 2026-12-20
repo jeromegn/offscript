@@ -1,0 +1,42 @@
+<p>Offscript resolves <a href="../packages/">npm packages</a> directly from <code>node_modules</code>. Because Hono exports a standard <code>fetch</code> handler, you can pass a Hono app straight to <code>offscript serve</code> without a bundler.</p>
+
+<h2>Install Hono and write api.ts</h2>
+
+<p>Install the pinned Hono version in your project directory with npm.</p>
+
+<pre data-label="Shell"><code>npm install hono@4.13.24</code></pre>
+
+<p>Save this typed router as <code>api.ts</code>. Offscript checks your route handlers against Hono's TypeScript definitions at startup.</p>
+
+<pre data-label="api.ts"><code>import { Hono } from "hono";
+
+type UserReply = {
+  id: string;
+  active: boolean;
+};
+
+const app = new Hono();
+
+app.get("/", (c) =&gt; c.json({ ok: true }));
+app.get("/users/:id", (c) =&gt; {
+  const reply: UserReply = { id: c.req.param("id"), active: true };
+  return c.json(reply);
+});
+
+export default app;</code></pre>
+
+<h2>Serve and test the routes</h2>
+
+<p>Start the server from the project directory and query both endpoints.</p>
+
+<pre data-label="Shell"><code>offscript serve api.ts</code></pre>
+
+<pre data-label="Second terminal"><code>curl http://127.0.0.1:8000/
+curl http://127.0.0.1:8000/users/42</code></pre>
+
+<pre data-label="Output"><code>{"ok":true}
+{"id":"42","active":true}</code></pre>
+
+<h2>Package resolution and middleware</h2>
+
+<p>Offscript reads packages from the <code>node_modules</code> directory for your entry file, so install dependencies in that project before serving. HTTP handlers run on Web APIs. Middleware or adapters that import <code>node:*</code> built-ins belong in <a href="../node/">Node compatibility</a> scripts under <code>offscript run --node</code>. Next, try <a href="../ssr/">server-side rendering</a> or review <a href="../tiering/">tiering</a>.</p>

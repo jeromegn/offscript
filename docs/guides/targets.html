@@ -1,0 +1,22 @@
+<p>By default, <code>offscript compile</code> reuses the running CLI binary as its runner and builds for the same machine offline. Run <code>offscript --version</code> to inspect your CLI’s target triple. The examples use <a href="../run/">app.ts</a>.</p>
+
+<h2>CPU presets for the current platform</h2>
+<p>The presets <code>baseline</code>, <code>x86-64-v2</code>, <code>x86-64-v3</code>, and <code>native</code> keep your CLI's platform and linkage and tune generated native code. <code>baseline</code> defaults to x86-64-v2 on x86-64 and base AArch64 on ARM64.</p>
+<pre data-label="Shell"><code>offscript compile app.ts --target x86-64-v3 -o ./app-v3</code></pre>
+<p>Binaries built with <code>native</code> or <code>x86-64-v3</code> fall back to compiling their bundled WebAssembly on older CPUs. A GNU CLI built <a href="../source-build/">from source</a> emits GNU binaries under CPU presets.</p>
+
+<h2>Cross-platform targets</h2>
+<p>Pass a platform alias or triple to target another OS or CPU. Linux aliases select static musl runners.</p>
+<ul>
+  <li><code>linux-x64</code> selects <code>x86_64-unknown-linux-musl</code> (x86-64-v2).</li>
+  <li><code>linux-arm64</code> selects <code>aarch64-unknown-linux-musl</code>.</li>
+  <li><code>macos-arm64</code> selects <code>aarch64-apple-darwin</code>.</li>
+</ul>
+<pre data-label="Shell"><code>offscript compile app.ts --target linux-arm64 -o ./app-arm64
+offscript compile app.ts --target macos-arm64 -o ./app-mac</code></pre>
+<p>Sign Linux-built Apple Silicon binaries on macOS with <code>codesign --force --sign - ./app-mac</code> before running them. Exact GNU triples require a matching local runner.</p>
+
+<h2>Runners and offline builds</h2>
+<p>A runner is the destination platform's Offscript binary at the same version. Without <code>--runner</code>, the compiler checks <code>$OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE</code> and the runner cache, then prompts to download a SHA-256-verified archive using <code>curl</code> and <code>tar</code>.</p>
+<pre data-label="Shell"><code>OFFSCRIPT_OFFLINE=1 offscript compile app.ts --target linux-arm64 --runner ./arm64/offscript -o ./app-arm64</code></pre>
+<p>Use <code>--yes</code> for scripted downloads or <code>OFFSCRIPT_OFFLINE=1</code> to forbid network access. See <a href="https://github.com/jeromegn/offscript/blob/main/docs/standalone-targets.md">standalone targets</a> and <a href="../containers/">containers</a>.</p>

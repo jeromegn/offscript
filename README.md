@@ -12,7 +12,7 @@ experimental.
 ## Quickstart
 
 Try the [TypeScript playground](https://offscript.run/#playground) in your
-browser or follow the [CLI guide](https://offscript.run/docs/).
+browser or [install the CLI](https://offscript.run/docs/install/).
 
 ### Install
 
@@ -220,6 +220,15 @@ ships its own [Wasmtime fork](https://github.com/jeromegn/wasmtime) for
 weak references and weak maps over Wasm GC objects.
 
 ## Documentation
+
+Browse the [documentation](https://offscript.run/docs/) or start with a task.
+You can [run a script](https://offscript.run/docs/run/),
+[build a JSON API](https://offscript.run/docs/json-api/),
+[package a server](https://offscript.run/docs/compile-server/), or
+[embed Offscript in Rust](https://offscript.run/docs/rust/).
+The [CLI reference](https://offscript.run/docs/cli/) lists flags and defaults.
+
+### Implementation guides
 
 | Guide | Covers |
 | --- | --- |

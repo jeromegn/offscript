@@ -1,0 +1,52 @@
+<p>Offscript caches compiled runtimes, program units, module units, and <a href="../tiering/">tier-up</a> native batches on disk so repeated runs and server restarts skip redundant compilation.</p>
+
+<h2>Cache location and layout</h2>
+
+<p>The CLI selects its cache root from <code>OFFSCRIPT_CACHE_DIR</code> (an absolute path), then <code>$XDG_CACHE_HOME/offscript</code>, and finally <code>~/.cache/offscript</code>. Release binaries also embed native runtimes inside the executable.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Directory</th>
+      <th>Contents</th>
+      <th>Bounds</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>&lt;cache&gt;/runtimes/</code></td>
+      <td><code>runtime-*</code> artifacts and <code>unit-*</code> compiled modules and tier-up batches</td>
+      <td>Up to 128 runtime files and 512 MiB of units (LRU eviction)</td>
+    </tr>
+    <tr>
+      <td><code>&lt;cache&gt;/runners/</code></td>
+      <td>Downloaded cross-compilation <a href="../targets/">runners</a> per version and triple</td>
+      <td>Versioned per target</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_PRECOMPILED_DIR</code> or <code>&lt;exe dir&gt;/offscript-runtimes</code></td>
+      <td>Read-only precompiled native runtime distributions</td>
+      <td>Operator-managed</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Trust checks and separation</h2>
+
+<p>Native <code>.cwasm</code> files are executable code. Offscript opens <code>&lt;cache&gt;/runtimes</code> without following symlinks and requires effective-user ownership, mode <code>0700</code> on the directory, and regular <code>0600</code> files with one link. Writes publish through a <code>0600</code> temporary file and atomic rename. Any failed check becomes a miss.</p>
+
+<p>Keys bind the build ID, Wasmtime compatibility hash (config, GC, ISA, fuel, and epochs), variant, options, and source SHA-256. Keep cache paths off shared or world-writable volumes. Isolate caches per user, tenant, or benchmark, or disable reuse with <code>OFFSCRIPT_MODULE_CACHE=0</code> and <code>OFFSCRIPT_TIER_CACHE=0</code>. See <a href="../security/">security</a> and <a href="https://github.com/jeromegn/offscript/blob/main/docs/security.md#4-precompiled-native-code-cwasm-and-filestore-trust-checks">cache trust checks</a>.</p>
+
+<h2>Cold and warm runs</h2>
+
+<p>Run the <a href="../run/">greeting script</a> twice in a subshell to compare cold and warm startup. This keeps the temporary cache setting out of your normal shell.</p>
+
+<pre data-label="Shell"><code>(
+  cache=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$cache"' EXIT
+  export OFFSCRIPT_CACHE_DIR="$cache"
+  time offscript run app.ts
+  time offscript run app.ts
+)</code></pre>
+
+<p>The first run populates the cache, and the second reuses matching units. At exit, <code>run</code> waits up to 50 ms (<code>OFFSCRIPT_TIER_SETTLE_MS</code>) so in-flight compiles can finish writing. Changing <code>--gc-heap-mib</code> or <code>--fuel</code> changes the engine hash, and relative <code>OFFSCRIPT_CACHE_DIR</code> paths are ignored.</p>

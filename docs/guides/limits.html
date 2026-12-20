@@ -1,0 +1,46 @@
+<p>Offscript provides execution budgets on both the <a href="../cli/">CLI</a> and the <a href="../rust/">Rust embedding API</a>. CLI flags bound single runs and servers, and embedders add epoch interruption, host-work accounting, and hard memory caps.</p>
+
+<h2>CLI flags and failures</h2>
+
+<p>On <a href="../run/"><code>offscript run</code></a>, <code>--max-call-depth</code> (default <code>1000</code>, <code>0</code> disables) throws a catchable <code>RangeError</code>, <code>--microtask-budget</code> (unlimited on CLI, <code>100,000</code> in <code>RunOptions</code>) throws <code>Microtask budget exceeded</code>, and <code>--fuel</code> traps the Wasm instance and exits nonzero. On <code>serve</code>, <code>--timeout-ms</code> (default <code>30000</code>) uses 10 ms epoch ticks and <code>--max-requests</code> caps concurrent work (default <code>256</code>).</p>
+
+<pre data-label="Shell"><code>offscript run --max-call-depth 50 --microtask-budget 1000 --gc-heap-mib 8 \
+  -e 'function f() { f(); } try { f(); } catch (e) { console.log(e.name, e.message); }'</code></pre>
+
+<pre data-label="Output"><code>RangeError Maximum call stack size exceeded</code></pre>
+
+<h2>Embedder budgets and hard caps</h2>
+
+<p>In Rust, enable epoch interruption with a ticker calling <code>engine.increment_epoch()</code>, charge native work in <code>Host::runtime_charge</code>, and cap memory with <code>Store::limiter</code> and <code>configure_gc_heap_policy</code>.</p>
+
+<pre data-label="Rust"><code>use offscript::wasmtime::{Engine, Store, StoreLimits, StoreLimitsBuilder};
+use offscript::{GcHeapPolicy, configure_gc_heap_policy, runtime_config};
+
+fn limited_store() -&gt; offscript::wasmtime::Result&lt;Store&lt;StoreLimits&gt;&gt; {
+    let mut config = runtime_config();
+    config.epoch_interruption(true).gc_heap_initial_size(2 &lt;&lt; 20);
+    let engine = Engine::new(&amp;config)?;
+
+    let limits: StoreLimits = StoreLimitsBuilder::new()
+        .memory_size(64 &lt;&lt; 20)
+        .instances(16)
+        .build();
+    let mut store = Store::new(&amp;engine, limits);
+    store.limiter(|limits| limits);
+    configure_gc_heap_policy(
+        &amp;mut store,
+        GcHeapPolicy { max_capacity_bytes: Some(64 &lt;&lt; 20), ..Default::default() },
+    )?;
+    store.set_epoch_deadline(50);
+    Ok(store)
+}</code></pre>
+
+<p>This helper uses the limits as store data. For a <a href="../hosts/">custom host</a>, store them in a field and return it from the limiter callback. Drive the engine’s epoch counter from another thread. The deadline above is 50 ticks.</p>
+
+<h2>Heap sizing and execution costs</h2>
+
+<ul>
+<li><code>--gc-heap-mib</code> (default <code>16</code> on <code>run</code> and <code>serve</code>, <code>4</code> on <code>repl</code>, <code>8</code> in <code>runtime_config</code>) and <code>--gc-target-percent</code> tune sizing, and hard ceilings require <code>GcHeapPolicy::max_capacity_bytes</code> and <code>Store::limiter</code>.</li>
+<li>Fuel adds per-instruction overhead, changes the <a href="../cache/">cache</a> hash, and is rejected by <code>execute_javascript_module</code>.</li>
+<li>Keep <code>max_call_depth</code> within <code>WASM_STACK_BYTES / RECOMMENDED_STACK_PER_CALL</code> (2 MiB / 2 KiB) on <code>GUEST_THREAD_STACK_BYTES</code> (16 MiB) threads. See <a href="https://github.com/jeromegn/offscript/blob/main/src/host.rs"><code>src/host.rs</code></a>, <a href="../hosts/">hosts</a>, <a href="../tenants/">tenants</a>, and <a href="../security/">security</a>.</li>
+</ul>

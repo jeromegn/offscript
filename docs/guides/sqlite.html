@@ -1,0 +1,48 @@
+<p>Offscript bundles SQLite behind <code>node:sqlite</code> when you pass <a href="../node/"><code>--node</code></a>. Databases run inside an in-process sandboxed VFS, so <code>:memory:</code> stays in bounded host RAM and file paths route through the host <a href="../files/"><code>node:fs</code></a> hooks.</p>
+
+<h2>Running an in-memory query</h2>
+
+<p>Open <code>DatabaseSync(":memory:")</code> to define tables with <code>exec</code>, bind named or positional parameters through <code>prepare</code>, and run cached tagged queries with <code>createTagStore</code>.</p>
+
+<pre data-label="query.ts"><code>import { DatabaseSync } from "node:sqlite";
+
+const db = new DatabaseSync(":memory:");
+db.exec(`
+  CREATE TABLE notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    tag TEXT NOT NULL
+  );
+`);
+
+const insert = db.prepare("INSERT INTO notes (title, tag) VALUES (:title, :tag)");
+insert.run({ title: "Read docs", tag: "guide" });
+insert.run({ title: "Run checks", tag: "guide" });
+insert.run({ title: "Ship release", tag: "ops" });
+
+const byTag = db.prepare("SELECT id, title FROM notes WHERE tag = ? ORDER BY id");
+for (const row of byTag.all("guide")) {
+  console.log(`${String(row.id)} ${String(row.title)}`);
+}
+
+const sql = db.createTagStore();
+const count = sql.get`SELECT COUNT(*) AS total FROM notes`;
+console.log("total", count?.total);
+db.close();</code></pre>
+
+<pre data-label="Shell"><code>offscript run --node query.ts</code></pre>
+
+<pre data-label="Output"><code>1 Read docs
+2 Run checks
+total 3</code></pre>
+
+<h2>Supported SQLite features</h2>
+
+<p>Offscript supports <code>DatabaseSync</code>, <code>StatementSync</code>, <code>SQLTagStore</code>, <code>serialize</code>, <code>deserialize</code>, and <code>backup</code>, along with FTS5, JSON1, and RTree.</p>
+
+<ul>
+  <li>Loadable extensions and <code>ATTACH</code> are disabled. Enabling <code>allowExtension</code> throws <code>ERR_SQLITE_ERROR</code>.</li>
+  <li><code>function</code>, <code>aggregate</code>, <code>createSession</code>, <code>applyChangeset</code>, and <code>setAuthorizer</code> throw <code>ERR_NOT_IMPLEMENTED</code>.</li>
+  <li>Databases and query results are capped at 64 MiB, and runaway queries stop at the built-in step limit.</li>
+  <li>Close databases when finished to stay within the 64-database and 512-statement limits per store. See <a href="../security/">security</a> for full bounds.</li>
+</ul>

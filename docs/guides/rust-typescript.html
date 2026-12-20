@@ -1,0 +1,38 @@
+<p>Type-check TypeScript in Rust with Offscript's embedded TypeScript 7 checker before lowering the emitted JavaScript to WebAssembly. Start with the <a href="../rust/">Rust project</a>, replace <code>src/main.rs</code> with the example below and use <code>cargo run</code> to check the result.</p>
+
+<h2>Check and compile with hints</h2>
+
+<p>Call <code>checked_javascript_with_hints</code> to validate source and produce emitted JavaScript alongside a <code>TypeHints</code> map. Pass both values to <code>compile_javascript_with_hints</code> so the backend applies runtime-guarded specializations, or call <code>checked_javascript</code> when you only need plain JavaScript output.</p>
+
+<pre data-label="src/main.rs"><code>use offscript::{JavascriptOptions, RunOptions};
+
+fn main() -&gt; anyhow::Result&lt;()&gt; {
+    let source = r#"
+        const total = (values: number[]): number =&gt;
+            values.reduce((sum, value) =&gt; sum + value, 0);
+        console.log(total([4, 8, 15]));
+    "#;
+    let (js, hints) = offscript::checked_javascript_with_hints(source, false)?;
+    let artifact = offscript::compile_javascript_with_hints(
+        &amp;js,
+        JavascriptOptions::default(),
+        &amp;hints,
+    )?;
+    let output = offscript::run_program(&amp;artifact.wasm, RunOptions::default())?;
+    print!("{output}");
+    Ok(())
+}</code></pre>
+
+<pre data-label="Output"><code>27</code></pre>
+
+<h2>Node globals, modules, and native mode</h2>
+
+<ul>
+<li>Call <code>checked_javascript_with_node_compat_and_hints(source, false, true)</code> for scripts that use <a href="../node/">Node.js APIs</a> so the checker loads <code>offscript::NODE_COMPAT_DTS</code>, and set <code>node_compat: true</code> on <code>JavascriptOptions</code>.</li>
+<li>Use <code>offscript::modules::bundle_file(path, Language::TypeScript, false)</code> to check a local multi-file graph into a <code>Bundle</code> with <code>javascript</code> and <code>hints</code> fields.</li>
+<li>Call <code>offscript::compile_native(source)</code> for the experimental <a href="https://github.com/jeromegn/offscript/blob/main/docs/native-typescript.md">native TypeScript subset</a> covering single-file numeric and record kernels.</li>
+</ul>
+
+<h2>Choose the right declarations</h2>
+
+<p>Pass <code>true</code> for the <code>http</code> argument only when checking HTTP handlers that expect server declarations. Type errors return an <code>Err</code> before <a href="../wasm/">Wasm</a> compilation starts. Inspect the full signatures in <a href="https://github.com/jeromegn/offscript/blob/main/src/lib.rs"><code>src/lib.rs</code></a> and <a href="https://github.com/jeromegn/offscript/blob/main/src/modules.rs"><code>src/modules.rs</code></a>.</p>

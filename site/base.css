@@ -175,7 +175,8 @@ svg{display:block}
 @supports (backdrop-filter:blur(8px)){.mast{background:color-mix(in srgb,var(--canvas) 86%,transparent);backdrop-filter:saturate(1.4) blur(12px)}}
 .mast-in{display:flex;align-items:center;gap:24px;height:60px;padding:0 var(--pad)}
 .brand{display:block;flex:none}
-.brand svg{height:25px;width:auto;fill:currentColor}
+.brand img{display:block;height:25px;width:auto;aspect-ratio:3722/821}
+[data-theme="dark"] .brand img{filter:invert(1)}
 .nav{display:flex;gap:4px;margin-left:auto}
 .nav a{font-size:14px;color:var(--ink-2);padding:6px 11px;white-space:nowrap}
 .nav a:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
@@ -200,7 +201,7 @@ svg{display:block}
 /* ───────────── Footer ───────────── */
 .foot{border-top:1px solid var(--hair);position:relative}
 .foot-in{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px 32px;padding:30px var(--pad) 44px}
-.foot .brand svg{height:20px}
+.foot .brand img{height:20px}
 .foot-nav{display:flex;flex-wrap:wrap;gap:4px 20px;font-size:14px}
 .foot-nav a{color:var(--ink-2)}
 .foot-nav a:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
@@ -212,7 +213,7 @@ svg{display:block}
 }
 @media (max-width:850px){
   .mast-in{flex-wrap:wrap;height:auto;gap:0 12px;padding-top:12px}
-  .brand svg{height:22px}
+  .brand img{height:22px}
   .theme{margin-left:auto}
   .nav{flex-wrap:wrap;order:3;flex-basis:100%;margin:10px -7px 0;justify-content:space-between;gap:0}
   .nav a{font-size:13px;padding:8px 7px}

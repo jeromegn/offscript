@@ -1,0 +1,16 @@
+<p>For a direct installation, run <code>offscript upgrade</code>. If you installed Offscript through a package manager, use that manager to update it.</p>
+
+<h2>Update to the latest release</h2>
+<p>Online upgrades require <code>curl</code> or GNU Wget and fetch the latest stable release from GitHub. On Linux, online updates always select the static musl build for your CPU.</p>
+<pre data-label="Shell"><code>offscript upgrade
+offscript --version</code></pre>
+<p>The installer verifies the checksum and tests the new binary before replacing the current one. It follows symlinks. Check the version printed by the second command.</p>
+
+<h2>Pin a release tag</h2>
+<p>Pass <code>--version</code> with a tag from <a href="https://github.com/jeromegn/offscript/releases">GitHub Releases</a> to move to an exact version. Setting <code>OFFSCRIPT_VERSION</code> applies the same default pin to both installs and upgrades.</p>
+<pre data-label="Shell"><code>offscript upgrade --version v0.1.0</code></pre>
+
+<h2>Upgrade offline</h2>
+<p>Place the target archive and its matching <code>.sha256</code> checksum in the same folder, as in the <a href="../install/#offline">offline install guide</a>, and pass the archive path to <code>--from</code>. Set <code>OFFSCRIPT_OFFLINE=1</code> to forbid network downloads and require a local archive.</p>
+<pre data-label="Shell"><code>offscript upgrade --from ./offscript-v0.1.0-x86_64-unknown-linux-musl.tar.gz</code></pre>
+<p>Keep the executable named <code>offscript</code>. Renaming the binary causes <code>offscript upgrade</code> to stop before replacing the file. See the <a href="../cli/">CLI reference</a> and <a href="../troubleshoot/">troubleshooting guide</a> for further options.</p>

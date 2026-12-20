@@ -1,0 +1,54 @@
+<p>Install dependencies in your project with your usual package manager. Offscript loads packages from <code>node_modules</code> without a bundler or an automatic download.</p>
+
+<h2>Install a package</h2>
+<p>For example, add the router used in the <a href="../hono/">Hono tutorial</a>. Run the command in the directory containing your application.</p>
+<pre data-label="Shell"><code>npm install hono@4.13.24</code></pre>
+
+<h2>Resolve package exports</h2>
+<p>To see how subpaths work, create a small local package in a separate example directory.</p>
+<pre data-label="Shell"><code>mkdir -p node_modules/mini-fmt/dist</code></pre>
+
+<p>The resolver walks ancestor <code>node_modules</code> directories and reads <code>package.json</code> fields including <code>exports</code>, <code>imports</code>, <code>module</code>, and <code>main</code>. ES module imports match <code>import</code>, <code>node</code>, <code>module</code>, and <code>default</code> conditions in document order. Static CommonJS <code>require</code> calls match <code>require</code>, <code>node</code>, and <code>default</code>.</p>
+
+<pre data-label="node_modules/mini-fmt/package.json"><code>{
+  "name": "mini-fmt",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./slug": "./dist/slug.js"
+  }
+}</code></pre>
+
+<pre data-label="node_modules/mini-fmt/dist/index.js"><code>export function title(text) {
+  return text.trim().replace(/\b\w/g, (ch) =&gt; ch.toUpperCase());
+}</code></pre>
+
+<pre data-label="node_modules/mini-fmt/dist/slug.js"><code>export function slugify(text) {
+  return text.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}</code></pre>
+
+<pre data-label="app.ts"><code>import { title } from "mini-fmt";
+import { slugify } from "mini-fmt/slug";
+
+const heading: string = title("hello offscript packages");
+const slug: string = slugify(heading);
+console.log(heading);
+console.log(slug);</code></pre>
+
+<pre data-label="Shell"><code>offscript app.ts</code></pre>
+
+<pre data-label="Output"><code>Hello Offscript Packages
+hello-offscript-packages</code></pre>
+
+<h2>Missing modules and subpaths</h2>
+
+<ul>
+  <li>When a package defines <code>exports</code>, importing an unlisted subpath such as <code>mini-fmt/dist/internal.js</code> fails at resolution time.</li>
+  <li>Packages that import <code>node:*</code> or bare Node.js built-ins require <a href="../node/"><code>--node</code></a>. Under <code>--node</code>, built-ins resolve ahead of <code>node_modules</code>.</li>
+  <li>Offscript type-checks your local TypeScript files and types imported packages as <code>any</code>.</li>
+  <li><a href="../compile/"><code>offscript compile</code></a> bundles resolved modules into the executable. Data files read at runtime must stay on disk.</li>
+</ul>

@@ -1,0 +1,34 @@
+<p>Local file I/O uses <code>node:fs</code> or <code>node:fs/promises</code> alongside <code>node:path</code> under <a href="../node/"><code>--node</code></a>. Anchor fixture paths to <code>import.meta.url</code> so scripts find sibling files from any working directory.</p>
+
+<h2>Reading and writing a local fixture</h2>
+
+<p>Save a local JSON fixture named <code>tasks.json</code> next to <code>files.ts</code>. The script builds paths with <code>fileURLToPath</code>, <code>dirname</code>, and <code>join</code>, creates an <code>out</code> directory, writes <code>out/summary.txt</code>, and reads the result back.</p>
+
+<pre data-label="tasks.json"><code>["parse", "check", "compile"]</code></pre>
+
+<pre data-label="files.ts"><code>import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const baseDir: string = dirname(fileURLToPath(import.meta.url));
+const inputPath: string = join(baseDir, "tasks.json");
+const outDir: string = join(baseDir, "out");
+const outPath: string = join(outDir, "summary.txt");
+
+const tasks = JSON.parse(await readFile(inputPath, "utf8")) as string[];
+await mkdir(outDir, { recursive: true });
+await writeFile(outPath, `${tasks.length} tasks: ${tasks.join(", ")}\n`, "utf8");
+console.log((await readFile(outPath, "utf8")).trim());</code></pre>
+
+<pre data-label="Shell"><code>offscript run --node files.ts</code></pre>
+
+<pre data-label="Output"><code>3 tasks: parse, check, compile</code></pre>
+
+<h2>Working directories and file limits</h2>
+
+<ul>
+  <li>Relative string paths resolve against <code>process.cwd()</code>, which depends on the directory where you run <a href="../run/"><code>offscript</code></a>.</li>
+  <li>Each <code>node:fs</code> read or write call is capped at 64 MiB.</li>
+  <li><a href="../compile/"><code>offscript compile --node</code></a> bundles imported modules, and runtime data files like <code>tasks.json</code> must remain available on disk.</li>
+  <li>CLI scripts with <code>--node</code> access host files with your user permissions. See the <a href="../security/">security guide</a> for trust boundaries.</li>
+</ul>

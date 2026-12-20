@@ -1,0 +1,21 @@
+<p><code>offscript compile --wasm</code> writes a validated WebAssembly GC module. Passing an output filename ending in <code>.wasm</code> also selects WebAssembly output automatically.</p>
+
+<h2>Compile and run script and HTTP modules</h2>
+<p>Use <a href="../run/">app.ts</a> for the script and <a href="../serve/">server.ts</a> for HTTP. Pass <code>--runtime http</code> to build a module for <code>offscript serve</code>.</p>
+<pre data-label="Shell"><code>offscript compile --wasm app.ts -o app.wasm
+offscript run app.wasm</code></pre>
+<pre data-label="Shell"><code>offscript compile --wasm --runtime http server.ts -o server.wasm
+offscript serve server.wasm --listen 127.0.0.1:8080</code></pre>
+<p>Compiled <code>.wasm</code> files skip TypeScript checking and bundling at startup. Offscript validates the module and compiles it to native code before running. See <a href="../run/">running scripts</a> and <a href="../serve/">serving HTTP</a>.</p>
+
+<h2>Whole modules and runtime-linked units</h2>
+<p><code>--link whole</code> is the default for <code>compile --wasm</code> and bundles your program with the runtime in one file. <code>--link runtime</code> writes a smaller script unit tied to the exact Offscript build that compiled it.</p>
+<pre data-label="Shell"><code>offscript compile --wasm --link runtime app.ts -o app.wasm
+offscript run app.wasm</code></pre>
+<ul>
+  <li><code>--link runtime</code> applies to scripts. HTTP modules and <a href="../compile/">standalone executables</a> always link whole.</li>
+  <li>Rebuild runtime-linked modules after upgrading Offscript or changing build revisions.</li>
+</ul>
+
+<h2>Host compatibility</h2>
+<p>Output modules use WebAssembly GC with Offscript host imports. Run them with Offscript, the <a href="../rust/">Rust embedding API</a>, or a custom host supplying those imports. Stock <code>wasmtime run</code> and generic WASI hosts lack those imports and the <a href="https://github.com/jeromegn/offscript/blob/main/NOTICE">patched Wasmtime runtime</a> weak-reference extensions, and browser or Node.js hosts need a JavaScript shim. See <a href="../tiering/">tiering</a>.</p>

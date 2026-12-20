@@ -1,0 +1,27 @@
+<p>Try checked TypeScript on your own device with zero local setup in the <a href="../../#playground">browser playground</a>. Your source code and output remain inside the browser tab.</p>
+
+<h2>Run an example in the browser</h2>
+<p>Open the <a href="../../#playground">playground</a>, choose a sample or edit the code, and click <strong>Run</strong> or press <strong>Ctrl+Enter</strong> (<strong>⌘+Enter</strong> on macOS). The first run downloads about 5 MiB across two compressed WebAssembly modules for the TypeScript checker and the Tier 0 interpreter, then reuses them for the rest of the visit. Each run uses a fresh Web Worker, and <strong>Stop</strong> terminates a running script.</p>
+<p>Opening a downloaded copy of the HTML over <code>file://</code> disables <strong>Run</strong> because browsers block worker fetches on local files. Serve the static site directory over HTTP when testing locally.</p>
+
+<h2>Browser constraints</h2>
+<p>The playground runs a single checked TypeScript script in Tier 0 for one turn with UTC dates and promise microtasks.</p>
+<ul>
+  <li>Editor length is capped at 16,384 UTF-16 code units</li>
+  <li>Console output is capped at 64 KiB and runs stop after 30 seconds</li>
+  <li>Imports, timers, filesystem access, networking, <code>Intl</code>, and background native tiering require the CLI</li>
+</ul>
+
+<h2>Move a script to a local file</h2>
+<p>Once you need modules, packages, HTTP, or background optimization, <a href="../install/">install the CLI</a> and save your snippet as <code>demo.ts</code>.</p>
+<pre data-label="demo.ts"><code>function greet(name: string): string {
+  return `Hello from ${name}!`;
+}
+
+const answer: number = 6 * 7;
+console.log(greet("Offscript"));
+console.log(`6 * 7 = ${answer}`);</code></pre>
+<pre data-label="Shell"><code>offscript demo.ts</code></pre>
+<pre data-label="Output"><code>Hello from Offscript!
+6 * 7 = 42</code></pre>
+<p>Continue with <a href="../run/">running files</a>, <a href="../modules/">local modules</a>, <a href="../tiering/">tiering</a>, and <a href="../serve/">serving HTTP</a>.</p>

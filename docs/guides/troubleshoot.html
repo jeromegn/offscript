@@ -1,0 +1,66 @@
+<p>When a script, server, or build fails, start by running <code>offscript --version</code> to confirm your release revision, target platform, and whether HTTP support is enabled. Use the diagnostic flags below to capture engine backtraces and compiler phases before changing code.</p>
+
+<h2>Capturing backtraces and compiler traces</h2>
+
+<p>By default, the CLI formats JavaScript stack traces and shortens low-level Wasmtime traps. Set <code>OFFSCRIPT_WASM_BACKTRACE=1</code> to keep raw engine errors and Wasm backtraces on stderr. In <a href="../serve/"><code>offscript serve</code></a>, clients still receive plain <code>500 Internal Server Error</code> responses, and each worker logs at most one dispatch failure per second.</p>
+
+<pre data-label="Shell"><code>offscript --version
+OFFSCRIPT_WASM_BACKTRACE=1 offscript run app.ts
+OFFSCRIPT_TIMINGS=1 offscript compile app.ts -o ./app</code></pre>
+
+<p>Add <code>OFFSCRIPT_TIER_STATS=1</code> to trace <a href="../tiering/">Tier 0 promotion</a> and whole-program fallbacks in <code>serve</code>. See the <a href="../environment/">environment reference</a> for all diagnostic variables.</p>
+
+<h2>Common symptoms and fixes</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Symptom</th>
+      <th>Cause and fix</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>ReferenceError</code> for <code>process</code>, <code>Buffer</code>, or <code>require</code>, or missing <code>node:*</code> module</td>
+      <td>Pass <a href="../node/"><code>--node</code></a> to <code>offscript run</code> or <code>offscript compile</code>. HTTP handlers in <code>offscript serve</code> use Web APIs and omit Node.js built-ins.</td>
+    </tr>
+    <tr>
+      <td><code>Cannot find module</code> or <code>cannot find package</code></td>
+      <td>Install dependencies with your package manager inside the project containing the entry file, and verify relative paths and file extensions.</td>
+    </tr>
+    <tr>
+      <td><code>expected an HTTP artifact</code> when serving <code>.wasm</code></td>
+      <td>Recompile with <code>offscript compile --runtime http --wasm</code>. See <a href="../wasm/">WebAssembly output</a>.</td>
+    </tr>
+    <tr>
+      <td><code>500 Internal Server Error</code> or worker request deadline log</td>
+      <td>A handler exceeded <code>--timeout-ms</code> (default 30000) or trapped. Raise <code>--timeout-ms</code>, check for synchronous loops, and rerun with <code>OFFSCRIPT_WASM_BACKTRACE=1</code>.</td>
+    </tr>
+    <tr>
+      <td><code>503 Busy</code> from <code>offscript serve</code></td>
+      <td>In-flight requests reached <code>--max-requests</code> (default 256) or the server is shutting down. Adjust <a href="../limits/"><code>--max-requests</code></a> or <a href="../workers/"><code>--workers</code></a>.</td>
+    </tr>
+    <tr>
+      <td>Outbound HTTPS handshake or client startup failure on Linux</td>
+      <td>Check <code>SSL_CERT_FILE</code> and <code>SSL_CERT_DIR</code>. Explicit values disable bundled Mozilla roots, and invalid paths block client startup even for plain HTTP. Restart servers after updating CA stores. See <a href="../security/">security</a>.</td>
+    </tr>
+    <tr>
+      <td>Slow repeated runs or <code>ignoring unsafe precompiled runtime</code></td>
+      <td>Verify <a href="../cache/">cache</a> permissions (<code>0700</code> on <code>runtimes/</code>, <code>0600</code> on files, owned by your user, no symlinks) and pass an absolute path in <code>OFFSCRIPT_CACHE_DIR</code>.</td>
+    </tr>
+    <tr>
+      <td><code>cannot infer source language</code></td>
+      <td>Pass <code>--lang ts</code> or <code>--lang js</code> for files without a standard extension.</td>
+    </tr>
+    <tr>
+      <td>Missing cross-target runner or macOS binary killed on launch</td>
+      <td>Supply <code>--runner PATH</code> or allow download with <code>--yes</code> (or forbid network fetches with <code>OFFSCRIPT_OFFLINE=1</code>). Sign Linux-built Apple Silicon binaries on macOS with <code>codesign --force --sign - ./app</code>. See <a href="../targets/">targets</a>.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Isolating a clean reproducer</h2>
+
+<p>Test with a fresh private cache directory and backtraces enabled to rule out stale cache permissions or ambient state.</p>
+
+<pre data-label="Shell"><code>OFFSCRIPT_WASM_BACKTRACE=1 OFFSCRIPT_CACHE_DIR="$(mktemp -d)" offscript run app.ts</code></pre>

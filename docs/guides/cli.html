@@ -1,0 +1,232 @@
+<p>Pass a filename to run a program, or choose a command below. Use <code>offscript --help</code> for the commands available in your build and <code>offscript help COMMAND</code> for their options.</p>
+
+<h2>run</h2>
+
+<p>Syntax <code>offscript run INPUT [options] [-- ARGS...]</code> or <code>offscript -e CODE [options] [-- ARGS...]</code>. See <a href="../run/">running scripts</a>, <a href="../node/">Node.js compatibility</a>, <a href="../linking/">linking modes</a>, and <a href="../limits/">limits</a>.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Flag</th>
+      <th>Default</th>
+      <th>Purpose</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>-e</code>, <code>--eval CODE</code></td>
+      <td>None</td>
+      <td>Run inline JavaScript (add <code>--lang ts</code> for checked TypeScript)</td>
+    </tr>
+    <tr>
+      <td><code>-- ARGS...</code></td>
+      <td>Empty</td>
+      <td>Forward arguments to <code>process.argv</code> when running with <code>--node</code></td>
+    </tr>
+    <tr>
+      <td><code>--lang ts|js</code></td>
+      <td>From extension</td>
+      <td>Set language for files without a known extension or for <code>-e</code></td>
+    </tr>
+    <tr>
+      <td><code>--module</code></td>
+      <td>Off (<code>.mjs</code> on)</td>
+      <td>Treat JavaScript input as an ES module</td>
+    </tr>
+    <tr>
+      <td><code>--node</code></td>
+      <td>Off</td>
+      <td>Enable experimental Node.js globals and <code>node:</code> built-ins (alias <code>--node-compat</code>)</td>
+    </tr>
+    <tr>
+      <td><code>--mode js|native</code></td>
+      <td><code>js</code></td>
+      <td>Use checked TypeScript (<code>js</code>) or the experimental native TypeScript subset (<code>native</code>)</td>
+    </tr>
+    <tr>
+      <td><code>--no-type-hints</code></td>
+      <td>Hints on</td>
+      <td>Disable TypeScript type hints during JavaScript code generation</td>
+    </tr>
+    <tr>
+      <td><code>--link runtime|whole</code></td>
+      <td>Auto tiering</td>
+      <td>Compile eagerly against the shared runtime or compile whole before running</td>
+    </tr>
+    <tr>
+      <td><code>--gc-heap-mib N</code></td>
+      <td><code>16</code></td>
+      <td>Initial GC heap size in MiB (pages commit on use)</td>
+    </tr>
+    <tr>
+      <td><code>--fuel N</code></td>
+      <td>Unlimited</td>
+      <td>Stop execution after <code>N</code> deterministic fuel units</td>
+    </tr>
+    <tr>
+      <td><code>--microtask-budget N</code></td>
+      <td><code>0</code> (unlimited)</td>
+      <td>Maximum jobs per microtask checkpoint</td>
+    </tr>
+    <tr>
+      <td><code>--max-call-depth N</code></td>
+      <td><code>1000</code></td>
+      <td>Maximum nested JS call depth (<code>0</code> for unlimited)</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>serve</h2>
+
+<p>Syntax <code>offscript serve INPUT [options]</code>. See <a href="../serve/">HTTP servers</a>, <a href="../workers/">workers</a>, <a href="../tiering/">tiering</a>, and <a href="../metrics/">metrics</a>.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Flag</th>
+      <th>Default</th>
+      <th>Purpose</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>--listen IP:PORT</code></td>
+      <td><code>127.0.0.1:8000</code></td>
+      <td>Address and port to bind</td>
+    </tr>
+    <tr>
+      <td><code>--workers N</code></td>
+      <td><code>1</code></td>
+      <td>Dedicated worker OS threads (each owns its guest store)</td>
+    </tr>
+    <tr>
+      <td><code>--timeout-ms N</code></td>
+      <td><code>30000</code></td>
+      <td>Per-request execution deadline in milliseconds</td>
+    </tr>
+    <tr>
+      <td><code>--max-requests N</code></td>
+      <td><code>256</code></td>
+      <td>Maximum concurrent in-flight requests before returning <code>503 Busy</code></td>
+    </tr>
+    <tr>
+      <td><code>--link runtime|whole</code></td>
+      <td>Tiering with fallback</td>
+      <td>Require tiered startup (<code>runtime</code>) or compile whole before listening (<code>whole</code>)</td>
+    </tr>
+    <tr>
+      <td><code>--gc-heap-mib N</code></td>
+      <td><code>16</code></td>
+      <td>Initial per-worker GC heap in MiB (standalone HTTP executables default to <code>2</code>)</td>
+    </tr>
+    <tr>
+      <td><code>--gc-target-percent N</code></td>
+      <td>Automatic</td>
+      <td>Override GC heap growth utilization target (<code>1</code> to <code>99</code>)</td>
+    </tr>
+    <tr>
+      <td><code>--gc-idle-ms N</code></td>
+      <td><code>1000</code></td>
+      <td>Reclaim unused GC pages after idle milliseconds (<code>0</code> disables)</td>
+    </tr>
+    <tr>
+      <td><code>--memory-details</code></td>
+      <td>Off</td>
+      <td>Enable local <code>/__offscript/diagnostics/memory</code> and <code>trim</code> endpoints</td>
+    </tr>
+    <tr>
+      <td><code>--lang ts|js</code></td>
+      <td>From extension</td>
+      <td>Set language for source files without a standard extension</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>compile</h2>
+
+<p>Syntax <code>offscript compile INPUT [-o OUTPUT] [options]</code>. Also accepts <code>--lang</code>, <code>--module</code>, <code>--node</code>, <code>--mode</code>, and <code>--no-type-hints</code>. See <a href="../compile/">compiling scripts</a>, <a href="../compile-server/">compiling servers</a>, <a href="../wasm/">Wasm output</a>, and <a href="../targets/">standalone targets</a>.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Flag</th>
+      <th>Default</th>
+      <th>Purpose</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>-o</code>, <code>--output PATH</code></td>
+      <td>Input stem or <code>.wasm</code></td>
+      <td>Output path (names ending in <code>.wasm</code> emit a Wasm module)</td>
+    </tr>
+    <tr>
+      <td><code>--runtime script|http</code></td>
+      <td><code>script</code></td>
+      <td>Build a CLI script or an HTTP server application</td>
+    </tr>
+    <tr>
+      <td><code>--wasm</code></td>
+      <td>Executable</td>
+      <td>Emit an Offscript Wasm GC module</td>
+    </tr>
+    <tr>
+      <td><code>--link whole|runtime</code></td>
+      <td><code>whole</code></td>
+      <td>With <code>--wasm</code>, emit a whole module or link against this exact build's runtime</td>
+    </tr>
+    <tr>
+      <td><code>--target TARGET</code></td>
+      <td><code>baseline</code></td>
+      <td>CPU preset (<code>baseline</code>, <code>native</code>, <code>x86-64-v2</code>, <code>x86-64-v3</code>) or platform (<code>linux-x64</code>, <code>linux-arm64</code>, <code>macos-arm64</code>, or triple)</td>
+    </tr>
+    <tr>
+      <td><code>--runner PATH</code></td>
+      <td>Current CLI</td>
+      <td>Local Offscript executable matching a cross-compilation target</td>
+    </tr>
+    <tr>
+      <td><code>-y</code>, <code>--yes</code></td>
+      <td>Prompt</td>
+      <td>Allow downloading a missing release runner from GitHub Releases</td>
+    </tr>
+    <tr>
+      <td><code>--embed-source</code></td>
+      <td>Off</td>
+      <td>Keep source text for <code>Function.prototype.toString</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>repl, upgrade, and help</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Command</th>
+      <th>Key options and defaults</th>
+      <th>Purpose</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>offscript repl</code></td>
+      <td><code>--lang js|ts</code> (default <code>js</code>), <code>--gc-heap-mib N</code> (default <code>4</code>)</td>
+      <td>Start an interactive <a href="../repl/">REPL</a> session (<code>.help</code>, <code>.reset</code>, <code>.begin</code>, <code>.end</code>, <code>.clear</code>, <code>.exit</code>)</td>
+    </tr>
+    <tr>
+      <td><code>offscript upgrade</code></td>
+      <td><code>--version TAG</code>, <code>--from ARCHIVE.tar.gz</code></td>
+      <td>Replace a direct <a href="../install/">install</a> after SHA-256 verification. See <a href="../upgrade/">upgrade</a>.</td>
+    </tr>
+    <tr>
+      <td><code>offscript help [COMMAND]</code></td>
+      <td><code>-h</code>, <code>--help</code>, <code>-V</code>, <code>--version</code></td>
+      <td>Show usage or print version, revision, host target, TypeScript version, Wasmtime version, and HTTP feature status</td>
+    </tr>
+  </tbody>
+</table>
+
+<pre data-label="Shell"><code>offscript --help
+offscript help serve
+offscript --version</code></pre>

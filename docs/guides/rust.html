@@ -1,0 +1,39 @@
+<p>Run a JavaScript program and capture its console output in a Rust string. Start with a <a href="../source-build/">local checkout of Offscript</a> and Rust 1.99.0.</p>
+
+<h2>Add the path dependency</h2>
+
+<p>From the directory containing your <code>offscript</code> checkout, create a sibling Rust project.</p>
+<pre data-label="Shell"><code>cargo new hello-offscript
+cd hello-offscript</code></pre>
+<p>Replace the empty dependencies section in <code>Cargo.toml</code> with these entries. When you need Wasmtime types, import them from <code>offscript::wasmtime</code> to match the engine used by the crate.</p>
+
+<pre data-label="Cargo.toml"><code>[dependencies]
+anyhow = "1"
+offscript = { path = "../offscript" }</code></pre>
+
+<h2>Compile and run JavaScript</h2>
+
+<p>Call <code>compile_javascript</code> to lower source into a Wasm GC <code>Artifact</code> and pass <code>&amp;artifact.wasm</code> to <code>run_program</code>. The return value collects guest console output as a UTF-8 string.</p>
+
+<pre data-label="src/main.rs"><code>use offscript::RunOptions;
+
+fn main() -&gt; anyhow::Result&lt;()&gt; {
+    let artifact = offscript::compile_javascript(
+        "console.log([1, 2, 3].map(x =&gt; x * 2).join());",
+    )?;
+    let output = offscript::run_program(&amp;artifact.wasm, RunOptions::default())?;
+    print!("{output}");
+    Ok(())
+}</code></pre>
+
+<pre data-label="Shell"><code>cargo run</code></pre>
+
+<pre data-label="Output"><code>2,4,6</code></pre>
+
+<h2>Run on a worker thread</h2>
+
+<ul>
+<li>Run guest code on a thread with <code>GUEST_THREAD_STACK_BYTES</code> (16 MiB) using <code>offscript::with_guest_stack</code> or <code>offscript::guest_thread_builder</code> when calling from spawned worker threads.</li>
+<li>Use <code>compile_javascript_with_options</code> with <code>JavascriptOptions { node_compat: true, ..Default::default() }</code> to enable <a href="../node/">Node.js APIs</a>.</li>
+<li>Browse <a href="https://github.com/jeromegn/offscript/blob/main/src/lib.rs"><code>src/lib.rs</code></a> for all entry points, continue to <a href="../rust-typescript/">TypeScript from Rust</a>, or implement a <a href="../hosts/">custom host</a> with <a href="../limits/">resource limits</a>.</li>
+</ul>

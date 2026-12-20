@@ -1,0 +1,41 @@
+<p>Scripts read command-line arguments from <code>process.argv</code> and environment variables from <code>process.env</code> when run with <a href="../node/"><code>--node</code></a>. Place <code>--</code> between Offscript options and your script arguments so flags pass through untouched.</p>
+
+<h2>Parsing arguments and environment values</h2>
+
+<p>For a file input, <code>process.argv[0]</code> holds the executable path, <code>process.argv[1]</code> holds the script path, and user arguments start at <code>process.argv[2]</code>. Use <code>parseArgs</code> from <code>node:util</code> to parse flags and positional values.</p>
+
+<pre data-label="greet.ts"><code>import { parseArgs } from "node:util";
+
+const { values, positionals } = parseArgs({
+  args: process.argv.slice(2),
+  options: {
+    name: { type: "string", short: "n", default: "world" },
+    loud: { type: "boolean", default: false },
+  },
+  allowPositionals: true,
+});
+
+const envName: string = process.env.APP_ENV ?? "development";
+const line = `Hello, ${values.name} (${envName})`;
+console.log(values.loud ? line.toUpperCase() : line);
+if (positionals.length &gt; 0) {
+  console.log("tasks", positionals.join(", "));
+}</code></pre>
+
+<pre data-label="Shell"><code>APP_ENV=staging offscript run --node greet.ts -- --name Ada --loud check deploy</code></pre>
+
+<pre data-label="Output"><code>HELLO, ADA (STAGING)
+tasks check, deploy</code></pre>
+
+<h2>Compiled binaries and inline runs</h2>
+
+<p>An executable built with <a href="../compile/"><code>offscript compile --node</code></a> receives user arguments directly starting at <code>process.argv[2]</code> with no <code>--</code> separator. Inline <a href="../cli/"><code>-e</code></a> runs omit the script path, so user arguments after <code>--</code> start at <code>process.argv[1]</code>.</p>
+
+<h2>Pass flags through to your script</h2>
+
+<ul>
+  <li>Omitting <code>--</code> causes Offscript to parse flags such as <code>--name</code> and exit with an unexpected argument error.</li>
+  <li>Omitting <code>--node</code> leaves <code>process</code> undefined.</li>
+  <li>Values on <code>process.env</code> are strings or <code>undefined</code>, so convert numbers and booleans explicitly.</li>
+  <li><code>--node</code> exposes the entire process environment. Review the <a href="../security/">security guide</a> for trusted CLI boundaries.</li>
+</ul>

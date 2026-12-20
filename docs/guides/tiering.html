@@ -1,0 +1,61 @@
+<p>Offscript starts eligible code in its Tier 0 bytecode interpreter, counts calls, and compiles hot functions in the background through Wasm GC and Cranelift. Later calls run native code in the same process. This guide covers <a href="../run/"><code>run</code></a> and <a href="../serve/"><code>serve</code></a>.</p>
+
+<h2>Promotion in run and serve</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Command</th>
+      <th>Default startup</th>
+      <th>Promotion behavior</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>offscript run</code></td>
+      <td>Tier 0 for eligible JavaScript scripts and explicit ES modules (<code>.mjs</code> or <code>--module</code>), call threshold 1000</td>
+      <td>Hot functions compile in the background, including <code>eval</code> and <code>Function</code>. At exit, the CLI waits up to 50 ms so in-flight compiles can land in the <a href="../cache/">private cache</a>.</td>
+    </tr>
+    <tr>
+      <td><code>offscript serve</code></td>
+      <td>Tier 0 for classic scripts and eligible ES modules after TypeScript checking, call threshold 64</td>
+      <td>Workers compare call counts after initialization and the first successful request, group active functions with eligible siblings inside each module (up to 64 speculative functions and 32 KiB of spans), and link completed batches between guest calls.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>In <code>serve</code>, matching compiles are shared across <a href="../workers/">workers</a> in the same engine and across restarts via the cache. Each worker keeps its own heap, closures, and initialized state. See <a href="https://github.com/jeromegn/offscript/blob/main/docs/http-runtime.md#startup-and-promotion">HTTP startup and promotion</a>.</p>
+
+<h2>Cases that compile eagerly</h2>
+
+<ul>
+  <li>TypeScript passed to <code>offscript run</code> checks with TypeScript 7 and compiles eagerly.</li>
+  <li>Scripts with <a href="../node/"><code>--node</code></a> and <code>.js</code> entries with static <code>import</code> or <code>export</code> syntax in <code>run</code> compile eagerly.</li>
+  <li>Explicit <a href="../linking/"><code>--link</code></a> flags in <code>run</code>, and <code>--link whole</code> or <code>.wasm</code> inputs in <code>serve</code>, skip Tier 0.</li>
+  <li>In <code>serve</code>, modules writing to imported bindings keep the native entry path, and typed JSON or text import graphs compile whole. Cross-module inlining requires <code>--link whole</code>.</li>
+</ul>
+
+<h2>Inspecting promotion locally</h2>
+
+<p>Set <code>OFFSCRIPT_TIER_STATS=1</code> to print promotion events to stderr. Save <code>server.ts</code> and send requests.</p>
+
+<pre data-label="server.ts"><code>function score(n: number): number {
+  let total = 0;
+  for (let i = 0; i &lt; n; i++) total += i;
+  return total;
+}
+
+export default {
+  fetch(): Response {
+    return new Response(`${score(200)}\n`);
+  },
+};</code></pre>
+
+<pre data-label="Shell"><code>OFFSCRIPT_TIER_STATS=1 offscript serve server.ts --listen 127.0.0.1:8000</code></pre>
+
+<p>Send an initial request, then keep sending traffic while the compiler works. The response stays <code>19900</code> when execution switches to native code.</p>
+<pre data-label="Second terminal"><code>curl -fsS http://127.0.0.1:8000/
+curl -fsS "http://127.0.0.1:8000/?n=[1-100]" &gt; /dev/null
+curl -fsS http://127.0.0.1:8000/</code></pre>
+
+<p>On a cold run, look for <code>offscript-tier-up-compile</code> on stderr. A later <code>offscript-tier-up-install</code> records the switch between guest calls. If compilation is still running, send more requests. Leave tracing off during <a href="../benchmarks/">benchmarks</a>. See <a href="../environment/">environment variables</a> for thresholds and compiler threads.</p>

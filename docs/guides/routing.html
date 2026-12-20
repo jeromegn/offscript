@@ -1,0 +1,61 @@
+<p>Built-in Web APIs handle basic HTTP routing directly. Parse <code>request.url</code> with <code>URL</code> to read pathnames and query parameters, inspect <code>request.method</code>, and return <code>404</code> or <code>405</code> for unmatched requests. See the <a href="../serve/">serve guide</a> for the basic entry point.</p>
+
+<h2>Route paths, queries, and methods</h2>
+
+<p>Save this router as <code>server.ts</code>. Each matched route validates the method and includes an <code>Allow</code> header on <code>405</code> replies.</p>
+
+<pre data-label="server.ts"><code>export default {
+  fetch(request: Request): Response {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/health") {
+      if (request.method !== "GET" &amp;&amp; request.method !== "HEAD") {
+        return new Response("Method not allowed\n", {
+          status: 405,
+          headers: { allow: "GET, HEAD" },
+        });
+      }
+      return new Response("ok\n");
+    }
+
+    if (url.pathname === "/greet") {
+      if (request.method !== "GET") {
+        return new Response("Method not allowed\n", {
+          status: 405,
+          headers: { allow: "GET" },
+        });
+      }
+      const name = url.searchParams.get("name") || "world";
+      return new Response(`Hello, ${name}\n`);
+    }
+
+    return new Response("Not found\n", { status: 404 });
+  },
+};</code></pre>
+
+<h2>Test the routes</h2>
+
+<p>Start the server and check a query string, a disallowed method, and a missing path.</p>
+
+<pre data-label="Shell"><code>offscript serve server.ts</code></pre>
+
+<pre data-label="Second terminal"><code>curl "http://127.0.0.1:8000/greet?name=Ada"
+curl -i -X POST http://127.0.0.1:8000/greet
+curl -i http://127.0.0.1:8000/missing</code></pre>
+
+<pre data-label="Output"><code>Hello, Ada
+HTTP/1.1 405 Method Not Allowed
+allow: GET
+content-type: text/plain;charset=UTF-8
+content-length: 19
+
+Method not allowed
+HTTP/1.1 404 Not Found
+content-type: text/plain;charset=UTF-8
+content-length: 10
+
+Not found</code></pre>
+
+<h2>Match the path without the query</h2>
+
+<p>Matching <code>request.url</code> directly breaks whenever a query string or host header changes. Extract <code>url.pathname</code> with <code>new URL(request.url)</code>, and check the path before the method so unknown paths return <code>404</code> and valid paths return <code>405</code>. Continue to <a href="../json-api/">JSON APIs</a> or <a href="../hono/">Hono</a>.</p>

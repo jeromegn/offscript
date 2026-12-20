@@ -1,0 +1,24 @@
+<p>Use <code>offscript</code> followed by a filename to run a local script. <a href="../install/">Install the CLI</a> if you haven’t already.</p>
+
+<h2>Run a checked TypeScript file</h2>
+<p>Save this greeting as <code>app.ts</code>. Offscript checks the types before running it.</p>
+<pre data-label="app.ts"><code>const greet = (name: string): string =&gt; `Hello, ${name}!`;
+console.log(greet("Offscript"));</code></pre>
+<pre data-label="Shell"><code>offscript app.ts</code></pre>
+<pre data-label="Output"><code>Hello, Offscript!</code></pre>
+
+<p>Try replacing <code>"Offscript"</code> with <code>42</code>. The checker catches the argument type before the greeting prints. See <a href="../typescript/">how to read a type error</a>.</p>
+
+<h2>Run JavaScript</h2>
+<p>Use <code>.js</code> for a simple script or <code>.mjs</code> to explicitly select an ES module. Offscript also recognizes static imports and exports in <code>.js</code> files. Eligible JavaScript files start in the Tier 0 interpreter and promote hot functions in the background, as explained in the <a href="../tiering/">tiering guide</a>.</p>
+<pre data-label="count.js"><code>console.log([1, 2, 3].map((n) =&gt; n * 2).join(", "));</code></pre>
+<pre data-label="info.mjs"><code>export const label = "ESM";
+console.log(label, import.meta.url.endsWith("info.mjs"));</code></pre>
+<pre data-label="Shell"><code>offscript count.js
+offscript info.mjs</code></pre>
+<pre data-label="Output"><code>2, 4, 6
+ESM true</code></pre>
+
+<h2>Select language and module flags</h2>
+<p>Offscript infers TypeScript from <code>.ts</code>, <code>.mts</code>, and <code>.cts</code> extensions, and JavaScript from <code>.js</code>, <code>.mjs</code>, and <code>.cjs</code>. Running a file without one of these extensions produces an error until you pass <code>--lang ts</code> or <code>--lang js</code>. Add <code>--module</code> to run a <code>.js</code> file as an ES module.</p>
+<p>Continue with the <a href="../typescript/">TypeScript guide</a>, <a href="../modules/">local modules</a>, the <a href="../repl/">interactive REPL</a>, or <a href="../serve/">serving HTTP</a>.</p>

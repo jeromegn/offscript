@@ -1,0 +1,45 @@
+<p>Control bind address, worker threads, in-flight concurrency, and request deadlines with <code>offscript serve</code> flags. The same options work on <a href="../compile-server/">compiled HTTP executables</a> and are listed in the <a href="../cli/">CLI reference</a>.</p>
+
+<h2>Observe per-worker state</h2>
+
+<p>Save this handler as <code>server.ts</code>. Each worker runs on its own OS thread with an isolated JavaScript heap, so module-level variables stay separate per worker.</p>
+
+<pre data-label="server.ts"><code>const workerTag = Math.random().toString(36).slice(2, 8);
+let hits = 0;
+
+export default {
+  async fetch(request: Request): Promise&lt;Response&gt; {
+    const url = new URL(request.url);
+    if (url.pathname === "/slow") {
+      await new Promise&lt;void&gt;((resolve) =&gt; setTimeout(resolve, 2000));
+      return new Response("done\n");
+    }
+    hits += 1;
+    return new Response(JSON.stringify({ worker: workerTag, hits }) + "\n", {
+      headers: { "content-type": "application/json" },
+    });
+  },
+};</code></pre>
+
+<h2>Set workers, limits, and timeouts</h2>
+
+<p>Pass <code>--listen</code> (default <code>127.0.0.1:8000</code>), <code>--workers</code> (default <code>1</code>, max <code>256</code>), <code>--max-requests</code> (default <code>256</code> total in flight), and <code>--timeout-ms</code> (default <code>30000</code>, max <code>3600000</code>).</p>
+
+<pre data-label="Shell"><code>offscript serve server.ts --listen 127.0.0.1:8080 --workers 2 --max-requests 64 --timeout-ms 500</code></pre>
+
+<pre data-label="Second terminal"><code>curl http://127.0.0.1:8080/
+curl http://127.0.0.1:8080/
+curl -i http://127.0.0.1:8080/slow</code></pre>
+
+<pre data-label="Output"><code>{"worker":"wuuft5","hits":1}
+{"worker":"3or8eh","hits":1}
+HTTP/1.1 504 Gateway Timeout
+content-length: 15
+
+Handler timeout</code></pre>
+
+<p>Connections rotate across workers in round-robin order and stay pinned to one worker. Traffic beyond <code>--max-requests</code> receives <code>503 Busy</code> immediately.</p>
+
+<h2>Shared state and timeouts</h2>
+
+<p>Storing sessions or rate limits in module globals breaks once <code>--workers</code> exceeds <code>1</code>. Put shared state in an external store. A long synchronous loop stalls every connection pinned to that worker until the deadline trips with <code>500 Internal Server Error</code>. Monitor capacity with <a href="../metrics/">metrics</a> and check <a href="../troubleshoot/">troubleshooting</a>.</p>

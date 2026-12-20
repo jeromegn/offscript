@@ -1,0 +1,60 @@
+<p>Render HTML pages on the server with Preact's <code>h</code> function and <code>preact-render-to-string</code>. Calling <code>h()</code> works directly in TypeScript without a JSX build step and escapes dynamic text automatically.</p>
+
+<h2>Install pinned Preact packages</h2>
+
+<p>Install the exact versions tested in Offscript's SSR benchmark. See the <a href="../packages/">packages guide</a> for how Offscript resolves local dependencies.</p>
+
+<pre data-label="Shell"><code>npm install preact@10.29.8 preact-render-to-string@6.8.3</code></pre>
+
+<h2>Render a page with escaping</h2>
+
+<p>Save this typed server as <code>ssr.ts</code>. It reads a <code>name</code> query parameter, renders a full document, and sets the HTML content type.</p>
+
+<pre data-label="ssr.ts"><code>import { h } from "preact";
+import { renderToString } from "preact-render-to-string";
+
+type PageProps = {
+  name: string;
+  items: string[];
+};
+
+function Page({ name, items }: PageProps) {
+  return h(
+    "html",
+    { lang: "en" },
+    h("head", null, h("meta", { charSet: "utf-8" }), h("title", null, "Greeting")),
+    h(
+      "body",
+      null,
+      h("h1", null, `Hello, ${name}`),
+      h("ul", null, items.map((item) =&gt; h("li", { key: item }, item))),
+    ),
+  );
+}
+
+export default {
+  fetch(request: Request): Response {
+    const url = new URL(request.url);
+    const name = url.searchParams.get("name") || "world";
+    const markup = renderToString(
+      h(Page, { name, items: ["Preact", "Offscript"] }),
+    );
+    return new Response(`&lt;!doctype html&gt;${markup}`, {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  },
+};</code></pre>
+
+<h2>Run and verify escaping</h2>
+
+<p>Start the server and pass a script tag in the query string to verify HTML escaping.</p>
+
+<pre data-label="Shell"><code>offscript serve ssr.ts</code></pre>
+
+<pre data-label="Second terminal"><code>curl -s "http://127.0.0.1:8000/?name=%3Cscript%3Ealert(1)%3C/script%3E"</code></pre>
+
+<pre data-label="Output"><code>&lt;!doctype html&gt;&lt;html lang="en"&gt;&lt;head&gt;&lt;meta charset="utf-8"/&gt;&lt;title&gt;Greeting&lt;/title&gt;&lt;/head&gt;&lt;body&gt;&lt;h1&gt;Hello, &amp;lt;script&gt;alert(1)&amp;lt;/script&gt;&lt;/h1&gt;&lt;ul&gt;&lt;li&gt;Preact&lt;/li&gt;&lt;li&gt;Offscript&lt;/li&gt;&lt;/ul&gt;&lt;/body&gt;&lt;/html&gt;</code></pre>
+
+<h2>Content type and escaping</h2>
+
+<p>A plain <code>new Response(html)</code> sets <code>content-type</code> to <code>text/plain;charset=UTF-8</code>, so always pass <code>text/html; charset=utf-8</code>. Avoid <code>dangerouslySetInnerHTML</code> with untrusted values because it bypasses Preact's escaping. Combine Preact with <a href="../hono/">Hono</a> for larger apps, inspect <a href="../tiering/">tiering</a>, or ship a <a href="../compile-server/">compiled server</a>.</p>

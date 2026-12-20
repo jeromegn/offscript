@@ -1,0 +1,61 @@
+<p>The HTTP server reports live request, memory, and optimization counters as JSON at <code>/__offscript/metrics</code>. On <a href="../serve/"><code>offscript serve</code></a>, enable it with <code>OFFSCRIPT_METRICS=1</code> and keep it on a trusted local interface such as <code>127.0.0.1</code>.</p>
+
+<h2>Inspect a local server</h2>
+<p>Use the <a href="../serve/">first HTTP handler</a> as <code>server.ts</code>. Start the server with two workers and request the metrics from a second terminal.</p>
+
+<pre data-label="Shell"><code>OFFSCRIPT_METRICS=1 offscript serve server.ts --listen 127.0.0.1:8000 --workers 2</code></pre>
+
+<pre data-label="Second terminal"><code>curl -fsS http://127.0.0.1:8000/
+curl -fsS http://127.0.0.1:8000/__offscript/metrics</code></pre>
+<p>Repeat the two commands. The <code>completed</code> counter should increase as the handler returns responses.</p>
+
+<p>Passing <code>--memory-details</code> also enables read-only <code>GET /__offscript/diagnostics/memory</code> (heap bases, capacities, GC events, and host tables) and <code>POST /__offscript/diagnostics/trim?level=light</code> (or <code>level=full</code>). Keep both options off on public listeners. See <a href="../security/">security</a> and <a href="../limits/">limits</a>.</p>
+
+<h2>What the counters tell you</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Group</th>
+      <th>Key fields</th>
+      <th>Meaning</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Traffic</td>
+      <td><code>requests</code>, <code>completed</code>, <code>errors</code>, <code>dispatches</code>, <code>guest_nanoseconds</code>, <code>fetches</code>, <code>body_pulls</code></td>
+      <td>Cumulative volume, guest execution time, outbound fetches, and body reads across <a href="../workers/">workers</a></td>
+    </tr>
+    <tr>
+      <td>Active state</td>
+      <td><code>active_requests</code>, <code>active_inputs</code>, <code>active_fetches</code>, <code>active_io_tasks</code>, <code>active_timers</code>, <code>pending_responses</code>, <code>streaming_responses</code></td>
+      <td>Live host table entries that should drop to zero when traffic drains</td>
+    </tr>
+    <tr>
+      <td>Memory and GC</td>
+      <td><code>gc_heap_capacity_bytes</code>, <code>linear_memory_bytes</code>, <code>worker_memory</code>, <code>idle_gc_reclaims</code>, <code>idle_gc_discard_bytes</code>, <code>native_idle_trims</code></td>
+      <td>Current per-worker Wasm capacities and idle page reclamation counts</td>
+    </tr>
+    <tr>
+      <td>Tier 2 (<code>tier2</code>)</td>
+      <td><code>instrumented_units</code>, <code>submissions</code>, <code>background_compiles</code>, <code>specialized_installs</code>, <code>cache_hits</code>, <code>prop_sites</code>, <code>call_sites</code>, <code>branch_hints</code>, <code>guard_hints</code></td>
+      <td>Process-wide feedback-guided specialization and installation counters</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Host serve and VM metrics</h2>
+
+<p>Host <code>offscript serve</code> requires <code>OFFSCRIPT_METRICS=1</code> and sums per-worker shards for Wasm sessions, host tables, and memory capacities. The development binary <code>offscript-http</code> enables <code>/__offscript/metrics</code> by default.</p>
+
+<p><code>offscript vm serve</code> exposes <code>/__offscript/metrics</code> directly and reports KVM microVM counters (<code>requests</code>, <code>errors</code>, <code>total_kvm_run_us</code>, <code>total_exits</code>, <code>resets</code>, <code>batches</code>, <code>batched_requests</code>, <code>gc_minors</code>, <code>gc_fulls</code>) plus the process-wide <code>tier2</code> object.</p>
+
+<h2>Measurement overhead</h2>
+
+<ul>
+  <li><code>OFFSCRIPT_METRICS=1</code> and <code>--memory-details</code> install a Wasm call hook to count <code>host_calls</code>, adding overhead during <a href="../benchmarks/">benchmarks</a>.</li>
+  <li><code>gc_heap_capacity_bytes</code> and <code>linear_memory_bytes</code> report allocated capacities, which exceed live object bytes and can differ from OS RSS.</li>
+  <li><code>tier2</code> counters are process-wide. One compiled artifact can install on multiple workers, so <code>specialized_installs</code> and <code>background_compiles</code> can differ.</li>
+  <li>Diagnostic <code>memory</code> and <code>trim</code> endpoints permit one request at a time and return <code>429</code> when another is pending.</li>
+</ul>

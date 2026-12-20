@@ -1,0 +1,31 @@
+<p>Offscript resolves local ES modules directly from disk without a bundler. Static relative imports, module cycles, top-level <code>await</code>, dynamic <code>import()</code>, and JSON modules all work from the CLI.</p>
+
+<h2>Import local files</h2>
+<p>Save <code>format.ts</code> and <code>main.ts</code> in the same directory and run <code>main.ts</code>. Offscript checks both files together with TypeScript 7 before running the entry point.</p>
+<pre data-label="format.ts"><code>export function currency(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}</code></pre>
+<pre data-label="main.ts"><code>import { currency } from "./format.ts";
+
+console.log(currency(1950));</code></pre>
+<pre data-label="Shell"><code>offscript main.ts</code></pre>
+<pre data-label="Output"><code>$19.50</code></pre>
+<p>Prefix local specifiers with <code>./</code> or <code>../</code>. Writing <code>"format.ts"</code> asks Offscript to resolve an npm package from <code>node_modules</code> and fails with <code>cannot find package</code>. See the <a href="../packages/">packages guide</a> for third-party dependencies.</p>
+
+<h2>Choose .js or .mjs</h2>
+<p>A <code>.mjs</code> file always uses the native ES module loader, starts in the Tier 0 interpreter, and supports top-level <code>await</code>, dynamic <code>import()</code>, and JSON import attributes. A <code>.js</code> file starts as a classic script, switches to the checked graph loader when static <code>import</code> or <code>export</code> statements appear, and uses the native ES module loader when you pass <code>--module</code>.</p>
+
+<h2>Load JSON and dynamic imports</h2>
+<p>In a <code>.mjs</code> file or a <code>.js</code> file run with <code>--module</code>, load local JSON with <code>with { type: "json" }</code> and defer code with <code>await import()</code>. Omitting the import attribute parses the JSON file as JavaScript and throws a syntax error.</p>
+<pre data-label="settings.json"><code>{
+  "app": "Offscript",
+  "retries": 3
+}</code></pre>
+<pre data-label="extra.mjs"><code>export const greeting = "Loaded on demand";</code></pre>
+<pre data-label="entry.mjs"><code>import settings from "./settings.json" with { type: "json" };
+
+const { greeting } = await import("./extra.mjs");
+console.log(`${settings.app} (${settings.retries}) ${greeting}`);</code></pre>
+<pre data-label="Shell"><code>offscript entry.mjs</code></pre>
+<pre data-label="Output"><code>Offscript (3) Loaded on demand</code></pre>
+<p>Read more in <a href="../run/">running scripts</a>, <a href="../node/">Node.js compatibility</a>, and <a href="../tiering/">tiering</a>.</p>

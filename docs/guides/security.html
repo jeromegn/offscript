@@ -1,0 +1,39 @@
+<p>The <a href="../cli/">CLI</a> runs trusted programs with user privileges, and the <a href="../hosts/">Rust embedding host</a> denies OS I/O by default so your application controls the boundary.</p>
+
+<h2>Trust boundaries</h2>
+
+<ul>
+<li><strong>CLI and Node mode.</strong> <a href="../run/"><code>offscript run</code></a> loads local files without prompts. Adding <code>--node</code> exposes the host filesystem (<code>StdFs</code>), full environment (<code>StdEnv</code>), system DNS (<code>StdDns</code>), and unfiltered outbound HTTP(S) (<code>HttpFetch</code>), including loopback, RFC 1918, and <code>169.254.169.254</code>. <code>offscript serve</code> also allows unfiltered HTTP(S) and retains globals across requests. See <a href="../node/">Node.js APIs</a>.</li>
+<li><strong>Wasm and caches.</strong> <a href="../wasm/"><code>.wasm</code> inputs</a> are validated and compiled. Precompiled <code>.cwasm</code> files are native code loaded via <code>unsafe</code> deserialization. Keep <code>OFFSCRIPT_CACHE_DIR</code> and <code>OFFSCRIPT_PRECOMPILED_DIR</code> owner-only (<code>0700</code> dirs, <code>0600</code> files) with atomic renames. See <a href="../cache/">caching</a>.</li>
+</ul>
+
+<h2>Lock down an embedded host</h2>
+
+<p>This host leaves filesystem and network access disabled. It also denies dynamic code and guest WebAssembly, turns off shared caches and limits charged host work to 64 MiB. Create a fresh host for each tenant.</p>
+
+<pre data-label="Rust"><code>use offscript::embedding::{Host, RealmId, State};
+use offscript::wasmtime;
+
+struct Restricted { state: State, charged: usize }
+
+impl Host for Restricted {
+    fn offscript(&amp;self) -&gt; &amp;State { &amp;self.state }
+    fn offscript_mut(&amp;mut self) -&gt; &amp;mut State { &amp;mut self.state }
+    fn runtime_charge(&amp;mut self, bytes: usize) -&gt; wasmtime::Result&lt;()&gt; {
+        self.charged = self.charged.saturating_add(bytes);
+        wasmtime::ensure!(self.charged &lt;= 64 &lt;&lt; 20, "host budget exceeded");
+        Ok(())
+    }
+    fn allow_dynamic(&amp;self, _: RealmId, _: offscript::units::DynamicKind) -&gt; bool { false }
+    fn allow_web_assembly(&amp;self, _: RealmId) -&gt; bool { false }
+    fn dynamic_disk_cache(&amp;self) -&gt; bool { false }
+    fn module_cache(&amp;self) -&gt; bool { false }
+    fn share_tier_up_history(&amp;self) -&gt; bool { false }
+    fn fetch_snapshot_limit(&amp;self, _: RealmId) -&gt; Option&lt;usize&gt; { Some(1 &lt;&lt; 20) }
+}</code></pre>
+
+<p>If you add I/O, confine files with <code>StdFs::rooted</code> and limit outbound connections to the addresses your application needs with <code>HttpFetch::with_ip_filter</code>. Host work accounting alone leaves guest execution and memory unbounded.</p>
+
+<h2>Defensive deployment</h2>
+
+<p>Isolate untrusted code in separate <a href="../tenants/">tenant stores</a> and OS processes per trust domain under a non-root user, seccomp, and cgroups. Firewall <code>serve</code> egress, keep <code>--memory-details</code> off on public listeners, add <a href="../limits/">limits</a>, and review <a href="https://github.com/jeromegn/offscript/blob/main/docs/security.md"><code>docs/security.md</code></a>.</p>

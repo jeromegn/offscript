@@ -1,0 +1,165 @@
+<p>Offscript reads environment variables for installation, caching, diagnostics, tiering control, outbound TLS, and regular expression limits. Set compilation and cache variables consistently before launching the CLI or server. For command flags, see the <a href="../cli/">CLI reference</a>.</p>
+
+<h2>Install, upgrade, and runners</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Variable</th>
+      <th>Values and default</th>
+      <th>Effect</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>OFFSCRIPT_INSTALL_DIR</code></td>
+      <td>Directory path (default <code>$HOME/.local/bin</code>)</td>
+      <td>Destination directory for <a href="../install/"><code>install.sh</code></a></td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_VERSION</code></td>
+      <td>Release tag such as <code>v0.1.0</code> (default latest stable)</td>
+      <td>Pin the release tag used by <code>install.sh</code> and <a href="../upgrade/"><code>offscript upgrade</code></a></td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_OFFLINE</code></td>
+      <td><code>1</code> (default unset)</td>
+      <td>Require local archives in <code>install.sh</code> and local runners in cross-target <code>compile</code></td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_RUNNER_DIR</code></td>
+      <td>Directory path (default unset)</td>
+      <td>Look up <code>$OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE</code> before the runner cache during cross-compilation. See <a href="../targets/">targets</a>.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Cache and precompiled runtimes</h2>
+
+<p>Cache directories store executable native code and must stay private to the user running Offscript. See <a href="../cache/">cache</a> and <a href="../security/">security</a>.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Variable</th>
+      <th>Values and default</th>
+      <th>Effect</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>OFFSCRIPT_CACHE_DIR</code></td>
+      <td>Absolute path (default <code>$XDG_CACHE_HOME/offscript</code> or <code>~/.cache/offscript</code>)</td>
+      <td>Private root for <code>runtimes/</code> and cached <code>runners/</code></td>
+    </tr>
+    <tr>
+      <td><code>XDG_CACHE_HOME</code></td>
+      <td>Directory path</td>
+      <td>Base cache directory when <code>OFFSCRIPT_CACHE_DIR</code> is unset</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_PRECOMPILED_DIR</code></td>
+      <td>Absolute path (default <code>&lt;exe dir&gt;/offscript-runtimes</code>)</td>
+      <td>Read-only distribution directory for precompiled native runtimes</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_MODULE_CACHE</code></td>
+      <td><code>0</code> disables (default enabled)</td>
+      <td>Control disk and in-process reuse of compiled module units</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_TIER_CACHE</code></td>
+      <td><code>0</code> disables (default enabled)</td>
+      <td>Control disk reuse of tier-up native batches</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Diagnostics and metrics</h2>
+
+<p>Keep diagnostic flags off during <a href="../benchmarks/">benchmarks</a> and keep metrics bound to a trusted local address. See <a href="../metrics/">metrics</a> and <a href="../troubleshoot/">troubleshooting</a>.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Variable</th>
+      <th>Values and default</th>
+      <th>Effect</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>OFFSCRIPT_METRICS</code></td>
+      <td><code>1</code> enables (default off)</td>
+      <td>Expose <code>/__offscript/metrics</code> on host <a href="../serve/"><code>offscript serve</code></a></td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_WASM_BACKTRACE</code></td>
+      <td><code>1</code> enables (default off)</td>
+      <td>Preserve raw Wasmtime errors and Wasm backtraces on stderr</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_TIMINGS</code></td>
+      <td><code>1</code> enables (default off)</td>
+      <td>Print compile phase wall times and peak RSS to stderr</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_TIER_STATS</code></td>
+      <td>Any value enables (default off)</td>
+      <td>Log <a href="../tiering/">tier-up</a> compiles, installs, and whole-program fallbacks to stderr</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Tiering, TLS, and runtime limits</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Variable</th>
+      <th>Values and default</th>
+      <th>Effect</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>OFFSCRIPT_TIER_THRESHOLD</code></td>
+      <td>Unsigned integer or <code>inf</code> (defaults <code>1000</code> in <code>run</code>, <code>64</code> in <code>serve</code>)</td>
+      <td>Call threshold for background promotion (<code>0</code> forces eager compile, <code>inf</code> stays in Tier 0)</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_TIER_THREADS</code></td>
+      <td>Positive integer up to <code>32</code> (default up to <code>2</code>)</td>
+      <td>Background tier-up compiler thread count</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_TIER_SETTLE_MS</code></td>
+      <td>Milliseconds (default <code>50</code> in CLI <code>run</code>, <code>0</code> disables)</td>
+      <td>Wait at <code>run</code> exit so in-flight tier-up compiles can finish and cache</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_ALLOCATOR_BACKGROUND_THREAD</code></td>
+      <td><code>0</code> disables (default on for Linux jemalloc CLI)</td>
+      <td>Disable jemalloc's background page-purging thread</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_REGEX_MEMORY_LIMIT</code></td>
+      <td>Bytes as integer (<code>0</code> keeps 1 GiB default)</td>
+      <td>Override the Wasm RegExp engine memory limit. See <a href="../limits/">limits</a>.</td>
+    </tr>
+    <tr>
+      <td><code>OFFSCRIPT_REGEX_BACKTRACK_LIMIT</code></td>
+      <td>Bytes as integer (<code>0</code> keeps 32 MiB default)</td>
+      <td>Override the Wasm RegExp engine backtrack stack limit</td>
+    </tr>
+    <tr>
+      <td><code>SSL_CERT_FILE</code>, <code>SSL_CERT_DIR</code></td>
+      <td>PEM bundle path or colon-separated directories (Linux)</td>
+      <td>Restrict outbound HTTPS verification to explicit CA roots and disable bundled Mozilla roots</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Combine variables on one command to isolate a run without changing your shell profile. Restart long-running servers after changing TLS or cache settings.</p>
+
+<pre data-label="Shell"><code>OFFSCRIPT_CACHE_DIR="$(mktemp -d)" OFFSCRIPT_WASM_BACKTRACE=1 offscript run app.ts</code></pre>

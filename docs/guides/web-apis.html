@@ -1,0 +1,40 @@
+<p>Offscript builds core Web Platform APIs directly into its Wasm GC runtime with pure-Rust host services. The exact set of globals depends on the command you run.</p>
+
+<h2>Availability by context</h2>
+
+<ul>
+  <li><a href="../run/"><code>offscript run</code></a> provides <code>URL</code>, <code>URLPattern</code>, <a href="../encoding/">codecs and compression</a>, WHATWG Streams, <code>Blob</code>, <code>FormData</code>, <code>crypto.subtle</code>, <code>structuredClone</code>, <code>AbortController</code>, <code>Intl</code>, <code>Temporal</code>, and <code>WebAssembly</code>.</li>
+  <li><a href="../serve/"><code>offscript serve</code></a> provides <code>Request</code>, <code>Response</code>, <code>Headers</code>, outbound <a href="../fetch/"><code>fetch</code></a>, <code>URL</code>, <code>URLPattern</code>, <code>ReadableStream</code>, <code>AbortSignal</code>, text codecs, <code>structuredClone</code>, <code>Intl</code>, <code>Temporal</code>, and <code>WebAssembly</code>.</li>
+  <li><a href="../node/"><code>offscript run --node</code></a> adds outbound <code>fetch</code>, Node.js globals, and <code>node:*</code> modules to the script APIs.</li>
+</ul>
+
+<p>Plain <code>.ts</code> scripts check against ES2024 and <code>console</code>. Use <code>.mjs</code> for standalone Web API scripts, or use <code>offscript serve</code> or <code>--node</code> for ambient Web types.</p>
+
+<h2>Built-in URL, cloning, and Web Crypto</h2>
+
+<pre data-label="web.mjs"><code>const url = new URL("/search?q=offscript&amp;tag=wasm", "https://example.test");
+const pattern = new URLPattern({ pathname: "/users/:id" });
+const match = pattern.exec("https://example.test/users/42");
+
+const state = { query: url.searchParams.get("q"), id: match?.pathname.groups.id };
+const copy = structuredClone(state);
+copy.query = "updated";
+
+const hash = new Uint8Array(
+  await crypto.subtle.digest("SHA-256", new TextEncoder().encode("offscript")),
+);
+const shortHex = Array.from(hash.slice(0, 6), (b) =&gt; b.toString(16).padStart(2, "0")).join("");
+console.log(state.query, copy.query, state.id, shortHex);</code></pre>
+
+<pre data-label="Shell"><code>offscript web.mjs</code></pre>
+
+<pre data-label="Output"><code>offscript updated 42 c12b310eda33</code></pre>
+
+<h2>Browser assumptions to avoid</h2>
+
+<ul>
+  <li>Offscript omits the DOM, <code>document</code>, and <code>window</code>. <code>EventTarget</code> dispatches flat events with no capture or bubbling.</li>
+  <li>There are no Web Workers or script OS threads. <code>MessageChannel</code> communicates within one realm.</li>
+  <li>Timers accept functions only. Passing a code string to <code>setTimeout</code> throws a <code>TypeError</code>.</li>
+  <li><code>performance</code> exposes <code>now</code>, <code>timeOrigin</code>, and <code>toJSON</code>. Use <code>node:perf_hooks</code> under <code>--node</code> for marks and measures.</li>
+</ul>

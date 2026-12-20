@@ -1,0 +1,25 @@
+<p>The CLI includes the interpreter, compiler and WebAssembly runtime. You can run your first script without installing Node.js or Wasmtime.</p>
+
+<h2>Install the CLI</h2>
+<p>Run these commands on Linux or an Apple silicon Mac.</p>
+<pre data-label="Shell"><code>curl -fsSL https://offscript.run/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+offscript --version</code></pre>
+<p>The installer checks the archive’s SHA-256 digest and tests the binary before placing it in <code>~/.local/bin</code>. Add the <code>export</code> line to your shell profile if new terminals can’t find Offscript.</p>
+<p>Once the version prints, <a href="../run/">run your first script</a>. For a different install location, set <code>OFFSCRIPT_INSTALL_DIR</code> before installing. Set <code>OFFSCRIPT_VERSION</code> to <a href="../upgrade/">pin a release</a>.</p>
+
+<h2>Choose a platform</h2>
+<p>The Linux binaries include musl and run on Alpine and glibc distributions such as Ubuntu. On Apple silicon, use an ARM64 terminal. A shell running under Rosetta reports the wrong architecture.</p>
+<table>
+  <thead><tr><th>Platform</th><th>Archive target</th></tr></thead>
+  <tbody>
+    <tr><td>Linux x86-64 (v2 or newer)</td><td><code>x86_64-unknown-linux-musl</code></td></tr>
+    <tr><td>Linux ARM64</td><td><code>aarch64-unknown-linux-musl</code></td></tr>
+    <tr><td>macOS on Apple silicon</td><td><code>aarch64-apple-darwin</code></td></tr>
+  </tbody>
+</table>
+
+<h2 id="offline">Install offline</h2>
+<p>Place <a href="../../install.sh" download><code>install.sh</code></a>, one <a href="https://github.com/jeromegn/offscript/releases">release archive</a> for your machine and the matching <code>.sha256</code> file in the same directory. Run the installer there.</p>
+<pre data-label="Shell"><code>sh ./install.sh --from ./offscript-*.tar.gz</code></pre>
+<p>If you have several archives, replace the wildcard with the exact filename.</p>

@@ -1,0 +1,92 @@
+<p>Build a typed JSON endpoint by decoding <code>request.json()</code> inside a <code>try</code> block and validating fields at runtime before replying. Combine this pattern with <a href="../routing/">URL routing</a> for multi-route APIs.</p>
+
+<h2>Validate POST requests</h2>
+
+<p>Save this handler as <code>server.ts</code>. The <code>isOrder</code> guard validates unknown JSON at runtime, and <code>json</code> sets the <code>application/json</code> content type explicitly.</p>
+
+<pre data-label="server.ts"><code>type Order = {
+  item: string;
+  quantity: number;
+};
+
+function isOrder(value: unknown): value is Order {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record&lt;string, unknown&gt;;
+  return (
+    typeof record.item === "string" &amp;&amp;
+    record.item.trim().length &gt; 0 &amp;&amp;
+    typeof record.quantity === "number" &amp;&amp;
+    Number.isInteger(record.quantity) &amp;&amp;
+    record.quantity &gt; 0
+  );
+}
+
+function json(body: unknown, status = 200, extra?: Record&lt;string, string&gt;): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...extra },
+  });
+}
+
+export default {
+  async fetch(request: Request): Promise&lt;Response&gt; {
+    const url = new URL(request.url);
+    if (url.pathname !== "/orders") {
+      return json({ error: "Not found" }, 404);
+    }
+    if (request.method !== "POST") {
+      return json({ error: "Method not allowed" }, 405, { allow: "POST" });
+    }
+
+    let payload: unknown;
+    try {
+      payload = await request.json();
+    } catch {
+      return json({ error: "Invalid JSON body" }, 400);
+    }
+
+    if (!isOrder(payload)) {
+      return json({ error: "Expected non-empty item and positive integer quantity" }, 400);
+    }
+
+    return json({ ok: true, item: payload.item.trim(), quantity: payload.quantity }, 201);
+  },
+};</code></pre>
+
+<h2>Test valid and bad input</h2>
+
+<p>Launch the server, then post a valid order, invalid field values, and malformed JSON.</p>
+
+<pre data-label="Shell"><code>offscript serve server.ts</code></pre>
+
+<pre data-label="Second terminal"><code>curl -i -X POST http://127.0.0.1:8000/orders \
+  -H 'content-type: application/json' \
+  -d '{"item":"book","quantity":2}'
+curl -i -X POST http://127.0.0.1:8000/orders \
+  -H 'content-type: application/json' \
+  -d '{"item":"","quantity":0}'
+curl -i -X POST http://127.0.0.1:8000/orders \
+  -H 'content-type: application/json' \
+  -d '{broken'</code></pre>
+
+<pre data-label="Output"><code>HTTP/1.1 201 Created
+content-type: application/json
+content-length: 38
+
+{"ok":true,"item":"book","quantity":2}
+
+HTTP/1.1 400 Bad Request
+content-type: application/json
+content-length: 65
+
+{"error":"Expected non-empty item and positive integer quantity"}
+
+HTTP/1.1 400 Bad Request
+content-type: application/json
+content-length: 29
+
+{"error":"Invalid JSON body"}</code></pre>
+
+<h2>Handle malformed bodies</h2>
+
+<p>Calling <code>await request.json()</code> without a <code>try</code> block turns malformed JSON into a <code>500</code> response. TypeScript annotations are erased at runtime, so runtime guards remain necessary. Each request body can be consumed once, and buffered body helpers stop at 16 MiB. For middleware or streaming uploads, see <a href="../hono/">Hono</a> and <a href="../http-streams/">HTTP streams</a>.</p>

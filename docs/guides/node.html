@@ -1,0 +1,30 @@
+<p>The experimental <code>--node</code> flag (also accepted as <code>--node-compat</code>) adds Node.js globals and 46 built-in modules to JavaScript and TypeScript scripts. It applies to <a href="../run/"><code>offscript run</code></a> and <a href="../compile/"><code>offscript compile</code></a> for the script runtime.</p>
+
+<h2>Enabling Node.js compatibility</h2>
+
+<p>Passing <code>--node</code> exposes <code>Buffer</code>, <code>process</code>, <code>setImmediate</code>, <code>clearImmediate</code>, <code>global</code>, and <code>WebSocket</code> alongside <code>node:*</code> and bare built-ins such as <code>node:fs</code>, <code>node:path</code>, <code>node:crypto</code>, and <code>node:sqlite</code>. TypeScript scripts automatically receive ambient declarations for these modules.</p>
+
+<pre data-label="inspect.ts"><code>import { createHash } from "node:crypto";
+import { basename } from "node:path";
+
+const file: string = basename("/srv/app/index.ts");
+const digest: string = createHash("sha256").update("offscript").digest("hex").slice(0, 12);
+const hex: string = Buffer.from("ok").toString("hex");
+console.log(file, digest, hex);</code></pre>
+
+<pre data-label="Shell"><code>offscript run --node inspect.ts</code></pre>
+
+<pre data-label="Output"><code>index.ts c12b310eda33 6f6b</code></pre>
+
+<h2>Choosing --node</h2>
+
+<p>Choose <code>--node</code> for command-line tools, <a href="../files/">file I/O</a>, <a href="../arguments/">arguments and environment variables</a>, <a href="../sqlite/">SQLite databases</a>, outbound script <a href="../fetch/"><code>fetch</code></a>, and <a href="../packages/">npm packages</a> that import Node.js built-ins. Build HTTP services with <a href="../serve/"><code>offscript serve</code></a> and <a href="../web-apis/">Web APIs</a>.</p>
+
+<h2>Where compatibility ends</h2>
+
+<ul>
+  <li><code>offscript serve</code> rejects <code>--node</code> because HTTP handlers run on the Web API runtime.</li>
+  <li>Scripts run with <code>--node</code> compile eagerly and skip interpreter-first startup.</li>
+  <li><code>node:child_process</code> throws <code>EACCES</code>, <code>node:worker_threads</code> <code>Worker</code> throws <code>ERR_NOT_IMPLEMENTED</code>, and raw <code>node:net</code> or <code>node:tls</code> sockets are denied on the CLI host.</li>
+  <li>CLI runs with <code>--node</code> access your files, environment, and network. Review the <a href="../security/">security guide</a> before running untrusted code.</li>
+</ul>

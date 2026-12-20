@@ -1,0 +1,59 @@
+<p>The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and multi-tenant memory. Start from a checkout with an <a href="../install/">installed CLI</a> and check <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a>.</p>
+
+<h2>Verifying published samples</h2>
+
+<p>Recompute published medians and ratios locally with Python 3.11 or newer and no extra runtimes.</p>
+
+<pre data-label="Shell"><code>python3 bench/report.py
+python3 bench/test_report.py</code></pre>
+
+<p>Pass any new JSON or JSONL result file to <code>bench/report.py</code>, and write new outputs under <code>target/</code> so recorded samples stay intact.</p>
+
+<h2>Running the SSR and HTTP suites</h2>
+
+<p>The HTTP suites run on Linux with <code>taskset</code>, <code>/proc</code>, an HTTP-enabled CLI, <code>npm</code>, Python 3, and the Rust <code>http-bench</code> generator. Add <code>--peers</code> when Node.js, Bun, and Deno are on <code>PATH</code>.</p>
+
+<pre data-label="Shell"><code>mkdir -p target
+export CLI="$(command -v offscript)"
+unset OFFSCRIPT_TEST262_CACHE_DIR RAYON_NUM_THREADS OFFSCRIPT_JS_THREADS
+cargo build --release --bin http-bench
+npm --prefix bench/ssr ci --ignore-scripts
+python3 bench/ssr/serve.py --cli "$CLI" --generator target/release/http-bench --routes &gt; target/ssr.jsonl
+python3 bench/report.py target/ssr.jsonl</code></pre>
+
+<p>The SSR runner rotates <a href="../tiering/">default tiering</a>, <a href="../linking/"><code>--link whole</code></a>, and precompiled Wasm over three rounds with an empty <a href="../cache/">cache</a> per launch, plus a warm-cache restart for default tiering. First-response latency includes launch compilation. The first 250 ms rate separates empty-cache warmup from warm-cache restarts. Adjust <code>--server-cpus</code> and <code>--client-cpus</code> on smaller hosts so workers and generators stay on separate cores.</p>
+
+<h2>Interpreting results and deeper suites</h2>
+
+<p>Run one suite at a time on an idle machine, leave <code>OFFSCRIPT_METRICS</code>, <code>OFFSCRIPT_TIER_STATS</code>, and <code>OFFSCRIPT_TIMINGS</code> unset, and record revision, versions, CPU pinning, and cache state. Compare ratios within each suite because each JavaScript suite pins its own reference engines.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Suite guide</th>
+      <th>What it measures</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a></td>
+      <td>Shared setup, reporting script, and index of recorded samples</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/ssr/README.md"><code>bench/ssr/README.md</code></a></td>
+      <td>CatalogPage SSR, standalone HTTP, and Hono plaintext/JSON routes</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/javascript.md"><code>bench/javascript.md</code></a></td>
+      <td>Zoo/Octane, 52 fixed-work cases, cached Octane, and CLI startup</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/tenants/README.md"><code>bench/tenants/README.md</code></a></td>
+      <td>Idle resident memory across 1 and 100 embedded tenants</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md"><code>docs/benchmarks.md</code></a></td>
+      <td>Published tables, hardware setup, and workload exclusions</td>
+    </tr>
+  </tbody>
+</table>

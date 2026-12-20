@@ -100,10 +100,32 @@ identical. A complete release has one `install.sh`, three archives named
 ## Website and installer
 
 Serve [site/](../site/) as the document root at `https://offscript.run/`.
-Map `/docs/` to [its index](../site/docs/index.html) and serve
-[install.sh](../site/install.sh) as a static file. The release workflow and
+Resolve directory URLs such as [`/docs/`](../site/docs/index.html) and
+[`/docs/install/`](../site/docs/install/index.html) to their own `index.html`
+files. Serve [install.sh](../site/install.sh) as a static file. The release workflow and
 the CLI use the same file through the `scripts/install.sh` symlink. The
 installer downloads versioned archives and checksums from GitHub Releases.
+
+The site includes all generated HTML, so hosting needs no build step.
+Edit [guide fragments](guides/) and the [shared page template](guides/page.tmpl).
+For a new page, add its slug and title to `SECTIONS` in
+[`scripts/build-docs.py`](../scripts/build-docs.py). Start with a paragraph,
+use `h2` headings for the page outline, and label examples with
+`<pre data-label="app.ts"><code>…</code></pre>`. Link to other guides
+using relative URLs such as `../serve/`.
+
+Regenerate the pages and local search index with Python 3.11 or later.
+Commit the sources and generated files together. The second command checks
+for broken local links and stale output without writing files.
+
+```sh
+python3 scripts/build-docs.py
+python3 scripts/build-docs.py --check
+```
+
+The [browser test](playground.md#rebuild-and-verify) also exercises search,
+guide navigation, the installer link and the playground over an intercepted
+static origin.
 
 For a stable release, test the public download in a clean environment without
 repository credentials. Confirm that the installed version matches the tag

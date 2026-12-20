@@ -1,0 +1,62 @@
+<p>The <code>--link</code> flag controls whether Offscript links code against its shared runtime or compiles an entire program into one module up front. The default and <code>--link runtime</code> behave differently in <a href="../run/"><code>run</code></a>, <a href="../serve/"><code>serve</code></a>, and <a href="../compile/"><code>compile</code></a>.</p>
+
+<h2>Linking modes by command</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th><code>offscript run</code></th>
+      <th><code>offscript serve</code></th>
+      <th><code>offscript compile --wasm</code></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Default</td>
+      <td>Tier eligible JavaScript, or compile eagerly against the shared runtime for TypeScript, <code>--node</code>, and <code>.js</code> module graphs</td>
+      <td>Tier eligible source, falling back to whole-program compilation before initialization when required</td>
+      <td>Compile one whole-program <a href="../wasm/">Wasm</a> module</td>
+    </tr>
+    <tr>
+      <td><code>--link runtime</code></td>
+      <td>Compile eagerly against the shared runtime</td>
+      <td>Require interpreter-first tiered startup for source, failing if whole-program fallback is needed</td>
+      <td>Emit a Wasm unit linked against the runtime of this exact Offscript build</td>
+    </tr>
+    <tr>
+      <td><code>--link whole</code></td>
+      <td>Compile the whole program together before running</td>
+      <td>Compile the whole program together before listening</td>
+      <td>Compile one whole-program Wasm module</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Whole-program and precompiled tradeoffs</h2>
+
+<p>Default <a href="../tiering/">tiering</a> gives fast startup and warms active modules from traffic. Passing <code>--link whole</code> adds startup compilation time and enables direct calls and inlining across modules.</p>
+
+<p>Precompiling with <code>compile --runtime http --wasm</code> moves frontend compilation out of server startup, and <code>offscript serve app.wasm</code> runs the compiled module directly. Building a standalone executable with <a href="../compile-server/"><code>compile --runtime http</code></a> bundles native machine code for the target platform.</p>
+
+<ul>
+  <li>Standalone executables always link whole programs and reject <code>--link runtime</code>.</li>
+  <li><code>--wasm --link runtime</code> artifacts require the exact Offscript build that created them.</li>
+  <li><code>--regexp-engine</code>, <code>--normalizer</code>, and <code>--web-linking</code> apply to whole-program JavaScript builds.</li>
+</ul>
+
+<h2>Compare startup modes</h2>
+
+<p>Use the <a href="../serve/"><code>server.ts</code></a> handler. Run one server at a time and press Ctrl+C before trying the next command.</p>
+
+<pre data-label="Shell"><code>offscript serve server.ts --workers 4</code></pre>
+<pre data-label="Shell"><code>offscript serve server.ts --workers 4 --link runtime</code></pre>
+<pre data-label="Shell"><code>offscript serve server.ts --workers 4 --link whole</code></pre>
+
+<p>To skip source compilation on subsequent launches, precompile the handler to Wasm.</p>
+<pre data-label="Shell"><code>offscript compile --runtime http --wasm server.ts -o server.wasm
+offscript serve server.wasm --workers 4</code></pre>
+
+<p>For a script built in <a href="../run/"><code>app.ts</code></a>, pass <code>--link whole</code> to run a single linked module.</p>
+
+<pre data-label="Shell"><code>offscript run --link whole app.ts</code></pre>

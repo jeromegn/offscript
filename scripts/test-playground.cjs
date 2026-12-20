@@ -13,6 +13,12 @@ async function test(browser) {
   const files = new Map([
     ['index.html', 'text/html; charset=utf-8'],
     ['docs/index.html', 'text/html; charset=utf-8'],
+    ['docs/docs.css', 'text/css'],
+    ['docs/search.js', 'text/javascript'],
+    ['docs/docs.js', 'text/javascript'],
+    ['highlight.js', 'text/javascript'],
+    ['favicon.svg', 'image/svg+xml'],
+    ['wordmark.svg', 'image/svg+xml'],
     ['install.sh', 'text/plain'],
     ['base.css', 'text/css'],
     ['site.js', 'text/javascript'],
@@ -21,6 +27,9 @@ async function test(browser) {
     [compiler, 'application/gzip'],
     [runtime, 'application/gzip']
   ]);
+  const guides = fs.readdirSync(path.join(__dirname, '..', 'docs', 'guides'))
+    .filter(file => file.endsWith('.html')).map(file => file.slice(0, -5));
+  for (const name of guides) files.set('docs/' + name + '/index.html', 'text/html; charset=utf-8');
   const downloads = [];
   // Observe the interpreter's own entry counter, including recursive calls.
   await page.addInitScript(() => {
@@ -55,16 +64,59 @@ async function test(browser) {
   assert.equal(await page.textContent('#cmd-install'), install);
   await page.click('.nav a[href="docs/"]');
   await page.waitForURL('https://offscript.test/docs/');
-  assert.equal((await page.textContent('#install pre code')).split('\n')[0], install);
-  for (const topic of ['install', 'run', 'serve', 'packages', 'compile', 'upgrade']) {
-    assert.ok(await page.isVisible(`.toc a[href="#${topic}"]`));
-    assert.ok(await page.isVisible(`#${topic} pre .copy`));
-  }
-  const url = await page.evaluate(() => document.querySelector('#offline a[download]').href);
+  const docs = 'https://offscript.test/docs/';
+  const listed = await page.locator('.collection a').evaluateAll(links =>
+    links.map(link => link.getAttribute('href').slice(0, -1)).sort());
+  assert.deepEqual(listed, guides.sort());
+  await page.keyboard.press('/');
+  assert.ok(await page.locator('#search').evaluate(el => document.activeElement === el));
+  await page.fill('#search', 'no-result-xyz');
+  assert.match(await page.textContent('#results'), /No matches/);
+  await page.fill('#search', 'sqlite');
+  await page.keyboard.press('Enter');
+  await page.waitForURL(docs + 'sqlite/');
+  assert.equal(await page.textContent('.browse [aria-current]'), 'Query SQLite');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'guide');
+  await page.fill('#search', '--timeout-ms');
+  assert.ok(await page.isVisible('#results a[href="../workers/"]'));
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await page.locator('#results a').nth(1).getAttribute('aria-current'));
+  await page.keyboard.press('Escape');
+  assert.ok(await page.isHidden('#results'));
+  await page.click('.browse a[href="../install/"]');
+  await page.waitForURL(docs + 'install/');
+  assert.equal((await page.textContent('.body pre code')).split('\n')[0], install);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {origin: new URL(docs).origin});
+  await page.locator('.body .copy').first().click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+    await page.textContent('.body pre code'));
+  const url = await page.evaluate(() => document.querySelector('#offline + p a[download]').href);
   assert.equal(url, 'https://offscript.test/install.sh');
   assert.equal(await page.evaluate(url => fetch(url).then(r => r.text()), url),
     fs.readFileSync(path.join(__dirname, 'install.sh'), 'utf8'));
-  await page.click('.foot-nav a[href="../#playground"]');
+  await page.click('.pager [rel=next]');
+  await page.waitForURL(docs + 'run/');
+  assert.ok(await page.isVisible('.body pre code .k'));
+  await page.click('#theme');
+  await page.goto(docs + '#offline');
+  await page.waitForURL(docs + 'install/#offline');
+  assert.equal(await page.getAttribute('html', 'data-theme'), 'dark');
+  await page.click('#theme');
+  await page.setViewportSize({width: 390, height: 844});
+  await page.click('.browse summary');
+  await page.click('.browse a[href="../serve/"]');
+  await page.waitForURL(docs + 'serve/');
+  assert.ok(await page.isHidden('.browse nav'));
+  for (const slug of ['', 'environment/', 'compile-server/', 'tenants/']) {
+    await page.goto(docs + slug);
+    for (const width of [320, 390, 850, 851, 1101, 1440]) {
+      await page.setViewportSize({width, height: 900});
+      assert.equal(await page.evaluate(() => document.body.scrollWidth), width, slug);
+    }
+  }
+  await page.click('.foot-nav a[href="../../#playground"]');
   await page.waitForURL('https://offscript.test/#playground');
   const editor = page.locator('#pg-code');
   const original = await editor.inputValue();

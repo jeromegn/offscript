@@ -1,0 +1,54 @@
+<p>Implement <code>offscript::embedding::Host</code> when your Rust code owns the Wasmtime <code>Store</code>, I/O policy, and accounting. Start with the <a href="../rust/">Rust setup</a> and import Wasmtime types from <code>offscript::wasmtime</code>.</p>
+
+<h2>Defaults and OS helpers</h2>
+
+<p>The trait requires three methods, <code>offscript</code>, <code>offscript_mut</code>, and <code>runtime_charge</code>. Filesystem, DNS, TCP, TLS, outbound fetch, module loading, and process environment hooks deny access by default. Dynamic compilation (<code>allow_dynamic</code>), author Wasm (<code>allow_web_assembly</code>), local <code>data:</code> and <code>blob:</code> fetches, and disk caches default to enabled and should be reviewed in <a href="../security/">security</a>.</p>
+
+<p>Delegate selectively to the built-in services in <a href="https://github.com/jeromegn/offscript/blob/main/src/embedding/os.rs"><code>src/embedding/os.rs</code></a>, <code>StdFs::rooted</code>, <code>StdDns</code>, <code>StdEnv</code>, and <code>HttpFetch</code>.</p>
+
+<h2>Implement and link a host</h2>
+
+<p>Use <code>embedding::link</code> for standalone runtime imports or <code>link_page</code> for linked runtimes. Pass an existing directory to <code>AppHost::new</code>. This host allows reads under that directory, denies writes, and stops after 64 MiB of charged host work.</p>
+
+<pre data-label="Rust"><code>use offscript::embedding::{self, FsError, Host, RealmId, State, StdFs};
+use offscript::wasmtime::{self, Engine, Linker};
+
+struct AppHost {
+    state: State,
+    fs: StdFs,
+    charged: usize,
+}
+
+impl AppHost {
+    fn new(root: &amp;str) -&gt; std::io::Result&lt;Self&gt; {
+        Ok(Self { state: State::default(), fs: StdFs::rooted(root)?, charged: 0 })
+    }
+}
+
+impl Host for AppHost {
+    fn offscript(&amp;self) -&gt; &amp;State { &amp;self.state }
+    fn offscript_mut(&amp;mut self) -&gt; &amp;mut State { &amp;mut self.state }
+    fn runtime_charge(&amp;mut self, bytes: usize) -&gt; wasmtime::Result&lt;()&gt; {
+        self.charged = self.charged.saturating_add(bytes);
+        wasmtime::ensure!(self.charged &lt;= 64 &lt;&lt; 20, "host budget exceeded");
+        Ok(())
+    }
+    fn allow_dynamic(&amp;self, _: RealmId, _: offscript::units::DynamicKind) -&gt; bool { false }
+    fn fs_read_file(&amp;mut self, _: RealmId, path: &amp;str) -&gt; Result&lt;Vec&lt;u8&gt;, FsError&gt; {
+        self.fs.read_file(path)
+    }
+}
+
+fn make_linker(engine: &amp;Engine) -&gt; wasmtime::Result&lt;Linker&lt;AppHost&gt;&gt; {
+    let mut linker = Linker::new(engine);
+    embedding::link(&amp;mut linker)?;
+    Ok(linker)
+}</code></pre>
+
+<h2>Console output and async hosts</h2>
+
+<ul>
+<li>Register any console or WASI imports your artifact needs, such as <code>wasi_snapshot_preview1::fd_write</code>, on the same linker.</li>
+<li>Keep <code>embedding::set_shared_memory_can_block(&amp;mut store, false)</code> on async executors such as Tokio so <code>Atomics.wait</code> avoids blocking worker threads.</li>
+<li>See <a href="https://github.com/jeromegn/offscript/blob/main/src/embedding.rs"><code>src/embedding.rs</code></a>, <a href="https://github.com/jeromegn/offscript/blob/main/docs/web-platform.md"><code>docs/web-platform.md</code></a>, <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md"><code>docs/node-compat.md</code></a>, and <a href="../limits/">limits</a>.</li>
+</ul>

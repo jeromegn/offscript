@@ -1,0 +1,33 @@
+<p>Test short expressions without creating a file by passing <code>-e</code>, or open an interactive REPL session to explore JavaScript and checked TypeScript step by step. For multi-file programs, move to <a href="../run/">running files</a>.</p>
+
+<h2>Evaluate inline code with -e</h2>
+<p>The <code>-e</code> flag (also <code>--eval</code>) runs an inline JavaScript snippet immediately. Add <code>--lang ts</code> to enable TypeScript 7 checking on the snippet.</p>
+<pre data-label="Shell"><code>offscript -e 'console.log(6 * 7)'
+offscript -e 'const total: number = 6 * 7; console.log(total);' --lang ts</code></pre>
+<pre data-label="Output"><code>42
+42</code></pre>
+
+<h2>Start an interactive REPL</h2>
+<p>Run <code>offscript repl</code> for JavaScript or <code>offscript repl --lang ts</code> for checked TypeScript. Single expressions print their result automatically. JavaScript continues incomplete blocks across lines automatically, and TypeScript multi-line entries use <code>.begin</code> and <code>.end</code>.</p>
+<pre data-label="Shell"><code>offscript repl --lang ts &lt;&lt;'EOF'
+.begin
+function square(n: number): number {
+  return n * n
+}
+.end
+square(9)
+.exit
+EOF</code></pre>
+<pre data-label="Output"><code>81</code></pre>
+<p>Entering an unclosed TypeScript function directly triggers a check error on the first line. Wrap multi-line TypeScript definitions between <code>.begin</code> and <code>.end</code> so the checker sees the complete block.</p>
+
+<h2>Session model and exit</h2>
+<p>Variables and object identity persist across entries, and earlier cells execute once. REPL evaluation is synchronous, excludes HTTP, timers, <code>async</code> functions, and generators, enforces a fuel limit per cell, and keeps compiled cells in memory until reset or exit.</p>
+<ul>
+  <li><code>.help</code> lists available commands</li>
+  <li><code>.begin</code> and <code>.end</code> wrap a multi-line entry</li>
+  <li><code>.clear</code> discards an unfinished buffer</li>
+  <li><code>.reset</code> clears all variables and compiled cells</li>
+  <li><code>.exit</code> or <strong>Ctrl-D</strong> exits the session</li>
+</ul>
+<p>See the <a href="../typescript/">TypeScript guide</a> and <a href="../cli/">CLI reference</a> for file options.</p>
