@@ -1,5 +1,8 @@
 # Automatic promotion across script launches
 
+This report covers the first prototype. The [follow-up experiment](promotion-scheduling.md)
+measures compatible profiles on TypeScript and retests cold Box2D.
+
 This prototype shortens the second launch of Box2D and PdfJS. Keep it
 separate from the release branch while investigating the four-core cold
 Box2D slowdown. There is little effect on TypeScript or on fully warmed
