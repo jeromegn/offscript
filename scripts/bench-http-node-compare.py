@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
-"""HTTP server and `--node-compat` comparison of Offscript against Node.js 26.
+"""HTTP server and `--node` comparison of Offscript against Node.js 26.
 
-Two suites, both behind docs/benchmarks.md ("HTTP server & --node-compat vs
-Node.js"):
+Use --offscript PATH before the subcommand to test a packaged CLI.
 
     scripts/bench-http-node-compare.py tcp        # real TCP HTTP/1.1 servers
     scripts/bench-http-node-compare.py nodecompat # identical node:* programs
     scripts/bench-http-node-compare.py report target/bench-http-live/{tcp,nodecompat}.json
 
-`tcp`: examples/http/app.js compiled with `offscript compile --standalone
---runtime http` (the serving process never holds the compiler) against a
-Node.js `node:http.createServer` server with the same routes and responses
+`tcp`: examples/http/app.js compiled with `offscript compile --runtime http`
+against a Node.js `http.createServer` with the same routes and responses
 (`node:cluster` for several workers). One worker is pinned to CPU 2 (Node: one
 process on CPU 2); four workers to CPUs 2-5 (Node: four cluster workers plus
 the primary on CPUs 2-5). target/test262/http-bench generates load from CPUs
 6,7 (three clients on CPUs 6-11 for four workers, since one 2-thread client
-saturates near 150k req/s), checks each route's exact response before the timed window, and fails on
-any non-200 response during it. Per server start: idle RSS (after startup and
+saturates near 150k req/s). It checks the text body or JSON total before
+timing and fails on any non-200 response. We measure idle RSS (after startup and
 correctness requests, before any load), a 2 s warmup, then 5 s at each
-concurrency; peak RSS is VmHWM summed over the server's process tree.
+concurrency. Peak RSS sums VmHWM over the server process tree.
 
 `nodecompat`: one ES module, byte-identical for both runtimes, built on
 node:http, node:crypto, node:zlib, node:stream, node:async_hooks and
 node:perf_hooks. Only the request transport differs, and it is reported:
-  - Offscript `--node-compat` has no TCP listener for node:http; each Web
+  - Offscript `--node` has no TCP listener for node:http; each Web
     Request goes through `http.Server#handleFetch` (in process).
   - Node.js `inproc` drives the same server in process: an IncomingMessage and
     a ServerResponse whose write/end are captured into a Web Response (the
@@ -389,7 +387,7 @@ def tcp_server(runtime, workers, port):
 def run_tcp(args):
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'node-server.mjs').write_text(NODE_SERVER)
-    subprocess.run([str(OFFSCRIPT), 'compile', '--standalone', '--runtime', 'http', str(APP), '-o',
+    subprocess.run([str(args.offscript), 'compile', '--runtime', 'http', str(APP), '-o',
                     str(OUT / 'app-srv')], check=True, env=env(), stdout=subprocess.DEVNULL)
     rows = []
     for rep in range(args.reps):
@@ -434,7 +432,7 @@ def run_nodecompat(args):
     script.write_text(NODE_COMPAT)
     cases = [(r, n) for r in ('api', 'mw') for n in (args.requests,)] + [('soak', 500), ('soak', 5000)]
     runners = {
-        'offscript': lambda r, n: [str(OFFSCRIPT), 'run', '--node-compat', str(script), '--', r, str(n), 'fetch'],
+        'offscript': lambda r, n: [str(args.offscript), 'run', '--node', str(script), '--', r, str(n), 'fetch'],
         'node-inproc': lambda r, n: [str(NODE), str(script), r, str(n), 'inproc'],
         'node-tcp': lambda r, n: [str(NODE), str(script), r, str(n), 'tcp'],
     }
@@ -488,6 +486,8 @@ def report(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--offscript', type=Path, default=OFFSCRIPT,
+                   help='CLI to measure and use for the standalone server build')
     sub = p.add_subparsers(dest='cmd', required=True)
     t = sub.add_parser('tcp')
     t.add_argument('--reps', type=int, default=3)
