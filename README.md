@@ -11,16 +11,15 @@ experimental.
 
 ## Quickstart
 
-You can [run the browser playground locally](docs/playground.md) without
-installing the CLI. Offscript checks your TypeScript and runs it in the
-Tier 0 interpreter in your browser.
+Try the [TypeScript playground](https://offscript.run/#playground) in your
+browser or follow the [CLI guide](https://offscript.run/docs/).
 
 ### Install
 
 Install the CLI on Linux or macOS with Apple silicon.
 
 ```sh
-curl -fsSL https://github.com/jeromegn/offscript/releases/latest/download/install.sh | sh
+curl -fsSL https://offscript.run/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 offscript --version
 ```
@@ -28,7 +27,7 @@ offscript --version
 For an offline install, put `install.sh`, the archive for your platform
 and its matching `.sha256` file in the same directory. From there, run
 `sh ./install.sh --from ./offscript-*.tar.gz`. A source checkout includes
-[the installer](scripts/install.sh) and [build instructions](#build-from-source).
+[the installer](site/install.sh) and [build instructions](#build-from-source).
 
 The installer checks the archive's SHA-256 and tests the new binary before
 replacing `~/.local/bin/offscript`. Set `OFFSCRIPT_INSTALL_DIR` to choose a
@@ -224,6 +223,7 @@ weak references and weak maps over Wasm GC objects.
 
 | Guide | Covers |
 | --- | --- |
+| [Playground](docs/playground.md) | Run the browser playground locally or rebuild the static files |
 | [`docs/web-platform.md`](docs/web-platform.md) | Web Platform APIs, `Intl`/`Temporal`/`WebAssembly`, WPT coverage, embedder hooks |
 | [`docs/node-compat.md`](docs/node-compat.md) | Node.js layer (`--node`), 46 built-ins, `node_modules` resolution, CLI and `Host` I/O, verified npm packages |
 | [`docs/http-runtime.md`](docs/http-runtime.md) | Per-worker HTTP runtime, direct framing, and guest Web fast paths |
@@ -367,8 +367,8 @@ No variant trapped in this run.
 The [December 20 benchmarks](docs/benchmarks.md) cover server-side
 rendering, plaintext and JSON over HTTP, JavaScript performance, startup
 and [memory for 100 tenants](docs/benchmarks.md#memory-for-100-tenants).
-The [samples and commands](bench/results/a67390f01/) include workload
-results and exclusions.
+[Reproduce each benchmark](bench/README.md) or inspect the
+[recorded samples and exclusions](bench/results/a67390f01/).
 
 ## Acknowledgments
 

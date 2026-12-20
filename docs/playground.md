@@ -47,7 +47,7 @@ allocations. Large scripts can still exhaust tab memory.
 
 ## Static hosting
 
-Serve both JavaScript files with a JavaScript MIME type. Serve
+Serve `.js` files with a JavaScript MIME type and `base.css` as `text/css`. Serve
 `offscript-compiler.wasm.gz` and `offscript-runtime.wasm.gz` as ordinary gzip
 files or with `Content-Encoding: gzip`. The worker handles either form.
 Keep both modules, the worker and the page at the same origin and update
@@ -71,8 +71,9 @@ rustup target add wasm32-wasip1
 scripts/build-playground.sh
 ```
 
-The [browser test](../scripts/test-playground.cjs) uses Playwright’s request
-interception to run the actual static files without a web server. With
+The [browser test](../scripts/test-playground.cjs) checks the docs, installer
+and playground using Playwright’s request interception to load the static
+files without a web server. With
 Node.js and Chromium on PATH, install the test dependency outside the checkout.
 
 ```sh

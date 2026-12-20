@@ -6,6 +6,9 @@ static musl build with embedded runtimes. The memory test used a Rust
 host built from the same source. The [samples and commands](../bench/results/a67390f01/)
 include build details, individual scores and exclusions.
 
+[Run the benchmarks](../bench/README.md) or recompute these tables from the
+saved samples with `python3 bench/report.py`.
+
 ## User-space CatalogPage SSR
 
 The [Hono, Zod and Preact app](../bench/ssr/app.mjs) served the same
@@ -438,7 +441,10 @@ Total process `VmRSS` (`RssAnon` in parentheses at `N = 100`, medians of 3 runs)
 | Deno 2.9.8 (`V8 Isolate` Worker) | 51.0 MiB | 158.3 MiB | 337.2 MiB | 634.6 MiB | 1,230.5 MiB (`1,010.0 MiB`) | `+11.91 MiB` (`4.3×` Offscript) |
 | Node.js 26.13 (`V8 Isolate` `worker_threads`) | 73.2 MiB | 228.5 MiB | 498.0 MiB | 893.3 MiB | 1,674.9 MiB (`1,430.4 MiB`) | `+16.18 MiB` (`5.9×` Offscript) |
 
-## Reproducing
+## Reproducing the historical comparisons
+
+The commands below apply to the older tables. Use the [benchmark guide](../bench/README.md)
+for the charts on offscript.run.
 
 ```sh
 ./scripts/agent-cargo.sh build --features http --bin offscript --bin offscript-http --bin http-bench

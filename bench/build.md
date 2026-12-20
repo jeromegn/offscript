@@ -1,0 +1,68 @@
+# Build the benchmark binaries
+
+For an installed CLI, skip to [the benchmark index](README.md#setup).
+The published CLI used the optimized `test262` Cargo profile with embedded
+runtimes on Linux x86-64. The profile name selects compiler settings.
+These commands do not run the conformance suite.
+
+Use the [Rust and musl prerequisites](../docs/releasing.md#build-prerequisites),
+GNU make, Bash, `taskset`, `flock` and a systemd user session. The
+[build wrapper](../scripts/agent-cargo.sh) uses the pinned Rust toolchain
+and an offline cache. Fetch dependencies once before building.
+
+## Environment
+
+Run in the source checkout you want to measure. The commands use the
+host’s allowed CPUs. On a shared build host keep its existing slot directory.
+
+```bash
+if [[ ! -d /data/ferro-agents ]]; then
+  export OFFSCRIPT_AGENT_ROOT="${OFFSCRIPT_AGENT_ROOT:-$HOME/.cache/offscript-agents}"
+fi
+export OFFSCRIPT_AGENT_CPUS="${OFFSCRIPT_AGENT_CPUS:-$(awk '/Cpus_allowed_list/ {print $2}' /proc/self/status)}"
+export OFFSCRIPT_AGENT_BUILD_MEMORY_MAX=26G
+export OFFSCRIPT_BUILD_REVISION="$(git rev-parse HEAD)"
+export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
+target=x86_64-unknown-linux-musl
+rustup target add --toolchain 1.99.0 "$target"
+scripts/agent-cargo.sh fetch --locked
+```
+
+If `musl-gcc` cannot find `linux/random.h`, expose just the Linux headers
+as in [the release build](../scripts/build-release.sh).
+
+```bash
+headers="$PWD/target/bench-kernel-headers"
+mkdir -p "$headers"
+ln -sfn /usr/include/linux /usr/include/asm-generic "/usr/include/$(gcc -print-multiarch)/asm" "$headers/"
+export CFLAGS_x86_64_unknown_linux_musl="-isystem$headers"
+```
+
+## CLI
+
+Build a bootstrap executable, then use it to embed the baseline script and
+HTTP runtimes. Use the same target for both builds.
+
+```bash
+scripts/agent-cargo.sh build --target "$target" --features http --bin offscript
+export CLI="$PWD/target/$target/test262/offscript"
+cp "$CLI" target/bench-bootstrap
+OFFSCRIPT_PRECOMPILE_BIN="$PWD/target/bench-bootstrap" \
+OFFSCRIPT_PRECOMPILE_CONFIGS=cli,http \
+OFFSCRIPT_PRECOMPILE_TARGET=baseline \
+OFFSCRIPT_PRECOMPILE_RUNTIMES=script,script+host_fetch+node_compat \
+scripts/agent-cargo.sh build --target "$target" --features http,embed-precompiled-runtimes --bin offscript
+"$CLI" --version
+sha256sum "$CLI"
+```
+
+## Matching the recorded revision
+
+Keep this checkout for the runners. For the published source revision,
+build the CLI in a separate checkout of [`a67390f01`](https://github.com/jeromegn/offscript/commit/a67390f01).
+Leave `CLI` pointing at its absolute path when returning here. The benchmark
+drivers and tenant example were checked in *after* that revision. To build
+the matching Rust host, copy [tenant_memory.rs](../examples/tenant_memory.rs)
+into that checkout’s `examples/` before following the [tenant instructions](tenants/README.md).
+Compare [recorded hashes](results/a67390f01/README.md) when available.
+Compiler, linker and system-library differences can change binary hashes.

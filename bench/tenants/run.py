@@ -57,6 +57,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(directory / 'cache'), DENO_NO_UPDATE_CHECK='1')
+        env.pop('OFFSCRIPT_TEST262_CACHE_DIR', None)  # Use the same private cache for priming and sampling.
         workers = directory / 'workers.mjs'
         shutil.copyfile(HERE / workers.name, workers)
         for app in ['webhook', 'catalog']:

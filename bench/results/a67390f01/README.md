@@ -264,34 +264,18 @@ QuickJS here is the June 2026 release.
 
 ## Reproducing the measurements
 
-Run these commands in Bash from the repository root. Set `CLI` to the
-static x86-64 CLI built from the revision above. The Linux build used the
-optimized `test262` profile with `http,embed-precompiled-runtimes`,
-precompiled for the baseline CPU. Supply the pinned Node, Bun and Deno
-versions on `PATH`, install [the app dependencies](../../ssr/package.json),
-and follow the [fixed-work setup](../../README.md) for reference binaries.
-The HTTP and memory runs used a local module cache. The JavaScript
-measurements also require GNU time and `perf stat`.
+To recompute the summaries from this directory’s samples, run
+`python3 bench/report.py` from the repository root. For new samples, use
+the [build instructions](../../build.md) and the matching runner.
 
-```sh
-scripts/agent-cargo.sh build --bin http-bench
-scripts/agent-cargo.sh build --target x86_64-unknown-linux-musl --features http --example tenant_memory
-python3 bench/ssr/serve.py --cli "$CLI" --peers --routes > target/ssr.jsonl
-python3 bench/ssr/serve.py --cli "$CLI" --peers --standalone > target/standalone.jsonl
-taskset -c 6 python3 bench/tenants/run.py target/x86_64-unknown-linux-musl/test262/examples/tenant_memory > target/tenants.jsonl
-python3 scripts/zoo-compare.py tools
-python3 scripts/zoo-compare.py run --cli "$CLI" --cpu 2 --repetitions 3 --timeout 600 \
-  --engines offscript-default-cold quickjs-ng hermes-v1 v8-jitless --output target/octane
-python3 scripts/bench-engine-compare.py --offscript "$CLI" --cpu 7 --reps 3 zoo
-mapfile -t cases < <(python3 -c 'import json; print(*json.load(open("bench/results/a67390f01/fixed.json"))["workloads"], sep="\n")')
-[[ ${#cases[@]} == 52 ]] || exit 1
-python3 scripts/bench.py fetch "${cases[@]}"
-python3 scripts/bench.py run "${cases[@]}" --offscript "$CLI" --engines offscript,qjs,v8-jitless,hermes,v8 \
-  --references none --jobs 8 --cpus 8,9,10,11,12,13,14,15 --output target/fixed.json
-python3 scripts/bench-engine-compare.py --offscript "$CLI" --cpu 0 --reps 5 startup
-```
+- [SSR, standalone HTTP and Hono](../../ssr/README.md)
+- [Memory for 100 tenants](../../tenants/README.md)
+- [Zoo, fixed work, cached Octane and CLI startup](../../javascript.md)
 
-The Zoo commands above run each suite sequentially. We split the
+The Linux build used the optimized `test262` profile with
+`http,embed-precompiled-runtimes`, precompiled for the baseline CPU.
+HTTP and memory used a local module cache. The JavaScript recipes run
+each suite sequentially. We split the
 programs using `--benchmarks` and one output directory per CPU for
 [Zoo](zoo.json), and positional names after `zoo` for the
 [cached comparison](cached.json). Both files record CPU assignments.

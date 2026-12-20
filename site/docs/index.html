@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Docs — Offscript</title>
+<meta name="description" content="Install Offscript, run and serve JavaScript and TypeScript, use packages, compile executables and upgrade.">
+<link rel="canonical" href="https://offscript.run/docs/">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPjxyZWN0IHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHJ4PSIyMTIiIGZpbGw9IiNmZjc5NDciLz48ZyBmaWxsPSIjMTkxYjFhIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg3MCA3MCkgc2NhbGUoLjg2MykiPjxwYXRoIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTUxMy42MTk4LDM3LjE1NjQgQzQ1NS43ODI2LDM3LjIyOTEgMzk4Ljg0OTgsNDguNTk5NSAzNDQuODkxNSw2OC45ODc2IEMzMTAuNjAyNiw4MS45NDM1IDI3OC42NTg0LDEwMS4yMzA3IDI0OC41OTAzLDEyMS44MzY4IEMxNDguNjE0NywxOTAuMzUyNyA3Mi4yMTE4LDI5Ni45NzQ1IDQzLjczNzMsNDE1LjAzMzkgQzkuMzU0Miw1NTcuNjAyOCA1Mi4wMDY3LDcxMy41NDc1IDE1Mi4wOTI2LDgyMC4wMjM5IEMxNjUuNjMsODM0LjQyNTMgMjA4LjIzMTMsODc4LjcwMzcgMjI3LjI0MTIsODc4LjcwOTEgQzI1Ny45OTU3LDg3OC43MTcxIDI1NC44MTkzLDgzOC44MDUgMjYxLjkwNDIsODE4LjIzMTEgQzI4MC42OTM0LDc2My42NzI1IDMwNy43ODcsNzI5LjgxNyAzNTcuNzQ1MSw3MDAuNDIyIEMzODIuMjU0NSw2ODYuMDAxNyA0MTAuMTQyMSw2NzYuMzQzMyA0MzcuNjEyNSw2NjkuNDcxIEM0NjMuMTY5LDY2My4wNzc4IDQ4OS40MDkzLDY1OC45MTA4IDUxNS4xMDU3LDY1My4wNDUzIEM1MjUuNDUzMiw2NTAuNjg0NSA1MzYuMTk5MSw2NDguMzYxNCA1NDUuNzA5NSw2NDMuNDAzIEM1NjYuMDU5OSw2MzIuNzkxNyA1NzcuNTYyMiw2MTAuOTIwNCA1NzAuODkxOCw1ODguNjIzNyBDNTY1LjgwOTYsNTcxLjY0NjIgNTUzLjAwOTgsNTY2LjUwNzQgNTMzLjg5NzYsNTY2LjUwNzQgTDM2Ni4xOTQ5LDU2Ni41MDc0IEMzMzUuNTA3Nyw1NjYuNTA3NCAzMDkuOTM1MSw1NjguNjY2MyAyODIuMDM5Myw1NTcuNjI5NyBDMjU3LjQ3ODgsNTQ3LjkwNCAyMzcuNDQ4Nyw1MjcuNjc0NyAyMjYuMDY0OSw1MDQuMDUxIEMyMTUuMDMzNiw0ODEuMTU2NyAyMTAuMTM0NCw0NTQuOTAzIDIxMy42NzY5LDQyOS41NTM4IEMyMjQuNjExMywzNTEuMjU1OCAyODYuNTU5LDI4Ny42ODIyIDM1OC43ODQyLDI2MC4wNjM3IEMzODEuOTc5OSwyNTEuMTk0MSA0MDUuNzQ2MywyNDUuOTI4OCA0MzAuMTM0NiwyNDEuNjA4MyBDNDc4Ljg3MzMsMjMyLjk3MjkgNTI2LjI2ODksMjM3LjcyOTQgNTY5LjUwMDEsMjA3LjU1MSBDNTg1LjA3MjUsMTk2LjY4MTIgNTk3Ljk2MTEsMTgwLjcwNTEgNjA3LjUyNTMsMTY0LjQ2NTEgQzYxOS4yMzIyLDE0NC41ODg0IDYzMi4xMDQ2LDk2LjI1ODggNjI2LjU3NTUsNzMuNjY4OCBDNjI0Ljc3NzQsNjYuMzIgNjIwLjU5MTUsNTkuMzkzOCA2MTQuNjkxLDU0LjY1MDggQzU5OS4wMDAyLDQyLjAzOTQgNTM0LjkyMDUsMzcuMTI5NSA1MTMuNjE5OCwzNy4xNTY0IFoiLz48cGF0aCBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik03NjcuNDUzOSwxMTkuNTIxOSBDNzM3LjE2NTEsMTE5LjQxNDIgNzM5LjAwMzcsMTU4Ljg4NDkgNzM0LjUyNDQsMTc5LjQyNjQgQzcyMy4wMTY3LDIzMi4yMTY1IDY4OC40ODU2LDI4Mi43MjY1IDY0NS4xNjI4LDMxNC41OSBDNjE5LjAyNzYsMzMzLjgxMjUgNTg4Ljk5NDUsMzQ4LjY4MjQgNTU4LjIzMiwzNTguOTUxOCBDNTQyLjUzMzEsMzY0LjE5MjggNTI2LjQwMzUsMzY4LjEyMjkgNTEwLjM2LDM3Mi4xMDk2IEM0ODEuNDQ2NywzNzkuMjkxNSA0MzguMzQ3NCwzODQuMzUyMiA0MzMuMjc4Nyw0MjEuMzI0OCBDNDMyLjI4MjcsNDI4LjU5MjggNDMyLjIzMTUsNDM2Ljk1NjQgNDM0LjY3NTcsNDQzLjk3MTQgQzQzOS4yMTE1LDQ1Ni45OTczIDQ0OS40MTYzLDQ2OS42MzAyIDQ4MS40MDY0LDQ2OS42MzAyIEw2NzMuMTQ3NCw0NjkuNjMwMiBDNjg5LjAyOTMsNDY5LjYzMDIgNzAyLjgxNyw0NzAuNTQgNzE3LjM1Myw0NzUuNjg5NiBDNzQxLjM4MzMsNDg0LjIwMzkgNzYxLjk4MTMsNTAyLjIzNjcgNzc1LjA3NzIsNTIzLjg0MTUgQzc5MS41MjQ1LDU1MC45NzgxIDc5NS4yMjg1LDU4Mi4wMjMzIDc5MS4yMjU3LDYxMy4xNjU0IEM3ODcuMTM2OCw2NDUuMDAyIDc2OS4wMjU5LDY3NC42Mzk0IDc0OS4zMTA4LDY5OS4wOTIyIEM2OTYuMjQ4OSw3NjQuODk3MyA2MjEuMzIzNyw3ODQuNzc5NCA1NDAuODQyNiw3OTIuMDMxMiBDNTAxLjAxMzksNzk1LjYxOTUgNDU5LjE1ODIsNzk3LjczMjYgNDI0LjQ3NjMsODE5Ljg5MiBDNDEwLjk2NTgsODI4LjUyNDggNDAwLjAwNDYsODQxLjM3ODQgMzkxLjczMjUsODU0Ljk5MTEgQzM3OC4xMDYzLDg3Ny40MTk3IDM1Ni4yMzc3LDk0My40Mjk0IDM4MC4wMDQxLDk2My42MDc1IEMzOTkuMjU5LDk3OS45NTUyIDQ3OS4yMzY3LDk4Ni44MzAyIDUwNS42ODQyLDk4Ni44NDM3IEM2MTAuNzkzMiw5ODYuODk0OCA3MTEuNDA0LDk1MS4wODUgNzk1LjE4ODEsODg3Ljg5OTEgQzkyMy4zMjU5LDc5MS4yNjY4IDEwMDQuOTM3Niw2MzYuMDg5MyA5OTAuMzEwMSw0NzMuNTE5OSBDOTgwLjcyNDQsMzY2Ljk2MDEgOTMwLjY2MzksMjY3Ljg3MDEgODU5LjE3MzUsMTg5LjU2NjcgQzg0My42MiwxNzIuNTI5OSA3ODkuNDU0NCwxMTkuNjAyNiA3NjcuNDUzOSwxMTkuNTIxOSBaIi8+PC9nPjwvc3ZnPg==">
+<script>
+/* Daylight is the default; a saved choice (this browser only) wins. */
+try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
+</script>
+<link rel="stylesheet" href="../base.css">
+<style>
+/* ───────────── Docs: page head ───────────── */
+.nav a[aria-current]{color:var(--ink);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.5em}
+.doc-head{padding:56px var(--pad) 46px}
+.eyebrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.eyebrow .sq{width:9px;height:9px;background:var(--vermilion);flex:none}
+.eyebrow .sep{width:18px;height:1px;background:var(--ink-3)}
+h1{font:600 clamp(38px,5vw,64px)/1 var(--display);letter-spacing:-.035em;margin-top:20px}
+
+/* ───────────── Docs: topic navigation ───────────── */
+.docs{display:grid;grid-template-columns:232px minmax(0,1fr);border-top:1px solid var(--hair)}
+.toc{position:sticky;top:60px;align-self:start;max-height:calc(100vh - 60px);overflow-y:auto;padding:30px 0}
+.toc .label{padding:0 var(--pad) 12px}
+.toc ol{position:relative}
+.toc a{display:flex;align-items:baseline;gap:12px;padding:7px var(--pad);font-size:14.5px;color:var(--ink-2);outline-offset:-2px}
+.toc a .n{font:500 11.5px/1 var(--mono);letter-spacing:.04em;color:var(--ink-3)}
+.toc a:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.toc a[aria-current]{color:var(--ink);font-weight:600;box-shadow:inset 2px 0 var(--cobalt)}
+.toc a[aria-current] .n{color:var(--cobalt)}
+
+/* ───────────── Docs: topics & registration marks ───────────── */
+.topics{min-width:0;border-left:1px solid var(--hair);background:var(--cell)}
+.sec{position:relative;padding:46px var(--pad) 54px}
+.sec+.sec{border-top:1px solid var(--hair)}
+.sec-h{display:flex;align-items:baseline;gap:14px}
+.sec-h .n{font:600 13px/1 var(--mono);color:var(--cobalt)}
+.sec-h h2{font:600 clamp(28px,3vw,38px)/1.05 var(--display);letter-spacing:-.025em}
+.hash{font:400 16px/1 var(--mono);color:var(--ink-3);padding:4px 6px;margin-left:-6px}
+.hash:hover,:target>.sec-h .hash{color:var(--cobalt)}
+
+/* ───────────── Docs: prose ───────────── */
+.body{max-width:760px;font-size:15.5px;line-height:1.6;color:var(--ink-2)}
+.body>*{margin-top:14px}
+.body>:first-child{margin-top:22px}
+.body p{max-width:70ch}
+.body a{color:var(--cobalt);text-decoration:underline;text-underline-offset:.18em}
+.body a:hover{color:var(--ink)}
+.body p code{font-size:.875em;background:var(--canvas);border:1px solid var(--hair);padding:.08em .38em;overflow-wrap:anywhere}
+
+/* Labels remain visible without JavaScript. */
+.body pre{position:relative;display:flex;flex-direction:column;min-width:0;margin-top:18px;border:1px solid var(--hair);background:var(--canvas);color:var(--ink);font-size:13px;line-height:1.65;tab-size:2}
+.body pre+pre{margin-top:-1px}
+.body pre[data-label]::before{content:attr(data-label);flex:none;min-height:36px;padding:9px 78px 9px 13px;border-bottom:1px solid var(--hair);font:11.5px/1.5 var(--mono);color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.body pre>code{display:block;padding:14px 14px 15px;white-space:pre-wrap;overflow-wrap:anywhere}
+.body pre .copy{font-size:11px;min-width:62px;padding:6px;position:absolute;top:5px;right:5px}
+
+
+/* ───────────── Responsive ───────────── */
+@media (max-width:1040px){
+  .docs{grid-template-columns:196px minmax(0,1fr)}
+}
+@media (max-width:850px){
+  /* The site masthead scrolls away; the topic strip is what stays. */
+  html{scroll-padding-top:62px}
+  .mast{position:static}
+  .doc-head{padding:38px var(--pad) 32px}
+  .docs{grid-template-columns:minmax(0,1fr)}
+  .toc{top:0;z-index:20;max-height:none;overflow:visible;padding:0;border-bottom:1px solid var(--hair);background:var(--canvas)}
+  @supports (backdrop-filter:blur(8px)){.toc{background:color-mix(in srgb,var(--canvas) 86%,transparent);backdrop-filter:saturate(1.4) blur(12px)}}
+  .toc .label{display:none}
+  .toc ol{display:flex;overflow-x:auto;scrollbar-width:none;padding:0 calc(var(--pad) - 9px)}
+  .toc ol::-webkit-scrollbar{display:none}
+  .toc li{flex:none}
+  .toc a{padding:13px 9px;font-size:13px;white-space:nowrap}
+  .toc a .n{display:none}
+  .toc a[aria-current]{box-shadow:inset 0 -2px var(--cobalt)}
+  .topics{border-left:0}
+  .sec{padding:36px var(--pad) 42px}
+}
+@media (max-width:460px){
+  .sec-h{gap:10px}
+  .body pre>code{font-size:12px;padding:12px}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="mast gut">
+  <div class="frame mast-in">
+    <a class="brand" href="../" aria-label="Offscript home"><svg role="img" aria-label="Offscript" viewBox="-0 -0 3722.3783 820.5238"><g id="wm"><path fill-rule="evenodd" d="M307.638,84.9165 C274.5369,84.9582 241.9533,91.4656 211.0724,103.1341 C191.4482,110.549 173.166,121.5873 155.9577,133.3803 C98.7402,172.5932 55.0137,233.6143 38.7174,301.1814 C19.0395,382.7758 43.4501,472.0252 100.7306,532.9631 C108.4782,541.2054 132.8595,566.5465 143.7392,566.5496 C161.3406,566.554 159.5226,543.7117 163.5773,531.937 C174.3308,500.7124 189.8369,481.3363 218.4285,464.5133 C232.4558,456.2604 248.4163,450.7327 264.1378,446.7994 C278.7644,443.1406 293.782,440.7556 308.4884,437.3989 C314.4103,436.0476 320.5604,434.7181 326.0035,431.8804 C337.6503,425.8075 344.2331,413.29 340.4157,400.5293 C337.5068,390.813 330.1814,387.8718 319.2432,387.8718 L223.2644,387.8718 C205.7019,387.8718 191.066,389.1075 175.101,382.7909 C161.0448,377.225 149.5814,365.6474 143.066,352.1271 C136.7526,339.0245 133.949,323.9989 135.9762,309.4914 C142.2342,264.6803 177.6879,228.2961 219.0233,212.4896 C232.2986,207.4136 245.9003,204.4001 259.8581,201.9274 C287.752,196.9852 314.8771,199.7076 339.619,182.4361 C348.5313,176.2152 355.9077,167.0716 361.3815,157.7771 C368.0816,146.4014 375.4487,118.7417 372.2842,105.8132 C371.255,101.6074 368.8593,97.6435 365.4826,94.929 C356.5025,87.7112 319.8287,84.901 307.638,84.9165 Z"></path><path fill-rule="evenodd" d="M452.9109,132.0555 C435.5761,131.994 436.6284,154.5834 434.0649,166.34 C427.479,196.5524 407.7162,225.4598 382.9221,243.6959 C367.9642,254.6974 350.7759,263.2076 333.17,269.0848 C324.1854,272.0842 314.9542,274.3336 305.7721,276.6153 C289.2247,280.7255 264.5585,283.6219 261.6576,304.7817 C261.0876,308.9414 261.0583,313.7281 262.457,317.7426 C265.0529,325.1978 270.8933,332.4276 289.2017,332.4276 L398.938,332.4276 C408.0275,332.4276 415.9182,332.9484 424.2375,335.8955 C437.9903,340.7682 449.7788,351.0889 457.2739,363.4537 C466.6867,378.9842 468.8068,396.7518 466.5158,414.5748 C464.1755,432.7955 453.8105,449.7574 442.5273,463.752 C412.1593,501.4135 369.2783,512.7923 323.2181,516.9423 C300.4233,518.996 276.4688,520.2055 256.6197,532.8878 C248.8876,537.8283 242.6144,545.1847 237.88,552.9753 C230.0815,565.8117 217.5657,603.5898 231.1678,615.1382 C242.1875,624.4943 287.9602,628.429 303.0962,628.4365 C363.2518,628.4658 420.8329,607.9713 468.7838,571.809 C542.1187,516.5051 588.8264,427.6946 580.4548,334.6536 C574.9687,273.668 546.3183,216.9575 505.4033,172.1432 C496.5019,162.3929 465.502,132.1016 452.9109,132.0555 Z"></path><path fill-rule="evenodd" d="M2977.588,788.027 C2972.8532,787.0638 2969.8912,785.2522 2968.4292,782.4254 C2965.4372,776.6394 2965.864,247.3962 2968.8648,242.5706 C2972.38,236.9182 2974.0724,236.6558 3011.088,236.0222 C3078.4308,234.8694 3076.2812,234.093 3077.2156,259.899 C3077.5608,269.4322 3077.8984,277.3446 3077.9656,277.4822 C3078.8356,279.2606 3083.8896,276.183 3091.9256,268.9822 C3186.7192,184.039 3345.5136,226.2238 3393.4772,349.0914 C3417.1284,409.6782 3419.23,467.325 3399.8624,524.2322 C3354.0844,658.7414 3192.998,711.027 3091.3596,624.3662 C3075.6912,611.0066 3077.088,603.6406 3077.088,699.6194 C3077.088,784.2506 3077.1476,783.1526 3072.3876,786.2714 C3070.112,787.7626 2984.1172,789.355 2977.588,788.027 Z M3204.25,562.311 C3295.372,544.6626 3329.7044,427.9198 3263.75,359.989 C3203.156,297.579 3098.238,330.4622 3077.9184,418.2322 C3059.0344,499.8002 3126.9692,577.2786 3204.25,562.311 Z M1021.588,672.0878 C1019.938,671.8986 1013.638,671.2622 1007.588,670.6746 C885.4916,658.8098 771.3828,554.7234 745.09,431.2322 C743.9192,425.7322 742.0996,417.1822 741.0468,412.2322 C728.9188,355.2138 736.09,288.3282 760.3452,232.2322 C862.5156,-4.0598 1176.5584,-27.255 1309.6132,191.663 C1352.89,262.8678 1365.316,352.9342 1343.512,437.3718 C1339.68,452.2118 1334.6712,466.2026 1327.0944,483.2322 C1314.1636,512.2958 1306.168,526.3002 1291.982,544.7322 C1289.2304,548.307 1284.5228,554.423 1281.5204,558.323 C1246.514,603.7962 1178.472,648.0806 1121.1064,662.7274 C1089.8708,670.7026 1045.6984,674.8574 1021.588,672.0878 Z M1058.088,549.7462 C1153.6008,541.8202 1228.3712,459.7726 1230.7928,360.2322 C1234.376,212.9506 1087.1832,117.9562 957.6872,183.9774 C931.968,197.0898 909.3776,217.6594 890.9632,244.7322 C801.0908,376.8642 902.8744,562.6262 1058.088,549.7462 Z M3576.088,665.7122 C3505.8828,657.4642 3463.5996,618.2914 3454,552.6046 C3452.0768,539.4462 3451.9588,533.419 3451.7784,439.2554 C3451.5532,321.651 3454.4064,336.4426 3431.8036,335.6982 C3405.1604,334.8214 3407.1344,338.6978 3407.1248,287.2322 C3407.1152,234.0994 3405.4216,237.5226 3432.1112,236.7322 C3454.0864,236.0814 3451.4964,243.381 3452.088,180.433 C3452.7396,111.0994 3444.768,119.4738 3510.248,119.3354 C3574.4596,119.1994 3567.0036,111.129 3566.984,180.7466 C3566.9764,208.5294 3567.2612,232.0202 3567.6172,232.9482 C3569.0416,236.6602 3573.4416,236.9218 3628.5416,236.5714 C3698.0072,236.1298 3690.0528,229.7362 3690.0732,286.0318 C3690.0936,342.273 3698.5148,335.7558 3625.4716,336.0266 C3573.328,336.2198 3569.8464,336.3422 3568.614,338.0274 C3564.954,343.0326 3565.084,519.6674 3568.7556,530.4802 C3578.6576,559.6418 3610.932,571.0542 3659.2672,562.485 C3683.7632,558.1422 3685.3592,559.7634 3686.5716,590.2322 C3686.922,599.0322 3687.8556,612.5322 3688.6464,620.2322 C3691.5912,648.909 3690.5896,657.2526 3683.7636,660.9058 C3676.6,664.7398 3597.7636,668.2586 3576.088,665.7122 Z M2391.588,664.6398 C2249.3012,655.6954 2154.8164,535.2646 2182.1844,397.7322 C2208.3752,266.1138 2328.9632,200.7174 2485.536,233.2206 C2515.9272,239.5294 2514.7996,236.7278 2505.6132,283.1058 C2494.128,341.0898 2495.0788,339.6914 2470.8596,334.2246 C2366.38,310.6394 2289.9704,357.1482 2290.1264,444.2322 C2290.282,530.9118 2363.4284,580.2478 2459.088,558.1938 C2496.4376,549.583 2494.8936,548.4042 2502.5164,591.3582 C2503.8704,598.989 2506.3532,611.8522 2508.0332,619.9434 C2511.708,637.6414 2511.9732,645.337 2509.0368,649.0702 C2502.0376,657.9682 2432.3712,667.2034 2391.588,664.6398 Z M1403.476,653.7662 C1396.5316,650.9134 1397.088,664.8546 1397.088,493.7522 C1397.088,315.1014 1398.884,336.2818 1383.726,336.157 C1360.8096,335.9682 1362.0876,338.8966 1362.0896,286.5822 C1362.0916,233.6154 1362.3824,232.7394 1379.986,232.7266 C1397.5744,232.7138 1397.088,233.747 1397.088,196.3874 C1397.088,83.9966 1444.8072,35.6394 1555.588,35.7678 C1601.1468,35.8206 1598.5496,32.723 1598.706,87.1886 C1598.872,145.1418 1601.0416,141.2234 1568.7716,141.2514 C1521.9112,141.2926 1511.088,153.3978 1511.088,205.7678 C1511.088,235.7034 1502.7192,232.4562 1578.6468,231.9822 C1629.1048,231.6674 1622.46,238.3734 1623.1528,187.0638 C1623.8512,135.3366 1625.9564,124.5474 1641.6568,92.2322 C1661.8716,50.6242 1707.6132,29.9534 1774.588,32.1598 C1841.68,34.3702 1834.588,27.813 1834.588,87.6334 C1834.588,145.7306 1837.4472,141.213 1801.3388,140.165 C1747.9112,138.6138 1735.3996,151.0442 1736.2316,204.8482 C1736.6936,234.7282 1731.2024,231.237 1779.0332,232.0618 C1831.3992,232.9646 1826.0056,227.0994 1826.1972,283.3518 C1826.394,341.0434 1831.0372,335.7234 1780.4872,335.7286 C1743.748,335.7322 1739.1016,336.1446 1737.418,339.5522 C1736.9616,340.4762 1736.3632,410.4566 1736.088,495.0642 C1735.588,648.8966 1735.588,648.8966 1732.3224,651.8142 C1728.8036,654.9582 1637.6324,656.561 1629.216,653.627 C1623.2668,651.553 1623.6292,661.0354 1623.088,493.4014 C1622.5928,340.0682 1622.5688,338.5566 1620.59,337.1098 C1618.334,335.4606 1517.2244,335.427 1513.876,337.0746 C1510.8488,338.5642 1510.822,339.977 1510.924,492.1866 C1511.0288,648.7478 1511.0624,647.5282 1506.5192,651.7974 C1503.8152,654.3386 1409.2668,656.145 1403.476,653.7662 Z M1842.4688,652.8394 C1837.2944,649.6566 1837.0832,647.8086 1837.1444,606.333 C1837.2052,565.3186 1837.4612,562.9962 1842.3196,559.3942 C1845.014,557.3966 1846.3696,557.3666 1941.3196,557.1778 C2037.3356,556.987 2037.6028,556.981 2043.2352,554.8258 C2071.1652,544.1402 2070.4108,502.4542 2042.1144,492.8986 C2036.1492,490.8842 2033.7332,490.7302 2007.644,490.703 C1900.8452,490.5918 1851.1752,461.4706 1836.9044,390.599 C1821.0556,311.8918 1866.5768,243.3566 1941.088,233.7438 C1965.0196,230.6562 2139.8576,233.0398 2143.3192,236.5006 C2147.1676,240.3482 2149.1644,315.8162 2145.6,322.709 C2142.0164,329.6386 2148.2476,329.1778 2050.6328,329.7322 C1962.588,330.2322 1962.588,330.2322 1957.4684,332.933 C1937.9412,343.2342 1937.164,374.0778 1956.1868,383.7826 C1961.7508,386.6214 1970.8188,387.541 1999.6168,388.1874 C2053.7856,389.403 2073.8884,392.5482 2100.588,403.9842 C2153.3084,426.5658 2181.5632,480.421 2172.154,540.3938 C2162.7544,600.3038 2131.7264,636.5126 2076.588,651.915 C2064.7948,655.2094 1847.7152,656.0662 1842.4688,652.8394 Z M2540.8632,653.1734 C2539.3644,652.3602 2537.6208,650.7274 2536.988,649.545 C2535.5828,646.9194 2535.6312,248.0638 2537.0372,244.3662 C2540.246,235.9258 2545.2408,235.2466 2598.7032,235.9806 C2648.5352,236.6646 2645.958,235.5926 2646.1832,255.7322 C2646.5996,293.0014 2646.9828,293.6198 2659.9496,277.953 C2674.3068,260.607 2697.3176,243.541 2714.7596,237.3038 C2730.9916,231.4994 2748.4648,228.5974 2768.556,228.369 C2792.074,228.1018 2790.4988,224.3154 2790.9324,282.1498 C2791.4476,350.8866 2794.3716,344.9742 2759.4216,345.8658 C2727.1992,346.6882 2715.9148,348.927 2698.588,357.9338 C2673.4744,370.9882 2658.928,389.9866 2650.8852,420.2358 C2647.6956,432.2322 2647.6956,432.2322 2647.1176,538.7322 C2646.472,657.6998 2646.966,650.2138 2639.5536,653.311 C2634.42,655.4558 2544.8392,655.331 2540.8632,653.1734 Z M2828.588,653.8014 C2822.0024,651.0586 2822.588,671.2722 2822.588,446.7002 C2822.588,219.9602 2821.8548,241.6374 2829.6548,237.819 C2835.008,235.1982 2921.3768,234.8818 2927.2088,237.4614 C2935.844,241.281 2935.0884,222.5378 2935.0844,432.8834 C2935.08,643.921 2935.0292,646.647 2931.0076,651.149 C2928.2812,654.201 2835.3268,656.6078 2828.588,653.8014 Z M2866.588,187.1922 C2823.1864,179.267 2798.6536,129.1382 2818.7396,89.423 C2847.826,31.9122 2929.306,41.2382 2943.5136,103.7042 C2954.076,150.145 2912.2572,195.5318 2866.588,187.1922 Z"></path></g></svg></a>
+    <nav class="nav" aria-label="Primary">
+      <a href="../#why">Why Offscript</a>
+      <a href="../#use">Quickstart</a>
+      <a href="../#benchmarks">Benchmarks</a>
+      <a href="../#rust">Rust SDK</a>
+      <a href="./" aria-current="page">Docs</a>
+      <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
+    </nav>
+    <button class="theme" id="theme" type="button" aria-pressed="false" aria-label="Switch to dark theme">
+      <svg class="sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" aria-hidden="true"><circle cx="8" cy="8" r="2.9"/><path d="M8 1v1.8M8 13.2V15M1 8h1.8M13.2 8H15M3.05 3.05l1.3 1.3M11.65 11.65l1.3 1.3M3.05 12.95l1.3-1.3M11.65 4.35l1.3-1.3"/></svg>
+      <svg class="moon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.6 10.1A6 6 0 0 1 5.9 2.4a6 6 0 1 0 7.7 7.7Z"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="gut" id="top">
+<main class="frame" id="main">
+
+  <div class="doc-head">
+    <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript<span class="sep" aria-hidden="true"></span>Docs</p>
+    <h1>Documentation</h1>
+  </div>
+
+  <div class="docs">
+    <nav class="toc" aria-label="Topics">
+      <p class="label" aria-hidden="true">Topics</p>
+      <ol>
+        <li><a href="#install"><span class="n" aria-hidden="true">01</span>Install</a></li>
+        <li><a href="#run"><span class="n" aria-hidden="true">02</span>Run</a></li>
+        <li><a href="#serve"><span class="n" aria-hidden="true">03</span>Serve</a></li>
+        <li><a href="#packages"><span class="n" aria-hidden="true">04</span>Packages</a></li>
+        <li><a href="#compile"><span class="n" aria-hidden="true">05</span>Compile</a></li>
+        <li><a href="#upgrade"><span class="n" aria-hidden="true">06</span>Upgrade</a></li>
+      </ol>
+    </nav>
+
+    <div class="topics">
+
+      <section class="sec" id="install" aria-labelledby="install-h">
+        <div class="sec-h"><span class="n" aria-hidden="true">01</span><h2 id="install-h">Install</h2><a class="hash" href="#install" aria-label="Link to Install">#</a></div>
+        <div class="body">
+          <p>Offscript runs on Linux (x86-64-v2 or ARM64) and macOS (Apple silicon). The installer puts the CLI in <code>~/.local/bin</code>.</p>
+          <pre data-label="Shell"><code>curl -fsSL https://offscript.run/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+offscript --version</code></pre>
+          <p id="offline">To install offline, put <a href="../install.sh" download><code>install.sh</code></a>, one <a href="https://github.com/jeromegn/offscript/releases">release archive</a> for your platform and its <code>.sha256</code> file in the same directory.</p>
+          <pre data-label="Shell"><code>sh ./install.sh --from ./offscript-*.tar.gz</code></pre>
+        </div>
+      </section>
+
+      <section class="sec" id="run" aria-labelledby="run-h">
+        <div class="sec-h"><span class="n" aria-hidden="true">02</span><h2 id="run-h">Run</h2><a class="hash" href="#run" aria-label="Link to Run">#</a></div>
+        <div class="body">
+          <p>Save this as <code>app.ts</code>. Offscript checks the types before running it.</p>
+          <pre data-label="app.ts"><code><span class="k">const</span> greet = (name: <span class="t">string</span>) =&gt; <span class="s">`Hello, ${name}!`</span>;
+console.log(greet(<span class="s">"Offscript"</span>));</code></pre>
+          <pre data-label="Shell"><code>offscript app.ts</code></pre>
+          <p>You should see <code>Hello, Offscript!</code> You can also run <code>.js</code> and <code>.mjs</code> files or start an interactive session with <code>offscript repl</code>.</p>
+        </div>
+      </section>
+
+      <section class="sec" id="serve" aria-labelledby="serve-h">
+        <div class="sec-h"><span class="n" aria-hidden="true">03</span><h2 id="serve-h">Serve</h2><a class="hash" href="#serve" aria-label="Link to Serve">#</a></div>
+        <div class="body">
+          <p>Export a <code>fetch</code> handler in <code>server.ts</code>. Offscript checks the types at startup and optimizes frequently called functions as requests arrive.</p>
+          <pre data-label="server.ts"><code><span class="k">export</span> <span class="k">default</span> {
+  fetch(request: <span class="t">Request</span>): <span class="t">Response</span> {
+    <span class="k">const</span> path = <span class="k">new</span> <span class="t">URL</span>(request.url).pathname;
+    <span class="k">return</span> <span class="k">new</span> <span class="t">Response</span>(<span class="s">`Hello from ${path}\n`</span>);
+  },
+};</code></pre>
+          <pre data-label="Shell"><code>offscript serve server.ts</code></pre>
+          <p>Try it from another terminal. You should see <code>Hello from /</code>. Press Ctrl+C in the first terminal to stop the server.</p>
+          <pre data-label="Second terminal"><code>curl http://127.0.0.1:8000/</code></pre>
+        </div>
+      </section>
+
+      <section class="sec" id="packages" aria-labelledby="packages-h">
+        <div class="sec-h"><span class="n" aria-hidden="true">04</span><h2 id="packages-h">Packages</h2><a class="hash" href="#packages" aria-label="Link to Packages">#</a></div>
+        <div class="body">
+          <p>Install dependencies with your package manager. Offscript resolves imports from <code>node_modules</code> without a bundler.</p>
+          <pre data-label="Shell"><code>npm install hono@4.13.24</code></pre>
+          <pre data-label="api.ts"><code><span class="k">import</span> { <span class="t">Hono</span> } <span class="k">from</span> <span class="s">"hono"</span>;
+
+<span class="k">const</span> app = <span class="k">new</span> <span class="t">Hono</span>();
+<span class="k">const</span> status: { ok: <span class="t">boolean</span> } = { ok: <span class="k">true</span> };
+app.get(<span class="s">"/"</span>, (c) =&gt; c.json(status));
+<span class="k">export</span> <span class="k">default</span> app;</code></pre>
+          <pre data-label="Shell"><code>offscript serve api.ts</code></pre>
+          <p>Open <a href="http://127.0.0.1:8000/"><code>http://127.0.0.1:8000/</code></a> to see <code>{"ok":true}</code>. <a href="#serve">HTTP handlers</a> use Web APIs. For scripts that need <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md">Node.js APIs</a> like <code>node:fs</code>, use <code>offscript run --node</code>.</p>
+        </div>
+      </section>
+
+      <section class="sec" id="compile" aria-labelledby="compile-h">
+        <div class="sec-h"><span class="n" aria-hidden="true">05</span><h2 id="compile-h">Compile</h2><a class="hash" href="#compile" aria-label="Link to Compile">#</a></div>
+        <div class="body">
+          <p>Compile <a href="#run"><code>app.ts</code></a> into a standalone executable for your platform, or add <code>--runtime http</code> to package <a href="#serve"><code>server.ts</code></a> as an HTTP binary.</p>
+          <pre data-label="Shell"><code>offscript compile app.ts -o ./app
+./app</code></pre>
+          <p>Use <code>--wasm</code> to emit a WebAssembly module. It needs Offscript or a host that provides Offscript’s imports.</p>
+          <pre data-label="Shell"><code>offscript compile --wasm app.ts -o app.wasm
+offscript run app.wasm</code></pre>
+        </div>
+      </section>
+
+      <section class="sec" id="upgrade" aria-labelledby="upgrade-h">
+        <div class="sec-h"><span class="n" aria-hidden="true">06</span><h2 id="upgrade-h">Upgrade</h2><a class="hash" href="#upgrade" aria-label="Link to Upgrade">#</a></div>
+        <div class="body">
+          <p>Update a <a href="#install">direct install</a> to the latest stable release. If you used a package manager, update through that manager.</p>
+          <pre data-label="Shell"><code>offscript upgrade
+offscript --version</code></pre>
+          <p>Choose a <a href="https://github.com/jeromegn/offscript/releases">release</a> with <code>offscript upgrade --version TAG</code>. For an <a href="#offline">offline upgrade</a>, keep the checksum beside the archive.</p>
+          <pre data-label="Shell"><code>offscript upgrade --from ./offscript-*.tar.gz</code></pre>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+</main>
+
+<footer class="frame foot">
+  <div class="foot-in">
+    <a class="brand" href="../" aria-label="Offscript home"><svg viewBox="-0 -0 3722.3783 820.5238" aria-hidden="true"><use href="#wm"/></svg></a>
+    <nav class="foot-nav" aria-label="Footer">
+      <a href="../">Home</a>
+      <a href="../#playground">Playground</a>
+      <a href="../#benchmarks">Benchmarks</a>
+      <a href="https://github.com/jeromegn/offscript">GitHub</a>
+      <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
+    </nav>
+  </div>
+</footer>
+</div>
+
+<div class="vh" id="copy-status" role="status"></div>
+
+<!-- Runs before site.js so the Copy buttons it adds are bound there. -->
+<script>
+(function(){
+  var d=document;
+
+  /* Code blocks: add a Copy button targeting the <code>. */
+  d.querySelectorAll('.body pre').forEach(function(pre,i){
+    var code=pre.querySelector('code');
+    code.id='code-'+(i+1);
+    var label=pre.getAttribute('data-label');
+    var b=d.createElement('button');
+    b.className='copy';b.type='button';b.textContent='Copy';
+    b.setAttribute('data-target',code.id);
+    b.setAttribute('aria-label','Copy '+(label||'code'));
+    pre.appendChild(b);
+  });
+
+  /* Topic navigation: mark the topic being read. */
+  var strip=d.querySelector('.toc ol');
+  var links=[].slice.call(strip.querySelectorAll('a'));
+  var secs=links.map(function(a){return d.getElementById(a.hash.slice(1))});
+  var narrow=window.matchMedia('(max-width:850px)');
+  var cur=-1,queued=false;
+  function spy(){
+    queued=false;
+    var top=narrow.matches?62:76,i=0;
+    for(var k=1;k<secs.length;k++)if(secs[k].getBoundingClientRect().top<=top+24)i=k;
+    if(window.innerHeight+window.scrollY>=d.documentElement.scrollHeight-2){
+      /* Two sections can share the same scroll position on a tall screen. */
+      var target=secs.indexOf(d.querySelector('.sec:target'));
+      i=target>=0&&secs[target].getBoundingClientRect().top>=top-2?target:secs.length-1;
+    }
+    if(i===cur)return;
+    if(cur>=0)links[cur].removeAttribute('aria-current');
+    cur=i;
+    var a=links[i];
+    a.setAttribute('aria-current','true');
+    if(strip.scrollWidth>strip.clientWidth)strip.scrollLeft=a.offsetLeft-(strip.clientWidth-a.offsetWidth)/2;
+  }
+  function queue(){if(!queued){queued=true;requestAnimationFrame(spy)}}
+  window.addEventListener('scroll',queue,{passive:true});
+  window.addEventListener('hashchange',queue);
+  window.addEventListener('resize',queue);
+  spy();
+})();
+</script>
+<script src="../site.js"></script>
+</body>
+</html>

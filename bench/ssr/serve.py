@@ -27,8 +27,6 @@ RESPONSES = {
     '/ssr?category=%C3%A9%26%E2%98%80': '9d2d459d4ac60bc39d256fe259690c711166500f2f67011a5f7ed9c993f08922',
     '/json': 'ee5f292682130a6ddd910f08bb816acd00cfb2f8e835bc3e00768251d09ac5b8',
 }
-CLIENTS = [('6-7', 43), ('8-9', 43), ('10-11', 42)]
-SERVER = ['taskset', '-c', '12-15']
 TCP = runpy.run_path(str(HERE.parents[1] / 'scripts/bench-http-node-compare.py'))
 
 
@@ -56,10 +54,10 @@ def verify(port, route, standalone=False):
         conn.close()
 
 
-def drive(generator, port, seconds, pool, route=ROUTE):
+def drive(args, port, seconds, pool, route=ROUTE):
     def client(pair):
         cpus, concurrency = pair
-        cmd = ['taskset', '-c', cpus, generator, f'http://127.0.0.1:{port}', route,
+        cmd = ['taskset', '-c', cpus, args.generator, f'http://127.0.0.1:{port}', route,
                str(seconds), str(concurrency)]
         row = json.loads(subprocess.check_output(cmd, timeout=seconds + 45))
         if (row['path'] != route or row['concurrency'] != concurrency
@@ -67,15 +65,15 @@ def drive(generator, port, seconds, pool, route=ROUTE):
                 or not row['requests'] or row['elapsed_seconds'] < seconds):
             raise ValueError(f'Incomplete load on CPUs {cpus}')
         return row
-    clients = list(pool.map(client, CLIENTS))
+    clients = list(pool.map(client, zip(args.client_cpus, (43, 43, 42))))
     return dict(rps=sum(r['requests_per_second'] for r in clients),
                 p99_ms=max(r['latency_ms']['p99'] for r in clients))
 
 
-def measure_route(generator, port, pool, route, standalone=False):
+def measure_route(args, port, pool, route, standalone=False):
     verify(port, route, standalone)
-    drive(generator, port, 2 if standalone else 3, pool, route)
-    sample = drive(generator, port, 5 if standalone else 4, pool, route)
+    drive(args, port, 2 if standalone else 3, pool, route)
+    sample = drive(args, port, 5 if standalone else 4, pool, route)
     verify(port, route, standalone)
     return sample
 
@@ -107,7 +105,7 @@ def launch(args, directory, arm, index, pool, restart=False, standalone_route=No
     log = directory / 'server.log'
     with log.open('wb') as output:
         start = time.monotonic()
-        proc = subprocess.Popen(SERVER + cmd, env=env, stdout=output, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(['taskset', '-c', args.server_cpus, *cmd], env=env, stdout=output, stderr=subprocess.STDOUT,
                                 start_new_session=True)
     try:
         while True:
@@ -129,13 +127,13 @@ def launch(args, directory, arm, index, pool, restart=False, standalone_route=No
                 break
             time.sleep(0.001)
         if standalone_route:
-            sample = measure_route(args.generator, port, pool, standalone_route, True)
+            sample = measure_route(args, port, pool, standalone_route, True)
             return dict(arm=arm, index=index, route=standalone_route, **sample,
                         peak_rss_mib=TCP['status_kib'](proc.pid, 'VmHWM') / 1024)
         verify(port, ROUTE)
         first = (time.monotonic() - start) * 1000
         durations = [0.25, 0.25, 0.5, 1, 2] if restart else [0.25, 0.25, 0.5, 1, 3, 4, 4]
-        rates = [drive(args.generator, port, duration, pool)['rps'] for duration in durations]
+        rates = [drive(args, port, duration, pool)['rps'] for duration in durations]
         for route in RESPONSES:
             verify(port, route)
         result = dict(arm=arm, index=index, restart=restart, seconds=durations, rps=rates)
@@ -143,7 +141,7 @@ def launch(args, directory, arm, index, pool, restart=False, standalone_route=No
             result['first_ms'] = first
         if args.routes and not restart and (peer or arm == 'tiered'):
             routes = ['/fixed', '/json'] if index % 2 == 0 else ['/json', '/fixed']
-            result['hono'] = {r: measure_route(args.generator, port, pool, r) for r in routes}
+            result['hono'] = {r: measure_route(args, port, pool, r) for r in routes}
         return result
     finally:
         if proc.poll() is None:
@@ -163,8 +161,8 @@ def standalone(args, directory, pool):
     (directory / 'app.mjs').write_text(handler + '\nexport default app;\n')
     for runtime in ['bun', 'deno']:
         shutil.copyfile(HERE / f'{runtime}.mjs', directory / f'{runtime}.mjs')
-    subprocess.run(SERVER + [args.cli, 'compile', '--runtime', 'http', app,
-                             '-o', directory / 'app-srv'], check=True, stdout=subprocess.DEVNULL,
+    subprocess.run(['taskset', '-c', args.server_cpus, args.cli, 'compile', '--runtime', 'http',
+                    app, '-o', directory / 'app-srv'], check=True, stdout=subprocess.DEVNULL,
                    env=dict(os.environ, OFFSCRIPT_CACHE_DIR=str(directory / 'compile-cache')))
     modes = ['offscript', 'node', 'bun', 'deno'] if args.peers else ['offscript']
     for index in range(3):
@@ -177,11 +175,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', default='offscript')
     parser.add_argument('--generator', default=HERE.parents[1] / 'target/test262/http-bench')
+    parser.add_argument('--server-cpus', default='12-15', help='taskset list for four workers (default 12-15)')
+    parser.add_argument('--client-cpus', nargs=3, default=['6-7', '8-9', '10-11'], metavar='LIST',
+                        help='one taskset list per load generator (default 6-7 8-9 10-11)')
     parser.add_argument('--peers', action='store_true', help='include Node, Bun and Deno from PATH')
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument('--routes', action='store_true', help='measure Hono plaintext and JSON after SSR')
     suite.add_argument('--standalone', action='store_true', help='measure standalone handlers instead of SSR')
     args = parser.parse_args()
+    os.environ.pop('OFFSCRIPT_TEST262_CACHE_DIR', None)  # Each launch controls its own cache.
     modes = ['tiered', 'whole', 'precompiled']
     if args.peers:
         modes = ['tiered', 'node', 'whole', 'bun', 'precompiled', 'deno']
@@ -189,8 +191,8 @@ def main():
         directory = Path(temp)
         if args.standalone:
             return standalone(args, directory, pool)
-        subprocess.run(SERVER + [args.cli, 'compile', '--runtime', 'http', '--wasm', APP,
-                                 '-o', directory / 'catalog.wasm'], check=True,
+        subprocess.run(['taskset', '-c', args.server_cpus, args.cli, 'compile', '--runtime', 'http',
+                        '--wasm', APP, '-o', directory / 'catalog.wasm'], check=True,
                        env=dict(os.environ, OFFSCRIPT_CACHE_DIR=str(directory / 'compile-cache')),
                        stdout=subprocess.DEVNULL)
         for index in range(3):

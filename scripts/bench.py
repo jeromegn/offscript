@@ -423,7 +423,7 @@ def offscript_lazy():
 
 def offscript_env(timings=True):
     env = base_env()
-    cache = Path(os.environ.get('BENCH_OFFSCRIPT_CACHE') or WORK / 'offscript-cache')
+    cache = Path(os.environ.get('BENCH_OFFSCRIPT_CACHE') or WORK / 'offscript-cache').absolute()
     cache.mkdir(parents=True, exist_ok=True)
     cache.chmod(0o700)
     env['OFFSCRIPT_CACHE_DIR'] = str(cache)
@@ -1019,7 +1019,9 @@ def extract_archive(archive, target, strip=0):
 def cmd_tools(args):
     """Build or fetch every engine the scoreboard compares with (pinned URLs and SHA-256 above)."""
     paths = tool_paths()
-    if not paths['qjs'].exists() or args.force:
+    if args.skip_qjs:
+        del paths['qjs']
+    elif not paths['qjs'].exists() or args.force:
         subprocess.run([str(ROOT / 'scripts/build-quickjs-ng.sh'), '--bowser'], check=True)
     if not paths['node'].exists():
         archive = download(NODE_URL, NODE_SHA256, WORK / 'cache' / NODE_SHA256)
@@ -2220,6 +2222,8 @@ def build_parser():
     sub.add_parser('list').set_defaults(func=cmd_list)
     p = sub.add_parser('tools')
     p.add_argument('--force', action='store_true')
+    p.add_argument('--skip-qjs', action='store_true',
+                   help='fetch Node, Deno and Hermes without building the Bowser QuickJS-NG reference')
     p.set_defaults(func=cmd_tools)
     sub.add_parser('sources').set_defaults(func=cmd_sources)
     p = sub.add_parser('fetch')

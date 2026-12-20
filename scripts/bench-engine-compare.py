@@ -54,9 +54,10 @@ def load(name, path):
 bench = load('bench', ROOT / 'scripts/bench.py')
 TOOLS = ROOT / 'target/tools'
 QJS = Path(os.environ.get('COMPARE_QJS') or TOOLS / 'quickjs/quickjs-2026-06-04/qjs')
-NODE = TOOLS / 'node-v26.13.0/bin/node'
-HERMES = TOOLS / 'hermes-v0.13.0/hermes'
-HERMESC = TOOLS / 'hermes-v0.13.0/hermesc'
+PEERS = bench.tool_paths()
+NODE = PEERS['node']
+HERMES = PEERS['hermes']
+HERMESC = PEERS['hermesc']
 NODE_LAUNCH = ROOT / 'bench/lib/node-launch.js'
 ZOO = TOOLS / 'javascript-zoo'
 ZOO_PRELUDE_SHA = 'c51c097526a3c2768d99f3ad4124a4999051ed1786a66a69b46a61c67b088a75'
@@ -212,7 +213,16 @@ def sample(run):
 # --------------------------------------------------------------------------- zoo
 
 def cmd_zoo(args, engines):
-    prelude_path = ZOO / 'harness/prelude-print.js'
+    zoo = ZOO
+    if not zoo.is_dir():
+        # Reuse the source archive already verified by zoo-compare.py tools.
+        cache = ROOT / 'target/bench/zoo'
+        manifest = cache / 'tools.json'
+        if not manifest.is_file():
+            sys.exit('Missing Octane sources. Run python3 scripts/zoo-compare.py tools')
+        revision = json.loads(manifest.read_text())['zoo_revision']
+        zoo = cache / 'upstream' / f'javascript-zoo-{revision}'
+    prelude_path = zoo / 'harness/prelude-print.js'
     if bench.sha256_file(prelude_path) != ZOO_PRELUDE_SHA:
         sys.exit(f'{prelude_path}: unexpected SHA-256')
     prelude = prelude_path.read_text().strip()
@@ -223,7 +233,7 @@ def cmd_zoo(args, engines):
     engines.prime_runtime()
     for name in names:
         label, digest = ZOO_SOURCES[name]
-        source = ZOO / 'bench' / f'{name}.js'
+        source = zoo / 'bench' / f'{name}.js'
         if bench.sha256_file(source) != digest:
             sys.exit(f'{source}: unexpected SHA-256')
         script = directory / f'{name}.js'

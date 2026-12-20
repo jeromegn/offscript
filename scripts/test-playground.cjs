@@ -1,6 +1,7 @@
 // See docs/playground.md. Serve the checked-in files through Playwright's
 // request interception so the worker and Wasm run in an actual browser.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
 
@@ -11,6 +12,10 @@ async function test(browser) {
   const runtime = 'offscript-runtime.wasm.gz';
   const files = new Map([
     ['index.html', 'text/html; charset=utf-8'],
+    ['docs/index.html', 'text/html; charset=utf-8'],
+    ['install.sh', 'text/plain'],
+    ['base.css', 'text/css'],
+    ['site.js', 'text/javascript'],
     ['playground.js', 'text/javascript'],
     ['playground-worker.js', 'text/javascript'],
     [compiler, 'application/gzip'],
@@ -32,7 +37,7 @@ async function test(browser) {
   await page.route('**/*', route => {
     const req = route.request();
     const url = new URL(req.url());
-    const file = url.pathname.slice(1) || 'index.html';
+    const file = url.pathname.slice(1) + (url.pathname.endsWith('/') ? 'index.html' : '');
     if (url.origin !== 'https://offscript.test' || !files.has(file) ||
         req.method() !== 'GET' || url.search) {
       errors.push('Unexpected request ' + req.url());
@@ -46,6 +51,21 @@ async function test(browser) {
   });
 
   await page.goto('https://offscript.test/');
+  const install = 'curl -fsSL https://offscript.run/install.sh | sh';
+  assert.equal(await page.textContent('#cmd-install'), install);
+  await page.click('.nav a[href="docs/"]');
+  await page.waitForURL('https://offscript.test/docs/');
+  assert.equal((await page.textContent('#install pre code')).split('\n')[0], install);
+  for (const topic of ['install', 'run', 'serve', 'packages', 'compile', 'upgrade']) {
+    assert.ok(await page.isVisible(`.toc a[href="#${topic}"]`));
+    assert.ok(await page.isVisible(`#${topic} pre .copy`));
+  }
+  const url = await page.evaluate(() => document.querySelector('#offline a[download]').href);
+  assert.equal(url, 'https://offscript.test/install.sh');
+  assert.equal(await page.evaluate(url => fetch(url).then(r => r.text()), url),
+    fs.readFileSync(path.join(__dirname, 'install.sh'), 'utf8'));
+  await page.click('.foot-nav a[href="../#playground"]');
+  await page.waitForURL('https://offscript.test/#playground');
   const editor = page.locator('#pg-code');
   const original = await editor.inputValue();
   await editor.fill('a'.repeat(16385));
@@ -163,7 +183,7 @@ async function test(browser) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
     await test(browser);
-    console.log('Playground passed in Chromium ' + browser.version());
+    console.log('Docs and playground passed in Chromium ' + browser.version());
   } finally {
     await browser.close();
   }

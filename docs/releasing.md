@@ -97,12 +97,20 @@ the downloaded archive hashes and verifies that their installers are
 identical. A complete release has one `install.sh`, three archives named
 `offscript-TAG-TARGET.tar.gz` and three corresponding checksum files.
 
-After the first stable release, test the public download in a clean environment
-without repository credentials. Confirm that the installed version matches the
-tag and the revision matches its commit.
+## Website and installer
+
+Serve [site/](../site/) as the document root at `https://offscript.run/`.
+Map `/docs/` to [its index](../site/docs/index.html) and serve
+[install.sh](../site/install.sh) as a static file. The release workflow and
+the CLI use the same file through the `scripts/install.sh` symlink. The
+installer downloads versioned archives and checksums from GitHub Releases.
+
+For a stable release, test the public download in a clean environment without
+repository credentials. Confirm that the installed version matches the tag
+and the revision matches its commit.
 
 ```sh
-curl -fsSL https://github.com/jeromegn/offscript/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://offscript.run/install.sh -o install.sh
 sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
 offscript --version
