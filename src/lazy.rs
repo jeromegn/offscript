@@ -1958,9 +1958,9 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
              if
                local.get $id global.get $fs_tier0_count i32.lt_u
                if
-                 global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load
-                 local.tee $record
-                 if
+                 block $native
+                   global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load
+                   local.tee $record i32.eqz br_if $native
                    local.get $record i32.load offset=20 i32.const -2147483648 i32.and
                    if
                      local.get $record i32.load offset=20 i32.const 1073741824 i32.and
@@ -1972,7 +1972,8 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                      i32.const {emit_kind} local.get $id local.get $record i32.const 0
                      global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
                      call_ref $fs_dynamic_compile_type drop
-                     global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load local.set $record
+                     global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load
+                     local.tee $record i32.eqz br_if $native
                      end
                    end
                    local.get $record call $fs_tier0_cold i32.eqz

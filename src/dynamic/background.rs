@@ -178,6 +178,7 @@ pub struct TierUpRequest {
     ids: Vec<u32>,
     batches: Vec<u32>,
     cache: Option<Arc<crate::units::tier_up_cache::Identity>>,
+    replay_digest: Option<[u8; 32]>,
     worker_cache: bool,
     cached: bool,
 }
@@ -233,8 +234,24 @@ impl TierUpRequest {
     fn load_cached(&self, engine: &wasmtime::Engine) -> Option<CompiledTierUp> {
         let cache = self.cache.as_ref().filter(|_| self.cached)?;
         let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
-        let entry = crate::units::tier_up_cache::Entry { ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat, param_digest };
-        let (unit, module) = cache.load(engine, &entry, self.full_tier(), param_digest)?;
+        let load = |digest| cache.load_batch(engine, &self.ids, self.full_tier(), digest, || {
+            crate::units::tier_up_cache::Entry {
+                ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat,
+                param_digest: digest, param_tags: Box::default(),
+            }
+        });
+        // Always prefer exact code. Only try a different compatible profile
+        // once, then compile from live observations without importing hints.
+        let (unit, module) = load(param_digest).or_else(|| {
+            let prior = self.replay_digest.filter(|&digest| digest != param_digest)?;
+            let loaded = load(prior)?;
+            if tier_stats() {
+                eprintln!("offscript-tier-partial-replay: {}", serde_json::json!({
+                    "ticket": self.ticket.serial, "functions": self.ids.len(),
+                    "observed": self.request.param_feedback.len()}));
+            }
+            Some(loaded)
+        })?;
         if tier_stats() {
             eprintln!("offscript-tier-up-cached: {}", serde_json::json!({
                 "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
@@ -322,7 +339,14 @@ impl TierUpRequest {
         });
         if let Some(cache) = &self.cache {
             let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
-            let entry = crate::units::tier_up_cache::Entry { heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone(), param_digest };
+            let param_tags = if !self.worker_cache && !self.portable && param_digest != [0; 32] && self.ids.len() > 1 {
+                self.ids.iter().map(|id| self.request.param_feedback.get(id)
+                    .map_or(0, |params| crate::param_feedback::hint_tags(params))).collect()
+            } else { Box::default() };
+            let entry = crate::units::tier_up_cache::Entry {
+                heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone(),
+                param_digest, param_tags,
+            };
             cache.store(&entry, self.full_tier(), param_digest, &unit, &module);
         }
         Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false })
@@ -798,7 +822,19 @@ fn take_requests<T: crate::embedding::Host>(
             let script = &state.lazy_scripts[at];
             script.share_history && script.dynamic_key.is_none()
         }));
+        let index = queue_caches.get(&pending.base).and_then(Option::as_ref);
+        // Match the indexed group after expanding aliases. Never change the
+        // feedback policy of linked modules, visits or speculative HTTP work.
+        let replay_digest = if pending.cached && !pending.cache_rejected && queue.manual.is_none()
+            && !worker_cache && !module && pending.origin == Origin::Demand
+        {
+            index.and_then(|index| index.by_batch.get(&pending.batches[0])?.iter().rev()
+                .map(|&at| &index.entries[at])
+                .find(|entry| entry.ids == ids && entry.batches == pending.batches)
+                .and_then(|entry| entry.compatible_digest(&param_feedback)))
+        } else { None };
         requests.push(TierUpRequest {
+            replay_digest,
             ticket: pending.ticket,
             opened_at: pending.opened_at,
             heat: pending.heat,
@@ -807,7 +843,7 @@ fn take_requests<T: crate::embedding::Host>(
             options: state.options,
             ids,
             batches: pending.batches.clone(),
-            cache: queue_caches.get(&pending.base).and_then(|index| index.as_ref()).map(|index| index.identity.clone()),
+            cache: index.map(|index| index.identity.clone()),
             worker_cache,
             cached: (pending.cached || worker_cache) && !pending.cache_rejected,
             request: crate::lazy::LazyRequest {
@@ -1727,6 +1763,56 @@ mod tests {
         var result = 0;
         for (var round = 0; round < 50; round++) result += sum([1, 2, 3]);
         print('sum ' + result);";
+
+    #[test]
+    fn tier_up_cache_replays_before_a_sibling_runs_and_guards_new_values() {
+        let directory = cache_directory("partial-profile");
+        let cache = Some((directory.as_path(), "build-a"));
+        // On a cold run these two bodies coalesce. On replay the first
+        // request dispatches immediately, before the second body has run.
+        let source = "function early(x) { return x + 1; }
+            function late(x) { return x + 2; }
+            print(early(firstInput) + ' ' + early(2));
+            print(late(nextInput) + ' ' + late(nextInput));";
+        let run = |inputs| run_cached_profile(source, cache, Some(inputs));
+        let (first, cold) = run("var firstInput = 1, nextInput = 3;");
+        assert_eq!(first, "2 3\n5 5\n");
+        assert_eq!(cold, 1);
+        let (second, warm) = run("var firstInput = 1, nextInput = 'a';");
+        assert_eq!(second, "2 3\na2 a2\n");
+        assert_eq!(warm, 0, "replay before seeing the later function's input");
+        // The threshold crossing happens before the second call records
+        // its argument, so place the conflicting input on the first call.
+        let (third, changed) = run("var firstInput = 'b', nextInput = 3;");
+        assert_eq!(third, "b1 3\n5 5\n");
+        assert_eq!(changed, 1, "conflicting feedback on the early function requires fresh code");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn tier_up_cache_reuses_broader_guards_after_both_functions_run() {
+        let directory = cache_directory("broader-profile");
+        let cache = Some((directory.as_path(), "build-a"));
+        // Cold compilation sees mixed values for y. Both functions have
+        // already run by the first hot crossing on the second launch, but
+        // that prefix only includes a number for y.
+        let source = "function add(x, y) { return x + y; }
+            function twice(x) { return x * 2; }
+            print(twice(1) + ' ' + add(first, arg));
+            print(add(2, 3) + ' ' + twice(2));
+            print(add(4, 'z') + ' ' + twice('5'));";
+        let run = |inputs| run_cached_profile(source, cache, Some(inputs));
+        let (cold, compiles) = run("var first = 1, arg = 'a';");
+        assert_eq!(cold, "2 1a\n5 4\n4z 10\n");
+        assert_eq!(compiles, 1);
+        let (warm, compiles) = run("var first = 1, arg = 2;");
+        assert_eq!(warm, "2 3\n5 4\n4z 10\n");
+        assert_eq!(compiles, 0, "a generic parameter covers a numeric prefix");
+        let (changed, compiles) = run("var first = 's', arg = 2;");
+        assert_eq!(changed, "2 s2\n5 4\n4z 10\n");
+        assert_eq!(compiles, 1, "the numeric guard on x still matters");
+        let _ = std::fs::remove_dir_all(directory);
+    }
 
     #[test]
     fn tier_up_cache_replays_batches_and_misses_when_anything_changes() {

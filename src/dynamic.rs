@@ -2596,7 +2596,20 @@ fn compile<T: crate::embedding::Host>(
     let kind_and_flags = kind;
     let flags = if intl_part.is_some() { 0 } else { kind >> 8 };
     if intl_part.is_none() && kind & 0xff == crate::lazy::LAZY_KIND {
-        if flags & 1 != 0 { return emit_tier0(caller, runtime, at as u32, parameters as u32); }
+        if flags & 1 != 0 {
+            // The poll above may have installed this deferred sibling and
+            // cleared its directory slot. Do not overwrite that publication
+            // with fresh bytecode or mutate a shared deferred header.
+            if installed != 0 {
+                let directory = global_i32(caller, runtime, RuntimeGlobal::Tier0Directory)? as u32;
+                let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
+                if read_u32(memory.data(&*caller), directory as usize + (at as u32) as usize * 4)? == 0 {
+                    return runtime.get_cached_func(&mut *caller, export_key!("func/fs_tier0_eval_data"))
+                        .context("deferred compiler result").map_err(Into::into);
+                }
+            }
+            return emit_tier0(caller, runtime, at as u32, parameters as u32);
+        }
         return compile_lazy(caller, runtime, variant, options, at as u32, flags & crate::lazy::LAZY_DEMAND != 0);
     }
     let kind = if intl_part.is_some() {
