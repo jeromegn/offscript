@@ -20,10 +20,8 @@ download() { # URL DEST
     if have curl; then
         curl -q --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 600 \
             -fsSL -o "$2" "$1"
-    elif have wget; then
-        wget -q --https-only -T 30 -t 2 -O "$2" "$1"
     else
-        fail "install curl or wget to download a release, or use --from ARCHIVE.tar.gz"
+        wget -q --https-only -T 30 -t 2 -O "$2" "$1"
     fi
 }
 
@@ -60,11 +58,11 @@ install_offscript() {
     os=$(uname -s)
     arch=$(uname -m)
     case "$os/$arch" in
-        Linux/x86_64|Linux/amd64) target=x86_64-unknown-linux-gnu ;;
-        Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-gnu ;;
+        Linux/x86_64|Linux/amd64) target=x86_64-unknown-linux-musl ;;
+        Linux/aarch64|Linux/arm64) target=aarch64-unknown-linux-musl ;;
         Darwin/arm64|Darwin/aarch64) target=aarch64-apple-darwin ;;
         Darwin/x86_64) fail "macOS builds require Apple Silicon. If using Rosetta, retry in a native arm64 terminal." ;;
-        *) fail "unsupported platform $os/$arch. Choose Linux x86_64 or arm64 (glibc 2.35+), or Apple Silicon macOS." ;;
+        *) fail "unsupported platform $os/$arch. Choose Linux x86_64 or arm64, or Apple Silicon macOS." ;;
     esac
 
     install_dir="${OFFSCRIPT_INSTALL_DIR:-}"
@@ -92,6 +90,11 @@ install_offscript() {
         archive=$2
         case "$archive" in /*) ;; *) archive="$PWD/$archive" ;; esac
         file=${archive##*/}
+        # Linux downloads are always static. An explicitly selected local
+        # archive may also be an older GNU build for this CPU.
+        case "$os/$file" in
+            Linux/*-unknown-linux-gnu.tar.gz) target=${target%-musl}-gnu ;;
+        esac
         case "$file" in
             offscript-?*-"$target".tar.gz) name=${file%.tar.gz} ;;
             *) fail "expected offscript-VERSION-$target.tar.gz for this machine" ;;
@@ -102,6 +105,11 @@ install_offscript() {
         [ -f "$archive.sha256" ] || fail "missing checksum $archive.sha256"
     else
         [ "${OFFSCRIPT_OFFLINE:-}" != 1 ] || fail "OFFSCRIPT_OFFLINE=1. Use --from ARCHIVE.tar.gz."
+        # BusyBox wget lacks --https-only. Keep pinned and latest downloads
+        # on HTTPS, including redirects, and leave offline installs independent.
+        if ! have curl && ! wget --https-only --help >/dev/null 2>&1; then
+            fail "install curl or GNU Wget to download a release, or use --from ARCHIVE.tar.gz"
+        fi
         tmp=$(mktemp -d)
         version=${OFFSCRIPT_VERSION:-}
         [ -n "$version" ] || version=$(latest_version)
@@ -132,14 +140,19 @@ install_offscript() {
     tar -xzOf "$archive" "$name/offscript" > "$staged" || fail "cannot extract $name/offscript"
     chmod 0755 "$staged"
     if ! build=$("$staged" --version </dev/null); then
-        case "$os" in
-            Linux) fail "cannot run $name on this machine. Linux releases require glibc 2.35+." ;;
-            Darwin) fail "cannot run $name on this Mac. Check that the destination permits execution." ;;
+        case "$target" in
+            *-linux-gnu) fail "cannot run this GNU build. Use the static ${target%-gnu}-musl archive." ;;
+            *) fail "cannot run $name on this machine. Check that the destination permits execution." ;;
         esac
     fi
     case "$build" in
         'offscript '?*) ;;
         *) fail "$name did not report an Offscript version" ;;
+    esac
+    # Older local archives can predate the target field in --version.
+    case "$build" in
+        *"; $target; "*) ;;
+        *"(revision "*|*"(runtime build "*) fail "expected $target, got $build" ;;
     esac
     case "$version" in
         v[0-9]*|[0-9]*)

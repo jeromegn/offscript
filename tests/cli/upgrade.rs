@@ -54,12 +54,14 @@ fn offline_upgrade_replaces_only_the_resolved_installation() {
     fs::create_dir(&bin).unwrap();
     fs::copy(env!("CARGO_BIN_EXE_offscript"), &exe).unwrap();
     symlink(&exe, dir.0.join("alias")).unwrap();
-    let name = format!("offscript-v1.2.3-{}", env!("OFFSCRIPT_HOST_TRIPLE"));
+    // A GNU-hosted CLI must be able to switch to the static Linux release.
+    let target = env!("OFFSCRIPT_HOST_TRIPLE").replace("-linux-gnu", "-linux-musl");
+    let name = format!("offscript-v1.2.3-{target}");
     let archive = format!("{name}.tar.gz");
     let nested = dir.0.join("local $(echo ignored)");
     fs::create_dir_all(nested.join(&name)).unwrap();
-    let replacement = b"#!/bin/sh\necho 'offscript 1.2.3 (test)'\n";
-    fs::write(nested.join(&name).join("offscript"), replacement).unwrap();
+    let replacement = format!("#!/bin/sh\necho 'offscript 1.2.3 (revision test; {target}; fixture)'\n");
+    fs::write(nested.join(&name).join("offscript"), &replacement).unwrap();
     success(
         Command::new("tar")
             .current_dir(&nested)
@@ -86,6 +88,6 @@ fn offline_upgrade_replaces_only_the_resolved_installation() {
     fs::write(&checksum, format!("{digest:x}  {archive}\n")).unwrap();
     success(launch());
     assert!(dir.0.join("alias").is_symlink());
-    assert_eq!(fs::read(&exe).unwrap(), replacement);
+    assert_eq!(fs::read(&exe).unwrap(), replacement.as_bytes());
     assert!(!dir.0.join("other").exists());
 }

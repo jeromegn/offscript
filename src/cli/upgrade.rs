@@ -12,6 +12,7 @@ pub(super) fn help() -> Result<()> {
         "{USAGE}
 
 Update this Offscript executable to the latest stable release from GitHub.
+Linux downloads use static musl builds on both glibc and musl systems.
 For a package manager installation, use the same manager to upgrade.
 
   --version TAG   Install a specific release (for example, v0.1.0).

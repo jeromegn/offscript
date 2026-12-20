@@ -11,7 +11,7 @@ unset OFFSCRIPT_INSTALL_DIR OFFSCRIPT_VERSION OFFSCRIPT_OFFLINE
 export HOME="$root/home" TMPDIR="$root/tmp" PATH="$root/bin:$PATH"
 mkdir bin tmp releases
 export system=Linux arch=x86_64
-target=x86_64-unknown-linux-gnu
+target=x86_64-unknown-linux-musl
 dest="$HOME/.local/bin/offscript"
 log="$root/install.log"
 
@@ -49,14 +49,14 @@ SH
 chmod +x bin/uname bin/curl
 ln -s curl bin/wget
 
-fixture() { # tag version [--version exit status]
+fixture() { # tag version [--version exit status] [reported target]
     name=offscript-$1-$target
     archive=releases/$1/$name.tar.gz
     mkdir -p "releases/$1" "$name"
     # The fixture checks its own arguments when the installer runs it.
     # shellcheck disable=SC2016
     printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 1' \
-        "echo 'offscript $2 (fixture)'" "exit ${3:-0}" > "$name/offscript"
+        "echo 'offscript $2 (revision test; ${4:-$target}; fixture)'" "exit ${3:-0}" > "$name/offscript"
     tar -czf "$archive" "$name/offscript"
     if command -v sha256sum >/dev/null; then
         sha256sum "$archive" > "$archive.sha256"
@@ -78,7 +78,7 @@ reject() {
 fixture v1.2.3 1.2.3
 sh -s < "$installer" > "$log" 2>&1 || fail "latest"
 check_log 'export PATH='
-[ "$("$dest" --version)" = 'offscript 1.2.3 (fixture)' ]
+[ "$("$dest" --version)" = "offscript 1.2.3 (revision test; $target; fixture)" ]
 PATH="$HOME/.local/bin:$PATH" use_api=1 sh "$installer" > "$log" 2>&1 || fail "API fallback"
 check_log 'already installed'
 if grep -q 'export PATH=' "$log"; then fail "unnecessary PATH hint"; fi
@@ -89,8 +89,16 @@ fixture v2.0.0-rc.1 2.0.0-rc.1
 : > requests
 OFFSCRIPT_VERSION=2.0.0-rc.1 sh -c "$(cat "$installer")" offscript-install > "$log" 2>&1 || fail "pinned"
 [ "$(wc -l < requests)" -eq 2 ]
-[ "$("$dest" --version)" = 'offscript 2.0.0-rc.1 (fixture)' ]
+[ "$("$dest" --version)" = "offscript 2.0.0-rc.1 (revision test; $target; fixture)" ]
 cp "$dest" original
+
+# Linux ARM64 uses a static package too. Apple Silicon keeps its own target.
+target=aarch64-unknown-linux-musl fixture v1.2.3 1.2.3
+OFFSCRIPT_INSTALL_DIR="$root/arm" arch=arm64 sh "$installer" > "$log" 2>&1 || fail "Linux arm64"
+check_log 'aarch64-unknown-linux-musl'
+target=aarch64-apple-darwin fixture v1.2.3 1.2.3
+OFFSCRIPT_INSTALL_DIR="$root/arm" system=Darwin arch=arm64 sh "$installer" > "$log" 2>&1 || fail "macOS arm64"
+check_log 'aarch64-apple-darwin'
 
 # Offline installs support local dev archives and custom locations.
 fixture dev-abc123 0.1.0
@@ -98,17 +106,26 @@ fixture dev-abc123 0.1.0
 custom="$root/another install"
 OFFSCRIPT_INSTALL_DIR="$custom" OFFSCRIPT_OFFLINE=1 sh -s -- --from "$archive" \
     < "$installer" > "$log" 2>&1 || fail "offline"
-[ "$("$custom/offscript" --version)" = 'offscript 0.1.0 (fixture)' ]
+[ "$("$custom/offscript" --version)" = "offscript 0.1.0 (revision test; $target; fixture)" ]
 OFFSCRIPT_OFFLINE=1 reject 'OFFSCRIPT_OFFLINE=1'
 OFFSCRIPT_VERSION=../bad reject 'invalid OFFSCRIPT_VERSION'
 arch=riscv64 reject 'unsupported platform'
-arch=arm64 reject 'aarch64-unknown-linux-gnu' --from "$archive"
+arch=arm64 reject 'aarch64-unknown-linux-musl' --from "$archive"
 system=Darwin arch=arm64 reject 'aarch64-apple-darwin' --from "$archive"
+# A locally selected older GNU archive is allowed for the same CPU only.
+target=x86_64-unknown-linux-gnu fixture dev-legacy 0.1.0
+OFFSCRIPT_INSTALL_DIR="$custom" sh "$installer" --from "$archive" > "$log" 2>&1 || fail "legacy GNU"
+check_log 'x86_64-unknown-linux-gnu'
+arch=arm64 reject 'aarch64-unknown-linux-gnu' --from "$archive"
+target=x86_64-unknown-linux-gnu fixture dev-legacy 0.1.0 1
+reject 'Use the static x86_64-unknown-linux-musl archive' --from "$archive"
 [ ! -s requests ] || fail "unexpected download"
 
 # Every failure must leave the previous binary and its version intact.
 use_api=unavailable reject 'cannot find a stable release'
 OFFSCRIPT_VERSION=v4.0.0 reject 'cannot download checksum'
+fixture v1.0.0 1.0.0 0 x86_64-unknown-linux-gnu
+reject "expected $target" --from "$archive"
 fixture v1.0.0 1.0.1
 reject 'expected v1.0.0' --from "$archive"
 fixture v1.0.0 1.0.0 1
