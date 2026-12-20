@@ -66,6 +66,7 @@ pub const DRAIN_JOBS: &str = "__fsDrain();";
 
 /// Stack of a compiler thread: the checker and the translator recurse on
 /// the program's nesting.
+#[cfg(not(target_arch = "wasm32"))]
 const STACK_BYTES: usize = 16 * 1024 * 1024;
 /// First chunk of the TypeScript arena; it grows on demand and is freed when
 /// the work returns.
@@ -86,19 +87,32 @@ pub(crate) fn enter_compiler_thread() { COMPILER_THREAD.with(|thread| thread.set
 /// checks or translates happens inside it, through the [`Compiler`] it gets;
 /// only owned results (an [`Artifact`], text) leave it. A panic in `work`
 /// resumes on the calling thread.
+/// On wasm32 the host supplies the compiler stack and work runs inline.
 pub fn on_compiler_thread<R: Send>(
     name: &str,
     work: impl FnOnce(&Compiler) -> Result<R> + Send,
 ) -> Result<R> {
+    let compile = || {
+        let region = tsrs_core::arena::Region::new(ARENA_FIRST_CHUNK);
+        let _entered = region.enter();
+        work(&Compiler { _thread: PhantomData })
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = name;
+        let previous = COMPILER_THREAD.replace(true);
+        let result = compile();
+        COMPILER_THREAD.set(previous);
+        result
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name(name.into())
             .stack_size(STACK_BYTES)
             .spawn_scoped(scope, || {
                 enter_compiler_thread();
-                let region = tsrs_core::arena::Region::new(ARENA_FIRST_CHUNK);
-                let _entered = region.enter();
-                work(&Compiler { _thread: PhantomData })
+                compile()
             })?
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))

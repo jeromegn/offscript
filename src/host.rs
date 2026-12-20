@@ -1602,6 +1602,7 @@ pub(crate) fn initialize_with_deadline(
     crate::web_crypto::enable(&mut store, instance).map_err(|e|wasmtime::format_err!("{e:#}"))?;
     crate::shared_memory::enable(&mut store, &instance)
         .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+    #[cfg(not(target_arch = "wasm32"))]
     crate::tier2::enable_host_whole(&mut store, instance)?;
     let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;
     let code = run.call(&mut store, ()).with_context(|| {

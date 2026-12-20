@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light" data-channel="preview">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -175,9 +175,6 @@ svg{display:block}
 .gut{padding:0 var(--gutter)}
 
 .label{font:500 11.5px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
-/* Switch data-channel to stable only after the public installer is live. */
-html:not([data-channel="stable"]) .stable-only,
-html[data-channel="stable"] .preview-only{display:none}
 .text-link{color:var(--cobalt);text-decoration:underline;text-underline-offset:.18em}
 .text-link:hover{color:var(--ink)}
 .inl{font-size:.875em;background:var(--canvas);border:1px solid var(--hair);padding:.08em .38em;white-space:nowrap}
@@ -249,25 +246,37 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .pipeline{background:var(--cell);border-top:1px solid var(--hair);padding:34px var(--pad) 36px}
 .pipe-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px 24px;flex-wrap:wrap;margin-bottom:26px}
 .pipe-top h2{font:600 22px/1.2 var(--display);letter-spacing:-.015em}
-.pipe{display:grid;grid-template-columns:minmax(0,1fr) 56px minmax(0,1.05fr) 56px minmax(0,.82fr) 56px minmax(0,1.4fr);grid-template-rows:auto 1fr;row-gap:10px}
-.p-cap{grid-row:1}
+.pipe{display:grid;grid-template-columns:minmax(0,.3fr) 56px minmax(0,1fr);grid-template-rows:auto 1fr;row-gap:10px}
+.p-cap{grid-row:1;display:flex;justify-content:space-between;align-items:baseline;gap:2px 16px;flex-wrap:wrap}
 .p-box,.p-conn{grid-row:2}
-.c1{grid-column:1}.c2{grid-column:2}.c3{grid-column:3}.c4{grid-column:4}.c5{grid-column:5}.c6{grid-column:6}.c7{grid-column:7}
+.c1{grid-column:1}.c2{grid-column:2}.c3{grid-column:3}
 .p-stack{display:grid;grid-template-rows:repeat(3,1fr);border:1px solid var(--ink);background:var(--cell)}
 .p-stack li{display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:60px;padding:10px 16px;font-size:14.5px;font-weight:600;line-height:1.3}
 .p-stack li+li{border-top:1px solid var(--hair)}
 .p-stack li span{font:400 12px/1.35 var(--mono);color:var(--ink-3)}
-.p-node{display:flex;flex-direction:column;justify-content:center;gap:6px;padding:18px 20px;border:1px solid var(--ink);background:var(--canvas)}
-.p-node strong{font:600 21px/1.12 var(--display);letter-spacing:-.015em}
-.p-node span{font-size:13px;line-height:1.4;color:var(--ink-2)}
-.p-node.primary{background:var(--cobalt);border-color:var(--cobalt);color:var(--on-cobalt)}
-.p-node.primary span{color:inherit;opacity:.86}
-.p-conn{display:grid;grid-template-rows:repeat(3,1fr);color:var(--ink)}
-.p-conn.one{grid-template-rows:1fr}
+.p-conn{display:grid;color:var(--ink)}
 .p-conn .arr{display:flex;align-items:center;justify-content:center}
 .p-conn .arr-v{display:none}
+.p-loop{--lg:32px;border:1px solid var(--ink);background:var(--canvas);padding:18px 18px 16px;display:flex;flex-direction:column}
+.p-cycle{position:relative;flex:1;display:flex;flex-direction:column}
+.p-steps{flex:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));column-gap:var(--lg)}
+.p-step{position:relative;display:flex;flex-direction:column;gap:7px;padding:15px 15px 17px;border:1px solid var(--ink);background:var(--cell)}
+.p-step .n{font:500 11.5px/1 var(--mono);letter-spacing:.08em;color:var(--ink-3)}
+.p-step strong{font:600 18px/1.14 var(--display);letter-spacing:-.015em}
+.p-step p{font-size:13px;line-height:1.4;color:var(--ink-2)}
+.p-step.primary{background:var(--cobalt);border-color:var(--cobalt);color:var(--on-cobalt)}
+.p-step.primary .n,.p-step.primary p{color:inherit;opacity:.86}
+.p-step .lk{position:absolute;color:var(--ink);pointer-events:none}
+.p-step .lk-h{right:100%;top:50%;margin:-6px 1px 0 0}
+.p-step .lk-v{display:none}
+.p-back{position:relative;height:25px;margin:0 calc((100% - 3*var(--lg))/8) 9px;border:solid var(--ink);border-width:0 1px 1px;color:var(--ink)}
+.p-back svg{position:absolute;display:block}
+.p-back .hd-u{left:-6.5px;top:0}
+.p-back .hd-r{display:none}
+.p-back .label{position:absolute;left:50%;bottom:0;transform:translate(-50%,50%);padding:0 12px;background:var(--canvas);color:var(--ink-2);white-space:nowrap}
 .pipe-note{margin-top:24px;padding-top:18px;border-top:1px solid var(--hair);font-size:15px;color:var(--ink-2)}
-.pipe-note span{display:block;max-width:88ch}
+.pipe-note span{display:block;max-width:95ch}
+.pipe-note span+span{margin-top:10px;font-size:14px}
 .pipe-note b{color:var(--ink);font-weight:600}
 
 /* ───────────── Three ways ───────────── */
@@ -289,6 +298,77 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .key h3{font:600 19px/1.2 var(--display);color:var(--ink)}
 .key p{flex:1 1 42ch}
 .key .cmd{flex:1 1 32ch;color:var(--ink)}
+
+/* ───────────── Playground (behaviour in playground.js) ───────────── */
+.pg{background:var(--cell);border-top:1px solid var(--hair)}
+.pg-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px 32px;padding:26px var(--pad) 22px}
+.pg-intro{flex:1 1 44ch;min-width:0}
+.pg-intro h3{font:600 22px/1.15 var(--display);letter-spacing:-.015em}
+.pg-intro p{font-size:14.5px;color:var(--ink-2);margin-top:8px;max-width:74ch}
+.pg-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pg-pick{display:flex;align-items:center;gap:10px;min-width:0;margin-right:6px}
+.pg-pick select{appearance:none;-webkit-appearance:none;min-width:0;height:34px;margin:0;padding:0 30px 0 10px;border:1px solid var(--hair);border-radius:0;color:var(--ink);font:13.5px/1 var(--sans);cursor:pointer;
+  background-color:var(--cell);background-image:linear-gradient(45deg,transparent 50%,var(--ink-2) 50%),linear-gradient(135deg,var(--ink-2) 50%,transparent 50%);background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+.pg-pick select:hover:not(:disabled){border-color:var(--ink)}
+.pg-btn{height:34px;min-width:70px;padding:0 14px;background:var(--cell);border:1px solid var(--ink);border-radius:0;font:500 12px/1 var(--mono);letter-spacing:.04em;text-transform:uppercase;cursor:pointer}
+.pg-btn:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 6%,var(--cell))}
+.pg-run{background:var(--ink);color:var(--canvas)}
+.pg-run:hover:not(:disabled){background:var(--cobalt);border-color:var(--cobalt);color:var(--on-cobalt)}
+.pg-btn:disabled,.pg-pick select:disabled,.pg-reset:disabled{opacity:.4;cursor:default}
+.pg-panes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1px;background:var(--hair);border-top:1px solid var(--hair);border-bottom:1px solid var(--hair)}
+.pg-pane{--pl:20px;--pr:20px;display:flex;flex-direction:column;min-width:0;background:var(--canvas)}
+.pg-pane:first-child{--pl:var(--pad)}
+.pg-pane:last-child{--pr:var(--pad)}
+.pg-ph{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:36px;padding:0 var(--pr) 0 var(--pl);border-bottom:1px solid var(--hair);background:var(--cell)}
+.pg-ph .label{flex:none}
+.pg-reset{background:none;border:0;border-radius:0;padding:8px 0 8px 12px;font:11.5px/1.3 var(--mono);color:var(--ink-2);text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
+.pg-reset:hover:not(:disabled){color:var(--ink)}
+.pg-ed{display:block;flex:1 1 auto;width:100%;height:296px;min-height:150px;margin:0;padding:14px var(--pr) 14px var(--pl);border:0;border-radius:0;background:transparent;color:var(--ink);caret-color:var(--cobalt);font:13px/1.6 var(--mono);tab-size:2;white-space:pre;overflow:auto;resize:vertical}
+.pg-ed:focus-visible,.pg-outb:focus-visible{outline-offset:-2px}
+.pg-hint{padding:7px var(--pr) 8px var(--pl);border-top:1px solid var(--hair);font:11.5px/1.4 var(--mono);color:var(--ink-3)}
+.pg-status{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:11.5px/1.3 var(--mono);color:var(--ink-2)}
+.pg-status::before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;background:var(--ink-3)}
+.pg[data-state="run"] .pg-status::before,.pg[data-state="ok"] .pg-status::before{background:var(--cobalt)}
+.pg[data-state="err"] .pg-status::before{background:var(--vermilion)}
+.pg-outb{display:flex;flex-direction:column;gap:10px;flex:1 1 0;min-height:130px;padding:14px var(--pr) 14px var(--pl);overflow:auto}
+.pg-msg{font-size:13.5px;line-height:1.5;color:var(--ink-2);max-width:62ch}
+.pg-msg p+p{margin-top:8px}
+.pg-msg b{font-weight:600;color:var(--ink)}
+.pg-msg .inl{background:var(--cell);white-space:normal;overflow-wrap:anywhere}
+.pg-out{font-size:13px;line-height:1.6;tab-size:2;white-space:pre-wrap;overflow-wrap:anywhere}
+.pg[data-state="err"] .pg-out{color:var(--str)}
+.pg-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 32px;padding:14px var(--pad) 16px;font-size:13px;color:var(--ink-2)}
+.pg-foot p{flex:1 1 38ch;max-width:60ch}
+.pg-cli{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
+.pg-cli .cmd{flex:1 1 auto;color:var(--ink)}
+@media (prefers-reduced-motion:no-preference){
+  .pg[data-state="run"] .pg-status::before{animation:pg-pulse 1s steps(2,jump-none) infinite}
+  @keyframes pg-pulse{to{opacity:.25}}
+}
+@media (max-width:800px){
+  .pg-panes{grid-template-columns:minmax(0,1fr)}
+  .pg-pane:first-child,.pg-pane:last-child{--pl:var(--pad);--pr:var(--pad)}
+  .pg-ed{height:260px}
+  .pg-outb{flex:none;min-height:120px;max-height:340px}
+}
+@media (max-width:640px){
+  .pg-head{padding-top:22px;padding-bottom:18px}
+  .pg-bar{flex-basis:100%}
+  .pg-pick{flex:1 1 100%;margin-right:0}
+  .pg-pick select{flex:1 1 auto}
+  .pg-btn{flex:1 1 0}
+  .pg-cli{flex-basis:100%}
+  .pg-cli .label{flex-basis:100%}
+  .pg-cli .cmd{flex:1 1 0}
+}
+/* Touch: 44px targets, and 16px text so iOS does not zoom the page on focus. */
+@media (pointer:coarse){
+  .pg-btn,.pg-pick select{height:44px}
+  .pg-pick select,.pg-ed{font-size:16px}
+  .pg-ph{min-height:44px}
+  .pg-reset{padding-top:13px;padding-bottom:13px}
+  .pg-hint{display:none}
+}
 
 /* ───────────── Benchmarks ───────────── */
 .sw{width:10px;height:10px;flex:none;background:var(--neutral-1)}
@@ -393,6 +473,16 @@ h1 em{font-style:normal;color:var(--cobalt)}
   .p-conn .arr{display:none}
   .p-conn .arr-v{display:block}
   .p-stack li{min-height:0;padding:11px 16px}
+  .p-loop{--lg:30px;padding:16px 16px 16px 12px}
+  .p-cycle{display:block;padding-left:34px}
+  .p-steps{grid-template-columns:minmax(0,1fr);row-gap:var(--lg)}
+  .p-step{padding:14px 16px 15px}
+  .p-step .lk-h{display:none}
+  .p-step .lk-v{display:block;left:22px;bottom:100%;margin-bottom:1px}
+  .p-back{position:absolute;left:10px;top:27px;bottom:27px;width:24px;height:auto;margin:0;border-width:1px 0 1px 1px}
+  .p-back .hd-u{display:none}
+  .p-back .hd-r{display:block;right:0;top:-6.5px}
+  .p-back .label{left:0;top:50%;bottom:auto;padding:12px 0;writing-mode:vertical-rl;transform:translate(-50%,-50%) rotate(180deg)}
   .eco{grid-template-columns:minmax(0,1fr)}
   .sec-head{grid-template-columns:minmax(0,1fr);gap:16px;align-items:start;padding-top:44px;padding-bottom:28px}
   .sec-head .aside{justify-self:start}
@@ -406,7 +496,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
   .way-n{grid-column:1/-1}
   .way .code{grid-column:2;grid-row:2;margin-top:0}
 }
-@media (max-width:780px){
+@media (max-width:850px){
   html{scroll-padding-top:120px}
   .mast-in{flex-wrap:wrap;height:auto;gap:0 12px;padding-top:12px}
   .brand svg{height:22px}
@@ -443,12 +533,68 @@ h1 em{font-style:normal;color:var(--cobalt)}
   .tagrow{grid-template-columns:minmax(0,1fr);gap:8px}
   .eco>*{padding-top:30px;padding-bottom:32px}
 }
+@media (max-width:460px){
+  .nav a[href="#rust"]{display:none}
+  .nav a{font-size:12.5px;padding:8px 4px}
+  .nav{margin-left:-4px;margin-right:-4px}
+}
 @media (max-width:380px){
   .nav{margin-left:-6px;margin-right:-6px}
-  .nav a[href="#rust"]{display:none}
+  .nav a[href$="#documentation"]{display:none}
   .dir{white-space:normal}
-  .nav a{font-size:12.5px;padding:8px 6px}
+  .nav a{font-size:12px;padding:8px 3px}
   .eyebrow{font-size:10px}
+}
+
+/* ───────────── Where it fits (#why, .why-*) ───────────── */
+.why-facts{grid-template-columns:repeat(3,minmax(0,1fr))}
+.why-fact{padding:30px 28px 28px;display:flex;flex-direction:column;gap:12px}
+.why-fact>b{font:600 13px/1 var(--mono);color:var(--cobalt)}
+.why-fact h3,.why-alt h3{font:600 23px/1.12 var(--display);letter-spacing:-.02em}
+.why-fact p{font-size:15px;color:var(--ink-2);max-width:56ch}
+.why-fact .why-m{margin-top:auto;padding-top:14px;border-top:1px solid var(--hair);font:12px/1.5 var(--mono);color:var(--ink-3);max-width:none}
+.why-fact .why-m b{display:block;margin-bottom:3px;font:600 14.5px/1.35 var(--sans);color:var(--ink)}
+.why-sub{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 24px;padding:26px var(--pad) 22px;border-top:1px solid var(--hair);background:var(--cell)}
+.why-sub h3{font:600 22px/1.2 var(--display);letter-spacing:-.015em}
+.why-sub p{font-size:13.5px;color:var(--ink-2);max-width:64ch}
+.why-alts{grid-template-columns:repeat(4,minmax(0,1fr))}
+.why-alt{padding:26px 28px 28px;display:flex;flex-direction:column;gap:10px}
+.why-alt>p{font-size:14.5px;color:var(--ink-2)}
+.why-req{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,9fr);gap:10px 32px;align-items:baseline;padding:24px var(--pad) 28px;background:var(--cell);border-top:1px solid var(--hair);font-size:14.5px;color:var(--ink-2)}
+.why-req h3{font:600 19px/1.2 var(--display);color:var(--ink)}
+.why-req p{max-width:92ch}
+@supports (grid-template-rows:subgrid){
+  @media (min-width:701px){
+    .why-alt{display:grid;grid-template-rows:subgrid;grid-row:span 3;row-gap:10px}
+  }
+}
+@media (max-width:1180px){
+  .why-alts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .why-alt{padding-left:var(--pad);padding-right:var(--pad)}
+}
+@media (max-width:900px){
+  .why-facts,.why-req{grid-template-columns:minmax(0,1fr)}
+  .why-fact{padding-left:var(--pad);padding-right:var(--pad)}
+}
+@media (max-width:700px){.why-alts{grid-template-columns:minmax(0,1fr)}}
+
+/* ───────────── Benchmark mode key (#bench-modes, .modes-*) ───────────── */
+.modes{border-top:1px solid var(--hair);background:var(--cell)}
+.modes-h{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 24px;padding:24px var(--pad) 20px}
+.modes-h h3{font:600 22px/1.2 var(--display);letter-spacing:-.015em}
+.modes-h p{font-size:13.5px;color:var(--ink-2);max-width:62ch}
+.modes-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.modes-item{padding:22px 28px 22px;display:flex;flex-direction:column;gap:11px}
+.modes-item h4{margin:0;font:600 16px/1.25 var(--sans)}
+.modes-item p{font-size:14px;line-height:1.5;color:var(--ink-2);max-width:60ch}
+.modes-cmds{display:grid;gap:5px;padding:10px 12px;border:1px solid var(--hair);background:var(--canvas)}
+.modes-cmd{display:block;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere;min-width:0;padding-left:1.6ch;text-indent:-1.6ch}
+.modes-cmd::before{content:"$ ";color:var(--ink-3);white-space:pre}
+.modes-foot .inl{white-space:normal;overflow-wrap:anywhere}
+.modes-foot{padding:14px var(--pad) 16px;border-top:1px solid var(--hair);font-size:13.5px;line-height:1.5;color:var(--ink-2)}
+@media (max-width:900px){
+  .modes-grid{grid-template-columns:minmax(0,1fr)}
+  .modes-item{padding-left:var(--pad);padding-right:var(--pad)}
 }
 </style>
 </head>
@@ -459,13 +605,12 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <div class="frame mast-in">
     <a class="brand" href="#top" aria-label="Offscript home"><svg role="img" aria-label="Offscript" viewBox="-0 -0 3722.3783 820.5238"><g id="wm"><path fill-rule="evenodd" d="M307.638,84.9165 C274.5369,84.9582 241.9533,91.4656 211.0724,103.1341 C191.4482,110.549 173.166,121.5873 155.9577,133.3803 C98.7402,172.5932 55.0137,233.6143 38.7174,301.1814 C19.0395,382.7758 43.4501,472.0252 100.7306,532.9631 C108.4782,541.2054 132.8595,566.5465 143.7392,566.5496 C161.3406,566.554 159.5226,543.7117 163.5773,531.937 C174.3308,500.7124 189.8369,481.3363 218.4285,464.5133 C232.4558,456.2604 248.4163,450.7327 264.1378,446.7994 C278.7644,443.1406 293.782,440.7556 308.4884,437.3989 C314.4103,436.0476 320.5604,434.7181 326.0035,431.8804 C337.6503,425.8075 344.2331,413.29 340.4157,400.5293 C337.5068,390.813 330.1814,387.8718 319.2432,387.8718 L223.2644,387.8718 C205.7019,387.8718 191.066,389.1075 175.101,382.7909 C161.0448,377.225 149.5814,365.6474 143.066,352.1271 C136.7526,339.0245 133.949,323.9989 135.9762,309.4914 C142.2342,264.6803 177.6879,228.2961 219.0233,212.4896 C232.2986,207.4136 245.9003,204.4001 259.8581,201.9274 C287.752,196.9852 314.8771,199.7076 339.619,182.4361 C348.5313,176.2152 355.9077,167.0716 361.3815,157.7771 C368.0816,146.4014 375.4487,118.7417 372.2842,105.8132 C371.255,101.6074 368.8593,97.6435 365.4826,94.929 C356.5025,87.7112 319.8287,84.901 307.638,84.9165 Z"></path><path fill-rule="evenodd" d="M452.9109,132.0555 C435.5761,131.994 436.6284,154.5834 434.0649,166.34 C427.479,196.5524 407.7162,225.4598 382.9221,243.6959 C367.9642,254.6974 350.7759,263.2076 333.17,269.0848 C324.1854,272.0842 314.9542,274.3336 305.7721,276.6153 C289.2247,280.7255 264.5585,283.6219 261.6576,304.7817 C261.0876,308.9414 261.0583,313.7281 262.457,317.7426 C265.0529,325.1978 270.8933,332.4276 289.2017,332.4276 L398.938,332.4276 C408.0275,332.4276 415.9182,332.9484 424.2375,335.8955 C437.9903,340.7682 449.7788,351.0889 457.2739,363.4537 C466.6867,378.9842 468.8068,396.7518 466.5158,414.5748 C464.1755,432.7955 453.8105,449.7574 442.5273,463.752 C412.1593,501.4135 369.2783,512.7923 323.2181,516.9423 C300.4233,518.996 276.4688,520.2055 256.6197,532.8878 C248.8876,537.8283 242.6144,545.1847 237.88,552.9753 C230.0815,565.8117 217.5657,603.5898 231.1678,615.1382 C242.1875,624.4943 287.9602,628.429 303.0962,628.4365 C363.2518,628.4658 420.8329,607.9713 468.7838,571.809 C542.1187,516.5051 588.8264,427.6946 580.4548,334.6536 C574.9687,273.668 546.3183,216.9575 505.4033,172.1432 C496.5019,162.3929 465.502,132.1016 452.9109,132.0555 Z"></path><path fill-rule="evenodd" d="M2977.588,788.027 C2972.8532,787.0638 2969.8912,785.2522 2968.4292,782.4254 C2965.4372,776.6394 2965.864,247.3962 2968.8648,242.5706 C2972.38,236.9182 2974.0724,236.6558 3011.088,236.0222 C3078.4308,234.8694 3076.2812,234.093 3077.2156,259.899 C3077.5608,269.4322 3077.8984,277.3446 3077.9656,277.4822 C3078.8356,279.2606 3083.8896,276.183 3091.9256,268.9822 C3186.7192,184.039 3345.5136,226.2238 3393.4772,349.0914 C3417.1284,409.6782 3419.23,467.325 3399.8624,524.2322 C3354.0844,658.7414 3192.998,711.027 3091.3596,624.3662 C3075.6912,611.0066 3077.088,603.6406 3077.088,699.6194 C3077.088,784.2506 3077.1476,783.1526 3072.3876,786.2714 C3070.112,787.7626 2984.1172,789.355 2977.588,788.027 Z M3204.25,562.311 C3295.372,544.6626 3329.7044,427.9198 3263.75,359.989 C3203.156,297.579 3098.238,330.4622 3077.9184,418.2322 C3059.0344,499.8002 3126.9692,577.2786 3204.25,562.311 Z M1021.588,672.0878 C1019.938,671.8986 1013.638,671.2622 1007.588,670.6746 C885.4916,658.8098 771.3828,554.7234 745.09,431.2322 C743.9192,425.7322 742.0996,417.1822 741.0468,412.2322 C728.9188,355.2138 736.09,288.3282 760.3452,232.2322 C862.5156,-4.0598 1176.5584,-27.255 1309.6132,191.663 C1352.89,262.8678 1365.316,352.9342 1343.512,437.3718 C1339.68,452.2118 1334.6712,466.2026 1327.0944,483.2322 C1314.1636,512.2958 1306.168,526.3002 1291.982,544.7322 C1289.2304,548.307 1284.5228,554.423 1281.5204,558.323 C1246.514,603.7962 1178.472,648.0806 1121.1064,662.7274 C1089.8708,670.7026 1045.6984,674.8574 1021.588,672.0878 Z M1058.088,549.7462 C1153.6008,541.8202 1228.3712,459.7726 1230.7928,360.2322 C1234.376,212.9506 1087.1832,117.9562 957.6872,183.9774 C931.968,197.0898 909.3776,217.6594 890.9632,244.7322 C801.0908,376.8642 902.8744,562.6262 1058.088,549.7462 Z M3576.088,665.7122 C3505.8828,657.4642 3463.5996,618.2914 3454,552.6046 C3452.0768,539.4462 3451.9588,533.419 3451.7784,439.2554 C3451.5532,321.651 3454.4064,336.4426 3431.8036,335.6982 C3405.1604,334.8214 3407.1344,338.6978 3407.1248,287.2322 C3407.1152,234.0994 3405.4216,237.5226 3432.1112,236.7322 C3454.0864,236.0814 3451.4964,243.381 3452.088,180.433 C3452.7396,111.0994 3444.768,119.4738 3510.248,119.3354 C3574.4596,119.1994 3567.0036,111.129 3566.984,180.7466 C3566.9764,208.5294 3567.2612,232.0202 3567.6172,232.9482 C3569.0416,236.6602 3573.4416,236.9218 3628.5416,236.5714 C3698.0072,236.1298 3690.0528,229.7362 3690.0732,286.0318 C3690.0936,342.273 3698.5148,335.7558 3625.4716,336.0266 C3573.328,336.2198 3569.8464,336.3422 3568.614,338.0274 C3564.954,343.0326 3565.084,519.6674 3568.7556,530.4802 C3578.6576,559.6418 3610.932,571.0542 3659.2672,562.485 C3683.7632,558.1422 3685.3592,559.7634 3686.5716,590.2322 C3686.922,599.0322 3687.8556,612.5322 3688.6464,620.2322 C3691.5912,648.909 3690.5896,657.2526 3683.7636,660.9058 C3676.6,664.7398 3597.7636,668.2586 3576.088,665.7122 Z M2391.588,664.6398 C2249.3012,655.6954 2154.8164,535.2646 2182.1844,397.7322 C2208.3752,266.1138 2328.9632,200.7174 2485.536,233.2206 C2515.9272,239.5294 2514.7996,236.7278 2505.6132,283.1058 C2494.128,341.0898 2495.0788,339.6914 2470.8596,334.2246 C2366.38,310.6394 2289.9704,357.1482 2290.1264,444.2322 C2290.282,530.9118 2363.4284,580.2478 2459.088,558.1938 C2496.4376,549.583 2494.8936,548.4042 2502.5164,591.3582 C2503.8704,598.989 2506.3532,611.8522 2508.0332,619.9434 C2511.708,637.6414 2511.9732,645.337 2509.0368,649.0702 C2502.0376,657.9682 2432.3712,667.2034 2391.588,664.6398 Z M1403.476,653.7662 C1396.5316,650.9134 1397.088,664.8546 1397.088,493.7522 C1397.088,315.1014 1398.884,336.2818 1383.726,336.157 C1360.8096,335.9682 1362.0876,338.8966 1362.0896,286.5822 C1362.0916,233.6154 1362.3824,232.7394 1379.986,232.7266 C1397.5744,232.7138 1397.088,233.747 1397.088,196.3874 C1397.088,83.9966 1444.8072,35.6394 1555.588,35.7678 C1601.1468,35.8206 1598.5496,32.723 1598.706,87.1886 C1598.872,145.1418 1601.0416,141.2234 1568.7716,141.2514 C1521.9112,141.2926 1511.088,153.3978 1511.088,205.7678 C1511.088,235.7034 1502.7192,232.4562 1578.6468,231.9822 C1629.1048,231.6674 1622.46,238.3734 1623.1528,187.0638 C1623.8512,135.3366 1625.9564,124.5474 1641.6568,92.2322 C1661.8716,50.6242 1707.6132,29.9534 1774.588,32.1598 C1841.68,34.3702 1834.588,27.813 1834.588,87.6334 C1834.588,145.7306 1837.4472,141.213 1801.3388,140.165 C1747.9112,138.6138 1735.3996,151.0442 1736.2316,204.8482 C1736.6936,234.7282 1731.2024,231.237 1779.0332,232.0618 C1831.3992,232.9646 1826.0056,227.0994 1826.1972,283.3518 C1826.394,341.0434 1831.0372,335.7234 1780.4872,335.7286 C1743.748,335.7322 1739.1016,336.1446 1737.418,339.5522 C1736.9616,340.4762 1736.3632,410.4566 1736.088,495.0642 C1735.588,648.8966 1735.588,648.8966 1732.3224,651.8142 C1728.8036,654.9582 1637.6324,656.561 1629.216,653.627 C1623.2668,651.553 1623.6292,661.0354 1623.088,493.4014 C1622.5928,340.0682 1622.5688,338.5566 1620.59,337.1098 C1618.334,335.4606 1517.2244,335.427 1513.876,337.0746 C1510.8488,338.5642 1510.822,339.977 1510.924,492.1866 C1511.0288,648.7478 1511.0624,647.5282 1506.5192,651.7974 C1503.8152,654.3386 1409.2668,656.145 1403.476,653.7662 Z M1842.4688,652.8394 C1837.2944,649.6566 1837.0832,647.8086 1837.1444,606.333 C1837.2052,565.3186 1837.4612,562.9962 1842.3196,559.3942 C1845.014,557.3966 1846.3696,557.3666 1941.3196,557.1778 C2037.3356,556.987 2037.6028,556.981 2043.2352,554.8258 C2071.1652,544.1402 2070.4108,502.4542 2042.1144,492.8986 C2036.1492,490.8842 2033.7332,490.7302 2007.644,490.703 C1900.8452,490.5918 1851.1752,461.4706 1836.9044,390.599 C1821.0556,311.8918 1866.5768,243.3566 1941.088,233.7438 C1965.0196,230.6562 2139.8576,233.0398 2143.3192,236.5006 C2147.1676,240.3482 2149.1644,315.8162 2145.6,322.709 C2142.0164,329.6386 2148.2476,329.1778 2050.6328,329.7322 C1962.588,330.2322 1962.588,330.2322 1957.4684,332.933 C1937.9412,343.2342 1937.164,374.0778 1956.1868,383.7826 C1961.7508,386.6214 1970.8188,387.541 1999.6168,388.1874 C2053.7856,389.403 2073.8884,392.5482 2100.588,403.9842 C2153.3084,426.5658 2181.5632,480.421 2172.154,540.3938 C2162.7544,600.3038 2131.7264,636.5126 2076.588,651.915 C2064.7948,655.2094 1847.7152,656.0662 1842.4688,652.8394 Z M2540.8632,653.1734 C2539.3644,652.3602 2537.6208,650.7274 2536.988,649.545 C2535.5828,646.9194 2535.6312,248.0638 2537.0372,244.3662 C2540.246,235.9258 2545.2408,235.2466 2598.7032,235.9806 C2648.5352,236.6646 2645.958,235.5926 2646.1832,255.7322 C2646.5996,293.0014 2646.9828,293.6198 2659.9496,277.953 C2674.3068,260.607 2697.3176,243.541 2714.7596,237.3038 C2730.9916,231.4994 2748.4648,228.5974 2768.556,228.369 C2792.074,228.1018 2790.4988,224.3154 2790.9324,282.1498 C2791.4476,350.8866 2794.3716,344.9742 2759.4216,345.8658 C2727.1992,346.6882 2715.9148,348.927 2698.588,357.9338 C2673.4744,370.9882 2658.928,389.9866 2650.8852,420.2358 C2647.6956,432.2322 2647.6956,432.2322 2647.1176,538.7322 C2646.472,657.6998 2646.966,650.2138 2639.5536,653.311 C2634.42,655.4558 2544.8392,655.331 2540.8632,653.1734 Z M2828.588,653.8014 C2822.0024,651.0586 2822.588,671.2722 2822.588,446.7002 C2822.588,219.9602 2821.8548,241.6374 2829.6548,237.819 C2835.008,235.1982 2921.3768,234.8818 2927.2088,237.4614 C2935.844,241.281 2935.0884,222.5378 2935.0844,432.8834 C2935.08,643.921 2935.0292,646.647 2931.0076,651.149 C2928.2812,654.201 2835.3268,656.6078 2828.588,653.8014 Z M2866.588,187.1922 C2823.1864,179.267 2798.6536,129.1382 2818.7396,89.423 C2847.826,31.9122 2929.306,41.2382 2943.5136,103.7042 C2954.076,150.145 2912.2572,195.5318 2866.588,187.1922 Z"></path></g></svg></a>
     <nav class="nav" aria-label="Primary">
+      <a href="#why">Why Offscript</a>
       <a href="#use">Quickstart</a>
       <a href="#benchmarks">Benchmarks</a>
       <a href="#rust">Rust SDK</a>
-      <a class="preview-only" href="../README.md">Docs</a>
-      <a class="preview-only" href="#ecosystem">Packages</a>
-      <a class="ext stable-only" href="https://github.com/jeromegn/offscript#documentation">Docs</a>
-      <a class="ext stable-only" href="https://github.com/jeromegn/offscript">GitHub</a>
+      <a class="ext" href="https://github.com/jeromegn/offscript#documentation">Docs</a>
+      <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
     <button class="theme" id="theme" type="button" aria-pressed="false" aria-label="Switch to dark theme">
       <svg class="sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square" aria-hidden="true"><circle cx="8" cy="8" r="2.9"/><path d="M8 1v1.8M8 13.2V15M1 8h1.8M13.2 8H15M3.05 3.05l1.3 1.3M11.65 11.65l1.3 1.3M3.05 12.95l1.3-1.3M11.65 4.35l1.3-1.3"/></svg>
@@ -480,7 +625,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <!-- ═════════ Hero ═════════ -->
   <section class="sec hero" id="overview">
     <div class="hero-head">
-      <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript <span class="preview-only">Developer preview</span><span class="sep" aria-hidden="true"></span>MIT / Apache-2.0</p>
+      <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript<span class="sep" aria-hidden="true"></span>MIT / Apache-2.0</p>
       <h1>JavaScript &amp; TypeScript on <em>WebAssembly GC.</em></h1>
     </div>
 
@@ -488,28 +633,22 @@ h1 em{font-style:normal;color:var(--cobalt)}
       <div class="lede">
         <p><b>Run scripts and serve HTTP with one executable.</b> Offscript checks TypeScript and optimizes frequently used JavaScript functions while your app runs. The CLI includes its own Wasm runtime and runs entirely in user space.</p>
         <div class="cta">
-          <a class="btn solid" href="#use">Try it in a terminal <span class="ar" aria-hidden="true">→</span></a>
+          <a class="btn solid" href="#playground">Try it online <span class="ar" aria-hidden="true">→</span></a>
           <a class="btn line" href="#benchmarks">See benchmarks</a>
         </div>
       </div>
       <div class="install" id="install" role="region" aria-label="Install Offscript">
-        <div class="inst preview-only">
-          <div class="inst-k"><span class="label">Local install</span><small>Before the first public release</small></div>
-          <code class="cmd" id="cmd-local">sh ./install.sh --from ./offscript-*.tar.gz</code>
-          <button class="copy" type="button" data-target="cmd-local" aria-label="Copy the local install command">Copy</button>
-          <p class="setup-note">Linux builds are static and work on Alpine and Ubuntu. Keep install.sh, one archive for <a class="text-link" href="../README.md#platform-support">your platform</a> and its .sha256 file together. You can also <a class="text-link" href="../README.md#build-from-source">build from a checkout</a>.</p>
-        </div>
-        <div class="inst stable-only">
+        <div class="inst">
           <div class="inst-k"><span class="label">Install</span><small>Linux x86-64 or ARM64 · macOS on Apple silicon</small></div>
           <code class="cmd" id="cmd-install">curl -fsSL https://github.com/jeromegn/offscript/releases/latest/download/install.sh | sh</code>
           <button class="copy" type="button" data-target="cmd-install" aria-label="Copy the installer command">Copy</button>
-          <p class="setup-note">Linux builds include musl and run on Alpine and glibc distributions. The embedded x86-64 runtime targets x86-64-v2. <a class="text-link" href="https://github.com/jeromegn/offscript#install">Installation guide</a></p>
+          <p class="setup-note">Linux builds include musl and run on Alpine and glibc distributions. x86-64 requires x86-64-v2. <a class="text-link" href="https://github.com/jeromegn/offscript#install">Install from an archive</a> or <a class="text-link" href="https://github.com/jeromegn/offscript#build-from-source">build from source</a>.</p>
         </div>
         <div class="inst">
           <div class="inst-k"><span class="label">Verify</span><small>Check the installed version</small></div>
           <code class="cmd" id="cmd-version">offscript --version</code>
           <button class="copy" type="button" data-target="cmd-version" aria-label="Copy the version check">Copy</button>
-          <p class="setup-note">If your shell can’t find Offscript, run <code>export PATH="$HOME/.local/bin:$PATH"</code> in this terminal. <span class="stable-only">Use <code>offscript upgrade</code> to update a direct install.</span></p>
+          <p class="setup-note">If your shell can’t find Offscript, run <code>export PATH="$HOME/.local/bin:$PATH"</code> in this terminal. Use <code>offscript upgrade</code> to update a direct install.</p>
         </div>
       </div>
     </div>
@@ -517,7 +656,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
     <figure class="pipeline" aria-labelledby="pipe-title">
       <div class="pipe-top">
         <h2 id="pipe-title">How Offscript runs your code</h2>
-        <span class="label">Automatic tiering · Optional precompilation</span>
+        <span class="label">Default execution</span>
       </div>
 
       <div class="pipe">
@@ -530,59 +669,172 @@ h1 em{font-style:normal;color:var(--cobalt)}
 
         <div class="p-conn c2" aria-hidden="true">
           <span class="arr"><svg width="56" height="12" viewBox="0 0 56 12"><path d="M5 6h42" stroke="currentColor" stroke-width="1.25"/><path d="M45 1.5 52 6l-7 4.5z" fill="currentColor"/></svg></span>
-          <span class="arr"><svg width="56" height="12" viewBox="0 0 56 12"><path d="M5 6h42" stroke="currentColor" stroke-width="1.25"/><path d="M45 1.5 52 6l-7 4.5z" fill="currentColor"/></svg></span>
-          <span class="arr"><svg width="56" height="12" viewBox="0 0 56 12"><path d="M5 6h42" stroke="currentColor" stroke-width="1.25"/><path d="M45 1.5 52 6l-7 4.5z" fill="currentColor"/></svg></span>
           <svg class="arr-v" width="12" height="28" viewBox="0 0 12 28"><path d="M6 0v22" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 20 6 27l4.5-7z" fill="currentColor"/></svg>
         </div>
 
-        <div class="p-cap c3 label">Start</div>
-        <div class="p-box p-node primary c3">
-          <strong>Tier 0 interpreter</strong>
-          <span>Eligible JavaScript starts as bytecode. Offscript tracks which functions run most often.</span>
+        <div class="p-cap c3 label" id="pipe-run"><span>Run</span><span>Automatic tiering</span></div>
+        <div class="p-box p-loop c3" role="group" aria-labelledby="pipe-run">
+          <div class="p-cycle">
+            <ol class="p-steps" role="list">
+              <li class="p-step primary">
+                <span class="n" aria-hidden="true">01</span>
+                <strong>Interpret</strong>
+                <p>Tier 0 runs eligible functions as bytecode.</p>
+              </li>
+              <li class="p-step">
+                <svg class="lk lk-h" width="30" height="12" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6h20" stroke="currentColor" stroke-width="1.25"/><path d="M21 1.5 28 6l-7 4.5z" fill="currentColor"/></svg>
+                <svg class="lk lk-v" width="12" height="28" viewBox="0 0 12 28" aria-hidden="true"><path d="M6 2v19" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 19 6 26l4.5-7z" fill="currentColor"/></svg>
+                <span class="n" aria-hidden="true">02</span>
+                <strong>Observe calls</strong>
+                <p>Call counts show which functions run often.</p>
+              </li>
+              <li class="p-step">
+                <svg class="lk lk-h" width="30" height="12" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6h20" stroke="currentColor" stroke-width="1.25"/><path d="M21 1.5 28 6l-7 4.5z" fill="currentColor"/></svg>
+                <svg class="lk lk-v" width="12" height="28" viewBox="0 0 12 28" aria-hidden="true"><path d="M6 2v19" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 19 6 26l4.5-7z" fill="currentColor"/></svg>
+                <span class="n" aria-hidden="true">03</span>
+                <strong>Optimize hot code</strong>
+                <p>In the background, Offscript compiles hot functions to Wasm GC and then native code.</p>
+              </li>
+              <li class="p-step">
+                <svg class="lk lk-h" width="30" height="12" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6h20" stroke="currentColor" stroke-width="1.25"/><path d="M21 1.5 28 6l-7 4.5z" fill="currentColor"/></svg>
+                <svg class="lk lk-v" width="12" height="28" viewBox="0 0 12 28" aria-hidden="true"><path d="M6 2v19" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 19 6 26l4.5-7z" fill="currentColor"/></svg>
+                <span class="n" aria-hidden="true">04</span>
+                <strong>Use native code</strong>
+                <p>Later calls use the new code without restarting the app.</p>
+              </li>
+            </ol>
+            <p class="p-back">
+              <svg class="hd-u" width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 8 6 1l4.5 7z" fill="currentColor"/></svg>
+              <svg class="hd-r" width="8" height="12" viewBox="0 0 8 12" aria-hidden="true"><path d="M0 1.5 7 6l-7 4.5z" fill="currentColor"/></svg>
+              <span class="label">Keep interpreting cold code</span>
+            </p>
+          </div>
         </div>
-
-        <div class="p-conn one c4" aria-hidden="true">
-          <span class="arr"><svg width="56" height="12" viewBox="0 0 56 12"><path d="M5 6h42" stroke="currentColor" stroke-width="1.25"/><path d="M45 1.5 52 6l-7 4.5z" fill="currentColor"/></svg></span>
-          <svg class="arr-v" width="12" height="28" viewBox="0 0 12 28"><path d="M6 0v22" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 20 6 27l4.5-7z" fill="currentColor"/></svg>
-        </div>
-
-        <div class="p-cap c5 label">Optimize</div>
-        <div class="p-box p-node c5">
-          <strong>Native code</strong>
-          <span>The JIT compiles hot functions through Wasm GC and Cranelift in the background.</span>
-        </div>
-
-        <div class="p-conn c6" aria-hidden="true">
-          <span class="arr"><svg width="56" height="12" viewBox="0 0 56 12"><path d="M5 6h42" stroke="currentColor" stroke-width="1.25"/><path d="M45 1.5 52 6l-7 4.5z" fill="currentColor"/></svg></span>
-          <span class="arr"><svg width="56" height="12" viewBox="0 0 56 12"><path d="M5 6h42" stroke="currentColor" stroke-width="1.25"/><path d="M45 1.5 52 6l-7 4.5z" fill="currentColor"/></svg></span>
-          <span class="arr"><svg width="56" height="12" viewBox="0 0 56 12"><path d="M5 6h42" stroke="currentColor" stroke-width="1.25"/><path d="M45 1.5 52 6l-7 4.5z" fill="currentColor"/></svg></span>
-          <svg class="arr-v" width="12" height="28" viewBox="0 0 12 28"><path d="M6 0v22" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 20 6 27l4.5-7z" fill="currentColor"/></svg>
-        </div>
-
-        <div class="p-cap c7 label">Run</div>
-        <ul class="p-box p-stack c7">
-          <li>Scripts<span>offscript run app.js</span></li>
-          <li>ES modules<span>offscript run app.mjs</span></li>
-          <li>HTTP workers<span>offscript serve server.mjs</span></li>
-        </ul>
       </div>
 
-      <figcaption class="pipe-note"><span><b>While your app runs, hot functions can switch to native code without a restart.</b> Some inputs, including checked TypeScript scripts, need compilation up front. Use <code class="inl">offscript compile</code> to build an executable ahead of time, or add <code class="inl">--wasm</code> to emit a module for an Offscript-compatible host.</span></figcaption>
+      <figcaption class="pipe-note">
+        <span><b>Your program runs throughout this loop.</b> As traffic changes, Offscript keeps looking for more functions to compile. Already compiled functions keep running as native code. Objects, closures and pending requests stay in place.</span>
+        <span><code class="inl">offscript serve</code> checks TypeScript and loads dependencies before tiering. With <code class="inl">offscript run</code>, eligible JavaScript scripts and explicit ES modules start in Tier 0. TypeScript, scripts with <code class="inl">--node</code> and <code class="inl">.js</code> entries with static imports or exports compile up front. <a class="text-link" href="#bench-modes">Compare startup modes</a></span>
+      </figcaption>
     </figure>
+  </section>
+
+  <!-- ═════════ Where it fits ═════════ -->
+  <section class="sec" id="why" aria-labelledby="why-title">
+    <div class="sec-head">
+      <div><span class="label">Where it fits</span><h2 id="why-title">Shared code, private heaps</h2></div>
+      <p class="aside">When you host the same app for many customers, you can compile it once and give each customer a separate JavaScript heap. Each copy keeps its own globals, closures and request state.</p>
+    </div>
+
+    <div class="grid why-facts">
+      <article class="why-fact">
+        <b aria-hidden="true">01</b>
+        <h3>Share compiled code</h3>
+        <p>Load one compiled application into a Rust host. Each tenant gets a Wasmtime store that reuses the same engine and code, without needing a dedicated thread.</p>
+        <p class="why-m"><b>100 webhook tenants in 220 MiB</b>Process RSS after warmup</p>
+      </article>
+      <article class="why-fact">
+        <b aria-hidden="true">02</b>
+        <h3>Set limits per tenant</h3>
+        <p>Set each store’s GC heap limit and choose the I/O it can use. A tenant’s objects stay in its own heap even when it shares code with another tenant.</p>
+        <p class="why-m"><b>1.95 MiB per additional webhook tenant</b>Average RSS increase with a 2 MiB GC heap cap</p>
+      </article>
+      <article class="why-fact">
+        <b aria-hidden="true">03</b>
+        <h3>Compile the JavaScript itself</h3>
+        <p>Offscript turns JavaScript functions into Wasm GC functions. The host can compile them to native code and collect their objects directly.</p>
+        <p class="why-m"><b>Start from source or ship an executable</b>Choose when to pay for compilation</p>
+      </article>
+    </div>
+
+    <div class="why-sub">
+      <h3>How the alternatives differ</h3>
+      <p>The <a class="text-link" href="#tenant-memory">memory test</a> measures the cost of keeping tenants live and idle after warmup. See the <a class="text-link" href="#http-ssr">HTTP tests</a> for throughput under load.</p>
+    </div>
+    <div class="grid why-alts">
+      <article class="why-alt">
+        <span class="label">Engine isolate</span>
+        <h3>V8 isolates</h3>
+        <p><a class="text-link" href="https://v8.dev/docs/embed">V8</a> gives each isolate its own heap and optimizes JavaScript with a JIT. Deno led our <a class="text-link" href="#http-ssr">SSR test</a>. Our memory figures include full Deno and Node.js workers, so they can’t tell you the cost of a bare isolate.</p>
+      </article>
+      <article class="why-alt">
+        <span class="label">JavaScriptCore</span>
+        <h3>Bun Workers</h3>
+        <p>Each <a class="text-link" href="https://bun.com/docs/runtime/workers">Bun Worker</a> runs JavaScript on its own thread. Bun led our <a class="text-link" href="#http-standalone">plain JSON test</a>. Keeping 100 webhook workers live took 349 MiB, compared with 220 MiB for Offscript stores.</p>
+      </article>
+      <article class="why-alt">
+        <span class="label">Engine inside Wasm</span>
+        <h3>SpiderMonkey in Wasm</h3>
+        <p><a class="text-link" href="https://github.com/bytecodealliance/StarlingMonkey">StarlingMonkey</a> puts SpiderMonkey inside a WebAssembly component. It’s a good fit when you need the component model and a WASI host. The engine manages JavaScript objects in linear memory.</p>
+      </article>
+      <article class="why-alt">
+        <span class="label">Interpreter inside Wasm</span>
+        <h3>QuickJS in Wasm</h3>
+        <p><a class="text-link" href="https://github.com/justjake/quickjs-emscripten">QuickJS in Wasm</a> packages a small interpreter that runs JavaScript bytecode. Offscript can compile hot functions to native code. Our JavaScript charts use native QuickJS-NG as their baseline.</p>
+      </article>
+    </div>
+
+    <div class="why-req">
+      <h3>Hosting Offscript</h3>
+      <p>The CLI includes the runtime for trusted scripts. To host tenants, use the <a class="text-link" href="#rust">Rust API</a> with a separate store per tenant. Offscript modules need host functions beyond standard WASI. The playground supplies a subset in your browser. <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/security.md">Security model</a></p>
+    </div>
   </section>
 
   <!-- ═════════ Quickstart ═════════ -->
   <section class="sec" id="use">
     <div class="sec-head">
       <div><span class="label">Quickstart</span><h2>Your first five minutes</h2></div>
-      <p class="aside">Start in an empty directory with the CLI on your PATH. These examples use only built-in APIs. Run only code you trust.</p>
+      <p class="aside">Try JavaScript here, then use the CLI examples in an empty directory. The examples use built-in APIs.</p>
     </div>
-    <div class="key">
-      <h3>Try JavaScript</h3>
-      <code class="cmd" id="cmd-eval">offscript -e 'console.log(6 * 7)'</code>
-      <span class="label">Output 42</span>
-      <button class="copy" type="button" data-target="cmd-eval" aria-label="Copy JavaScript command">Copy</button>
-    </div>
+    <section class="pg" id="playground" aria-labelledby="pg-title" data-state="idle">
+      <div class="pg-head">
+        <div class="pg-intro">
+          <h3 id="pg-title">Try JavaScript in your browser</h3>
+          <p>Edit a sample and press Run. Offscript compiles your JavaScript to Wasm GC and runs it in this tab. Your code stays on your device.</p>
+        </div>
+        <div class="pg-bar">
+          <label class="pg-pick"><span class="label">Sample</span>
+            <select id="pg-sample" autocomplete="off" disabled></select>
+          </label>
+          <button class="pg-btn pg-run" id="pg-run" type="button" disabled>Run</button>
+          <button class="pg-btn" id="pg-stop" type="button" disabled>Stop</button>
+        </div>
+      </div>
+      <div class="pg-panes">
+        <div class="pg-pane">
+          <div class="pg-ph">
+            <label class="label" for="pg-code">JavaScript</label>
+            <button class="pg-reset" id="pg-reset" type="button" disabled aria-label="Reset this sample to its original code">Reset</button>
+          </div>
+          <textarea class="pg-ed" id="pg-code" rows="12" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" aria-describedby="pg-keys"></textarea>
+          <p class="pg-hint" id="pg-keys">Ctrl or ⌘ + Enter runs. Tab indents. Esc then Tab leaves the editor.</p>
+        </div>
+        <div class="pg-pane">
+          <div class="pg-ph">
+            <span class="label" id="pg-out-l">Output</span>
+            <span class="pg-status" id="pg-status" role="status">Ready</span>
+          </div>
+          <div class="pg-outb" role="region" aria-labelledby="pg-out-l" tabindex="0">
+            <p class="pg-msg" id="pg-msg" hidden></p>
+            <div class="pg-msg" id="pg-file" hidden>
+              <p><b>This page is open as a file.</b> Browsers block the playground's worker and WebAssembly downloads on <code class="inl">file://</code> pages, so Run is off.</p>
+              <p>From the site folder, run <code class="inl">python3 -m http.server --bind 127.0.0.1</code> and open <code class="inl">http://127.0.0.1:8000/#playground</code>. You can also try the CLI below.</p>
+            </div>
+            <noscript><p class="pg-msg">The playground needs JavaScript turned on in this browser.</p></noscript>
+            <pre class="pg-out" id="pg-out" hidden></pre>
+          </div>
+        </div>
+      </div>
+      <div class="pg-foot">
+        <p>Single scripts only. No imports, file or network access. Each run stops after 30 seconds or 64 KiB of output.</p>
+        <div class="pg-cli">
+          <span class="label">Or use the CLI</span>
+          <code class="cmd" id="cmd-eval">offscript -e 'console.log(6 * 7)'</code>
+          <button class="copy" type="button" data-target="cmd-eval" aria-label="Copy JavaScript command">Copy</button>
+        </div>
+      </div>
+    </section>
+    <script src="playground.js" defer></script>
     <div class="grid ways">
 
       <article class="way">
@@ -636,8 +888,7 @@ Hello, Offscript!</pre>
     <div class="key" id="rust">
       <h3>Embedding in Rust</h3>
       <p>Use <code class="inl">offscript::embedding</code> to supply I/O hooks and set resource limits in your own host.</p>
-      <a class="text-link preview-only" href="../README.md#embedding-in-rust">Rust guide ↗</a>
-      <a class="text-link stable-only" href="https://github.com/jeromegn/offscript#embedding-in-rust">Rust guide ↗</a>
+      <a class="text-link" href="https://github.com/jeromegn/offscript#embedding-in-rust">Rust guide ↗</a>
     </div>
   </section>
 
@@ -646,6 +897,36 @@ Hello, Offscript!</pre>
     <div class="sec-head">
       <div><span class="label">December 20, 2026</span><h2>Benchmarks</h2></div>
       <p class="aside">All four servers ran in user space on a Ryzen 9 7950X running Linux x86-64.</p>
+    </div>
+
+    <div class="modes" id="bench-modes" role="group" aria-labelledby="modes-title">
+      <div class="modes-h">
+        <h3 id="modes-title">Three ways to start a server</h3>
+        <p>Each mode changes how much work happens before the first request.</p>
+      </div>
+      <ul class="grid modes-grid">
+        <li class="modes-item">
+          <h4>Default tiering</h4>
+          <div class="modes-cmds"><code class="modes-cmd">offscript serve app.mjs</code></div>
+          <p>Start serving from bytecode. Workers compile frequently called functions in the background and can reuse the code after a restart.</p>
+        </li>
+        <li class="modes-item">
+          <h4>Whole program</h4>
+          <div class="modes-cmds"><code class="modes-cmd">offscript serve app.mjs --link whole</code></div>
+          <p>Link the entry file and its static imports into one Wasm module before listening. This takes longer to start but lets the compiler inline calls across files.</p>
+        </li>
+        <li class="modes-item">
+          <h4>Precompiled Wasm</h4>
+          <div class="modes-cmds">
+            <code class="modes-cmd">offscript compile --runtime http --wasm app.mjs -o app.wasm</code>
+            <code class="modes-cmd">offscript serve app.wasm</code>
+          </div>
+          <p>Build the linked Wasm module ahead of time. At launch, Offscript still compiles it to native code. Startup timings exclude the separate build.</p>
+        </li>
+      </ul>
+      <p class="modes-foot">For a standalone executable, <code class="inl">offscript compile --runtime http app.mjs -o ./app</code> also builds the native code ahead of time. We used this option for the framework-free tests.
+        <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/http-runtime.md#startup-and-promotion">Startup and promotion</a>
+      </p>
     </div>
 
     <div class="grid">
@@ -685,9 +966,8 @@ Hello, Offscript!</pre>
           </div>
         </div>
         <p class="chart-f"><span><span>Default tiering starts from JavaScript and optimizes as requests arrive. We measured the first 250 ms of traffic after the first verified response, then repeated the test with a populated cache.</span>
-          <span>All servers returned the same HTML. Steady rates are medians of six samples. Whole-program mode compiles before listening. Wasm startup includes native compilation and excludes the separate build.
-            <a class="text-link preview-only" href="../docs/benchmarks.md#user-space-catalogpage-ssr">SSR method and results</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">SSR method and results</a>
+          <span>All servers returned the same HTML. Steady rates are medians of six samples.
+            <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">SSR method and results</a>
           </span></span></p>
       </article>
 
@@ -718,8 +998,7 @@ Hello, Offscript!</pre>
         </div>
         <p class="chart-f"><span><span>Offscript, Bun and Deno ran the same Fetch handler. Node.js used <code>node:http</code> with cluster workers. Each server returned the same bytes.</span>
           <span>Offscript ran a standalone executable built with <code>compile --runtime http</code>. Each rate is the median of three five-second samples.
-            <a class="text-link preview-only" href="../docs/benchmarks.md#standalone-http">Latency and memory</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#standalone-http">Latency and memory</a>
+            <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#standalone-http">Latency and memory</a>
           </span></span></p>
       </article>
 
@@ -750,8 +1029,7 @@ Hello, Offscript!</pre>
         </div>
         <p class="chart-f"><span><span>All four servers ran the same unbundled Hono app. The JSON route validated two fields, calculated prices for six products and returned 88 bytes.</span>
           <span>Offscript used <code>offscript serve</code> with default tiering. Each rate is the median of three four-second samples after warmup.
-            <a class="text-link preview-only" href="../docs/benchmarks.md#hono-http">Hono method and samples</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#hono-http">Hono method and samples</a>
+            <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#hono-http">Hono method and samples</a>
           </span></span></p>
       </article>
 
@@ -783,12 +1061,11 @@ Hello, Offscript!</pre>
         </div>
         <p class="chart-f"><span><span>Zoo runs each program in a fresh process with an empty script cache. Its scores measure throughput and latency inside the Octane harness.</span>
           <span>The fixed-work suite compares time per iteration on workloads where all five engines returned matching results. The two suites use different engine builds. Compare bars within each chart.
-            <a class="text-link preview-only" href="../docs/benchmarks.md#javascript-performance">Scores and exclusions</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#javascript-performance">Scores and exclusions</a>
+            <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#javascript-performance">Scores and exclusions</a>
           </span></span></p>
       </article>
 
-      <article class="chart stack">
+      <article class="chart stack" id="tenant-memory">
         <div class="chart-h">
           <h3>Memory for 100 embedded tenants</h3><span class="dir">Lower is better</span>
           <p>Process RSS for 100 live tenants in one host process · median of three runs</p>
@@ -819,8 +1096,7 @@ Hello, Offscript!</pre>
         </div>
         <p class="chart-f"><span><span>Offscript used one Wasmtime store per tenant with a 2 MiB GC heap cap. All stores shared the same engine and precompiled code.</span>
           <span>The other runtimes used one worker per tenant. The smaller labels show the average cost per additional tenant in MiB.
-            <a class="text-link preview-only" href="../docs/benchmarks.md#memory-for-100-tenants">Memory measurements</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#memory-for-100-tenants">Memory measurements</a>
+            <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#memory-for-100-tenants">Memory measurements</a>
           </span></span></p>
       </article>
     </div>
@@ -833,8 +1109,7 @@ Hello, Offscript!</pre>
         <span class="label">Conformance · Test262</span>
         <p class="conf-n">99.95<small>%</small></p>
         <p>of the standard Test262 variants passed on December 20, 2026 (core and Annex B).
-          <a class="text-link preview-only" href="../README.md#test262">Test details</a>
-          <a class="text-link stable-only" href="https://github.com/jeromegn/offscript#test262">Test details</a></p>
+          <a class="text-link" href="https://github.com/jeromegn/offscript#test262">Test details</a></p>
         <div class="meter" role="img" aria-label="91,652 of 91,698 standard Test262 variants passed on December 20, 2026">
           <i class="ok"></i><i class="no"></i>
         </div>
@@ -847,8 +1122,7 @@ Hello, Offscript!</pre>
         <span class="label">Ecosystem</span>
         <h3>Using npm packages</h3>
         <p>Install dependencies with your package manager first. Offscript resolves them from <code class="inl">node_modules</code>. For scripts that use Node.js APIs, try <code>offscript run --node app.js</code>. Node.js compatibility is experimental.
-          <a class="text-link preview-only" href="../README.md#use-npm-packages">Package example</a>
-          <a class="text-link stable-only" href="https://github.com/jeromegn/offscript#use-npm-packages">Package example</a></p>
+          <a class="text-link" href="https://github.com/jeromegn/offscript#use-npm-packages">Package example</a></p>
         <div class="tagrows">
           <div class="tagrow"><span class="label">Frameworks</span>
             <ul class="tags"><li>Hono</li><li>Express</li><li>React 19</li><li>Vue 3</li></ul></div>
@@ -870,12 +1144,12 @@ Hello, Offscript!</pre>
       <span>JavaScript &amp; TypeScript on WebAssembly GC.</span>
     </div>
     <nav class="foot-nav" aria-label="Footer">
+      <a href="#playground">Playground</a>
       <a href="#install">Install</a>
       <a href="#use">Quickstart</a>
-      <a class="preview-only" href="../README.md">Docs</a>
-      <a class="stable-only" href="https://github.com/jeromegn/offscript#documentation">Docs</a>
-      <a class="stable-only" href="https://github.com/jeromegn/offscript">GitHub</a>
-      <a class="stable-only" href="https://github.com/jeromegn/offscript/releases">Releases</a>
+      <a href="https://github.com/jeromegn/offscript#documentation">Docs</a>
+      <a href="https://github.com/jeromegn/offscript">GitHub</a>
+      <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
       <a href="#benchmarks">Benchmarks</a>
     </nav>
   </div>

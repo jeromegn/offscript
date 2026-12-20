@@ -5,33 +5,30 @@ or a native executable with one CLI.** Offscript runs in user space. The
 executable includes the interpreter, compiler and Wasm GC runtime. You don't
 need a separate Node.js or Wasmtime installation, a VM or a kernel module.
 
-Offscript is pre-1.0. The [Node.js compatibility layer](docs/node-compat.md)
+The [Node.js compatibility layer](docs/node-compat.md)
 and [native TypeScript subset](#experimental-native-typescript-subset) are
 experimental.
 
 ## Quickstart
 
+You can [run the browser playground locally](docs/playground.md) without
+installing the CLI. It compiles and runs a single JavaScript file in the
+browser with WebAssembly GC.
+
 ### Install
 
-**Before the first public release**, use a local archive or
-[build from source](#build-from-source). In a directory containing
-`install.sh`, one archive for your platform and the matching `.sha256` file,
-run the following commands. In a source checkout, the installer is at
-[`scripts/install.sh`](scripts/install.sh).
-
-```sh
-sh ./install.sh --from ./offscript-*.tar.gz
-export PATH="$HOME/.local/bin:$PATH"
-offscript --version
-```
-
-**Once a stable release is available**, you can install without a checkout.
+Install the CLI on Linux or macOS with Apple silicon.
 
 ```sh
 curl -fsSL https://github.com/jeromegn/offscript/releases/latest/download/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 offscript --version
 ```
+
+For an offline install, put `install.sh`, the archive for your platform
+and its matching `.sha256` file in the same directory. From there, run
+`sh ./install.sh --from ./offscript-*.tar.gz`. A source checkout includes
+[the installer](scripts/install.sh) and [build instructions](#build-from-source).
 
 The installer checks the archive's SHA-256 and tests the new binary before
 replacing `~/.local/bin/offscript`. Set `OFFSCRIPT_INSTALL_DIR` to choose a
@@ -115,13 +112,13 @@ for an example that reads command-line arguments.
 
 ### Updating the CLI
 
-For a direct install, `offscript upgrade` installs the latest stable release
-once published. Use `offscript upgrade --version TAG` for a specific release
+For a direct install, `offscript upgrade` installs the latest stable release.
+Use `offscript upgrade --version TAG` for a specific release
 or `offscript upgrade --from ./offscript-VERSION-TARGET.tar.gz` for a local
 archive with its checksum. Set `OFFSCRIPT_VERSION` to pin a release tag for
 installs and upgrades, or `OFFSCRIPT_OFFLINE=1` to require a local archive.
 Upgrades replace the running `offscript` executable, following symlinks.
-If you have a Linux preview that expects a GNU archive, run the new
+If your Linux installation expects a GNU archive, run
 `install.sh` once to switch to the static build. Online updates need curl
 or GNU Wget. For minimal images you can copy just the executable.
 If a package manager installed Offscript, update it through that manager.
@@ -204,7 +201,7 @@ Node.js APIs. For cross-compilation, `--target` selects a platform such as
 `linux-aarch64` and `--runner PATH` provides that platform's matching binary.
 The Linux aliases `linux-x64` and `linux-arm64` select static musl runners.
 Without a target, the executable uses the CLI's own platform and linkage.
-Once releases are published, the CLI can prompt to download a runner.
+The CLI can prompt to download a matching release runner.
 When distributing an executable, include the release licenses and
 `NOTICE` alongside it. See [standalone targets](docs/standalone-targets.md)
 and `offscript help compile` for details.

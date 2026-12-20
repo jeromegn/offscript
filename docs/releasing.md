@@ -110,5 +110,5 @@ offscript -e 'console.log(42)'
 offscript upgrade
 ```
 
-Only then switch `data-channel="preview"` to `data-channel="stable"` in
-[the landing page](../site/index.html) and verify its copyable command.
+Verify the copyable installer command on [the landing page](../site/index.html)
+against the published assets, including the archive checksum for each target.
