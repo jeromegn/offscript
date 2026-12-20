@@ -309,7 +309,9 @@ class RunnerTests(unittest.TestCase):
     def test_html_dda_is_available_only_to_the_structured_executor(self):
         self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'offscript'))
         self.assertIsNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'offscript', structured=True))
-        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA; $262.agent', '', 'offscript', structured=True))
+        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.agent', '', 'offscript'))
+        self.assertIsNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA; $262.agent', '', 'offscript', structured=True))
+        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA; $262.unknown', '', 'offscript', structured=True))
 
     def test_negative_runtime_not_guessed_from_error_message(self):
         e = entry(); e['negative'] = {'phase': 'runtime', 'type': 'TypeError'}
@@ -774,18 +776,21 @@ class PerfGateTests(unittest.TestCase):
         self.assertTrue(row(16.2)[-1])  # quadratic
         self.assertTrue(row(float('inf'))[-1])  # a run failed or timed out
         self.assertAlmostEqual(row(4.4)[3], 0.1)
+        # Each size gets one cold compile followed by two measured runs.
+        samples = [9000, 100, 100, 8000, 1100, 1100, 7000, 4300, 4300]
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(gate, 'compile_program', return_value=(0.0, 0, 0)), \
-             patch.object(gate, 'run_driver', side_effect=[100, 100, 1100, 1100, 4300, 4300]):
+             patch.object(gate, 'compile_program'), \
+             patch.object(gate, 'run_driver', side_effect=samples):
             measured = gate.append_scaling('offscript', Path(directory), '0', 10, 2, {})
         self.assertEqual(measured['scaling'], 4.2)
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(gate, 'compile_program', return_value=(0.0, 0, 0)), \
+             patch.object(gate, 'compile_program'), \
              patch.object(gate, 'run_driver', side_effect=subprocess.TimeoutExpired('offscript', 1)):
             self.assertEqual(gate.append_scaling('offscript', Path(directory), '0', 10, 1, {})['scaling'], float('inf'))
 
     def test_instructions_gate_tightly_and_scores_loosely(self):
-        budgets = {'instructions': 0.03, 'score': 0.15, 'identical_score': 0.15, 'compile': 0.2, 'size': 0.02}
+        budgets = {'instructions': 0.03, 'score': 0.15, 'identical_score': 0.15, 'compile': 0.2, 'size': 0.02,
+                   'faults': 0.05, 'rss': 0.05}
         old = {'instructions': 1000, 'score': 100, 'compile_seconds': 1.0, 'wasm_bytes': 100, 'wasm_sha256': 'a'}
         baseline = {'metrics': {'richards': old}}
         def rows(**changes):
