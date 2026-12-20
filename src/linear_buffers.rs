@@ -727,15 +727,13 @@ fn numeric_index_store(module: &mut WatModule) -> Result<()> {
                local.get $array local.get $i local.get $number call $fs_numbers_store
                if return end
              end
+             local.get $i local.get $array struct.get $Array $length i32.ge_u br_if $miss
              local.get $array struct.get $Array $length_writable i32.const 2 i32.and
              if
-               local.get $i local.get $array struct.get $Array $length i32.lt_u
-               if
-                 local.get $array struct.get $Array $numbers ref.as_non_null
-                 local.get $i array.get $F64Array i64.reinterpret_f64
-                 i64.const 9219994337134247937 i64.ne
-                 if call $fs_assignment_rejected return end
-               end
+               local.get $array struct.get $Array $numbers ref.as_non_null
+               local.get $i array.get $F64Array i64.reinterpret_f64
+               i64.const 9219994337134247937 i64.ne
+               if call $fs_assignment_rejected return end
              end
              local.get $array call $fs_array_box_numbers
            end

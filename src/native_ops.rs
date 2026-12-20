@@ -40,13 +40,15 @@ pub(crate) fn length_entry() -> WatFunction {
         ("$accessor", T::r#ref("$AccessorMethod")),
         ("$flags", T::I32), ("$shift", T::I32),
     ] { f.add_local_exact(name, ty); }
-    f.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
+    crate::lookups::add_array_length_local(&mut f);
+    let array_length = crate::lookups::ARRAY_LENGTH_I32;
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(r#"
       block $not_array
         block $array (result (ref $Array))
           local.get $target br_on_cast $array anyref (ref $Array)
           drop br $not_array
         end
-        struct.get $Array $length f64.convert_i32_s ref.null any return
+        {array_length} f64.convert_i32_u ref.null any return
       end
       block $not_string
         block $string (result (ref $String))
@@ -142,7 +144,7 @@ pub(crate) fn length_entry() -> WatFunction {
         local.get $length f64.convert_i32_s ref.null any return
       end
       local.get $target local.get $name local.get $site return_call $fs_length_split_at
-    "#)));
+    "#))));
     f.add_local_exact("$owner", T::r#ref("$ArrayBufferRecord"));
     f.add_local_exact("$length", T::I32);
     f

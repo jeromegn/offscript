@@ -169,10 +169,11 @@ pub(super) fn length_comparison(out: &mut Vec<W>, id: usize) -> bool {
         return false;
     };
     let n = f64::from_bits(bits);
-    if n != n as i32 as f64 {
+    if n < 0.0 || n != n as i32 as f64 {
         return false;
     }
     let n = n as i32;
+    let array_length = crate::lookups::ARRAY_LENGTH_I32;
     let read = format!("local.get {target} i32.const {key} i32.const {site} call {helper}");
     let original = if reversed {
         format!("{read} global.get {constant}")
@@ -183,7 +184,8 @@ pub(super) fn length_comparison(out: &mut Vec<W>, id: usize) -> bool {
         "block $fs_len_done_{id} (result i32)
           block $fs_len_arr_{id} (result anyref)
             local.get {target} br_on_cast_fail $fs_len_arr_{id} anyref (ref $Array)
-            struct.get $Array $length i32.const {n} i32.eq br $fs_len_done_{id}
+            {array_length} ref.null $Array local.set $fs_length_array
+            i32.const {n} i32.eq br $fs_len_done_{id}
           end
           block $fs_len_str_{id} (param anyref) (result anyref)
             br_on_cast_fail $fs_len_str_{id} anyref (ref $String)

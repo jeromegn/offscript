@@ -7,6 +7,17 @@ use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 pub(crate) const SITE_BYTES: usize = 32;
 
+/// The incoming reference has already passed the array cast. Keep it typed
+/// while combining the dense bound and unallocated tail as a uint32. These
+/// reads must also work in linked units without calling back into the runtime.
+pub(crate) const ARRAY_LENGTH_I32: &str =
+    "local.tee $fs_length_array struct.get $Array $length
+     local.get $fs_length_array struct.get $Array $sparse_tail i32.add";
+
+pub(crate) fn add_array_length_local(function: &mut tarnik_ast::WatFunction) {
+    function.add_local_exact("$fs_length_array", WasmType::ref_null("$Array"));
+}
+
 use tarnik_ast::{Global, WasmType, WatInstruction as W, WatModule, cursor::InstructionsCursor};
 
 /// Reuse the existing offset/length table for reverse lookup. Sorting is stable:
@@ -795,13 +806,14 @@ fn length_split_entry(name: &str, typed: &str) -> tarnik_ast::WatFunction {
     f.add_local_exact("$object", WasmType::r#ref("$Object"));
     f.add_local_exact("$shape", WasmType::r#ref("$PropertyShape"));
     f.add_local_exact("$args", WasmType::r#ref("$ArgumentsObject"));
+    add_array_length_local(&mut f);
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $other
            (block $array_case (result (ref $Array))
              local.get $target
              br_on_cast $array_case anyref (ref $Array)
              drop br $other)
-           struct.get $Array $length f64.convert_i32_s ref.null any return)
+           {ARRAY_LENGTH_I32} f64.convert_i32_u ref.null any return)
          (block $not_string
            (block $string_case (result (ref $String))
              local.get $target
@@ -1018,12 +1030,13 @@ fn local_length_entry(name: &str, fallback: &str, split: bool) -> tarnik_ast::Wa
         f.add_result(WasmType::Anyref);
     }
     let finish = if split { "ref.null any return" } else { "struct.new $Number return" };
+    add_array_length_local(&mut f);
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $other
            (block $array_case (result (ref $Array))
              local.get $target br_on_cast $array_case anyref (ref $Array)
              drop br $other)
-           struct.get $Array $length f64.convert_i32_s {finish})
+           {ARRAY_LENGTH_I32} f64.convert_i32_u {finish})
          (block $not_string
            (block $string_case (result (ref $String))
              local.get $target br_on_cast $string_case anyref (ref $String)

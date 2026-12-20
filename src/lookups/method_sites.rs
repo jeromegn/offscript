@@ -300,7 +300,7 @@ fn other_entry(length: Option<i32>) -> WatFunction {
            local.set $holder {slot})",
         dictionary = own_dictionary("i32.load"), slot = data_slot(),
         string_length = length_case("local.get $target return_call $fs_primitive_string_length"),
-        array_length = length_case("local.get $array struct.get $Array $length f64.convert_i32_s return_call $new_number"),
+        array_length = length_case("local.get $array struct.get $Array $length local.get $array struct.get $Array $sparse_tail i32.add f64.convert_i32_u return_call $new_number"),
         array_dictionary = own_dictionary("i32.load16_u offset=28"),
     ))));
     for op in tail("$fs_read_named_property_miss") {

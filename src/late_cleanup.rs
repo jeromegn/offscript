@@ -1647,6 +1647,7 @@ fn cleanup(
                 stats.inline_guards += predicate_regions::guard_objects(function, &globals);
             }
             if !linked { crate::string_fusion::specialize(&mut function.body.borrow_mut()); }
+            let length_sites = guard_budget.length_sites;
             let (used_tmp, used_lit, used_bool, guards) = {
                 let operands = Operands {
                     function_params: &function.params,
@@ -1680,6 +1681,9 @@ fn cleanup(
                 ctx.rewrite(&mut function.body.borrow_mut(), false);
                 (ctx.used_tmp, ctx.used_lit, ctx.used_bool, ctx.count)
             };
+            if guard_budget.length_sites != length_sites {
+                crate::lookups::add_array_length_local(function);
+            }
             if used_bool {
                 function.add_local_exact(GUARD_BOOL, WasmType::I32);
             }

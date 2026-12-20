@@ -3685,11 +3685,13 @@ fn build_local_length_function(name: &str, fallback: &str, split: bool) -> WatFu
         f.add_result(T::Anyref);
         "struct.new $Number return"
     };
+    crate::lookups::add_array_length_local(&mut f);
+    let array_length = crate::lookups::ARRAY_LENGTH_I32;
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $not_array
            (block $arr (result (ref $Array))
              local.get $target br_on_cast $arr anyref (ref $Array) drop br $not_array)
-           struct.get $Array $length f64.convert_i32_s {finish})
+           {array_length} f64.convert_i32_u {finish})
          (block $not_str
            (block $s (result (ref $String))
              local.get $target br_on_cast $s anyref (ref $String) drop br $not_str)
