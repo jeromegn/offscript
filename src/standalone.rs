@@ -173,16 +173,23 @@ pub fn bundle_start(bytes: &[u8]) -> Option<u64> {
 pub enum StandaloneTarget {
     /// This executable's own target triple, with a CPU preset.
     Host(crate::PrecompileTarget),
-    /// A supported release triple, at its conservative CPU baseline.
+    /// An explicit runner triple, at its conservative CPU baseline.
     Triple(&'static str),
 }
 
-/// The release targets standalone executables can be built for.
-pub const TRIPLES: [&str; 3] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"];
+const LINUX_X64: &str = "x86_64-unknown-linux-musl";
+const LINUX_ARM64: &str = "aarch64-unknown-linux-musl";
+const MACOS_ARM64: &str = "aarch64-apple-darwin";
+const GNU_X64: &str = "x86_64-unknown-linux-gnu";
+const GNU_ARM64: &str = "aarch64-unknown-linux-gnu";
+
+/// The targets for which GitHub Releases provides standalone runners.
+pub const TRIPLES: [&str; 3] = [LINUX_X64, LINUX_ARM64, MACOS_ARM64];
 
 impl StandaloneTarget {
     /// `baseline`, `x86-64-v2`, `x86-64-v3`, `native`, a triple of
     /// [`TRIPLES`], or an alias (`linux-x64`, `linux-arm64`, `macos-arm64`, ...).
+    /// Exact GNU triples are still available with matching local runners.
     pub fn parse(name: &str) -> Result<Self> {
         use crate::PrecompileTarget as Cpu;
         Ok(match name {
@@ -190,13 +197,15 @@ impl StandaloneTarget {
             "x86-64-v2" => Self::Host(Cpu::X86_64V2),
             "x86-64-v3" => Self::Host(Cpu::X86_64V3),
             "native" => Self::Host(Cpu::Native),
-            "x86_64-unknown-linux-gnu" | "linux-x86_64" | "linux-x64" => Self::Triple(TRIPLES[0]),
-            "aarch64-unknown-linux-gnu" | "linux-aarch64" | "linux-arm64" => Self::Triple(TRIPLES[1]),
-            "aarch64-apple-darwin" | "macos-aarch64" | "macos-arm64" | "darwin-arm64" => Self::Triple(TRIPLES[2]),
+            LINUX_X64 | "linux-x86_64" | "linux-x64" => Self::Triple(LINUX_X64),
+            LINUX_ARM64 | "linux-aarch64" | "linux-arm64" => Self::Triple(LINUX_ARM64),
+            MACOS_ARM64 | "macos-aarch64" | "macos-arm64" | "darwin-arm64" => Self::Triple(MACOS_ARM64),
+            GNU_X64 => Self::Triple(GNU_X64),
+            GNU_ARM64 => Self::Triple(GNU_ARM64),
             _ => bail!(
                 "unknown --target {name}; expected baseline, x86-64-v2, x86-64-v3, native, \
-                 x86_64-unknown-linux-gnu (linux-x64), aarch64-unknown-linux-gnu (linux-arm64) \
-                 or aarch64-apple-darwin (macos-arm64)"
+                 {LINUX_X64} (linux-x64), {LINUX_ARM64} (linux-arm64) or {MACOS_ARM64} (macos-arm64). \
+                 Use {GNU_X64} or {GNU_ARM64} with a local GNU runner"
             ),
         })
     }
@@ -208,7 +217,8 @@ impl StandaloneTarget {
         }
     }
 
-    /// Whether this executable can serve as the runner.
+    /// Whether this executable can serve as the runner. A GNU executable
+    /// cannot provide the static runner promised by a Linux release alias.
     pub fn is_host(&self) -> bool {
         self.triple() == env!("OFFSCRIPT_HOST_TRIPLE")
     }
@@ -287,7 +297,56 @@ pub fn runner_bytes_with_approval(target: &StandaloneTarget, runner: Option<&Pat
         None if target.is_host() => std::env::current_exe().context("locating this executable")?,
         None => cross_runner(target.triple(), approve_download)?,
     };
-    std::fs::read(&path).with_context(|| format!("reading runner {}", path.display()))
+    let bytes = std::fs::read(&path).with_context(|| format!("reading runner {}", path.display()))?;
+    if let StandaloneTarget::Triple(LINUX_X64 | LINUX_ARM64) = *target {
+        let machine = if target.triple() == LINUX_X64 { 62 } else { 183 }; // EM_X86_64 or EM_AARCH64
+        ensure!(
+            static_linux_runner(&bytes, machine),
+            "expected a static {} executable at {}. Use --runner with the matching release binary",
+            target.triple(), path.display()
+        );
+    }
+    Ok(bytes)
+}
+
+// Check supplied runners without executing them. A static PIE can contain
+// PT_DYNAMIC for relocations. It must have neither PT_INTERP nor DT_NEEDED.
+fn static_linux_runner(bytes: &[u8], machine: u16) -> bool {
+    const PH_SIZE: usize = 56;
+    let Some(header) = bytes.get(..64) else { return false };
+    let half = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
+    let offset = |part: &[u8], at: usize| u64::from_le_bytes(part[at..at + 8].try_into().unwrap());
+    if !header.starts_with(b"\x7fELF\x02\x01") // ELF64, little endian
+        || !matches!(half(16), 2 | 3) // ET_EXEC or ET_DYN
+        || half(18) != machine
+        || usize::from(half(54)) != PH_SIZE
+    {
+        return false;
+    }
+    let region = |start: u64, len: u64| -> Option<&[u8]> {
+        bytes.get(usize::try_from(start).ok()?..)?.get(..usize::try_from(len).ok()?)
+    };
+    let Some(headers) = region(offset(header, 32), u64::from(half(56)) * PH_SIZE as u64) else { return false };
+    let mut loadable = false;
+    let mut has_dynamic = false;
+    for ph in headers.chunks_exact(PH_SIZE) {
+        match u32::from_le_bytes(ph[..4].try_into().unwrap()) {
+            1 => loadable = true, // PT_LOAD
+            2 => { // PT_DYNAMIC
+                if has_dynamic { return false; }
+                has_dynamic = true;
+                let Some(dynamic) = region(offset(ph, 8), offset(ph, 32)) else { return false };
+                if !dynamic.len().is_multiple_of(16)
+                    || dynamic.chunks_exact(16).any(|entry| offset(entry, 0) == 1)
+                {
+                    return false;
+                }
+            }
+            3 => return false, // PT_INTERP
+            _ => {}
+        }
+    }
+    loadable
 }
 
 fn cache_root() -> Option<PathBuf> {
@@ -316,6 +375,9 @@ fn cross_runner(triple: &str, approve_download: bool) -> Result<PathBuf> {
         "pass --runner /path/to/offscript-{triple} (an Offscript {version} executable for {triple}), \
          or place it at $OFFSCRIPT_RUNNER_DIR/offscript-{triple}"
     );
+    if !TRIPLES.contains(&triple) {
+        bail!("no release runner for {triple}. Use linux-x64 or linux-arm64 for static Linux output, or {help}");
+    }
     if std::env::var("OFFSCRIPT_OFFLINE").as_deref() == Ok("1") {
         bail!("no runner for {triple} (OFFSCRIPT_OFFLINE=1); {help}");
     }
@@ -382,7 +444,11 @@ fn download_runner(triple: &str, directory: &Path) -> Result<PathBuf> {
         }
         let expected = std::fs::read_to_string(&checksum)?;
         let expected = expected.split_whitespace().next().context("empty checksum file")?;
-        let actual = format!("{:x}", Sha256::digest(std::fs::read(&archive)?));
+        // Stream the archive so downloading a runner doesn't add its whole
+        // compressed size to the resident compiler and native code.
+        let mut hash = Sha256::new();
+        std::io::copy(&mut File::open(&archive)?, &mut hash)?;
+        let actual = format!("{:x}", hash.finalize());
         ensure!(expected.eq_ignore_ascii_case(&actual), "checksum mismatch for {url}");
         let status = std::process::Command::new("tar")
             .arg("-xzf")
@@ -1198,8 +1264,9 @@ mod tests {
 
     #[test]
     fn runner_download_asks_first_and_refuses_without_a_terminal() {
-        let triple = "aarch64-unknown-linux-gnu";
+        let triple = LINUX_ARM64;
         let (_, url) = runner_url(triple);
+        assert!(url.ends_with("-aarch64-unknown-linux-musl.tar.gz"));
         let mut prompt = Vec::new();
         let error = confirm_download(triple, false, &mut &b"y\n"[..], &mut prompt).unwrap_err().to_string();
         assert!(error.contains("non-interactive") && error.contains("--yes") && error.contains(&url), "{error}");
@@ -1454,25 +1521,72 @@ mod tests {
     }
 
     #[test]
+    fn standalone_runner_aliases_select_the_exact_abi() {
+        for (name, triple) in [
+            ("linux-x64", LINUX_X64), ("linux-x86_64", LINUX_X64),
+            ("linux-arm64", LINUX_ARM64), ("linux-aarch64", LINUX_ARM64),
+            ("macos-arm64", MACOS_ARM64), ("macos-aarch64", MACOS_ARM64),
+            ("darwin-arm64", MACOS_ARM64), (GNU_X64, GNU_X64), (GNU_ARM64, GNU_ARM64),
+        ] {
+            let target = StandaloneTarget::parse(name).unwrap();
+            assert_eq!(target.triple(), triple);
+            assert_eq!(target.is_host(), env!("OFFSCRIPT_HOST_TRIPLE") == triple);
+        }
+        for triple in TRIPLES {
+            assert_eq!(StandaloneTarget::parse(triple).unwrap().triple(), triple);
+        }
+        assert!(!TRIPLES.contains(&GNU_X64) && !TRIPLES.contains(&GNU_ARM64));
+    }
+
+    #[test]
+    fn static_linux_runner_allows_pie_relocations_and_rejects_dependencies() {
+        let mut elf = [0u8; 64 + 2 * 56 + 32];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf[16] = 3; // ET_DYN
+        elf[18] = 62; // EM_X86_64
+        elf[32] = 64;
+        elf[54] = 56;
+        elf[56] = 2;
+        elf[64] = 1; // PT_LOAD
+        elf[120] = 2; // PT_DYNAMIC
+        elf[128] = 176;
+        elf[152] = 32;
+        elf[176] = 7; // DT_RELA
+        assert!(static_linux_runner(&elf, 62));
+        assert!(!static_linux_runner(&elf, 183));
+        assert!(!static_linux_runner(&elf[..elf.len() - 1], 62));
+        elf[176] = 1; // DT_NEEDED
+        assert!(!static_linux_runner(&elf, 62));
+        elf[120] = 3; // PT_INTERP
+        assert!(!static_linux_runner(&elf, 62));
+        elf[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(!static_linux_runner(&elf, 62));
+    }
+
+    #[test]
     fn standalone_targets_precompile_for_every_release_triple() {
         let wasm = module();
-        for (name, machine) in [("linux-x64", 62u16), ("linux-arm64", 183), ("macos-arm64", 183)] {
+        for (name, machine, os) in [
+            ("linux-x64", 62u16, "linux"), ("linux-arm64", 183, "linux"), ("macos-arm64", 183, "macos"),
+        ] {
             let target = StandaloneTarget::parse(name).unwrap();
             for runtime in [Runtime::Script, Runtime::Http] {
                 let cwasm = precompile(&wasm, runtime, &target).unwrap();
                 assert_eq!(&cwasm[..4], b"\x7fELF", "{name}");
                 assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), machine, "{name}");
-                // Native code for this machine loads into the runtime engine.
+                // Wasmtime native code checks the CPU and OS. Only the runner
+                // executable needs the matching libc ABI.
                 let engine = Engine::new(&runtime_config(runtime)).unwrap();
                 let loaded = unsafe { Module::deserialize(&engine, &cwasm) };
-                assert_eq!(loaded.is_ok(), target.is_host(), "{name} {runtime:?}");
+                let arch = if machine == 62 { "x86_64" } else { "aarch64" };
+                let compatible = arch == std::env::consts::ARCH && os == std::env::consts::OS;
+                assert_eq!(loaded.is_ok(), compatible, "{name} {runtime:?}");
             }
         }
-        for name in ["baseline", "native", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "macos-aarch64", "darwin-arm64", "linux-aarch64", "linux-x86_64"] {
-            StandaloneTarget::parse(name).unwrap();
+        for name in ["baseline", "native"] {
+            assert!(StandaloneTarget::parse(name).unwrap().is_host());
         }
         assert!(StandaloneTarget::parse("riscv64").is_err());
-        assert!(StandaloneTarget::Host(crate::PrecompileTarget::Baseline).is_host());
         // A script's native code does not load into the HTTP engine.
         let cwasm = precompile(&wasm, Runtime::Script, &StandaloneTarget::Host(crate::PrecompileTarget::Native)).unwrap();
         let http = Engine::new(&runtime_config(Runtime::Http)).unwrap();

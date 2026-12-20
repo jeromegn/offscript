@@ -1811,6 +1811,16 @@ fn compile_standalone_modules_typescript_node_compat_and_sources() {
     }
 }
 
+// Always exercise an actual cross-target compile, including on ARM Linux
+// and Apple Silicon hosts where the CLI itself is already a native runner.
+fn other_linux_target() -> (&'static str, &'static str, u16) {
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        ("linux-x64", "x86_64-unknown-linux-musl", 62)
+    } else {
+        ("linux-arm64", "aarch64-unknown-linux-musl", 183)
+    }
+}
+
 #[test]
 fn compile_standalone_options_targets_and_errors() {
     let dir = Directory::new();
@@ -1837,15 +1847,16 @@ fn compile_standalone_options_targets_and_errors() {
         assert_eq!(success(tool.run(target, &[], &[])), "app\n");
     }
     // Another target needs its runner; offline, the error says how to supply one.
+    let (alias, triple, machine) = other_linux_target();
     let offline = Command::new(env!("CARGO_BIN_EXE_offscript"))
         .current_dir(&dir.0)
         .env("OFFSCRIPT_CACHE_DIR", &tool.cache)
         .env("OFFSCRIPT_OFFLINE", "1")
         .env_remove("OFFSCRIPT_RUNNER_DIR")
-        .args(["compile", "--standalone", "app.js", "--target", "macos-arm64"])
+        .args(["compile", "--standalone", "app.js", "--target", alias])
         .output()
         .unwrap();
-    assert!(failure(offline).contains("--runner /path/to/offscript-aarch64-apple-darwin"));
+    assert!(failure(offline).contains(&format!("--runner /path/to/offscript-{triple}")));
     // On macOS compile signs the executable it writes.
     #[cfg(target_os = "macos")]
     assert!(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(dir.0.join("native")).status().unwrap().success());
@@ -1866,22 +1877,32 @@ fn compile_standalone_options_targets_and_errors() {
         assert_eq!(meta["target_triple"], "aarch64-apple-darwin");
         assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), 183, "EM_AARCH64");
     }
-    // The same through $OFFSCRIPT_RUNNER_DIR, for Linux on ARM.
-    fs::create_dir(dir.0.join("runners")).unwrap();
-    fs::write(dir.0.join("runners/offscript-aarch64-unknown-linux-gnu"), b"\x7fELF arm64 runner").unwrap();
+    // A static ELF64 header with one PT_LOAD entry, supplied offline.
+    let mut runner = [0u8; 64 + 56];
+    runner[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    runner[16] = 2;
+    runner[18..20].copy_from_slice(&machine.to_le_bytes());
+    runner[32] = 64;
+    runner[54] = 56;
+    runner[56] = 1;
+    runner[64] = 1;
+    let runners = dir.0.join("runners");
+    fs::create_dir(&runners).unwrap();
+    fs::write(runners.join(format!("offscript-{triple}")), runner).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
         .current_dir(&dir.0)
         .env("OFFSCRIPT_CACHE_DIR", &tool.cache)
-        .env("OFFSCRIPT_RUNNER_DIR", dir.0.join("runners"))
-        .args(["compile", "--standalone", "app.js", "--target", "linux-arm64", "-o", "app-arm64"])
+        .env("OFFSCRIPT_RUNNER_DIR", &runners)
+        .env("OFFSCRIPT_OFFLINE", "1")
+        .args(["compile", "--standalone", "app.js", "--target", alias, "-o", "app-linux"])
         .output()
         .unwrap();
     success(output);
-    let bytes = fs::read(dir.0.join("app-arm64")).unwrap();
-    assert!(bytes.starts_with(b"\x7fELF arm64 runner"));
+    let bytes = fs::read(dir.0.join("app-linux")).unwrap();
+    assert!(bytes.starts_with(&runner));
     let (meta, cwasm, _) = standalone_parts(&bytes);
-    assert_eq!(meta["target_triple"], "aarch64-unknown-linux-gnu");
-    assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), 183, "EM_AARCH64");
+    assert_eq!(meta["target_triple"], triple);
+    assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), machine);
 }
 
 fn success_stderr(output: Output) -> String {
@@ -1937,6 +1958,7 @@ fn help_lists_only_user_commands_and_flags() {
     assert!(run.contains("background") && run.contains("--node") && !run.contains("--target"));
     let compile = success(dir.call(&["compile", "-h"]));
     assert!(compile.contains("--wasm") && compile.contains("--yes") && !compile.contains("--fuel"));
+    assert!(compile.contains("static musl") && compile.contains("linux-arm64"));
     let help = format!("{help}{run}{compile}");
     for hidden in [
         "bowser", "Bowser", "precompile", "compare", "test262", "--node-compat", "portable", "--inline", "--lazy",
@@ -2089,8 +2111,14 @@ fn compile_defaults_to_an_executable_and_writes_wasm_on_request() {
 fn cross_target_runner_is_not_downloaded_without_a_terminal_or_yes() {
     let dir = Directory::new();
     fs::write(dir.0.join("app.js"), "console.log('app');\n").unwrap();
-    let target = if cfg!(all(target_os = "linux", target_arch = "aarch64")) { "linux-x64" } else { "linux-arm64" };
-    let triple = if target == "linux-x64" { "x86_64-unknown-linux-gnu" } else { "aarch64-unknown-linux-gnu" };
+    let (target, triple, _) = other_linux_target();
+    // A cached GNU binary is a valid local runner for the exact GNU triple,
+    // but must never be reused for a static Linux alias.
+    let gnu = triple.replace("-musl", "-gnu");
+    let cache = dir.0.join("cache");
+    let cached = cache.join("runners").join(format!("v{}-{gnu}", env!("CARGO_PKG_VERSION")));
+    fs::create_dir_all(&cached).unwrap();
+    fs::write(cached.join("offscript"), b"\x7fELF gnu runner").unwrap();
     // PATH has no curl, so a download attempt could not succeed either.
     let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
         .current_dir(&dir.0)
@@ -2104,9 +2132,24 @@ fn cross_target_runner_is_not_downloaded_without_a_terminal_or_yes() {
         .unwrap();
     let stderr = failure(output);
     assert!(stderr.contains(&format!("no cached runner for {triple} in non-interactive mode")), "{stderr}");
-    assert!(stderr.contains("--yes") && stderr.contains("https://github.com/"), "{stderr}");
+    assert!(stderr.contains("--yes") && stderr.contains(&format!("-{triple}.tar.gz")), "{stderr}");
     assert!(!stderr.contains("Downloading"), "{stderr}");
     assert!(!dir.0.join("app-cross").exists());
+
+    let compile_gnu = || Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_CACHE_DIR", &cache)
+        .env("PATH", dir.0.join("no-tools"))
+        .env_remove("OFFSCRIPT_RUNNER_DIR")
+        .env_remove("OFFSCRIPT_OFFLINE")
+        .args(["compile", "app.js", "--target", &gnu, "--yes", "-o", "app-gnu"])
+        .output().unwrap();
+    success(compile_gnu());
+    assert_eq!(standalone_parts(&fs::read(dir.0.join("app-gnu")).unwrap()).0["target_triple"], gnu);
+    fs::remove_file(cached.join("offscript")).unwrap();
+    let stderr = failure(compile_gnu());
+    assert!(stderr.contains("no release runner") && stderr.contains("--runner"), "{stderr}");
+    assert!(!stderr.contains("Downloading"), "{stderr}");
 }
 
 #[test]
