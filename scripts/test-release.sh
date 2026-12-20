@@ -9,6 +9,7 @@ if [[ $# != 1 ]]; then
 fi
 archive=$1
 [[ $archive = /* ]] || archive="$PWD/$archive"
+scripts=$(cd "$(dirname "$0")" && pwd)
 smoke="$(mktemp -d)"
 server_pid=
 cleanup() {
@@ -34,29 +35,31 @@ if [[ -n ${OFFSCRIPT_BUILD_REVISION:-} ]]; then
     }
 fi
 
-if [[ $(uname -s) == Linux && -n ${OFFSCRIPT_MAX_GLIBC:-} ]]; then
-    # Check the actual archive, including native dependencies linked in by
-    # crates. Turning off DT_RELR alone cannot limit libc symbol versions.
-    newest=$(readelf -VW "$bin" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -1)
-    echo "Highest glibc symbol version: $newest"
-    if ! printf '%s\n' "${newest#GLIBC_}" "$OFFSCRIPT_MAX_GLIBC" | sort -VC; then
-        echo "Linux release requires a newer glibc than $OFFSCRIPT_MAX_GLIBC" >&2
+# Check the installed bytes, including all native dependencies. A static
+# PIE still has a dynamic section, but needs no loader or shared libraries.
+check_static_linux() {
+    LC_ALL=C readelf -lW "$1" > headers.txt
+    LC_ALL=C readelf -dW "$1" > dynamic.txt
+    if grep -E '^[[:space:]]*INTERP[[:space:]]' headers.txt ||
+       grep -E '\((NEEDED|RELR|RPATH|RUNPATH)\)' dynamic.txt; then
+        echo "Expected static Linux executable without packed relocations: $1" >&2
         exit 1
     fi
-    case $(uname -m) in
-        x86_64) loader=/lib64/ld-linux-x86-64.so.2 ;;
-        aarch64) loader=/lib/ld-linux-aarch64.so.1 ;;
-        *) echo 'Unsupported Linux release target' >&2; exit 1 ;;
-    esac
-    LC_ALL=C readelf -lW "$bin" > headers.txt
-    grep -Fq "Requesting program interpreter: $loader]" headers.txt || {
-        echo "Expected the system loader at $loader" >&2
+}
+if [[ $(uname -s) == Linux ]]; then
+    triple="$(uname -m)-unknown-linux-musl"
+    [[ $archive == *-"$triple".tar.gz && $version == *"; $triple;"* ]] || {
+        echo "Expected a $triple release archive and executable" >&2
         exit 1
     }
-    readelf -dW "$bin" > dynamic.txt
-    if grep -E '\((RELR|RPATH|RUNPATH)\)' dynamic.txt; then
-        echo 'Unexpected packed relocations or embedded library search path' >&2
-        exit 1
+    check_static_linux "$bin"
+    case $(uname -m) in
+        x86_64) alias_target=linux-x64 ;;
+        aarch64) alias_target=linux-arm64 ;;
+        *) echo 'Unsupported Linux release target' >&2; exit 1 ;;
+    esac
+    if [[ ${OFFSCRIPT_TEST_CONTAINERS:-0} == 1 ]]; then
+        "$scripts/test-release-linux.sh" "$archive"
     fi
 fi
 
@@ -98,7 +101,14 @@ echo 'console.log(process.argv.slice(2).join(","));' > args.js
 # Check both standalone entry points after removing their original sources.
 echo 'console.log("hello from js", 1 + 2)' > hello.js
 for lang in js ts; do
-    "$bin" compile --standalone "hello.$lang" -o "./hello-$lang"
+    if [[ $lang == ts && -n ${alias_target:-} ]]; then
+        "$bin" compile --standalone "hello.$lang" --target "$alias_target" -o "./hello-$lang"
+    else
+        "$bin" compile --standalone "hello.$lang" -o "./hello-$lang"
+    fi
+    if [[ $(uname -s) == Linux ]]; then
+        check_static_linux "./hello-$lang"
+    fi
     rm "hello.$lang"
 done
 [[ $(./hello-js) == 'hello from js 3' ]]

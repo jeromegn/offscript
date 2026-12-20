@@ -121,6 +121,9 @@ or `offscript upgrade --from ./offscript-VERSION-TARGET.tar.gz` for a local
 archive with its checksum. Set `OFFSCRIPT_VERSION` to pin a release tag for
 installs and upgrades, or `OFFSCRIPT_OFFLINE=1` to require a local archive.
 Upgrades replace the running `offscript` executable, following symlinks.
+If you have a Linux preview that expects a GNU archive, run the new
+`install.sh` once to switch to the static build. Online updates need curl
+or GNU Wget. For minimal images you can copy just the executable.
 If a package manager installed Offscript, update it through that manager.
 
 ### Help and diagnostics
@@ -132,17 +135,24 @@ errors, including Wasm backtraces when available.
 
 ## Platform support
 
-The release workflow targets these platforms. Check the assets for a
-specific release before installing. Local development builds may require
-newer system libraries.
+Each Linux release uses a single statically linked executable per
+architecture. The same binary runs on Alpine and glibc distributions such
+as Ubuntu. It includes musl, so a minimal container can run it without
+installing a C library. Choose the archive that matches your CPU.
 
 | Platform | Release target |
 | --- | --- |
-| Linux x86-64 | glibc 2.35 or later, embedded runtime built for x86-64-v2 |
-| Linux ARM64 | glibc 2.35 or later |
-| macOS | Apple Silicon |
+| Linux x86-64 | `x86_64-unknown-linux-musl`, embedded runtime built for x86-64-v2 |
+| Linux ARM64 | `aarch64-unknown-linux-musl` |
+| macOS on Apple Silicon | `aarch64-apple-darwin` |
 
-There are no Windows, Alpine/musl or Intel Mac release archives.
+For HTTPS on Linux, Offscript uses the system CA store or an explicitly
+configured one. In minimal images without either, it uses bundled Mozilla
+roots. See [outbound HTTPS](docs/security.md#outbound-https-on-linux) for
+private CAs and updates. Containers still need the appropriate network
+and DNS configuration for outbound requests.
+
+There are no Windows or Intel Mac release archives.
 `WebAssembly.Suspending` and `WebAssembly.promising` (JSPI) are enabled on
 x86-64 Unix. ARM64 provides the WebAssembly JS API without JSPI stack switching.
 
@@ -192,8 +202,12 @@ An executable includes Wasmtime, native code for the program and a compressed
 fallback. Use `offscript compile --node cli.ts -o ./my-cli` for a script with
 Node.js APIs. For cross-compilation, `--target` selects a platform such as
 `linux-aarch64` and `--runner PATH` provides that platform's matching binary.
+The Linux aliases `linux-x64` and `linux-arm64` select static musl runners.
+Without a target, the executable uses the CLI's own platform and linkage.
 Once releases are published, the CLI can prompt to download a runner.
-See `offscript help compile` for supported targets and CPU options.
+When distributing an executable, include the release licenses and
+`NOTICE` alongside it. See [standalone targets](docs/standalone-targets.md)
+and `offscript help compile` for details.
 
 ### Compile to WebAssembly
 
@@ -257,8 +271,10 @@ to the host. See [CLI and library permissions](docs/security.md#library-host-vs-
 ## Build from source
 
 Use the pinned Rust 1.99.0 toolchain. Cargo fetches the exact Wasmtime
-fork revision. Run the build script from the Offscript checkout and add
-the output directory to your path.
+fork revision. On x86-64 and ARM64 Linux, the release script defaults to
+static musl. Install the [build prerequisites](docs/releasing.md), including
+the matching Rust musl target. To build for your local Rust host instead,
+set `OFFSCRIPT_RELEASE_TARGET=host`. Run the following in the checkout.
 
 ```sh
 ./scripts/build-release.sh
