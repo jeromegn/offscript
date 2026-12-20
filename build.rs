@@ -160,11 +160,11 @@ fn main() {
     {
         return;
     }
-    // Pack the many relative relocations in shipped optimized executables.
-    // This requires a DT_RELR-capable deployment loader (glibc 2.36+); older
-    // deployments can opt out with OFFSCRIPT_ELF_RELR=0. Like the placement
-    // script, this affects package targets, not downstream embedding links.
-    if env::var("OFFSCRIPT_ELF_RELR").as_deref() != Ok("0") {
+    // Only GNU builds use the glibc 2.36+ loader's packed relocations.
+    // Static musl PIE startup processes ordinary relocations itself.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+        && env::var("OFFSCRIPT_ELF_RELR").as_deref() != Ok("0")
+    {
         println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
     }
     if env::var("OFFSCRIPT_HOST_STARTUP_LAYOUT").as_deref() == Ok("0") {

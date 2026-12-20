@@ -23,14 +23,15 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-musl
           - os: macos-15
             target: aarch64-apple-darwin
     env:
       OFFSCRIPT_BUILD_REVISION: ${{ github.sha }}
       OFFSCRIPT_PRECOMPILE_TARGET: baseline
+      OFFSCRIPT_RELEASE_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,34 +55,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.99.0 --profile minimal --no-self-update
+          rustup toolchain install 1.99.0 --profile minimal --no-self-update --target "$OFFSCRIPT_RELEASE_TARGET"
           rustup default 1.99.0
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          test "$host" = "${{ matrix.target }}" || { echo "runner host $host is not ${{ matrix.target }}" >&2; exit 1; }
-      - name: Build and run on glibc 2.35
+          rustc -vV
+      - name: Build static Linux CLI
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          # Use the native host toolchain in a pinned multi-arch Jammy user
-          # space. Only target/ is writable. No runner credentials or cache.
-          mkdir -p target/home
-          docker run -i --rm -w /work \
-            -v "$PWD:/work:ro" -v "$PWD/target:/work/target" \
-            -v "$(rustc --print sysroot):/opt/rust:ro" \
-            -e BUILDER_UID="$(id -u)" -e BUILDER_GID="$(id -g)" \
-            -e CARGO_INCREMENTAL -e CARGO_TERM_COLOR -e OFFSCRIPT_BUILD_REVISION \
-            -e OFFSCRIPT_ELF_RELR=0 -e OFFSCRIPT_PRECOMPILE_TARGET \
-            ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
-            bash -euo pipefail <<'BUILD'
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
-            build-essential ca-certificates cmake git pkg-config python3
-          export HOME=/work/target/home PATH="/opt/rust/bin:$PATH"
-          as_builder=(setpriv --reuid "$BUILDER_UID" --regid "$BUILDER_GID" --clear-groups)
-          "${as_builder[@]}" scripts/build-release.sh
-          "${as_builder[@]}" target/release/offscript -e 'console.log(40+2)' | grep -qx 42
-          BUILD
+          sudo apt-get update -qq
+          sudo apt-get install -qy --no-install-recommends musl-tools linux-libc-dev
+          ./scripts/build-release.sh
       - name: Build on Apple Silicon
         if: runner.os == 'macOS'
         shell: bash
@@ -96,7 +80,7 @@ jobs:
           set -euo pipefail
           mkdir -p "dist/$NAME"
           install -m 0755 target/release/offscript "dist/$NAME/offscript"
-          cp README.md LICENSE-MIT LICENSE-APACHE NOTICE "dist/$NAME/"
+          cp README.md LICENSE-MIT LICENSE-APACHE LICENSE-musl NOTICE "dist/$NAME/"
           cp scripts/install.sh dist/
           cd dist
           tar -czf "$NAME.tar.gz" "$NAME"
@@ -109,7 +93,7 @@ jobs:
       - name: Install, upgrade and test the archived CLI on the native runner
         shell: bash
         env:
-          OFFSCRIPT_MAX_GLIBC: '2.35'
+          OFFSCRIPT_TEST_CONTAINERS: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: ./scripts/test-release.sh "dist/${{ steps.package.outputs.name }}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -144,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir dist
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin; do
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
             name="offscript-$TAG-$target"
             dir="artifacts/$name"
             (cd "$dir" && sha256sum -c "$name.tar.gz.sha256")

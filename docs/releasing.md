@@ -5,6 +5,34 @@ CLI. Its two-stage build embeds matching script, Node compatibility and HTTP
 runtimes. Applications, the VM guest and the optional Ring module have separate
 deployment requirements.
 
+## Build prerequisites
+
+Use the pinned Rust 1.99.0 toolchain on the architecture you plan to ship.
+The build runs its bootstrap executable locally. Both stages target the
+same platform so the embedded code matches the final CLI.
+
+On x86-64 or ARM64 Ubuntu, install the [musl tools](https://packages.ubuntu.com/noble/musl-tools)
+and the corresponding Rust standard library, then run the release script.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential cmake git linux-libc-dev musl-tools pkg-config python3
+rustup target add --toolchain 1.99.0 "$(uname -m)-unknown-linux-musl"
+./scripts/build-release.sh
+./target/release/offscript --version
+```
+
+Rust provides the static musl runtime. The build uses `musl-gcc` for C
+dependencies on GNU/Linux. To supply your own compiler and sysroot, set
+`CC_x86_64_unknown_linux_musl` or `CC_aarch64_unknown_linux_musl`. Include
+the kernel headers needed by AWS-LC, including `linux/random.h`. To build
+for the local Rust host for development, run
+`OFFSCRIPT_RELEASE_TARGET=host ./scripts/build-release.sh`.
+
+On Apple Silicon, install the Xcode command line tools and use
+`MACOSX_DEPLOYMENT_TARGET=11.0 ./scripts/build-release.sh`.
+All builds place the two-stage executable at `target/release/offscript`.
+
 ## Rehearse a release
 
 1. Choose the commit to test. Check that its pinned Git dependencies resolve
@@ -21,10 +49,12 @@ deployment requirements.
 
 ```sh
 export OFFSCRIPT_BUILD_REVISION="$(git rev-parse HEAD)"
-OFFSCRIPT_MAX_GLIBC=2.35 ./scripts/test-release.sh ./dist/offscript-dev-*-x86_64-unknown-linux-gnu.tar.gz
+./scripts/test-release.sh ./dist/offscript-dev-*-x86_64-unknown-linux-musl.tar.gz
 ```
 
 Use the matching target in the filename and supply exactly one archive.
+On Linux hosts with Docker, set `OFFSCRIPT_TEST_CONTAINERS=1` to include
+the same container checks as the release workflow.
 The test installs under a temporary home, rejects a corrupt update, reapplies
 the archive offline and verifies the revision. It exercises inline JavaScript,
 file shorthand, type checking, weak references, eval, Node arguments, standalone
@@ -36,23 +66,25 @@ the runtime on first use cannot pass.
 
 | Target | Build and verification |
 | --- | --- |
-| `x86_64-unknown-linux-gnu` | Native Ubuntu 24.04 runner, Ubuntu 22.04 build environment, x86-64-v2 embedded code |
-| `aarch64-unknown-linux-gnu` | Native Ubuntu 24.04 Arm runner, Ubuntu 22.04 build environment, baseline AArch64 embedded code |
+| `x86_64-unknown-linux-musl` | Native Ubuntu 24.04 runner, static musl, x86-64-v2 embedded code |
+| `aarch64-unknown-linux-musl` | Native Ubuntu 24.04 Arm runner, static musl, baseline AArch64 embedded code |
 | `aarch64-apple-darwin` | Native Apple Silicon on macOS 15 with `MACOSX_DEPLOYMENT_TARGET=11.0` |
 
-Both Linux builds compile and run a first example in a pinned multi-architecture
-Ubuntu image with [glibc 2.35](https://packages.ubuntu.com/jammy/libc6). The
-installed archive runs again on the host. CI checks its ELF symbol versions,
-packed relocations and library search paths. Disabling packed relocations
-alone leaves other glibc requirements unchanged. A local build on a newer
-distribution can require newer libraries. The Linux target assumes glibc.
-This workflow does not cover musl.
+Linux CI checks the target triple and inspects the installed CLI and
+standalone applications with `readelf`. A static PIE can have a dynamic
+section. The checks reject ELF interpreters, shared library dependencies,
+runtime search paths and packed relocations.
 
-When updating the image digest, check both `linux/amd64` and `linux/arm64`
-in the manifest list. Keep the [runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
-current independently of the Linux build image. The macOS deployment target
-is a build setting. Tests run on macOS 15. The workflow does not perform
-Developer ID signing or notarization.
+The [Linux container tests](../scripts/test-release-linux.sh) install the same
+archive on Alpine and Ubuntu, exercise offline upgrades and run scripts,
+standalone executables and loopback HTTP requests as an unprivileged user.
+When updating either image digest, check both `linux/amd64` and `linux/arm64`
+in its manifest list. The [Linux HTTPS policy](security.md#outbound-https-on-linux)
+covers minimal containers without a system trust store.
+
+Keep the [runner labels](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+current. The macOS deployment target is a build setting. Tests run on macOS
+15. The workflow does not perform Developer ID signing or notarization.
 
 ## Publish
 
