@@ -219,10 +219,30 @@ pub(crate) fn prepare_code(source: &str, legacy_timers: bool, independent_only: 
 }
 
 fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bool, independent_only: bool) -> Result<Option<Prepared>> {
+    prepare_script(source, ScriptOptions { legacy_timers, statement_regions, independent_only, standalone: false })
+}
+
+// A standalone interpreter has no compiler callback on first invocation.
+// Keep the full AST through emission and place the reachable bytecode now.
+pub(crate) fn prepare_standalone(source: &str) -> Result<Prepared> {
+    prepare_script(source, ScriptOptions { standalone: true, ..Default::default() })?
+        .context("This script requires the Offscript CLI.")
+}
+
+#[derive(Default)]
+struct ScriptOptions {
+    legacy_timers: bool,
+    statement_regions: bool,
+    independent_only: bool,
+    standalone: bool,
+}
+
+fn prepare_script(source: &str, options: ScriptOptions) -> Result<Option<Prepared>> {
+    let ScriptOptions { legacy_timers, statement_regions, independent_only, standalone } = options;
     let account = std::env::var_os("OFFSCRIPT_PREPARSE_STATS").is_some();
-    let compact = std::env::var_os("OFFSCRIPT_PREPARSE_COMPACT").is_some();
-    let trivial = !compact && std::env::var_os("OFFSCRIPT_PREPARSE_TRIVIAL").is_some();
-    let scratch = !compact && std::env::var_os("OFFSCRIPT_PREPARSE_SCRATCH").is_none_or(|value| value != "0");
+    let compact = !standalone && std::env::var_os("OFFSCRIPT_PREPARSE_COMPACT").is_some();
+    let trivial = !standalone && !compact && std::env::var_os("OFFSCRIPT_PREPARSE_TRIVIAL").is_some();
+    let scratch = !standalone && !compact && std::env::var_os("OFFSCRIPT_PREPARSE_SCRATCH").is_none_or(|value| value != "0");
     // Keep the region owner outside every AST borrow. The opt-in path finishes
     // semantic/catalog visitors before retiring any statement storage.
     let regions = statement_regions.then(|| {
@@ -330,7 +350,7 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
         }
         drop(parsed);
         drop(arena);
-        return emit_prepared(&compact_arena, program, scoping, catalog, names, declarations, plans, &[], accounting, None);
+        return emit_prepared(&compact_arena, program, scoping, catalog, names, declarations, LeafPlans::Many(plans), &[], accounting, None);
     }
     if account && (trivial || scratch) {
         // Summaries are source ordered, with each parent before its children.
@@ -340,9 +360,13 @@ fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bo
         });
         eprintln!("offscript-preparse-{}: functions={} syntax_only={} source_bytes={bytes}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len(), parsed.preparsed_syntax_only);
     }
-    let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
-        super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
-    )).collect();
+    let plans = if standalone {
+        LeafPlans::Eager
+    } else {
+        LeafPlans::Many(parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
+            super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
+        )).collect())
+    };
     emit_prepared(&arena, parsed.program, scoping, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting, regions.as_ref().filter(|_| consume_regions))
 }
 
@@ -360,7 +384,7 @@ pub(crate) fn prepare_module<'a>(
     discover_fields(&mut catalog, &program.body);
     let (names, declarations) = names.into_names(&catalog);
     let mut prepared = emit_prepared(arena, program, crate::preparation_memory::Scopes::new(scopes),
-        catalog, names, declarations, FastMap::default(), &[], None, None)?;
+        catalog, names, declarations, LeafPlans::Empty, &[], None, None)?;
     if let Some(prepared) = &mut prepared { prepared.module_info = Some(info); }
     Ok(prepared)
 }
@@ -372,7 +396,7 @@ fn emit_prepared<'a>(
     mut catalog: FunctionCatalog,
     names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
-    plans: FastMap<u32, super::deferred::Leaf>,
+    plans: LeafPlans,
     packets: &[oxc_ast::preparse::ScopeSummary<'_>],
     accounting: Option<super::preparse::Accounting>,
     regions: Option<&oxc_parser::StatementRegions>,
@@ -444,6 +468,9 @@ fn emit_prepared<'a>(
     let deferred_root = root.is_none();
     let root = if deferred_root {
         if crate::lazy::stats() { eprintln!("offscript-direct-root-native: {reason}"); }
+        if matches!(plans, LeafPlans::Eager) {
+            anyhow::bail!("Tier 0 cannot interpret {reason}. Use the Offscript CLI.");
+        }
         if catalog.module_code { return Ok(None); }
         // The script still validates in full. Only execution asks the native
         // compiler for an unsupported root; preparation retains no native AST.
@@ -472,7 +499,7 @@ fn emit_prepared<'a>(
         root.unwrap()
     };
     let bodies = emit_reachable(program.source_text, &root_body.statements, scopes, &catalog,
-        Wanted::Many(root.creations.iter().map(|c| (c.start, c.end)).collect()), LeafPlans::Many(plans), packets, regions, initializer_bodies, true);
+        Wanted::Many(root.creations.iter().map(|c| (c.start, c.end)).collect()), plans, packets, regions, initializer_bodies, true);
     if let Some(accounting) = accounting {
         if let Some(regions) = regions {
             let (used, capacity) = regions.memory();
@@ -744,6 +771,8 @@ impl Wanted {
 }
 
 enum LeafPlans {
+    /// Emit full bodies even for leaves the CLI would defer until first use.
+    Eager,
     Empty,
     One(Option<(u32, super::deferred::Leaf)>),
     Many(FastMap<u32, super::deferred::Leaf>),
@@ -760,7 +789,7 @@ impl LeafPlans {
     }
     fn remove(&mut self, key: &u32) -> Option<super::deferred::Leaf> {
         match self {
-            Self::Empty => None,
+            Self::Eager | Self::Empty => None,
             Self::One(entry) => if entry.as_ref().is_some_and(|entry| entry.0 == *key) { entry.take().map(|entry| entry.1) } else { None },
             Self::Many(entries) => entries.remove(key),
         }
@@ -894,7 +923,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
                     Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_scopes(leaf, f.span, &f.params, Some(body), None,
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout"))))
                 }
-            } else if constructor == 0 && !contextual_key && !in_with && self.invoked != Some(f.span.start) {
+            } else if !matches!(self.plans, LeafPlans::Eager) && constructor == 0 && !contextual_key && !in_with && self.invoked != Some(f.span.start) {
                 super::deferred::function_plan_scoped(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let consuming = deferred.is_none() && self.regions.is_some_and(|regions| regions.contains(f.span));
@@ -987,7 +1016,7 @@ fn emit_reachable<'a>(source: &'a str, statements: &'a [Statement<'a>], scopes: 
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout")))
                 }
             })
-                .or_else(|| (!in_with).then(|| super::deferred::arrow_plan_scoped(f, self.scopes, self.catalog).ok()).flatten())
+                .or_else(|| (!in_with && !matches!(self.plans, LeafPlans::Eager)).then(|| super::deferred::arrow_plan_scoped(f, self.scopes, self.catalog).ok()).flatten())
                 .or_else(|| super::emit_arrow_scoped(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body, true) {
                 walk::walk_arrow_function_expression(self, f);

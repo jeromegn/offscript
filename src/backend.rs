@@ -679,6 +679,8 @@ pub(crate) enum Partition<'a> {
 /// and the translator's naming state after every pass.
 #[derive(Default)]
 pub(crate) struct RuntimeState {
+    /// A standalone interpreter can include engines without host dependencies.
+    pub link_portable_engines: bool,
     pub names: Vec<(usize, Vec<u8>)>,
     pub counters: std::collections::HashMap<String, u32>,
     pub template_source: u64,
@@ -1121,7 +1123,7 @@ fn finish_partition(
     }
     if let Partition::Runtime(state) = &mut partition {
         // Units link against this runtime; its engines load on first use.
-        crate::engines::defer(&mut module)?;
+        crate::engines::defer(&mut module, state.link_portable_engines)?;
         state.counters = translator.function_name_counters.clone().into_iter().collect();
         state.template_source = translator.tagged_template_source;
         state.template_sites = translator.tagged_template_site_count;

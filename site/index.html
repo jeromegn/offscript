@@ -131,6 +131,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   --neutral-1:#8d9098;   /* context bars: other engines */
   --neutral-2:#c3c5ca;
   --str:#b02e17;
+  --tok-type:#0b6b66;   /* syntax: type names */
+  --tok-num:#855300;    /* syntax: numbers and literals */
   --display:'Bricolage Grotesque','Helvetica Neue',Helvetica,Arial,sans-serif;
   --sans:system-ui,-apple-system,'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;
   --mono:ui-monospace,'SF Mono',SFMono-Regular,'JetBrains Mono',Menlo,Consolas,'Liberation Mono',monospace;
@@ -153,6 +155,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   --neutral-1:#7b8089;
   --neutral-2:#4a4f58;
   --str:#f28a70;
+  --tok-type:#62c7b8;
+  --tok-num:#e2b25e;
 }
 
 /* ───────────── Base ───────────── */
@@ -293,14 +297,21 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .code pre{padding:14px 14px 15px;font-size:12px;line-height:1.65;overflow-x:auto;tab-size:2}
 .code pre+pre{border-top:1px solid var(--hair)}
 .code .sh{white-space:pre-wrap;overflow-wrap:anywhere}
-.c{color:var(--ink-3)}.k{color:var(--cobalt)}.s{color:var(--str)}.pr{color:var(--ink-3);user-select:none}
+.c{color:var(--ink-3)}.k{color:var(--cobalt)}.s{color:var(--str)}pre .t{color:var(--tok-type)}pre .n{color:var(--tok-num)}.pr{color:var(--ink-3);user-select:none}
 .key{display:flex;flex-wrap:wrap;align-items:center;gap:8px 22px;padding:22px var(--pad);background:var(--cell);border-top:1px solid var(--hair);font-size:14px;color:var(--ink-2)}
 .key h3{font:600 19px/1.2 var(--display);color:var(--ink)}
 .key p{flex:1 1 42ch}
 .key .cmd{flex:1 1 32ch;color:var(--ink)}
 
 /* ───────────── Playground (behaviour in playground.js) ───────────── */
-.pg{background:var(--cell);border-top:1px solid var(--hair)}
+.pg{
+  --pg-rule:color-mix(in srgb,var(--ink) 18%,var(--cell));
+  --pg-bar:color-mix(in srgb,var(--cobalt) 7%,var(--cell));
+  --pg-paper:color-mix(in srgb,var(--cobalt) 2%,var(--cell));
+  --pg-pad:16px;
+  background:var(--cell);border-top:1px solid var(--hair)
+}
+[data-theme="dark"] .pg{--pg-paper:#10141c}
 .pg-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px 32px;padding:26px var(--pad) 22px}
 .pg-intro{flex:1 1 44ch;min-width:0}
 .pg-intro h3{font:600 22px/1.15 var(--display);letter-spacing:-.015em}
@@ -314,23 +325,44 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .pg-btn:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 6%,var(--cell))}
 .pg-run{background:var(--ink);color:var(--canvas)}
 .pg-run:hover:not(:disabled){background:var(--cobalt);border-color:var(--cobalt);color:var(--on-cobalt)}
-.pg-btn:disabled,.pg-pick select:disabled,.pg-reset:disabled{opacity:.4;cursor:default}
-.pg-panes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1px;background:var(--hair);border-top:1px solid var(--hair);border-bottom:1px solid var(--hair)}
-.pg-pane{--pl:20px;--pr:20px;display:flex;flex-direction:column;min-width:0;background:var(--canvas)}
-.pg-pane:first-child{--pl:var(--pad)}
-.pg-pane:last-child{--pr:var(--pad)}
-.pg-ph{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:36px;padding:0 var(--pr) 0 var(--pl);border-bottom:1px solid var(--hair);background:var(--cell)}
-.pg-ph .label{flex:none}
-.pg-reset{background:none;border:0;border-radius:0;padding:8px 0 8px 12px;font:11.5px/1.3 var(--mono);color:var(--ink-2);text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
-.pg-reset:hover:not(:disabled){color:var(--ink)}
-.pg-ed{display:block;flex:1 1 auto;width:100%;height:296px;min-height:150px;margin:0;padding:14px var(--pr) 14px var(--pl);border:0;border-radius:0;background:transparent;color:var(--ink);caret-color:var(--cobalt);font:13px/1.6 var(--mono);tab-size:2;white-space:pre;overflow:auto;resize:vertical}
-.pg-ed:focus-visible,.pg-outb:focus-visible{outline-offset:-2px}
-.pg-hint{padding:7px var(--pr) 8px var(--pl);border-top:1px solid var(--hair);font:11.5px/1.4 var(--mono);color:var(--ink-3)}
+.pg-btn:disabled,.pg-pick select:disabled{opacity:.4;cursor:default}
+.pg-panes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;margin:0 var(--pad);border:1px solid var(--pg-rule);background:var(--pg-rule)}
+.pg-pane{display:flex;flex-direction:column;min-width:0;background:var(--pg-paper)}
+.pg-ph{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:40px;padding:0 var(--pg-pad);border-bottom:1px solid var(--pg-rule);background:var(--pg-bar)}
+.pg-ph .label{display:flex;align-items:center;gap:9px;flex:none;color:var(--ink-2)}
+.pg-ph svg{width:16px;height:16px;fill:none;stroke:var(--cobalt);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+/* Editor: a plain textarea until playground.js adds .live. Then .pg-edw
+   scrolls, .pg-hl (coloured copy of the source) sets the size and the
+   textarea lies over it with transparent text, so the two never drift. */
+.pg-edw{display:grid;flex:1 1 auto;height:305px;min-height:150px;min-width:0;overflow:hidden;resize:vertical}
+.pg-edw:focus-within{outline:2px solid var(--cobalt);outline-offset:-2px}
+.pg-edi{position:relative;display:grid;min-width:0;min-height:0}
+.pg-ed,.pg-hl,.pg-lines{margin:0;padding:14px var(--pg-pad);border:0;border-radius:0;color:var(--ink);font:13px/1.6 var(--mono);font-variant-ligatures:none;letter-spacing:0;tab-size:2;white-space:pre}
+.pg-ed{display:block;width:100%;height:100%;background:transparent;caret-color:var(--cobalt);overflow:auto;resize:none;outline:0}
+.pg-hl,.pg-lines{display:none;pointer-events:none;-webkit-user-select:none;user-select:none}
+.pg-edw.live{overflow:auto}
+.pg-edw.live .pg-edi{min-width:max-content;min-height:auto;grid-template-columns:auto 1fr}
+.pg-edw.live .pg-lines:not(:empty){display:block;grid-column:1;grid-row:1;text-align:right;min-width:5ch;padding-inline:10px;color:var(--ink-3);border-right:1px solid var(--pg-bar)}
+.pg-edw.live .pg-ed,.pg-edw.live .pg-hl{grid-column:2;grid-row:1}
+.pg-edw.live .pg-hl{display:block}
+.pg-edw.live .pg-ed{position:absolute;inset:0;overflow:hidden;color:transparent;-webkit-text-fill-color:transparent}
+.pg-edw.live .pg-ed::selection{background:color-mix(in srgb,var(--cobalt) 26%,transparent);color:transparent}
+@supports (-webkit-touch-callout:none){
+  /* iOS textareas keep 3px of inline padding of their own. */
+  .pg-edw.live .pg-hl{padding-left:calc(var(--pg-pad) + 3px);padding-right:calc(var(--pg-pad) + 3px)}
+}
+@media (forced-colors:active){
+  .pg-edw.live .pg-hl{visibility:hidden}
+  .pg-edw.live .pg-ed{color:FieldText;-webkit-text-fill-color:FieldText}
+  .pg-edw.live .pg-ed::selection{background:Highlight;color:HighlightText}
+}
+.pg-outb:focus-visible{outline-offset:-2px}
+.pg-hint{padding:7px var(--pg-pad) 8px;border-top:1px solid var(--pg-rule);background:var(--pg-bar);font:11.5px/1.4 var(--mono);color:var(--ink-3)}
 .pg-status{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:11.5px/1.3 var(--mono);color:var(--ink-2)}
 .pg-status::before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;background:var(--ink-3)}
 .pg[data-state="run"] .pg-status::before,.pg[data-state="ok"] .pg-status::before{background:var(--cobalt)}
 .pg[data-state="err"] .pg-status::before{background:var(--vermilion)}
-.pg-outb{display:flex;flex-direction:column;gap:10px;flex:1 1 0;min-height:130px;padding:14px var(--pr) 14px var(--pl);overflow:auto}
+.pg-outb{display:flex;flex-direction:column;gap:10px;flex:1 1 0;min-height:130px;padding:14px var(--pg-pad);overflow:auto}
 .pg-msg{font-size:13.5px;line-height:1.5;color:var(--ink-2);max-width:62ch}
 .pg-msg p+p{margin-top:8px}
 .pg-msg b{font-weight:600;color:var(--ink)}
@@ -347,26 +379,25 @@ h1 em{font-style:normal;color:var(--cobalt)}
 }
 @media (max-width:800px){
   .pg-panes{grid-template-columns:minmax(0,1fr)}
-  .pg-pane:first-child,.pg-pane:last-child{--pl:var(--pad);--pr:var(--pad)}
-  .pg-ed{height:260px}
+  .pg-edw{height:264px}
   .pg-outb{flex:none;min-height:120px;max-height:340px}
 }
 @media (max-width:640px){
+  .pg{--pg-pad:12px}
+  .pg-edw.live .pg-lines:not(:empty){display:none}
   .pg-head{padding-top:22px;padding-bottom:18px}
   .pg-bar{flex-basis:100%}
   .pg-pick{flex:1 1 100%;margin-right:0}
   .pg-pick select{flex:1 1 auto}
   .pg-btn{flex:1 1 0}
-  .pg-cli{flex-basis:100%}
-  .pg-cli .label{flex-basis:100%}
-  .pg-cli .cmd{flex:1 1 0}
+  .pg-cli{display:grid;grid-template-columns:minmax(0,1fr) auto;flex-basis:100%}
+  .pg-cli .cmd{grid-column:1/-1;grid-row:2;font-size:13px}
 }
 /* Touch: 44px targets, and 16px text so iOS does not zoom the page on focus. */
 @media (pointer:coarse){
   .pg-btn,.pg-pick select{height:44px}
-  .pg-pick select,.pg-ed{font-size:16px}
+  .pg-pick select,.pg-ed,.pg-hl,.pg-lines{font-size:16px}
   .pg-ph{min-height:44px}
-  .pg-reset{padding-top:13px;padding-bottom:13px}
   .pg-hint{display:none}
 }
 
@@ -784,13 +815,13 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <section class="sec" id="use">
     <div class="sec-head">
       <div><span class="label">Quickstart</span><h2>Your first five minutes</h2></div>
-      <p class="aside">Try JavaScript here, then use the CLI examples in an empty directory. The examples use built-in APIs.</p>
+      <p class="aside">Try TypeScript here, then use the CLI examples in an empty directory. The examples use built-in APIs.</p>
     </div>
     <section class="pg" id="playground" aria-labelledby="pg-title" data-state="idle">
       <div class="pg-head">
         <div class="pg-intro">
-          <h3 id="pg-title">Try JavaScript in your browser</h3>
-          <p>Edit a sample and press Run. Offscript compiles your JavaScript to Wasm GC and runs it in this tab. Your code stays on your device.</p>
+          <h3 id="pg-title">Try Offscript in your browser</h3>
+          <p>Edit a sample and press Run. Offscript checks your TypeScript and runs it in the Tier 0 interpreter, right in this tab. Your code stays on your device.</p>
         </div>
         <div class="pg-bar">
           <label class="pg-pick"><span class="label">Sample</span>
@@ -803,15 +834,20 @@ h1 em{font-style:normal;color:var(--cobalt)}
       <div class="pg-panes">
         <div class="pg-pane">
           <div class="pg-ph">
-            <label class="label" for="pg-code">JavaScript</label>
-            <button class="pg-reset" id="pg-reset" type="button" disabled aria-label="Reset this sample to its original code">Reset</button>
+            <label class="label" for="pg-code"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 5 1 8l3 3m8-6 3 3-3 3M9.5 2 6.5 14"/></svg>TypeScript</label>
           </div>
-          <textarea class="pg-ed" id="pg-code" rows="12" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" aria-describedby="pg-keys"></textarea>
+          <div class="pg-edw" id="pg-edw">
+            <div class="pg-edi">
+              <pre class="pg-lines" id="pg-lines" aria-hidden="true"></pre>
+              <pre class="pg-hl" id="pg-hl" aria-hidden="true"></pre>
+              <textarea class="pg-ed" id="pg-code" rows="12" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" aria-describedby="pg-keys"></textarea>
+            </div>
+          </div>
           <p class="pg-hint" id="pg-keys">Ctrl or ⌘ + Enter runs. Tab indents. Esc then Tab leaves the editor.</p>
         </div>
         <div class="pg-pane">
           <div class="pg-ph">
-            <span class="label" id="pg-out-l">Output</span>
+            <span class="label" id="pg-out-l"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2 4 4 4-4 4m6 0h6"/></svg>Output</span>
             <span class="pg-status" id="pg-status" role="status">Ready</span>
           </div>
           <div class="pg-outb" role="region" aria-labelledby="pg-out-l" tabindex="0">
@@ -829,8 +865,8 @@ h1 em{font-style:normal;color:var(--cobalt)}
         <p>Single scripts only. No imports, file or network access. Each run stops after 30 seconds or 64 KiB of output.</p>
         <div class="pg-cli">
           <span class="label">Or use the CLI</span>
-          <code class="cmd" id="cmd-eval">offscript -e 'console.log(6 * 7)'</code>
-          <button class="copy" type="button" data-target="cmd-eval" aria-label="Copy JavaScript command">Copy</button>
+          <code class="cmd" id="cmd-eval">offscript --lang ts -e 'const n: number = 6 * 7; console.log(n)'</code>
+          <button class="copy" type="button" data-target="cmd-eval" aria-label="Copy CLI command">Copy</button>
         </div>
       </div>
     </section>
@@ -845,7 +881,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
         </div>
         <div class="code">
           <div class="code-h"><span>app.ts</span><button class="copy" type="button" data-target="app-ts" aria-label="Copy app.ts">Copy</button></div>
-<pre id="app-ts"><span class="k">const</span> greet = (name: <span class="k">string</span>) =&gt;
+<pre id="app-ts"><span class="k">const</span> greet = (name: <span class="t">string</span>): <span class="t">string</span> =&gt;
   <span class="s">`Hello, ${name}!`</span>;
 console.log(greet(<span class="s">"Offscript"</span>));</pre>
 <pre class="sh"><span class="pr">$ </span>offscript run app.ts</pre>
@@ -856,16 +892,16 @@ console.log(greet(<span class="s">"Offscript"</span>));</pre>
         <div class="way-n"><b>02</b><code>offscript serve</code></div>
         <div class="way-txt">
           <h3>Serve HTTP</h3>
-          <p>Save this as <code class="inl">server.mjs</code> and start the server. Run curl in a second terminal to see the greeting. Press Ctrl+C to stop the server.</p>
+          <p>Save this as <code class="inl">server.ts</code> and start the server. Run curl in a second terminal to see the greeting. Press Ctrl+C to stop the server.</p>
         </div>
         <div class="code">
-          <div class="code-h"><span>server.mjs</span><button class="copy" type="button" data-target="server-mjs" aria-label="Copy server.mjs">Copy</button></div>
-<pre id="server-mjs"><span class="k">export default</span> {
-  fetch() {
-    <span class="k">return new</span> Response(<span class="s">"Hello, Offscript!"</span>);
-  }
+          <div class="code-h"><span>server.ts</span><button class="copy" type="button" data-target="server-ts" aria-label="Copy server.ts">Copy</button></div>
+<pre id="server-ts"><span class="k">export default</span> {
+  fetch(): <span class="t">Response</span> {
+    <span class="k">return new</span> <span class="t">Response</span>(<span class="s">"Hello, Offscript!"</span>);
+  },
 };</pre>
-<pre class="sh"><span class="pr">$ </span>offscript serve server.mjs
+<pre class="sh"><span class="pr">$ </span>offscript serve server.ts
 <span class="pr">$ </span>curl http://127.0.0.1:8000/</pre>
         </div>
       </article>
@@ -907,24 +943,24 @@ Hello, Offscript!</pre>
       <ul class="grid modes-grid">
         <li class="modes-item">
           <h4>Default tiering</h4>
-          <div class="modes-cmds"><code class="modes-cmd">offscript serve app.mjs</code></div>
+          <div class="modes-cmds"><code class="modes-cmd">offscript serve server.ts</code></div>
           <p>Start serving from bytecode. Workers compile frequently called functions in the background and can reuse the code after a restart.</p>
         </li>
         <li class="modes-item">
           <h4>Whole program</h4>
-          <div class="modes-cmds"><code class="modes-cmd">offscript serve app.mjs --link whole</code></div>
+          <div class="modes-cmds"><code class="modes-cmd">offscript serve server.ts --link whole</code></div>
           <p>Link the entry file and its static imports into one Wasm module before listening. This takes longer to start but lets the compiler inline calls across files.</p>
         </li>
         <li class="modes-item">
           <h4>Precompiled Wasm</h4>
           <div class="modes-cmds">
-            <code class="modes-cmd">offscript compile --runtime http --wasm app.mjs -o app.wasm</code>
-            <code class="modes-cmd">offscript serve app.wasm</code>
+            <code class="modes-cmd">offscript compile --runtime http --wasm server.ts -o server.wasm</code>
+            <code class="modes-cmd">offscript serve server.wasm</code>
           </div>
           <p>Build the linked Wasm module ahead of time. At launch, Offscript still compiles it to native code. Startup timings exclude the separate build.</p>
         </li>
       </ul>
-      <p class="modes-foot">For a standalone executable, <code class="inl">offscript compile --runtime http app.mjs -o ./app</code> also builds the native code ahead of time. We used this option for the framework-free tests.
+      <p class="modes-foot">For a standalone executable, <code class="inl">offscript compile --runtime http server.ts -o ./server</code> also builds the native code ahead of time. We used this option for the framework-free tests.
         <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/http-runtime.md#startup-and-promotion">Startup and promotion</a>
       </p>
     </div>
@@ -1121,7 +1157,7 @@ Hello, Offscript!</pre>
       <div class="works">
         <span class="label">Ecosystem</span>
         <h3>Using npm packages</h3>
-        <p>Install dependencies with your package manager first. Offscript resolves them from <code class="inl">node_modules</code>. For scripts that use Node.js APIs, try <code>offscript run --node app.js</code>. Node.js compatibility is experimental.
+        <p>Install dependencies with your package manager first. Offscript resolves them from <code class="inl">node_modules</code>. For scripts that use Node.js APIs, try <code>offscript run --node app.ts</code>. Node.js compatibility is experimental.
           <a class="text-link" href="https://github.com/jeromegn/offscript#use-npm-packages">Package example</a></p>
         <div class="tagrows">
           <div class="tagrow"><span class="label">Frameworks</span>

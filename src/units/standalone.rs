@@ -1,0 +1,146 @@
+//! Source-independent Tier 0 for hosts without Wasmtime or a dynamic compiler.
+//! A fresh instance runs one classic script. Runtime names keep their canonical
+//! addresses, so the complete script can be placed once without relocations.
+use super::*;
+use crate::tier0::direct;
+
+/// A sorted index into one buffer, instead of a separate allocation for every
+/// runtime string on every visit. Each entry stores a range and Wasm address.
+#[derive(Debug, Serialize, Deserialize)]
+struct Names {
+    start: u32,
+    entries: Vec<(u32, u32, u32)>,
+    bytes: Vec<u8>,
+}
+
+impl tarnik_ast::SharedDataLookup for Names {
+    fn offset(&self, key: &[u8]) -> Option<usize> {
+        let at = self
+            .entries
+            .binary_search_by(|&(lo, hi, _)| self.bytes[lo as usize..hi as usize].cmp(key))
+            .ok()?;
+        Some(self.entries[at].2 as usize)
+    }
+}
+
+/// Build a fixed interpreter with just the entry points used by the worker.
+/// Unlike a linkable runtime, it never needs to export all its functions
+/// and globals to future units.
+pub fn interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
+    let mut state = crate::backend::RuntimeState {
+        link_portable_engines: true,
+        ..Default::default()
+    };
+    let mut start = 0;
+    let runtime = crate::backend::finish_with_partition(
+        baseline(Variant::Script, options)?,
+        options,
+        crate::backend::Partition::Runtime(&mut state),
+        |module| {
+            // Install the same startup routine, table layout and ABI as the
+            // CLI, then trim the linker's exports before encoding.
+            start = describe(module, Variant::Script, options, &HashSet::new())?.data_end;
+            module.exports.retain(|(name, _, _)| {
+                crate::regex_engine::is_engine_export(name)
+                    || matches!(
+                        name.as_str(),
+                        "memory"
+                            | "tag/JSException"
+                            | "func/fs_runtime_start"
+                            | "func/fs_tier0_script_record"
+                            | "func/fs_promise_drain"
+                            | "func/fs_script_report_failure"
+                            | "global/free_memory_offset"
+                            | "global/fs_scratch_end"
+                            | "global/fs_unit_data_start"
+                            | "global/fs_unit_names"
+                            | "global/fs_unit_index_offset"
+                            | "global/fs_unit_index_size"
+                            | "global/fs_unit_index_count"
+                            | "global/fs_tier0_policy_threshold"
+                            | "global/fs_tier0_directory"
+                            | "global/fs_tier0_count"
+                            | "global/fs_tier0_entries"
+                    )
+            });
+            runtime_layout::pack(module);
+            Ok(())
+        },
+    )?;
+    // Match the runtime lookup's last-wins policy for duplicate strings.
+    state.names.reverse();
+    state.names.sort_by(|a, b| a.1.cmp(&b.1));
+    state.names.dedup_by(|a, b| a.1 == b.1);
+    let mut entries = Vec::with_capacity(state.names.len());
+    let mut bytes = Vec::new();
+    for (address, name) in state.names {
+        let lo = bytes.len().try_into()?;
+        bytes.extend_from_slice(&name);
+        entries.push((lo, bytes.len().try_into()?, address.try_into()?));
+    }
+    let names = Names {
+        start,
+        entries,
+        bytes,
+    };
+    Ok(crate::script_sources::custom_section(
+        runtime.wasm,
+        "offscript.tier0.names",
+        &postcard::to_allocvec(&names)?,
+    ))
+}
+
+/// Stdin consists of the interpreter's trusted name section followed by the
+/// UTF-8 editor text. No script-supplied bytes are executed by the host.
+pub fn prepare(
+    input: &[u8],
+    compiler: &crate::target::Compiler,
+    mut out: impl std::io::Write,
+) -> Result<()> {
+    let (names, source) = postcard::take_from_bytes::<Names>(input)?;
+    let source = std::str::from_utf8(source)?;
+    let js = compiler
+        .check_typescript(source, crate::target::SCRIPT_DECLARATIONS)?
+        .javascript()?;
+    let prepared = direct::prepare_standalone(&js)?;
+    let start = names.start;
+    let mut module = WatModule::new();
+    module.shared_data_lookups.push(std::sync::Arc::new(names));
+    module.data_offset = start as usize;
+    module.stage_compact_packed_data();
+    module.unit_lazy_sites = Some(Vec::new());
+    let mut translator = WasmTranslator::new(Interner::default(), module);
+    let identity = jawsm::script_identity(&js);
+    let record = direct::emit(prepared, &mut translator, &js, identity, u32::MAX, 0, 0)?
+        .context("This script requires the Offscript CLI.")?;
+    let (data, names) = translator.module.take_packed_data();
+    // Compact objects store property names by address. Object.keys and
+    // JSON.stringify use this reverse index to recover their UTF-16 lengths.
+    // take_packed_data already sorts these entries in address order.
+    let table = jawsm::generate_data_string(&names);
+    // Computed keys also need to map the UTF-16 spelling to the same address.
+    let index = crate::lookups::string_index(&names)?;
+    let names_start = start + u32::try_from(data.len())?;
+    // The worker writes the data segment before initializing the runtime.
+    let header = [
+        start,
+        record.root,
+        record.directory.try_into()?,
+        record.count.try_into()?,
+        (data.len() + table.len() + index.len()).try_into()?,
+        SCRATCH_BYTES as u32,
+        names_start,
+        names_start + u32::try_from(table.len())?,
+        (index.len() / 8).try_into()?,
+        names.len().try_into()?,
+        identity.0 as u32,
+        (identity.0 >> 32) as u32,
+    ]
+    .map(u32::to_le_bytes);
+    out.write_all(header.as_flattened())?;
+    out.write_all(&data)?;
+    out.write_all(&table)?;
+    out.write_all(&index)?;
+    out.write_all(js.as_bytes())?;
+    Ok(())
+}

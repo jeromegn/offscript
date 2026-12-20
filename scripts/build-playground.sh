@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the browser compiler from the compiler workspace with its WASI patches.
+# Build the browser TypeScript checker and its matching Tier 0 interpreter.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
@@ -11,11 +11,11 @@ export OFFSCRIPT_AGENT_BUILD_MEMORY_MAX="${OFFSCRIPT_AGENT_BUILD_MEMORY_MAX:-16G
   cd crates/unikernel-compiler-wasm
   ../../scripts/agent-cargo.sh build --target wasm32-wasip1 --example playground
 )
-wasm=target/wasm32-wasip1/test262/examples/playground.wasm
-asset=site/offscript-compiler.wasm.gz
-temp="$(mktemp "$asset.XXXXXX")"
-trap 'rm -f "$temp"' EXIT
-gzip -9cn "$wasm" > "$temp"
-chmod 644 "$temp"
-mv "$temp" "$asset"
-wc -c "$wasm" "$asset"
+work="$(mktemp -d site/.playground.XXXXXX)"
+trap 'rm -rf "$work"' EXIT
+scripts/agent-cargo.sh run --example playground_runtime -- "$root/$work/runtime.wasm"
+gzip -9cn target/wasm32-wasip1/test262/examples/playground.wasm > "$work/offscript-compiler.wasm.gz"
+gzip -9cn "$work/runtime.wasm" > "$work/offscript-runtime.wasm.gz"
+chmod 644 "$work/"*.wasm.gz
+mv "$work/"*.wasm.gz site/
+wc -c site/offscript-{compiler,runtime}.wasm.gz

@@ -1,8 +1,8 @@
 # Browser playground
 
-The [landing page](../site/index.html) runs single JavaScript scripts on
+The [landing page](../site/index.html) checks and runs TypeScript on
 the visitor’s device. Serve the contents of [site/](../site/) together over
-HTTP or HTTPS. The playground has no compilation service. To try it locally,
+HTTP or HTTPS. The playground uses only static files. To try it locally,
 run this command from the repository root and open
 [the playground](http://127.0.0.1:8000/#playground).
 
@@ -10,51 +10,60 @@ run this command from the repository root and open
 python3 -m http.server --bind 127.0.0.1 --directory site 8000
 ```
 
-Choose a sample, edit it and click **Run** or press Ctrl+Enter (⌘+Enter
-on macOS). **Stop** terminates a running script. Switching samples preserves
-your edits for the page visit. **Reset** restores the selected example.
+Choose a TypeScript sample, edit it and click **Run** or press Ctrl+Enter
+(⌘+Enter on macOS). Syntax highlighting follows the site’s light or dark
+theme. Use Tab to indent and Escape then Tab to leave the editor. **Stop**
+terminates a running script. Switching samples preserves your edits for the
+page visit.
 
 ## Execution and limits
 
-The first run loads a gzip-compressed copy of the Rust compiler (about
-7 MiB). The [worker](../site/playground-worker.js) feeds it UTF-8 source
-through WASI stdin. The compiler emits a Wasm GC module with the selected
-script’s function source embedded. The browser compiles that module and
-the worker supplies its host functions. This demonstrates whole-program
-compilation. The CLI’s background tiering and native code cache are separate.
+The first run downloads two compressed Wasm modules in parallel (about
+5 MiB total). The [worker](../site/playground-worker.js) uses Offscript’s
+TypeScript checker and script declarations. A type error stops the run
+and appears in the output pane. For a valid script, the checker emits
+JavaScript with types removed. Offscript then prepares Tier 0 bytecode,
+including nested functions, for the [shared interpreter](../src/units/standalone.rs).
+The browser compiles the two fixed Wasm modules once per page visit.
+Editing the script requires no new Wasm module. Execution stays in Tier 0
+for the entire run. Use the CLI to try background optimization.
 
-The page keeps one compiled compiler module for subsequent runs and drops
-it on pagehide. Each run gets a fresh worker, compiler instance and guest
-instance. Source and output stay in the browser. The script has console
-output, UTC dates and a subset of Offscript’s host APIs. Use the CLI for
-TypeScript, imports, dynamic compilation, timers, files, networking and
-internationalization. The worker runs a single turn and drains promise
-jobs. It does not deliver finalizers. Weak collection entries attached to
-live keys may be retained until the end of that run.
+The page keeps both modules until it receives `pagehide`. Each run gets a
+fresh worker, checker instance and interpreter instance. The time shown
+beside the output includes worker startup, any downloads, type checking,
+bytecode preparation and execution. Source and output stay in the browser.
 
-The editor accepts 16,384 UTF-16 code units. The worker caps compiled
-output at 16 MiB and console output at 64 KiB. The page stops a run
-after 30 seconds including download time. The compiler has a 16 MiB stack
+The playground accepts one script with console output and UTC dates. It
+runs a single turn and drains promise jobs. Use the CLI for modules,
+dynamic compilation, timers, files, networking, internationalization and
+features that require a higher tier. The worker does not deliver finalizers.
+Weak collection entries attached to live keys may last until the run ends.
+
+The editor accepts 16,384 UTF-16 code units. The worker caps the script
+record at 16 MiB and console output at 64 KiB. The page stops a run
+after 30 seconds including download time. The checker has a 16 MiB stack
 and up to 512 MiB of linear memory. This limit excludes browser and guest
 allocations. Large scripts can still exhaust tab memory.
 
 ## Static hosting
 
 Serve both JavaScript files with a JavaScript MIME type. Serve
-`offscript-compiler.wasm.gz` as an ordinary gzip file or with
-`Content-Encoding: gzip`. The worker handles either form. Keep the compiler,
-worker and page at the same origin and update them together. Browsers need
-Web Workers, gzip decompression and support for the emitted Wasm GC and
-exception handling instructions. Opening the HTML as a local file disables Run.
+`offscript-compiler.wasm.gz` and `offscript-runtime.wasm.gz` as ordinary gzip
+files or with `Content-Encoding: gzip`. The worker handles either form.
+Keep both modules, the worker and the page at the same origin and update
+them together. Browsers need Web Workers, gzip decompression and support
+for the emitted Wasm GC and exception handling instructions.
+Opening the HTML as a local file disables Run.
 
 ## Rebuild and verify
 
-The checked-in compiler lets you deploy the static directory without
-installing Rust. To update it, use the project’s Linux agent environment
+The checked-in modules let you deploy the static directory without
+installing Rust. To update them, use the project’s Linux agent environment
 with the pinned Rust toolchain, gzip and cached dependencies for the
 [WASI compiler workspace](../crates/unikernel-compiler-wasm/Cargo.toml).
 The [build script](../scripts/build-playground.sh) uses the locked,
-offline agent wrapper and compresses the [compiler entry point](../crates/unikernel-compiler-wasm/examples/playground.rs)
+offline agent wrapper to build the [checker](../crates/unikernel-compiler-wasm/examples/playground.rs)
+and [interpreter](../examples/playground_runtime.rs), then compresses both
 without timestamps or file names.
 
 ```sh

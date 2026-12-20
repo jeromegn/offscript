@@ -18,6 +18,7 @@ pub(crate) mod script_record;
 mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
+pub mod standalone;
 mod manifest_storage;
 mod entity_index;
 mod table_names;

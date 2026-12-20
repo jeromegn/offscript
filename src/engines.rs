@@ -42,13 +42,17 @@ fn type_key(ty: &T) -> String {
     ty.to_string().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }
 
-/// Defer every engine of a runtime unit to its first use. Runs after the
+/// Defer runtime engines to first use, preserving any static links. Runs after the
 /// passes and the manifest (units never refer to what this adds), before
 /// printing.
-pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
+pub(crate) fn defer(module: &mut WatModule, link_portable: bool) -> Result<()> {
     let mut trampolines = Vec::new();
     let mut signatures = BTreeMap::new();
     for (engine, spec) in ENGINES.iter().enumerate() {
+        if link_portable && spec.host.is_none() {
+            // Leave the markers for regex_engine::link.
+            continue;
+        }
         let stubs: Vec<(String, tarnik_ast::Name)> = module
             .exports
             .iter()

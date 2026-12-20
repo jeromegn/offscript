@@ -12,8 +12,8 @@ experimental.
 ## Quickstart
 
 You can [run the browser playground locally](docs/playground.md) without
-installing the CLI. It compiles and runs a single JavaScript file in the
-browser with WebAssembly GC.
+installing the CLI. Offscript checks your TypeScript and runs it in the
+Tier 0 interpreter in your browser.
 
 ### Install
 

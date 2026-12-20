@@ -8,13 +8,26 @@ async function test(browser) {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   const errors = [];
   const compiler = 'offscript-compiler.wasm.gz';
+  const runtime = 'offscript-runtime.wasm.gz';
   const files = new Map([
     ['index.html', 'text/html; charset=utf-8'],
     ['playground.js', 'text/javascript'],
     ['playground-worker.js', 'text/javascript'],
-    [compiler, 'application/gzip']
+    [compiler, 'application/gzip'],
+    [runtime, 'application/gzip']
   ]);
-  let downloads = 0;
+  const downloads = [];
+  // Observe the interpreter's own entry counter, including recursive calls.
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', ({ data }) => {
+          if (data.type === 'result') window.tier0Entries = data.entries;
+        });
+      }
+    };
+  });
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => {
     const req = route.request();
@@ -25,7 +38,7 @@ async function test(browser) {
       errors.push('Unexpected request ' + req.url());
       return route.abort();
     }
-    if (file === compiler) downloads++;
+    if (file === compiler || file === runtime) downloads.push(file);
     return route.fulfill({
       path: path.join(__dirname, '..', 'site', file),
       contentType: files.get(file)
@@ -33,15 +46,42 @@ async function test(browser) {
   });
 
   await page.goto('https://offscript.test/');
-  await page.fill('#pg-code', 'a'.repeat(16385));
+  const editor = page.locator('#pg-code');
+  const original = await editor.inputValue();
+  await editor.fill('a'.repeat(16385));
   await page.click('#pg-run');
   assert.equal(await page.textContent('#pg-status'), 'Script too long');
   assert.equal((await page.inputValue('#pg-code')).length, 16385);
-  await page.click('#pg-reset');
-  assert.equal(downloads, 0);
+  await editor.fill(original);
+  assert.deepEqual(downloads, []);
+  const tokenColours = () => page.evaluate(() => ['c', 'k', 's', 't', 'n'].map(cls =>
+    getComputedStyle(document.querySelector('#pg-hl .' + cls)).color));
+  const light = await tokenColours();
+  assert.equal(new Set(light).size, 5);
+  await page.click('#theme');
+  const dark = await tokenColours();
+  assert.equal(new Set(dark).size, 5);
+  assert.notDeepEqual(dark, light);
+  await page.click('#theme');
+  await editor.fill('const tag: string = "<b>text</b>";');
+  await editor.press('End');
+  await editor.press('Tab');
+  assert.ok((await editor.inputValue()).endsWith('  '));
+  assert.equal(await page.textContent('#pg-hl'), await editor.inputValue() + '\n');
+  assert.equal(await page.locator('#pg-hl b').count(), 0);
+  await editor.press('Escape');
+  await editor.press('Tab');
+  assert.equal(await editor.evaluate(el => document.activeElement === el), false);
+  const draft = await editor.inputValue();
+  await page.selectOption('#pg-sample', '1');
+  await page.selectOption('#pg-sample', '0');
+  assert.equal(await editor.inputValue(), draft);
+  await editor.fill(original);
   for (const width of [320, 390, 780, 820, 1041, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    assert.equal(await page.isVisible('#pg-lines'), width > 640);
+    assert.deepEqual(await editor.boundingBox(), await page.locator('#pg-hl').boundingBox());
   }
 
   async function run(expected, state = 'ok') {
@@ -57,10 +97,32 @@ async function test(browser) {
   assert.equal(await page.locator('#pg-sample option').count(), samples.length);
   for (const [i, expected] of samples.entries()) {
     await page.selectOption('#pg-sample', String(i));
+    assert.equal(await page.textContent('#pg-hl'), await editor.inputValue() + '\n');
+    const rows = (await editor.inputValue()).split('\n').length;
+    assert.equal(await page.textContent('#pg-lines'), Array.from({ length: rows }, (_, i) => i + 1).join('\n'));
+    assert.ok(await page.locator('#pg-hl .t').count());
     await run(expected);
+    assert.match(await page.textContent('#pg-status'), /^Tier 0/);
+    if (i === 3) assert.ok(await page.evaluate(() => window.tier0Entries > 20000));
   }
+  // The gutter, highlighting and caret share one scroll container.
+  await editor.press('Control+End');
+  await editor.press('Enter');
+  await editor.pressSequentially('// ' + 'x'.repeat(95));
+  await page.waitForFunction(() => {
+    const wrap = document.querySelector('#pg-edw');
+    return wrap.scrollTop > 0 && wrap.scrollLeft > 0;
+  });
+  assert.deepEqual(await editor.boundingBox(), await page.locator('#pg-hl').boundingBox());
   for (const [source, expected, state] of [
-    ['const bad = ;', /Unexpected token/, 'err'],
+    ['const bad = ;', /Expression expected/, 'err'],
+    ['console.log("should not run"); const n: number = "oops";', /not assignable.*number.*line 1/, 'err'],
+    ['const o = {sku: 7, "🍓": 3}; console.log(JSON.stringify(o), Object.keys(o).join())',
+      /\{"sku":7,"🍓":3\} sku,🍓/],
+    ['console.log(/ab/.test("abc"), "e\\u0301".normalize())', /true é/],
+    ['const v = {num: 6}; console.log(v["num"])', /^6/],
+    ['enum Color { Red, Green } console.log(Color.Red, Color.Green)', /^0 1/],
+    ['Promise.resolve(42).then(console.log)', /42/],
     ['throw new Error("oops")', /oops/, 'err'],
     ['console.log("a".repeat(70000))', /64 KiB/, 'err'],
     ['console.log(new Intl.NumberFormat().format(12))', /CLI/, 'err'],
@@ -70,17 +132,21 @@ async function test(browser) {
   ]) {
     await page.fill('#pg-code', source);
     await run(expected, state);
+    assert.doesNotMatch(await page.textContent('#pg-out'), /should not run/);
+    assert.equal(await page.locator('#pg-out b').count(), 0);
   }
-  assert.equal(await page.locator('#pg-out b').count(), 0);
 
   await page.fill('#pg-code', 'while (true) {}');
   await page.locator('#pg-code').press('Control+Enter');
-  await page.waitForFunction(() => document.querySelector('#pg-status').textContent.startsWith('Running Wasm'));
+  await page.waitForFunction(() => document.querySelector('#pg-status').textContent.startsWith('Running Tier 0'));
   await page.click('#pg-stop');
   assert.equal(await page.getAttribute('#playground', 'data-state'), 'idle');
-  await page.click('#pg-reset');
-  await run(samples.at(-1));
-  assert.equal(downloads, 1);
+  await editor.press('Control+a');
+  await editor.press('Backspace');
+  assert.equal(await editor.inputValue(), '');
+  await page.selectOption('#pg-sample', '0');
+  await run(samples[0]);
+  assert.deepEqual(downloads.sort(), [compiler, runtime]);
 
   // Freeze the worker on a pending download, then advance the UI deadline.
   await page.reload();
