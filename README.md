@@ -354,21 +354,23 @@ the JavaScript backend as runtime-guarded hints.
 
 | Selection | Files | Passing variants | Pass rate |
 | --- | ---: | ---: | ---: |
-| **Standard ECMAScript** (`core` + `annexB`) | 47,792 | **91,595 / 91,698** | **99.89%** |
-| All six scopes (+ `intl402`, `staging`, `harness`, `proposals`) | 53,616 | 96,875 / 102,994 | 94.1% |
+| **Standard ECMAScript** (`core` + `annexB`) | 47,792 | **91,599 / 91,698** | **99.89%** |
+| All six scopes (+ `intl402`, `staging`, `harness`, `proposals`) | 53,616 | 98,111 / 102,994 | 95.26% |
 
-These results were recorded on 2026-11-05 and 2026-11-08 in [`tests/test262-progress/`](tests/test262-progress/)
-([`docs/test262-progress.svg`](docs/test262-progress.svg) charts earlier
-checkpoints).
+The [December 20, 2026 run](tests/test262-progress/69a074d038645e2f8a6bfb691ca39d9d90cf15da4bd3dad0a709ce43de87fc09.json) used the optimized
+GNU/Linux x86-64 test binary from `96f22a009` and the structured adapter. The
+[scope breakdown and list of standard variants that did not pass](bench/results/96f22a009/test262.json)
+include unsupported tests, traps and timeouts in the totals. Of the 99
+standard variants that did not pass, 15 trapped. Eleven of those exercised
+`await using` in modules or async generators.
 
 ### Benchmarks
 
-[CatalogPage SSR](docs/benchmarks.md#user-space-catalogpage-ssr) compares
-startup and sustained throughput for the tiered CLI, whole-program source
-compilation and a separately built Wasm module. The
-[historical measurements](docs/benchmarks.md#headlines) cover other
-runtimes, tenant density, script workloads and standalone executables.
-Compare numbers within a single experiment.
+The [December 2026 benchmarks](docs/benchmarks.md) cover startup,
+server-side rendering, JavaScript Zoo and Octane, application workloads
+and HTTP. The [measurements and reproduction commands](bench/results/96f22a009/)
+include per-workload results and exclusions. The
+[100-tenant memory experiment](docs/benchmarks.md#historical-comparisons) used an earlier build.
 
 ## Acknowledgments
 

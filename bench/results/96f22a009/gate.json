@@ -1,0 +1,240 @@
+{
+  "recorded_utc": "2026-12-20T15:29:00.335102+00:00",
+  "offscript_sha256": "d81c43bbf91add14bdfd1aa0245b1075c855087e0ea55c3afdcf716d504ef537",
+  "repetitions": 5,
+  "instruction_repetitions": 2,
+  "cpus": "6",
+  "metrics": {
+    "minimal": {
+      "compile_seconds": 0.40660599999999997,
+      "compile_seconds_median": 0.417261,
+      "compile_instructions": 3683195850,
+      "wasm_bytes": 1038235,
+      "wasm_sha256": "56186677ffecca64e9d5703d9872cf953df359d69c5aeb6432dd51c1e662f7e3",
+      "compile_page_faults": 21258,
+      "compile_peak_rss_kib": 111480
+    },
+    "raytrace": {
+      "compile_seconds": 0.4829439999999997,
+      "compile_seconds_median": 0.550857,
+      "compile_instructions": 4423110886,
+      "wasm_bytes": 1610048,
+      "wasm_sha256": "4f9bff5c6aeeabb2eb47d5f38d28eb95bdf513f616cf4c70cb47b1702ad42d32",
+      "compile_page_faults": 25359,
+      "compile_peak_rss_kib": 125876,
+      "label": "RayTrace",
+      "scores": [
+        9130.0,
+        9139.0,
+        9277.0,
+        9277.0,
+        7828.0
+      ],
+      "iterations": 4,
+      "setup_instructions": 32203181,
+      "instruction_samples": [
+        704233534,
+        704242634
+      ],
+      "first_setup_instructions": 68306725044,
+      "run_peak_rss_samples": [
+        174156,
+        33208,
+        33208,
+        33208,
+        32952
+      ],
+      "score": 9277.0,
+      "score_median": 9139.0,
+      "run_peak_rss_kib": 32952,
+      "instructions": 672034903.0,
+      "native_compile_instructions": 68274521863
+    },
+    "richards": {
+      "compile_seconds": 0.43872599999999984,
+      "compile_seconds_median": 0.440906,
+      "compile_instructions": 4195800664,
+      "wasm_bytes": 1560015,
+      "wasm_sha256": "d4db4a3f13b2a5fa5c5ef9fa82506a5d6f6d80273bade4a04c94cd92d0b976b7",
+      "compile_page_faults": 24522,
+      "compile_peak_rss_kib": 121332,
+      "label": "Richards",
+      "scores": [
+        3290.0,
+        3961.0,
+        4095.0,
+        4208.0,
+        4070.0
+      ],
+      "iterations": 30,
+      "setup_instructions": 31771714,
+      "instruction_samples": [
+        632022253,
+        632018720
+      ],
+      "first_setup_instructions": 66749332329,
+      "run_peak_rss_samples": [
+        170652,
+        30080,
+        30080,
+        30080,
+        30080
+      ],
+      "score": 4208.0,
+      "score_median": 4070.0,
+      "run_peak_rss_kib": 30080,
+      "instructions": 600248772.5,
+      "native_compile_instructions": 66717560615
+    },
+    "navier-stokes": {
+      "compile_seconds": 0.4443090000000005,
+      "compile_seconds_median": 0.4511109999999997,
+      "compile_instructions": 4258034867,
+      "wasm_bytes": 1562863,
+      "wasm_sha256": "cdd56ce05678d7dd138da38639b2daac7ea5c64579070aa936c81ac9bc4c5b4e",
+      "compile_page_faults": 23747,
+      "compile_peak_rss_kib": 120116,
+      "label": "NavierStokes",
+      "scores": [
+        8334.0,
+        6752.0,
+        8643.0,
+        8729.0,
+        6530.0
+      ],
+      "iterations": 3,
+      "setup_instructions": 74401232,
+      "instruction_samples": [
+        1424203973,
+        1424201884
+      ],
+      "first_setup_instructions": 66977296204,
+      "run_peak_rss_samples": [
+        174676,
+        31212,
+        31212,
+        31212,
+        31212
+      ],
+      "score": 8729.0,
+      "score_median": 8334.0,
+      "run_peak_rss_kib": 31212,
+      "instructions": 1349801696.5,
+      "native_compile_instructions": 66902894972
+    },
+    "deltablue": {
+      "compile_seconds": 0.4626220000000001,
+      "compile_seconds_median": 0.4674780000000003,
+      "compile_instructions": 4322770784,
+      "wasm_bytes": 1590478,
+      "wasm_sha256": "d3559a2febedccb4c223517f7504d25efa419b0f69a78b5140df190b9bb5f1b5",
+      "compile_page_faults": 24928,
+      "compile_peak_rss_kib": 124468,
+      "label": "DeltaBlue",
+      "scores": [
+        3587.0,
+        3213.0,
+        3672.0,
+        3868.0,
+        3795.0
+      ],
+      "iterations": 20,
+      "setup_instructions": 32092112,
+      "instruction_samples": [
+        816831947,
+        816827810
+      ],
+      "first_setup_instructions": 67634449563,
+      "run_peak_rss_samples": [
+        159072,
+        34652,
+        34652,
+        34652,
+        34652
+      ],
+      "score": 3868.0,
+      "score_median": 3672.0,
+      "run_peak_rss_kib": 34652,
+      "instructions": 784737766.5,
+      "native_compile_instructions": 67602357451
+    },
+    "splay": {
+      "compile_seconds": 0.4301169999999994,
+      "compile_seconds_median": 0.433596,
+      "compile_instructions": 4004440584,
+      "wasm_bytes": 1122823,
+      "wasm_sha256": "3424c23f221776896d345e9f7638a266606048cbf314debe8013ee89bc6f7564",
+      "compile_page_faults": 22864,
+      "compile_peak_rss_kib": 117748,
+      "label": "Splay",
+      "scores": [
+        13063.0,
+        10871.0,
+        12558.0,
+        12252.0,
+        12594.0
+      ],
+      "iterations": 60,
+      "setup_instructions": 1940910924,
+      "instruction_samples": [
+        2372004169,
+        2371998967
+      ],
+      "first_setup_instructions": 68442699917,
+      "run_peak_rss_samples": [
+        393140,
+        302988,
+        302988,
+        302988,
+        302988
+      ],
+      "score": 13063.0,
+      "score_median": 12558.0,
+      "run_peak_rss_kib": 302988,
+      "instructions": 431090644.0,
+      "native_compile_instructions": 66501788993
+    },
+    "crypto": {
+      "compile_seconds": 0.5356809999999996,
+      "compile_seconds_median": 0.5394780000000001,
+      "compile_instructions": 4941216395,
+      "wasm_bytes": 1705092,
+      "wasm_sha256": "a84f866f4c116431f0eb555397623a047b172ef867c87a561734e09c2399f619",
+      "compile_page_faults": 27246,
+      "compile_peak_rss_kib": 132980,
+      "label": "Crypto",
+      "scores": [
+        4096.0,
+        3667.0,
+        4117.0,
+        4074.0,
+        3937.0
+      ],
+      "iterations": 1,
+      "setup_instructions": 33948580,
+      "instruction_samples": [
+        762943540,
+        762836010
+      ],
+      "first_setup_instructions": 71651022688,
+      "run_peak_rss_samples": [
+        181140,
+        31484,
+        31484,
+        31484,
+        31484
+      ],
+      "score": 4117.0,
+      "score_median": 4074.0,
+      "run_peak_rss_kib": 31484,
+      "instructions": 728941195.0,
+      "native_compile_instructions": 71617074108
+    },
+    "string-append": {
+      "append_count": 250000,
+      "instructions_n": 45283383.5,
+      "instructions_4n": 181146410.5,
+      "scaling": 4.000284353751967
+    }
+  }
+}

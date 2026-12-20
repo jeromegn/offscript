@@ -1,9 +1,14 @@
 # Offscript benchmark suite
 
+The [December 20, 2026 measurements](results/96f22a009/) cover the static
+Linux CLI, Zoo and Octane, the [full fixed-work scoreboard](results/96f22a009/fixed.json),
+HTTP and SSR. To inspect the scoreboard, run
+`python3 scripts/bench.py report bench/results/96f22a009/fixed.json`.
+
 `scripts/bench.py` measures Offscript against QuickJS-NG (Wasm-configured
 reference build), V8 without its JIT (Node.js `--jitless`) and Hermes with
 ahead-of-time bytecode on the workloads under `bench/workloads/`, and writes a
-JSON scoreboard. `bench/RESULTS.md` holds the latest results and the ranked list
+JSON scoreboard. `bench/RESULTS.md` holds earlier results and the ranked list
 of where Offscript loses; `bench/results/baseline.json` is the scoreboard at
 3662c9d with every engine (also QuickJS compiled to Wasm and V8 with its JIT, as
 reference columns), `bench/results/trunk-93595ce1.json` and

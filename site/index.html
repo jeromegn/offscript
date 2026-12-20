@@ -358,8 +358,8 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .conf p{font-size:15px;color:var(--ink-2);margin-top:12px}
 .meter{display:flex;gap:2px;height:10px;margin-top:24px}
 .meter i{display:block}
-.meter .ok{flex:91595 1 0;background:var(--cobalt)}
-.meter .no{flex:103 0 3px;background:var(--neutral-1)}
+.meter .ok{flex:91599 1 0;background:var(--cobalt)}
+.meter .no{flex:99 0 3px;background:var(--neutral-1)}
 .meter-k{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;margin-top:10px;font:12px/1.4 var(--mono);color:var(--ink-2)}
 .meter-k span{display:flex;align-items:center;gap:7px}
 .works p{font-size:15px;color:var(--ink-2);margin-top:12px}
@@ -648,31 +648,64 @@ Hello, Offscript!</pre>
     <div class="grid">
       <article class="chart ssr">
         <div class="chart-h">
-          <h3>Server-side rendering in user space</h3><span class="dir">Offscript 160d5a303</span>
+          <h3>Server-side rendering in user space</h3><span class="dir">Offscript 96f22a009</span>
           <p>Hono, Zod and Preact · 12 products · 3,489 bytes of HTML · 4 workers · 128 concurrent clients</p>
         </div>
         <div class="duo">
           <div class="grp">
             <div class="grp-h"><span>Time to first response <small>Fresh Offscript cache · lower is better</small></span></div>
-            <div class="rows" style="--max:4600">
-              <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:79.6"></i><span class="v">79.6 ms</span></span></div>
-              <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4453.6"></i><span class="v">4,453.6 ms</span></span></div>
-              <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:2981.2"></i><span class="v">2,981.2 ms</span></span></div>
+            <div class="rows" style="--max:4900">
+              <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:81.9"></i><span class="v">81.9 ms</span></span></div>
+              <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4822.5"></i><span class="v">4,822.5 ms</span></span></div>
+              <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:3223.9"></i><span class="v">3,223.9 ms</span></span></div>
             </div>
           </div>
           <div class="grp">
             <div class="grp-h"><span>Requests per second <small>After five seconds of traffic · higher is better</small></span></div>
-            <div class="rows" style="--max:70000">
-              <div class="r hl" data-d="Range 51,524–51,908 req/s"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:51778"></i><span class="v">51,778</span></span></div>
-              <div class="r" data-d="Range 56,105–57,049 req/s"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:56736"></i><span class="v">56,736</span></span></div>
-              <div class="r" data-d="Range 65,625–65,925 req/s"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:65767"></i><span class="v">65,767</span></span></div>
+            <div class="rows" style="--max:65000">
+              <div class="r hl" data-d="Range 50,829–51,143 req/s"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:50950"></i><span class="v">50,950</span></span></div>
+              <div class="r" data-d="Range 54,490–55,141 req/s"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:54840"></i><span class="v">54,840</span></span></div>
+              <div class="r" data-d="Range 62,799–64,513 req/s"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:64272"></i><span class="v">64,272</span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>Default tiering starts from JavaScript and optimizes as traffic arrives. <code>--link whole</code> compiles the whole program before listening. The Wasm result excludes the separate build and includes native compilation at launch.</span>
-          <span>Each mode used the same CLI. We report the median of three launches and six four-second throughput samples.
-            <a class="text-link preview-only" href="../docs/benchmarks.md#user-space-catalogpage-ssr">See the method</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">See the method</a>
+        <p class="chart-f"><span><span>Default tiering starts from JavaScript and optimizes as traffic arrives. <code>--link whole</code> compiles the whole program before listening. The Wasm result excludes the separate build and includes native compilation at startup.</span>
+          <span>Each mode used the same static Linux CLI. We report the median of three launches and six four-second throughput samples.
+            <a class="text-link preview-only" href="../docs/benchmarks.md#user-space-catalogpage-ssr">Method and other runtimes</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">Method and other runtimes</a>
+          </span></span></p>
+      </article>
+
+      <article class="chart ssr">
+        <div class="chart-h">
+          <h3>JavaScript performance</h3><span class="dir">December 20, 2026 · higher is better</span>
+          <p>Relative to QuickJS-NG in each suite · geometric mean of per-workload ratios</p>
+        </div>
+        <div class="duo">
+          <div class="grp">
+            <div class="grp-h"><span>JavaScript Zoo / Octane <small>Default tiering · 17 scores across four engines</small></span></div>
+            <div class="rows" style="--max:2.0">
+              <div class="r"><span class="l">V8 jitless</span><span class="t"><i class="b" style="--v:1.97"></i><span class="v">1.97×</span></span></div>
+              <div class="r"><span class="l">Hermes V1</span><span class="t"><i class="b" style="--v:1.94"></i><span class="v">1.94×</span></span></div>
+              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:1.64"></i><span class="v">1.64×</span></span></div>
+              <div class="r"><span class="l">QuickJS-NG</span><span class="t"><i class="b" style="--v:1.00"></i><span class="v">1.00×</span></span></div>
+            </div>
+          </div>
+          <div class="grp">
+            <div class="grp-h"><span>Fixed-work suite <small>Precompiled Wasm · 39 workloads across five engines</small></span></div>
+            <div class="rows" style="--max:9.8">
+              <div class="r"><span class="l">Deno JIT</span><span class="t"><i class="b" style="--v:9.77"></i><span class="v">9.77×</span></span></div>
+              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:3.25"></i><span class="v">3.25×</span></span></div>
+              <div class="r"><span class="l">Node jitless</span><span class="t"><i class="b" style="--v:2.90"></i><span class="v">2.90×</span></span></div>
+              <div class="r"><span class="l">Hermes 0.13</span><span class="t"><i class="b" style="--v:1.55"></i><span class="v">1.55×</span></span></div>
+              <div class="r"><span class="l">QuickJS-NG</span><span class="t"><i class="b" style="--v:1.00"></i><span class="v">1.00×</span></span></div>
+            </div>
+          </div>
+        </div>
+        <p class="chart-f"><span><span>Zoo runs each program in a fresh process with an empty script cache. Its scores measure throughput and latency inside the Octane harness.</span>
+          <span>The fixed-work suite compares time per iteration on workloads where all five engines returned matching results. The two suites use different engine builds. Compare bars within each chart.
+            <a class="text-link preview-only" href="../docs/benchmarks.md#javascript-performance">Scores and exclusions</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#javascript-performance">Scores and exclusions</a>
           </span></span></p>
       </article>
 
@@ -720,15 +753,15 @@ Hello, Offscript!</pre>
       <div class="conf">
         <span class="label">Conformance · Test262</span>
         <p class="conf-n">99.89<small>%</small></p>
-        <p>of the standard Test262 variants passed in the November 2026 run (core and Annex B).
+        <p>of the standard Test262 variants passed on December 20, 2026 (core and Annex B).
           <a class="text-link preview-only" href="../README.md#test262">Test details</a>
           <a class="text-link stable-only" href="https://github.com/jeromegn/offscript#test262">Test details</a></p>
-        <div class="meter" role="img" aria-label="91,595 of 91,698 standard Test262 variants passed in November 2026">
+        <div class="meter" role="img" aria-label="91,599 of 91,698 standard Test262 variants passed on December 20, 2026">
           <i class="ok"></i><i class="no"></i>
         </div>
         <div class="meter-k">
-          <span><i class="sw os"></i>91,595 / 91,698 passed</span>
-          <span><i class="sw"></i>103 did not pass</span>
+          <span><i class="sw os"></i>91,599 / 91,698 passed</span>
+          <span><i class="sw"></i>99 did not pass</span>
         </div>
       </div>
       <div class="works">

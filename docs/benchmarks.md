@@ -1,28 +1,46 @@
 # Benchmarks
 
+We tested the static Linux x86-64 developer CLI from `96f22a009` on
+December 20, 2026. All measurements used a Ryzen 9 7950X in user space.
+The [results and commands](../bench/results/96f22a009/) include the
+binary hashes, individual workloads and cases excluded from averages.
+
 ## User-space CatalogPage SSR
 
-This experiment compares three startup options in the same Linux x86-64
-development CLI (`160d5a303`, 2026-12-19). All served the same
-[Hono, Zod and Preact application](../bench/ssr/app.mjs) on a Ryzen 9 7950X.
-The 12-product route `GET /ssr?category=compute` returned 3,489 bytes.
+The [Hono, Zod and Preact app](../bench/ssr/app.mjs) served the same
+12 products and 3,489 bytes of HTML at `GET /ssr?category=compute`.
+The first three rows use the same executable. Startup includes native
+compilation at launch. The precompiled row excludes the separate
+`compile` command that produced the Wasm module.
 
-| Mode | Launch to first verified response | Steady requests/s | Range (requests/s) |
+| Mode | First verified response | Steady requests/s | Range (requests/s) |
 | --- | ---: | ---: | ---: |
-| Default tiering | 79.6 ms | 51,778 | 51,524–51,908 |
-| Source with `--link whole` | 4,453.6 ms | 56,736 | 56,105–57,049 |
-| Separately compiled HTTP Wasm | 2,981.2 ms | 65,767 | 65,625–65,925 |
+| Default tiering | 81.9 ms | 50,950 | 50,829–51,143 |
+| Whole program | 4,822.5 ms | 54,840 | 54,490–55,141 |
+| Precompiled Wasm | 3,223.9 ms | 64,272 | 62,799–64,513 |
+| Node.js 26.13 | — | 76,928 | 76,381–77,189 |
+| Bun 1.3 | — | 68,254 | 67,199–70,124 |
+| Deno 2.9 | — | 98,604 | 97,561–99,817 |
 
-The default starts eligible code in the interpreter and optimizes groups
-of functions within modules as traffic arrives. Whole-program source builds
-enable cross-module optimization and collect live feedback. A separate
-`compile` uses the static optimization policy. The last row excludes the
-one-time build of the Wasm file and includes Wasmtime's native compilation
-at launch. The measurements show the cost of each complete mode. They
-don't isolate individual compiler optimizations.
+Each mode ran three times with four workers on CPUs 12–15. Three load
+generators on CPUs 6–11 held 128 connections in total. For the table, each Offscript
+launch used an empty private cache. The OS file cache stayed intact.
+First response is the median from launch through the first verified SSR
+response. Steady throughput is the median of six four-second samples,
+two per launch after five seconds of traffic. The range covers those
+six samples. We checked the SSR response before load and six fixtures
+afterward. The peer servers use Node cluster, Bun workers with port
+reuse and Deno parallel workers. We report only their steady throughput.
 
-To try the modes, install the dependencies in [`bench/ssr`](../bench/ssr/)
-with your package manager. From that directory, run one server at a time.
+Default tiering starts eligible functions in the interpreter and compiles
+hot code as requests arrive. During the first 250 ms of traffic after the
+first response, the default served a median of **7,795 requests/s**.
+Restarting with the populated cache gave **46,619 requests/s**
+in the same window. Both use three launches. [Per-launch samples](../bench/results/96f22a009/ssr.json)
+include these restarts separately.
+
+Install the dependencies in [bench/ssr](../bench/ssr/) with your package
+manager. From that directory, try one server at a time.
 
 ```sh
 offscript serve app.mjs --workers 4
@@ -32,25 +50,60 @@ offscript compile --runtime http --wasm app.mjs -o catalog.wasm
 offscript serve catalog.wasm --workers 4
 ```
 
-Each mode had three fresh processes, each with an empty private Offscript
-cache. We left the OS file cache intact. Four workers ran on CPUs 12–15
-with 128 clients on CPUs 6–11. We verified the SSR response before load
-and six response fixtures after each run. Steady rates are medians of two
-four-second samples per launch after five seconds of traffic. The source
-modes alternated order. The prebuilt Wasm file was reused for the final
-three launches. No VM or competitor results enter this comparison.
+## JavaScript performance
 
-First response and steady throughput measure different phases. In a
-separate set of three launches per cache condition on this build, the
-default reached a median of 4,284 requests/s during the first 250 ms
-of traffic after the first response with an empty Offscript cache. A
-restart with the populated cache reached 48,698 requests/s in that window.
+These comparisons use the geometric mean of per-workload speed ratios.
+Higher is better. Each row uses its own QuickJS-NG reference binary.
+The [full tables](../bench/results/96f22a009/) identify the inputs,
+engine versions, medians and missing results.
 
-## Headlines
+| Suite | Offscript | QuickJS-NG | Hermes | V8 jitless | V8 JIT |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Zoo / Octane (17 scores) | 1.64× | 1.00× | 1.94× | 1.97× | — |
+| Fixed work (39 workloads) | 3.25× | 1.00× | 1.55× | 2.90× | 9.77× |
 
-The remaining comparisons are historical snapshots of earlier builds.
+- **[JavaScript Zoo / Octane](../bench/results/96f22a009/README.md#javascript-zoo-and-octane)** used
+  the stock harness, default tiering, an empty script cache and three fresh processes
+  per program and engine. Fifteen programs produce 17 scores, including latency
+  for Splay and Mandreel. Offscript led seven scores. Box2D and PdfJS
+  each scored about a quarter of jitless V8’s result.
+- **[Cached Octane](../bench/results/96f22a009/README.md#cached-octane-comparison)**
+  repeats the older 13-program comparison. Offscript scored 1.98× QuickJS
+  and Node with `--jitless` scored 1.74×. This experiment uses different
+  reference binaries and excludes latency from the geometric mean.
+- **[Fixed work](../bench/results/96f22a009/README.md#fixed-work-suite)** measures
+  execution of precompiled runtime-linked Wasm. Offscript completed 52 of 54
+  workloads. Both YouTube page captures were unavailable. All available
+  output digests matched. The chart excludes the empty timing control
+  and 12 workloads Hermes could not compile. Repeating the same 39 workloads
+  on the same cores changed the Offscript ratio by 0.08%.
+- **[CLI startup](../bench/results/96f22a009/README.md#cli-startup)** for a one-line
+  script took 31.9 ms with a fresh script cache and
+  9.1 ms cached. Both medians cover 20 fresh processes with the runtime cache primed.
+
+## Standalone HTTP
+
+Four workers served 128 concurrent clients over loopback HTTP/1.1. The
+table shows medians from three runs of the standalone HTTP executable
+and Node 26.13.0 with cluster workers. Peak memory sums the process
+high-water marks across each server’s process tree.
+
+| Route | Offscript req/s | Node req/s | Offscript peak RSS | Node peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| `GET /fixed` | 383,357 | 366,377 | 53.4 MiB | 412.8 MiB |
+| `GET /headers` | 350,825 | 374,126 | 53.6 MiB | 412.8 MiB |
+| `POST /json` (1 KiB) | 234,245 | 300,285 | 53.9 MiB | 423.6 MiB |
+
+The [HTTP tables](../bench/results/96f22a009/README.md#http-and-node-apis)
+also cover one worker, lower concurrency and separate `--node` workloads.
+
+<a id="headlines"></a>
+
+## Historical comparisons
+
+The remaining measurements use earlier builds.
 Compare runtimes within each table. The results below use different
-binaries and protocols from the user-space experiment above.
+binaries and protocols from the December measurements above.
 
 Same-window, identical-input comparisons of Offscript against Node.js 26 (V8 JIT and `--jitless`), Deno 2.9, Bun 1.3, QuickJS, and Hermes. Complete numbers sit under each section; see [`bench/README.md`](../bench/README.md) and [`bench/RESULTS.md`](../bench/RESULTS.md) for the 49-workload scoreboard, and [`http-runtime.md`](http-runtime.md), [`web-platform.md`](web-platform.md), [`node-compat.md`](node-compat.md), and [`security.md`](security.md) for runtime details.
 
@@ -339,4 +392,4 @@ scripts/render-benchmark-charts.py                        # regenerate docs/char
 ```
 
 - Outputs/caches go to `target/bench-live/` and `target/bench-http-live/`; engines come from `target/tools/` (`scripts/bench.py tools` + QuickJS `2026-06-04`).
-- `OFFSCRIPT_CACHE_DIR` must be an absolute path (a relative path silently disables the cache). Full 49-workload scoreboard: `scripts/bench.py run` ([`bench/README.md`](../bench/README.md)).
+- `OFFSCRIPT_CACHE_DIR` must be an absolute path (a relative path silently disables the cache). Full 54-workload scoreboard: `scripts/bench.py run` ([`bench/README.md`](../bench/README.md)).

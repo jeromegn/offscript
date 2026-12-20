@@ -1,0 +1,311 @@
+{
+  "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+  "source_revision": "96f22a009f21a5b4a4725f5b0ad99d6281969c44",
+  "report_sha256": "69a074d038645e2f8a6bfb691ca39d9d90cf15da4bd3dad0a709ce43de87fc09",
+  "results_sha256": "80ff3e684e40adde07ecf822dda20f4e280bc4dc5777456474b3d247a6d2409e",
+  "standard": {
+    "files": 47792,
+    "variants": 91698,
+    "passed": 91599,
+    "statuses": {
+      "pass": 91599,
+      "runtime-crash": 15,
+      "runtime-failure": 78,
+      "timeout": 2,
+      "unsupported-compiler": 4
+    }
+  },
+  "all_scopes": {
+    "files": 53616,
+    "variants": 102994,
+    "passed": 98111,
+    "statuses": {
+      "fail-async": 103,
+      "fail-error-type": 1,
+      "harness-blocked": 49,
+      "pass": 98111,
+      "runtime-crash": 21,
+      "runtime-failure": 4581,
+      "timeout": 4,
+      "unsupported-compiler": 124
+    }
+  },
+  "by_scope": {
+    "annexB": {
+      "files": 1060,
+      "variants": 1325,
+      "passed": 1325,
+      "statuses": {
+        "pass": 1325
+      }
+    },
+    "core": {
+      "files": 46732,
+      "variants": 90373,
+      "passed": 90274,
+      "statuses": {
+        "pass": 90274,
+        "runtime-crash": 15,
+        "runtime-failure": 78,
+        "timeout": 2,
+        "unsupported-compiler": 4
+      }
+    },
+    "harness": {
+      "files": 116,
+      "variants": 232,
+      "passed": 226,
+      "statuses": {
+        "harness-blocked": 4,
+        "pass": 226,
+        "runtime-failure": 2
+      }
+    },
+    "intl402": {
+      "files": 3382,
+      "variants": 6764,
+      "passed": 2846,
+      "statuses": {
+        "pass": 2846,
+        "runtime-failure": 3918
+      }
+    },
+    "proposals": {
+      "files": 843,
+      "variants": 1517,
+      "passed": 783,
+      "statuses": {
+        "fail-async": 103,
+        "fail-error-type": 1,
+        "harness-blocked": 11,
+        "pass": 783,
+        "runtime-failure": 503,
+        "unsupported-compiler": 116
+      }
+    },
+    "staging": {
+      "files": 1483,
+      "variants": 2783,
+      "passed": 2657,
+      "statuses": {
+        "harness-blocked": 34,
+        "pass": 2657,
+        "runtime-crash": 6,
+        "runtime-failure": 80,
+        "timeout": 2,
+        "unsupported-compiler": 4
+      }
+    }
+  },
+  "standard_nonpasses": {
+    "built-ins/Array/S15.4.5.2_A1_T1.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/S15.4.5.2_A3_T3.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/S15.4_A1.1_T10.js": {
+      "sloppy": "runtime-crash",
+      "strict": "runtime-crash"
+    },
+    "built-ins/Array/length/15.4.5.1-3.d-3.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/length/S15.4.2.2_A2.1_T1.js": {
+      "sloppy": "runtime-crash",
+      "strict": "runtime-crash"
+    },
+    "built-ins/Array/length/S15.4.5.2_A3_T4.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/prototype/indexOf/15.4.4.14-9-9.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-12.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-16.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/prototype/lastIndexOf/15.4.4.15-8-9.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Array/prototype/push/S15.4.4.7_A3.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Function/internals/Construct/derived-return-val-realm.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Iterator/zip/basic-longest.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Iterator/zip/basic-shortest.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Iterator/zip/basic-strict.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Object/defineProperties/15.2.3.7-6-a-150.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Object/defineProperties/15.2.3.7-6-a-151.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Object/defineProperties/15.2.3.7-6-a-179.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Object/defineProperty/15.2.3.6-4-116.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Object/defineProperty/15.2.3.6-4-154.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Object/defineProperty/15.2.3.6-4-155.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Object/defineProperty/15.2.3.6-4-183.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/comments/S7.4_A5.js": {
+      "sloppy": "runtime-failure",
+      "strict": "timeout"
+    },
+    "language/comments/S7.4_A6.js": {
+      "sloppy": "runtime-failure",
+      "strict": "timeout"
+    },
+    "language/eval-code/direct/super-call-arrow.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/expressions/assignment/fn-name-lhs-cover.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-function-dynamic.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-function.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-global.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-with.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/class/elements/fields-run-once-on-double-super.js": {
+      "sloppy": "unsupported-compiler",
+      "strict": "unsupported-compiler"
+    },
+    "language/expressions/tagged-template/cache-eval-inner-function.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/await-using/initializer-Symbol.asyncDispose-called-at-end-of-asyncgeneratorbody.js": {
+      "sloppy": "runtime-crash",
+      "strict": "runtime-crash"
+    },
+    "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module.js": {
+      "module": "runtime-crash"
+    },
+    "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-module.js": {
+      "module": "runtime-crash"
+    },
+    "language/statements/await-using/initializer-Symbol.dispose-called-at-end-of-asyncgeneratorbody.js": {
+      "sloppy": "runtime-crash",
+      "strict": "runtime-crash"
+    },
+    "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-imported-module.js": {
+      "module": "runtime-crash"
+    },
+    "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-module.js": {
+      "module": "runtime-crash"
+    },
+    "language/statements/await-using/syntax/await-using-allowed-at-top-level-of-module.js": {
+      "module": "runtime-crash"
+    },
+    "language/statements/await-using/syntax/await-using.js": {
+      "module": "runtime-crash"
+    },
+    "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-field-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-getter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-method-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-setter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-field-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-method-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/privatefieldset-evaluation-order-1.js": {
+      "sloppy": "unsupported-compiler",
+      "strict": "unsupported-compiler"
+    },
+    "language/statements/for-of/head-await-using-fresh-binding-per-iteration.js": {
+      "module": "runtime-crash"
+    }
+  }
+}
