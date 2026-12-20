@@ -6,6 +6,7 @@ mod codecs;
 pub(crate) mod guest;
 #[cfg(feature = "http-memory-diagnostics")]
 pub mod memory_diagnostics;
+pub(crate) mod outbound;
 mod packet;
 pub mod prepared;
 pub(crate) mod tiered_modules;

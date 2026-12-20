@@ -45,6 +45,27 @@ default](#2-host-surface-offscriptembeddinghost).
 
 > **CLI warnings:** `offscript run --node` and `offscript compile --node` executables are **not** isolated from the user's files, environment, or network: they can read and write any file the user can, read every environment variable, and make outbound requests (no proxy, manual redirects, no IP filtering, so loopback, RFC 1918, and `169.254.169.254` are reachable). `offscript serve` (`src/http/server.rs`) likewise allows unfiltered outbound HTTP(S). Use the CLI only for code you trust as much as a `node` script; run untrusted code through the library host (§5), and put `serve` behind an egress firewall.
 
+### Outbound HTTPS on Linux
+
+`offscript run --node`, `offscript serve`, their standalone executables and
+the library's `HttpFetch` share the [same trust policy](../src/http/outbound.rs).
+They check the certificate chain and hostname for HTTPS requests. The client
+chooses its trust store on first use. Restart long-running servers after
+changing the store.
+
+Linux uses the system CA store when one is present. To restrict trust to
+your own roots, set [`SSL_CERT_FILE` or `SSL_CERT_DIR`](https://docs.rs/rustls-native-certs/latest/rustls_native_certs/fn.load_native_certs.html)
+before starting Offscript. A nonempty file path names a PEM bundle. A directory
+list uses colon separators. Invalid settings can prevent the client from
+starting, even for plain HTTP.
+
+Minimal images without a system bundle or populated certificate directory
+use [Mozilla roots](https://github.com/rustls/webpki-roots) bundled in the
+executable. Explicit certificate settings disable this fallback. Offscript
+never adds the bundled roots to an existing store or switches stores after a
+failed handshake. Update Offscript and rebuild standalone executables to
+refresh the bundled roots, or install a managed CA bundle in the image.
+
 ## 2. Host surface (`offscript::embedding::Host`)
 
 Required methods: `offscript()`, `offscript_mut()`, `runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>`. Override `compile_native` to isolate codegen in a killable, resource-bounded process. Offscript re-exports its extended Wasmtime as `offscript::wasmtime`; embedders add only `offscript = { git = "https://github.com/jeromegn/offscript" }` (no `[patch.crates-io]` block) and use that re-export.

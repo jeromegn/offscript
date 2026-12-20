@@ -782,7 +782,7 @@ impl Hub {
         self.shards[worker]
             .client
             .get_or_init(|| {
-                reqwest::Client::builder()
+                crate::http::outbound::builder()?
                     // Hyper's default HTTP/1 read-buffer limit (~400 KiB) already
                     // exceeds the 64 KiB guest metadata budget for response heads.
                     .no_proxy()

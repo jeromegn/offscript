@@ -162,7 +162,7 @@ impl HttpFetch {
             } else {
                 reqwest::redirect::Policy::none()
             };
-            let mut builder = reqwest::Client::builder()
+            let mut builder = crate::http::outbound::builder()?
                 .redirect(policy)
                 .timeout(self.timeout)
                 .connect_timeout(self.timeout.min(Duration::from_secs(30)));

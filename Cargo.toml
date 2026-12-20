@@ -88,6 +88,10 @@ libc = "0.2"
 rustix = { version = "1", features = ["fs", "mm", "param", "process", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The HTTP client uses bundled roots only on Linux without a system CA store.
+openssl-probe = { version = "0.2.1", optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
 tikv-jemallocator = { version = "0.7", features = ["background_threads"], optional = true }
 tikv-jemalloc-sys = { version = "0.7", optional = true }
 
@@ -121,7 +125,7 @@ probe-native-allocator = []
 # Apply the startup-only glibc preparation profile in the embedding probe.
 probe-glibc-allocator = []
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
-http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest", "offscript-unikernel-vmm?/async-storage"]
+http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest", "dep:openssl-probe", "dep:rustls", "dep:webpki-roots", "offscript-unikernel-vmm?/async-storage"]
 http-memory-diagnostics = ["http"]
 test262-cache = ["wasmtime/incremental-cache"]
 # Builds src/bin/qjs-wasm-host.rs, which hosts QuickJS-NG compiled to Wasm for

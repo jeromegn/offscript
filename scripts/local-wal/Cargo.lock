@@ -3818,6 +3818,7 @@ dependencies = [
  "offscript-unikernel-vmm",
  "offscript-wasm-ir",
  "offscript-wasm-runtime",
+ "openssl-probe",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -3832,6 +3833,7 @@ dependencies = [
  "reqwest",
  "rustc-hash",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3855,6 +3857,7 @@ dependencies = [
  "wasmtime-environ",
  "wast 262.0.0",
  "wat",
+ "webpki-roots",
  "zstd",
 ]
 
