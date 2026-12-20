@@ -367,11 +367,11 @@ No variant trapped in this run.
 
 ### Benchmarks
 
-The [December 2026 benchmarks](docs/benchmarks.md) cover startup,
-server-side rendering, JavaScript Zoo and Octane, application workloads
-and HTTP. The [measurements and reproduction commands](bench/results/96f22a009/)
-include per-workload results and exclusions. The
-[100-tenant memory experiment](docs/benchmarks.md#historical-comparisons) used an earlier build.
+The [December 20 benchmarks](docs/benchmarks.md) cover server-side
+rendering, plaintext and JSON over HTTP, JavaScript performance, startup
+and [memory for 100 tenants](docs/benchmarks.md#memory-for-100-tenants).
+The [samples and commands](bench/results/a67390f01/) include workload
+results and exclusions.
 
 ## Acknowledgments
 

@@ -1,0 +1,3341 @@
+{
+ "cli_sha256": "1e98dc34e2379012d0d0359d72293fc5fe92e901baa231f5e6ac5f8e6e70b533",
+ "common_throughput_scores": [
+  "Richards",
+  "DeltaBlue",
+  "Crypto",
+  "RayTrace",
+  "NavierStokes",
+  "Splay",
+  "EarleyBoyer",
+  "RegExp",
+  "PdfJS",
+  "Gameboy",
+  "Box2D",
+  "zlib",
+  "Typescript"
+ ],
+ "medians": {
+  "offscript": {
+   "Richards": 3608.0,
+   "DeltaBlue": 3329.0,
+   "Crypto": 5780.0,
+   "RayTrace": 8140.0,
+   "NavierStokes": 10245.0,
+   "Splay": 11205.0,
+   "SplayLatency": 8025.0,
+   "EarleyBoyer": 11893.0,
+   "RegExp": 2557.0,
+   "PdfJS": 11462.0,
+   "Gameboy": 12126.0,
+   "Box2D": 5116.0,
+   "zlib": 3996.0,
+   "Typescript": 27629.0
+  },
+  "qjs": {
+   "Richards": 1340.0,
+   "DeltaBlue": 1274.0,
+   "Crypto": 1456.0,
+   "RayTrace": 2700.0,
+   "NavierStokes": 2997.0,
+   "Splay": 4784.0,
+   "SplayLatency": 9186.0,
+   "EarleyBoyer": 3381.0,
+   "RegExp": 560.0,
+   "PdfJS": 6195.0,
+   "Gameboy": 10411.0,
+   "Box2D": 6093.0,
+   "zlib": 2968.0,
+   "Typescript": 19319.0
+  },
+  "hermes": {
+   "Richards": 2026.0,
+   "DeltaBlue": 1744.0,
+   "Crypto": 2224.0,
+   "RayTrace": 3294.0,
+   "NavierStokes": 2762.0,
+   "Splay": 3162.0,
+   "SplayLatency": 9602.0,
+   "EarleyBoyer": 6084.0,
+   "RegExp": 902.0,
+   "PdfJS": 6705.0,
+   "Gameboy": 10721.0,
+   "Box2D": 8813.0,
+   "zlib": 2229.0,
+   "Typescript": 26437.0
+  },
+  "node-jitless": {
+   "Richards": 2651.0,
+   "DeltaBlue": 2587.0,
+   "Crypto": 1777.0,
+   "RayTrace": 6640.0,
+   "NavierStokes": 2811.0,
+   "Splay": 5460.0,
+   "SplayLatency": 5406.0,
+   "EarleyBoyer": 10428.0,
+   "RegExp": 3796.0,
+   "PdfJS": 13123.0,
+   "Gameboy": 11842.0,
+   "Box2D": 7313.0,
+   "zlib": 3017.0,
+   "Typescript": 33101.0
+  },
+  "node": {
+   "Richards": 81996.0,
+   "DeltaBlue": 142379.0,
+   "Crypto": 64940.0,
+   "RayTrace": 169975.0,
+   "NavierStokes": 60250.0,
+   "Splay": 27937.0,
+   "SplayLatency": 20504.0,
+   "EarleyBoyer": 113259.0,
+   "RegExp": 15274.0,
+   "PdfJS": 67232.0,
+   "Gameboy": 114072.0,
+   "Box2D": 148167.0,
+   "zlib": 152510.0,
+   "Typescript": 78756.0
+  }
+ },
+ "relative_to_quickjs": {
+  "offscript": 2.2493150411708736,
+  "qjs": 1.0,
+  "hermes": 1.204903982619553,
+  "node-jitless": 1.7418959153756153,
+  "node": 24.66066794628223
+ },
+ "benchmarks": {
+  "richards": {
+   "label": "Richards",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0298121320083737,
+       "cpu_s": 2.0038300000000002,
+       "rss_mib": 69.35546875,
+       "instructions": 43991033665,
+       "cycles": 9978259252,
+       "scores": {
+        "Richards": 3393.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.026422386057675,
+       "cpu_s": 2.001989,
+       "rss_mib": 42.8671875,
+       "instructions": 44454974466,
+       "cycles": 9948675624,
+       "scores": {
+        "Richards": 3608.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0298981940140948,
+       "cpu_s": 2.001496,
+       "rss_mib": 42.609375,
+       "instructions": 44275327301,
+       "cycles": 9959580797,
+       "scores": {
+        "Richards": 3664.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3608.0,
+     "wall_s": 2.0298121320083737,
+     "rss_mib": 42.8671875,
+     "instructions": 44275327301,
+     "cycles": 9959580797
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.019130726112053,
+       "cpu_s": 1.9961790000000001,
+       "rss_mib": 3.515625,
+       "instructions": 27070328832,
+       "cycles": 10055634274,
+       "scores": {
+        "Richards": 1340.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.024872084031813,
+       "cpu_s": 1.997807,
+       "rss_mib": 3.6484375,
+       "instructions": 27913658133,
+       "cycles": 10052639004,
+       "scores": {
+        "Richards": 1300.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0166319510899484,
+       "cpu_s": 1.99545,
+       "rss_mib": 3.55078125,
+       "instructions": 28940374865,
+       "cycles": 10072047226,
+       "scores": {
+        "Richards": 1394.0
+       },
+       "error": null
+      }
+     ],
+     "score": 1340.0,
+     "wall_s": 2.019130726112053,
+     "rss_mib": 3.55078125,
+     "instructions": 27913658133,
+     "cycles": 10055634274
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0193769600009546,
+       "cpu_s": 1.995457,
+       "rss_mib": 6.375,
+       "instructions": 37844064276,
+       "cycles": 10014668188,
+       "scores": {
+        "Richards": 2079.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0162629400147125,
+       "cpu_s": 1.995082,
+       "rss_mib": 6.375,
+       "instructions": 36653495733,
+       "cycles": 9962455100,
+       "scores": {
+        "Richards": 1988.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.018221384030767,
+       "cpu_s": 1.995026,
+       "rss_mib": 6.375,
+       "instructions": 37264868814,
+       "cycles": 9959043940,
+       "scores": {
+        "Richards": 2026.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2026.0,
+     "wall_s": 2.018221384030767,
+     "rss_mib": 6.375,
+     "instructions": 37264868814,
+     "cycles": 9962455100
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.040879082051106,
+       "cpu_s": 2.016943,
+       "rss_mib": 47.390625,
+       "instructions": 46036527596,
+       "cycles": 10048242694,
+       "scores": {
+        "Richards": 2651.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0424235619138926,
+       "cpu_s": 2.017544,
+       "rss_mib": 47.40625,
+       "instructions": 44180219418,
+       "cycles": 9979384660,
+       "scores": {
+        "Richards": 2609.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.04301534302067,
+       "cpu_s": 2.017541,
+       "rss_mib": 47.39453125,
+       "instructions": 45896703790,
+       "cycles": 9979861982,
+       "scores": {
+        "Richards": 2761.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2651.0,
+     "wall_s": 2.0424235619138926,
+     "rss_mib": 47.39453125,
+     "instructions": 45896703790,
+     "cycles": 9979861982
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0391399279469624,
+       "cpu_s": 2.015152,
+       "rss_mib": 60.38671875,
+       "instructions": 50890736570,
+       "cycles": 10049261888,
+       "scores": {
+        "Richards": 81996.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.040392633061856,
+       "cpu_s": 2.0132309999999998,
+       "rss_mib": 59.75,
+       "instructions": 50336944971,
+       "cycles": 10051270648,
+       "scores": {
+        "Richards": 81781.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0380524389911443,
+       "cpu_s": 2.011164,
+       "rss_mib": 60.8671875,
+       "instructions": 51079870470,
+       "cycles": 10077203288,
+       "scores": {
+        "Richards": 83528.0
+       },
+       "error": null
+      }
+     ],
+     "score": 81996.0,
+     "wall_s": 2.0391399279469624,
+     "rss_mib": 60.38671875,
+     "instructions": 50890736570,
+     "cycles": 10051270648
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.004567,
+    "rss_mib": 4.63671875,
+    "hbc_bytes": 20040
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.075658849091269,
+    "cpu_s": 2.001921,
+    "rss_mib": 72.48828125,
+    "instructions": 42234147041,
+    "cycles": 9987194005,
+    "scores": {
+     "Richards": "3347"
+    }
+   },
+   "cpu": 0
+  },
+  "crypto": {
+   "label": "Crypto",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.0440025760326535,
+       "cpu_s": 4.014234999999999,
+       "rss_mib": 43.578125,
+       "instructions": 86839140979,
+       "cycles": 19955483362,
+       "scores": {
+        "Crypto": 5780.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.037434249999933,
+       "cpu_s": 4.0071460000000005,
+       "rss_mib": 43.15625,
+       "instructions": 81859327177,
+       "cycles": 20134654803,
+       "scores": {
+        "Crypto": 5383.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.040432090987451,
+       "cpu_s": 4.0080849999999995,
+       "rss_mib": 43.28125,
+       "instructions": 86286565431,
+       "cycles": 20127461190,
+       "scores": {
+        "Crypto": 5794.0
+       },
+       "error": null
+      }
+     ],
+     "score": 5780.0,
+     "wall_s": 4.040432090987451,
+     "rss_mib": 43.28125,
+     "instructions": 86286565431,
+     "cycles": 20127461190
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 6.0971053229877725,
+       "cpu_s": 6.057786,
+       "rss_mib": 3.51171875,
+       "instructions": 98847746813,
+       "cycles": 30507065485,
+       "scores": {
+        "Crypto": 1457.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.231244665919803,
+       "cpu_s": 6.194141,
+       "rss_mib": 3.453125,
+       "instructions": 98353112570,
+       "cycles": 31189910384,
+       "scores": {
+        "Crypto": 1436.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.1619923521066085,
+       "cpu_s": 6.124077,
+       "rss_mib": 3.46875,
+       "instructions": 99192575836,
+       "cycles": 30880190676,
+       "scores": {
+        "Crypto": 1456.0
+       },
+       "error": null
+      }
+     ],
+     "score": 1456.0,
+     "wall_s": 6.1619923521066085,
+     "rss_mib": 3.46875,
+     "instructions": 98847746813,
+     "cycles": 30880190676
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 5.07385582709685,
+       "cpu_s": 5.038698999999999,
+       "rss_mib": 8.6015625,
+       "instructions": 84886668885,
+       "cycles": 25221368084,
+       "scores": {
+        "Crypto": 2224.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 5.090954880928621,
+       "cpu_s": 5.056939,
+       "rss_mib": 8.6015625,
+       "instructions": 85652294901,
+       "cycles": 25569189229,
+       "scores": {
+        "Crypto": 2258.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 5.0423253379995,
+       "cpu_s": 5.006727000000001,
+       "rss_mib": 8.6015625,
+       "instructions": 84365117798,
+       "cycles": 25357622768,
+       "scores": {
+        "Crypto": 2223.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2224.0,
+     "wall_s": 5.07385582709685,
+     "rss_mib": 8.6015625,
+     "instructions": 84886668885,
+     "cycles": 25357622768
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 5.1473788999719545,
+       "cpu_s": 5.110183,
+       "rss_mib": 47.5859375,
+       "instructions": 99704323304,
+       "cycles": 25424443249,
+       "scores": {
+        "Crypto": 1832.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.203868055948988,
+       "cpu_s": 6.160993,
+       "rss_mib": 47.16796875,
+       "instructions": 113566596392,
+       "cycles": 30959455536,
+       "scores": {
+        "Crypto": 1765.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.115396612905897,
+       "cpu_s": 6.075239,
+       "rss_mib": 47.64453125,
+       "instructions": 113764368262,
+       "cycles": 30683735604,
+       "scores": {
+        "Crypto": 1777.0
+       },
+       "error": null
+      }
+     ],
+     "score": 1777.0,
+     "wall_s": 6.115396612905897,
+     "rss_mib": 47.5859375,
+     "instructions": 113566596392,
+     "cycles": 30683735604
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.04550150106661,
+       "cpu_s": 4.011004,
+       "rss_mib": 69.1015625,
+       "instructions": 103997937280,
+       "cycles": 19930702689,
+       "scores": {
+        "Crypto": 63263.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.0400145701132715,
+       "cpu_s": 4.009555,
+       "rss_mib": 68.921875,
+       "instructions": 106216497356,
+       "cycles": 20053975809,
+       "scores": {
+        "Crypto": 65569.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.040904182009399,
+       "cpu_s": 4.009438,
+       "rss_mib": 69.76171875,
+       "instructions": 105267087445,
+       "cycles": 20053301312,
+       "scores": {
+        "Crypto": 64940.0
+       },
+       "error": null
+      }
+     ],
+     "score": 64940.0,
+     "wall_s": 4.040904182009399,
+     "rss_mib": 69.1015625,
+     "instructions": 105267087445,
+     "cycles": 20053301312
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.015971,
+    "rss_mib": 7.3515625,
+    "hbc_bytes": 69762
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 4.061435978976078,
+    "cpu_s": 4.0100299999999995,
+    "rss_mib": 77.53515625,
+    "instructions": 77204818328,
+    "cycles": 19748764732,
+    "scores": {
+     "Crypto": "5220"
+    }
+   },
+   "cpu": 0
+  },
+  "splay": {
+   "label": "Splay",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.2432930059731007,
+       "cpu_s": 2.213184,
+       "rss_mib": 328.109375,
+       "instructions": 30276952099,
+       "cycles": 10598960192,
+       "scores": {
+        "Splay": 11205.0,
+        "SplayLatency": 8025.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.1821464840322733,
+       "cpu_s": 2.149123,
+       "rss_mib": 306.62109375,
+       "instructions": 31161484894,
+       "cycles": 10341770059,
+       "scores": {
+        "Splay": 12346.0,
+        "SplayLatency": 8541.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.173184525920078,
+       "cpu_s": 2.127589,
+       "rss_mib": 304.58203125,
+       "instructions": 28682417128,
+       "cycles": 10286913125,
+       "scores": {
+        "Splay": 11197.0,
+        "SplayLatency": 8000.0
+       },
+       "error": null
+      }
+     ],
+     "score": 11205.0,
+     "latency": 8025.0,
+     "wall_s": 2.1821464840322733,
+     "rss_mib": 306.62109375,
+     "instructions": 30276952099,
+     "cycles": 10341770059
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.4512852490879595,
+       "cpu_s": 2.423043,
+       "rss_mib": 143.9140625,
+       "instructions": 24510643433,
+       "cycles": 11959427733,
+       "scores": {
+        "Splay": 4852.0,
+        "SplayLatency": 9151.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.457027285010554,
+       "cpu_s": 2.414426,
+       "rss_mib": 143.94140625,
+       "instructions": 24492101812,
+       "cycles": 12042815732,
+       "scores": {
+        "Splay": 4494.0,
+        "SplayLatency": 9186.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.4202501089312136,
+       "cpu_s": 2.397146,
+       "rss_mib": 143.9296875,
+       "instructions": 25637276965,
+       "cycles": 11990654595,
+       "scores": {
+        "Splay": 4784.0,
+        "SplayLatency": 9711.0
+       },
+       "error": null
+      }
+     ],
+     "score": 4784.0,
+     "latency": 9186.0,
+     "wall_s": 2.4512852490879595,
+     "rss_mib": 143.9296875,
+     "instructions": 24510643433,
+     "cycles": 11990654595
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.2547487660776824,
+       "cpu_s": 2.2273590000000003,
+       "rss_mib": 121.87890625,
+       "instructions": 25087471503,
+       "cycles": 11037726616,
+       "scores": {
+        "Splay": 3162.0,
+        "SplayLatency": 9602.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.226597741013393,
+       "cpu_s": 2.1968550000000002,
+       "rss_mib": 122.01171875,
+       "instructions": 28317121807,
+       "cycles": 10936977053,
+       "scores": {
+        "Splay": 3847.0,
+        "SplayLatency": 10950.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.2223875059280545,
+       "cpu_s": 2.192966,
+       "rss_mib": 121.796875,
+       "instructions": 24993654159,
+       "cycles": 10908948992,
+       "scores": {
+        "Splay": 3079.0,
+        "SplayLatency": 9484.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3162.0,
+     "latency": 9602.0,
+     "wall_s": 2.226597741013393,
+     "rss_mib": 121.87890625,
+     "instructions": 25087471503,
+     "cycles": 10936977053
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.255266226013191,
+       "cpu_s": 2.220427,
+       "rss_mib": 365.34765625,
+       "instructions": 21196893829,
+       "cycles": 10331562262,
+       "scores": {
+        "Splay": 5142.0,
+        "SplayLatency": 5074.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.203038450097665,
+       "cpu_s": 2.17622,
+       "rss_mib": 364.953125,
+       "instructions": 24041313157,
+       "cycles": 10250154293,
+       "scores": {
+        "Splay": 5814.0,
+        "SplayLatency": 5948.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.2710778769105673,
+       "cpu_s": 2.235004,
+       "rss_mib": 365.203125,
+       "instructions": 22099866361,
+       "cycles": 10500436947,
+       "scores": {
+        "Splay": 5460.0,
+        "SplayLatency": 5406.0
+       },
+       "error": null
+      }
+     ],
+     "score": 5460.0,
+     "latency": 5406.0,
+     "wall_s": 2.255266226013191,
+     "rss_mib": 365.203125,
+     "instructions": 22099866361,
+     "cycles": 10331562262
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.1887143469648436,
+       "cpu_s": 2.1516669999999998,
+       "rss_mib": 364.34375,
+       "instructions": 17041024894,
+       "cycles": 10047608854,
+       "scores": {
+        "Splay": 27937.0,
+        "SplayLatency": 20504.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.1947040800005198,
+       "cpu_s": 2.167164,
+       "rss_mib": 399.58984375,
+       "instructions": 21422954863,
+       "cycles": 10091395200,
+       "scores": {
+        "Splay": 9310.0,
+        "SplayLatency": 6948.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.2111885610502213,
+       "cpu_s": 2.179829,
+       "rss_mib": 370.61328125,
+       "instructions": 18312619011,
+       "cycles": 10269757436,
+       "scores": {
+        "Splay": 29612.0,
+        "SplayLatency": 21263.0
+       },
+       "error": null
+      }
+     ],
+     "score": 27937.0,
+     "latency": 20504.0,
+     "wall_s": 2.1947040800005198,
+     "rss_mib": 370.61328125,
+     "instructions": 18312619011,
+     "cycles": 10091395200
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.004361,
+    "rss_mib": 4.37890625,
+    "hbc_bytes": 16323
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.405486930976622,
+    "cpu_s": 2.341516,
+    "rss_mib": 335.86328125,
+    "instructions": 32058935125,
+    "cycles": 11175817003,
+    "scores": {
+     "Splay": "11999",
+     "SplayLatency": "7888"
+    }
+   },
+   "cpu": 0
+  },
+  "box2d": {
+   "label": "Box2D",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.2274303230224177,
+       "cpu_s": 2.198273,
+       "rss_mib": 122.8203125,
+       "instructions": 30863161229,
+       "cycles": 11095267966,
+       "scores": {
+        "Box2D": 3036.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1255611509550363,
+       "cpu_s": 1.105765,
+       "rss_mib": 99.2109375,
+       "instructions": 16266323594,
+       "cycles": 5593622701,
+       "scores": {
+        "Box2D": 5116.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.034323867992498,
+       "cpu_s": 1.014647,
+       "rss_mib": 92.1484375,
+       "instructions": 17418704588,
+       "cycles": 5162011103,
+       "scores": {
+        "Box2D": 7553.0
+       },
+       "error": null
+      }
+     ],
+     "score": 5116.0,
+     "wall_s": 1.1255611509550363,
+     "rss_mib": 99.2109375,
+     "instructions": 17418704588,
+     "cycles": 5593622701
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.1302561389748007,
+       "cpu_s": 1.1099329999999998,
+       "rss_mib": 8.7578125,
+       "instructions": 16198993212,
+       "cycles": 5712825634,
+       "scores": {
+        "Box2D": 5921.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0890407370170578,
+       "cpu_s": 1.068842,
+       "rss_mib": 8.6796875,
+       "instructions": 16199808330,
+       "cycles": 5539105136,
+       "scores": {
+        "Box2D": 6156.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.099518310977146,
+       "cpu_s": 1.0796160000000001,
+       "rss_mib": 8.76171875,
+       "instructions": 16198091932,
+       "cycles": 5622526187,
+       "scores": {
+        "Box2D": 6093.0
+       },
+       "error": null
+      }
+     ],
+     "score": 6093.0,
+     "wall_s": 1.099518310977146,
+     "rss_mib": 8.7578125,
+     "instructions": 16198993212,
+     "cycles": 5622526187
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.0693782820599154,
+       "cpu_s": 1.050507,
+       "rss_mib": 12.5,
+       "instructions": 16733796061,
+       "cycles": 5393283161,
+       "scores": {
+        "Box2D": 8263.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0626803189516068,
+       "cpu_s": 1.046027,
+       "rss_mib": 12.35546875,
+       "instructions": 17774296985,
+       "cycles": 5407582598,
+       "scores": {
+        "Box2D": 8821.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.064585492014885,
+       "cpu_s": 1.04678,
+       "rss_mib": 12.578125,
+       "instructions": 17774278406,
+       "cycles": 5427077191,
+       "scores": {
+        "Box2D": 8813.0
+       },
+       "error": null
+      }
+     ],
+     "score": 8813.0,
+     "wall_s": 1.064585492014885,
+     "rss_mib": 12.5,
+     "instructions": 17774278406,
+     "cycles": 5407582598
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.0659651780733839,
+       "cpu_s": 1.0458049999999999,
+       "rss_mib": 86.8046875,
+       "instructions": 17120267828,
+       "cycles": 5183449734,
+       "scores": {
+        "Box2D": 6979.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.089674838935025,
+       "cpu_s": 1.071841,
+       "rss_mib": 87.640625,
+       "instructions": 18358709927,
+       "cycles": 5354287709,
+       "scores": {
+        "Box2D": 7313.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.089097675983794,
+       "cpu_s": 1.067893,
+       "rss_mib": 87.6171875,
+       "instructions": 18365424851,
+       "cycles": 5343469355,
+       "scores": {
+        "Box2D": 7327.0
+       },
+       "error": null
+      }
+     ],
+     "score": 7313.0,
+     "wall_s": 1.089097675983794,
+     "rss_mib": 87.6171875,
+     "instructions": 18358709927,
+     "cycles": 5343469355
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.0590142050059512,
+       "cpu_s": 1.035547,
+       "rss_mib": 138.296875,
+       "instructions": 13930511602,
+       "cycles": 5036032842,
+       "scores": {
+        "Box2D": 147624.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0546833829721436,
+       "cpu_s": 1.033112,
+       "rss_mib": 139.84375,
+       "instructions": 14081306885,
+       "cycles": 5044634089,
+       "scores": {
+        "Box2D": 150188.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0542368839960545,
+       "cpu_s": 1.032547,
+       "rss_mib": 141.609375,
+       "instructions": 13985444080,
+       "cycles": 5060008552,
+       "scores": {
+        "Box2D": 148167.0
+       },
+       "error": null
+      }
+     ],
+     "score": 148167.0,
+     "wall_s": 1.0546833829721436,
+     "rss_mib": 139.84375,
+     "instructions": 13985444080,
+     "cycles": 5044634089
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.077182,
+    "rss_mib": 24.11328125,
+    "hbc_bytes": 448443
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.3928106020903215,
+    "cpu_s": 2.2675579999999997,
+    "rss_mib": 137.70703125,
+    "instructions": 33102051587,
+    "cycles": 11345446440,
+    "scores": {
+     "Box2D": "1992"
+    }
+   },
+   "cpu": 0
+  },
+  "typescript": {
+   "label": "Typescript",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.669234792003408,
+       "cpu_s": 4.624847,
+       "rss_mib": 188.61328125,
+       "instructions": 82733103479,
+       "cycles": 23803357342,
+       "scores": {
+        "Typescript": 27623.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.669253036030568,
+       "cpu_s": 4.634729,
+       "rss_mib": 189.03515625,
+       "instructions": 82753748015,
+       "cycles": 23933495027,
+       "scores": {
+        "Typescript": 27629.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.645321781979874,
+       "cpu_s": 4.60741,
+       "rss_mib": 188.9296875,
+       "instructions": 82806157552,
+       "cycles": 23833965392,
+       "scores": {
+        "Typescript": 27767.0
+       },
+       "error": null
+      }
+     ],
+     "score": 27629.0,
+     "wall_s": 4.669234792003408,
+     "rss_mib": 188.9296875,
+     "instructions": 82753748015,
+     "cycles": 23833965392
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 6.787089950987138,
+       "cpu_s": 6.753034,
+       "rss_mib": 136.93359375,
+       "instructions": 78996866002,
+       "cycles": 35134350293,
+       "scores": {
+        "Typescript": 19226.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.760924805072136,
+       "cpu_s": 6.724463,
+       "rss_mib": 136.9140625,
+       "instructions": 79003930139,
+       "cycles": 34998157919,
+       "scores": {
+        "Typescript": 19319.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.729406132013537,
+       "cpu_s": 6.689889,
+       "rss_mib": 136.71875,
+       "instructions": 79004220070,
+       "cycles": 34965916024,
+       "scores": {
+        "Typescript": 19425.0
+       },
+       "error": null
+      }
+     ],
+     "score": 19319.0,
+     "wall_s": 6.760924805072136,
+     "rss_mib": 136.9140625,
+     "instructions": 79003930139,
+     "cycles": 34998157919
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.844574011047371,
+       "cpu_s": 4.815893,
+       "rss_mib": 59.421875,
+       "instructions": 78729557502,
+       "cycles": 25097252376,
+       "scores": {
+        "Typescript": 26437.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.933786110021174,
+       "cpu_s": 4.9056429999999995,
+       "rss_mib": 59.37109375,
+       "instructions": 78729728038,
+       "cycles": 25583036643,
+       "scores": {
+        "Typescript": 25969.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.847927871043794,
+       "cpu_s": 4.812448,
+       "rss_mib": 59.26953125,
+       "instructions": 78730528867,
+       "cycles": 25119573049,
+       "scores": {
+        "Typescript": 26453.0
+       },
+       "error": null
+      }
+     ],
+     "score": 26437.0,
+     "wall_s": 4.847927871043794,
+     "rss_mib": 59.37109375,
+     "instructions": 78729728038,
+     "cycles": 25119573049
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 3.9282387549756095,
+       "cpu_s": 3.898081,
+       "rss_mib": 284.328125,
+       "instructions": 57410261563,
+       "cycles": 19788188928,
+       "scores": {
+        "Typescript": 33153.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 3.950645809993148,
+       "cpu_s": 3.920728,
+       "rss_mib": 284.21875,
+       "instructions": 57412474216,
+       "cycles": 19902445594,
+       "scores": {
+        "Typescript": 32998.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 3.9311258230591193,
+       "cpu_s": 3.9036939999999998,
+       "rss_mib": 284.48046875,
+       "instructions": 57471880403,
+       "cycles": 19857389853,
+       "scores": {
+        "Typescript": 33101.0
+       },
+       "error": null
+      }
+     ],
+     "score": 33101.0,
+     "wall_s": 3.9311258230591193,
+     "rss_mib": 284.328125,
+     "instructions": 57412474216,
+     "cycles": 19857389853
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.694768380955793,
+       "cpu_s": 1.6688139999999998,
+       "rss_mib": 309.4609375,
+       "instructions": 14472886314,
+       "cycles": 7944278430,
+       "scores": {
+        "Typescript": 79344.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.7310301159741357,
+       "cpu_s": 1.706385,
+       "rss_mib": 305.76953125,
+       "instructions": 14249816057,
+       "cycles": 8143093928,
+       "scores": {
+        "Typescript": 77700.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.7022042030002922,
+       "cpu_s": 1.678958,
+       "rss_mib": 307.8125,
+       "instructions": 14388669188,
+       "cycles": 8037474561,
+       "scores": {
+        "Typescript": 78756.0
+       },
+       "error": null
+      }
+     ],
+     "score": 78756.0,
+     "wall_s": 1.7022042030002922,
+     "rss_mib": 307.8125,
+     "instructions": 14388669188,
+     "cycles": 8037474561
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.22046500000000002,
+    "rss_mib": 49.67578125,
+    "hbc_bytes": 2051385
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 11.01765137410257,
+    "cpu_s": 10.909825000000001,
+    "rss_mib": 342.625,
+    "instructions": 157161316949,
+    "cycles": 55130433116,
+    "scores": {
+     "Typescript": "11754"
+    }
+   },
+   "cpu": 0
+  },
+  "raytrace": {
+   "label": "RayTrace",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.028013271978125,
+       "cpu_s": 2.005402,
+       "rss_mib": 43.875,
+       "instructions": 38567976788,
+       "cycles": 10009073591,
+       "scores": {
+        "RayTrace": 8140.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.035522660939023,
+       "cpu_s": 2.011044,
+       "rss_mib": 43.9375,
+       "instructions": 37882983190,
+       "cycles": 9990602278,
+       "scores": {
+        "RayTrace": 8002.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0313822750467807,
+       "cpu_s": 2.000403,
+       "rss_mib": 43.625,
+       "instructions": 38749305268,
+       "cycles": 9957139072,
+       "scores": {
+        "RayTrace": 8197.0
+       },
+       "error": null
+      }
+     ],
+     "score": 8140.0,
+     "wall_s": 2.0313822750467807,
+     "rss_mib": 43.875,
+     "instructions": 38567976788,
+     "cycles": 9990602278
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0525201860582456,
+       "cpu_s": 2.029099,
+       "rss_mib": 3.5703125,
+       "instructions": 33684019617,
+       "cycles": 10222963053,
+       "scores": {
+        "RayTrace": 2700.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0447209739359096,
+       "cpu_s": 2.01872,
+       "rss_mib": 3.4765625,
+       "instructions": 32833405498,
+       "cycles": 10156660483,
+       "scores": {
+        "RayTrace": 2692.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.036630871007219,
+       "cpu_s": 2.015572,
+       "rss_mib": 3.4921875,
+       "instructions": 33683456548,
+       "cycles": 10175752385,
+       "scores": {
+        "RayTrace": 2765.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2700.0,
+     "wall_s": 2.0447209739359096,
+     "rss_mib": 3.4921875,
+     "instructions": 33683456548,
+     "cycles": 10175752385
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0471388689475134,
+       "cpu_s": 2.022553,
+       "rss_mib": 10.38671875,
+       "instructions": 41002008557,
+       "cycles": 10134753592,
+       "scores": {
+        "RayTrace": 3350.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.04910454491619,
+       "cpu_s": 2.0264260000000003,
+       "rss_mib": 10.3828125,
+       "instructions": 40111612244,
+       "cycles": 10101780009,
+       "scores": {
+        "RayTrace": 3294.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0385279280599207,
+       "cpu_s": 2.0138550000000004,
+       "rss_mib": 10.38671875,
+       "instructions": 39666365006,
+       "cycles": 10033012020,
+       "scores": {
+        "RayTrace": 3274.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3294.0,
+     "wall_s": 2.0471388689475134,
+     "rss_mib": 10.38671875,
+     "instructions": 40111612244,
+     "cycles": 10101780009
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0494039829354733,
+       "cpu_s": 2.026123,
+       "rss_mib": 54.203125,
+       "instructions": 36950033605,
+       "cycles": 9949783826,
+       "scores": {
+        "RayTrace": 6640.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0531784280901775,
+       "cpu_s": 2.02814,
+       "rss_mib": 54.203125,
+       "instructions": 37959657683,
+       "cycles": 9894914070,
+       "scores": {
+        "RayTrace": 6921.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0520342859672382,
+       "cpu_s": 2.0282329999999997,
+       "rss_mib": 54.2109375,
+       "instructions": 36942965241,
+       "cycles": 9879510424,
+       "scores": {
+        "RayTrace": 6627.0
+       },
+       "error": null
+      }
+     ],
+     "score": 6640.0,
+     "wall_s": 2.0520342859672382,
+     "rss_mib": 54.203125,
+     "instructions": 36950033605,
+     "cycles": 9894914070
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0399715510429814,
+       "cpu_s": 2.01545,
+       "rss_mib": 77.2109375,
+       "instructions": 31698804758,
+       "cycles": 9698923586,
+       "scores": {
+        "RayTrace": 165240.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0411563289817423,
+       "cpu_s": 2.015889,
+       "rss_mib": 80.03515625,
+       "instructions": 32564338268,
+       "cycles": 9708811994,
+       "scores": {
+        "RayTrace": 169975.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0440813980530947,
+       "cpu_s": 2.014224,
+       "rss_mib": 78.515625,
+       "instructions": 32633805196,
+       "cycles": 9715146035,
+       "scores": {
+        "RayTrace": 172565.0
+       },
+       "error": null
+      }
+     ],
+     "score": 169975.0,
+     "wall_s": 2.0411563289817423,
+     "rss_mib": 78.515625,
+     "instructions": 32564338268,
+     "cycles": 9708811994
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.007594,
+    "rss_mib": 5.3984375,
+    "hbc_bytes": 36729
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.06213914998807,
+    "cpu_s": 2.017339,
+    "rss_mib": 84.609375,
+    "instructions": 36400550499,
+    "cycles": 10043053789,
+    "scores": {
+     "RayTrace": "8124"
+    }
+   },
+   "cpu": 1
+  },
+  "regexp": {
+   "label": "RegExp",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.129952216055244,
+       "cpu_s": 2.102216,
+       "rss_mib": 49.23828125,
+       "instructions": 39569565358,
+       "cycles": 10376373164,
+       "scores": {
+        "RegExp": 2582.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.147034771973267,
+       "cpu_s": 2.123946,
+       "rss_mib": 49.1875,
+       "instructions": 39584035119,
+       "cycles": 10465024951,
+       "scores": {
+        "RegExp": 2557.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.114943202934228,
+       "cpu_s": 2.087626,
+       "rss_mib": 49.19140625,
+       "instructions": 36226126038,
+       "cycles": 10483544151,
+       "scores": {
+        "RegExp": 2224.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2557.0,
+     "wall_s": 2.129952216055244,
+     "rss_mib": 49.19140625,
+     "instructions": 39569565358,
+     "cycles": 10465024951
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.71171379100997,
+       "cpu_s": 4.668669,
+       "rss_mib": 6.73828125,
+       "instructions": 85492563945,
+       "cycles": 23309883666,
+       "scores": {
+        "RegExp": 560.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.6663557139690965,
+       "cpu_s": 4.629425,
+       "rss_mib": 6.74609375,
+       "instructions": 82552423994,
+       "cycles": 23149748745,
+       "scores": {
+        "RegExp": 550.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 3.497588252997957,
+       "cpu_s": 3.460893,
+       "rss_mib": 6.7421875,
+       "instructions": 73732681208,
+       "cycles": 17404115364,
+       "scores": {
+        "RegExp": 656.0
+       },
+       "error": null
+      }
+     ],
+     "score": 560.0,
+     "wall_s": 4.6663557139690965,
+     "rss_mib": 6.7421875,
+     "instructions": 82552423994,
+     "cycles": 23149748745
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 3.276924105011858,
+       "cpu_s": 3.245002,
+       "rss_mib": 12.8828125,
+       "instructions": 59084745737,
+       "cycles": 16276681950,
+       "scores": {
+        "RegExp": 904.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 3.279578557005152,
+       "cpu_s": 3.249736,
+       "rss_mib": 12.66015625,
+       "instructions": 60984664563,
+       "cycles": 16243672413,
+       "scores": {
+        "RegExp": 902.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 3.1878136009909213,
+       "cpu_s": 3.162533,
+       "rss_mib": 12.87890625,
+       "instructions": 57180901489,
+       "cycles": 15893628412,
+       "scores": {
+        "RegExp": 851.0
+       },
+       "error": null
+      }
+     ],
+     "score": 902.0,
+     "wall_s": 3.276924105011858,
+     "rss_mib": 12.87890625,
+     "instructions": 59084745737,
+     "cycles": 16243672413
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.1077540200203657,
+       "cpu_s": 2.084456,
+       "rss_mib": 56.83984375,
+       "instructions": 35736023107,
+       "cycles": 10384485743,
+       "scores": {
+        "RegExp": 3871.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.107215369003825,
+       "cpu_s": 2.0831730000000004,
+       "rss_mib": 57.140625,
+       "instructions": 34518628710,
+       "cycles": 10230189832,
+       "scores": {
+        "RegExp": 3755.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.101865881937556,
+       "cpu_s": 2.0766060000000004,
+       "rss_mib": 57.13671875,
+       "instructions": 35336402626,
+       "cycles": 10399447952,
+       "scores": {
+        "RegExp": 3796.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3796.0,
+     "wall_s": 2.107215369003825,
+     "rss_mib": 57.13671875,
+     "instructions": 35336402626,
+     "cycles": 10384485743
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.077007233048789,
+       "cpu_s": 2.0482110000000002,
+       "rss_mib": 90.26171875,
+       "instructions": 38659525597,
+       "cycles": 10089622429,
+       "scores": {
+        "RegExp": 15274.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.07130407798104,
+       "cpu_s": 2.044822,
+       "rss_mib": 87.9453125,
+       "instructions": 39177292300,
+       "cycles": 10107635179,
+       "scores": {
+        "RegExp": 15638.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0756391470786184,
+       "cpu_s": 2.050482,
+       "rss_mib": 88.9921875,
+       "instructions": 38187739183,
+       "cycles": 10184526418,
+       "scores": {
+        "RegExp": 15198.0
+       },
+       "error": null
+      }
+     ],
+     "score": 15274.0,
+     "wall_s": 2.0756391470786184,
+     "rss_mib": 88.9921875,
+     "instructions": 38659525597,
+     "cycles": 10107635179
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.021114,
+    "rss_mib": 8.8671875,
+    "hbc_bytes": 158944
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.2791030320804566,
+    "cpu_s": 2.2239649999999997,
+    "rss_mib": 87.15234375,
+    "instructions": 37490439506,
+    "cycles": 10864441976,
+    "scores": {
+     "RegExp": "2369"
+    }
+   },
+   "cpu": 1
+  },
+  "earley-boyer": {
+   "label": "EarleyBoyer",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.065405347966589,
+       "cpu_s": 4.028288,
+       "rss_mib": 81.12109375,
+       "instructions": 85250562631,
+       "cycles": 20199832210,
+       "scores": {
+        "EarleyBoyer": 11804.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.077101547038183,
+       "cpu_s": 4.022514,
+       "rss_mib": 53.671875,
+       "instructions": 84014659765,
+       "cycles": 20539005413,
+       "scores": {
+        "EarleyBoyer": 11893.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 5.093877079081722,
+       "cpu_s": 5.046857,
+       "rss_mib": 53.671875,
+       "instructions": 102690890050,
+       "cycles": 25803436786,
+       "scores": {
+        "EarleyBoyer": 12030.0
+       },
+       "error": null
+      }
+     ],
+     "score": 11893.0,
+     "wall_s": 4.077101547038183,
+     "rss_mib": 53.671875,
+     "instructions": 85250562631,
+     "cycles": 20539005413
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 6.181081005022861,
+       "cpu_s": 6.138407,
+       "rss_mib": 16.21484375,
+       "instructions": 91123433954,
+       "cycles": 30448000044,
+       "scores": {
+        "EarleyBoyer": 3233.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.150839452049695,
+       "cpu_s": 6.110341,
+       "rss_mib": 16.46875,
+       "instructions": 94933714090,
+       "cycles": 30164528153,
+       "scores": {
+        "EarleyBoyer": 3381.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 6.203083783970214,
+       "cpu_s": 6.161522,
+       "rss_mib": 16.44140625,
+       "instructions": 98629376248,
+       "cycles": 30992422248,
+       "scores": {
+        "EarleyBoyer": 3488.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3381.0,
+     "wall_s": 6.181081005022861,
+     "rss_mib": 16.44140625,
+     "instructions": 94933714090,
+     "cycles": 30448000044
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 5.124481065082364,
+       "cpu_s": 5.085108,
+       "rss_mib": 17.0078125,
+       "instructions": 89542763052,
+       "cycles": 25487368562,
+       "scores": {
+        "EarleyBoyer": 5930.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 5.10737734194845,
+       "cpu_s": 5.071406,
+       "rss_mib": 17.36328125,
+       "instructions": 92526642642,
+       "cycles": 25695302609,
+       "scores": {
+        "EarleyBoyer": 6147.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 5.132800073013641,
+       "cpu_s": 5.090897999999999,
+       "rss_mib": 17.1640625,
+       "instructions": 92310326059,
+       "cycles": 25889820003,
+       "scores": {
+        "EarleyBoyer": 6084.0
+       },
+       "error": null
+      }
+     ],
+     "score": 6084.0,
+     "wall_s": 5.124481065082364,
+     "rss_mib": 17.1640625,
+     "instructions": 92310326059,
+     "cycles": 25695302609
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.088679414009675,
+       "cpu_s": 4.053748,
+       "rss_mib": 111.46484375,
+       "instructions": 76434845413,
+       "cycles": 20169458965,
+       "scores": {
+        "EarleyBoyer": 10202.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.079193282988854,
+       "cpu_s": 4.0479579999999995,
+       "rss_mib": 111.38671875,
+       "instructions": 78575008203,
+       "cycles": 20312722369,
+       "scores": {
+        "EarleyBoyer": 10428.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.071953480015509,
+       "cpu_s": 4.0367939999999995,
+       "rss_mib": 111.390625,
+       "instructions": 79320489771,
+       "cycles": 20386540788,
+       "scores": {
+        "EarleyBoyer": 10733.0
+       },
+       "error": null
+      }
+     ],
+     "score": 10428.0,
+     "wall_s": 4.079193282988854,
+     "rss_mib": 111.390625,
+     "instructions": 78575008203,
+     "cycles": 20312722369
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 4.0522908890852705,
+       "cpu_s": 4.008424,
+       "rss_mib": 126.1484375,
+       "instructions": 70021317142,
+       "cycles": 19681265959,
+       "scores": {
+        "EarleyBoyer": 113283.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.050301518989727,
+       "cpu_s": 4.008522,
+       "rss_mib": 127.58984375,
+       "instructions": 68176891631,
+       "cycles": 20095315872,
+       "scores": {
+        "EarleyBoyer": 113259.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 4.055483003030531,
+       "cpu_s": 4.0113710000000005,
+       "rss_mib": 128.03515625,
+       "instructions": 66246896277,
+       "cycles": 20056291912,
+       "scores": {
+        "EarleyBoyer": 107864.0
+       },
+       "error": null
+      }
+     ],
+     "score": 113259.0,
+     "wall_s": 4.0522908890852705,
+     "rss_mib": 127.58984375,
+     "instructions": 68176891631,
+     "cycles": 20056291912
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.037936,
+    "rss_mib": 14.36328125,
+    "hbc_bytes": 232768
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 5.162918854039162,
+    "cpu_s": 5.0783059999999995,
+    "rss_mib": 89.12109375,
+    "instructions": 86720842831,
+    "cycles": 25367778681,
+    "scores": {
+     "EarleyBoyer": "9154"
+    }
+   },
+   "cpu": 1
+  },
+  "zlib": {
+   "label": "zlib",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 37.54214648809284,
+       "cpu_s": 37.407845,
+       "rss_mib": 305.6640625,
+       "instructions": 700080000084,
+       "cycles": 196240497553,
+       "scores": {
+        "zlib": 4074.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 38.271658760961145,
+       "cpu_s": 38.100673,
+       "rss_mib": 303.359375,
+       "instructions": 700046510613,
+       "cycles": 199931996856,
+       "scores": {
+        "zlib": 3996.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 42.050152264069766,
+       "cpu_s": 41.854229,
+       "rss_mib": 307.4140625,
+       "instructions": 710942092945,
+       "cycles": 213669618690,
+       "scores": {
+        "zlib": 3637.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3996.0,
+     "wall_s": 38.271658760961145,
+     "rss_mib": 305.6640625,
+     "instructions": 700080000084,
+     "cycles": 199931996856
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 50.84453762299381,
+       "cpu_s": 50.692007000000004,
+       "rss_mib": 133.74609375,
+       "instructions": 801142389876,
+       "cycles": 267409733455,
+       "scores": {
+        "zlib": 3007.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 53.53317678999156,
+       "cpu_s": 53.357602,
+       "rss_mib": 133.73046875,
+       "instructions": 801142396221,
+       "cycles": 281065472798,
+       "scores": {
+        "zlib": 2856.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 51.5130433839513,
+       "cpu_s": 51.304608,
+       "rss_mib": 133.80859375,
+       "instructions": 801142388233,
+       "cycles": 263487002033,
+       "scores": {
+        "zlib": 2968.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2968.0,
+     "wall_s": 51.5130433839513,
+     "rss_mib": 133.74609375,
+     "instructions": 801142389876,
+     "cycles": 267409733455
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 68.58175321295857,
+       "cpu_s": 68.321983,
+       "rss_mib": 22.5546875,
+       "instructions": 1143291632978,
+       "cycles": 358659840628,
+       "scores": {
+        "zlib": 2229.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 68.37642830901314,
+       "cpu_s": 68.133113,
+       "rss_mib": 22.55078125,
+       "instructions": 1143291329520,
+       "cycles": 357178312945,
+       "scores": {
+        "zlib": 2235.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 68.74443930201232,
+       "cpu_s": 68.49919299999999,
+       "rss_mib": 22.546875,
+       "instructions": 1143292261358,
+       "cycles": 358913131883,
+       "scores": {
+        "zlib": 2224.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2229.0,
+     "wall_s": 68.58175321295857,
+     "rss_mib": 22.55078125,
+     "instructions": 1143291632978,
+     "cycles": 358659840628
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 49.05382192193065,
+       "cpu_s": 48.9128,
+       "rss_mib": 49.98828125,
+       "instructions": 921712611565,
+       "cycles": 259292167582,
+       "scores": {
+        "zlib": 3118.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 50.683249072986655,
+       "cpu_s": 50.503875,
+       "rss_mib": 49.92578125,
+       "instructions": 921703864468,
+       "cycles": 266083627308,
+       "scores": {
+        "zlib": 3017.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 50.87708926398773,
+       "cpu_s": 50.680708,
+       "rss_mib": 49.96875,
+       "instructions": 921709740025,
+       "cycles": 265859013318,
+       "scores": {
+        "zlib": 3006.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3017.0,
+     "wall_s": 50.683249072986655,
+     "rss_mib": 49.96875,
+     "instructions": 921709740025,
+     "cycles": 265859013318
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.0378015980822966,
+       "cpu_s": 1.021064,
+       "rss_mib": 70.23046875,
+       "instructions": 21469612518,
+       "cycles": 5290217151,
+       "scores": {
+        "zlib": 152510.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0276504979701713,
+       "cpu_s": 1.00691,
+       "rss_mib": 68.30078125,
+       "instructions": 21473334123,
+       "cycles": 5278883515,
+       "scores": {
+        "zlib": 154203.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0879820940317586,
+       "cpu_s": 1.0661340000000001,
+       "rss_mib": 70.3203125,
+       "instructions": 21479824697,
+       "cycles": 5364701461,
+       "scores": {
+        "zlib": 146095.0
+       },
+       "error": null
+      }
+     ],
+     "score": 152510.0,
+     "wall_s": 1.0378015980822966,
+     "rss_mib": 70.23046875,
+     "instructions": 21473334123,
+     "cycles": 5290217151
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.004559,
+    "rss_mib": 5.12109375,
+    "hbc_bytes": 199099
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 39.99482122005429,
+    "cpu_s": 39.805512,
+    "rss_mib": 304.03515625,
+    "instructions": 707480373621,
+    "cycles": 206269660569,
+    "scores": {
+     "zlib": "3827"
+    }
+   },
+   "cpu": 1
+  },
+  "deltablue": {
+   "label": "DeltaBlue",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.029790781904012,
+       "cpu_s": 2.0060949999999997,
+       "rss_mib": 74.765625,
+       "instructions": 43027124731,
+       "cycles": 9974420160,
+       "scores": {
+        "DeltaBlue": 3306.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0341853039572015,
+       "cpu_s": 2.00499,
+       "rss_mib": 48.48046875,
+       "instructions": 43808122827,
+       "cycles": 9946612820,
+       "scores": {
+        "DeltaBlue": 3352.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.035757857025601,
+       "cpu_s": 2.003502,
+       "rss_mib": 48.39453125,
+       "instructions": 42775204478,
+       "cycles": 9950006102,
+       "scores": {
+        "DeltaBlue": 3329.0
+       },
+       "error": null
+      }
+     ],
+     "score": 3329.0,
+     "wall_s": 2.0341853039572015,
+     "rss_mib": 48.48046875,
+     "instructions": 43027124731,
+     "cycles": 9950006102
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.026310956920497,
+       "cpu_s": 2.00134,
+       "rss_mib": 3.7265625,
+       "instructions": 27126128058,
+       "cycles": 10075150942,
+       "scores": {
+        "DeltaBlue": 1274.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.020536979078315,
+       "cpu_s": 1.9970670000000001,
+       "rss_mib": 3.8125,
+       "instructions": 26632568984,
+       "cycles": 10043424370,
+       "scores": {
+        "DeltaBlue": 1230.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.021188000915572,
+       "cpu_s": 1.998661,
+       "rss_mib": 3.8046875,
+       "instructions": 27825045596,
+       "cycles": 10081948925,
+       "scores": {
+        "DeltaBlue": 1307.0
+       },
+       "error": null
+      }
+     ],
+     "score": 1274.0,
+     "wall_s": 2.021188000915572,
+     "rss_mib": 3.8046875,
+     "instructions": 27126128058,
+     "cycles": 10075150942
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.017423441982828,
+       "cpu_s": 1.998327,
+       "rss_mib": 10.1875,
+       "instructions": 37747019397,
+       "cycles": 10000475375,
+       "scores": {
+        "DeltaBlue": 1744.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.018679844099097,
+       "cpu_s": 1.999136,
+       "rss_mib": 10.4375,
+       "instructions": 40530095295,
+       "cycles": 9953113003,
+       "scores": {
+        "DeltaBlue": 1828.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.017438461072743,
+       "cpu_s": 1.995652,
+       "rss_mib": 10.18359375,
+       "instructions": 39211022332,
+       "cycles": 9931779299,
+       "scores": {
+        "DeltaBlue": 1717.0
+       },
+       "error": null
+      }
+     ],
+     "score": 1744.0,
+     "wall_s": 2.017438461072743,
+     "rss_mib": 10.1875,
+     "instructions": 39211022332,
+     "cycles": 9953113003
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0411697749514133,
+       "cpu_s": 2.020558,
+       "rss_mib": 49.45703125,
+       "instructions": 38180250885,
+       "cycles": 10050491651,
+       "scores": {
+        "DeltaBlue": 2433.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0452527159359306,
+       "cpu_s": 2.0198080000000003,
+       "rss_mib": 49.47265625,
+       "instructions": 41338706659,
+       "cycles": 9973933703,
+       "scores": {
+        "DeltaBlue": 2587.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.039010733948089,
+       "cpu_s": 2.017358,
+       "rss_mib": 49.7109375,
+       "instructions": 42868395930,
+       "cycles": 9958977922,
+       "scores": {
+        "DeltaBlue": 2665.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2587.0,
+     "wall_s": 2.0411697749514133,
+     "rss_mib": 49.47265625,
+     "instructions": 41338706659,
+     "cycles": 9973933703
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.04032506106887,
+       "cpu_s": 2.01694,
+       "rss_mib": 97.359375,
+       "instructions": 39427408503,
+       "cycles": 9846556565,
+       "scores": {
+        "DeltaBlue": 142379.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0418067439459264,
+       "cpu_s": 2.016312,
+       "rss_mib": 97.0859375,
+       "instructions": 40925467535,
+       "cycles": 9855968105,
+       "scores": {
+        "DeltaBlue": 154042.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0457663349807262,
+       "cpu_s": 2.01712,
+       "rss_mib": 97.18359375,
+       "instructions": 37630093248,
+       "cycles": 9892223138,
+       "scores": {
+        "DeltaBlue": 136124.0
+       },
+       "error": null
+      }
+     ],
+     "score": 142379.0,
+     "wall_s": 2.0418067439459264,
+     "rss_mib": 97.18359375,
+     "instructions": 39427408503,
+     "cycles": 9855968105
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.0073490000000000005,
+    "rss_mib": 4.89453125,
+    "hbc_bytes": 29121
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.0500489400001243,
+    "cpu_s": 2.0008749999999997,
+    "rss_mib": 77.36328125,
+    "instructions": 39659266373,
+    "cycles": 9973845952,
+    "scores": {
+     "DeltaBlue": "3372"
+    }
+   },
+   "cpu": 7
+  },
+  "navier-stokes": {
+   "label": "NavierStokes",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.056405483977869,
+       "cpu_s": 2.033763,
+       "rss_mib": 42.16796875,
+       "instructions": 49286856796,
+       "cycles": 10017123522,
+       "scores": {
+        "NavierStokes": 10245.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0486036610091105,
+       "cpu_s": 2.027904,
+       "rss_mib": 42.109375,
+       "instructions": 49641974372,
+       "cycles": 10022665603,
+       "scores": {
+        "NavierStokes": 10285.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0507128360914066,
+       "cpu_s": 2.024761,
+       "rss_mib": 42.109375,
+       "instructions": 48596573668,
+       "cycles": 9984663351,
+       "scores": {
+        "NavierStokes": 10179.0
+       },
+       "error": null
+      }
+     ],
+     "score": 10245.0,
+     "wall_s": 2.0507128360914066,
+     "rss_mib": 42.109375,
+     "instructions": 49286856796,
+     "cycles": 10017123522
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0705131359864026,
+       "cpu_s": 2.049531,
+       "rss_mib": 5.2890625,
+       "instructions": 29315452834,
+       "cycles": 10262059431,
+       "scores": {
+        "NavierStokes": 2901.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.101745640975423,
+       "cpu_s": 2.078078,
+       "rss_mib": 5.2734375,
+       "instructions": 30779251766,
+       "cycles": 10466443457,
+       "scores": {
+        "NavierStokes": 2999.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.1002790379570797,
+       "cpu_s": 2.0767860000000002,
+       "rss_mib": 5.3671875,
+       "instructions": 30779248346,
+       "cycles": 10454483461,
+       "scores": {
+        "NavierStokes": 2997.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2997.0,
+     "wall_s": 2.1002790379570797,
+     "rss_mib": 5.2890625,
+     "instructions": 30779248346,
+     "cycles": 10454483461
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0719347749836743,
+       "cpu_s": 2.0460000000000003,
+       "rss_mib": 15.80859375,
+       "instructions": 36618524645,
+       "cycles": 10159214188,
+       "scores": {
+        "NavierStokes": 2879.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.056919518043287,
+       "cpu_s": 2.033757,
+       "rss_mib": 15.75,
+       "instructions": 35680697179,
+       "cycles": 10143467897,
+       "scores": {
+        "NavierStokes": 2762.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0733817600412294,
+       "cpu_s": 2.04908,
+       "rss_mib": 15.98046875,
+       "instructions": 35680106107,
+       "cycles": 10225415967,
+       "scores": {
+        "NavierStokes": 2724.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2762.0,
+     "wall_s": 2.0719347749836743,
+     "rss_mib": 15.80859375,
+     "instructions": 35680697179,
+     "cycles": 10159214188
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0756297090556473,
+       "cpu_s": 2.0521800000000003,
+       "rss_mib": 51.6796875,
+       "instructions": 45916355286,
+       "cycles": 10093636056,
+       "scores": {
+        "NavierStokes": 2811.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.138154514017515,
+       "cpu_s": 2.114942,
+       "rss_mib": 51.640625,
+       "instructions": 42402009553,
+       "cycles": 10447773549,
+       "scores": {
+        "NavierStokes": 2795.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.1246867179870605,
+       "cpu_s": 2.098159,
+       "rss_mib": 51.6796875,
+       "instructions": 47104276464,
+       "cycles": 10316064413,
+       "scores": {
+        "NavierStokes": 2882.0
+       },
+       "error": null
+      }
+     ],
+     "score": 2811.0,
+     "wall_s": 2.1246867179870605,
+     "rss_mib": 51.6796875,
+     "instructions": 45916355286,
+     "cycles": 10316064413
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 2.0441954570123926,
+       "cpu_s": 2.021014,
+       "rss_mib": 63.625,
+       "instructions": 28903735840,
+       "cycles": 10113245946,
+       "scores": {
+        "NavierStokes": 53721.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.0443696590373293,
+       "cpu_s": 2.018611,
+       "rss_mib": 63.27734375,
+       "instructions": 32784782141,
+       "cycles": 10103813041,
+       "scores": {
+        "NavierStokes": 60250.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 2.044718967983499,
+       "cpu_s": 2.020488,
+       "rss_mib": 64.01953125,
+       "instructions": 33227688631,
+       "cycles": 10128942607,
+       "scores": {
+        "NavierStokes": 62562.0
+       },
+       "error": null
+      }
+     ],
+     "score": 60250.0,
+     "wall_s": 2.0443696590373293,
+     "rss_mib": 63.625,
+     "instructions": 32784782141,
+     "cycles": 10113245946
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.006042,
+    "rss_mib": 4.8828125,
+    "hbc_bytes": 20706
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.0681204850552604,
+    "cpu_s": 2.025969,
+    "rss_mib": 76.69921875,
+    "instructions": 45087157276,
+    "cycles": 9917804740,
+    "scores": {
+     "NavierStokes": "9943"
+    }
+   },
+   "cpu": 7
+  },
+  "gbemu": {
+   "label": "Gameboy",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.1397081000031903,
+       "cpu_s": 1.1196709999999999,
+       "rss_mib": 91.484375,
+       "instructions": 23692820499,
+       "cycles": 5520153286,
+       "scores": {
+        "Gameboy": 12137.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1395880799973384,
+       "cpu_s": 1.119495,
+       "rss_mib": 90.6796875,
+       "instructions": 23634503016,
+       "cycles": 5521694019,
+       "scores": {
+        "Gameboy": 12126.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1578287580050528,
+       "cpu_s": 1.1343320000000001,
+       "rss_mib": 90.6796875,
+       "instructions": 23624604369,
+       "cycles": 5588826628,
+       "scores": {
+        "Gameboy": 11971.0
+       },
+       "error": null
+      }
+     ],
+     "score": 12126.0,
+     "wall_s": 1.1397081000031903,
+     "rss_mib": 90.6796875,
+     "instructions": 23634503016,
+     "cycles": 5521694019
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.047773687983863,
+       "cpu_s": 1.0291279999999998,
+       "rss_mib": 23.03125,
+       "instructions": 16657088160,
+       "cycles": 5136168957,
+       "scores": {
+        "Gameboy": 10411.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0647720359265804,
+       "cpu_s": 1.043043,
+       "rss_mib": 23.01171875,
+       "instructions": 16657078403,
+       "cycles": 5189507897,
+       "scores": {
+        "Gameboy": 10360.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.2415317218983546,
+       "cpu_s": 1.221462,
+       "rss_mib": 23.03125,
+       "instructions": 20447092551,
+       "cycles": 6100967817,
+       "scores": {
+        "Gameboy": 10944.0
+       },
+       "error": null
+      }
+     ],
+     "score": 10411.0,
+     "wall_s": 1.0647720359265804,
+     "rss_mib": 23.03125,
+     "instructions": 16657088160,
+     "cycles": 5189507897
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.2629495329456404,
+       "cpu_s": 1.243892,
+       "rss_mib": 16.24609375,
+       "instructions": 22230484913,
+       "cycles": 6219592475,
+       "scores": {
+        "Gameboy": 10660.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.2565810319501907,
+       "cpu_s": 1.2384380000000001,
+       "rss_mib": 16.234375,
+       "instructions": 22230487187,
+       "cycles": 6187321829,
+       "scores": {
+        "Gameboy": 10721.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.2552873380482197,
+       "cpu_s": 1.234459,
+       "rss_mib": 16.21875,
+       "instructions": 22230484271,
+       "cycles": 6164507838,
+       "scores": {
+        "Gameboy": 10748.0
+       },
+       "error": null
+      }
+     ],
+     "score": 10721.0,
+     "wall_s": 1.2565810319501907,
+     "rss_mib": 16.234375,
+     "instructions": 22230484913,
+     "cycles": 6187321829
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.1795976990833879,
+       "cpu_s": 1.1554710000000001,
+       "rss_mib": 89.93359375,
+       "instructions": 21591653148,
+       "cycles": 5648432200,
+       "scores": {
+        "Gameboy": 11736.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.174961854936555,
+       "cpu_s": 1.154087,
+       "rss_mib": 90.13671875,
+       "instructions": 21607553251,
+       "cycles": 5641853950,
+       "scores": {
+        "Gameboy": 11842.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1547477670246735,
+       "cpu_s": 1.1371820000000001,
+       "rss_mib": 90.109375,
+       "instructions": 21617508187,
+       "cycles": 5563786162,
+       "scores": {
+        "Gameboy": 12004.0
+       },
+       "error": null
+      }
+     ],
+     "score": 11842.0,
+     "wall_s": 1.174961854936555,
+     "rss_mib": 90.109375,
+     "instructions": 21607553251,
+     "cycles": 5641853950
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.0787962379399687,
+       "cpu_s": 1.054811,
+       "rss_mib": 155.7421875,
+       "instructions": 13366691021,
+       "cycles": 4859005166,
+       "scores": {
+        "Gameboy": 99005.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0691253410186619,
+       "cpu_s": 1.04478,
+       "rss_mib": 160.359375,
+       "instructions": 14884678106,
+       "cycles": 4866841860,
+       "scores": {
+        "Gameboy": 120685.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.0795945359859616,
+       "cpu_s": 1.05902,
+       "rss_mib": 155.05078125,
+       "instructions": 14892049112,
+       "cycles": 4907133780,
+       "scores": {
+        "Gameboy": 114072.0
+       },
+       "error": null
+      }
+     ],
+     "score": 114072.0,
+     "wall_s": 1.0787962379399687,
+     "rss_mib": 155.7421875,
+     "instructions": 14884678106,
+     "cycles": 4866841860
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.061775,
+    "rss_mib": 20.65625,
+    "hbc_bytes": 427297
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 3.3428046730114147,
+    "cpu_s": 3.2910850000000003,
+    "rss_mib": 107.2578125,
+    "instructions": 55113398770,
+    "cycles": 16316969266,
+    "scores": {
+     "Gameboy": "5681"
+    }
+   },
+   "cpu": 7
+  },
+  "pdfjs": {
+   "label": "PdfJS",
+   "engines": {
+    "offscript": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.111019380041398,
+       "cpu_s": 1.087711,
+       "rss_mib": 94.32421875,
+       "instructions": 21133952973,
+       "cycles": 5379016893,
+       "scores": {
+        "PdfJS": 10075.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1652577149216086,
+       "cpu_s": 1.13715,
+       "rss_mib": 59.55859375,
+       "instructions": 22955335771,
+       "cycles": 5622084157,
+       "scores": {
+        "PdfJS": 11462.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1181033280445263,
+       "cpu_s": 1.092632,
+       "rss_mib": 59.4921875,
+       "instructions": 22966436605,
+       "cycles": 5409909660,
+       "scores": {
+        "PdfJS": 11947.0
+       },
+       "error": null
+      }
+     ],
+     "score": 11462.0,
+     "wall_s": 1.1181033280445263,
+     "rss_mib": 59.55859375,
+     "instructions": 22955335771,
+     "cycles": 5409909660
+    },
+    "qjs": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.1846871429588646,
+       "cpu_s": 1.163693,
+       "rss_mib": 21.87109375,
+       "instructions": 19896087138,
+       "cycles": 5813076137,
+       "scores": {
+        "PdfJS": 5780.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.2768837020266801,
+       "cpu_s": 1.253293,
+       "rss_mib": 22.8359375,
+       "instructions": 22960837296,
+       "cycles": 6247662181,
+       "scores": {
+        "PdfJS": 6206.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.2749288749182597,
+       "cpu_s": 1.2544410000000001,
+       "rss_mib": 22.828125,
+       "instructions": 22961074528,
+       "cycles": 6236909199,
+       "scores": {
+        "PdfJS": 6195.0
+       },
+       "error": null
+      }
+     ],
+     "score": 6195.0,
+     "wall_s": 1.2749288749182597,
+     "rss_mib": 22.828125,
+     "instructions": 22960837296,
+     "cycles": 6236909199
+    },
+    "hermes": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.2061658529564738,
+       "cpu_s": 1.182053,
+       "rss_mib": 18.91796875,
+       "instructions": 18445653725,
+       "cycles": 5901322290,
+       "scores": {
+        "PdfJS": 6339.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.131330581032671,
+       "cpu_s": 1.111794,
+       "rss_mib": 18.91796875,
+       "instructions": 18471968234,
+       "cycles": 5553304841,
+       "scores": {
+        "PdfJS": 6705.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.2135843719588593,
+       "cpu_s": 1.1806020000000002,
+       "rss_mib": 18.7734375,
+       "instructions": 21040287071,
+       "cycles": 5866382697,
+       "scores": {
+        "PdfJS": 7271.0
+       },
+       "error": null
+      }
+     ],
+     "score": 6705.0,
+     "wall_s": 1.2061658529564738,
+     "rss_mib": 18.91796875,
+     "instructions": 18471968234,
+     "cycles": 5866382697
+    },
+    "node-jitless": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.1997612699633464,
+       "cpu_s": 1.176419,
+       "rss_mib": 150.8203125,
+       "instructions": 20042856949,
+       "cycles": 5593863398,
+       "scores": {
+        "PdfJS": 13248.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1304766240064055,
+       "cpu_s": 1.1083740000000002,
+       "rss_mib": 149.21875,
+       "instructions": 18649269400,
+       "cycles": 5268800097,
+       "scores": {
+        "PdfJS": 13123.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1579995460342616,
+       "cpu_s": 1.134781,
+       "rss_mib": 149.2109375,
+       "instructions": 18681335746,
+       "cycles": 5362637553,
+       "scores": {
+        "PdfJS": 12854.0
+       },
+       "error": null
+      }
+     ],
+     "score": 13123.0,
+     "wall_s": 1.1579995460342616,
+     "rss_mib": 149.21875,
+     "instructions": 18681335746,
+     "cycles": 5362637553
+    },
+    "node": {
+     "runs": [
+      {
+       "ok": true,
+       "wall_s": 1.1773197900038213,
+       "cpu_s": 1.151546,
+       "rss_mib": 243.00390625,
+       "instructions": 15121790176,
+       "cycles": 5159640770,
+       "scores": {
+        "PdfJS": 69239.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.177407104987651,
+       "cpu_s": 1.1542000000000001,
+       "rss_mib": 250.15625,
+       "instructions": 14833317575,
+       "cycles": 5137904768,
+       "scores": {
+        "PdfJS": 67232.0
+       },
+       "error": null
+      },
+      {
+       "ok": true,
+       "wall_s": 1.1693006999557838,
+       "cpu_s": 1.140698,
+       "rss_mib": 237.6171875,
+       "instructions": 13931526922,
+       "cycles": 5108897342,
+       "scores": {
+        "PdfJS": 61455.0
+       },
+       "error": null
+      }
+     ],
+     "score": 67232.0,
+     "wall_s": 1.1773197900038213,
+     "rss_mib": 243.00390625,
+     "instructions": 14833317575,
+     "cycles": 5137904768
+    }
+   },
+   "hermesc": {
+    "cpu_s": 0.59956,
+    "rss_mib": 91.7890625,
+    "hbc_bytes": 2328675
+   },
+   "offscript_cold": {
+    "ok": true,
+    "wall_s": 2.3436415960313752,
+    "cpu_s": 2.27941,
+    "rss_mib": 102.68359375,
+    "instructions": 36806785875,
+    "cycles": 11294304344,
+    "scores": {
+     "PdfJS": "5365"
+    }
+   },
+   "cpu": 7
+  }
+ }
+}

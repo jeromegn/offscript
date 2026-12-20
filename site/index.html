@@ -327,11 +327,6 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .ssr .r:not(.hl) .b{background:var(--neutral-1)}
 .ssr .rows{--rg:12px;--vp:80px;--bh:17px}
 #http-ssr .l small{display:block;margin:2px 0 0}
-.earlier-http{border-top:1px solid var(--hair);margin-top:18px;font-size:13px}
-.earlier-http summary{cursor:pointer;padding-top:14px;color:var(--cobalt);font-weight:600}
-.earlier-http summary:hover{color:var(--ink)}
-.earlier-http p{color:var(--ink-3);margin-top:12px}
-.earlier-http .duo{margin-top:18px}
 /* Stacked rows: base + marginal segments on one scale, two-line labels either side. */
 .segkey{flex-basis:100%;display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:8px;font-size:13px;line-height:1.3;color:var(--ink)}
 .segkey li{display:flex;align-items:baseline;gap:8px;min-width:0}
@@ -649,48 +644,48 @@ Hello, Offscript!</pre>
   <!-- ═════════ Benchmarks ═════════ -->
   <section class="sec" id="benchmarks">
     <div class="sec-head">
-      <div><span class="label">Measured</span><h2>Benchmarks</h2></div>
-      <p class="aside">These measurements use a Ryzen 9 7950X running Linux x86-64. Your application, hardware and traffic will affect results.</p>
+      <div><span class="label">December 20, 2026</span><h2>Benchmarks</h2></div>
+      <p class="aside">All four servers ran in user space on a Ryzen 9 7950X running Linux x86-64.</p>
     </div>
 
     <div class="grid">
       <article class="chart ssr" id="http-ssr">
         <div class="chart-h">
-          <h3>Server-side rendering in user space</h3><span class="dir">Offscript 96f22a009</span>
-          <p>Hono, Zod and Preact · 12 products · 3,489 bytes of HTML · 4 workers · 128 concurrent clients</p>
+          <h3>Server-side rendering in user space</h3><span class="dir">4 workers · 128 clients</span>
+          <p>Hono, Zod and Preact · 12 products · 3,489 bytes of HTML</p>
         </div>
         <div class="duo">
           <div class="grp">
             <div class="grp">
               <div class="grp-h"><span>Time to first response <small>Fresh Offscript cache · lower is better</small></span></div>
-              <div class="rows" style="--max:4900">
-                <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:81.9"></i><span class="v">81.9 ms</span></span></div>
-                <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4822.5"></i><span class="v">4,822.5 ms</span></span></div>
-                <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:3223.9"></i><span class="v">3,223.9 ms</span></span></div>
+              <div class="rows" style="--max:4800">
+                <div class="r hl"><span class="l">Default tiering</span><span class="t"><i class="b os" style="--v:85.7"></i><span class="v">85.7 ms</span></span></div>
+                <div class="r"><span class="l">Whole program</span><span class="t"><i class="b" style="--v:4767.1"></i><span class="v">4,767.1 ms</span></span></div>
+                <div class="r"><span class="l">Precompiled Wasm</span><span class="t"><i class="b" style="--v:3220.4"></i><span class="v">3,220.4 ms</span></span></div>
               </div>
             </div>
             <div class="grp">
               <div class="grp-h"><span>First 250 ms of traffic <small>Offscript with default tiering · requests per second</small></span></div>
               <div class="rows" style="--max:100000">
-                <div class="r hl"><span class="l">Empty cache</span><span class="t"><i class="b os" style="--v:7795"></i><span class="v">7,795</span></span></div>
-                <div class="r hl"><span class="l">Populated cache</span><span class="t"><i class="b os" style="--v:46619"></i><span class="v">46,619</span></span></div>
+                <div class="r hl" data-d="Range 4,156–7,530 req/s"><span class="l">Empty cache</span><span class="t"><i class="b os" style="--v:4428"></i><span class="v">4,428</span></span></div>
+                <div class="r hl" data-d="Range 43,801–47,199 req/s"><span class="l">Populated cache</span><span class="t"><i class="b os" style="--v:47135"></i><span class="v">47,135</span></span></div>
               </div>
             </div>
           </div>
           <div class="grp">
             <div class="grp-h"><span>Steady requests per second <small>After five seconds of traffic · higher is better</small></span></div>
             <div class="rows" style="--max:100000">
-              <div class="r" data-d="Range 97,561–99,817 req/s"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:98604"></i><span class="v">98,604</span></span></div>
-              <div class="r" data-d="Range 76,381–77,189 req/s"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:76928"></i><span class="v">76,928</span></span></div>
-              <div class="r" data-d="Range 67,199–70,124 req/s"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:68254"></i><span class="v">68,254</span></span></div>
-              <div class="r hl" data-d="Range 62,799–64,513 req/s"><span class="l">Offscript <small>Precompiled Wasm</small></span><span class="t"><i class="b os" style="--v:64272"></i><span class="v">64,272</span></span></div>
-              <div class="r hl" data-d="Range 54,490–55,141 req/s"><span class="l">Offscript <small>Whole program</small></span><span class="t"><i class="b os" style="--v:54840"></i><span class="v">54,840</span></span></div>
-              <div class="r hl" data-d="Range 50,829–51,143 req/s"><span class="l">Offscript <small>Default tiering</small></span><span class="t"><i class="b os" style="--v:50950"></i><span class="v">50,950</span></span></div>
+              <div class="r" data-d="Range 95,180–100,698 req/s"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:98245"></i><span class="v">98,245</span></span></div>
+              <div class="r" data-d="Range 75,637–76,365 req/s"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:75981"></i><span class="v">75,981</span></span></div>
+              <div class="r" data-d="Range 67,158–68,416 req/s"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:67777"></i><span class="v">67,777</span></span></div>
+              <div class="r hl" data-d="Range 62,122–63,932 req/s"><span class="l">Offscript <small>Precompiled Wasm</small></span><span class="t"><i class="b os" style="--v:63507"></i><span class="v">63,507</span></span></div>
+              <div class="r hl" data-d="Range 53,404–55,107 req/s"><span class="l">Offscript <small>Whole program</small></span><span class="t"><i class="b os" style="--v:54638"></i><span class="v">54,638</span></span></div>
+              <div class="r hl" data-d="Range 50,139–50,920 req/s"><span class="l">Offscript <small>Default tiering</small></span><span class="t"><i class="b os" style="--v:50398"></i><span class="v">50,398</span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>After the first verified response, we measured the next 250 ms of traffic. The two rates show the median of three launches with a fresh cache and three restarts with the same cache.</span>
-          <span>All servers returned the same HTML. Steady rates are medians of six samples. <code>--link whole</code> compiles before listening. Wasm startup includes native compilation and excludes the separate build.
+        <p class="chart-f"><span><span>Default tiering starts from JavaScript and optimizes as requests arrive. We measured the first 250 ms of traffic after the first verified response, then repeated the test with a populated cache.</span>
+          <span>All servers returned the same HTML. Steady rates are medians of six samples. Whole-program mode compiles before listening. Wasm startup includes native compilation and excludes the separate build.
             <a class="text-link preview-only" href="../docs/benchmarks.md#user-space-catalogpage-ssr">SSR method and results</a>
             <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#user-space-catalogpage-ssr">SSR method and results</a>
           </span></span></p>
@@ -698,85 +693,63 @@ Hello, Offscript!</pre>
 
       <article class="chart ssr" id="http-standalone">
         <div class="chart-h">
-          <h3>Plaintext and JSON over HTTP/1.1</h3><span class="dir">Offscript 96f22a009</span>
-          <p>Standalone server · 4 workers · 128 concurrent clients · requests per second · higher is better</p>
+          <h3>Plaintext and JSON without a framework</h3><span class="dir">4 workers · 128 clients</span>
+          <p>HTTP/1.1 · requests per second · higher is better</p>
         </div>
         <div class="duo">
           <div class="grp">
             <div class="grp-h"><span>Plaintext · GET /fixed <small>13-byte response</small></span></div>
             <div class="rows" style="--max:440000">
-              <div class="r hl" data-d="p99 0.62 ms · 53.4 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:383357"></i><span class="v">383,357</span></span></div>
-              <div class="r" data-d="p99 1.38 ms · 412.8 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:366377"></i><span class="v">366,377</span></span></div>
+              <div class="r" data-d="p99 0.65 ms · 77.3 MiB peak RSS"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:428491"></i><span class="v">428,491</span></span></div>
+              <div class="r" data-d="p99 1.09 ms · 91.0 MiB peak RSS"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:406279"></i><span class="v">406,279</span></span></div>
+              <div class="r" data-d="p99 0.72 ms · 402.2 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:396395"></i><span class="v">396,395</span></span></div>
+              <div class="r hl" data-d="p99 1.29 ms · 43.0 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:369152"></i><span class="v">369,152</span></span></div>
             </div>
           </div>
           <div class="grp">
             <div class="grp-h"><span>JSON · POST /json <small>1 KiB request · parse and serialize</small></span></div>
             <div class="rows" style="--max:440000">
-              <div class="r" data-d="p99 1.02 ms · 423.6 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:300285"></i><span class="v">300,285</span></span></div>
-              <div class="r hl" data-d="p99 0.81 ms · 53.9 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:234245"></i><span class="v">234,245</span></span></div>
+              <div class="r" data-d="p99 3.05 ms · 101.2 MiB peak RSS"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:340035"></i><span class="v">340,035</span></span></div>
+              <div class="r" data-d="p99 0.95 ms · 412.9 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:306692"></i><span class="v">306,692</span></span></div>
+              <div class="r hl" data-d="p99 0.87 ms · 43.1 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:235423"></i><span class="v">235,423</span></span></div>
+              <div class="r" data-d="p99 1.81 ms · 363.8 MiB peak RSS"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:218281"></i><span class="v">218,281</span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>Offscript ran a standalone executable built with <code>compile --runtime http</code>. Node.js used four cluster workers. We measured each route three times over loopback TCP.</span>
-          <span>On JSON, Offscript used <b>53.9 MiB</b> of peak RSS and Node.js used <b>423.6 MiB</b>. Their p99 latencies were 0.81 ms and 1.02 ms, respectively.
+        <p class="chart-f"><span><span>Offscript, Bun and Deno ran the same Fetch handler. Node.js used <code>node:http</code> with cluster workers. Each server returned the same bytes.</span>
+          <span>Offscript ran a standalone executable built with <code>compile --runtime http</code>. Each rate is the median of three five-second samples.
             <a class="text-link preview-only" href="../docs/benchmarks.md#standalone-http">Latency and memory</a>
             <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#standalone-http">Latency and memory</a>
           </span></span></p>
-        <details class="earlier-http">
-          <summary>Earlier four-runtime comparison with Bun and Deno</summary>
-          <p>Offscript be70598dd · 4 workers · 128 concurrent clients · requests per second. Compare these four servers within this run.</p>
-          <div class="duo">
-            <div class="grp">
-              <div class="grp-h"><span>Plaintext · GET /fixed <small>13-byte response</small></span></div>
-              <div class="rows" style="--max:440000">
-                <div class="r" data-d="p99 0.66 ms · 73.5 MiB peak RSS"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:429876"></i><span class="v">429,876</span></span></div>
-                <div class="r" data-d="p99 0.83 ms · 78.9 MiB peak RSS"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:419928"></i><span class="v">419,928</span></span></div>
-                <div class="r" data-d="p99 0.69 ms · 402.1 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:407400"></i><span class="v">407,400</span></span></div>
-                <div class="r hl" data-d="p99 0.69 ms · 42.7 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:355556"></i><span class="v">355,556</span></span></div>
-              </div>
-            </div>
-            <div class="grp">
-              <div class="grp-h"><span>JSON · POST /json <small>1 KiB request · parse and serialize</small></span></div>
-              <div class="rows" style="--max:440000">
-                <div class="r" data-d="p99 3.02 ms · 91.4 MiB peak RSS"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:339199"></i><span class="v">339,199</span></span></div>
-                <div class="r" data-d="p99 1.13 ms · 410.3 MiB peak RSS"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:298881"></i><span class="v">298,881</span></span></div>
-                <div class="r hl" data-d="p99 0.91 ms · 43.5 MiB peak RSS"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:217631"></i><span class="v">217,631</span></span></div>
-                <div class="r" data-d="p99 2.21 ms · 351.5 MiB peak RSS"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:215359"></i><span class="v">215,359</span></span></div>
-              </div>
-            </div>
-          </div>
-          <p><a class="text-link preview-only" href="../docs/benchmarks.md#four-way-http">Earlier HTTP results</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#four-way-http">Earlier HTTP results</a></p>
-        </details>
       </article>
 
       <article class="chart ssr" id="http-hono">
         <div class="chart-h">
-          <h3>Plaintext and JSON with Hono</h3><span class="dir">Offscript 024cfa393</span>
-          <p>December 19, 2026 · 4 workers · 128 concurrent clients · requests per second · higher is better</p>
+          <h3>Plaintext and JSON with Hono</h3><span class="dir">4 workers · 128 clients</span>
+          <p>HTTP/1.1 · requests per second · higher is better</p>
         </div>
         <div class="duo">
           <div class="grp">
             <div class="grp-h"><span>Plaintext · GET /fixed <small>Router and middleware · 13-byte response</small></span></div>
-            <div class="rows" style="--max:440000">
-              <div class="r" data-d="p99 0.71 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:419189"></i><span class="v">419,189</span></span></div>
-              <div class="r hl" data-d="p99 0.71 ms"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:283184"></i><span class="v">283,184</span></span></div>
-              <div class="r" data-d="p99 3.92 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:280798"></i><span class="v">280,798</span></span></div>
-              <div class="r" data-d="p99 1.48 ms"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:191473"></i><span class="v">191,473</span></span></div>
+            <div class="rows" style="--max:420000">
+              <div class="r" data-d="p99 0.65 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:406928"></i><span class="v">406,928</span></span></div>
+              <div class="r" data-d="p99 3.79 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:275787"></i><span class="v">275,787</span></span></div>
+              <div class="r hl" data-d="p99 0.86 ms"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:234349"></i><span class="v">234,349</span></span></div>
+              <div class="r" data-d="p99 1.50 ms"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:190772"></i><span class="v">190,772</span></span></div>
             </div>
           </div>
           <div class="grp">
             <div class="grp-h"><span>JSON · POST /json <small>1 KiB request · Zod validation and pricing</small></span></div>
-            <div class="rows" style="--max:440000">
-              <div class="r" data-d="p99 3.85 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:207771"></i><span class="v">207,771</span></span></div>
-              <div class="r" data-d="p99 4.67 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:194729"></i><span class="v">194,729</span></span></div>
-              <div class="r hl" data-d="p99 1.26 ms"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:168714"></i><span class="v">168,714</span></span></div>
-              <div class="r" data-d="p99 2.72 ms"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:99505"></i><span class="v">99,505</span></span></div>
+            <div class="rows" style="--max:420000">
+              <div class="r" data-d="p99 4.03 ms"><span class="l">Deno 2.9</span><span class="t"><i class="b" style="--v:201856"></i><span class="v">201,856</span></span></div>
+              <div class="r" data-d="p99 4.97 ms"><span class="l">Bun 1.3</span><span class="t"><i class="b" style="--v:189261"></i><span class="v">189,261</span></span></div>
+              <div class="r hl" data-d="p99 1.52 ms"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:142600"></i><span class="v">142,600</span></span></div>
+              <div class="r" data-d="p99 2.85 ms"><span class="l">Node.js 26.13</span><span class="t"><i class="b" style="--v:97008"></i><span class="v">97,008</span></span></div>
             </div>
           </div>
         </div>
         <p class="chart-f"><span><span>All four servers ran the same unbundled Hono app. The JSON route validated two fields, calculated prices for six products and returned 88 bytes.</span>
-          <span>This earlier test used <code>offscript serve</code> in user space. Each rate is the median of three runs with the app already warm.
+          <span>Offscript used <code>offscript serve</code> with default tiering. Each rate is the median of three four-second samples after warmup.
             <a class="text-link preview-only" href="../docs/benchmarks.md#hono-http">Hono method and samples</a>
             <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#hono-http">Hono method and samples</a>
           </span></span></p>
@@ -784,16 +757,16 @@ Hello, Offscript!</pre>
 
       <article class="chart ssr">
         <div class="chart-h">
-          <h3>JavaScript performance</h3><span class="dir">December 20, 2026 · higher is better</span>
+          <h3>JavaScript performance</h3><span class="dir">Higher is better</span>
           <p>Relative to QuickJS-NG in each suite · geometric mean of per-workload ratios</p>
         </div>
         <div class="duo">
           <div class="grp">
             <div class="grp-h"><span>JavaScript Zoo / Octane <small>Default tiering · 17 scores across four engines</small></span></div>
             <div class="rows" style="--max:2.0">
-              <div class="r"><span class="l">V8 jitless</span><span class="t"><i class="b" style="--v:1.97"></i><span class="v">1.97×</span></span></div>
-              <div class="r"><span class="l">Hermes V1</span><span class="t"><i class="b" style="--v:1.94"></i><span class="v">1.94×</span></span></div>
-              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:1.64"></i><span class="v">1.64×</span></span></div>
+              <div class="r"><span class="l">V8 jitless</span><span class="t"><i class="b" style="--v:1.96"></i><span class="v">1.96×</span></span></div>
+              <div class="r"><span class="l">Hermes V1</span><span class="t"><i class="b" style="--v:1.93"></i><span class="v">1.93×</span></span></div>
+              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:1.68"></i><span class="v">1.68×</span></span></div>
               <div class="r"><span class="l">QuickJS-NG</span><span class="t"><i class="b" style="--v:1.00"></i><span class="v">1.00×</span></span></div>
             </div>
           </div>
@@ -801,9 +774,9 @@ Hello, Offscript!</pre>
             <div class="grp-h"><span>Fixed-work suite <small>Precompiled Wasm · 39 workloads across five engines</small></span></div>
             <div class="rows" style="--max:9.8">
               <div class="r"><span class="l">Deno JIT</span><span class="t"><i class="b" style="--v:9.77"></i><span class="v">9.77×</span></span></div>
-              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:3.25"></i><span class="v">3.25×</span></span></div>
+              <div class="r hl"><span class="l">Offscript</span><span class="t"><i class="b os" style="--v:3.27"></i><span class="v">3.27×</span></span></div>
               <div class="r"><span class="l">Node jitless</span><span class="t"><i class="b" style="--v:2.90"></i><span class="v">2.90×</span></span></div>
-              <div class="r"><span class="l">Hermes 0.13</span><span class="t"><i class="b" style="--v:1.55"></i><span class="v">1.55×</span></span></div>
+              <div class="r"><span class="l">Hermes bytecode</span><span class="t"><i class="b" style="--v:1.54"></i><span class="v">1.54×</span></span></div>
               <div class="r"><span class="l">QuickJS-NG</span><span class="t"><i class="b" style="--v:1.00"></i><span class="v">1.00×</span></span></div>
             </div>
           </div>
@@ -817,7 +790,7 @@ Hello, Offscript!</pre>
 
       <article class="chart stack">
         <div class="chart-h">
-          <h3>Memory for 100 embedded tenants</h3><span class="dir">Historical comparison · lower is better</span>
+          <h3>Memory for 100 embedded tenants</h3><span class="dir">Lower is better</span>
           <p>Process RSS for 100 live tenants in one host process · median of three runs</p>
           <ul class="segkey" aria-label="Bar segments">
             <li><span class="sws" aria-hidden="true"><i class="sw os"></i><i class="sw jt"></i></span><span>First tenant <small>Includes the shared runtime</small></span></li>
@@ -826,28 +799,28 @@ Hello, Offscript!</pre>
         </div>
         <div class="duo">
           <div class="grp">
-            <div class="grp-h"><span>Webhook &amp; rule sandboxes <small>64-rule Map, RegExps, 25 JSON reqs/tenant</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
+            <div class="grp-h"><span>Webhook &amp; rule sandboxes <small>64 rules and 25 JSON requests per tenant</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
             <div class="rows" style="--max:900">
-              <div class="r hl" data-d="38.6 MiB base (1st tenant) + 162.9 MiB for 99 extra Stores (+1.65 MiB/tenant) · 1 shared Engine &amp; runtime .cwasm"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:201.5"><i class="os" style="--s:38.6"></i><i class="os x" style="--s:162.9"></i></span><span class="v"><span>202 MiB</span><span class="vh"> · </span><small>+1.65/tenant</small></span></span></div>
-              <div class="r" data-d="56.0 MiB base + 329.2 MiB for 99 extra Web Workers (+3.33 MiB/tenant)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:385.2"><i class="jt" style="--s:56"></i><i class="jt x" style="--s:329.2"></i></span><span class="v"><span>385 MiB</span><span class="vh"> · </span><small>+3.33/tenant</small></span></span></div>
-              <div class="r" data-d="44.1 MiB base + 736.4 MiB for 99 extra Web Workers (+7.44 MiB/tenant)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:780.5"><i class="jt" style="--s:44.1"></i><i class="jt x" style="--s:736.4"></i></span><span class="v"><span>781 MiB</span><span class="vh"> · </span><small>+7.44/tenant</small></span></span></div>
-              <div class="r" data-d="57.7 MiB base + 799.7 MiB for 99 extra V8 Isolates (+8.08 MiB/tenant)"><span class="l">Node.js 26 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:857.4"><i class="jt" style="--s:57.7"></i><i class="jt x" style="--s:799.7"></i></span><span class="v"><span>857 MiB</span><span class="vh"> · </span><small>+8.08/tenant</small></span></span></div>
+              <div class="r hl" data-d="27.3 MiB with one tenant + 193.0 MiB for 99 more (+1.95 MiB/tenant)"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:220.3"><i class="os" style="--s:27.3"></i><i class="os x" style="--s:193.0"></i></span><span class="v"><span>220 MiB</span><span class="vh"> · </span><small>+1.95/tenant</small></span></span></div>
+              <div class="r" data-d="53.3 MiB with one tenant + 296.1 MiB for 99 more (+2.99 MiB/tenant)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:349.4"><i class="jt" style="--s:53.3"></i><i class="jt x" style="--s:296.1"></i></span><span class="v"><span>349 MiB</span><span class="vh"> · </span><small>+2.99/tenant</small></span></span></div>
+              <div class="r" data-d="46.2 MiB with one tenant + 726.3 MiB for 99 more (+7.34 MiB/tenant)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:772.5"><i class="jt" style="--s:46.2"></i><i class="jt x" style="--s:726.3"></i></span><span class="v"><span>773 MiB</span><span class="vh"> · </span><small>+7.34/tenant</small></span></span></div>
+              <div class="r" data-d="57.1 MiB with one tenant + 791.3 MiB for 99 more (+7.99 MiB/tenant)"><span class="l">Node.js 26.13 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:848.4"><i class="jt" style="--s:57.1"></i><i class="jt x" style="--s:791.3"></i></span><span class="v"><span>848 MiB</span><span class="vh"> · </span><small>+7.99/tenant</small></span></span></div>
             </div>
           </div>
           <div class="grp">
-            <div class="grp-h"><span>Full Hono + Zod + Preact apps <small>210 KB bundle, 10 SSR + JSON reqs/tenant</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
-            <div class="rows" style="--max:1700">
-              <div class="r hl" data-d="41.4 MiB base (1st tenant) + 273.0 MiB for 99 extra Stores (+2.76 MiB/tenant) · --gc-heap-mib 2"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:314.4"><i class="os" style="--s:41.4"></i><i class="os x" style="--s:273"></i></span><span class="v"><span>314 MiB</span><span class="vh"> · </span><small>+2.76/tenant</small></span></span></div>
-              <div class="r" data-d="72.2 MiB base + 625.9 MiB for 99 extra Web Workers (+6.32 MiB/tenant)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:698.1"><i class="jt" style="--s:72.2"></i><i class="jt x" style="--s:625.9"></i></span><span class="v"><span>698 MiB</span><span class="vh"> · </span><small>+6.32/tenant</small></span></span></div>
-              <div class="r" data-d="51.0 MiB base + 1,179.5 MiB for 99 extra Web Workers (+11.91 MiB/tenant)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:1230.5"><i class="jt" style="--s:51"></i><i class="jt x" style="--s:1179.5"></i></span><span class="v"><span>1,231 MiB</span><span class="vh"> · </span><small>+11.91/tenant</small></span></span></div>
-              <div class="r" data-d="73.2 MiB base + 1,601.7 MiB for 99 extra V8 Isolates (+16.18 MiB/tenant)"><span class="l">Node.js 26 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:1674.9"><i class="jt" style="--s:73.2"></i><i class="jt x" style="--s:1601.7"></i></span><span class="v"><span>1,675 MiB</span><span class="vh"> · </span><small>+16.18/tenant</small></span></span></div>
+            <div class="grp-h"><span>Hono, Zod and Preact apps <small>5 page renders and 5 JSON requests per tenant</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
+            <div class="rows" style="--max:1800">
+              <div class="r hl" data-d="34.2 MiB with one tenant + 278.3 MiB for 99 more (+2.81 MiB/tenant)"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:312.5"><i class="os" style="--s:34.2"></i><i class="os x" style="--s:278.3"></i></span><span class="v"><span>313 MiB</span><span class="vh"> · </span><small>+2.81/tenant</small></span></span></div>
+              <div class="r" data-d="67.6 MiB with one tenant + 568.1 MiB for 99 more (+5.74 MiB/tenant)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:635.7"><i class="jt" style="--s:67.6"></i><i class="jt x" style="--s:568.1"></i></span><span class="v"><span>636 MiB</span><span class="vh"> · </span><small>+5.74/tenant</small></span></span></div>
+              <div class="r" data-d="53.7 MiB with one tenant + 1,188.4 MiB for 99 more (+12.00 MiB/tenant)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:1242.1"><i class="jt" style="--s:53.7"></i><i class="jt x" style="--s:1188.4"></i></span><span class="v"><span>1,242 MiB</span><span class="vh"> · </span><small>+12.00/tenant</small></span></span></div>
+              <div class="r" data-d="74.0 MiB with one tenant + 1,631.4 MiB for 99 more (+16.48 MiB/tenant)"><span class="l">Node.js 26.13 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:1705.4"><i class="jt" style="--s:74.0"></i><i class="jt x" style="--s:1631.4"></i></span><span class="v"><span>1,705 MiB</span><span class="vh"> · </span><small>+16.48/tenant</small></span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>This earlier embedding benchmark used one Wasmtime store per tenant, sharing a precompiled runtime. Offscript used a 16 MiB heap cap for webhooks and a 2 MiB cap for the Hono app.</span>
+        <p class="chart-f"><span><span>Offscript used one Wasmtime store per tenant with a 2 MiB GC heap cap. All stores shared the same engine and precompiled code.</span>
           <span>The other runtimes used one worker per tenant. The smaller labels show the average cost per additional tenant in MiB.
-            <a class="text-link preview-only" href="../docs/benchmarks.md">Historical results and settings</a>
-            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md">Historical results and settings</a>
+            <a class="text-link preview-only" href="../docs/benchmarks.md#memory-for-100-tenants">Memory measurements</a>
+            <a class="text-link stable-only" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#memory-for-100-tenants">Memory measurements</a>
           </span></span></p>
       </article>
     </div>

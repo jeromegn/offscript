@@ -1,9 +1,10 @@
 # Benchmarks
 
-We tested the static Linux x86-64 developer CLI from `96f22a009` on
-December 20, 2026. All measurements used a Ryzen 9 7950X in user space.
-The [results and commands](../bench/results/96f22a009/) include the
-binary hashes, individual workloads and cases excluded from averages.
+On December 20, 2026, we measured Offscript `a67390f01` on a Ryzen 9 7950X
+running Linux x86-64. All benchmarks ran in user space. The CLI was a
+static musl build with embedded runtimes. The memory test used a Rust
+host built from the same source. The [samples and commands](../bench/results/a67390f01/)
+include build details, individual scores and exclusions.
 
 ## User-space CatalogPage SSR
 
@@ -15,12 +16,12 @@ compilation at launch. The precompiled row excludes the separate
 
 | Mode | First verified response | Steady requests/s | Range (requests/s) |
 | --- | ---: | ---: | ---: |
-| Default tiering | 81.9 ms | 50,950 | 50,829–51,143 |
-| Whole program | 4,822.5 ms | 54,840 | 54,490–55,141 |
-| Precompiled Wasm | 3,223.9 ms | 64,272 | 62,799–64,513 |
-| Node.js 26.13 | — | 76,928 | 76,381–77,189 |
-| Bun 1.3 | — | 68,254 | 67,199–70,124 |
-| Deno 2.9 | — | 98,604 | 97,561–99,817 |
+| Default tiering | 85.7 ms | 50,398 | 50,139–50,920 |
+| Whole program | 4,767.1 ms | 54,638 | 53,404–55,107 |
+| Precompiled Wasm | 3,220.4 ms | 63,507 | 62,122–63,932 |
+| Node.js 26.13 | — | 75,981 | 75,637–76,365 |
+| Bun 1.3 | — | 67,777 | 67,158–68,416 |
+| Deno 2.9 | — | 98,245 | 95,180–100,698 |
 
 Each mode ran three times with four workers on CPUs 12–15. Three load
 generators on CPUs 6–11 held 128 connections in total. For the table, each Offscript
@@ -33,11 +34,12 @@ afterward. The peer servers use Node cluster, Bun workers with port
 reuse and Deno parallel workers. We report only their steady throughput.
 
 Default tiering starts eligible functions in the interpreter and compiles
-hot code as requests arrive. During the first 250 ms of traffic after the
-first response, the default served a median of **7,795 requests/s**.
-Restarting with the populated cache gave **46,619 requests/s**
-in the same window. Both use three launches. [Per-launch samples](../bench/results/96f22a009/ssr.json)
-include these restarts separately.
+hot code as requests arrive. In the first 250 ms of traffic after the
+first verified response, the default served **4,428 requests/s**
+with an empty cache and **47,135 requests/s** after a restart
+with the same cache. Both are medians of three launches. Empty-cache
+rates varied from 4,156 to 7,530 requests/s in this short window.
+[Per-launch measurements](../bench/results/a67390f01/ssr.json) include the restarts separately.
 
 Install the dependencies in [bench/ssr](../bench/ssr/) with your package
 manager. From that directory, try one server at a time.
@@ -50,83 +52,110 @@ offscript compile --runtime http --wasm app.mjs -o catalog.wasm
 offscript serve catalog.wasm --workers 4
 ```
 
-## JavaScript performance
-
-These comparisons use the geometric mean of per-workload speed ratios.
-Higher is better. Each row uses its own QuickJS-NG reference binary.
-The [full tables](../bench/results/96f22a009/) identify the inputs,
-engine versions, medians and missing results.
-
-| Suite | Offscript | QuickJS-NG | Hermes | V8 jitless | V8 JIT |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Zoo / Octane (17 scores) | 1.64× | 1.00× | 1.94× | 1.97× | — |
-| Fixed work (39 workloads) | 3.25× | 1.00× | 1.55× | 2.90× | 9.77× |
-
-- **[JavaScript Zoo / Octane](../bench/results/96f22a009/README.md#javascript-zoo-and-octane)** used
-  the stock harness, default tiering, an empty script cache and three fresh processes
-  per program and engine. Fifteen programs produce 17 scores, including latency
-  for Splay and Mandreel. Offscript led seven scores. Box2D and PdfJS
-  each scored about a quarter of jitless V8’s result.
-- **[Cached Octane](../bench/results/96f22a009/README.md#cached-octane-comparison)**
-  repeats the older 13-program comparison. Offscript scored 1.98× QuickJS
-  and Node with `--jitless` scored 1.74×. This experiment uses different
-  reference binaries and excludes latency from the geometric mean.
-- **[Fixed work](../bench/results/96f22a009/README.md#fixed-work-suite)** measures
-  execution of precompiled runtime-linked Wasm. Offscript completed 52 of 54
-  workloads. Both YouTube page captures were unavailable. All available
-  output digests matched. The chart excludes the empty timing control
-  and 12 workloads Hermes could not compile. Repeating the same 39 workloads
-  on the same cores changed the Offscript ratio by 0.08%.
-- **[CLI startup](../bench/results/96f22a009/README.md#cli-startup)** for a one-line
-  script took 31.9 ms with a fresh script cache and
-  9.1 ms cached. Both medians cover 20 fresh processes with the runtime cache primed.
-
 ## Standalone HTTP
 
-Four workers served 128 concurrent clients over loopback HTTP/1.1. The
-table shows medians from three runs of the standalone HTTP executable
-and Node 26.13.0 with cluster workers. Peak memory sums the process
-high-water marks across each server’s process tree.
+Each server ran four workers with 128 concurrent connections over loopback
+HTTP/1.1, on the same cores as the SSR test. `GET /fixed` returned
+13 bytes of plaintext. `POST /json` parsed 1,024 bytes, incremented a count
+and serialized the name and total. We checked the exact response bytes
+before and after each timed run.
 
-| Route | Offscript req/s | Node req/s | Offscript peak RSS | Node peak RSS |
-| --- | ---: | ---: | ---: | ---: |
-| `GET /fixed` | 383,357 | 366,377 | 53.4 MiB | 412.8 MiB |
-| `GET /headers` | 350,825 | 374,126 | 53.6 MiB | 412.8 MiB |
-| `POST /json` (1 KiB) | 234,245 | 300,285 | 53.9 MiB | 423.6 MiB |
+| Server | Plaintext req/s | Plaintext p99 | Plaintext peak RSS | JSON req/s | JSON p99 | JSON peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Offscript | 369,152 | 1.29 ms | 43.0 MiB | 235,423 | 0.87 ms | 43.1 MiB |
+| Node.js 26.13.0 | 396,395 | 0.72 ms | 402.2 MiB | 306,692 | 0.95 ms | 412.9 MiB |
+| Bun 1.3.13 | 406,279 | 1.09 ms | 91.0 MiB | 340,035 | 3.05 ms | 101.2 MiB |
+| Deno 2.9.8 | 428,491 | 0.65 ms | 77.3 MiB | 218,281 | 1.81 ms | 363.8 MiB |
 
-The [HTTP tables](../bench/results/96f22a009/README.md#http-and-node-apis)
-also cover one worker, lower concurrency and separate `--node` workloads.
-The [earlier four-runtime comparison](#four-way-http) includes Bun and Deno.
-It used a different Offscript build, so compare rates within each run.
+Offscript compiled [the handler](../examples/http/app.js) to a standalone
+executable with `compile --runtime http`. Bun and Deno ran that handler
+through their Fetch APIs. Node ran an equivalent `node:http` server with
+cluster workers. We launched a fresh server per route, warmed it for
+two seconds and timed five seconds. Peak RSS sums the process high-water
+marks for the server and its children. [Standalone samples](../bench/results/a67390f01/standalone.json)
 
 ## Hono HTTP
 
-On December 19, 2026, the [same Hono app](../bench/ssr/app.mjs) ran in
-four user-space servers. `GET /fixed` runs the router and middleware and
-returns 13 bytes of plaintext. `POST /json` parses 1,024 bytes, validates
-two fields with Zod, prices six items and returns 88 bytes. The standalone
-JSON handler above only parses the body and serializes a response.
+These routes use the [same Hono app](../bench/ssr/app.mjs) and servers
+as SSR. Offscript used default tiering. `GET /fixed` runs the router and
+middleware before returning the same 13 bytes. `POST /json` parses a
+1 KiB request, validates two fields with Zod, prices six items and returns
+88 bytes. Each route ran for three seconds of warmup and four seconds of
+measurement following the SSR traffic.
 
 | Server | Plaintext req/s | Plaintext p99 | JSON req/s | JSON p99 |
 | --- | ---: | ---: | ---: | ---: |
-| Offscript `024cfa393` | 283,184 | 0.71 ms | 168,714 | 1.26 ms |
-| Node.js 26.13.0 | 191,473 | 1.48 ms | 99,505 | 2.72 ms |
-| Bun 1.3.13 | 280,798 | 3.92 ms | 194,729 | 4.67 ms |
-| Deno 2.9.8 | 419,189 | 0.71 ms | 207,771 | 3.85 ms |
+| Offscript | 234,349 | 0.86 ms | 142,600 | 1.52 ms |
+| Node.js 26.13.0 | 190,772 | 1.50 ms | 97,008 | 2.85 ms |
+| Bun 1.3.13 | 275,787 | 3.79 ms | 189,261 | 4.97 ms |
+| Deno 2.9.8 | 406,928 | 0.65 ms | 201,856 | 4.03 ms |
 
-The [24 samples](../bench/results/024cfa393/hono.csv) cover these two
-routes from a larger comparison. Offscript (`host` in the CSV) used
-`offscript serve` with Wasmtime `80a27fa2cd`. Node used cluster workers,
-Bun used port reuse and Deno used parallel workers. Each server used four
-workers on CPUs 12–15 of the Ryzen 9 7950X. Three load generators on
-CPUs 6–11 held 128 concurrent connections.
+Both HTTP tables show medians across three launches per server.
+Each sample sums the three load generators’ rates and reports the
+highest of their p99 latencies. The generator checks the status of every
+response. The harness also checks response bodies before and after load.
+[Hono samples](../bench/results/a67390f01/ssr.json) are stored alongside their SSR launches.
 
-We restarted each server three times, rotating the order. After SSR
-traffic, each route received three seconds of warmup and four seconds
-of measured traffic. We checked response bodies before and after load.
-Each row reports the median of the three summed client rates and the
-median of the three worst-client p99s. The CSV records latency in ms and
-process-tree proportional set size in MiB during load.
+## JavaScript performance
+
+Each suite uses its own QuickJS-NG reference binary. We report the
+geometric mean of per-workload speed ratios across all shared results.
+Higher is better. The [full tables](../bench/results/a67390f01/) include engine versions,
+individual timings and exclusions.
+
+| Suite | Offscript | QuickJS-NG | Hermes | V8 jitless | V8 JIT |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Zoo / Octane (17 scores) | 1.68× | 1.00× | 1.93× | 1.96× | — |
+| Fixed work (39 workloads) | 3.27× | 1.00× | 1.54× | 2.90× | 9.77× |
+
+- [JavaScript Zoo / Octane](../bench/results/a67390f01/zoo.json) used the stock harness
+  with three fresh processes per program and engine. Offscript used default
+  tiering and an empty script cache. Fifteen programs produced 17 scores,
+  including latency for Splay and Mandreel.
+- [Fixed work](../bench/results/a67390f01/fixed.json) measured execution of precompiled
+  runtime-linked Wasm. Offscript completed all 52 selected workloads.
+  All successful output digests agreed. We excluded the empty control
+  and 12 workloads that Hermes could not compile.
+- [Cached Octane](../bench/results/a67390f01/cached.json) used a populated script cache,
+  different reference binaries and 13 throughput scores. Offscript scored
+  2.25× QuickJS and Node with `--jitless` scored 1.74×.
+- [CLI startup](../bench/results/a67390f01/startup.json) for a one-line script took
+  36.3 ms with a fresh script cache and
+  9.8 ms cached. Both medians cover 20 fresh processes
+  with the runtime cache primed.
+
+## Memory for 100 tenants
+
+The [embedding host](../examples/tenant_memory.rs) and
+[worker harness](../bench/tenants/) keep 100 independent copies of one
+application live in a single process. Each row shows the median of three
+fresh processes. Values are in MiB. Average additional cost is the
+difference between the two RSS medians divided by 99.
+
+| App | Runtime | RSS at 1 | RSS at 100 | Anonymous RSS at 100 | MiB per additional tenant |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Webhook | Offscript | 27.3 | 220.3 | 163.8 | 1.95 |
+| Webhook | Node.js 26.13.0 | 57.1 | 848.4 | 610.5 | 7.99 |
+| Webhook | Bun 1.3.13 | 53.3 | 349.4 | 317.0 | 2.99 |
+| Webhook | Deno 2.9.8 | 46.2 | 772.5 | 566.4 | 7.34 |
+| Catalog | Offscript | 34.2 | 312.5 | 251.7 | 2.81 |
+| Catalog | Node.js 26.13.0 | 74.0 | 1,705.4 | 1,456.0 | 16.48 |
+| Catalog | Bun 1.3.13 | 67.6 | 635.7 | 601.5 | 5.74 |
+| Catalog | Deno 2.9.8 | 53.7 | 1,242.1 | 1,008.8 | 12.00 |
+
+The webhook checks 25 events against 64 rules and three regular expressions.
+The catalog runs five page renders and five JSON requests through the
+same Hono, Zod and Preact app as the HTTP tests, bundled for embedding.
+Each tenant verifies its responses and retains the handler.
+[Samples](../bench/results/a67390f01/tenants.json) include thread counts
+and Linux `VmRSS` and `RssAnon` in KiB at both sizes.
+
+Offscript uses one Wasmtime store per tenant and a 2 MiB GC heap cap
+per store for both workloads. It shares an engine, runtime and application
+code. Compilation runs in a separate process before measurement. Node
+uses worker threads, Bun and Deno use Web Workers. These workers include
+their own thread stacks. The comparison measures idle resident memory
+after warmup. It does not measure concurrent request capacity.
 
 <a id="headlines"></a>
 
