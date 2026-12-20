@@ -68,23 +68,20 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    /// The first hot member of a stored batch can request it before other
-    /// members have run. Require an unseen specialized sibling and check
-    /// every observed value kind against the stored guards. Polymorphic
-    /// feedback counts as observed even when it gives no specialization.
-    pub(crate) fn replay_digest(&self, live: &crate::param_feedback::Snapshot) -> Option<[u8; 32]> {
+    /// A short prefix of calls can yield narrower hints than the stored
+    /// batch, even when every specialized function has already run. Only
+    /// offer code whose guards cover all observations. A polymorphic
+    /// parameter is observed even when it supplies no specialization.
+    pub(crate) fn compatible_digest(&self, live: &crate::param_feedback::Snapshot) -> Option<[u8; 32]> {
         if self.param_tags.len() != self.ids.len() || !crate::param_feedback::enabled() {
             return None;
         }
-        let mut missing = false;
         for (&id, &tags) in self.ids.iter().zip(&self.param_tags) {
             if let Some(params) = live.get(&id) {
                 if !crate::param_feedback::accepts_observations(tags, params) { return None; }
-            } else {
-                missing |= tags != 0;
             }
         }
-        missing.then_some(self.param_digest)
+        Some(self.param_digest)
     }
 
     pub(crate) fn valid(&self, program: &crate::lazy::Program) -> bool {
@@ -246,7 +243,15 @@ impl Identity {
 
     /// The batch's link record and native code, if stored and loadable.
     pub(crate) fn load(&self, engine: &wasmtime::Engine, entry: &Entry, full: bool, param_digest: [u8; 32]) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)> {
-        let ids = entry.ids.as_slice();
+        self.load_batch(engine, &entry.ids, full, param_digest, || entry.clone())
+    }
+
+    /// Ordinary script workers only need the ids for lookup. Copy batch
+    /// metadata only when promoting a disk hit into a host's shared history.
+    pub(crate) fn load_batch(
+        &self, engine: &wasmtime::Engine, ids: &[u32], full: bool, param_digest: [u8; 32],
+        history_entry: impl FnOnce() -> Entry,
+    ) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)> {
         if let Some(hit) = self.history.as_ref().and_then(|h| h.load(&self.stem, ids, full, param_digest, engine)) { return Some(hit); }
         let files = self.files.as_ref()?;
         let bytes = files.read(&self.record_name(ids, full, param_digest), RECORD_LIMIT)?;
@@ -257,7 +262,7 @@ impl Identity {
         let module = super::map_native(engine, files, &format!("{}-{}.cwasm", self.stem, hex(&native)))?;
         let unit = Arc::new(unit);
         if let Some(history) = &self.history {
-            let mut stored = entry.clone();
+            let mut stored = history_entry();
             if stored.param_digest != param_digest { stored.param_tags = Box::default(); }
             stored.param_digest = param_digest;
             history.insert(&self.stem, self.source, &stored, full, param_digest, &unit, &module);
@@ -422,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn replay_accepts_only_missing_feedback_and_matching_observations() {
+    fn replay_accepts_only_observations_covered_by_stored_guards() {
         use crate::param_feedback::{self as feedback, ParamKind, KIND_SMALL_INT, KIND_STRING, KIND_NUMBER};
         let params = |kinds| vec![ParamKind { kinds, shape: 0 }];
         let mut live = feedback::Snapshot::from([(3, params(KIND_SMALL_INT)), (7, params(KIND_NUMBER))]);
@@ -435,15 +440,24 @@ mod tests {
         };
         let mut entries = decode_index(&encode_index(&[entry])).unwrap();
         let mut prior = entries.pop().unwrap();
-        assert_eq!(prior.replay_digest(&live), None, "exact profile needs no fallback");
+        assert_eq!(prior.compatible_digest(&live), Some(prior.param_digest), "exact profile");
+        let mut broader = prior.clone();
+        live.insert(3, params(KIND_SMALL_INT | KIND_STRING));
+        broader.param_digest = feedback::hint_digest_snapshot(&live);
+        broader.param_tags[0] = 0;
+        live.insert(3, params(KIND_SMALL_INT));
+        assert_ne!(broader.param_digest, feedback::hint_digest_snapshot(&live));
+        assert_eq!(broader.compatible_digest(&live), Some(broader.param_digest), "generic accepts numeric");
+        live.insert(7, params(KIND_NUMBER | KIND_STRING));
+        assert_eq!(broader.compatible_digest(&live), None, "another guard conflicts");
         live.remove(&7);
         live.insert(3, params(KIND_NUMBER));
-        assert_eq!(prior.replay_digest(&live), Some(prior.param_digest), "same numeric hint");
+        assert_eq!(prior.compatible_digest(&live), Some(prior.param_digest), "same numeric hint");
         live.insert(3, params(KIND_SMALL_INT | KIND_STRING));
-        assert_eq!(prior.replay_digest(&live), None, "observed polymorphism is not missing data");
+        assert_eq!(prior.compatible_digest(&live), None, "observed polymorphism is not missing data");
         live.clear();
         prior.param_tags = Box::new([1]);
-        assert_eq!(prior.replay_digest(&live), None, "misaligned metadata");
+        assert_eq!(prior.compatible_digest(&live), None, "misaligned metadata");
         assert!(decode_index(&encode_index(&[prior])).is_none());
     }
 

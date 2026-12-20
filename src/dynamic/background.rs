@@ -234,16 +234,17 @@ impl TierUpRequest {
     fn load_cached(&self, engine: &wasmtime::Engine) -> Option<CompiledTierUp> {
         let cache = self.cache.as_ref().filter(|_| self.cached)?;
         let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
-        let entry = crate::units::tier_up_cache::Entry {
-            ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat,
-            param_digest, param_tags: Box::default(),
-        };
-        // Prefer the exact live profile. A compatible older record can only
-        // supply guarded code for as-yet unobserved siblings. A miss always
-        // recompiles from live data, without importing any prior hints.
-        let (unit, module) = cache.load(engine, &entry, self.full_tier(), param_digest).or_else(|| {
-            let prior = self.replay_digest?;
-            let loaded = cache.load(engine, &entry, self.full_tier(), prior)?;
+        let load = |digest| cache.load_batch(engine, &self.ids, self.full_tier(), digest, || {
+            crate::units::tier_up_cache::Entry {
+                ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat,
+                param_digest: digest, param_tags: Box::default(),
+            }
+        });
+        // Always prefer exact code. Only try a different compatible profile
+        // once, then compile from live observations without importing hints.
+        let (unit, module) = load(param_digest).or_else(|| {
+            let prior = self.replay_digest.filter(|&digest| digest != param_digest)?;
+            let loaded = load(prior)?;
             if tier_stats() {
                 eprintln!("offscript-tier-partial-replay: {}", serde_json::json!({
                     "ticket": self.ticket.serial, "functions": self.ids.len(),
@@ -830,7 +831,7 @@ fn take_requests<T: crate::embedding::Host>(
             index.and_then(|index| index.by_batch.get(&pending.batches[0])?.iter().rev()
                 .map(|&at| &index.entries[at])
                 .find(|entry| entry.ids == ids && entry.batches == pending.batches)
-                .and_then(|entry| entry.replay_digest(&param_feedback)))
+                .and_then(|entry| entry.compatible_digest(&param_feedback)))
         } else { None };
         requests.push(TierUpRequest {
             replay_digest,
@@ -1785,6 +1786,31 @@ mod tests {
         let (third, changed) = run("var firstInput = 'b', nextInput = 3;");
         assert_eq!(third, "b1 3\n5 5\n");
         assert_eq!(changed, 1, "conflicting feedback on the early function requires fresh code");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn tier_up_cache_reuses_broader_guards_after_both_functions_run() {
+        let directory = cache_directory("broader-profile");
+        let cache = Some((directory.as_path(), "build-a"));
+        // Cold compilation sees mixed values for y. Both functions have
+        // already run by the first hot crossing on the second launch, but
+        // that prefix only includes a number for y.
+        let source = "function add(x, y) { return x + y; }
+            function twice(x) { return x * 2; }
+            print(twice(1) + ' ' + add(first, arg));
+            print(add(2, 3) + ' ' + twice(2));
+            print(add(4, 'z') + ' ' + twice('5'));";
+        let run = |inputs| run_cached_profile(source, cache, Some(inputs));
+        let (cold, compiles) = run("var first = 1, arg = 'a';");
+        assert_eq!(cold, "2 1a\n5 4\n4z 10\n");
+        assert_eq!(compiles, 1);
+        let (warm, compiles) = run("var first = 1, arg = 2;");
+        assert_eq!(warm, "2 3\n5 4\n4z 10\n");
+        assert_eq!(compiles, 0, "a generic parameter covers a numeric prefix");
+        let (changed, compiles) = run("var first = 's', arg = 2;");
+        assert_eq!(changed, "2 s2\n5 4\n4z 10\n");
+        assert_eq!(compiles, 1, "the numeric guard on x still matters");
         let _ = std::fs::remove_dir_all(directory);
     }
 
