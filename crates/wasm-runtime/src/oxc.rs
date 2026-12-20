@@ -2830,12 +2830,7 @@ impl WasmTranslator {
     fn oxc_for_loop(&mut self, s: &ForStatement<'_>) -> InstructionsList {
         let resources = match &s.init {
             Some(ForStatementInit::VariableDeclaration(v)) if resource_head(v) => {
-                let resources = self.current_function().add_local("$for_head_resources", WasmType::Anyref);
-                let outer = self.current_function().add_local("$for_head_scope", WasmType::r#ref("$Scope"));
-                let asynchronous = v.kind == VariableDeclarationKind::AwaitUsing;
-                self.resource_stack_locals.push(resources.clone()); self.resource_stack_async.push(asynchronous);
-                self.tail_call_barrier_depth += 1;
-                Some((resources, outer, asynchronous))
+                Some(self.oxc_resource_frame(v.kind == VariableDeclarationKind::AwaitUsing))
             }
             _ => None,
         };
@@ -2907,17 +2902,7 @@ impl WasmTranslator {
                 W::local_set("$scope"),
             ]);
         }
-        if let Some((resources, outer, asynchronous)) = resources {
-            self.resource_stack_locals.pop(); self.resource_stack_async.pop(); self.tail_call_barrier_depth -= 1;
-            let mut code = vec![W::local_get("$scope"), W::local_set(&outer),
-                W::call(if asynchronous { "$fs_async_resource_scope_create" } else { "$fs_create_disposable_resources" }), W::local_set(&resources)];
-            code.extend(crate::finally::lower_with_completion_and_value(self.current_function(), c, |function, kind, value| {
-                let disposal = if asynchronous { crate::lower_async_resource_scope_disposal(function, &resources, kind, value) }
-                    else { vec![W::local_get(&resources), W::local_get(kind), W::local_get(value), W::call("$fs_dispose_resources")] };
-                crate::finally::lower(function, disposal, vec![W::local_get(&outer), W::local_set("$scope"), W::ref_null_any(), W::local_set(&resources)])
-            }));
-            return code;
-        }
+        if let Some(resources) = resources { return self.oxc_end_resources(c, resources); }
         c
     }
     // Restore scope at control targets, after any intervening finally clauses.
@@ -3332,11 +3317,17 @@ impl WasmTranslator {
     fn oxc_end_resources(&mut self, body: InstructionsList,
         (resources, outer, asynchronous): (tarnik_ast::Name, tarnik_ast::Name, bool)) -> InstructionsList {
         self.resource_stack_locals.pop(); self.resource_stack_async.pop(); self.tail_call_barrier_depth -= 1;
+        // Implicit awaits must use the same resume protocol as explicit awaits
+        // in this body. An async generator's driver expects a GeneratorResult.
+        let await_dropped = asynchronous.then(|| self.await_marker(false));
         let mut code = vec![W::local_get("$scope"), W::local_set(&outer),
             W::call(if asynchronous { "$fs_async_resource_scope_create" } else { "$fs_create_disposable_resources" }), W::local_set(&resources)];
         code.extend(crate::finally::lower_with_completion_and_value(self.current_function(), body, |function, kind, value| {
-            let disposal = if asynchronous { crate::lower_async_resource_scope_disposal(function, &resources, kind, value) }
-                else { vec![W::local_get(&resources), W::local_get(kind), W::local_get(value), W::call("$fs_dispose_resources")] };
+            let disposal = if let Some(await_dropped) = await_dropped {
+                crate::lower_async_resource_scope_disposal(function, &resources, kind, value, await_dropped)
+            } else {
+                vec![W::local_get(&resources), W::local_get(kind), W::local_get(value), W::call("$fs_dispose_resources")]
+            };
             crate::finally::lower(function, disposal, vec![W::local_get(&outer), W::local_set("$scope"), W::ref_null_any(), W::local_set(&resources)])
         }));
         code

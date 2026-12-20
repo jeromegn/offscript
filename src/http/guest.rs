@@ -239,6 +239,13 @@ pub(crate) fn variant_http_source_eligible(source: &str, check_web_globals: bool
             }
             walk::walk_await_expression(self, expr);
         }
+        fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'ast>) {
+            if self.fn_depth == 0 && declaration.kind == VariableDeclarationKind::AwaitUsing {
+                self.ok = false;
+                return;
+            }
+            walk::walk_variable_declaration(self, declaration);
+        }
         fn visit_import_expression(&mut self, expr: &ImportExpression<'ast>) {
             if !matches!(expr.source.without_parentheses(), Expression::StringLiteral(_)) {
                 self.ok = false;

@@ -1,0 +1,6 @@
+1 false 0
+2 true fallback,async
+5 true fallback,async,sync
+4
+fallback,async,sync,loop
+rejected

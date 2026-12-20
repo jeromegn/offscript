@@ -103,19 +103,6 @@ impl<'a> Visit<'a> for Imports {
     }
 }
 
-// Top-level suspension drives the module evaluator; nested async functions
-// do not require the module itself to run through the async driver.
-struct Await(bool);
-impl<'a> Visit<'a> for Await {
-    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
-    fn visit_await_expression(&mut self, _: &AwaitExpression<'a>) { self.0 = true; }
-    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
-        self.0 |= statement.r#await;
-        walk::walk_for_of_statement(self, statement);
-    }
-}
-
 use crate::modules::{node_cjs, node_resolve};
 
 /// Resolve `specifier` from the module at `referrer` (an absolute path):
@@ -361,11 +348,10 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
     let mut imports = Imports { requests, discover_requests, async_iteration: false, async_generator: false, unsupported_phase: false };
     imports.visit_program(&parsed.program);
     ensure!(!imports.unsupported_phase, "{name}: unsupported import phase");
-    let mut asynchronous = Await(false);
-    asynchronous.visit_program(&parsed.program);
-    needs.asynchronous |= asynchronous.0 || imports.async_iteration;
+    let asynchronous = crate::oxc_module::has_top_level_await(&parsed.program);
+    needs.asynchronous |= asynchronous || imports.async_iteration;
     if needs.async_iteration_in.is_none() {
-        let form = if asynchronous.0 {
+        let form = if asynchronous {
             Some("top-level await")
         } else if imports.async_iteration {
             Some("for-await-of")

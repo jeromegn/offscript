@@ -48,12 +48,26 @@ fn binding<'a>(
     ))
 }
 
+/// The module wrapper and its bundled evaluator must agree on suspension.
+/// Awaits in nested functions do not suspend module evaluation.
+pub(crate) fn has_top_level_await(program: &Program<'_>) -> bool {
+    let mut await_ = Await(false);
+    await_.visit_program(program);
+    await_.0
+}
+
 struct Await(bool);
 impl<'a> Visit<'a> for Await {
     fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
     fn visit_await_expression(&mut self, _: &AwaitExpression<'a>) {
         self.0 = true;
+    }
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        // The implicit await at scope exit also makes the module asynchronous,
+        // including when the declaration is a loop head.
+        self.0 |= declaration.kind == VariableDeclarationKind::AwaitUsing;
+        walk::walk_variable_declaration(self, declaration);
     }
     fn visit_for_of_statement(&mut self, s: &ForOfStatement<'a>) {
         self.0 |= s.r#await;
@@ -963,11 +977,9 @@ pub(crate) fn prepare_tier0(source: &str, legacy_timers: bool) -> Result<Option<
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let mut scopes = checked.semantic.into_scoping();
-    let mut tla = Await(false);
-    tla.visit_program(&parsed.program);
     // Async module evaluation and source-phase linkage have their own host
     // protocols. Import writes need the native immutable-binding error path.
-    if tla.0 || scopes.symbol_ids().any(|symbol| scopes.symbol_flags(symbol).is_import()
+    if has_top_level_await(&parsed.program) || scopes.symbol_ids().any(|symbol| scopes.symbol_flags(symbol).is_import()
         && scopes.get_resolved_references(symbol).any(|reference| reference.is_write()))
     {
         return Ok(None);
@@ -1134,8 +1146,7 @@ fn with_module_in<T>(
     }
     let meta = !parsed.module_record.import_metas.is_empty();
     let import = !parsed.module_record.dynamic_imports.is_empty();
-    let mut tla = Await(false);
-    tla.visit_program(&parsed.program);
+    let tla = has_top_level_await(&parsed.program);
     let fingerprints = crate::layout::active()
         .then(|| crate::layout::source_fingerprints([(source, &parsed.program)]));
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
@@ -1175,7 +1186,7 @@ fn with_module_in<T>(
         body: Some(&body),
         expression: None,
         arrow: false,
-        suspension: if tla.0 { 3 } else { 1 },
+        suspension: if tla { 3 } else { 1 },
     };
     if !jawsm::oxc::supports(&function) {
         bail!("unsupported module lowering: {}", jawsm::oxc::rejection(&function));
@@ -1194,7 +1205,7 @@ fn with_module_in<T>(
             if keyless { json!(name) } else { json!(offset) }
         };
         let (info, sources) = module_info(record, &requests, &request_by_statement, key, &reads.exports,
-            tla.0, default_function, meta, import, |name| local_key(translator, name))?;
+            tla, default_function, meta, import, |name| local_key(translator, name))?;
         let source_sites = catalog.functions.len() > 1 || !catalog.classes.is_empty();
         let identity = if source_sites {
             jawsm::script_identity(source)

@@ -260,6 +260,37 @@ fn namespaces_top_level_await_dynamic_import_and_import_meta_run_on_the_module_r
 }
 
 #[test]
+fn importer_waits_for_implicit_top_level_disposal() {
+    // No explicit await anywhere in the graph. The declaration alone must
+    // select asynchronous module evaluation and delay the dependent body.
+    let p = Project::new(&[
+        (
+            "resource.mjs",
+            r#"
+                export const events = [];
+                await using handle = {
+                    [Symbol.asyncDispose]() {
+                        return Promise.resolve().then(() => events.push('disposed'));
+                    }
+                };
+                events.push('body');
+            "#,
+        ),
+        (
+            "main.mjs",
+            "import * as resource from './resource.mjs'; console.log(resource.events.join(','));",
+        ),
+    ]);
+    let main = p.0.join("main.mjs");
+    let expected = "body,disposed\n";
+    let whole = offscript::module_bundle::compile(&main, Default::default()).unwrap();
+    assert_eq!(offscript::execute_javascript(&whole.wasm).unwrap(), expected);
+    let entry = offscript::units::compile_module_entry(&main).unwrap();
+    let options = offscript::RunOptions { stream_output: false, ..Default::default() };
+    assert_eq!(offscript::run_program(&entry.wasm, options).unwrap(), expected);
+}
+
+#[test]
 fn reexports_resolution_and_unicode_module_paths() {
     let p = Project::new(&[
         (

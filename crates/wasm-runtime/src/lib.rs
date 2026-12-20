@@ -226,6 +226,7 @@ fn lower_async_resource_scope_disposal(
     stack: &str,
     completion_kind: &str,
     completion_value: &str,
+    await_dropped: W,
 ) -> InstructionsList {
     let cursor = function.add_local("$async_dispose_cursor", WasmType::Anyref);
     let done_label = format!("{cursor}_done");
@@ -307,7 +308,7 @@ fn lower_async_resource_scope_disposal(
                         W::i32_const(0),
                         W::local_set(&needs_await),
                         W::ref_null_any(),
-                        W::call("$__await_drop__"),
+                        await_dropped.clone(),
                     ],
                     None,
                 ),
@@ -342,7 +343,7 @@ fn lower_async_resource_scope_disposal(
         W::i32_const(0),
         W::local_set(&needs_await),
         W::local_get(&awaited),
-        W::call("$__await_drop__"),
+        await_dropped.clone(),
         W::local_get(&next),
         W::local_set(&cursor),
         W::br(loop_label.as_str()),
@@ -378,7 +379,7 @@ fn lower_async_resource_scope_disposal(
                     W::call("$fs_async_resource_scope_rejected"),
                     W::local_set(&awaited),
                     W::r#try(
-                        vec![W::local_get(&awaited), W::call("$__await_drop__")],
+                        vec![W::local_get(&awaited), await_dropped.clone()],
                         vec![("$JSException".into(), {
                             let mut body = vec![W::local_set(&exception)];
                             body.extend(record_error(&exception));
@@ -434,7 +435,7 @@ fn lower_async_resource_scope_disposal(
         W::local_get(&has_awaited),
         W::I32Eqz,
         W::I32And,
-        W::r#if(vec![W::ref_null_any(), W::call("$__await_drop__")], None),
+        W::r#if(vec![W::ref_null_any(), await_dropped], None),
         W::local_get(&has_disposal_error),
         W::r#if(vec![W::local_get(&error), W::throw("$JSException")], None),
     ];
