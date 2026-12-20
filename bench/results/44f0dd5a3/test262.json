@@ -1,0 +1,193 @@
+{
+  "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+  "source_revision": "44f0dd5a34206f97039c829eaf4761ed40b243f2",
+  "report_sha256": "7363183e100857c4fe1881ad9a0bcc86e2b4470b1fad8ddda68d4b57b825dc28",
+  "results_sha256": "6bc43aca41bda8df5258f921bee20422c329e2383ea9aa7d842e42e96b27efad",
+  "standard": {
+    "files": 47792,
+    "variants": 91698,
+    "passed": 91652,
+    "statuses": {
+      "pass": 91652,
+      "runtime-failure": 40,
+      "timeout": 2,
+      "unsupported-compiler": 4
+    }
+  },
+  "all_scopes": {
+    "files": 53616,
+    "variants": 102994,
+    "passed": 98174,
+    "statuses": {
+      "fail-async": 103,
+      "fail-error-type": 1,
+      "harness-blocked": 49,
+      "pass": 98174,
+      "runtime-failure": 4539,
+      "timeout": 4,
+      "unsupported-compiler": 124
+    }
+  },
+  "by_scope": {
+    "annexB": {
+      "files": 1060,
+      "variants": 1325,
+      "passed": 1325,
+      "statuses": {
+        "pass": 1325
+      }
+    },
+    "core": {
+      "files": 46732,
+      "variants": 90373,
+      "passed": 90327,
+      "statuses": {
+        "pass": 90327,
+        "runtime-failure": 40,
+        "timeout": 2,
+        "unsupported-compiler": 4
+      }
+    },
+    "harness": {
+      "files": 116,
+      "variants": 232,
+      "passed": 228,
+      "statuses": {
+        "harness-blocked": 4,
+        "pass": 228
+      }
+    },
+    "intl402": {
+      "files": 3382,
+      "variants": 6764,
+      "passed": 2848,
+      "statuses": {
+        "pass": 2848,
+        "runtime-failure": 3916
+      }
+    },
+    "proposals": {
+      "files": 843,
+      "variants": 1517,
+      "passed": 783,
+      "statuses": {
+        "fail-async": 103,
+        "fail-error-type": 1,
+        "harness-blocked": 11,
+        "pass": 783,
+        "runtime-failure": 503,
+        "unsupported-compiler": 116
+      }
+    },
+    "staging": {
+      "files": 1483,
+      "variants": 2783,
+      "passed": 2663,
+      "statuses": {
+        "harness-blocked": 34,
+        "pass": 2663,
+        "runtime-failure": 80,
+        "timeout": 2,
+        "unsupported-compiler": 4
+      }
+    }
+  },
+  "standard_nonpasses": {
+    "built-ins/Function/internals/Construct/derived-return-val-realm.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/comments/S7.4_A5.js": {
+      "sloppy": "runtime-failure",
+      "strict": "timeout"
+    },
+    "language/comments/S7.4_A6.js": {
+      "sloppy": "runtime-failure",
+      "strict": "timeout"
+    },
+    "language/eval-code/direct/super-call-arrow.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/expressions/assignment/fn-name-lhs-cover.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-function-dynamic.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-function.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-global.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/call/tco-non-eval-with.js": {
+      "sloppy": "runtime-failure"
+    },
+    "language/expressions/class/elements/fields-run-once-on-double-super.js": {
+      "sloppy": "unsupported-compiler",
+      "strict": "unsupported-compiler"
+    },
+    "language/expressions/tagged-template/cache-eval-inner-function.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-field-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-getter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-method-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-setter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-field-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-method-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js": {
+      "sloppy": "runtime-failure",
+      "strict": "runtime-failure"
+    },
+    "language/statements/class/elements/privatefieldset-evaluation-order-1.js": {
+      "sloppy": "unsupported-compiler",
+      "strict": "unsupported-compiler"
+    }
+  }
+}

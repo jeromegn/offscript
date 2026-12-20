@@ -354,15 +354,16 @@ the JavaScript backend as runtime-guarded hints.
 
 | Selection | Files | Passing variants | Pass rate |
 | --- | ---: | ---: | ---: |
-| **Standard ECMAScript** (`core` + `annexB`) | 47,792 | **91,599 / 91,698** | **99.89%** |
-| All six scopes (+ `intl402`, `staging`, `harness`, `proposals`) | 53,616 | 98,111 / 102,994 | 95.26% |
+| **Standard ECMAScript** (`core` + `annexB`) | 47,792 | **91,652 / 91,698** | **99.95%** |
+| All six scopes (+ `intl402`, `staging`, `harness`, `proposals`) | 53,616 | 98,174 / 102,994 | 95.32% |
 
-The [December 20, 2026 run](tests/test262-progress/69a074d038645e2f8a6bfb691ca39d9d90cf15da4bd3dad0a709ce43de87fc09.json) used the optimized
-GNU/Linux x86-64 test binary from `96f22a009` and the structured adapter. The
-[scope breakdown and list of standard variants that did not pass](bench/results/96f22a009/test262.json)
-include unsupported tests, traps and timeouts in the totals. Of the 99
-standard variants that did not pass, 15 trapped. Eleven of those exercised
-`await using` in modules or async generators.
+The [December 20, 2026 run](tests/test262-progress/7363183e100857c4fe1881ad9a0bcc86e2b4470b1fad8ddda68d4b57b825dc28.json) used the optimized
+GNU/Linux x86-64 test binary built from `44f0dd5a3` and the structured adapter. The
+[scope breakdown and list of standard variants that did not pass](bench/results/44f0dd5a3/test262.json)
+include unsupported tests and timeouts in the totals. The
+[fixes for sparse arrays and asynchronous disposal](docs/array-length-and-async-disposal.md)
+resolved all 15 standard traps and six staging traps from the previous run.
+No variant trapped in this run.
 
 ### Benchmarks
 

@@ -1,0 +1,38 @@
+{
+  "id": "7363183e100857c4fe1881ad9a0bcc86e2b4470b1fad8ddda68d4b57b825dc28",
+  "label": "Full optimized run after fixing sparse arrays and asynchronous disposal",
+  "reference_only": false,
+  "source_revision": "44f0dd5a34206f97039c829eaf4761ed40b243f2",
+  "recorded_utc": "2026-12-20T16:25:37.337051+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "d3eb23ff70333583d5df95adc9d2b31902ce97337172c1d031ff529b5a6759e8",
+    "adapter": "1bb6eebb425efef107b1e81b7fbd34628de41d535abf0963cff17227ba4d81d4",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261220T161002.219605982Z",
+  "binary_sha256": "82999d978104feaf48ef2a361abd0257e15de9e32048ff816f70ef79b21dcbe7",
+  "result_integrity": "sha256",
+  "files": 53616,
+  "variants": 102994,
+  "statuses": {
+    "pass": 98174,
+    "runtime-failure": 4539,
+    "harness-blocked": 49,
+    "fail-async": 103,
+    "unsupported-compiler": 124,
+    "fail-error-type": 1,
+    "timeout": 4
+  },
+  "positive": {
+    "fail-async": 103,
+    "harness-blocked": 49,
+    "pass": 89416,
+    "runtime-failure": 4539,
+    "timeout": 4,
+    "unsupported-compiler": 124
+  },
+  "files_all_variants_pass": 51131
+}
