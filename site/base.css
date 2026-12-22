@@ -179,8 +179,11 @@ svg{display:block}
 [data-theme="dark"] .brand img{filter:invert(1)}
 .nav{display:flex;gap:4px;margin-left:auto}
 .nav a{font-size:14px;color:var(--ink-2);padding:6px 11px;white-space:nowrap}
-.nav a:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.nav a:hover,.discord:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
 .nav a.ext::after{content:"↗";font-size:11px;margin-left:4px;color:var(--ink-3)}
+.mast-actions{display:flex;gap:10px}
+.discord{display:grid;place-items:center;width:34px;height:34px}
+[data-theme="dark"] .discord img{filter:invert(1)}
 .theme{flex:none;width:34px;height:34px;display:grid;place-items:center;background:transparent;border:1px solid var(--hair);cursor:pointer;padding:0}
 .theme:hover{border-color:var(--ink)}
 .theme svg{width:16px;height:16px}
@@ -214,7 +217,7 @@ svg{display:block}
 @media (max-width:850px){
   .mast-in{flex-wrap:wrap;height:auto;gap:0 12px;padding-top:12px}
   .brand img{height:22px}
-  .theme{margin-left:auto}
+  .mast-actions{margin-left:auto}
   .nav{flex-wrap:wrap;order:3;flex-basis:100%;margin:10px -7px 0;justify-content:space-between;gap:0}
   .nav a{font-size:13px;padding:8px 7px}
   .nav a.ext::after{display:none}
@@ -224,8 +227,7 @@ svg{display:block}
   .frame{border-left:0;border-right:0}
   .sec::before,.sec::after{display:none}
 }
-@media (max-width:460px){
-  .nav a[href$="#rust"]{display:none}
+@media (max-width:500px){
   .nav a{font-size:12.5px;padding:8px 4px}
   .nav{margin-left:-4px;margin-right:-4px}
 }
@@ -237,9 +239,9 @@ svg{display:block}
 
 .nav a[aria-current]{color:var(--ink);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.5em}
 @media (min-width:851px) and (max-width:965px){.nav a{padding-inline:5px;font-size:13px}.mast-in{gap:14px}}
-@media (max-width:680px){.nav a[href$="#rust"]{display:none}}
 @media (max-width:565px){.nav a[href$="#why"]{display:none}}
 @media (max-width:420px){.nav a.ext{display:none}}
+@media (max-width:359px){.nav a[href$="docs/rust/"]{display:none}}
 .run-times{display:flex;gap:6px 20px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--hair);font:12px/1.5 var(--mono);color:var(--ink-3)}
 .run-times[hidden]{display:none}
 .run-times span{white-space:nowrap}

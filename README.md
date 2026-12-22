@@ -9,6 +9,9 @@ The [Node.js compatibility layer](docs/node-compat.md)
 and [native TypeScript subset](#experimental-native-typescript-subset) are
 experimental.
 
+[Join us on Discord](https://discord.gg/GY7BvADQ58) to ask questions and share
+what you're building with Offscript.
+
 ## Quickstart
 
 Try the [TypeScript playground](https://offscript.run/playground/) in your
