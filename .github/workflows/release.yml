@@ -55,8 +55,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.99.0 --profile minimal --no-self-update --target "$OFFSCRIPT_RELEASE_TARGET"
-          rustup default 1.99.0
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update --target "$OFFSCRIPT_RELEASE_TARGET"
+          rustup default 1.100.0
           rustc -vV
       - name: Build static Linux CLI
         if: runner.os == 'Linux'

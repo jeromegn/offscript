@@ -1,5 +1,5 @@
-// Run one checked TypeScript script in an isolated Tier 0 instance.
-// Both Wasm modules are static. Editor text becomes bytecode, never host JS.
+// Run a checked TypeScript script or project in an isolated Tier 0 instance.
+// The Wasm modules are static. Editor text becomes bytecode, never host JS.
 'use strict';
 
 const message = (type, text) => postMessage({ type, text });
@@ -18,14 +18,22 @@ async function loadModule(name) {
   }));
 }
 
+// A worker keeps one checker for repeated edits. The interpreter always
+// gets its own instance, including on bytecode cache hits.
+let warmCompiler;
+function runModule(module, input, record) {
+  if (!input) return instantiate(module, false, record)(null);
+  const run = warmCompiler?.module === module ? warmCompiler.run : instantiate(module, true);
+  warmCompiler = null; // A trap or interrupted host call invalidates the instance.
+  return run(input);
+}
+
 // WASI stdin carries the runtime name table and UTF-8 input in separate
 // chunks. The checker writes the script record to stdout.
 // Limit the size of both outputs before retaining data from guest memory.
-function runModule(module, input, record) {
-  const compiling = !!input;
+function instantiate(module, compiling, record) {
   const limit = compiling ? 16 << 20 : 64 << 10;
-  let memory, dataView, chunk = 0, cursor = 0;
-  let output = new Uint8Array(4096), size = 0;
+  let memory, dataView, input, chunk, cursor, output, size;
   function view() {
     // Memory growth can replace the ArrayBuffer between imports.
     if (dataView?.buffer !== memory.buffer) dataView = new DataView(memory.buffer);
@@ -91,19 +99,32 @@ function runModule(module, input, record) {
     });
   }
   const imports = { wasi_snapshot_preview1: wasi };
-  if (!compiling) Object.assign(imports, scriptImports(view, record));
+  if (!compiling) Object.assign(imports, scriptImports(view, record, () => exports));
   const { exports } = new WebAssembly.Instance(module, imports);
   memory = exports.memory;
-  try {
-    if (compiling) exports._start();
-    else interpret(exports, record);
-  } catch (error) {
-    if (error instanceof RangeError || (compiling && !(error instanceof Exit))) throw error;
-    const log = decode(output.subarray(0, size)).trim();
-    if (!log) throw error;
-    throw new Error(error instanceof Exit || !error.message ? log : log + '\n' + error.message);
+  return function run(chunks) {
+    input = chunks;
+    chunk = cursor = size = 0;
+    output = new Uint8Array(4096);
+    try {
+      if (!compiling) interpret(exports, record);
+      else if (!exports.offscript_check) exports._start(); // Previous static asset.
+      else {
+        const status = exports.offscript_check();
+        // Wasm memory cannot shrink. Discard a checker enlarged by a big project.
+        if (memory.buffer.byteLength <= (64 << 20)) warmCompiler = { module, run };
+        if (status) exit(status);
+      }
+      return output.subarray(0, size);
+    } catch (error) {
+      if (error instanceof RangeError || (compiling && !(error instanceof Exit))) throw error;
+      const log = decode(output.subarray(0, size)).trim();
+      if (!log) throw error;
+      throw new Error(error instanceof Exit || !error.message ? log : log + '\n' + error.message);
+    } finally {
+      input = output = dataView = null;
+    }
   }
-  return output.subarray(0, size);
 }
 
 // Match the direct script linker's layout in src/units/standalone.rs.
@@ -120,12 +141,22 @@ function readRecord(bytes) {
   };
 }
 
+function writeString(memory, offset, text) {
+  const end = offset + text.length * 2;
+  if (end > memory.buffer.byteLength) memory.grow(Math.ceil((end - memory.buffer.byteLength) / 65536));
+  const data = new DataView(memory.buffer, offset, text.length * 2);
+  for (let i = 0; i < text.length; i++) data.setUint16(i * 2, text.charCodeAt(i), true);
+}
+
 function interpret(exports, record) {
   const { memory } = exports;
-  const scratch = record.start + record.code.length;
+  const config = record.config;
+  const offset = record.start + record.code.length;
+  const scratch = config ? (offset + config.length * 2 + 3) & ~3 : offset;
   const end = scratch + record.scratch;
   if (end > memory.buffer.byteLength) memory.grow(Math.ceil((end - memory.buffer.byteLength) / 65536));
   new Uint8Array(memory.buffer, record.start, record.code.length).set(record.code);
+  if (config) writeString(memory, offset, config);
   exports['global/free_memory_offset'].value = scratch;
   exports['global/fs_scratch_end'].value = end;
   exports['global/fs_unit_data_start'].value = record.start;
@@ -138,8 +169,22 @@ function interpret(exports, record) {
   exports['global/fs_tier0_count'].value = record.count;
   try {
     exports['func/fs_runtime_start']();
+    if (config) exports['func/fs_project_input'](offset, config.length);
+    record.ready = performance.now();
     exports['func/fs_tier0_script_record'](record.root);
     exports['func/fs_promise_drain']();
+    if (record.clock) {
+      // Start with no ready IDs. main_loop asks poll() for the next live
+      // timer after draining each callback's promise jobs. An HTTP response
+      // ends the turn even if its upstream still has a timeout pending.
+      const scratch = exports['global/free_memory_offset'].value;
+      new DataView(memory.buffer).setUint32(scratch, 0, true);
+      do {
+        if (record.http && record.result != null) break;
+        exports['func/main_loop']();
+      } while (record.clock.ready);
+    }
+    record.done = performance.now();
     record.entries = exports['global/fs_tier0_entries'].value;
   } catch (error) {
     if (error instanceof WebAssembly.Exception && error.is(exports['tag/JSException'])) {
@@ -149,13 +194,142 @@ function interpret(exports, record) {
   }
 }
 
-function scriptImports(view, record) {
+// The native crypto callback is synchronous. Reuse the bundled SHA-256
+// implementation and read the runtime's snapshot directly from Wasm memory.
+// Return null on success or the same error index as crates/crypto-host.
+let sha256;
+function projectCrypto(memory, op, input, output, algorithm) {
+  if (op === 1) {
+    crypto.getRandomValues(new Uint8Array(memory.buffer, Number(input), Number(output)));
+    return null;
+  }
+  if (op === 2 && algorithm === 2) {
+    const bytes = new Uint8Array(memory.buffer, Number(input & 0xffffffffn), Number(input >> 32n));
+    const hash = sha256.create();
+    hash.update(bytes);
+    hash.digestInto(new Uint8Array(memory.buffer, Number(output), 32));
+    hash.destroy();
+    return null;
+  }
+  return 28; // NotSupportedError
+}
+
+// The playground advances a private clock to each deadline. Keep only
+// numeric deadlines here. Cancellation and callbacks belong to Offscript.
+function pollTimer(data, clock, ptr, count, out) {
+  clock.ready = count !== 0;
+  if (!count) return;
+  // The guest lists live handles in slot order. Break ties by creation
+  // order, even when clearTimeout has freed an earlier slot.
+  let first = data.getUint32(ptr, true);
+  const due = clock.due;
+  for (let i = 1; i < count; i++) {
+    const id = data.getUint32(ptr + i * 4, true);
+    if (due[id] < due[first] || (due[id] === due[first] && id < first)) first = id;
+  }
+  clock.now = due[first];
+  data.setUint32(out, 1, true);
+  data.setUint32(out + 4, first, true);
+}
+
+// The Rust codec works on 64 KiB chunks. Its guest GC arrays are opaque
+// in JS, so transfer them through the interpreter's 32 KiB scratch area.
+// Linear input can go directly into the codec's shared input buffer.
+function compressionHost(getGuest) {
+  let codec, address, total = 0;
+  const chunk = 65536;
+  return {
+    create(format, mode) {
+      if (format === -1) return 1; // Capability check during runtime startup.
+      if (format === 3) throw new Error('Brotli requires the Offscript CLI.');
+      if (!codec) {
+        codec = new WebAssembly.Instance(saved.codec, {wasi_snapshot_preview1: {
+          environ_get: badFd, environ_sizes_get: badFd, fd_write: badFd,
+          proc_exit() { throw new Error('Compression failed.'); }
+        }}).exports;
+        address = codec.buffers();
+      }
+      const index = codec.create(format, mode);
+      if (index < 0) throw new RangeError('Use at most four concurrent compression streams.');
+      return {index};
+    },
+    process(op, handle, bytes, offset, length, result) {
+      if (op === 2) {
+        codec.release_codec(handle.index);
+        return null;
+      }
+      const guest = getGuest();
+      const memory = guest.memory.buffer;
+      const scratch = guest['global/free_memory_offset'].value;
+      const linear = length < 0;
+      const size = linear ? -1 - length : length;
+      const input = address + 8;
+      if (size) {
+        const dest = new Uint8Array(codec.memory.buffer, input, size);
+        if (linear) dest.set(new Uint8Array(memory, offset, size));
+        else for (let at = 0; at < size; at += 32768) {
+          const n = Math.min(size - at, 32768);
+          guest['func/fs_codec_copy_to_memory'](bytes, offset + at, scratch, n);
+          dest.set(new Uint8Array(memory, scratch, n), at);
+        }
+      }
+      const status = codec.step(handle.index, size, op === 1);
+      // Step can grow codec memory, invalidating the previous buffer.
+      const counts = new DataView(codec.memory.buffer, address, 8);
+      const written = counts.getUint32(4, true);
+      const reply = new DataView(memory, result, 8);
+      reply.setUint32(0, counts.getUint32(0, true), true);
+      reply.setInt32(4, status, true);
+      if (!written) return 0;
+      if ((total += written) > (4 << 20)) throw new RangeError('Compression stream output exceeded 4 MiB.');
+      const output = guest['func/fs_project_bytes'](written);
+      for (let at = 0; at < written; at += 32768) {
+        const n = Math.min(written - at, 32768);
+        new Uint8Array(memory, scratch, n).set(new Uint8Array(codec.memory.buffer, input + chunk + at, n));
+        guest['func/fs_codec_copy_from_memory'](output, at, scratch, n);
+      }
+      return output;
+    }
+  };
+}
+
+function scriptImports(view, record, getGuest) {
   let source; // Decode on the first Function.prototype.toString request only.
   const unsupported = () => { throw new Error('This feature needs the Offscript CLI.'); };
   return {
-    'wasi:io/poll@0.2.1': { poll(ptr, count) { if (count !== 0) unsupported(); } },
-    'wasi:clocks/monotonic-clock@0.2.1': { 'subscribe-duration': unsupported },
+    'wasi:io/poll@0.2.1': {
+      poll(ptr, count, out) {
+        if (record.clock) pollTimer(view(), record.clock, ptr, count, out);
+        else if (count) unsupported();
+      }
+    },
+    'wasi:clocks/monotonic-clock@0.2.1': {
+      'subscribe-duration'(ns) {
+        if (!record.config) unsupported();
+        const clock = record.clock ??= {now: Date.now(), due: []};
+        // Bound both WASI's list in guest scratch and recurring intervals.
+        if (clock.due.length >= 1024) throw new RangeError('A project can schedule up to 1,024 timers per run.');
+        return clock.due.push(clock.now + Number(ns) / 1e6) - 1;
+      }
+    },
     'offscript:engines': { load: unsupported },
+    'offscript:fetch': { integrity: unsupported },
+    'offscript:compression': record.config ? compressionHost(getGuest) : {create: () => null, process: unsupported},
+    'offscript:project': {
+      crypto(op, _handle, a, b, c) { return projectCrypto(getGuest().memory, op, a, b, c); },
+      exchange(op, offset, length) {
+        const input = new TextDecoder('utf-16le').decode(new Uint8Array(view().buffer, offset, length * 2));
+        if (op === 0 && record.result == null) {
+          record.result = input;
+          return 0;
+        }
+        if (op !== 1 || !record.sqlite || length > 65536) unsupported();
+        const reply = offscriptSQLite.call(input);
+        if (reply.length > 65536) throw new Error('SQLite reply exceeded 64 Ki characters.');
+        writeString(getGuest().memory, offset, reply);
+        return reply.length;
+      }
+    },
     'offscript:intl': { data_len: unsupported, data_read: unsupported, data_checksum: unsupported, locale_op: unsupported },
     'offscript:temporal': {
       tz_get: unsupported, tz_name: unsupported, tz_primary: unsupported,
@@ -173,7 +347,7 @@ function scriptImports(view, record) {
       },
       ...Object.fromEntries(Object.getOwnPropertyNames(Math)
         .filter(key => typeof Math[key] === 'function').map(key => [key, Math[key]])),
-      now: Date.now, stack_capture: () => -1, stack_format: () => 0,
+      now: () => record.clock?.now ?? Date.now(), stack_capture: () => -1, stack_format: () => 0,
       // Local time for the playground is UTC.
       local_zone_push: unsupported, local_zone_select: unsupported, local_offset: () => 0,
       local_period_start: () => -Infinity, local_period_end: () => Infinity,
@@ -191,33 +365,151 @@ function scriptImports(view, record) {
       collect: unsupported,
       // Wasm attaches the table to its key. The native host also registers it
       // for pruning when a collection dies. Here entries on live keys can
-      // survive until the worker ends, even if their collection is dropped.
+      // survive until the run ends, even if their collection is dropped.
       publish() {}
     }
   };
 }
 
-self.onmessage = async ({ data: { source, modules } }) => {
+// Reuse compiled modules across worker restarts. The page holds no guest
+// instances. A guide that runs only projects never loads the smaller runtime.
+let saved, compiling, scripts, projects, previous;
+async function load(project) {
+  const kind = project ? 'project' : 'runtime';
+  compiling ??= saved.compiler || loadModule('offscript-compiler');
+  const runtimeTask = saved[kind] || loadModule('offscript-' + kind);
+  if (project) importScripts('playground-project.js');
+  const [compiler, runtime, bundler, hashes, codec] = await Promise.all([
+    compiling, runtimeTask, project && offscriptProject.initialize(saved.bundler),
+    project && import('./playground-node/vendor/sha256.js'),
+    project && (saved.codec || loadModule('offscript-codec'))
+  ]);
+  if (project) {
+    sha256 = hashes.sha256;
+    saved.codec = codec;
+  }
+  const [table] = WebAssembly.Module.customSections(runtime, 'offscript.tier0.names');
+  if (!table) throw new Error('Missing Offscript runtime metadata.');
+  const names = new Uint8Array(table);
+  if (!saved[kind]) {
+    // Make first-use compilation a setup cost, independent of user input.
+    const probe = runModule(compiler, [names, new TextEncoder().encode('void 0;')]);
+    runModule(runtime, null, readRecord(probe));
+    saved.compiler = compiler;
+    saved[kind] = runtime;
+    if (bundler) saved.bundler = bundler;
+    postMessage({type: 'modules', modules: saved});
+  }
+  return {runtime, names, compiler};
+}
+
+// Capture the two guest hooks before evaluating the module graph. Return
+// display data through a separate channel so stdout needs no special framing.
+function wrap(js, sqlite) {
+  return `((host, stringify) => {
+    const __offscriptConfig = JSON.parse(globalThis.__offscriptInput);
+    delete globalThis.__offscriptInput;
+    delete globalThis.__offscriptHost;
+    ${sqlite ? 'globalThis.__offscriptSQLite = input => host(1, input);' : ''}
+    let value;
+    function __offscriptReport(result) { value = result; }
+    (async () => { "use strict";
+      ${js}
+    })().then(() => host(0, stringify(value)), error => host(0, stringify({failure:String(error)})));
+  })(globalThis.__offscriptHost, JSON.stringify);`;
+}
+
+function unpack(record, text, lock) {
+  if (!record.result) throw new Error('Project did not finish. Check for a pending promise or unsupported async operation.');
+  const {response, changes, failure} = JSON.parse(record.result);
+  if (typeof failure === 'string') throw new Error(text + failure);
+  const map = (value, count, deleted) => value && typeof value === 'object' &&
+    !Array.isArray(value) && Object.keys(value).length <= count &&
+    Object.values(value).every(v => typeof v === 'string' || (deleted && v === null));
+  if ((response && (!Number.isInteger(response.status) || typeof response.body !== 'string' ||
+       !map(response.headers, 4096, false))) || (changes && !map(changes, 128, true))) {
+    throw new Error('Invalid project output.');
+  }
+  return {text, result: {response, changes, lock}};
+}
+
+self.onmessage = async ({data: {source, modules, prepare}}) => {
+  let loaded;
   try {
-    if (typeof source !== 'string' || source.length > 16384) {
-      throw new Error('Use at most 16,384 characters.');
+    saved ??= modules || {};
+    if (prepare ? prepare === 'project' : typeof source !== 'string') {
+      if (!prepare) message('status', 'Preparing project tools…');
+      loaded = await (projects ??= load(true));
+    } else {
+      loaded = await (scripts ??= load(false));
     }
-    if (!modules) {
-      message('status', 'Loading Offscript…');
-      const [compiler, runtime] = await Promise.all([loadModule('offscript-compiler'), loadModule('offscript-runtime')]);
-      modules = { compiler, runtime };
-      postMessage({ type: 'modules', compiler, runtime });
-    }
-    const { compiler, runtime } = modules;
-    message('status', 'Checking TypeScript…');
-    const [names] = WebAssembly.Module.customSections(runtime, 'offscript.tier0.names');
-    if (!names) throw new Error('Missing Offscript runtime metadata.');
-    const bytes = runModule(compiler, [new Uint8Array(names), new TextEncoder().encode(source)]);
-    const record = readRecord(bytes);
-    message('status', 'Running Tier 0…');
-    const text = decode(runModule(runtime, null, record));
-    postMessage({ type: 'result', text, entries: record.entries });
   } catch (error) {
-    message('error', error.message || String(error));
+    message('failed', error.message || String(error));
+    return;
+  }
+  if (prepare) return;
+  const timing = {};
+  try {
+    const project = typeof source !== 'string';
+    if (project) {
+      offscriptProject.validate(source);
+    } else if (source.length > 16384 || source.startsWith('\0')) {
+      throw new Error('Use at most 16,384 characters and no initial NUL.');
+    }
+    // Request edits, argv and the environment never change module code.
+    const key = project ? JSON.stringify([source.mode, source.entry, source.upstream, source.files, source.dependencies]) : source;
+    timing.cached = previous?.key === key && previous.project === project;
+    let {bytes, lock, sqlite} = previous || {};
+    if (!timing.cached) {
+      let input = source;
+      let linkMs = 0;
+      lock = undefined;
+      sqlite = false;
+      if (project) {
+        const bundle = await offscriptProject.bundle(source, text => message('status', text));
+        lock = bundle.lock;
+        sqlite = bundle.sqlite;
+        linkMs = bundle.ms;
+        const {entry, mode, files, upstream} = source;
+        input = '\0' + JSON.stringify({entry, mode, files, upstream, javascript: wrap(bundle.js, sqlite)});
+      }
+      message('status', 'Checking TypeScript…');
+      const start = performance.now();
+      try {
+        bytes = runModule(loaded.compiler, [loaded.names, new TextEncoder().encode(input)]);
+      } finally {
+        timing.checkMs = linkMs + performance.now() - start;
+      }
+      // Keep one small record, never an instance, a heap or console output.
+      previous = bytes.buffer.byteLength <= 1024 * 1024 ? {key, project, bytes, lock, sqlite} : null;
+    }
+    if (sqlite) {
+      message('status', 'Preparing SQLite…');
+      if (!self.offscriptSQLite) importScripts('playground-sqlite.js');
+      await offscriptSQLite.prepare();
+    }
+    message('status', 'Running Tier 0…');
+    const start = performance.now();
+    const record = readRecord(bytes);
+    record.sqlite = sqlite;
+    if (project) {
+      const {mode, files, entry, argv, env, request} = source;
+      record.http = mode === 'http';
+      record.config = JSON.stringify(mode === 'node' ? {files, entry, argv, env} : request || {});
+    }
+    let output;
+    try {
+      output = runModule(loaded.runtime, null, record);
+    } finally {
+      const end = record.done ?? performance.now();
+      if (sqlite) offscriptSQLite.reset();
+      timing.initMs = (record.ready ?? end) - start;
+      if (record.ready != null) timing.runMs = end - record.ready;
+    }
+    const text = decode(output);
+    const result = project ? unpack(record, text, lock) : {text};
+    postMessage({type: 'result', ...result, entries: record.entries, timing});
+  } catch (error) {
+    postMessage({type: 'error', text: error.message || String(error), timing});
   }
 };

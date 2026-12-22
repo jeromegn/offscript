@@ -8,12 +8,15 @@
 <meta name="description" content="Use offscript followed by a filename to run a local script. Install the CLI if you haven’t already.">
 <link rel="canonical" href="https://offscript.run/docs/run/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,7 +75,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="run" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#get-started">Get started</a></p>
       <h1>Run your first script</h1>
@@ -81,22 +85,20 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 
 <h2 id="run-a-checked-typescript-file">Run a checked TypeScript file<a class="hash" href="#run-a-checked-typescript-file" aria-label="Link to Run a checked TypeScript file">#</a></h2>
 <p>Save this greeting as <code>app.ts</code>. Offscript checks the types before running it.</p>
-<pre data-label="app.ts"><code>const greet = (name: string): string =&gt; `Hello, ${name}!`;
+<pre data-label="app.ts" data-run><code>const greet = (name: string): string =&gt; `Hello, ${name}!`;
 console.log(greet("Offscript"));</code></pre>
 <pre data-label="Shell"><code>offscript app.ts</code></pre>
-<pre data-label="Output"><code>Hello, Offscript!</code></pre>
 
 <p>Try replacing <code>"Offscript"</code> with <code>42</code>. The checker catches the argument type before the greeting prints. See <a href="../typescript/">how to read a type error</a>.</p>
 
 <h2 id="run-javascript">Run JavaScript<a class="hash" href="#run-javascript" aria-label="Link to Run JavaScript">#</a></h2>
 <p>Use <code>.js</code> for a simple script or <code>.mjs</code> to explicitly select an ES module. Offscript also recognizes static imports and exports in <code>.js</code> files. Eligible JavaScript files start in the Tier 0 interpreter and promote hot functions in the background, as explained in the <a href="../tiering/">tiering guide</a>.</p>
-<pre data-label="count.js"><code>console.log([1, 2, 3].map((n) =&gt; n * 2).join(", "));</code></pre>
-<pre data-label="info.mjs"><code>export const label = "ESM";
+<pre data-label="count.js" data-run="script"><code>console.log([1, 2, 3].map((n) =&gt; n * 2).join(", "));</code></pre>
+<pre data-label="Shell"><code>offscript count.js</code></pre>
+<p>Run this module to check its file URL.</p>
+<pre data-label="info.mjs" data-run="script"><code>export const label = "ESM";
 console.log(label, import.meta.url.endsWith("info.mjs"));</code></pre>
-<pre data-label="Shell"><code>offscript count.js
-offscript info.mjs</code></pre>
-<pre data-label="Output"><code>2, 4, 6
-ESM true</code></pre>
+<pre data-label="Shell"><code>offscript info.mjs</code></pre>
 
 <h2 id="select-language-and-module-flags">Select language and module flags<a class="hash" href="#select-language-and-module-flags" aria-label="Link to Select language and module flags">#</a></h2>
 <p>Offscript infers TypeScript from <code>.ts</code>, <code>.mts</code>, and <code>.cts</code> extensions, and JavaScript from <code>.js</code>, <code>.mjs</code>, and <code>.cjs</code>. Running a file without one of these extensions produces an error until you pass <code>--lang ts</code> or <code>--lang js</code>. Add <code>--module</code> to run a <code>.js</code> file as an ES module.</p>
@@ -110,12 +112,41 @@ ESM true</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -126,8 +157,9 @@ ESM true</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

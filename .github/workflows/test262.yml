@@ -68,7 +68,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.99.0 --profile minimal --no-self-update
+        run: rustup toolchain install 1.100.0 --profile minimal --no-self-update
       - name: Build shared optimized conformance CLI
         shell: bash
         env:
@@ -78,14 +78,14 @@ jobs:
           NIX_HARDENING_ENABLE: ''
         run: |
           set -euo pipefail
-          scripts/cargo.sh build --locked --profile test262 --features test262-cache --bin offscript
+          rustup run 1.100.0 cargo build --locked --profile test262 --features test262-cache --bin offscript
           mkdir -p target/test262-cli
           install -m 0755 target/test262/offscript target/test262-cli/offscript
           binary_sha256="$(sha256sum target/test262-cli/offscript | cut -d' ' -f1)"
           build_os="$(uname -s)"
           architecture="$(uname -m)"
-          target="$(rustup run 1.99.0 rustc -vV | sed -n 's/^host: //p')"
-          printf '{"source_revision":"%s","binary_sha256":"%s","profile":"test262","rust_toolchain":"1.99.0","build_os":"%s","architecture":"%s","target":"%s"}\n' \
+          target="$(rustup run 1.100.0 rustc -vV | sed -n 's/^host: //p')"
+          printf '{"source_revision":"%s","binary_sha256":"%s","profile":"test262","rust_toolchain":"1.100.0","build_os":"%s","architecture":"%s","target":"%s"}\n' \
             "$GITHUB_SHA" "$binary_sha256" "$build_os" "$architecture" "$target" > target/test262-cli/provenance.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

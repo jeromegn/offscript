@@ -3,7 +3,7 @@ name = "offscript"
 version = "0.1.0"
 edition = "2024"
 default-run = "offscript"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 description = "TypeScript and JavaScript AOT compiler and runtime on WebAssembly GC"
 autobins = false
@@ -46,14 +46,17 @@ offscript_interner = { package = "offscript-interner", path = "crates/interner" 
 # stay unchanged.
 jawsm = { package = "offscript-wasm-runtime", path = "crates/wasm-runtime" }
 tarnik-ast = { package = "offscript-wasm-ir", path = "crates/wasm-ir" }
-tsrs_ast = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-tsrs_checker = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-tsrs_compiler = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-tsrs_core = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-tsrs_parser = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-tsrs_scanner = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
+tsrs_ast = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_binder = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_checker = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_compiler = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_contentmapper = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_core = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_diagnostics = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_parser = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_scanner = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
 # Keep the CLI, crypto host, VMM, guest and self-hosted compiler on one
 # revision. Native artifacts produced by the host must load in the guest.
 wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }

@@ -1,11 +1,11 @@
-<p>Install dependencies in your project with your usual package manager. Offscript loads packages from <code>node_modules</code> without a bundler or an automatic download.</p>
+<p>Install dependencies in your project with your usual package manager. The Offscript CLI loads packages from <code>node_modules</code> without a bundler or an automatic download. The <a href="../playground/">playground</a> can download missing JavaScript packages from npm when you run a project.</p>
 
 <h2>Install a package</h2>
 <p>For example, add the router used in the <a href="../hono/">Hono tutorial</a>. Run the command in the directory containing your application.</p>
 <pre data-label="Shell"><code>npm install hono@4.13.24</code></pre>
 
 <h2>Resolve package exports</h2>
-<p>To see how subpaths work, create a small local package in a separate example directory.</p>
+<p>To see how subpaths work, create a small local package in a separate example directory. The example below includes every file in <code>mini-fmt</code>, so you can run <code>app.ts</code> here without a package download.</p>
 <pre data-label="Shell"><code>mkdir -p node_modules/mini-fmt/dist</code></pre>
 
 <p>The resolver walks ancestor <code>node_modules</code> directories and reads <code>package.json</code> fields including <code>exports</code>, <code>imports</code>, <code>module</code>, and <code>main</code>. ES module imports match <code>import</code>, <code>node</code>, <code>module</code>, and <code>default</code> conditions in document order. Static CommonJS <code>require</code> calls match <code>require</code>, <code>node</code>, and <code>default</code>.</p>
@@ -31,7 +31,7 @@
   return text.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }</code></pre>
 
-<pre data-label="app.ts"><code>import { title } from "mini-fmt";
+<pre data-label="app.ts" data-run="script" data-files="node_modules/mini-fmt/package.json node_modules/mini-fmt/dist/index.js node_modules/mini-fmt/dist/slug.js"><code>import { title } from "mini-fmt";
 import { slugify } from "mini-fmt/slug";
 
 const heading: string = title("hello offscript packages");
@@ -40,9 +40,6 @@ console.log(heading);
 console.log(slug);</code></pre>
 
 <pre data-label="Shell"><code>offscript app.ts</code></pre>
-
-<pre data-label="Output"><code>Hello Offscript Packages
-hello-offscript-packages</code></pre>
 
 <h2>Missing modules and subpaths</h2>
 

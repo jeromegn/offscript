@@ -8,12 +8,15 @@
 <meta name="description" content="Outbound HTTP and HTTPS requests use the standard fetch API in offscript serve and offscript run --node. Plain offscript run has no outbound network transport and rejects HTTP URLs with a TypeError.">
 <link rel="canonical" href="https://offscript.run/docs/fetch/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,7 +75,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="fetch" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#web-apis">Web APIs</a></p>
       <h1>Fetch data</h1>
@@ -81,9 +85,9 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 
 <h2 id="handling-responses-and-http-errors">Handling responses and HTTP errors<a class="hash" href="#handling-responses-and-http-errors" aria-label="Link to Handling responses and HTTP errors">#</a></h2>
 
-<p>Start a local server on port <code>8081</code> with a JSON route, a slow route, and a <code>404</code> fallback. Run <code>client.ts</code> in a second terminal and check <code>response.ok</code> because <code>fetch</code> resolves on HTTP error statuses.</p>
+<p>Choose <strong>Run</strong> on any example below. The playground routes requests to <code>upstream.ts</code> in memory. Choose <strong>Edit</strong> on the client or gateway to change both files. To run locally, start the server on port <code>8081</code> and use a second terminal for the client.</p>
 
-<pre data-label="upstream.ts"><code>export default {
+<pre data-label="upstream.ts" data-run="http" data-path="/items"><code>export default {
   async fetch(request: Request): Promise&lt;Response&gt; {
     const path = new URL(request.url).pathname;
     if (path === "/items") {
@@ -101,7 +105,9 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 
 <pre data-label="Shell"><code>offscript serve upstream.ts --listen 127.0.0.1:8081</code></pre>
 
-<pre data-label="client.ts"><code>const base = "http://127.0.0.1:8081";
+<p>Check <code>response.ok</code> before parsing JSON. A missing route returns a normal response with status <code>404</code>.</p>
+
+<pre data-label="client.ts" data-run="node" data-files="upstream.ts" data-config='{"upstream":"upstream.ts"}'><code>const base = "http://127.0.0.1:8081";
 
 async function load(path: string): Promise&lt;void&gt; {
   const response = await fetch(`${base}${path}`);
@@ -122,14 +128,11 @@ void main();</code></pre>
 
 <pre data-label="Second terminal"><code>offscript run --node client.ts</code></pre>
 
-<pre data-label="Output"><code>ok alpha, beta
-http 404 not found</code></pre>
-
 <h2 id="timeouts-in-http-handlers">Timeouts in HTTP handlers<a class="hash" href="#timeouts-in-http-handlers" aria-label="Link to Timeouts in HTTP handlers">#</a></h2>
 
-<p>Inside <code>offscript serve</code>, timers and outbound requests run concurrently, so <code>AbortSignal.timeout</code> cancels slow upstreams cleanly. Start <code>gateway.ts</code> on port <code>8000</code> and request <code>http://127.0.0.1:8000/slow</code> with <code>curl</code> to catch <code>TimeoutError</code>.</p>
+<p>The gateway gives the server 150 ms to reply. Run it against <code>/slow</code> to catch <code>TimeoutError</code>, then choose <strong>Edit</strong> and change the request to <code>/items</code>. The playground advances a virtual clock between callbacks.</p>
 
-<pre data-label="gateway.ts"><code>export default {
+<pre data-label="gateway.ts" data-run="http" data-files="upstream.ts" data-config='{"upstream":"upstream.ts"}' data-path="/slow"><code>export default {
   async fetch(request: Request): Promise&lt;Response&gt; {
     const path = new URL(request.url).pathname;
     try {
@@ -148,12 +151,9 @@ http 404 not found</code></pre>
 
 <pre data-label="Shell"><code>curl http://127.0.0.1:8000/slow</code></pre>
 
-<pre data-label="Output"><code>aborted TimeoutError</code></pre>
-
 <h2 id="timeouts-in-scripts-and-servers">Timeouts in scripts and servers<a class="hash" href="#timeouts-in-scripts-and-servers" aria-label="Link to Timeouts in scripts and servers">#</a></h2>
 
 <ul>
-  <li>Always inspect <code>response.ok</code> or <code>response.status</code>. Non-2xx replies resolve normally.</li>
   <li>Timer-based aborts such as <code>AbortSignal.timeout</code> run concurrently inside <code>offscript serve</code>. In <code>offscript run --node</code>, a pending script timer delays fetch delivery until the timer fires.</li>
   <li>CLI outbound requests have no IP filter and can reach loopback or private addresses. See the <a href="../security/">security guide</a> and <a href="../http-streams/">HTTP streams</a>.</li>
 </ul>
@@ -166,12 +166,41 @@ http 404 not found</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -182,8 +211,9 @@ http 404 not found</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

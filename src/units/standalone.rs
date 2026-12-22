@@ -3,6 +3,8 @@
 //! addresses, so the complete script can be placed once without relocations.
 use super::*;
 use crate::tier0::direct;
+mod bridge;
+mod project;
 
 /// A sorted index into one buffer, instead of a separate allocation for every
 /// runtime string on every visit. Each entry stores a range and Wasm address.
@@ -27,13 +29,27 @@ impl tarnik_ast::SharedDataLookup for Names {
 /// Unlike a linkable runtime, it never needs to export all its functions
 /// and globals to future units.
 pub fn interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
+    build_interpreter(options, false)
+}
+
+/// Projects pass request bodies, command-line arguments and initial files
+/// separately from the bundle. Changing a request only needs a new instance.
+pub fn project_interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
+    build_interpreter(options, true)
+}
+
+fn build_interpreter(options: crate::JavascriptOptions, project: bool) -> Result<Vec<u8>> {
     let mut state = crate::backend::RuntimeState {
         link_portable_engines: true,
         ..Default::default()
     };
     let mut start = 0;
+    let mut translator = baseline(Variant::Script, options)?;
+    if project {
+        bridge::install(&mut translator)?;
+    }
     let runtime = crate::backend::finish_with_partition(
-        baseline(Variant::Script, options)?,
+        translator,
         options,
         crate::backend::Partition::Runtime(&mut state),
         |module| {
@@ -42,11 +58,14 @@ pub fn interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
             start = describe(module, Variant::Script, options, &HashSet::new())?.data_end;
             module.exports.retain(|(name, _, _)| {
                 crate::regex_engine::is_engine_export(name)
+                    || (project && name == "func/main_loop")
                     || matches!(
                         name.as_str(),
                         "memory"
                             | "tag/JSException"
                             | "func/fs_runtime_start"
+                            | "func/fs_project_input"
+                            | "func/fs_project_bytes"
                             | "func/fs_tier0_script_record"
                             | "func/fs_promise_drain"
                             | "func/fs_script_report_failure"
@@ -63,6 +82,11 @@ pub fn interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
                             | "global/fs_tier0_entries"
                     )
             });
+            if project && module.get_function("fs_project_bytes").is_some() {
+                for name in ["fs_codec_copy_from_memory", "fs_codec_copy_to_memory"] {
+                    module.add_export(format!("func/{name}"), "func", format!("${name}"));
+                }
+            }
             runtime_layout::pack(module);
             Ok(())
         },
@@ -91,17 +115,24 @@ pub fn interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
 }
 
 /// Stdin consists of the interpreter's trusted name section followed by the
-/// UTF-8 editor text. No script-supplied bytes are executed by the host.
+/// UTF-8 editor text or a NUL-prefixed project. Both paths produce a single
+/// classic script. No script-supplied bytes are executed by the host.
 pub fn prepare(
     input: &[u8],
     compiler: &crate::target::Compiler,
     mut out: impl std::io::Write,
 ) -> Result<()> {
     let (names, source) = postcard::take_from_bytes::<Names>(input)?;
-    let source = std::str::from_utf8(source)?;
-    let js = compiler
-        .check_typescript(source, crate::target::SCRIPT_DECLARATIONS)?
-        .javascript()?;
+    let js = if let Some(payload) = source.strip_prefix(&[0]) {
+        project::check(payload)?
+    } else {
+        compiler
+            .check_typescript(
+                std::str::from_utf8(source)?,
+                crate::target::SCRIPT_DECLARATIONS,
+            )?
+            .javascript()?
+    };
     let prepared = direct::prepare_standalone(&js)?;
     let start = names.start;
     let mut module = WatModule::new();

@@ -44,8 +44,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.99.0 --profile minimal --no-self-update
-          rustup default 1.99.0
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustup default 1.100.0
           rustc -vV
       - uses: Swatinem/rust-cache@v2
       # `http` is a default feature, so every step below shares one feature

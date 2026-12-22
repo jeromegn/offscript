@@ -36,7 +36,7 @@ the original port.
 
 Requirements:
 - Linux x86_64 with `/dev/kvm`;
-- Rust 1.99 with the `wasm32-wasip1` target;
+- Rust 1.100 with the `wasm32-wasip1` target;
 - Nix, which provides the port's clang and wasi-libc.
 
 ```sh

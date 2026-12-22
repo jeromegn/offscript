@@ -384,7 +384,7 @@ fn diagnostics(items: &[P<Diagnostic>], files: &[File]) -> Result<()> {
                     format!("{path}:{line}: ")
                 })
                 .unwrap_or_default();
-            let mut message = tsrs_compiler::diagnosticwriter::flatten_diagnostic_message(*d, "\n");
+            let mut message = crate::frontend::diagnostic_message(*d);
             for (id, file) in files.iter().enumerate().rev() {
                 let path = file.path.to_string_lossy();
                 message = message
@@ -789,8 +789,17 @@ fn checked_emit(
         None,
         None,
     );
+    let host = crate::frontend::library_cache::wrap(host);
     let mut options = CompilerOptions::default();
     options.strict = Tristate::True;
+    // Graph::load_source rejects augmentation and triple-slash references.
+    // Forced module scoping isolates other declarations from the fixed libs.
+    // A local .d.ts still needs the full semantic pass, including at emit.
+    if !(http && node_compat)
+        && !graph.files.iter().any(|f| f.virtual_path.ends_with(".d.ts"))
+    {
+        options.skip_lib_check = Tristate::True;
+    }
     if !graph.externals.is_empty() {
         // Package imports are declared as untyped (`any`) ambient modules, so
         // callbacks passed to package APIs (such as `app.get("/", (c) => ...)`)
@@ -821,8 +830,8 @@ fn checked_emit(
     );
     let mut options = ProgramOptions::new(P::new(config), host);
     options.single_threaded = Tristate::True;
-    let program = new_program(options);
     let context = Context::default();
+    let program = new_program(&context, options).map_err(anyhow::Error::msg)?;
     let checked = crate::frontend::Checked {
         program,
         context,
@@ -882,13 +891,15 @@ fn checked_emit(
         }
         Ok(())
     };
-    let result = program.emit(
-        &checked.context,
-        &EmitOptions {
-            write_file: Some(&write),
-            ..Default::default()
-        },
-    );
+    let result = program
+        .emit(
+            &checked.context,
+            &EmitOptions {
+                write_file: Some(&write),
+                ..Default::default()
+            },
+        )
+        .context("TypeScript emit canceled")?;
     diagnostics(&result.diagnostics, &graph.files)?;
     ensure!(!result.emit_skipped, "module emission skipped");
     let outputs = outputs.into_inner().unwrap();
@@ -1071,6 +1082,22 @@ fn order_modules(
 #[cfg(test)]
 mod native_emission {
     use super::{Language, bundle_file, bundle_native};
+
+    #[test]
+    fn local_declaration_files_are_checked_even_for_unused_types() {
+        let root = std::env::temp_dir().join(format!("offscript-module-declarations-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("main.ts");
+        std::fs::write(&path, "import type { Item } from './types.d.ts'; export const n = 1;").unwrap();
+        std::fs::write(root.join("types.d.ts"), "export type Item = MissingType;").unwrap();
+        let native = bundle_native(&path, Language::TypeScript).err();
+        let bundled = bundle_file(&path, Language::TypeScript, false).err();
+        std::fs::remove_dir_all(&root).unwrap();
+        for err in [native, bundled] {
+            let err = err.expect("invalid .d.ts must be rejected");
+            assert!(err.to_string().contains("MissingType"), "{err:#}");
+        }
+    }
 
     /// The ES-module emission accepts and rejects the same graphs as the
     /// CommonJS bundle, and both print the same on the native records.

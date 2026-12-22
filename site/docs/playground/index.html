@@ -5,15 +5,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Try the browser playground — Offscript</title>
-<meta name="description" content="Try checked TypeScript on your own device with zero local setup in the browser playground. Your source code and output remain inside the browser tab.">
+<meta name="description" content="Use the browser playground to run TypeScript and JavaScript projects in Offscript. Your code runs locally in a web worker.">
 <link rel="canonical" href="https://offscript.run/docs/playground/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,29 +75,42 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="playground" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#get-started">Get started</a></p>
       <h1>Try the browser playground</h1>
     </header>
     <div class="body">
-<p>Try checked TypeScript on your own device with zero local setup in the <a href="../../#playground">browser playground</a>. Your source code and output remain inside the browser tab.</p>
+<p>Use the <a href="../../playground/">browser playground</a> to run TypeScript and JavaScript projects in Offscript. Your code runs locally in a web worker.</p>
 
 <h2 id="run-an-example-in-the-browser">Run an example in the browser<a class="hash" href="#run-an-example-in-the-browser" aria-label="Link to Run an example in the browser">#</a></h2>
-<p>Open the <a href="../../#playground">playground</a>, choose a sample or edit the code, and click <strong>Run</strong> or press <strong>Ctrl+Enter</strong> (<strong>⌘+Enter</strong> on macOS). The first run downloads about 5 MiB across two compressed WebAssembly modules for the TypeScript checker and the Tier 0 interpreter, then reuses them for the rest of the visit. Each run uses a fresh Web Worker, and <strong>Stop</strong> terminates a running script.</p>
-<p>Opening a downloaded copy of the HTML over <code>file://</code> disables <strong>Run</strong> because browsers block worker fetches on local files. Serve the static site directory over HTTP when testing locally.</p>
+<p>Choose a sample or select <strong>Edit</strong> in a guide. The editor opens the selected file with the rest of the example. Bookmark the playground URL to reopen the original example and its settings. Your edits last until you leave or reload the page. Click <strong>Run</strong> or press <strong>Ctrl+Enter</strong> (<strong>⌘+Enter</strong> on macOS). Each run starts fresh. <strong>Stop</strong> ends the worker.</p>
+<ul>
+  <li>In <strong>Script</strong> mode, try the <a href="../web-apis/">Web APIs example</a> or choose <strong>+ File</strong> to add <a href="../modules/">local modules</a>. Set <strong>Entry</strong> to the file that starts your program.</li>
+  <li><strong>Node.js</strong> supports a subset of Node.js APIs. Try <a href="../arguments/">arguments and environment variables</a>, change <code>tasks.json</code> in the <a href="../files/">file example</a> or query <a href="../sqlite/">SQLite</a>. Files and databases live in memory for one run.</li>
+  <li>In <strong>HTTP</strong> mode, edit the request and press <strong>Send</strong>. Each run calls your handler once and shows its status, headers and body without opening a port. Try posting an invalid order in the <a href="../json-api/">JSON API</a>.</li>
+</ul>
+<p>Try the <a href="../fetch/">fetch examples</a> in Node.js or HTTP mode. Select a second file under <strong>Upstream</strong> to handle requests to <code>http://127.0.0.1:8081</code> in memory. Timers advance on a virtual clock.</p>
+
+<h2 id="use-npm-packages">Use npm packages<a class="hash" href="#use-npm-packages" aria-label="Link to Use npm packages">#</a></h2>
+<p>All three modes can import npm packages. Choose <strong>Node.js</strong> when a package needs Node.js APIs. Native add-ons and install scripts are unsupported.</p>
+<p>On <strong>Run</strong>, the playground sends missing package names and requested versions to the public npm registry. It caches downloads in IndexedDB when available. Open <strong>Packages</strong> to see resolved versions or pin one per line, such as <code>hono@4.13.24</code>.</p>
+
+<h2 id="read-the-timings">Read the timings<a class="hash" href="#read-the-timings" aria-label="Link to Read the timings">#</a></h2>
+<p>The total excludes worker startup, runtime preparation and package downloads.</p>
+<ul>
+  <li><strong>Check + bytecode</strong> links modules, checks types and prepares instructions. You can change a request, arguments or environment variables and reuse cached bytecode.</li>
+  <li><strong>Initialize</strong> creates a fresh interpreter and loads the instructions.</li>
+  <li><strong>Execute</strong> runs the script and drains promise jobs, including console writes.</li>
+</ul>
+<p>Timings reflect this browser’s Tier 0 interpreter. The first check can take longer as the browser warms up.</p>
 
 <h2 id="browser-constraints">Browser constraints<a class="hash" href="#browser-constraints" aria-label="Link to Browser constraints">#</a></h2>
-<p>The playground runs a single checked TypeScript script in Tier 0 for one turn with UTC dates and promise microtasks.</p>
-<ul>
-  <li>Editor length is capped at 16,384 UTF-16 code units</li>
-  <li>Console output is capped at 64 KiB and runs stop after 30 seconds</li>
-  <li>Imports, timers, filesystem access, networking, <code>Intl</code>, and background native tiering require the CLI</li>
-</ul>
+<p>Use up to 32 files with 16,384 UTF-16 code units per file and 131,072 in total. Runs stop after 30 seconds or 64 KiB of console output. Use the CLI for real-time delays, disk access, outbound networking, <code>Intl</code> and background optimization.</p>
 
 <h2 id="move-a-script-to-a-local-file">Move a script to a local file<a class="hash" href="#move-a-script-to-a-local-file" aria-label="Link to Move a script to a local file">#</a></h2>
-<p>Once you need modules, packages, HTTP, or background optimization, <a href="../install/">install the CLI</a> and save your snippet as <code>demo.ts</code>.</p>
-<pre data-label="demo.ts"><code>function greet(name: string): string {
+<p><a href="../install/">Install the CLI</a> and save this greeting as <code>demo.ts</code>.</p>
+<pre data-label="demo.ts" data-run><code>function greet(name: string): string {
   return `Hello from ${name}!`;
 }
 
@@ -101,24 +118,51 @@ const answer: number = 6 * 7;
 console.log(greet("Offscript"));
 console.log(`6 * 7 = ${answer}`);</code></pre>
 <pre data-label="Shell"><code>offscript demo.ts</code></pre>
-<pre data-label="Output"><code>Hello from Offscript!
-6 * 7 = 42</code></pre>
 <p>Continue with <a href="../run/">running files</a>, <a href="../modules/">local modules</a>, <a href="../tiering/">tiering</a>, and <a href="../serve/">serving HTTP</a>.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../repl/" rel="prev"><span class="label">← Previous</span><strong>Inline code and the REPL</strong></a><a href="../upgrade/" rel="next"><span class="label">Next →</span><strong>Upgrade the CLI</strong></a></nav>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>
-    <a href="#run-an-example-in-the-browser">Run an example in the browser</a><a href="#browser-constraints">Browser constraints</a><a href="#move-a-script-to-a-local-file">Move a script to a local file</a>
+    <a href="#run-an-example-in-the-browser">Run an example in the browser</a><a href="#use-npm-packages">Use npm packages</a><a href="#read-the-timings">Read the timings</a><a href="#browser-constraints">Browser constraints</a><a href="#move-a-script-to-a-local-file">Move a script to a local file</a>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -129,8 +173,9 @@ console.log(`6 * 7 = ${answer}`);</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

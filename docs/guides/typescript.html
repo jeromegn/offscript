@@ -1,27 +1,22 @@
 <p>Offscript checks <code>.ts</code> and <code>.mts</code> files with TypeScript 7 in strict mode before executing any code. Suppressing errors with <code>@ts-ignore</code>, <code>@ts-nocheck</code>, or <code>@ts-expect-error</code> is rejected at check time so mismatches stay visible.</p>
 
 <h2>Diagnose a type error</h2>
-<p>Save this file as <code>total.ts</code>. Passing a string where <code>subtotal</code> expects a number halts before execution and prints the file, line, column, and caret.</p>
-<pre data-label="total.ts"><code>function subtotal(price: number, qty: number): number {
+<p>Save this file as <code>total.ts</code>. Passing a string where <code>subtotal</code> expects a number stops execution. Click <strong>Run</strong> to see the type error. The CLI also prints the source line and a caret.</p>
+<pre data-label="total.ts" data-run><code>function subtotal(price: number, qty: number): number {
   return price * qty;
 }
 
 console.log(subtotal(12, "3"));</code></pre>
 <pre data-label="Shell"><code>offscript total.ts</code></pre>
-<pre data-label="Output"><code>error: TypeScript: Argument of type 'string' is not assignable to parameter of type 'number'.
-  at total.ts:5:26
-  5 | console.log(subtotal(12, "3"));
-    |                          ^</code></pre>
 
 <h2>Fix and run the script</h2>
 <p>Replace <code>"3"</code> with the number <code>3</code> and run the file again. Once TypeScript 7 accepts the program, Offscript emits JavaScript and runs it on the Wasm GC engine.</p>
-<pre data-label="total.ts"><code>function subtotal(price: number, qty: number): number {
+<pre data-label="total.ts" data-run><code>function subtotal(price: number, qty: number): number {
   return price * qty;
 }
 
 console.log(subtotal(12, 3));</code></pre>
 <pre data-label="Shell"><code>offscript total.ts</code></pre>
-<pre data-label="Output"><code>36</code></pre>
 
 <h2>Guarded type hints</h2>
 <p>By default, Offscript forwards checked TypeScript facts about numbers and typed arrays to the JavaScript backend as runtime-guarded hints. Every hint is verified at runtime so standard JavaScript semantics hold across dynamic boundaries. Pass <code>--no-type-hints</code> to <code>offscript run</code> or <code>offscript compile</code> to disable hint generation when measuring or debugging codegen.</p>

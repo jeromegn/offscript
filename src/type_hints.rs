@@ -100,9 +100,8 @@ fn parameter_fact(t: P<tsrs_checker::Type>, checker: &mut Checker) -> Option<Fac
     } else {
         t.symbol()
     }?;
-    (NUMBER_ELEMENT_ARRAYS.contains(&symbol.name())
-        && checker.is_lib_symbol_for_hover_verbosity(Some(symbol)))
-    .then_some(Fact::NumberElements)
+    (NUMBER_ELEMENT_ARRAYS.contains(&symbol.name()) && checker.is_lib_type_for_hover_verbosity(t))
+        .then_some(Fact::NumberElements)
 }
 
 fn is_hinted_function(node: P<Node>) -> bool {

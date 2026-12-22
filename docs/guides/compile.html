@@ -1,21 +1,19 @@
 <p><code>offscript compile</code> packages a TypeScript or JavaScript entry and its imported files into one standalone executable. The output bundles the Offscript runner, compressed native code for your platform, and a compressed WebAssembly fallback.</p>
 
 <h2>Build a script executable</h2>
-<p>Save a typed script as <code>app.ts</code>, then compile and run it. Omitting <code>-o</code> names the executable after the input stem, and the compiler refuses to overwrite any source file.</p>
-<pre data-label="app.ts"><code>const greet = (name: string): string =&gt; `Hello, ${name}!`;
+<p>Try the script here, then save it as <code>app.ts</code> and use the CLI to build the executable. Omitting <code>-o</code> names the executable after the input stem, and the compiler refuses to overwrite any source file.</p>
+<pre data-label="app.ts" data-run><code>const greet = (name: string): string =&gt; `Hello, ${name}!`;
 console.log(greet("Offscript"));</code></pre>
 <pre data-label="Shell"><code>offscript compile app.ts -o ./app
 ./app</code></pre>
-<pre data-label="Output"><code>Hello, Offscript!</code></pre>
 <p>Type checking runs before compilation, and local imports and packages from <code>node_modules</code> are compiled together into the binary. Pass <code>--embed-source</code> if your code reads function text with <code>Function.prototype.toString</code>.</p>
 
 <h2>Compile with Node.js APIs</h2>
 <p>Add <code>--node</code> to bundle the experimental <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md">Node.js compatibility layer</a> into a script executable. Arguments passed to the binary appear in <code>process.argv</code> starting at index 2.</p>
-<pre data-label="cli.ts"><code>import { basename } from "node:path";
+<pre data-label="cli.ts" data-run="node" data-config='{"argv":["docs/guide.md"]}'><code>import { basename } from "node:path";
 
 const target: string = process.argv[2] ?? "index.ts";
 console.log(basename(target));</code></pre>
 <pre data-label="Shell"><code>offscript compile --node cli.ts -o ./cli
 ./cli docs/guide.md</code></pre>
-<pre data-label="Output"><code>guide.md</code></pre>
 <p>A <code>--node</code> binary inherits access to the user's files, environment, and outbound HTTP. Review <a href="../security/">security</a> before sharing binaries, and see <a href="../compile-server/">HTTP executables</a>, <a href="../targets/">targets</a>, and <a href="../containers/">licensing</a>.</p>

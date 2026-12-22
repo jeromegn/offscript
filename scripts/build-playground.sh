@@ -9,13 +9,15 @@ export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-C link-arg=-zstack-size=16777216 -
 export OFFSCRIPT_AGENT_BUILD_MEMORY_MAX="${OFFSCRIPT_AGENT_BUILD_MEMORY_MAX:-16G}"
 (
   cd crates/unikernel-compiler-wasm
-  ../../scripts/agent-cargo.sh build --target wasm32-wasip1 --example playground
+  ../../scripts/agent-cargo.sh build --target wasm32-wasip1 --example playground --example playground_codec
 )
 work="$(mktemp -d site/.playground.XXXXXX)"
 trap 'rm -rf "$work"' EXIT
-scripts/agent-cargo.sh run --example playground_runtime -- "$root/$work/runtime.wasm"
+scripts/agent-cargo.sh run --example playground_runtime -- "$root/$work/runtime.wasm" "$root/$work/project.wasm"
 gzip -9cn target/wasm32-wasip1/test262/examples/playground.wasm > "$work/offscript-compiler.wasm.gz"
+gzip -9cn target/wasm32-wasip1/test262/examples/playground_codec.wasm > "$work/offscript-codec.wasm.gz"
 gzip -9cn "$work/runtime.wasm" > "$work/offscript-runtime.wasm.gz"
+gzip -9cn "$work/project.wasm" > "$work/offscript-project.wasm.gz"
 chmod 644 "$work/"*.wasm.gz
 mv "$work/"*.wasm.gz site/
-wc -c site/offscript-{compiler,runtime}.wasm.gz
+wc -c site/offscript-{compiler,runtime,project,codec}.wasm.gz

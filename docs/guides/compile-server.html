@@ -1,8 +1,8 @@
 <p>Pass <code>--runtime http</code> to <code>offscript compile</code> to package an HTTP application into a standalone executable. The binary embeds the Offscript HTTP runtime and precompiled native code for the whole module graph.</p>
 
 <h2>Compile and test an HTTP binary</h2>
-<p>Export a <code>fetch</code> handler using standard Web APIs. Compile the module with <code>--runtime http</code> and start the resulting executable.</p>
-<pre data-label="server.ts"><code>export default {
+<p>Export a <code>fetch</code> handler using standard Web APIs. Try <code>GET /health</code> here, then compile the module with <code>--runtime http</code> and start the resulting executable.</p>
+<pre data-label="server.ts" data-run="http" data-path="/health"><code>export default {
   fetch(request: Request): Response {
     const path: string = new URL(request.url).pathname;
     return Response.json({ ok: true, path }, {
@@ -14,7 +14,6 @@
 ./my-server</code></pre>
 <pre data-label="Output"><code>Listening on http://127.0.0.1:8000 (1 worker(s))</code></pre>
 <pre data-label="Second terminal"><code>curl http://127.0.0.1:8000/health</code></pre>
-<pre data-label="Output"><code>{"ok":true,"path":"/health"}</code></pre>
 <p>HTTP compilation uses the Web API runtime and rejects <code>--node</code> and top-level <code>await</code>. See <a href="../serve/">HTTP serving</a> and <a href="../modules/">module resolution</a> for handler details.</p>
 
 <h2>Configure binding and workers</h2>

@@ -2,9 +2,9 @@
 
 <h2>Stream chunks with pull</h2>
 
-<p>Save this handler as <code>server.ts</code>. Each <code>pull</code> call encodes one <code>ByteBuffer</code> chunk and closes the stream after three chunks.</p>
+<p>Save this handler as <code>server.ts</code>. Each <code>pull</code> call produces one chunk until the stream closes. <strong>Run</strong> requests <code>/events</code> and displays the three chunks together.</p>
 
-<pre data-label="server.ts"><code>const encoder = new TextEncoder();
+<pre data-label="server.ts" data-run="http" data-path="/events"><code>const encoder = new TextEncoder();
 
 export default {
   fetch(request: Request): Response {
@@ -15,13 +15,12 @@ export default {
 
     let step = 0;
     const stream = new ReadableStream({
-      async pull(controller) {
+      pull(controller) {
         step += 1;
         if (step &gt; 3) {
           controller.close();
           return;
         }
-        await new Promise&lt;void&gt;((resolve) =&gt; setTimeout(resolve, 50));
         controller.enqueue(encoder.encode(`chunk ${step}\n`));
       },
     });
@@ -36,11 +35,7 @@ export default {
 
 <pre data-label="Second terminal"><code>curl -N http://127.0.0.1:8000/events</code></pre>
 
-<pre data-label="Output"><code>chunk 1
-chunk 2
-chunk 3</code></pre>
-
-<h2>Supported behavior and limitations</h2>
+<h2>CLI behavior and limitations</h2>
 
 <ul>
 <li>Supported APIs cover <code>new ReadableStream({ start, pull, cancel })</code>, <code>controller.enqueue</code>, <code>close</code>, <code>error</code>, <code>desiredSize</code>, and default readers from <code>getReader()</code>.</li>

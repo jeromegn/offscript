@@ -157,10 +157,29 @@ const highlightSource = (function () {
     }
   }
 
-  return function (element, src, suffix = '') {
+  // Static examples use a small set of token patterns. The editable TypeScript
+  // pane keeps its scanner for incomplete expressions and nested templates.
+  const grammars = {
+    rust: /(?<c>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<s>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])')|(?<k>\b(?:as|async|await|const|crate|dyn|else|enum|fn|for|if|impl|in|let|match|mod|move|mut|pub|ref|return|self|static|struct|super|trait|type|unsafe|use|where|while)\b|\b\w+!)|(?<t>\b(?:[A-Z]\w*|usize|isize|bool|str|[uif]\d+)\b)|(?<n>\b(?:true|false|\d[\d_]*)\b)/g,
+    toml: /(?<c>#[^\n]*)|(?<s>"[^"\n]*"|'[^'\n]*')|(?<k>\[[^\]\n]+\])|(?<t>[\w.-]+(?=\s*=))|(?<n>\b(?:true|false|\d+)\b)/g,
+    shell: /(?<c>#[^\n]*|^\$ )|(?<s>"(?:\\.|[^"\\])*"|'[^']*'|https?:\/\/[^\s"']+)|(?<t>\$[\w]+|\b\w+(?==)|(?<!\S)--?[\w-]+)|(?<k>^[\w./-]+|\b(?:offscript|npm|sh|time|curl|tar|make|git|cargo|python3|docker|rustup|export|exit|trap|cd|sudo|mkdir|cp|rm)\b|&&|\|)|(?<n>\b\d+\b)/gm,
+    docker: /(?<c>#[^\n]*)|(?<k>^[A-Z]+)|(?<s>"[^"\n]*")|(?<n>\b\d+\b)/gm,
+    output: /(?<s>"(?:\\.|[^"\\])*")|(?<k>^HTTP\/[\d.]+|^error:|^[\w-]+(?=: ))|(?<n>\b(?:\d+(?:\.\d+)?|true|false|null)\b)/gm
+  };
+
+  function grammar(label) {
+    if (label === 'Rust' || label.endsWith('.rs')) return grammars.rust;
+    if (label.endsWith('.toml')) return grammars.toml;
+    if (label === 'Shell' || label === 'Second terminal') return grammars.shell;
+    if (label === 'Dockerfile') return grammars.docker;
+    if (label === 'Output') return grammars.output;
+    return null; // JavaScript, TypeScript and JSON
+  }
+
+  return function (element, src, suffix = '', label = '') {
     const frag = document.createDocumentFragment();
     let at = 0;
-    tokenize(src, function (cls, start, end) {
+    function emit(cls, start, end) {
       if (end <= start) return;
       if (start > at) frag.append(src.slice(at, start));
       const span = document.createElement('span');
@@ -168,7 +187,14 @@ const highlightSource = (function () {
       span.textContent = src.slice(start, end);
       frag.append(span);
       at = end;
-    });
+    }
+    const pattern = grammar(label);
+    if (pattern) {
+      for (const match of src.matchAll(pattern)) {
+        const type = Object.keys(match.groups).find(key => match.groups[key] !== undefined);
+        emit(type, match.index, match.index + match[0].length);
+      }
+    } else tokenize(src, emit);
     frag.append(src.slice(at) + suffix);
     element.replaceChildren(frag);
   };

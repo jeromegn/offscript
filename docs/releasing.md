@@ -7,7 +7,7 @@ deployment requirements.
 
 ## Build prerequisites
 
-Use the pinned Rust 1.99.0 toolchain on the architecture you plan to ship.
+Use the pinned Rust 1.100.0 toolchain on the architecture you plan to ship.
 The build runs its bootstrap executable locally. Both stages target the
 same platform so the embedded code matches the final CLI.
 
@@ -17,7 +17,7 @@ and the corresponding Rust standard library, then run the release script.
 ```sh
 sudo apt-get update
 sudo apt-get install build-essential cmake git linux-libc-dev musl-tools pkg-config python3
-rustup target add --toolchain 1.99.0 "$(uname -m)-unknown-linux-musl"
+rustup target add --toolchain 1.100.0 "$(uname -m)-unknown-linux-musl"
 ./scripts/build-release.sh
 ./target/release/offscript --version
 ```
@@ -100,7 +100,8 @@ identical. A complete release has one `install.sh`, three archives named
 ## Website and installer
 
 Serve [site/](../site/) as the document root at `https://offscript.run/`.
-Resolve directory URLs such as [`/docs/`](../site/docs/index.html) and
+Resolve directory URLs such as [`/playground/`](../site/playground/index.html),
+[`/docs/`](../site/docs/index.html) and
 [`/docs/install/`](../site/docs/install/index.html) to their own `index.html`
 files. Serve [install.sh](../site/install.sh) as a static file. The release workflow and
 the CLI use the same file through the `scripts/install.sh` symlink. The
@@ -114,7 +115,23 @@ use `h2` headings for the page outline, and label examples with
 `<pre data-label="app.ts"><code>…</code></pre>`. Link to other guides
 using relative URLs such as `../serve/`.
 
+Use `data-run` on a standalone script's `pre`. For projects set its value
+to `script`, `node` or `http`. List supporting block labels in `data-files`
+separated by spaces. Each helper runs with its entry. Edit submits the
+displayed files and settings together. Bookmarks preserve that snapshot.
+Use `data-config` for JSON arguments, environment variables or dependency
+pins. To serve an in-memory upstream, include its file in `data-files` and
+set `data-config='{"upstream":"upstream.ts"}'` as in the [fetch guide](guides/fetch.html).
+Set `data-path` for HTTP and `data-body` for
+a JSON POST. See the [files](guides/files.html), [Hono](guides/hono.html)
+and [JSON API](guides/json-api.html) guides. Include each expected result
+in [the browser checks](../scripts/test-playground.cjs).
+The dedicated playground uses [project controls](guides/project.tmpl)
+and the shared editor from [the homepage](../site/index.html).
+
 Regenerate the pages and local search index with Python 3.11 or later.
+The generated pages include content hashes for the guide and playground
+scripts and styles. Regenerate after changing those assets too.
 Commit the sources and generated files together. The second command checks
 for broken local links and stale output without writing files.
 

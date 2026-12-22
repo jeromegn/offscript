@@ -4,9 +4,11 @@
 
 <p>Save a local JSON fixture named <code>tasks.json</code> next to <code>files.ts</code>. The script builds paths with <code>fileURLToPath</code>, <code>dirname</code>, and <code>join</code>, creates an <code>out</code> directory, writes <code>out/summary.txt</code>, and reads the result back.</p>
 
+<p><strong>Run</strong> creates a fresh virtual filesystem with both files. Choose <strong>Edit</strong> to add another task to <code>tasks.json</code> in the playground.</p>
+
 <pre data-label="tasks.json"><code>["parse", "check", "compile"]</code></pre>
 
-<pre data-label="files.ts"><code>import { mkdir, readFile, writeFile } from "node:fs/promises";
+<pre data-label="files.ts" data-run="node" data-files="tasks.json"><code>import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,8 +23,6 @@ await writeFile(outPath, `${tasks.length} tasks: ${tasks.join(", ")}\n`, "utf8")
 console.log((await readFile(outPath, "utf8")).trim());</code></pre>
 
 <pre data-label="Shell"><code>offscript run --node files.ts</code></pre>
-
-<pre data-label="Output"><code>3 tasks: parse, check, compile</code></pre>
 
 <h2>Working directories and file limits</h2>
 

@@ -4,7 +4,9 @@
 
 <p>Open <code>DatabaseSync(":memory:")</code> to define tables with <code>exec</code>, bind named or positional parameters through <code>prepare</code>, and run cached tagged queries with <code>createTagStore</code>.</p>
 
-<pre data-label="query.ts"><code>import { DatabaseSync } from "node:sqlite";
+<p>Press <strong>Run</strong> to try the query with SQLite in this tab. The playground loads SQLite on demand and gives each run a fresh in-memory database.</p>
+
+<pre data-label="query.ts" data-run="node"><code>import { DatabaseSync } from "node:sqlite";
 
 const db = new DatabaseSync(":memory:");
 db.exec(`
@@ -32,11 +34,7 @@ db.close();</code></pre>
 
 <pre data-label="Shell"><code>offscript run --node query.ts</code></pre>
 
-<pre data-label="Output"><code>1 Read docs
-2 Run checks
-total 3</code></pre>
-
-<h2>Supported SQLite features</h2>
+<h2>Supported SQLite features in the CLI</h2>
 
 <p>Offscript supports <code>DatabaseSync</code>, <code>StatementSync</code>, <code>SQLTagStore</code>, <code>serialize</code>, <code>deserialize</code>, and <code>backup</code>, along with FTS5, JSON1, and RTree.</p>
 

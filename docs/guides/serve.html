@@ -2,9 +2,9 @@
 
 <h2>Write a typed server</h2>
 
-<p>Save this module as <code>server.ts</code>. The <code>Request</code>, <code>Response</code>, and <code>URL</code> types are built into the HTTP runtime.</p>
+<p>Save this module as <code>server.ts</code>. The <code>Request</code>, <code>Response</code>, and <code>URL</code> types are built into the HTTP runtime. Try <strong>Run</strong> to send a virtual <code>GET /status</code> in this tab. Choose <strong>Edit</strong> to change the request in the playground.</p>
 
-<pre data-label="server.ts"><code>export default {
+<pre data-label="server.ts" data-run="http" data-path="/status"><code>export default {
   fetch(request: Request): Response {
     const path = new URL(request.url).pathname;
     return new Response(`Hello from ${path}\n`);
@@ -23,9 +23,6 @@
 
 <pre data-label="Second terminal"><code>curl http://127.0.0.1:8000/
 curl http://127.0.0.1:8000/status</code></pre>
-
-<pre data-label="Output"><code>Hello from /
-Hello from /status</code></pre>
 
 <h2>Handle asynchronous work</h2>
 

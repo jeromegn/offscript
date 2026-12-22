@@ -8,12 +8,15 @@
 <meta name="description" content="Offscript builds core Web Platform APIs directly into its Wasm GC runtime with pure-Rust host services. The exact set of globals depends on the command you run.">
 <link rel="canonical" href="https://offscript.run/docs/web-apis/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,7 +75,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="web-apis" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#web-apis">Web APIs</a></p>
       <h1>Built-in Web APIs</h1>
@@ -91,7 +95,9 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 
 <h2 id="built-in-url-cloning-and-web-crypto">Built-in URL, cloning, and Web Crypto<a class="hash" href="#built-in-url-cloning-and-web-crypto" aria-label="Link to Built-in URL, cloning, and Web Crypto">#</a></h2>
 
-<pre data-label="web.mjs"><code>const url = new URL("/search?q=offscript&amp;tag=wasm", "https://example.test");
+<p>Choose <strong>Run</strong> to try this module or <strong>Edit</strong> to change the URL and input text. The playground supports SHA-256 for <code>crypto.subtle.digest()</code>. Use the CLI for other algorithms.</p>
+
+<pre data-label="web.mjs" data-run="script"><code>const url = new URL("/search?q=offscript&amp;tag=wasm", "https://example.test");
 const pattern = new URLPattern({ pathname: "/users/:id" });
 const match = pattern.exec("https://example.test/users/42");
 
@@ -106,8 +112,6 @@ const shortHex = Array.from(hash.slice(0, 6), (b) =&gt; b.toString(16).padStart(
 console.log(state.query, copy.query, state.id, shortHex);</code></pre>
 
 <pre data-label="Shell"><code>offscript web.mjs</code></pre>
-
-<pre data-label="Output"><code>offscript updated 42 c12b310eda33</code></pre>
 
 <h2 id="browser-assumptions-to-avoid">Browser assumptions to avoid<a class="hash" href="#browser-assumptions-to-avoid" aria-label="Link to Browser assumptions to avoid">#</a></h2>
 
@@ -126,12 +130,41 @@ console.log(state.query, copy.query, state.id, shortHex);</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -142,8 +175,9 @@ console.log(state.query, copy.query, state.id, shortHex);</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

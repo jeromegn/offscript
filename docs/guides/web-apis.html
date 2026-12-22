@@ -12,7 +12,9 @@
 
 <h2>Built-in URL, cloning, and Web Crypto</h2>
 
-<pre data-label="web.mjs"><code>const url = new URL("/search?q=offscript&amp;tag=wasm", "https://example.test");
+<p>Choose <strong>Run</strong> to try this module or <strong>Edit</strong> to change the URL and input text. The playground supports SHA-256 for <code>crypto.subtle.digest()</code>. Use the CLI for other algorithms.</p>
+
+<pre data-label="web.mjs" data-run="script"><code>const url = new URL("/search?q=offscript&amp;tag=wasm", "https://example.test");
 const pattern = new URLPattern({ pathname: "/users/:id" });
 const match = pattern.exec("https://example.test/users/42");
 
@@ -27,8 +29,6 @@ const shortHex = Array.from(hash.slice(0, 6), (b) =&gt; b.toString(16).padStart(
 console.log(state.query, copy.query, state.id, shortHex);</code></pre>
 
 <pre data-label="Shell"><code>offscript web.mjs</code></pre>
-
-<pre data-label="Output"><code>offscript updated 42 c12b310eda33</code></pre>
 
 <h2>Browser assumptions to avoid</h2>
 

@@ -8,12 +8,15 @@
 <meta name="description" content="Build Offscript from source to develop locally, test unreleased commits, or customize Cargo features. For regular CLI usage, grab a release archive from the install guide.">
 <link rel="canonical" href="https://offscript.run/docs/source-build/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,7 +75,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="source-build" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#reference">Reference</a></p>
       <h1>Build from source</h1>
@@ -80,10 +84,10 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 <p>Build Offscript from source to develop locally, test unreleased commits, or customize Cargo features. For regular CLI usage, grab a release archive from the <a href="../install/">install guide</a>.</p>
 
 <h2 id="required-tools">Required tools<a class="hash" href="#required-tools" aria-label="Link to Required tools">#</a></h2>
-<p>Offscript pins Rust <code>1.99.0</code> in <a href="https://github.com/jeromegn/offscript/blob/main/rust-toolchain.toml"><code>rust-toolchain.toml</code></a>, and Cargo fetches the pinned Wasmtime, Oxc, and <code>tsrs</code> revisions. Install a C toolchain with GNU <code>make</code> for building <code>jemalloc</code>, plus <code>cmake</code>, <code>git</code>, <code>pkg-config</code>, and <code>python3</code>. On Debian or Ubuntu, a static build also needs <code>musl-tools</code>, <code>linux-libc-dev</code>, and the Rust musl target.</p>
+<p>Offscript pins Rust <code>1.100.0</code> in <a href="https://github.com/jeromegn/offscript/blob/main/rust-toolchain.toml"><code>rust-toolchain.toml</code></a>, and Cargo fetches the pinned Wasmtime, Oxc, and <code>tsrs</code> revisions. Install a C toolchain with GNU <code>make</code> for building <code>jemalloc</code>, plus <code>cmake</code>, <code>git</code>, <code>pkg-config</code>, and <code>python3</code>. On Debian or Ubuntu, a static build also needs <code>musl-tools</code>, <code>linux-libc-dev</code>, and the Rust musl target.</p>
 <pre data-label="Shell"><code>sudo apt-get update
 sudo apt-get install build-essential cmake git linux-libc-dev musl-tools pkg-config python3
-rustup target add --toolchain 1.99.0 "$(uname -m)-unknown-linux-musl"</code></pre>
+rustup target add --toolchain 1.100.0 "$(uname -m)-unknown-linux-musl"</code></pre>
 <p>On Apple Silicon macOS, install the Xcode command line tools and set <code>MACOSX_DEPLOYMENT_TARGET=11.0</code>.</p>
 
 <h2 id="build-from-a-checkout">Build from a checkout<a class="hash" href="#build-from-a-checkout" aria-label="Link to Build from a checkout">#</a></h2>
@@ -109,12 +113,41 @@ offscript --version</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -126,7 +159,7 @@ offscript --version</code></pre>
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

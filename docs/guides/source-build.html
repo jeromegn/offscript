@@ -1,10 +1,10 @@
 <p>Build Offscript from source to develop locally, test unreleased commits, or customize Cargo features. For regular CLI usage, grab a release archive from the <a href="../install/">install guide</a>.</p>
 
 <h2>Required tools</h2>
-<p>Offscript pins Rust <code>1.99.0</code> in <a href="https://github.com/jeromegn/offscript/blob/main/rust-toolchain.toml"><code>rust-toolchain.toml</code></a>, and Cargo fetches the pinned Wasmtime, Oxc, and <code>tsrs</code> revisions. Install a C toolchain with GNU <code>make</code> for building <code>jemalloc</code>, plus <code>cmake</code>, <code>git</code>, <code>pkg-config</code>, and <code>python3</code>. On Debian or Ubuntu, a static build also needs <code>musl-tools</code>, <code>linux-libc-dev</code>, and the Rust musl target.</p>
+<p>Offscript pins Rust <code>1.100.0</code> in <a href="https://github.com/jeromegn/offscript/blob/main/rust-toolchain.toml"><code>rust-toolchain.toml</code></a>, and Cargo fetches the pinned Wasmtime, Oxc, and <code>tsrs</code> revisions. Install a C toolchain with GNU <code>make</code> for building <code>jemalloc</code>, plus <code>cmake</code>, <code>git</code>, <code>pkg-config</code>, and <code>python3</code>. On Debian or Ubuntu, a static build also needs <code>musl-tools</code>, <code>linux-libc-dev</code>, and the Rust musl target.</p>
 <pre data-label="Shell"><code>sudo apt-get update
 sudo apt-get install build-essential cmake git linux-libc-dev musl-tools pkg-config python3
-rustup target add --toolchain 1.99.0 "$(uname -m)-unknown-linux-musl"</code></pre>
+rustup target add --toolchain 1.100.0 "$(uname -m)-unknown-linux-musl"</code></pre>
 <p>On Apple Silicon macOS, install the Xcode command line tools and set <code>MACOSX_DEPLOYMENT_TARGET=11.0</code>.</p>
 
 <h2>Build from a checkout</h2>

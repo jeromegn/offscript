@@ -1,8 +1,8 @@
 <p>The standard Offscript release CLI runs in user space and requires no hypervisor. An optional Linux x86-64 KVM microVM mode executes JavaScript and TypeScript inside bare-metal WebAssembly GC guests with hardware virtualization.</p>
 
 <h2>Requirements and separate build</h2>
-<p>MicroVM support sits behind the opt-in <code>unikernel-vm</code> Cargo feature and needs a Linux x86-64 host with <code>/dev/kvm</code> access and an x86-64-v3 CPU (Intel Haswell or AMD Zen or newer). Build both the host CLI and the separate <code>x86_64-unknown-none</code> guest ELF with Rust <code>1.99.0</code> from a <a href="../source-build/">source checkout</a>.</p>
-<pre data-label="Shell"><code>rustup target add --toolchain 1.99.0 x86_64-unknown-none
+<p>MicroVM support sits behind the opt-in <code>unikernel-vm</code> Cargo feature and needs a Linux x86-64 host with <code>/dev/kvm</code> access and an x86-64-v3 CPU (Intel Haswell or AMD Zen or newer). Build both the host CLI and the separate <code>x86_64-unknown-none</code> guest ELF with Rust <code>1.100.0</code> from a <a href="../source-build/">source checkout</a>.</p>
+<pre data-label="Shell"><code>rustup target add --toolchain 1.100.0 x86_64-unknown-none
 cargo build --locked --release --features unikernel-vm,http --bin offscript
 (cd crates/unikernel &amp;&amp; cargo build --locked --release --target x86_64-unknown-none)</code></pre>
 <p>Run the guest build inside <code>crates/unikernel</code> so Cargo reads <a href="https://github.com/jeromegn/offscript/blob/main/crates/unikernel/.cargo/config.toml">its target flags</a>. Passing <code>--manifest-path</code> from the repository root skips that config file.</p>

@@ -139,7 +139,7 @@ class ReportFixture:
             'source_revision': 'source-commit',
             'binary_sha256': self.binary_hash,
             'profile': 'test262',
-            'rust_toolchain': '1.99.0',
+            'rust_toolchain': '1.100.0',
         }))
         self.entries = self.make_entries()
         self.write_manifest()

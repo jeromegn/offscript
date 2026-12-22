@@ -27,9 +27,22 @@ pub(super) fn run(options: &Options) -> Result<()> {
     );
     let terminal = std::io::stdin().is_terminal();
     let mut repl = Repl::new(Some(options.heap))?;
+    // Keep only parsed built-ins across entries. Each check gets a fresh
+    // program and a fresh region for the user's declarations and diagnostics.
+    let libraries = std::cell::OnceCell::<offscript::LibraryCache>::new();
+    let check = |source: &str| {
+        let libraries = libraries.get_or_init(Default::default);
+        offscript::target::on_compiler_thread("offscript-repl-check", |compiler| {
+            libraries.scope(|| {
+                compiler
+                    .check_typescript(source, offscript::target::SCRIPT_DECLARATIONS)?
+                    .javascript()
+            })
+        })
+    };
     let mut history = String::new();
     let mut emitted = if language == Language::Ts {
-        offscript::checked_javascript("", false)?
+        check("")?
     } else {
         String::new()
     };
@@ -117,7 +130,7 @@ pub(super) fn run(options: &Options) -> Result<()> {
         let result = (|| -> Result<String> {
             if language == Language::Ts {
                 let combined = format!("{history}\n{buffer}\n");
-                let javascript = offscript::checked_javascript(&combined, false)?;
+                let javascript = check(&combined)?;
                 let cell = javascript.strip_prefix(&emitted).ok_or_else(|| {
                     anyhow::anyhow!(
                         "this entry changes previously emitted code; use a standalone file"

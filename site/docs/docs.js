@@ -3,7 +3,6 @@
   'use strict';
 
   const search = document.querySelector('.search');
-  search.hidden = false;
   const browse = document.querySelector('.browse');
   const base = browse ? '../' : './';
   if (!browse) {
@@ -19,23 +18,16 @@
     window.addEventListener('hashchange', followBookmark);
   } else {
     const narrow = matchMedia('(max-width: 850px)');
-    function layout() {
-      browse.open = !narrow.matches;
-      if (browse.open) {
-        const here = browse.querySelector('[aria-current="page"]');
-        // Scroll only the sidebar, leaving the article or deep link in place.
-        const offset = here.getBoundingClientRect().top - browse.getBoundingClientRect().top;
-        browse.scrollTop += offset - browse.clientHeight / 2;
-      }
-    }
-    narrow.addEventListener('change', layout);
-    layout();
-
+    const sidebar = browse.closest('.sidebar');
+    const footer = document.querySelector('.foot');
     const links = Array.from(document.querySelectorAll('.on-page a'));
     const headings = links.map(link => document.getElementById(link.hash.slice(1)));
+    let overlap = 0;
     let current;
-    function markSection() {
+    function updateGuide() {
       if (narrow.matches) return;
+      // Let the footer take space from the bottom of the list, keeping search pinned.
+      const visible = Math.max(0, window.innerHeight - footer.getBoundingClientRect().top);
       let active = 0;
       headings.forEach((heading, i) => {
         if (heading.getBoundingClientRect().top <= 86) active = i;
@@ -43,21 +35,25 @@
       if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1) {
         active = headings.length - 1;
       }
+      if (visible !== overlap) {
+        overlap = visible;
+        sidebar.style.setProperty('--footer-visible', visible + 'px');
+      }
       if (links[active] === current) return;
       if (current) current.removeAttribute('aria-current');
       current = links[active];
       current.setAttribute('aria-current', 'location');
     }
-    window.addEventListener('scroll', markSection, {passive: true});
-    window.addEventListener('resize', markSection);
-    markSection();
+    window.addEventListener('scroll', updateGuide, {passive: true});
+    window.addEventListener('resize', updateGuide);
+    updateGuide();
   }
 
   // site.js binds these buttons after this script runs.
   document.querySelectorAll('.body pre').forEach((pre, index) => {
     const code = pre.querySelector('code');
     const label = pre.dataset.label;
-    if (/\.(m?[jt]s|json)$/.test(label)) highlightSource(code, code.textContent);
+    highlightSource(code, code.textContent, '', label);
     if (label === 'Output') return;
     code.id = 'code-' + (index + 1);
     const button = document.createElement('button');
@@ -68,6 +64,79 @@
     button.setAttribute('aria-label', 'Copy ' + label);
     pre.append(button);
   });
+
+  const examples = document.querySelector('.body pre[data-run]')
+    ? offscriptRunner.guideExamples(document) : new Map();
+  // One native GET form for the guide. Only the edit marker goes to the
+  // static host. Put the selected project in the fragment at submit time.
+  if (examples.size && location.protocol !== 'file:') {
+    const form = document.createElement('form');
+    form.id = 'edit-example';
+    form.hidden = true;
+    form.addEventListener('submit', event => {
+      const pre = event.submitter.closest('pre');
+      const input = offscriptRunner.exampleInput(examples.get(pre).entry, pre.dataset.label);
+      form.action = '../../playground/#' + new URLSearchParams({project: JSON.stringify(input)});
+    });
+    document.body.append(form);
+    examples.forEach(addActions);
+  }
+  function addActions({entry}, pre) {
+    const actions = document.createElement('span');
+    actions.className = 'example-actions';
+    const run = document.createElement('button');
+    run.type = 'button';
+    run.className = 'example-run';
+    const runLabel = entry === pre ? 'Run' : 'Run ' + entry.dataset.label;
+    run.textContent = runLabel;
+    run.setAttribute('aria-label', 'Run ' + entry.dataset.label);
+    const edit = document.createElement('button');
+    edit.type = 'submit';
+    edit.setAttribute('form', 'edit-example');
+    edit.className = 'example-edit';
+    edit.name = 'edit';
+    edit.value = '1';
+    edit.textContent = 'Edit';
+    edit.title = 'Edit in the playground';
+    edit.setAttribute('aria-label', 'Edit ' + pre.dataset.label + ' in the playground');
+    actions.append(edit, run, pre.querySelector('.copy'));
+    const output = document.createElement('span');
+    output.className = 'example-output';
+    output.hidden = true;
+    output.setAttribute('role', 'status');
+    const status = document.createElement('span');
+    const result = document.createElement('span');
+    const times = document.createElement('span');
+    times.className = 'run-times';
+    output.append(status, result, times);
+    pre.append(actions, output);
+    run.addEventListener('click', () => {
+      if (pre.dataset.state === 'run') return offscriptRunner.stop();
+      const input = offscriptRunner.exampleInput(entry);
+      offscriptRunner.run(input, (state, label, note, text, phases, details) => {
+        pre.dataset.state = state;
+        run.textContent = state === 'run' ? 'Stop' : runLabel;
+        run.setAttribute('aria-label', (state === 'run' ? 'Stop ' : 'Run ') + entry.dataset.label);
+        for (const other of examples.keys()) {
+          if (other !== pre) other.querySelector('.example-run').disabled = state === 'run';
+        }
+        output.hidden = false;
+        status.textContent = label;
+        const response = details?.response;
+        if (response) {
+          const headers = Object.entries(response.headers).map(([key, value]) => key + ': ' + value);
+          const request = input.request.method + ' ' + (entry.dataset.path || '/');
+          // Render HTML, including SSR output, as source.
+          const lines = [request + ' → ' + response.status, ...headers, '', response.body];
+          if (text) lines.push('', text);
+          result.textContent = lines.join('\n');
+        } else {
+          result.textContent = text || note || '';
+        }
+        offscriptRunner.renderTimes(times, phases);
+      });
+    });
+  }
 
   const input = search.querySelector('input');
   const results = document.getElementById('results');

@@ -2,9 +2,9 @@
 
 <h2>Validate POST requests</h2>
 
-<p>Save this handler as <code>server.ts</code>. The <code>isOrder</code> guard validates unknown JSON at runtime, and <code>json</code> sets the <code>application/json</code> content type explicitly.</p>
+<p>Save this handler as <code>server.ts</code>. The <code>isOrder</code> guard validates unknown JSON at runtime, and <code>json</code> sets the <code>application/json</code> content type explicitly. <strong>Run</strong> posts an order for two books to <code>/orders</code>. Choose <strong>Edit</strong> to try a quantity of zero.</p>
 
-<pre data-label="server.ts"><code>type Order = {
+<pre data-label="server.ts" data-run="http" data-path="/orders" data-body='{"item":"book","quantity":2}'><code>type Order = {
   item: string;
   quantity: number;
 };
@@ -69,23 +69,7 @@ curl -i -X POST http://127.0.0.1:8000/orders \
   -H 'content-type: application/json' \
   -d '{broken'</code></pre>
 
-<pre data-label="Output"><code>HTTP/1.1 201 Created
-content-type: application/json
-content-length: 38
-
-{"ok":true,"item":"book","quantity":2}
-
-HTTP/1.1 400 Bad Request
-content-type: application/json
-content-length: 65
-
-{"error":"Expected non-empty item and positive integer quantity"}
-
-HTTP/1.1 400 Bad Request
-content-type: application/json
-content-length: 29
-
-{"error":"Invalid JSON body"}</code></pre>
+<p>Expect <code>201</code> for the first request. Both invalid requests return <code>400</code> with distinct errors for field validation and JSON parsing.</p>
 
 <h2>Handle malformed bodies</h2>
 

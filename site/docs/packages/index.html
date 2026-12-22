@@ -5,15 +5,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Use npm packages — Offscript</title>
-<meta name="description" content="Install dependencies in your project with your usual package manager. Offscript loads packages from node_modules without a bundler or an automatic download.">
+<meta name="description" content="Install dependencies in your project with your usual package manager. The Offscript CLI loads packages from node_modules without a bundler or an automatic download. The playground can download missing JavaScript packages from npm when you run a project.">
 <link rel="canonical" href="https://offscript.run/docs/packages/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,20 +75,20 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="packages" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#language-and-packages">Language and packages</a></p>
       <h1>Use npm packages</h1>
     </header>
     <div class="body">
-<p>Install dependencies in your project with your usual package manager. Offscript loads packages from <code>node_modules</code> without a bundler or an automatic download.</p>
+<p>Install dependencies in your project with your usual package manager. The Offscript CLI loads packages from <code>node_modules</code> without a bundler or an automatic download. The <a href="../playground/">playground</a> can download missing JavaScript packages from npm when you run a project.</p>
 
 <h2 id="install-a-package">Install a package<a class="hash" href="#install-a-package" aria-label="Link to Install a package">#</a></h2>
 <p>For example, add the router used in the <a href="../hono/">Hono tutorial</a>. Run the command in the directory containing your application.</p>
 <pre data-label="Shell"><code>npm install hono@4.13.24</code></pre>
 
 <h2 id="resolve-package-exports">Resolve package exports<a class="hash" href="#resolve-package-exports" aria-label="Link to Resolve package exports">#</a></h2>
-<p>To see how subpaths work, create a small local package in a separate example directory.</p>
+<p>To see how subpaths work, create a small local package in a separate example directory. The example below includes every file in <code>mini-fmt</code>, so you can run <code>app.ts</code> here without a package download.</p>
 <pre data-label="Shell"><code>mkdir -p node_modules/mini-fmt/dist</code></pre>
 
 <p>The resolver walks ancestor <code>node_modules</code> directories and reads <code>package.json</code> fields including <code>exports</code>, <code>imports</code>, <code>module</code>, and <code>main</code>. ES module imports match <code>import</code>, <code>node</code>, <code>module</code>, and <code>default</code> conditions in document order. Static CommonJS <code>require</code> calls match <code>require</code>, <code>node</code>, and <code>default</code>.</p>
@@ -110,7 +114,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
   return text.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }</code></pre>
 
-<pre data-label="app.ts"><code>import { title } from "mini-fmt";
+<pre data-label="app.ts" data-run="script" data-files="node_modules/mini-fmt/package.json node_modules/mini-fmt/dist/index.js node_modules/mini-fmt/dist/slug.js"><code>import { title } from "mini-fmt";
 import { slugify } from "mini-fmt/slug";
 
 const heading: string = title("hello offscript packages");
@@ -119,9 +123,6 @@ console.log(heading);
 console.log(slug);</code></pre>
 
 <pre data-label="Shell"><code>offscript app.ts</code></pre>
-
-<pre data-label="Output"><code>Hello Offscript Packages
-hello-offscript-packages</code></pre>
 
 <h2 id="missing-modules-and-subpaths">Missing modules and subpaths<a class="hash" href="#missing-modules-and-subpaths" aria-label="Link to Missing modules and subpaths">#</a></h2>
 
@@ -140,12 +141,41 @@ hello-offscript-packages</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -156,8 +186,9 @@ hello-offscript-packages</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

@@ -4,7 +4,9 @@
 
 <p>For a file input, <code>process.argv[0]</code> holds the executable path, <code>process.argv[1]</code> holds the script path, and user arguments start at <code>process.argv[2]</code>. Use <code>parseArgs</code> from <code>node:util</code> to parse flags and positional values.</p>
 
-<pre data-label="greet.ts"><code>import { parseArgs } from "node:util";
+<p><strong>Run</strong> supplies the arguments and <code>APP_ENV</code> value from the command below. Choose <strong>Edit</strong> to change them in the playground.</p>
+
+<pre data-label="greet.ts" data-run="node" data-config='{"argv":["--name","Ada","--loud","check","deploy"],"env":{"APP_ENV":"staging"}}'><code>import { parseArgs } from "node:util";
 
 const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
@@ -23,9 +25,6 @@ if (positionals.length &gt; 0) {
 }</code></pre>
 
 <pre data-label="Shell"><code>APP_ENV=staging offscript run --node greet.ts -- --name Ada --loud check deploy</code></pre>
-
-<pre data-label="Output"><code>HELLO, ADA (STAGING)
-tasks check, deploy</code></pre>
 
 <h2>Compiled binaries and inline runs</h2>
 

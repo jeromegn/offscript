@@ -2,9 +2,9 @@
 
 <h2>Observe per-worker state</h2>
 
-<p>Save this handler as <code>server.ts</code>. Each worker runs on its own OS thread with an isolated JavaScript heap, so module-level variables stay separate per worker.</p>
+<p>Each worker has its own OS thread and JavaScript heap. <strong>Run</strong> sends one request to a fresh handler. To see two workers handle separate connections, save this file as <code>server.ts</code> and use the CLI commands below.</p>
 
-<pre data-label="server.ts"><code>const workerTag = Math.random().toString(36).slice(2, 8);
+<pre data-label="server.ts" data-run="http"><code>const workerTag = Math.random().toString(36).slice(2, 8);
 let hits = 0;
 
 export default {

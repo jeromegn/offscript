@@ -1,15 +1,15 @@
-<p>Run a JavaScript program and capture its console output in a Rust string. Start with a <a href="../source-build/">local checkout of Offscript</a> and Rust 1.99.0.</p>
+<p>Run a JavaScript program and capture its console output in a Rust string. Start with Rust 1.100.0 and Cargo.</p>
 
-<h2>Add the path dependency</h2>
+<h2>Add Offscript to your project</h2>
 
-<p>From the directory containing your <code>offscript</code> checkout, create a sibling Rust project.</p>
+<p>Create a Rust project for the example.</p>
 <pre data-label="Shell"><code>cargo new hello-offscript
 cd hello-offscript</code></pre>
 <p>Replace the empty dependencies section in <code>Cargo.toml</code> with these entries. When you need Wasmtime types, import them from <code>offscript::wasmtime</code> to match the engine used by the crate.</p>
 
 <pre data-label="Cargo.toml"><code>[dependencies]
 anyhow = "1"
-offscript = { path = "../offscript" }</code></pre>
+offscript = "0.1"</code></pre>
 
 <h2>Compile and run JavaScript</h2>
 

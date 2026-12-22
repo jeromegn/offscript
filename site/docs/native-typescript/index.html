@@ -8,12 +8,15 @@
 <meta name="description" content="The experimental --mode native flag compiles a strict, single-file numeric and record subset of TypeScript directly to unboxed f64 values, native Wasm GC structs, fixed Float64Array buffers, and scalar-replaced locals. Standard applications use the default checked TypeScript mode.">
 <link rel="canonical" href="https://offscript.run/docs/native-typescript/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,7 +75,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="native-typescript" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#language-and-packages">Language and packages</a></p>
       <h1>Native TypeScript subset</h1>
@@ -80,8 +84,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 <p>The experimental <code>--mode native</code> flag compiles a strict, single-file numeric and record subset of TypeScript directly to unboxed <code>f64</code> values, native Wasm GC structs, fixed <code>Float64Array</code> buffers, and scalar-replaced locals. Standard applications use the default <a href="../typescript/">checked TypeScript mode</a>.</p>
 
 <h2 id="run-a-native-numeric-kernel">Run a native numeric kernel<a class="hash" href="#run-a-native-numeric-kernel" aria-label="Link to Run a native numeric kernel">#</a></h2>
-<p>Save this dot-product kernel as <code>kernel.ts</code> and run it with <code>--mode native</code>. The constant size <code>N</code> lets Offscript prove every array index inside bounds at compile time.</p>
-<pre data-label="kernel.ts"><code>const N = 4;
+<p>Save this dot-product kernel as <code>kernel.ts</code> and run it with <code>--mode native</code>. The browser’s <strong>Run</strong> button checks the same calculation in Tier 0. Use the shell command for native mode. The constant size <code>N</code> lets Offscript prove every array index inside bounds at compile time.</p>
+<pre data-label="kernel.ts" data-run><code>const N = 4;
 
 function dot(): number {
   const a = new Float64Array(N);
@@ -92,14 +96,13 @@ function dot(): number {
   }
   let sum = 0;
   for (let i = 0; i &lt; N; i++) {
-    sum += a[i] * b[i];
+    sum += (a[i] ?? 0) * (b[i] ?? 0);
   }
   return sum;
 }
 
 console.log(dot());</code></pre>
 <pre data-label="Shell"><code>offscript run --mode native kernel.ts</code></pre>
-<pre data-label="Output"><code>300</code></pre>
 
 <h2 id="subset-limits">Subset limits<a class="hash" href="#subset-limits" aria-label="Link to Subset limits">#</a></h2>
 <p>Native mode requires static proof for every value and index, and rejects unsupported constructs at compile time. Supported features include typed function declarations, counted <code>for</code> loops, immutable object literals, typed classes, constant-length <code>Float64Array</code> buffers, <code>Math.sqrt</code>, and single-argument <code>console.log</code>.</p>
@@ -119,12 +122,41 @@ console.log(dot());</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -135,8 +167,9 @@ console.log(dot());</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

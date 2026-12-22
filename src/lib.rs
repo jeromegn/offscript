@@ -72,6 +72,8 @@ mod encode;
 mod exceptions;
 mod feature_use;
 mod frontend;
+#[doc(hidden)]
+pub use frontend::library_cache::LibraryCache;
 mod function_probe;
 mod function_splitting;
 mod local_slots;
@@ -760,33 +762,34 @@ pub fn checked_javascript_with_node_compat_and_hints(
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _scope = region.enter();
-                let host = if http {
-                    format!(
+                let host;
+                let declarations = if http {
+                    host = format!(
                         "{}\n{}",
                         include_str!("script.d.ts"),
                         include_str!("http/host.d.ts")
-                    )
+                    );
+                    host.as_str()
                 } else if node_compat {
-                    format!(
+                    host = format!(
                         "{}\n{}",
                         include_str!("script.d.ts"),
                         crate::node_compat::NODE_WEB_GLOBALS_DTS,
-                    )
+                    );
+                    host.as_str()
                 } else {
-                    include_str!("script.d.ts").to_owned()
+                    crate::target::SCRIPT_DECLARATIONS
                 };
-                let checked = if node_compat {
-                    frontend::check_with_host_files(
-                        source,
-                        &[
-                            ("/host.d.ts", host.as_str()),
-                            ("/node_compat.d.ts", crate::node_compat::NODE_COMPAT_DTS),
-                        ],
-                        true,
-                    )?
-                } else {
-                    frontend::check_with_host(source, &host, true)?
-                };
+                let files = [
+                    ("/host.d.ts", declarations),
+                    ("/node_compat.d.ts", crate::node_compat::NODE_COMPAT_DTS),
+                ];
+                let checked = frontend::check_with_host_files(
+                    source,
+                    if node_compat { &files } else { &files[..1] },
+                    true,
+                    !(http && node_compat),
+                )?;
                 let hints = {
                     let mut checker = checked
                         .program

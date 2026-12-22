@@ -6,9 +6,9 @@
 
 <pre data-label="Shell"><code>npm install hono@4.13.24</code></pre>
 
-<p>Save this typed router as <code>api.ts</code>. Offscript checks your route handlers against Hono's TypeScript definitions at startup.</p>
+<p>Save this router as <code>api.ts</code>. <strong>Run</strong> downloads Hono from npm on first use, caches it in your browser and sends a virtual <code>GET /users/42</code>.</p>
 
-<pre data-label="api.ts"><code>import { Hono } from "hono";
+<pre data-label="api.ts" data-run="http" data-path="/users/42" data-config='{"dependencies":{"hono":"4.13.24"}}'><code>import { Hono } from "hono";
 
 type UserReply = {
   id: string;
@@ -33,9 +33,6 @@ export default app;</code></pre>
 
 <pre data-label="Second terminal"><code>curl http://127.0.0.1:8000/
 curl http://127.0.0.1:8000/users/42</code></pre>
-
-<pre data-label="Output"><code>{"ok":true}
-{"id":"42","active":true}</code></pre>
 
 <h2>Package resolution and middleware</h2>
 

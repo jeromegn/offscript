@@ -1,18 +1,33 @@
 (function(){
   var root=document.documentElement;
 
-  /* Theme toggle — daylight by default */
+  /* Follow system changes until the visitor chooses a theme. */
   var tb=document.getElementById('theme');
+  var system=matchMedia('(prefers-color-scheme: dark)');
+  var override;
+  try{override=localStorage.getItem('offscript-theme')}catch(e){}
   function setTheme(t){
+    if(t!=='dark'&&t!=='light')t=system.matches?'dark':'light';
     root.setAttribute('data-theme',t);
     tb.setAttribute('aria-pressed',String(t==='dark'));
     tb.setAttribute('aria-label',t==='dark'?'Switch to light theme':'Switch to dark theme');
+    tb.title=tb.getAttribute('aria-label')+'. Shift-click to follow the system theme.';
   }
-  setTheme(root.getAttribute('data-theme')==='dark'?'dark':'light');
-  tb.addEventListener('click',function(){
-    var t=root.getAttribute('data-theme')==='dark'?'light':'dark';
-    setTheme(t);
-    try{localStorage.setItem('offscript-theme',t)}catch(e){}
+  setTheme(override);
+  system.addEventListener('change',function(){setTheme(override)});
+  window.addEventListener('storage',function(event){
+    if(event.key==='offscript-theme'||event.key===null){
+      override=event.newValue;
+      setTheme(override);
+    }
+  });
+  tb.addEventListener('click',function(event){
+    override=event.shiftKey?null:root.getAttribute('data-theme')==='dark'?'light':'dark';
+    setTheme(override);
+    try{
+      if(override)localStorage.setItem('offscript-theme',override);
+      else localStorage.removeItem('offscript-theme');
+    }catch(e){}
   });
 
   /* Copy buttons */

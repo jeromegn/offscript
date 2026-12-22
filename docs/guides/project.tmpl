@@ -1,0 +1,94 @@
+<template id="pg-project">
+        <div class="pg-project" id="pg-tools">
+          <div class="pg-tool-row">
+            <label class="pg-pick"><span class="label">Mode</span>
+              <select id="pg-mode" autocomplete="off">
+                <option value="script">Script</option>
+                <option value="node">Node.js</option>
+                <option value="http">HTTP</option>
+              </select>
+            </label>
+            <label class="pg-pick pg-start"><span class="label">Entry</span>
+              <select id="pg-entry" autocomplete="off"></select>
+            </label>
+            <label class="pg-pick pg-upstream" hidden>
+              <span class="label">Upstream</span>
+              <select id="pg-upstream" autocomplete="off" title="Handle fetch requests to http://127.0.0.1:8081 in memory"></select>
+            </label>
+            <div class="pg-panels">
+              <button id="pg-args" type="button" aria-controls="pg-process" aria-expanded="false" hidden>Arguments &amp; env</button>
+              <button id="pg-npm" type="button" aria-controls="pg-packages" aria-expanded="false">Packages<span id="pg-count"></span></button>
+            </div>
+          </div>
+          <div id="pg-packages" class="pg-fields" hidden>
+            <label><span class="label">npm packages</span>
+              <textarea id="pg-deps" rows="3" spellcheck="false" autocomplete="off" maxlength="4096" placeholder="slugify@1.6.6" aria-describedby="pg-deps-hint"></textarea>
+              <span id="pg-deps-hint">Run fetches missing imports automatically. Pin versions here, one package per line.</span>
+            </label>
+            <div>
+              <p class="label">Resolved versions</p>
+              <pre id="pg-lock"></pre>
+            </div>
+          </div>
+          <div id="pg-process" class="pg-fields" hidden>
+            <label><span class="label">Arguments</span>
+              <textarea id="pg-argv" rows="3" spellcheck="false" autocomplete="off" maxlength="4096" placeholder="--name&#10;Ada"></textarea>
+              <span>One argument per line, starting at <code>process.argv[2]</code>.</span>
+            </label>
+            <label><span class="label">Environment</span>
+              <textarea id="pg-env" rows="3" spellcheck="false" autocomplete="off" maxlength="4096" placeholder="APP_ENV=staging"></textarea>
+              <span>One <code>NAME=value</code> per line. Use sample values only.</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="pg-filebar pg-project" id="pg-filebar">
+          <label class="pg-pick">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 5 1 8l3 3m8-6 3 3-3 3M9.5 2 6.5 14"/></svg>
+            <span class="vh">Current file</span>
+            <select id="pg-files" autocomplete="off"></select>
+          </label>
+          <span id="pg-file-count"></span>
+          <button type="button" id="pg-new" aria-controls="pg-add" aria-expanded="false">+ File</button>
+          <button type="button" id="pg-remove" hidden>Delete</button>
+        </div>
+        <form class="pg-project" id="pg-add" hidden>
+          <label class="vh" for="pg-filename">New file path</label>
+          <input id="pg-filename" placeholder="lib/format.ts" autocomplete="off" required maxlength="200" spellcheck="false">
+          <button id="pg-create" type="submit">Create</button>
+          <button id="pg-cancel" type="button">Cancel</button>
+        </form>
+
+        <div class="pg-project" id="pg-request" hidden>
+          <div class="pg-send">
+            <label class="pg-pick">
+              <span class="vh">Request method</span>
+              <select id="pg-method" autocomplete="off">
+                <option>GET</option><option>POST</option><option>PUT</option>
+                <option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+              </select>
+            </label>
+            <label class="vh" for="pg-url">Request URL</label>
+            <input id="pg-url" type="text" placeholder="/users/42" spellcheck="false" autocomplete="off" maxlength="2048">
+            <button type="button" id="pg-send">Send</button>
+          </div>
+          <details id="pg-request-details">
+            <summary>Request headers &amp; body</summary>
+            <label><span class="label">Headers</span>
+              <textarea id="pg-headers" rows="2" spellcheck="false" autocomplete="off" maxlength="4096" placeholder="Content-Type: application/json"></textarea>
+            </label>
+            <label id="pg-body-field"><span class="label">Body</span>
+              <textarea id="pg-body" rows="3" spellcheck="false" autocomplete="off" maxlength="16384" placeholder='{"name":"Ada"}'></textarea>
+            </label>
+          </details>
+        </div>
+        <div class="pg-project" id="pg-response" hidden>
+          <p id="pg-http-status"></p>
+          <details>
+            <summary>Response headers</summary>
+            <pre id="pg-http-headers"></pre>
+          </details>
+          <pre id="pg-http-body" class="pg-out"></pre>
+        </div>
+        <div class="pg-project" id="pg-changes" hidden></div>
+      </template>

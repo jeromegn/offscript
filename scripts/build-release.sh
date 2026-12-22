@@ -31,8 +31,7 @@
 #                                 HEAD when building from a Git checkout.
 #   CARGO                         Cargo command override.
 #
-# Uses scripts/cargo.sh (the pinned 1.99.0 toolchain) when rustup provides it,
-# otherwise `cargo` from PATH (rust-toolchain.toml still selects 1.99.0).
+# Use rust-toolchain.toml for both stages when rustup is available.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -46,9 +45,20 @@ fi
 
 if [[ -n ${CARGO:-} ]]; then
     cargo=("$CARGO")
-elif command -v rustup >/dev/null 2>&1 && rustup which --toolchain 1.99.0 cargo >/dev/null 2>&1; then
-    cargo=("$root/scripts/cargo.sh")
-    rustc=$(rustup which --toolchain 1.99.0 rustc)
+elif command -v rustup >/dev/null 2>&1 && rustc=$(rustup which rustc 2>/dev/null); then
+    # Keep the target probe, Cargo and rustc together even on Nix hosts with
+    # a different compiler on PATH. The bundled jemalloc build needs make.
+    export PATH="$(dirname "$rustc"):$PATH"
+    export RUSTC="$rustc" RUSTDOC="$(rustup which rustdoc)"
+    if ! command -v make >/dev/null; then
+        for make in /nix/store/*-gnumake-*/bin/make; do
+            if [[ -x "$make" ]]; then
+                export PATH="$PATH:$(dirname "$make")"
+                break
+            fi
+        done
+    fi
+    cargo=("$(rustup which cargo)")
 else
     cargo=(cargo)
 fi

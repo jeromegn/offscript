@@ -8,12 +8,15 @@
 <meta name="description" content="offscript compile packages a TypeScript or JavaScript entry and its imported files into one standalone executable. The output bundles the Offscript runner, compressed native code for your platform, and a compressed WebAssembly fallback.">
 <link rel="canonical" href="https://offscript.run/docs/compile/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,7 +75,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="compile" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#build-and-deploy">Build and deploy</a></p>
       <h1>Build a standalone executable</h1>
@@ -80,23 +84,21 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 <p><code>offscript compile</code> packages a TypeScript or JavaScript entry and its imported files into one standalone executable. The output bundles the Offscript runner, compressed native code for your platform, and a compressed WebAssembly fallback.</p>
 
 <h2 id="build-a-script-executable">Build a script executable<a class="hash" href="#build-a-script-executable" aria-label="Link to Build a script executable">#</a></h2>
-<p>Save a typed script as <code>app.ts</code>, then compile and run it. Omitting <code>-o</code> names the executable after the input stem, and the compiler refuses to overwrite any source file.</p>
-<pre data-label="app.ts"><code>const greet = (name: string): string =&gt; `Hello, ${name}!`;
+<p>Try the script here, then save it as <code>app.ts</code> and use the CLI to build the executable. Omitting <code>-o</code> names the executable after the input stem, and the compiler refuses to overwrite any source file.</p>
+<pre data-label="app.ts" data-run><code>const greet = (name: string): string =&gt; `Hello, ${name}!`;
 console.log(greet("Offscript"));</code></pre>
 <pre data-label="Shell"><code>offscript compile app.ts -o ./app
 ./app</code></pre>
-<pre data-label="Output"><code>Hello, Offscript!</code></pre>
 <p>Type checking runs before compilation, and local imports and packages from <code>node_modules</code> are compiled together into the binary. Pass <code>--embed-source</code> if your code reads function text with <code>Function.prototype.toString</code>.</p>
 
 <h2 id="compile-with-node-js-apis">Compile with Node.js APIs<a class="hash" href="#compile-with-node-js-apis" aria-label="Link to Compile with Node.js APIs">#</a></h2>
 <p>Add <code>--node</code> to bundle the experimental <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md">Node.js compatibility layer</a> into a script executable. Arguments passed to the binary appear in <code>process.argv</code> starting at index 2.</p>
-<pre data-label="cli.ts"><code>import { basename } from "node:path";
+<pre data-label="cli.ts" data-run="node" data-config='{"argv":["docs/guide.md"]}'><code>import { basename } from "node:path";
 
 const target: string = process.argv[2] ?? "index.ts";
 console.log(basename(target));</code></pre>
 <pre data-label="Shell"><code>offscript compile --node cli.ts -o ./cli
 ./cli docs/guide.md</code></pre>
-<pre data-label="Output"><code>guide.md</code></pre>
 <p>A <code>--node</code> binary inherits access to the user's files, environment, and outbound HTTP. Review <a href="../security/">security</a> before sharing binaries, and see <a href="../compile-server/">HTTP executables</a>, <a href="../targets/">targets</a>, and <a href="../containers/">licensing</a>.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../workers/" rel="prev"><span class="label">← Previous</span><strong>Workers and concurrency</strong></a><a href="../compile-server/" rel="next"><span class="label">Next →</span><strong>Package an HTTP server</strong></a></nav>
@@ -107,12 +109,41 @@ console.log(basename(target));</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -123,8 +154,9 @@ console.log(basename(target));</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

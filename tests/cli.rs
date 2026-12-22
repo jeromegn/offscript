@@ -277,17 +277,21 @@ fn checked_typescript_repl_retains_state_and_recovers_after_a_type_error() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"let n: number = 40;\nn += 2;\nlet bad: number = 'no';\nn;\n.exit\n")
+        .write_all(b"let n: number = 40;\nn += 2;\nlet bad: number = 'no';\n\
+                     interface Array<T> { index: string }\nn;\n.reset\n\
+                     const idx: number | undefined = 'a'.match(/a/)?.index;\nidx;\n.exit\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(!output.status.success()); // Batch input reports that a cell failed.
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "42\n42\n",
+        "42\n42\n0\n",
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("not assignable"));
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("not assignable"), "{errors}");
+    assert!(errors.contains("RegExpMatchArray"), "{errors}");
 }
 
 #[test]

@@ -11,7 +11,7 @@ experimental.
 
 ## Quickstart
 
-Try the [TypeScript playground](https://offscript.run/#playground) in your
+Try the [TypeScript playground](https://offscript.run/playground/) in your
 browser or [install the CLI](https://offscript.run/docs/install/).
 
 ### Install
@@ -276,7 +276,7 @@ to the host. See [CLI and library permissions](docs/security.md#library-host-vs-
 
 ## Build from source
 
-Use the pinned Rust 1.99.0 toolchain. Cargo fetches the exact Wasmtime
+Use the pinned Rust 1.100.0 toolchain. Cargo fetches the exact Wasmtime
 fork revision. On x86-64 and ARM64 Linux, the release script defaults to
 static musl. Install the [build prerequisites](docs/releasing.md), including
 the matching Rust musl target. To build for your local Rust host instead,
@@ -303,14 +303,13 @@ runtimes on first use. See [release packaging](docs/releasing.md).
 
 ## Embedding in Rust
 
-For a local checkout next to your Rust project, add these dependencies
-to your manifest. Offscript re-exports its Wasmtime fork as
+Add these dependencies to `Cargo.toml`. Offscript re-exports its Wasmtime fork as
 `offscript::wasmtime`.
 
 ```toml
 [dependencies]
 anyhow = "1"
-offscript = { path = "../offscript" }
+offscript = "0.1"
 ```
 
 Here is a minimal Rust program that runs a JavaScript snippet.

@@ -15,6 +15,15 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
+[[example]]
+name = "playground_codec"
+crate-type = ["cdylib"]
+
+[dev-dependencies]
+# Portable backend for the playground's gzip and deflate streams.
+crc32fast = "1"
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+
 [dependencies]
 # The host runtime's installer features: they are part of its identity
 # (`units::option_bits`), so the seeded runtime only matches with them.

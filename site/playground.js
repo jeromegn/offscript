@@ -1,17 +1,10 @@
-/* Offscript playground UI.
- *
- * The editor highlights TypeScript locally. Checking and execution run in a
- * fresh worker on each Run. Only the two immutable WebAssembly modules are
- * shared across runs. Stop and the timeout terminate the worker.
- */
-(function () {
+/* The homepage and full playground share the editor and samples. */
+(async function () {
   'use strict';
 
   var root = document.getElementById('playground');
   if (!root) return;
 
-  var WORKER_URL = 'playground-worker.js';
-  var TIMEOUT_MS = 30000;
   var MAX_SOURCE = 16384;
 
   /* Samples: strict TypeScript using only erasable syntax (no enums,
@@ -23,8 +16,8 @@
     {
       name: 'Hello, Offscript',
       code: [
-        '// Change the greeting and press Run.',
-        'function greet(name: string): string {',
+        '// Edit the greeting and run.',
+        'function greet(name: string) {',
         '  return `Hello from ${name}!`;',
         '}',
         '',
@@ -189,17 +182,18 @@
   var runBtn = document.getElementById('pg-run');
   var stopBtn = document.getElementById('pg-stop');
   var statusEl = document.getElementById('pg-status');
+  var times = document.getElementById('pg-times');
   var msgEl = document.getElementById('pg-msg');
   var outEl = document.getElementById('pg-out');
   var fileEl = document.getElementById('pg-file');
   if (!ed || !pick || !runBtn || !stopBtn || !statusEl || !msgEl || !outEl) return;
 
-  function sampleCode(i) { return SAMPLES[i].code.join('\n') + '\n'; }
+  function sampleCode(i) { return SAMPLES[i].source ?? SAMPLES[i].code.join('\n') + '\n'; }
 
   /* ── Syntax colouring ──
      The textarea stays the editor and the only thing assistive technology
      sees. Behind it, an aria-hidden <pre> holds the same text as text nodes
-     and <span class> runs (classes c k s t n, styled in index.html); the
+     and <span class> runs (classes c k s t n, styled in base.css); the
      textarea's own glyphs are transparent. The <pre> sets the size of both
      and the wrapper scrolls them together, so there is no scroll syncing.
 
@@ -254,6 +248,38 @@
   }
 
   /* ── Samples: switching keeps each sample's edits for this page view ── */
+  const expand = document.getElementById('pg-expand');
+  if (expand) offscriptRunner.connect(expand, () => ed.value);
+  const full = root.hasAttribute('data-full');
+  let draft, loadError;
+  if (full) {
+    const params = new URLSearchParams(location.search);
+    const fragment = new URLSearchParams(location.hash.slice(1));
+    // Pasting a second shared project into an open playground can be a
+    // same-document navigation. Reinitialize the editor for that project.
+    const opened = location.hash;
+    window.addEventListener('hashchange', () => {
+      if (location.hash.startsWith('#project=') && location.hash !== opened) location.reload();
+    });
+    try {
+      if (fragment.has('project') || params.has('edit')) {
+        draft = readProject(fragment.get('project'));
+      } else if (params.has('example')) {
+        // Older bookmarks identified a block in a separate guide.
+        ed.readOnly = true;
+        setStatus('idle', 'Opening example…');
+        draft = await offscriptRunner.loadExample(params.get('example'));
+      } else {
+        draft = offscriptRunner.takeDraft();
+      }
+    } catch (error) {
+      loadError = error.message;
+      draft = '';
+    } finally {
+      ed.readOnly = false;
+    }
+  }
+  const project = full ? projectEditor({samples: SAMPLES, editor: ed, setCode, run, ready, draft}) : null;
   var drafts = [];
   var current = 0;
   SAMPLES.forEach(function (s, i) {
@@ -263,7 +289,8 @@
     pick.appendChild(o);
   });
   pick.value = '0';
-  setCode(sampleCode(0));
+  if (project) project.select(SAMPLES[0]);
+  else setCode(sampleCode(0));
   pick.disabled = false;
   pick.addEventListener('change', function () {
     var next = Number(pick.value);
@@ -273,9 +300,10 @@
       show('Shorten the script to 16,384 characters before changing samples.', '');
       return;
     }
-    drafts[current] = ed.value;
+    if (!project) drafts[current] = ed.value;
     current = next;
-    setCode(drafts[next] != null ? drafts[next] : sampleCode(next));
+    if (project) project.select(SAMPLES[next]);
+    else setCode(drafts[next] != null ? drafts[next] : sampleCode(next));
     ready();
   });
   /* ── Output pane ── */
@@ -292,18 +320,11 @@
   }
   function ready() {
     if (location.protocol === 'file:') return;
+    project?.output();
+    times.hidden = true;
     setStatus('idle', 'Ready');
-    show('Press Run to see console output.' + (modules ? '' : ' The first run downloads Offscript.'), '');
+    show(project?.isHTTP() ? 'Press Send to test the handler.' : 'Press Run to see console output.', '');
   }
-  function elapsed(ms) {
-    return ms < 1000 ? Math.max(1, Math.round(ms)) + ' ms' : (ms / 1000).toFixed(2) + ' s';
-  }
-
-  /* ── Run lifecycle ── */
-  var worker = null;
-  var modules = null;
-  var timer = 0;
-  var started = 0;
 
   /* Disabling the focused button would drop keyboard focus on the floor. */
   function setRunning(on) {
@@ -314,101 +335,33 @@
     if (hadFocus) to.focus();
     from.disabled = true;
     pick.disabled = on;
+    project?.busy(on);
     root.setAttribute('aria-busy', String(on));
   }
 
-  function finish(state, status, note, output) {
-    if (!worker) return;
-    clearTimeout(timer);
-    worker.onmessage = worker.onerror = worker.onmessageerror = null;
-    worker.terminate();
-    worker = null;
-    setStatus(state, status);
-    show(note, output);
-    setRunning(false);
-  }
-
-  /* (module (type (struct))): validates only where WebAssembly GC exists. */
-  function hasWasmGC() {
-    try {
-      return typeof WebAssembly === 'object' &&
-        WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 3, 1, 95, 0]));
-    } catch (e) { return false; }
-  }
-
   function run() {
-    if (worker || runBtn.disabled) return;
-    var source = ed.value;
-    if (source.length > MAX_SOURCE) {
-      setStatus('err', 'Script too long');
-      show('Use at most 16,384 characters. Your full script is still in the editor.', '');
-      return;
-    }
-    if (!source.trim()) {
-      setStatus('idle', 'Nothing to run');
-      show('The editor is empty. Write some TypeScript or pick a sample.', '');
-      return;
-    }
-    if (typeof Worker !== 'function' || typeof DecompressionStream !== 'function' || !hasWasmGC()) {
-      setStatus('err', 'Unsupported browser');
-      show('Use a browser with WebAssembly GC, Web Workers and gzip decompression, or try the CLI below.', '');
-      return;
-    }
-    var w;
+    if (runBtn.disabled) return;
+    project?.output();
+    let source;
     try {
-      w = new Worker(WORKER_URL);
-    } catch (e) {
-      setStatus('err', 'Could not start');
-      show('The browser refused to start the playground worker' + (e && e.message ? ': ' + e.message : '.'), '');
+      source = project ? project.input() : ed.value;
+    } catch (error) {
+      times.hidden = true;
+      setStatus('err', 'Check project');
+      show('', error.message);
       return;
     }
-    worker = w;
-    started = performance.now();
-    setStatus('run', 'Starting…');
-    show('', '');
-    setRunning(true);
-    timer = setTimeout(function () {
-      if (worker !== w) return;
-      finish('err', 'Timed out', 'Stopped after ' + TIMEOUT_MS / 1000 + ' seconds, including download time.', '');
-    }, TIMEOUT_MS);
-    w.onmessage = function (e) {
-      if (worker !== w) return;
-      var m = e.data;
-      if (m && m.type === 'modules' && m.compiler instanceof WebAssembly.Module && m.runtime instanceof WebAssembly.Module) {
-        modules = { compiler: m.compiler, runtime: m.runtime };
-        return;
-      }
-      if (!m || typeof m.text !== 'string') return;
-      if (m.type === 'status') {
-        setStatus('run', m.text || 'Running…');
-      } else if (m.type === 'result') {
-        var took = elapsed(performance.now() - started);
-        finish('ok', 'Tier 0 · ' + took, m.text ? '' : 'The script finished without printing anything.', m.text);
-      } else if (m.type === 'error') {
-        finish('err', 'Error', m.text ? '' : 'The run failed without an error message.', m.text);
-      }
-    };
-    w.onerror = function (e) {
-      if (worker !== w) return;
-      finish('err', 'Worker failed', 'The playground worker could not load or stopped unexpectedly' + (e && e.message ? ': ' + e.message : '.'), '');
-    };
-    w.onmessageerror = function () {
-      if (worker !== w) return;
-      finish('err', 'Worker failed', 'The playground worker sent a message this page could not read.', '');
-    };
-    w.postMessage({ source: source, modules: modules });
-  }
-
-  function stop() {
-    finish('idle', 'Stopped', 'Run stopped.', '');
+    offscriptRunner.run(source, (state, status, note, output, phases, result) => {
+      offscriptRunner.renderTimes(times, phases);
+      setStatus(state, status);
+      if (result) project?.output(result);
+      show(note, output);
+      setRunning(state === 'run');
+    });
   }
 
   runBtn.addEventListener('click', run);
-  stopBtn.addEventListener('click', stop);
-  window.addEventListener('pagehide', function () {
-    modules = null;
-    if (worker) finish('idle', 'Stopped', 'Run stopped.', '');
-  });
+  stopBtn.addEventListener('click', offscriptRunner.stop);
 
   /* ── Editor keys ──
      Ctrl/Cmd+Enter runs. Tab indents, so Esc then Tab (or Shift+Tab) is the
@@ -453,5 +406,9 @@
   } else {
     ready();
     runBtn.disabled = false;
+    if (loadError) {
+      setStatus('err', 'Example unavailable');
+      show(loadError + ' Return to the guide or choose a sample.', '');
+    } else if (project) offscriptRunner.prepare(project.plainScript() ? 'script' : 'project');
   }
 })();

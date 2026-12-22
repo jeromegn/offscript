@@ -1,8 +1,8 @@
 <p>The experimental <code>--mode native</code> flag compiles a strict, single-file numeric and record subset of TypeScript directly to unboxed <code>f64</code> values, native Wasm GC structs, fixed <code>Float64Array</code> buffers, and scalar-replaced locals. Standard applications use the default <a href="../typescript/">checked TypeScript mode</a>.</p>
 
 <h2>Run a native numeric kernel</h2>
-<p>Save this dot-product kernel as <code>kernel.ts</code> and run it with <code>--mode native</code>. The constant size <code>N</code> lets Offscript prove every array index inside bounds at compile time.</p>
-<pre data-label="kernel.ts"><code>const N = 4;
+<p>Save this dot-product kernel as <code>kernel.ts</code> and run it with <code>--mode native</code>. The browser’s <strong>Run</strong> button checks the same calculation in Tier 0. Use the shell command for native mode. The constant size <code>N</code> lets Offscript prove every array index inside bounds at compile time.</p>
+<pre data-label="kernel.ts" data-run><code>const N = 4;
 
 function dot(): number {
   const a = new Float64Array(N);
@@ -13,14 +13,13 @@ function dot(): number {
   }
   let sum = 0;
   for (let i = 0; i &lt; N; i++) {
-    sum += a[i] * b[i];
+    sum += (a[i] ?? 0) * (b[i] ?? 0);
   }
   return sum;
 }
 
 console.log(dot());</code></pre>
 <pre data-label="Shell"><code>offscript run --mode native kernel.ts</code></pre>
-<pre data-label="Output"><code>300</code></pre>
 
 <h2>Subset limits</h2>
 <p>Native mode requires static proof for every value and index, and rejects unsupported constructs at compile time. Supported features include typed function declarations, counted <code>for</code> loops, immutable object literals, typed classes, constant-length <code>Float64Array</code> buffers, <code>Math.sqrt</code>, and single-argument <code>console.log</code>.</p>

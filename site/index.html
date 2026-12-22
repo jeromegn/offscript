@@ -8,10 +8,14 @@
 <meta name="description" content="Run JavaScript, check TypeScript and serve HTTP with one executable. Offscript optimizes hot code in the background and can compile your app ahead of time.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 </script>
 <link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="playground.css">
 <style>
 /* ───────────── Sections & registration marks ───────────── */
 .sec{position:relative;border-top:1px solid var(--hair)}
@@ -108,104 +112,6 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .key h3{font:600 19px/1.2 var(--display);color:var(--ink)}
 .key p{flex:1 1 42ch}
 .key .cmd{flex:1 1 32ch;color:var(--ink)}
-
-/* ───────────── Playground (behaviour in playground.js) ───────────── */
-.pg{
-  --pg-rule:color-mix(in srgb,var(--ink) 18%,var(--cell));
-  --pg-bar:color-mix(in srgb,var(--cobalt) 7%,var(--cell));
-  --pg-paper:color-mix(in srgb,var(--cobalt) 2%,var(--cell));
-  --pg-pad:16px;
-  background:var(--cell);border-top:1px solid var(--hair)
-}
-[data-theme="dark"] .pg{--pg-paper:#10141c}
-.pg-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px 32px;padding:26px var(--pad) 22px}
-.pg-intro{flex:1 1 44ch;min-width:0}
-.pg-intro h3{font:600 22px/1.15 var(--display);letter-spacing:-.015em}
-.pg-intro p{font-size:14.5px;color:var(--ink-2);margin-top:8px;max-width:74ch}
-.pg-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.pg-pick{display:flex;align-items:center;gap:10px;min-width:0;margin-right:6px}
-.pg-pick select{appearance:none;-webkit-appearance:none;min-width:0;height:34px;margin:0;padding:0 30px 0 10px;border:1px solid var(--hair);border-radius:0;color:var(--ink);font:13.5px/1 var(--sans);cursor:pointer;
-  background-color:var(--cell);background-image:linear-gradient(45deg,transparent 50%,var(--ink-2) 50%),linear-gradient(135deg,var(--ink-2) 50%,transparent 50%);background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px;background-repeat:no-repeat}
-.pg-pick select:hover:not(:disabled){border-color:var(--ink)}
-.pg-btn{height:34px;min-width:70px;padding:0 14px;background:var(--cell);border:1px solid var(--ink);border-radius:0;font:500 12px/1 var(--mono);letter-spacing:.04em;text-transform:uppercase;cursor:pointer}
-.pg-btn:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 6%,var(--cell))}
-.pg-run{background:var(--ink);color:var(--canvas)}
-.pg-run:hover:not(:disabled){background:var(--cobalt);border-color:var(--cobalt);color:var(--on-cobalt)}
-.pg-btn:disabled,.pg-pick select:disabled{opacity:.4;cursor:default}
-.pg-panes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;margin:0 var(--pad);border:1px solid var(--pg-rule);background:var(--pg-rule)}
-.pg-pane{display:flex;flex-direction:column;min-width:0;background:var(--pg-paper)}
-.pg-ph{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:40px;padding:0 var(--pg-pad);border-bottom:1px solid var(--pg-rule);background:var(--pg-bar)}
-.pg-ph .label{display:flex;align-items:center;gap:9px;flex:none;color:var(--ink-2)}
-.pg-ph svg{width:16px;height:16px;fill:none;stroke:var(--cobalt);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
-/* Editor: a plain textarea until playground.js adds .live. Then .pg-edw
-   scrolls, .pg-hl (coloured copy of the source) sets the size and the
-   textarea lies over it with transparent text, so the two never drift. */
-.pg-edw{display:grid;flex:1 1 auto;height:305px;min-height:150px;min-width:0;overflow:hidden;resize:vertical}
-.pg-edw:focus-within{outline:2px solid var(--cobalt);outline-offset:-2px}
-.pg-edi{position:relative;display:grid;min-width:0;min-height:0}
-.pg-ed,.pg-hl,.pg-lines{margin:0;padding:14px var(--pg-pad);border:0;border-radius:0;color:var(--ink);font:13px/1.6 var(--mono);font-variant-ligatures:none;letter-spacing:0;tab-size:2;white-space:pre}
-.pg-ed{display:block;width:100%;height:100%;background:transparent;caret-color:var(--cobalt);overflow:auto;resize:none;outline:0}
-.pg-hl,.pg-lines{display:none;pointer-events:none;-webkit-user-select:none;user-select:none}
-.pg-edw.live{overflow:auto}
-.pg-edw.live .pg-edi{min-width:max-content;min-height:auto;grid-template-columns:auto 1fr}
-.pg-edw.live .pg-lines:not(:empty){display:block;grid-column:1;grid-row:1;text-align:right;min-width:5ch;padding-inline:10px;color:var(--ink-3);border-right:1px solid var(--pg-bar)}
-.pg-edw.live .pg-ed,.pg-edw.live .pg-hl{grid-column:2;grid-row:1}
-.pg-edw.live .pg-hl{display:block}
-.pg-edw.live .pg-ed{position:absolute;inset:0;overflow:hidden;color:transparent;-webkit-text-fill-color:transparent}
-.pg-edw.live .pg-ed::selection{background:color-mix(in srgb,var(--cobalt) 26%,transparent);color:transparent}
-@supports (-webkit-touch-callout:none){
-  /* iOS textareas keep 3px of inline padding of their own. */
-  .pg-edw.live .pg-hl{padding-left:calc(var(--pg-pad) + 3px);padding-right:calc(var(--pg-pad) + 3px)}
-}
-@media (forced-colors:active){
-  .pg-edw.live .pg-hl{visibility:hidden}
-  .pg-edw.live .pg-ed{color:FieldText;-webkit-text-fill-color:FieldText}
-  .pg-edw.live .pg-ed::selection{background:Highlight;color:HighlightText}
-}
-.pg-outb:focus-visible{outline-offset:-2px}
-.pg-hint{padding:7px var(--pg-pad) 8px;border-top:1px solid var(--pg-rule);background:var(--pg-bar);font:11.5px/1.4 var(--mono);color:var(--ink-3)}
-.pg-status{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:11.5px/1.3 var(--mono);color:var(--ink-2)}
-.pg-status::before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;background:var(--ink-3)}
-.pg[data-state="run"] .pg-status::before,.pg[data-state="ok"] .pg-status::before{background:var(--cobalt)}
-.pg[data-state="err"] .pg-status::before{background:var(--vermilion)}
-.pg-outb{display:flex;flex-direction:column;gap:10px;flex:1 1 0;min-height:130px;padding:14px var(--pg-pad);overflow:auto}
-.pg-msg{font-size:13.5px;line-height:1.5;color:var(--ink-2);max-width:62ch}
-.pg-msg p+p{margin-top:8px}
-.pg-msg b{font-weight:600;color:var(--ink)}
-.pg-msg .inl{background:var(--cell);white-space:normal;overflow-wrap:anywhere}
-.pg-out{font-size:13px;line-height:1.6;tab-size:2;white-space:pre-wrap;overflow-wrap:anywhere}
-.pg[data-state="err"] .pg-out{color:var(--str)}
-.pg-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 32px;padding:14px var(--pad) 16px;font-size:13px;color:var(--ink-2)}
-.pg-foot p{flex:1 1 38ch;max-width:60ch}
-.pg-cli{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
-.pg-cli .cmd{flex:1 1 auto;color:var(--ink)}
-@media (prefers-reduced-motion:no-preference){
-  .pg[data-state="run"] .pg-status::before{animation:pg-pulse 1s steps(2,jump-none) infinite}
-  @keyframes pg-pulse{to{opacity:.25}}
-}
-@media (max-width:800px){
-  .pg-panes{grid-template-columns:minmax(0,1fr)}
-  .pg-edw{height:264px}
-  .pg-outb{flex:none;min-height:120px;max-height:340px}
-}
-@media (max-width:640px){
-  .pg{--pg-pad:12px}
-  .pg-edw.live .pg-lines:not(:empty){display:none}
-  .pg-head{padding-top:22px;padding-bottom:18px}
-  .pg-bar{flex-basis:100%}
-  .pg-pick{flex:1 1 100%;margin-right:0}
-  .pg-pick select{flex:1 1 auto}
-  .pg-btn{flex:1 1 0}
-  .pg-cli{display:grid;grid-template-columns:minmax(0,1fr) auto;flex-basis:100%}
-  .pg-cli .cmd{grid-column:1/-1;grid-row:2;font-size:13px}
-}
-/* Touch: 44px targets, and 16px text so iOS does not zoom the page on focus. */
-@media (pointer:coarse){
-  .pg-btn,.pg-pick select{height:44px}
-  .pg-pick select,.pg-ed,.pg-hl,.pg-lines{font-size:16px}
-  .pg-ph{min-height:44px}
-  .pg-hint{display:none}
-}
 
 /* ───────────── Benchmarks ───────────── */
 .sw{width:10px;height:10px;flex:none;background:var(--neutral-1)}
@@ -418,7 +324,8 @@ h1 em{font-style:normal;color:var(--cobalt)}
       <a href="#why">Why Offscript</a>
       <a href="#use">Quickstart</a>
       <a href="#benchmarks">Benchmarks</a>
-      <a href="#rust">Rust SDK</a>
+      <a href="docs/rust/">Rust SDK</a>
+      <a href="playground/">Playground</a>
       <a href="docs/">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -602,6 +509,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
           <h3 id="pg-title">Try Offscript in your browser</h3>
           <p>Edit a sample and press Run. Offscript checks your TypeScript and runs it in the Tier 0 interpreter, right in this tab. Your code stays on your device.</p>
         </div>
+        <!-- Shared playground controls -->
         <div class="pg-bar">
           <label class="pg-pick"><span class="label">Sample</span>
             <select id="pg-sample" autocomplete="off" disabled></select>
@@ -633,15 +541,17 @@ h1 em{font-style:normal;color:var(--cobalt)}
             <p class="pg-msg" id="pg-msg" hidden></p>
             <div class="pg-msg" id="pg-file" hidden>
               <p><b>This page is open as a file.</b> Browsers block the playground's worker and WebAssembly downloads on <code class="inl">file://</code> pages, so Run is off.</p>
-              <p>From the site folder, run <code class="inl">python3 -m http.server --bind 127.0.0.1</code> and open <code class="inl">http://127.0.0.1:8000/#playground</code>. You can also try the CLI below.</p>
+              <p>From the site folder, run <code class="inl">python3 -m http.server --bind 127.0.0.1</code> and open <code class="inl">http://127.0.0.1:8000/playground/</code>.</p>
             </div>
             <noscript><p class="pg-msg">The playground needs JavaScript turned on in this browser.</p></noscript>
             <pre class="pg-out" id="pg-out" hidden></pre>
           </div>
+          <div class="run-times" id="pg-times" hidden></div>
         </div>
       </div>
+      <!-- End playground controls -->
       <div class="pg-foot">
-        <p>Single scripts only. No imports, file or network access. Each run stops after 30 seconds or 64 KiB of output.</p>
+        <p>For multiple files, Node.js APIs, npm packages and HTTP requests, <a id="pg-expand" class="text-link" href="playground/">open the full playground ↗</a>.</p>
         <div class="pg-cli">
           <span class="label">Or use the CLI</span>
           <code class="cmd" id="cmd-eval">offscript --lang ts -e 'const n: number = 6 * 7; console.log(n)'</code>
@@ -650,6 +560,14 @@ h1 em{font-style:normal;color:var(--cobalt)}
       </div>
     </section>
     <script src="highlight.js" defer></script>
+    <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      for (const el of document.querySelectorAll('.cmd, .code .sh, .modes-cmd')) {
+        highlightSource(el, el.textContent, '', 'Shell');
+      }
+    });
+    </script>
+    <script src="runner.js" defer></script>
     <script src="playground.js" defer></script>
     <div class="grid ways">
 
@@ -968,7 +886,7 @@ Hello, Offscript!</pre>
       <span>JavaScript &amp; TypeScript on WebAssembly GC.</span>
     </div>
     <nav class="foot-nav" aria-label="Footer">
-      <a href="#playground">Playground</a>
+      <a href="playground/">Playground</a>
       <a href="#install">Install</a>
       <a href="#use">Quickstart</a>
       <a href="docs/">Docs</a>

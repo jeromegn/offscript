@@ -24,7 +24,7 @@ export OFFSCRIPT_AGENT_BUILD_MEMORY_MAX=26G
 export OFFSCRIPT_BUILD_REVISION="$(git rev-parse HEAD)"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
 target=x86_64-unknown-linux-musl
-rustup target add --toolchain 1.99.0 "$target"
+rustup target add --toolchain 1.100.0 "$target"
 scripts/agent-cargo.sh fetch --locked
 ```
 

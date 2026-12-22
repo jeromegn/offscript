@@ -289,7 +289,7 @@ def aggregate(manifest_dir, shard_dirs, provenance_path, binary_path, source_rev
         raise ValueError('build artifact hash mismatch')
     if provenance.get('profile') != 'test262':
         raise ValueError('binary was not built with the dedicated test262 profile')
-    if provenance.get('rust_toolchain') != '1.99.0':
+    if provenance.get('rust_toolchain') != '1.100.0':
         raise ValueError('binary was not built with the pinned Rust toolchain')
     manifest_settings = manifest_report['settings']
     inventory_hash = recorded_snapshot_hash(manifest_report, manifest_dir, 'inventory.jsonl')

@@ -2,9 +2,9 @@
 
 <h2>Route paths, queries, and methods</h2>
 
-<p>Save this router as <code>server.ts</code>. Each matched route validates the method and includes an <code>Allow</code> header on <code>405</code> replies.</p>
+<p>Save this router as <code>server.ts</code>. Each matched route validates the method and includes an <code>Allow</code> header on <code>405</code> replies. Try <code>GET /greet?name=Ada</code> here, then choose <strong>Edit</strong> to test another method or path.</p>
 
-<pre data-label="server.ts"><code>export default {
+<pre data-label="server.ts" data-run="http" data-path="/greet?name=Ada"><code>export default {
   fetch(request: Request): Response {
     const url = new URL(request.url);
 
@@ -43,18 +43,7 @@
 curl -i -X POST http://127.0.0.1:8000/greet
 curl -i http://127.0.0.1:8000/missing</code></pre>
 
-<pre data-label="Output"><code>Hello, Ada
-HTTP/1.1 405 Method Not Allowed
-allow: GET
-content-type: text/plain;charset=UTF-8
-content-length: 19
-
-Method not allowed
-HTTP/1.1 404 Not Found
-content-type: text/plain;charset=UTF-8
-content-length: 10
-
-Not found</code></pre>
+<p>The first request greets Ada. The second returns <code>405</code> with <code>Allow: GET</code>. The third returns <code>404</code>.</p>
 
 <h2>Match the path without the query</h2>
 

@@ -3,9 +3,9 @@ use anyhow::{Context, Result};
 use offscript::JavascriptOptions;
 
 fn main() -> Result<()> {
-    let output = std::env::args_os()
-        .nth(1)
-        .context("expected a destination Wasm file")?;
+    let mut args = std::env::args_os().skip(1);
+    let output = args.next().context("expected a destination Wasm file")?;
+    let project = args.next();
     offscript::set_wat_text(false);
     offscript::target::on_compiler_thread("playground-runtime", |_| {
         let options = JavascriptOptions {
@@ -25,6 +25,27 @@ fn main() -> Result<()> {
             ..Default::default()
         };
         std::fs::write(output, offscript::units::standalone::interpreter(options)?)?;
+        if let Some(path) = project {
+            // Projects use the real Web API objects for scripts and virtual HTTP calls.
+            // No outbound fetch handler or host network is linked.
+            let options = JavascriptOptions {
+                web_fetch: Some(true),
+                web_headers: Some(true),
+                web_blob: Some(true),
+                web_form_data: Some(true),
+                web_streams: true,
+                web_url: true,
+                web_url_pattern: true,
+                web_crypto: true,
+                web_timers: Some(true),
+                web_compression: Some(true),
+                ..options
+            };
+            std::fs::write(
+                path,
+                offscript::units::standalone::project_interpreter(options)?,
+            )?;
+        }
         Ok(())
     })
 }

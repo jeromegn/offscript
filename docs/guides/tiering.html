@@ -37,9 +37,9 @@
 
 <h2>Inspecting promotion locally</h2>
 
-<p>Set <code>OFFSCRIPT_TIER_STATS=1</code> to print promotion events to stderr. Save <code>server.ts</code> and send requests.</p>
+<p>Try the handler here in Tier 0. To observe promotion, save <code>server.ts</code> and run it locally with <code>OFFSCRIPT_TIER_STATS=1</code> to print events to stderr.</p>
 
-<pre data-label="server.ts"><code>function score(n: number): number {
+<pre data-label="server.ts" data-run="http"><code>function score(n: number): number {
   let total = 0;
   for (let i = 0; i &lt; n; i++) total += i;
   return total;

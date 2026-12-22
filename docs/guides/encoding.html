@@ -4,7 +4,7 @@
 
 <p>Save this <a href="../modules/">ES module</a> as <code>codec.mjs</code>. It encodes UTF-8 text into a <code>Uint8Array</code>, writes into a fixed buffer with <code>encodeInto</code>, runs a <code>gzip</code> roundtrip through <code>CompressionStream</code> and <code>DecompressionStream</code>, and checks Base64 helpers.</p>
 
-<pre data-label="codec.mjs"><code>const encoder = new TextEncoder();
+<pre data-label="codec.mjs" data-run="script"><code>const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 const message = "Offscript bytes: caf\u00e9";
@@ -25,15 +25,11 @@ console.log("base64", btoa("hello"), atob("aGVsbG8="));</code></pre>
 
 <pre data-label="Shell"><code>offscript codec.mjs</code></pre>
 
-<pre data-label="Output"><code>bytes 22 42 9
-roundtrip true Offscript bytes: café
-base64 aGVsbG8= hello</code></pre>
-
 <h2>Character sets and Base64</h2>
 
 <ul>
   <li><code>TextDecoder</code> supports UTF-8 and UTF-16LE natively. Legacy encodings throw a <code>RangeError</code> unless a host supplies a fallback decoder.</li>
   <li><code>btoa</code> and <code>atob</code> accept single-byte Latin-1 strings. Encode multi-byte text to UTF-8 bytes first, or use <code>Buffer</code> under <a href="../node/"><code>--node</code></a>.</li>
-  <li><code>CompressionStream</code> and <code>DecompressionStream</code> are available in <a href="../run/"><code>offscript run</code></a> and <code>offscript run --node</code>. HTTP handlers in <a href="../serve/"><code>offscript serve</code></a> omit them.</li>
+  <li>The playground supports <code>gzip</code>, <code>deflate</code>, and <code>deflate-raw</code>. For Brotli, use <a href="../run/"><code>offscript run</code></a> or <code>offscript run --node</code>. HTTP handlers in <a href="../serve/"><code>offscript serve</code></a> omit compression streams.</li>
   <li>Plain <code>.ts</code> files run without <code>--node</code> declare ES2024 types only, so use <code>.mjs</code> for standalone codec scripts. See <a href="../web-apis/">Web APIs</a> for context details.</li>
 </ul>

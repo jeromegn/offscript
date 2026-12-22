@@ -8,12 +8,15 @@
 <meta name="description" content="Offscript includes native TextEncoder, TextDecoder, atob, btoa, CompressionStream, and DecompressionStream in its script runtime. Compression runs in pure Rust and supports gzip, deflate, deflate-raw, and brotli.">
 <link rel="canonical" href="https://offscript.run/docs/encoding/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<script>
-/* Daylight is the default; a saved choice (this browser only) wins. */
-try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')document.documentElement.setAttribute('data-theme',t)}catch(e){}
-</script>
 <link rel="stylesheet" href="../../base.css">
-<link rel="stylesheet" href="../docs.css">
+<link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
+<script>
+// Apply the saved override or the system preference before the first paint.
+let theme;
+try { theme = localStorage.getItem('offscript-theme'); } catch {}
+document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
+  ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+</script>
 </head>
 <body>
 <a class="skip" href="#guide">Skip to content</a>
@@ -25,7 +28,8 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       <a href="../../#why">Why Offscript</a>
       <a href="../../#use">Quickstart</a>
       <a href="../../#benchmarks">Benchmarks</a>
-      <a href="../../#rust">Rust SDK</a>
+      <a href="../../docs/rust/">Rust SDK</a>
+      <a href="../../playground/">Playground</a>
       <a href="../" aria-current="location">Docs</a>
       <a class="ext" href="https://github.com/jeromegn/offscript">GitHub</a>
     </nav>
@@ -71,7 +75,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
       </nav>
     </details>
   </aside>
-  <article class="guide" id="guide" tabindex="-1">
+  <article class="guide" id="guide" data-guide="encoding" tabindex="-1">
     <header>
       <p class="crumb label"><a href="../">Docs</a> / <a href="../#web-apis">Web APIs</a></p>
       <h1>Encode and compress data</h1>
@@ -83,7 +87,7 @@ try{var t=localStorage.getItem('offscript-theme');if(t==='dark'||t==='light')doc
 
 <p>Save this <a href="../modules/">ES module</a> as <code>codec.mjs</code>. It encodes UTF-8 text into a <code>Uint8Array</code>, writes into a fixed buffer with <code>encodeInto</code>, runs a <code>gzip</code> roundtrip through <code>CompressionStream</code> and <code>DecompressionStream</code>, and checks Base64 helpers.</p>
 
-<pre data-label="codec.mjs"><code>const encoder = new TextEncoder();
+<pre data-label="codec.mjs" data-run="script"><code>const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 const message = "Offscript bytes: caf\u00e9";
@@ -104,16 +108,12 @@ console.log("base64", btoa("hello"), atob("aGVsbG8="));</code></pre>
 
 <pre data-label="Shell"><code>offscript codec.mjs</code></pre>
 
-<pre data-label="Output"><code>bytes 22 42 9
-roundtrip true Offscript bytes: café
-base64 aGVsbG8= hello</code></pre>
-
 <h2 id="character-sets-and-base64">Character sets and Base64<a class="hash" href="#character-sets-and-base64" aria-label="Link to Character sets and Base64">#</a></h2>
 
 <ul>
   <li><code>TextDecoder</code> supports UTF-8 and UTF-16LE natively. Legacy encodings throw a <code>RangeError</code> unless a host supplies a fallback decoder.</li>
   <li><code>btoa</code> and <code>atob</code> accept single-byte Latin-1 strings. Encode multi-byte text to UTF-8 bytes first, or use <code>Buffer</code> under <a href="../node/"><code>--node</code></a>.</li>
-  <li><code>CompressionStream</code> and <code>DecompressionStream</code> are available in <a href="../run/"><code>offscript run</code></a> and <code>offscript run --node</code>. HTTP handlers in <a href="../serve/"><code>offscript serve</code></a> omit them.</li>
+  <li>The playground supports <code>gzip</code>, <code>deflate</code>, and <code>deflate-raw</code>. For Brotli, use <a href="../run/"><code>offscript run</code></a> or <code>offscript run --node</code>. HTTP handlers in <a href="../serve/"><code>offscript serve</code></a> omit compression streams.</li>
   <li>Plain <code>.ts</code> files run without <code>--node</code> declare ES2024 types only, so use <code>.mjs</code> for standalone codec scripts. See <a href="../web-apis/">Web APIs</a> for context details.</li>
 </ul>
     </div>
@@ -125,12 +125,41 @@ base64 aGVsbG8= hello</code></pre>
   </nav>
 </div>
 </main>
+<script>
+// Set the layout before waiting for the search index and highlighter.
+(() => {
+  document.querySelector('.search').hidden = false;
+  const browse = document.querySelector('.browse');
+  if (!browse) return;
+  const narrow = matchMedia('(max-width: 850px)');
+  const key = 'offscript-docs-scroll';
+
+  function layout() {
+    browse.open = !narrow.matches;
+    if (!browse.open) return;
+    try { browse.scrollTop = Number(sessionStorage.getItem(key)); } catch {}
+
+    // Keep visible links in place. Reveal an offscreen guide without scrolling the article.
+    const item = browse.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const box = browse.getBoundingClientRect();
+    if (item.bottom <= box.top || item.top >= box.bottom) {
+      browse.scrollTop += item.top - box.top - (box.height - item.height) / 2;
+    }
+  }
+  layout();
+  narrow.addEventListener('change', layout);
+  window.addEventListener('pagehide', () => {
+    if (narrow.matches) return;
+    try { sessionStorage.setItem(key, browse.scrollTop); } catch {}
+  });
+})();
+</script>
 <footer class="frame foot">
   <div class="foot-in">
     <a class="brand" href="../../" aria-label="Offscript home"><img src="../../wordmark.svg" alt=""></a>
     <nav class="foot-nav" aria-label="Footer">
       <a href="../../">Home</a>
-      <a href="../../#playground">Playground</a>
+      <a href="../../playground/">Playground</a>
       <a href="../../#benchmarks">Benchmarks</a>
       <a href="https://github.com/jeromegn/offscript">GitHub</a>
       <a href="https://github.com/jeromegn/offscript/releases">Releases</a>
@@ -141,8 +170,9 @@ base64 aGVsbG8= hello</code></pre>
 
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
+<script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../docs.js"></script>
+<script src="../../docs/docs.js?v=6339a45bf6db"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

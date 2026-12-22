@@ -1,0 +1,189 @@
+/* ───────────── Playground (behaviour in playground.js) ───────────── */
+.pg{
+  --pg-rule:color-mix(in srgb,var(--ink) 18%,var(--cell));
+  --pg-bar:color-mix(in srgb,var(--cobalt) 7%,var(--cell));
+  --pg-paper:color-mix(in srgb,var(--cobalt) 2%,var(--cell));
+  --pg-pad:16px;
+  background:var(--cell);border-top:1px solid var(--hair)
+}
+[data-theme="dark"] .pg{--pg-paper:#10141c}
+.pg-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px 32px;padding:26px var(--pad) 22px}
+.pg-intro{flex:1 1 44ch;min-width:0}
+.pg-intro h3{font:600 22px/1.15 var(--display);letter-spacing:-.015em}
+.pg-intro p{font-size:14.5px;color:var(--ink-2);margin-top:8px;max-width:74ch}
+.pg-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pg-pick{display:flex;align-items:center;gap:10px;min-width:0;margin-right:6px}
+.pg-pick select{appearance:none;-webkit-appearance:none;min-width:0;height:34px;margin:0;padding:0 30px 0 10px;border:1px solid var(--hair);border-radius:0;color:var(--ink);font:13.5px/1 var(--sans);cursor:pointer;
+  background-color:var(--cell);background-image:linear-gradient(45deg,transparent 50%,var(--ink-2) 50%),linear-gradient(135deg,var(--ink-2) 50%,transparent 50%);background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+.pg-pick select:hover:not(:disabled){border-color:var(--ink)}
+.pg-btn{height:34px;min-width:70px;padding:0 14px;background:var(--cell);border:1px solid var(--ink);border-radius:0;font:500 12px/1 var(--mono);letter-spacing:.04em;text-transform:uppercase;cursor:pointer}
+.pg-btn:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 6%,var(--cell))}
+.pg-run{background:var(--ink);color:var(--canvas)}
+.pg-run:hover:not(:disabled){background:var(--cobalt);border-color:var(--cobalt);color:var(--on-cobalt)}
+.pg-btn:disabled,.pg-pick select:disabled{opacity:.4;cursor:default}
+.pg-panes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;margin:0 var(--pad);border:1px solid var(--pg-rule);background:var(--pg-rule)}
+.pg-pane{display:flex;flex-direction:column;min-width:0;background:var(--pg-paper)}
+.pg-ph{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:40px;padding:0 var(--pg-pad);border-bottom:1px solid var(--pg-rule);background:var(--pg-bar)}
+.pg-ph .label{display:flex;align-items:center;gap:9px;flex:none;color:var(--ink-2)}
+.pg-ph svg{width:16px;height:16px;fill:none;stroke:var(--cobalt);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+/* Editor: a plain textarea until playground.js adds .live. Then .pg-edw
+   scrolls, .pg-hl (coloured copy of the source) sets the size and the
+   textarea lies over it with transparent text, so the two never drift. */
+.pg-edw{display:grid;flex:1 1 auto;height:305px;min-height:150px;min-width:0;overflow:hidden;resize:vertical}
+.pg-edw:focus-within{outline:2px solid var(--cobalt);outline-offset:-2px}
+.pg-edi{position:relative;display:grid;min-width:0;min-height:0}
+.pg-ed,.pg-hl,.pg-lines{margin:0;padding:14px var(--pg-pad);border:0;border-radius:0;color:var(--ink);font:13px/1.6 var(--mono);font-variant-ligatures:none;letter-spacing:0;tab-size:2;white-space:pre}
+.pg-ed{display:block;width:100%;height:100%;background:transparent;caret-color:var(--cobalt);overflow:auto;resize:none;outline:0}
+.pg-hl,.pg-lines{display:none;pointer-events:none;-webkit-user-select:none;user-select:none}
+.pg-edw.live{overflow:auto}
+.pg-edw.live .pg-edi{min-width:max-content;min-height:auto;grid-template-columns:auto 1fr}
+.pg-edw.live .pg-lines:not(:empty){display:block;grid-column:1;grid-row:1;text-align:right;min-width:5ch;padding-inline:10px;color:var(--ink-3);border-right:1px solid var(--pg-bar)}
+.pg-edw.live .pg-ed,.pg-edw.live .pg-hl{grid-column:2;grid-row:1}
+.pg-edw.live .pg-hl{display:block}
+.pg-edw.live .pg-ed{position:absolute;inset:0;overflow:hidden;color:transparent;-webkit-text-fill-color:transparent}
+.pg-edw.live .pg-ed::selection{background:color-mix(in srgb,var(--cobalt) 26%,transparent);color:transparent}
+@supports (-webkit-touch-callout:none){
+  /* iOS textareas keep 3px of inline padding of their own. */
+  .pg-edw.live .pg-hl{padding-left:calc(var(--pg-pad) + 3px);padding-right:calc(var(--pg-pad) + 3px)}
+}
+@media (forced-colors:active){
+  .pg-edw.live .pg-hl{visibility:hidden}
+  .pg-edw.live .pg-ed{color:FieldText;-webkit-text-fill-color:FieldText}
+  .pg-edw.live .pg-ed::selection{background:Highlight;color:HighlightText}
+}
+.pg-outb:focus-visible{outline-offset:-2px}
+.pg-hint{padding:7px var(--pg-pad) 8px;border-top:1px solid var(--pg-rule);background:var(--pg-bar);font:11.5px/1.4 var(--mono);color:var(--ink-3)}
+.pg-status{min-width:0;text-align:right;font:11.5px/1.3 var(--mono);color:var(--ink-2)}
+.pg-status::before{content:"";display:inline-block;width:7px;height:7px;margin-right:8px;background:var(--ink-3)}
+.pg[data-state="run"] .pg-status::before,.pg[data-state="ok"] .pg-status::before{background:var(--cobalt)}
+.pg[data-state="err"] .pg-status::before{background:var(--vermilion)}
+.pg-outb{display:flex;flex-direction:column;gap:10px;flex:1 1 0;min-height:130px;padding:14px var(--pg-pad);overflow:auto}
+.pg-msg{font-size:13.5px;line-height:1.5;color:var(--ink-2);max-width:62ch}
+.pg-msg p+p{margin-top:8px}
+.pg-msg b{font-weight:600;color:var(--ink)}
+.pg-msg .inl{background:var(--cell);white-space:normal;overflow-wrap:anywhere}
+.pg-out{font-size:13px;line-height:1.6;tab-size:2;white-space:pre-wrap;overflow-wrap:anywhere}
+.pg[data-state="err"] .pg-out{color:var(--str)}
+.pg-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 32px;padding:14px var(--pad) 16px;font-size:13px;color:var(--ink-2)}
+.pg-foot p{flex:1 1 38ch;max-width:60ch}
+.pg-cli{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
+.pg-cli .cmd{flex:1 1 auto;color:var(--ink)}
+@media (prefers-reduced-motion:no-preference){
+  .pg[data-state="run"] .pg-status::before{animation:pg-pulse 1s steps(2,jump-none) infinite}
+  @keyframes pg-pulse{to{opacity:.25}}
+}
+@media (max-width:800px){
+  .pg-panes{grid-template-columns:minmax(0,1fr)}
+  .pg-edw{height:264px}
+  .pg-outb{flex:none;min-height:120px;max-height:340px}
+}
+@media (max-width:640px){
+  .pg{--pg-pad:12px}
+  .pg-edw.live .pg-lines:not(:empty){display:none}
+  .pg-head{padding-top:22px;padding-bottom:18px}
+  .pg-bar{flex-basis:100%}
+  .pg-pick{flex:1 1 100%;margin-right:0}
+  .pg-pick select{flex:1 1 auto}
+  .pg-btn{flex:1 1 0}
+  .pg-cli{display:grid;grid-template-columns:minmax(0,1fr) auto;flex-basis:100%}
+  .pg-cli .cmd{grid-column:1/-1;grid-row:2;font-size:13px}
+}
+/* Touch: 44px targets, and 16px text so iOS does not zoom the page on focus. */
+@media (pointer:coarse){
+  .pg-btn,.pg-pick select{height:44px}
+  .pg-pick select,.pg-ed,.pg-hl,.pg-lines{font-size:16px}
+  .pg-ph{min-height:44px}
+  .pg-hint{display:none}
+}
+
+.pg[data-full]{border-top:0;min-height:calc(100dvh - 61px);display:flex;flex-direction:column}
+.pg[data-full] .pg-head{align-items:center;padding-block:30px}
+.pg[data-full] h1{font:600 clamp(32px,3vw,44px)/1.1 var(--display);letter-spacing:-.03em}
+.pg[data-full] .pg-intro p{max-width:55ch}
+.pg[data-full] .pg-ed,.pg[data-full] .pg-hl,.pg[data-full] .pg-lines,.pg[data-full] .pg-out{font-size:14px}
+.pg[data-full] .pg-foot p{max-width:76ch}
+.pg[data-full] .pg-foot{padding-block:20px}
+.pg[data-full] .pg-foot a{white-space:nowrap}
+.pg .run-times{background:var(--pg-bar);align-items:baseline;justify-content:space-between}
+@media(min-width:801px){
+  .pg[data-full] .pg-panes{flex:auto;grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+  .pg[data-full] .pg-edw{height:max(384px,100dvh - 410px)}
+  .pg[data-full] .pg-outb{min-height:200px}
+}
+@media(max-width:800px){
+  .pg[data-full] .pg-edw{height:clamp(224px,100svh - 566px,440px)}
+  .pg[data-full] .pg-head{padding-block:20px}
+  .pg[data-full] .pg-ed,.pg[data-full] .pg-hl,.pg[data-full] .pg-lines{font-size:16px}
+}
+
+/* Full playground project settings. The editor and request panes share one
+   toolbar and a baseline. Each pane can scroll long lines independently. */
+.pg-project [hidden],.pg-project[hidden]{display:none!important}
+.pg-project{min-width:0;color:var(--ink-2);font-size:13px}
+.pg-project :is(input,textarea,select){margin:0;min-width:0;padding:6px 9px;border:1px solid var(--pg-rule);border-radius:0;background-color:var(--cell);color:var(--ink);font:13px/1.5 var(--mono)}
+.pg-project .pg-pick{margin:0;min-width:0}
+.pg-project .pg-pick select{max-width:100%;padding-right:28px;font-family:var(--mono)}
+.pg-project textarea{display:block;width:100%;resize:vertical;margin:6px 0}
+.pg-project input{flex:1}
+.pg-project button{border:0;background:none;color:var(--cobalt);font:500 13px/1.2 var(--sans);padding:6px;cursor:pointer;white-space:nowrap}
+.pg-project :is(button,summary){min-height:32px}
+.pg-project :is(button,summary):hover:not(:disabled){text-decoration:underline;text-underline-offset:.18em}
+.pg-project :disabled{cursor:default;opacity:.55}
+.pg-project summary{cursor:pointer;padding-block:6px;color:var(--ink-2);overflow-wrap:anywhere}
+.pg-project pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.pg-project details label{display:block;margin:7px 0}
+.pg-project details pre{margin-bottom:10px}
+#pg-tools{margin:0 var(--pad);padding:10px var(--pg-pad);border:1px solid var(--pg-rule);border-bottom:0}
+.pg-tool-row,.pg-filebar,.pg-panels,.pg-send,#pg-add{display:flex;align-items:center;gap:8px}
+.pg-tool-row{flex-wrap:wrap;gap:8px 24px}
+.pg-tool-row .pg-pick{max-width:100%}
+#pg-entry,#pg-upstream{max-width:min(38vw,34ch)}
+.pg-panels{margin-left:auto;flex-wrap:wrap}
+.pg-panels button{color:var(--ink-2);font-weight:500}
+.pg-panels button::after{content:'+';font:16px/1 var(--mono);color:var(--cobalt);margin-left:9px}
+.pg-panels button[aria-expanded="true"]{color:var(--cobalt)}
+.pg-panels button[aria-expanded="true"]::after{content:'−'}
+.pg-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px;border-top:1px solid var(--hair);margin-top:10px;padding-block:10px 6px}
+#pg-lock{max-height:10em;overflow:auto;margin-top:6px}
+.pg-filebar{width:100%;min-height:40px}
+.pg-filebar svg{flex:none}
+.pg-filebar .pg-pick{max-width:100%}
+#pg-file-count{margin-right:auto;color:var(--ink-3);white-space:nowrap;font-size:12px}
+#pg-files{min-width:0;padding-left:0;padding-right:26px;background-color:transparent;border-color:transparent;font-weight:600}
+#pg-files:has(option:only-child){background-image:none;opacity:1}
+#pg-files:hover:not(:disabled){border-bottom-color:var(--cobalt)}
+#pg-remove{color:var(--ink-2)}
+#pg-add,#pg-request{padding:10px var(--pg-pad);border-bottom:1px solid var(--pg-rule)}
+#pg-add{background:var(--cell)}
+#pg-cancel{color:var(--ink-2)}
+#pg-request{padding-bottom:4px}
+#pg-request-details{margin-top:3px}
+#pg-send{background:var(--cobalt);color:var(--on-cobalt);height:34px;padding:0 12px}
+#pg-http-status{font:600 14px/1.5 var(--mono);color:var(--ink)}
+#pg-http-body{color:var(--ink);margin-top:6px}
+#pg-changes{border-top:1px solid var(--hair);padding-top:4px}
+#pg-changes summary{font-family:var(--mono)}
+@media(max-width:800px){
+  .pg-tool-row{gap:6px 14px}
+  .pg-fields{grid-template-columns:minmax(0,1fr)}
+  #pg-entry{max-width:36vw}
+  .pg-panels:has(#pg-args:not([hidden])){margin-left:0}
+}
+@media(max-width:640px){
+  .pg-project .pg-pick{flex:0 1 auto}
+  .pg-tool-row{display:grid;grid-template-columns:auto minmax(0,1fr)}
+  .pg-tool-row .pg-pick{gap:6px}
+  .pg-filebar{gap:4px}
+  .pg-filebar .pg-pick{gap:6px}
+  #pg-file-count{font-size:0}
+  .pg-tool-row:has(.pg-start:not([hidden])) .pg-pick:first-child .label{position:absolute;clip-path:inset(50%)}
+  #pg-entry{min-width:0;flex:auto}
+  .pg-panels{margin-left:0;justify-self:end}
+  .pg-upstream,.pg-start:not([hidden]) ~ .pg-panels,.pg-panels:has(#pg-args:not([hidden])){grid-column:1/-1;justify-self:start}
+  #pg-upstream{max-width:55vw}
+}
+@media(pointer:coarse){
+  .pg-project :is(input,textarea),.pg-project .pg-pick select{font-size:16px}
+  .pg-project :is(button,summary),#pg-send{min-height:44px}
+  .pg-project summary{padding-block:11px}
+}
