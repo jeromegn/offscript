@@ -9,6 +9,13 @@ __pycache__/
 .claude/
 .ephyra/
 
+# Local credentials and per-machine configuration
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
 # Editors and OS
 .DS_Store
 *.swp

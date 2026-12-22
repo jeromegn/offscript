@@ -85,7 +85,9 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 
 <h2 id="cache-location-and-layout">Cache location and layout<a class="hash" href="#cache-location-and-layout" aria-label="Link to Cache location and layout">#</a></h2>
 
-<p>The CLI selects its cache root from <code>OFFSCRIPT_CACHE_DIR</code> (an absolute path), then <code>$XDG_CACHE_HOME/offscript</code>, and finally <code>~/.cache/offscript</code>. Release binaries also embed native runtimes inside the executable.</p>
+<p>Linux defaults to <code>~/.cache/offscript</code> and macOS to <code>~/Library/Caches/offscript</code>. On either platform, an absolute <code>XDG_CACHE_HOME</code> selects <code>$XDG_CACHE_HOME/offscript</code>. Empty or relative XDG paths fall back to the platform default.</p>
+
+<p>Set <code>OFFSCRIPT_CACHE_DIR</code> to an absolute path to override both settings. An empty or relative override disables the default disk cache. Release binaries also embed native runtimes inside the executable.</p>
 
 <div class="table"><table>
   <thead>
@@ -132,7 +134,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
   time offscript run app.ts
 )</code></pre>
 
-<p>The first run populates the cache, and the second reuses matching units. At exit, <code>run</code> waits up to 50 ms (<code>OFFSCRIPT_TIER_SETTLE_MS</code>) so in-flight compiles can finish writing. Changing <code>--gc-heap-mib</code> or <code>--fuel</code> changes the engine hash, and relative <code>OFFSCRIPT_CACHE_DIR</code> paths are ignored.</p>
+<p>The first run populates the cache, and the second reuses matching units. At exit, <code>run</code> waits up to 50 ms (<code>OFFSCRIPT_TIER_SETTLE_MS</code>) so in-flight compiles can finish writing. Changing <code>--gc-heap-mib</code> or <code>--fuel</code> changes the engine hash.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../linking/" rel="prev"><span class="label">← Previous</span><strong>Choose a linking mode</strong></a><a href="../metrics/" rel="next"><span class="label">Next →</span><strong>Inspect server metrics</strong></a></nav>
   </article>

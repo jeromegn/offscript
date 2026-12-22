@@ -523,9 +523,8 @@ pub trait Host: 'static {
     fn share_tier_up_history(&self) -> bool { true }
     /// Whether module units are cached (units::module_cache): compiled
     /// native code and link records derived from fetched module source,
-    /// written to Offscript's private cache directory
-    /// (`$OFFSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/offscript` or
-    /// `~/.cache/offscript`, its `runtimes` directory) and kept in a
+    /// written to the private `runtimes` directory below the platform cache
+    /// root (overridable with `OFFSCRIPT_CACHE_DIR`) and kept in a
     /// process-wide reuse list, keyed by the module's text and the compiler
     /// configuration. Answer false for private browsing or wherever the host
     /// must control what reaches disk: module units are then compiled for

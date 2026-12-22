@@ -93,6 +93,19 @@ compgen -G "$OFFSCRIPT_CACHE_DIR/runtimes/runtime-embedded-index-*.json" >/dev/n
     echo 'Packaged CLI failed to load an embedded runtime index' >&2
     exit 1
 }
+# Check the platform default and XDG override independently of the test cache.
+(
+    unset OFFSCRIPT_CACHE_DIR XDG_CACHE_HOME OFFSCRIPT_TEST262_CACHE_DIR
+    case $(uname -s) in
+        Darwin) default="$HOME/Library/Caches/offscript" ;;
+        Linux) default="$HOME/.cache/offscript" ;;
+    esac
+    [[ $("$bin" run weak.js) == 42 ]]
+    compgen -G "$default/runtimes/runtime-embedded-index-*.json" >/dev/null
+    export XDG_CACHE_HOME="$HOME/custom cache"
+    [[ $("$bin" run weak.js) == 42 ]]
+    compgen -G "$XDG_CACHE_HOME/offscript/runtimes/runtime-embedded-index-*.json" >/dev/null
+)
 echo 'function add(a: number, b: number): number { return a + b; } console.log(add(40, 2));' > hello.ts
 [[ $("$bin" hello.ts) == 42 ]]
 echo 'console.log(process.argv.slice(2).join(","));' > args.js

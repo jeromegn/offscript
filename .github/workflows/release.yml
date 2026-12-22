@@ -49,6 +49,7 @@ jobs:
               exit 1
             fi
           fi
+          echo "label=$version" >> "$GITHUB_OUTPUT"
           echo "name=offscript-$version-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
           sh scripts/test-install.sh
       - name: Install pinned Rust toolchain
@@ -72,29 +73,13 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: ./scripts/build-release.sh
-      - name: Package
+      - name: Package, install, upgrade and test the native CLI
         shell: bash
         env:
-          NAME: ${{ steps.package.outputs.name }}
-        run: |
-          set -euo pipefail
-          mkdir -p "dist/$NAME"
-          install -m 0755 target/release/offscript "dist/$NAME/offscript"
-          cp README.md LICENSE-MIT LICENSE-APACHE LICENSE-musl NOTICE "dist/$NAME/"
-          cp scripts/install.sh dist/
-          cd dist
-          tar -czf "$NAME.tar.gz" "$NAME"
-          if command -v sha256sum >/dev/null; then
-            sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
-          else
-            shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
-          fi
-          cat "$NAME.tar.gz.sha256"
-      - name: Install, upgrade and test the archived CLI on the native runner
-        shell: bash
-        env:
+          OFFSCRIPT_DIST_DIR: dist
           OFFSCRIPT_TEST_CONTAINERS: ${{ runner.os == 'Linux' && '1' || '0' }}
-        run: ./scripts/test-release.sh "dist/${{ steps.package.outputs.name }}.tar.gz"
+          LABEL: ${{ steps.package.outputs.label }}
+        run: ./scripts/package-release.sh "$LABEL"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.name }}
@@ -141,4 +126,14 @@ jobs:
           done
           prerelease=()
           if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
-          gh release create "$TAG" dist/* --title "Offscript $TAG" --generate-notes --verify-tag "${prerelease[@]}"
+          if [[ $(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha) != "$GITHUB_SHA" ]]; then
+            echo "Could not confirm that $TAG still points to $GITHUB_SHA" >&2
+            exit 1
+          fi
+          printf -v sdk '%s\n' '## Rust SDK' '' \
+            'Add this line under `[dependencies]` in `Cargo.toml`.' '' \
+            '```toml' \
+            "offscript = { git = \"https://github.com/$GH_REPO.git\", rev = \"$GITHUB_SHA\" }" \
+            '```' ''
+          gh release create "$TAG" dist/* --title "Offscript $TAG" --verify-tag \
+            --notes "$sdk" --generate-notes "${prerelease[@]}"

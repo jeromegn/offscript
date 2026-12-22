@@ -349,16 +349,6 @@ fn static_linux_runner(bytes: &[u8], machine: u16) -> bool {
     loadable
 }
 
-fn cache_root() -> Option<PathBuf> {
-    if let Some(directory) = std::env::var_os("OFFSCRIPT_CACHE_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(directory));
-    }
-    if let Some(directory) = std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(directory).join("offscript"));
-    }
-    Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache/offscript"))
-}
-
 fn cross_runner(triple: &str, approve_download: bool) -> Result<PathBuf> {
     let version = env!("CARGO_PKG_VERSION");
     if let Some(directory) = std::env::var_os("OFFSCRIPT_RUNNER_DIR").filter(|d| !d.is_empty()) {
@@ -367,7 +357,7 @@ fn cross_runner(triple: &str, approve_download: bool) -> Result<PathBuf> {
             return Ok(path);
         }
     }
-    let cached = cache_root().map(|root| root.join("runners").join(format!("v{version}-{triple}")));
+    let cached = crate::cache_dir::root().map(|root| root.join("runners").join(format!("v{version}-{triple}")));
     if let Some(path) = cached.as_ref().map(|directory| directory.join("offscript")).filter(|path| path.is_file()) {
         return Ok(path);
     }

@@ -6,7 +6,6 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, openat};
@@ -53,19 +52,9 @@ impl FileStore {
         Self::user().ok()
     }
 
-    /// `$OFFSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/offscript` or
-    /// `~/.cache/offscript`, then a 0700 `runtimes` directory owned by
-    /// this user, opened without following symbolic links.
+    /// Open the user-owned 0700 runtimes directory without following symlinks.
     fn user() -> Result<Self> {
-        let root = match std::env::var_os("OFFSCRIPT_CACHE_DIR") {
-            Some(directory) => PathBuf::from(directory),
-            None => match std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
-                Some(directory) => PathBuf::from(directory).join("offscript"),
-                None => PathBuf::from(std::env::var_os("HOME").context("no home directory")?)
-                    .join(".cache/offscript"),
-            },
-        };
-        Self::in_root(&root)
+        Self::in_root(&crate::cache_dir::root().context("no absolute cache directory")?)
     }
 
     #[cfg(test)]

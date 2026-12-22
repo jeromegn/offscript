@@ -5,15 +5,17 @@
 <p>Create a Rust project for the example.</p>
 <pre data-label="Shell"><code>cargo new hello-offscript
 cd hello-offscript</code></pre>
-<p>Replace the empty dependencies section in <code>Cargo.toml</code> with these entries. When you need Wasmtime types, import them from <code>offscript::wasmtime</code> to match the engine used by the crate.</p>
+<p>Replace the empty <code>[dependencies]</code> section in <code>Cargo.toml</code> with the block below. Choose a <a href="https://github.com/jeromegn/offscript/releases">GitHub release</a> and replace <code>RELEASE_COMMIT_SHA</code> with the full 40-character SHA of the commit its tag points to. You can also copy the complete <code>offscript</code> line from the release notes.</p>
 
 <pre data-label="Cargo.toml"><code>[dependencies]
 anyhow = "1"
-offscript = "0.1"</code></pre>
+offscript = { git = "https://github.com/jeromegn/offscript.git", rev = "RELEASE_COMMIT_SHA" }</code></pre>
+
+<p>Pinning the commit keeps the SDK fixed even if the tag moves. Commit your application's <code>Cargo.lock</code> to pin the other dependencies. To upgrade, update <code>rev</code> and rerun Cargo.</p>
 
 <h2>Compile and run JavaScript</h2>
 
-<p>Call <code>compile_javascript</code> to lower source into a Wasm GC <code>Artifact</code> and pass <code>&amp;artifact.wasm</code> to <code>run_program</code>. The return value collects guest console output as a UTF-8 string.</p>
+<p>Replace <code>src/main.rs</code> with this example. <code>compile_javascript</code> compiles the source to Wasm GC and <code>run_program</code> returns the console output as a UTF-8 string.</p>
 
 <pre data-label="src/main.rs"><code>use offscript::RunOptions;
 
@@ -34,6 +36,7 @@ fn main() -&gt; anyhow::Result&lt;()&gt; {
 
 <ul>
 <li>Run guest code on a thread with <code>GUEST_THREAD_STACK_BYTES</code> (16 MiB) using <code>offscript::with_guest_stack</code> or <code>offscript::guest_thread_builder</code> when calling from spawned worker threads.</li>
+<li>Import Wasmtime types from <code>offscript::wasmtime</code> to match the engine used by the SDK.</li>
 <li>Use <code>compile_javascript_with_options</code> with <code>JavascriptOptions { node_compat: true, ..Default::default() }</code> to enable <a href="../node/">Node.js APIs</a>.</li>
 <li>Browse <a href="https://github.com/jeromegn/offscript/blob/main/src/lib.rs"><code>src/lib.rs</code></a> for all entry points, continue to <a href="../rust-typescript/">TypeScript from Rust</a>, or implement a <a href="../hosts/">custom host</a> with <a href="../limits/">resource limits</a>.</li>
 </ul>

@@ -132,13 +132,13 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
   <tbody>
     <tr>
       <td><code>OFFSCRIPT_CACHE_DIR</code></td>
-      <td>Absolute path (default <code>$XDG_CACHE_HOME/offscript</code> or <code>~/.cache/offscript</code>)</td>
+      <td>Absolute path, overrides <code>XDG_CACHE_HOME</code></td>
       <td>Private root for <code>runtimes/</code> and cached <code>runners/</code></td>
     </tr>
     <tr>
       <td><code>XDG_CACHE_HOME</code></td>
-      <td>Directory path</td>
-      <td>Base cache directory when <code>OFFSCRIPT_CACHE_DIR</code> is unset</td>
+      <td>Absolute path, defaults to <code>~/.cache</code> on Linux and <code>~/Library/Caches</code> on macOS</td>
+      <td>Offscript creates <code>offscript/</code> under this <a href="../cache/">cache directory</a></td>
     </tr>
     <tr>
       <td><code>OFFSCRIPT_PRECOMPILED_DIR</code></td>

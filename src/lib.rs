@@ -179,6 +179,7 @@ mod runtime_cache {
         }
     }
 }
+mod cache_dir;
 mod cache_mapping;
 #[doc(hidden)]
 pub mod units;

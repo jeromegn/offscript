@@ -41,7 +41,7 @@ default](#2-host-surface-offscriptembeddinghost).
 | `fetch`, `node:http` client | rejected | **unfiltered outbound HTTP(S)** with `--node` and `serve` (`HttpFetch`) |
 | `node:net`, `node:tls`, `child_process` | denied | denied (`child_process` always throws `EACCES`) |
 | Microtask budget | 100,000 | **unlimited** unless `--microtask-budget N` |
-| Disk cache | on | on (`~/.cache/offscript`) |
+| Disk cache | on | on (see [cache defaults](#4-precompiled-native-code-cwasm-and-filestore-trust-checks)) |
 
 > **CLI warnings:** `offscript run --node` and `offscript compile --node` executables are **not** isolated from the user's files, environment, or network: they can read and write any file the user can, read every environment variable, and make outbound requests (no proxy, manual redirects, no IP filtering, so loopback, RFC 1918, and `169.254.169.254` are reachable). `offscript serve` (`src/http/server.rs`) likewise allows unfiltered outbound HTTP(S). Use the CLI only for code you trust as much as a `node` script; run untrusted code through the library host (§5), and put `serve` behind an egress firewall.
 
@@ -77,7 +77,7 @@ Required methods: `offscript()`, `offscript_mut()`, `runtime_charge(&mut self, b
 | `allow_dynamic(realm, kind: DynamicKind)` | `true` | `eval`/direct eval, `Function`/generator/async ctors, `Script`, `Module`, runtime `import()` (`ModuleLoad`) | `false` or filter by `DynamicKind` (CSP no `unsafe-eval`; blocks guest-triggered Cranelift compiles) |
 | `allow_web_assembly(realm)` | `true` | `WebAssembly.Module`/`compile`/`instantiate` from bytes, Wasm memory/table/fn allocation, sharing | `false`, or `JavascriptOptions { web_assembly: Some(false), .. }` |
 | `allow_local_fetch(realm, url)` | `true` | `data:` and same-registry `blob:` fetches | usually fine (`allow_cross_realm_blob_fetch` is already `false`) |
-| `dynamic_disk_cache()` / `module_cache()` | `true` | writes eval/Function units, tier-up records, module native code under `$OFFSCRIPT_CACHE_DIR` / `$XDG_CACHE_HOME/offscript` / `~/.cache/offscript` (SHA-256 of source + config) + process reuse list | `false` for multi-tenant/private/ephemeral hosts (`OFFSCRIPT_MODULE_CACHE=0` disables module cache globally) |
+| `dynamic_disk_cache()` / `module_cache()` | `true` | writes eval/Function units, tier-up records, module native code in the private runtime cache (SHA-256 of source + config) + process reuse list | `false` for multi-tenant/private/ephemeral hosts (`OFFSCRIPT_MODULE_CACHE=0` disables module cache globally) |
 | `share_tier_up_history()` | `true` | shares tier-up observations via Store checkpoint history | `false` when principals share a `Store` (prefer 1 `Store`/tenant) |
 
 ### Deny-by-default hooks
@@ -150,6 +150,11 @@ Granting one never grants another: a host that uses `StdFs::rooted` alone still 
 | `serve` diagnostics | `/__offscript/diagnostics/{memory,trim}` need `--memory-details`; `/gc` needs `offscript-http --memory-diagnostics` (both off by default); `offscript-http` enables `/__offscript/metrics` by default (`offscript serve` doesn't). Never expose on public listeners |
 
 ## 4. Precompiled native code (`.cwasm`) and `FileStore` trust checks
+
+The cache root defaults to `~/.cache/offscript` on Linux and
+`~/Library/Caches/offscript` on macOS. An absolute `XDG_CACHE_HOME` selects
+`$XDG_CACHE_HOME/offscript`. Set `OFFSCRIPT_CACHE_DIR` to an absolute path
+to override both. Offscript skips disk caching if that override is invalid.
 
 `Module::deserialize*` is `unsafe`. Treat native artifacts as executable code.
 `offscript run foo.wasm` validates and compiles an Offscript Wasm GC module.

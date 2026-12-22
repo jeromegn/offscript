@@ -2,7 +2,9 @@
 
 <h2>Cache location and layout</h2>
 
-<p>The CLI selects its cache root from <code>OFFSCRIPT_CACHE_DIR</code> (an absolute path), then <code>$XDG_CACHE_HOME/offscript</code>, and finally <code>~/.cache/offscript</code>. Release binaries also embed native runtimes inside the executable.</p>
+<p>Linux defaults to <code>~/.cache/offscript</code> and macOS to <code>~/Library/Caches/offscript</code>. On either platform, an absolute <code>XDG_CACHE_HOME</code> selects <code>$XDG_CACHE_HOME/offscript</code>. Empty or relative XDG paths fall back to the platform default.</p>
+
+<p>Set <code>OFFSCRIPT_CACHE_DIR</code> to an absolute path to override both settings. An empty or relative override disables the default disk cache. Release binaries also embed native runtimes inside the executable.</p>
 
 <table>
   <thead>
@@ -49,4 +51,4 @@
   time offscript run app.ts
 )</code></pre>
 
-<p>The first run populates the cache, and the second reuses matching units. At exit, <code>run</code> waits up to 50 ms (<code>OFFSCRIPT_TIER_SETTLE_MS</code>) so in-flight compiles can finish writing. Changing <code>--gc-heap-mib</code> or <code>--fuel</code> changes the engine hash, and relative <code>OFFSCRIPT_CACHE_DIR</code> paths are ignored.</p>
+<p>The first run populates the cache, and the second reuses matching units. At exit, <code>run</code> waits up to 50 ms (<code>OFFSCRIPT_TIER_SETTLE_MS</code>) so in-flight compiles can finish writing. Changing <code>--gc-heap-mib</code> or <code>--fuel</code> changes the engine hash.</p>

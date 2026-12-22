@@ -33,7 +33,35 @@ On Apple Silicon, install the Xcode command line tools and use
 `MACOSX_DEPLOYMENT_TARGET=11.0 ./scripts/build-release.sh`.
 All builds place the two-stage executable at `target/release/offscript`.
 
-## Rehearse a release
+## Test on local hardware
+
+Build from a clean checkout in a private directory, such as a folder in your
+home directory. The bootstrap rejects native artifacts below a world-writable
+ancestor such as `/tmp`. Use the same commit on each machine.
+
+On either Linux architecture, run the following after installing the tools above.
+
+```sh
+./scripts/build-release.sh && ./scripts/package-release.sh
+```
+
+On Apple silicon, use the same deployment target as CI.
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=11.0 ./scripts/build-release.sh && ./scripts/package-release.sh
+```
+
+The [packaging script](../scripts/package-release.sh) checks the version,
+revision and target, writes the installer, archive and checksum to
+`target/dist/`, then tests the archive in a temporary home. It creates no tag
+and uploads nothing. To retest a transferred Linux archive on matching hardware,
+keep all three files together and run this from the repository root.
+
+```sh
+./scripts/test-release.sh "target/dist/offscript-v0.1.0-$(uname -m)-unknown-linux-musl.tar.gz"
+```
+
+## Rehearse a release in GitHub Actions
 
 1. Choose the commit to test. Check that its pinned Git dependencies resolve
    from a clean checkout without a developer's credentials. Run the regular CI
@@ -56,7 +84,8 @@ Use the matching target in the filename and supply exactly one archive.
 On Linux hosts with Docker, set `OFFSCRIPT_TEST_CONTAINERS=1` to include
 the same container checks as the release workflow.
 The test installs under a temporary home, rejects a corrupt update, reapplies
-the archive offline and verifies the revision. It exercises inline JavaScript,
+the archive offline and verifies the revision. It checks the platform cache
+directory and an explicit `XDG_CACHE_HOME`. It exercises inline JavaScript,
 file shorthand, type checking, weak references, eval, Node arguments, standalone
 executables and HTTP module state across live promotion. It also checks for a
 freshly extracted runtime index so a plain executable that silently compiles
@@ -88,6 +117,10 @@ current. The macOS deployment target is a build setting. Tests run on macOS
 
 ## Publish
 
+When making the repository public, [enable private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository)
+and verify the link in [SECURITY.md](../SECURITY.md) from a non-maintainer
+account.
+
 A pushed tag matching `v` plus the root `Cargo.toml` version triggers the
 release build. A prerelease such as `v0.1.0-rc.1` requires the matching
 `0.1.0-rc.1` package version. Prereleases use their own versioned assets.
@@ -96,6 +129,10 @@ Publication waits for all three targets. The publishing job rechecks
 the downloaded archive hashes and verifies that their installers are
 identical. A complete release has one `install.sh`, three archives named
 `offscript-TAG-TARGET.tar.gz` and three corresponding checksum files.
+
+The [Rust SDK](https://offscript.run/docs/rust/) ships through Git. The
+release notes include a Cargo dependency pinned to the full commit SHA
+used for the binaries. The workflow publishes no crates to crates.io.
 
 ## Website and installer
 

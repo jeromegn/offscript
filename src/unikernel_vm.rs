@@ -1500,14 +1500,9 @@ pub fn resolve_cache_dir(explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(dir) = explicit {
         return Ok(dir.to_path_buf());
     }
-    if let Some(dir) = std::env::var_os("OFFSCRIPT_CACHE_DIR").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir).join("unikernel"));
-    }
-    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir).join("offscript").join("unikernel"));
-    }
-    let home = std::env::var_os("HOME").context("HOME is not set; pass --cache-dir")?;
-    Ok(PathBuf::from(home).join(".cache/offscript/unikernel"))
+    let mut root = crate::cache_dir::root().context("no absolute cache directory, pass --cache-dir")?;
+    root.push("unikernel");
+    Ok(root)
 }
 
 /// Locate the built Ring-0 `offscript-unikernel` ELF binary.

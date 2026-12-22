@@ -177,10 +177,11 @@ requires whole-program compilation. See [HTTP startup and promotion](docs/http-r
 | `--link runtime` | Compile eagerly against the shared runtime | Require the tiered startup path for source |
 | `--link whole` | Compile the program together before running | Compile the program together before listening |
 
-Offscript can reuse compiled code from a private cache. Set
-`OFFSCRIPT_CACHE_DIR` to change its location. Otherwise the CLI uses
-`$XDG_CACHE_HOME/offscript` or `~/.cache/offscript`. Keep the cache private
-to the user running Offscript.
+Offscript caches compiled code and downloaded runners in
+`~/.cache/offscript` on Linux and `~/Library/Caches/offscript` on macOS.
+An absolute `XDG_CACHE_HOME` selects `$XDG_CACHE_HOME/offscript` on either
+platform. An absolute `OFFSCRIPT_CACHE_DIR` sets the exact directory and
+takes precedence. Keep it private to the user running Offscript.
 
 ### Compile a native executable
 
@@ -303,16 +304,19 @@ runtimes on first use. See [release packaging](docs/releasing.md).
 
 ## Embedding in Rust
 
-Add these dependencies to `Cargo.toml`. Offscript re-exports its Wasmtime fork as
-`offscript::wasmtime`.
+Choose a [release](https://github.com/jeromegn/offscript/releases) and replace
+`RELEASE_COMMIT_SHA` with its full commit SHA in `Cargo.toml`. The release
+notes include the complete `offscript` line. Pinning the commit keeps the SDK
+at that revision even if someone moves the tag.
 
 ```toml
 [dependencies]
 anyhow = "1"
-offscript = "0.1"
+offscript = { git = "https://github.com/jeromegn/offscript.git", rev = "RELEASE_COMMIT_SHA" }
 ```
 
-Here is a minimal Rust program that runs a JavaScript snippet.
+See the [Rust embedding guide](https://offscript.run/docs/rust/) for setup.
+Offscript re-exports its Wasmtime fork as `offscript::wasmtime`.
 
 ```rust
 use offscript::RunOptions;
@@ -336,6 +340,14 @@ delegate to or wrap the CLI's own implementations,
 `StdFs::rooted(jail_dir)` for a filesystem confined to one directory
 ([Web hooks](docs/web-platform.md#embedder-hooks),
 [Node hooks](docs/node-compat.md#embedding-host-integration)).
+
+### Availability on crates.io
+
+We've reserved [`offscript` on crates.io](https://crates.io/crates/offscript).
+The SDK uses patched forks of Wasmtime, Oxc and `wasm-tools`, a pinned
+revision of `tsrs` and several local crates. Publishing the SDK there would
+require maintaining separate registry packages for those dependencies.
+For now, we distribute the Rust SDK through Git and the CLI through GitHub Releases.
 
 ## Experimental: Native TypeScript subset
 
