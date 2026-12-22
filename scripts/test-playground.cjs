@@ -24,6 +24,7 @@ async function test(browser) {
     ['highlight.js', 'text/javascript'],
     ['favicon.svg', 'image/svg+xml'],
     ['wordmark.svg', 'image/svg+xml'],
+    ['discord.svg', 'image/svg+xml'],
     ['install.sh', 'text/plain'],
     ['base.css', 'text/css'],
     ['site.js', 'text/javascript'],
@@ -103,14 +104,17 @@ async function test(browser) {
   const install = 'curl -fsSL https://offscript.run/install.sh | sh';
   assert.equal(await page.textContent('#cmd-install'), install);
   const docs = 'https://offscript.test/docs/';
-  async function checkRustLink() {
+  async function checkHeaderLinks() {
     const rust = page.locator('.nav').getByRole('link', {name: 'Rust SDK', exact: true});
     assert.equal(await rust.evaluate(a => a.href), docs + 'rust/');
+    const discord = page.getByRole('link', {name: 'Join Offscript on Discord', exact: true});
+    assert.equal(await discord.getAttribute('href'), 'https://discord.gg/GY7BvADQ58');
+    await discord.locator('img').evaluate(img => img.decode());
   }
-  await checkRustLink();
+  await checkHeaderLinks();
   await page.click('.nav a[href="docs/"]');
   await page.waitForURL('https://offscript.test/docs/');
-  await checkRustLink();
+  await checkHeaderLinks();
   // Check the layout while the parser is waiting for the search index and again
   // after all enhancements have loaded. A final-position check misses the flash.
   async function followGuide(slug, checkLayout) {
@@ -516,7 +520,7 @@ async function test(browser) {
   assert.match(await page.textContent('#pg-http-body'), /"edited","beta"/);
 
   await page.goto(docs + 'web-apis/');
-  await checkRustLink();
+  await checkHeaderLinks();
   await page.locator('.example-edit').click();
   await page.waitForURL(editedURL);
   assert.equal(await page.inputValue('#pg-mode'), 'script');
@@ -537,7 +541,7 @@ console.log(crypto.getRandomValues(random) === random, crypto.randomUUID().lengt
   await run(/NotSupportedError/, 'err');
 
   await page.goto('https://offscript.test/playground/');
-  await checkRustLink();
+  await checkHeaderLinks();
   await page.locator('.nav').getByRole('link', {name: 'Rust SDK', exact: true}).click();
   await page.waitForURL(docs + 'rust/');
   await page.goto('https://offscript.test/playground/');
