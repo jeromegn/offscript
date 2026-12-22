@@ -489,6 +489,16 @@ async function test(browser) {
   assert.equal(await editor.inputValue(), 'console.log("draft from home");');
   await run(/draft from home/);
 
+  await page.goto('https://offscript.test/');
+  await page.click('.lede a[href="#typescript"]');
+  const total = await page.textContent('#total-ts');
+  assert.ok(await page.locator('#total-ts .k').count());
+  await page.click('#try-total');
+  await page.waitForURL(url => url.pathname === '/playground/' && url.hash.startsWith('#project='));
+  assert.equal(await page.inputValue('#pg-entry'), 'total.ts');
+  assert.equal(await editor.inputValue(), total);
+  await run(/^42\s*$/);
+
   await page.goto(docs + 'files/');
   await page.locator('pre[data-label="tasks.json"] .example-edit').click();
   await page.waitForURL(editedURL);

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from statistics import median
 
 if __package__:
     from . import report
@@ -21,6 +22,17 @@ def summary(path):
 
 
 class ReportTests(unittest.TestCase):
+    def test_type_hints_chart_matches_recorded_samples(self):
+        bench = Path(__file__).resolve().parent
+        recording = json.loads((bench / 'type-hints/v0.1.0.json').read_text())
+        site = (bench.parent / 'site/index.html').read_text()
+        section = site.split('id="typescript"', 1)[1].split('</section>', 1)[0]
+        order = ['typescript', 'typescript_without_hints', 'javascript']
+        times = [median(recording['samples_ms'][key]) for key in order]
+        self.assertEqual(re.findall(r'--v:(\d+)', section), list(map(str, times)))
+        self.assertEqual(re.findall(r'class="v">(\d+) ms', section), list(map(str, times)))
+        self.assertIn(f'{1 - times[0] / times[2]:.0%} less time', section)
+
     def test_site_charts_match_recorded_samples(self):
         site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
         section = site.split('id="benchmarks"', 1)[1].split('id="ecosystem"', 1)[0]

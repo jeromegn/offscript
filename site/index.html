@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="canonical" href="https://offscript.run/">
-<title>Offscript — A new engine that compiles JavaScript to Wasm</title>
+<title>Offscript — TypeScript and JavaScript, compiled to Wasm GC</title>
 <meta name="description" content="Offscript compiles JavaScript and checked TypeScript to WebAssembly GC. Run scripts and HTTP servers with the CLI or embed lightweight sandboxes in Rust.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script>
@@ -35,7 +35,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 .eyebrow .sq{width:9px;height:9px;background:var(--vermilion);flex:none}
 .eyebrow .sep{width:18px;height:1px;background:var(--ink-3)}
 h1{font:600 clamp(40px,6.3vw,86px)/.98 var(--display);letter-spacing:-.035em;margin-top:22px;max-width:19ch;text-wrap:balance}
-h1 em{font-style:normal;color:var(--cobalt)}
+h1 em{display:block;font-style:normal;color:var(--cobalt)}
 
 .hero-strip{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
 .lede{padding:36px var(--pad);display:flex;flex-direction:column;gap:26px;justify-content:space-between}
@@ -108,6 +108,23 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .code pre{padding:14px 14px 15px;font-size:12px;line-height:1.65;overflow-x:auto;tab-size:2}
 .code pre+pre{border-top:1px solid var(--hair)}
 .code .sh{white-space:pre-wrap;overflow-wrap:anywhere}
+.ts-example{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ts-sample{padding:30px var(--pad)}
+.ts-sample .code{margin:0}
+.ts-sample pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.ts-sample p{margin-top:16px;font-size:15px;color:var(--ink-2)}
+.ts-example .rows{--lw:132px;--vp:60px;--bh:20px;--rg:16px}
+.ts-example .r:not(.hl) .b{background:var(--neutral-1)}
+.ts-example .chart-f{font-size:14px}
+.ts-example .chart-f b{display:block;font:600 18px/1.25 var(--display);color:var(--ink);margin-bottom:6px}
+.ts-example .chart-f>span{display:block}
+.ts-example .chart-f>span>span+span{margin-top:9px}
+@media (max-width:960px){.ts-example{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:480px){
+  .ts-example .rows{--lw:104px}
+  .ts-sample .code-h{flex-wrap:wrap;gap:6px 10px}
+  .ts-sample pre{font-size:12px}
+}
 .key{display:flex;flex-wrap:wrap;align-items:center;gap:8px 22px;padding:22px var(--pad);background:var(--cell);border-top:1px solid var(--hair);font-size:14px;color:var(--ink-2)}
 .key h3{font:600 19px/1.2 var(--display);color:var(--ink)}
 .key p{flex:1 1 42ch}
@@ -350,12 +367,12 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <section class="sec hero" id="overview">
     <div class="hero-head">
       <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript<span class="sep" aria-hidden="true"></span>MIT / Apache-2.0</p>
-      <h1>A new engine that compiles <em>JavaScript to Wasm.</em></h1>
+      <h1>TypeScript and JavaScript, <em>compiled to Wasm GC.</em></h1>
     </div>
 
     <div class="grid hero-strip">
       <div class="lede">
-        <p><b>Offscript runs JavaScript and checked TypeScript with its own interpreter and compiler.</b> Use the CLI to run scripts, serve HTTP and build executables. Embed it in Rust to share compiled code across lightweight sandboxes, each with its own heap and permissions.</p>
+        <p><b>Offscript is a new JavaScript engine with its own interpreter and compiler.</b> Run <a class="text-link" href="#typescript">checked TypeScript</a>, serve HTTP and build executables with one CLI. Embed Offscript in Rust to share compiled code across lightweight sandboxes, each with its own heap and permissions.</p>
         <div class="cta">
           <a class="btn solid" href="#playground">Try it online <span class="ar" aria-hidden="true">→</span></a>
           <a class="btn line" href="#benchmarks">See benchmarks</a>
@@ -476,11 +493,61 @@ h1 em{font-style:normal;color:var(--cobalt)}
     </div>
   </section>
 
+  <section class="sec" id="typescript" aria-labelledby="ts-title">
+    <div class="sec-head">
+      <div><span class="label">TypeScript</span><h2 id="ts-title">How types can speed up code</h2></div>
+      <p class="aside">Run a <code class="inl">.ts</code> file directly. Offscript checks it in strict mode with TypeScript 7, then runs it on the same engine as JavaScript. Checking adds startup time. Once running, typed code can match or beat equivalent JavaScript.</p>
+    </div>
+    <div class="grid ts-example">
+      <div class="ts-sample">
+        <div class="code">
+          <div class="code-h"><span>total.ts</span><a class="text-link" id="try-total" href="playground/">Edit in playground ↗</a><button class="copy" type="button" data-target="total-ts" aria-label="Copy total.ts">Copy</button></div>
+<pre id="total-ts">function total(
+  values: Float64Array, factor: number
+): number {
+  let result = 0;
+  for (let i = 0; i &lt; values.length; i++) {
+    result += values[i]! * factor;
+  }
+  return result;
+}
+
+const data = new Float64Array([1, 2, 3]);
+console.log(total(data, 7));</pre>
+        </div>
+        <p>The compiler knows the array holds numbers and the multiplier is a number. It can generate native arithmetic for the loop. If a caller passes a different type, a runtime check sends that call through the general JavaScript path.</p>
+      </div>
+      <div class="chart">
+        <div class="chart-h">
+          <h3>Time in the loop</h3><span class="dir">Lower is better</span>
+          <p>30,000 calls · 1,024 values per call · median of 9 runs</p>
+        </div>
+        <div class="grp">
+          <div class="rows" style="--max:420">
+            <div class="r hl"><span class="l">TypeScript</span><span class="t"><i class="b os" style="--v:327"></i><span class="v">327 ms</span></span></div>
+            <div class="r"><span class="l">TypeScript without hints</span><span class="t"><i class="b" style="--v:403"></i><span class="v">403 ms</span></span></div>
+            <div class="r"><span class="l">JavaScript</span><span class="t"><i class="b" style="--v:419"></i><span class="v">419 ms</span></span></div>
+          </div>
+        </div>
+        <p class="chart-f"><span>
+          <span><b>22% less time than JavaScript in this loop</b> The CLI used checked types to optimize the calculation. The browser playground interprets the example, so timings there will differ.</span>
+          <span>Offscript v0.1.0 on one Ryzen 9 7950X core, Linux x86-64. Timing starts after checking, compilation and 500 warmup calls.</span>
+          <span><a class="text-link" href="docs/typescript/#guarded-type-hints">How type hints work</a> · <a class="text-link" href="https://github.com/jeromegn/offscript/tree/main/bench/type-hints">Reproduce this benchmark</a></span>
+        </span></p>
+      </div>
+    </div>
+    <div class="key">
+      <h3>What’s optimized today</h3>
+      <p>The default compiler uses a small, growing set of type hints for numbers and typed arrays. For single-file numeric programs, the experimental <code class="inl">--mode native</code> option accepts a narrower TypeScript subset.</p>
+      <a class="text-link" href="docs/native-typescript/">Native TypeScript guide</a>
+    </div>
+  </section>
+
   <!-- ═════════ Engine comparison ═════════ -->
   <section class="sec" id="alternatives" aria-labelledby="compare-title">
     <div class="sec-head">
       <div><span class="label">Engine comparison</span><h2 id="compare-title">How Offscript compares</h2></div>
-      <p class="aside">Offscript is an independent JavaScript engine. Its interpreter and compiler were built for WebAssembly, and it uses Wasm GC to manage JavaScript objects.</p>
+      <p class="aside">Offscript is an independent JavaScript engine. It uses WebAssembly’s garbage collector (Wasm GC) to manage JavaScript objects. The code that runs inside the sandbox includes your compiled functions.</p>
     </div>
     <table class="comparison" aria-labelledby="compare-title">
       <thead><tr><th scope="col" class="label">Approach</th><th scope="col" class="label">How code runs</th><th scope="col" class="label">What that means for your app</th></tr></thead>
@@ -582,6 +649,10 @@ h1 em{font-style:normal;color:var(--cobalt)}
       for (const el of document.querySelectorAll('.cmd, .code .sh, .modes-cmd')) {
         highlightSource(el, el.textContent, '', 'Shell');
       }
+      const sample = document.getElementById('total-ts');
+      const project = {mode: 'script', entry: 'total.ts', files: {'total.ts': sample.textContent}};
+      document.getElementById('try-total').hash = new URLSearchParams({project: JSON.stringify(project)});
+      highlightSource(sample, sample.textContent);
     });
     </script>
     <script src="runner.js" defer></script>
@@ -635,11 +706,6 @@ console.log(greet(<span class="s">"Offscript"</span>));</pre>
 Hello, Offscript!</pre>
         </div>
       </article>
-    </div>
-    <div class="key" id="typescript">
-      <h3>TypeScript performance</h3>
-      <p>Offscript checks your code with TypeScript 7, then runs it on the same engine as JavaScript. Checking adds startup time. Once running, typed code can match or beat equivalent JS. A small, growing set of optimizations uses checked types to speed up numeric code and typed arrays. The experimental <a class="text-link" href="docs/native-typescript/"><code class="inl">--mode native</code></a> supports a narrower subset.</p>
-      <a class="text-link" href="docs/typescript/#guarded-type-hints">See a measured example</a>
     </div>
     <div class="key" id="rust">
       <h3>Embedding in Rust</h3>
