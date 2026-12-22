@@ -4,7 +4,7 @@
 //! release build for another target) followed by one appended bundle:
 //!
 //! ```text
-//! [runner][zstd .cwasm][zstd .wasm][zstd custom sections][metadata JSON][48-byte trailer]
+//! [runner][zstd .cwasm][zstd .wasm][zstd custom sections][zstd native imports][metadata JSON][48-byte trailer]
 //! ```
 //!
 //! The `.cwasm` is the program's Wasmtime native code for the chosen target;
@@ -88,6 +88,18 @@ pub struct Metadata {
     pub sections_len: u64,
     #[serde(default)]
     pub sections_size: u64,
+    /// Native images of statically imported core modules. Kept separate
+    /// from program-controlled Wasm data and custom sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imports: Option<ImportPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportPart {
+    sha256: String,
+    offset: u64,
+    len: u64,
+    size: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,8 +284,33 @@ pub fn precompile_config(runtime: Runtime, target: &StandaloneTarget) -> Result<
 
 /// Compile `wasm` to serialized native code (`.cwasm`) for `target`.
 pub fn precompile(wasm: &[u8], runtime: Runtime, target: &StandaloneTarget) -> Result<Vec<u8>> {
+    Ok(precompile_program(wasm, runtime, target, &Default::default())?.0)
+}
+
+/// Only Offscript's compiler can construct this native executable payload.
+#[derive(Default)]
+pub struct NativeImports(Vec<u8>);
+
+/// Compile the program and its imported core modules for exactly the same
+/// engine configuration. Distinct paths can share code but never instances.
+pub fn precompile_program(wasm: &[u8], runtime: Runtime, target: &StandaloneTarget, imports: &crate::module_bundle::WasmImports) -> Result<(Vec<u8>, NativeImports)> {
     let engine = Engine::new(&precompile_config(runtime, target)?).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    engine.precompile_module(wasm).map_err(|e| anyhow::anyhow!("{e:#}"))
+    let main = engine.precompile_module(wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let mut images = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut adapters = std::collections::HashSet::new();
+    for (path, bytes) in &imports.0 {
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        if !seen.insert(digest) {
+            continue;
+        }
+        let image = crate::web_assembly::precompile_import(&engine, bytes, digest, &mut adapters)
+            .with_context(|| format!("precompiling {}", path.display()))?;
+        ensure!((images.len() + 4 + image.len()) as u64 <= DECODED_LIMIT, "native import payload too large");
+        images.extend_from_slice(&u32::try_from(image.len())?.to_le_bytes());
+        images.extend_from_slice(&image);
+    }
+    Ok((main, NativeImports(images)))
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +596,15 @@ pub fn write_executable(output: &Path, runner: Vec<u8>, program: &Program<'_>) -
 
 /// `write_executable`, signing a Mach-O for macOS when `sign` is set.
 fn write(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool) -> Result<Written> {
+    write_bundle(output, runner, program, sign, &NativeImports::default())
+}
+
+/// As `write_executable`, with the native dependencies of `precompile_program`.
+pub fn write_executable_with_imports(output: &Path, runner: Vec<u8>, program: &Program<'_>, imports: &NativeImports) -> Result<Written> {
+    write_bundle(output, runner, program, cfg!(target_os = "macos"), imports)
+}
+
+fn write_bundle(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool, images: &NativeImports) -> Result<Written> {
     let (runner, linkedit) = prepare_runner(runner)?;
     if program.target_triple.ends_with("apple-darwin") {
         ensure!(linkedit.is_some(), "the runner for {} must be a 64-bit Mach-O executable", program.target_triple);
@@ -593,6 +639,8 @@ fn write(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool) -> R
         let sections = custom_sections(program.wasm);
         let (sections_sha256, sections_offset, sections_len, sections_size) = part(&sections, &mut out)?;
         drop(sections);
+        let (sha256, offset, len, size) = part(&images.0, &mut out)?;
+        let imports = (len != 0).then_some(ImportPart { sha256, offset, len, size });
         let metadata = Metadata {
             version: FORMAT_VERSION,
             runtime: program.runtime,
@@ -612,6 +660,7 @@ fn write(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool) -> R
             sections_offset,
             sections_len,
             sections_size,
+            imports,
         };
         let meta = serde_json::to_vec(&metadata)?;
         ensure!(meta.len() as u64 <= METADATA_LIMIT, "standalone metadata is too large");
@@ -644,7 +693,7 @@ fn write(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool) -> R
         ensure!(found.metadata == metadata, "the written executable's bundle does not match");
         let total_bytes = std::fs::metadata(&temporary)?.len();
         std::fs::rename(&temporary, output).with_context(|| format!("writing {}", output.display()))?;
-        Ok(Written { runner_bytes: bundle_start, cwasm_bytes: cwasm_len, wasm_bytes: wasm_len, total_bytes })
+        Ok(Written { runner_bytes: bundle_start, cwasm_bytes: cwasm_len + len, wasm_bytes: wasm_len, total_bytes })
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -776,6 +825,7 @@ enum Part {
     Cwasm,
     Wasm,
     Sections,
+    Imports,
 }
 
 impl Bundle {
@@ -783,7 +833,7 @@ impl Bundle {
         let metadata: Metadata = serde_json::from_slice(meta).context("standalone metadata")?;
         ensure!(metadata.version == FORMAT_VERSION, "unsupported standalone format {}", metadata.version);
         let bundle = Self { file, metadata };
-        for part in [Part::Cwasm, Part::Wasm, Part::Sections] {
+        for part in [Part::Cwasm, Part::Wasm, Part::Sections, Part::Imports] {
             let (_, offset, len, size) = bundle.part(part);
             ensure!(
                 len == 0
@@ -807,6 +857,10 @@ impl Bundle {
             Part::Cwasm => (&m.cwasm_sha256, m.cwasm_offset, m.cwasm_len, m.cwasm_size),
             Part::Wasm => (&m.wasm_sha256, m.wasm_offset, m.wasm_len, m.wasm_size),
             Part::Sections => (&m.sections_sha256, m.sections_offset, m.sections_len, m.sections_size),
+            Part::Imports => match &m.imports {
+                Some(part) => (&part.sha256, part.offset, part.len, part.size),
+                None => ("", 0, 0, 0),
+            },
         }
     }
 
@@ -890,6 +944,30 @@ impl Bundle {
         }
     }
 
+    fn install_imports(&self, engine: &Engine) -> Result<Vec<crate::web_assembly::ImportGuard>> {
+        fn take<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
+            let (len, bytes) = input.split_first_chunk::<4>().context("missing native import length")?;
+            let (payload, rest) = bytes.split_at_checked(u32::from_le_bytes(*len) as usize)
+                .context("truncated native import")?;
+            *input = rest;
+            Ok(payload)
+        }
+        let mut guards = Vec::new();
+        if self.metadata.imports.is_some() {
+            let payload = self.decode(Part::Imports)?;
+            let mut input = payload.as_slice();
+            while !input.is_empty() {
+                let image = take(&mut input)?;
+                // SAFETY: like the main native module, these images are our
+                // compiler's own output in the running executable, decoded
+                // and checked as one part. Never load them from user Wasm.
+                guards.push(unsafe { crate::web_assembly::install_import(engine, image) }?);
+            }
+            crate::load_timings::note("standalone native imports loaded");
+        }
+        Ok(guards)
+    }
+
     /// Register the script names and embedded text the native code lacks.
     fn load_sections(&self) -> Result<()> {
         if self.metadata.sections_len != 0 {
@@ -925,6 +1003,7 @@ impl Bundle {
         let engine = Engine::new(&runtime_config(Runtime::Script)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         crate::load_timings::mark("engine");
         if let Some(module) = self.native_module(&engine) {
+            let _imports = self.install_imports(&engine)?;
             crate::load_timings::mark("program native");
             crate::host::run_precompiled_module(&engine, &module, options)?;
             return Ok(());
@@ -955,6 +1034,7 @@ impl Bundle {
             HTTP_INITIAL_HEAP => self.native_module(&crate::http::prepared::engine_for_precompiled(Some(HTTP_INITIAL_HEAP))?),
             _ => None,
         };
+        let _imports = native.as_ref().map(|module| self.install_imports(module.engine())).transpose()?;
         let module = match native {
             Some(module) => module,
             None => {
@@ -1556,12 +1636,22 @@ mod tests {
     #[test]
     fn standalone_targets_precompile_for_every_release_triple() {
         let wasm = module();
+        let library = wat::parse_str(r#"(module
+            (memory (export "memory") 1)
+            (func (export "inc") (param i32) (result i32) local.get 0 i32.const 1 i32.add))"#).unwrap();
+        let imports = crate::module_bundle::WasmImports(vec![
+            ("a.wasm".into(), library.clone()),
+            ("b.wasm".into(), library),
+        ]);
         for (name, machine, os) in [
             ("linux-x64", 62u16, "linux"), ("linux-arm64", 183, "linux"), ("macos-arm64", 183, "macos"),
         ] {
             let target = StandaloneTarget::parse(name).unwrap();
             for runtime in [Runtime::Script, Runtime::Http] {
-                let cwasm = precompile(&wasm, runtime, &target).unwrap();
+                let (cwasm, images) = precompile_program(&wasm, runtime, &target, &imports).unwrap();
+                // These files have identical contents and share one native image.
+                let (len, image) = images.0.split_first_chunk::<4>().unwrap();
+                assert_eq!(u32::from_le_bytes(*len) as usize, image.len());
                 assert_eq!(&cwasm[..4], b"\x7fELF", "{name}");
                 assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), machine, "{name}");
                 // Wasmtime native code checks the CPU and OS. Only the runner
@@ -1571,6 +1661,9 @@ mod tests {
                 let arch = if machine == 62 { "x86_64" } else { "aarch64" };
                 let compatible = arch == std::env::consts::ARCH && os == std::env::consts::OS;
                 assert_eq!(loaded.is_ok(), compatible, "{name} {runtime:?}");
+                // SAFETY: the same compiler just produced this image.
+                let installed = unsafe { crate::web_assembly::install_import(&engine, image) };
+                assert_eq!(installed.is_ok(), compatible, "{name} {runtime:?}");
             }
         }
         for name in ["baseline", "native"] {

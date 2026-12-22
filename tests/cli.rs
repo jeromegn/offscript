@@ -1548,6 +1548,120 @@ fn standalone_web_linking_policies_and_module_graph_names() {
 }
 
 #[test]
+fn wasm_imports_are_typed_and_bundled() {
+    let dir = Directory::new();
+    let tool = Standalone { dir: &dir, cache: dir.0.join("cache") };
+    let package = dir.0.join("node_modules/math");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("package.json"), r#"{"exports":"./math.wasm"}"#).unwrap();
+    let binary = package.join("math.wasm");
+    let bytes = wat::parse_str(r#"(module
+        (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+        (func (export "pair") (param i64) (result i64 f64) local.get 0 f64.const 4.5)
+        (func (export "two words") (result i32) i32.const 7)
+        (global (export "counter") (mut i32) (i32.const 8))
+        (memory (export "memory") 1))"#).unwrap();
+    fs::write(&binary, &bytes).unwrap();
+    let code = r#"import { add, pair, memory } from "math";
+import * as same from "./node_modules/math/math.wasm";
+const [x, y] = pair(21n);
+same.counter.value += 1;
+console.log(same.counter.value, add(19, 23), same.add === add, same["two words"](), x + 1n, y, memory.buffer.byteLength);"#;
+    let expected = "9 42 true 7 22n 4.5 65536\n";
+    for file in ["app.mjs", "app.js", "app.ts"] {
+        fs::write(dir.0.join(file), code).unwrap();
+        assert_eq!(success(dir.call(&["run", file])), expected, "{file}");
+    }
+    fs::write(dir.0.join("bad.ts"), "import { pair } from 'math'; pair(123);").unwrap();
+    assert!(failure(dir.call(&["run", "bad.ts"])).contains("bigint"));
+    for flag in ["whole", "runtime"] {
+        assert!(failure(tool.compile(&["app.mjs", "--wasm", "--link", flag, "-o", "node_modules/math/math.wasm"]))
+            .contains("overwrite"));
+        assert_eq!(fs::read(&binary).unwrap(), bytes);
+        success(tool.compile(&["app.mjs", "--wasm", "--link", flag, "-o", &format!("{flag}.wasm")]));
+    }
+    success(tool.compile(&["app.ts", "-o", "app"]));
+    fs::remove_dir_all(package).unwrap();
+    for file in ["whole.wasm", "runtime.wasm"] {
+        assert_eq!(success(dir.call(&["run", file])), expected);
+    }
+    let output = tool.run("app", &[], &[("OFFSCRIPT_LOAD_CPU", "1".as_ref())]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("standalone native imports loaded"));
+    assert_eq!(success(output), expected);
+    assert_eq!(success(tool.run("app", &[], &[("OFFSCRIPT_STANDALONE_FORCE_WASM", "1".as_ref())])), expected);
+}
+
+#[test]
+fn wasm_imports_take_typed_calls_and_resolve_dependencies() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("math.wasm"), wat::parse_str(r#"(module
+        (func (export "inc") (param i32) (result i32) local.get 0 i32.const 1 i32.add)
+        (func (export "mul") (param f64 f64) (result f64) local.get 0 local.get 1 f64.mul))"#).unwrap()).unwrap();
+    fs::write(dir.0.join("other.wasm"), wat::parse_str(r#"(module
+        (import "./math.wasm" "inc" (func $inc (param i32) (result i32)))
+        (import "./ops.mjs" "add" (func $add (param i32 i32) (result i32)))
+        (func (export "answer") (result i32) i32.const 20 call $inc i32.const 21 call $add))"#).unwrap()).unwrap();
+    fs::write(dir.0.join("ops.mjs"), "export function add(x, y) { return x + y; }").unwrap();
+    fs::write(dir.0.join("main.ts"), r#"import { inc, mul } from "./math.wasm";
+import { answer } from "./other.wasm";
+function sum(n: number) {
+    let total = 0;
+    for (let i = 0; i < n; i++) total += mul(inc(i), 0.5);
+    return total;
+}
+console.log(sum(1000), answer());"#).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .env("OFFSCRIPT_DIRECT_CALL_STATS", "1")
+        .env("OFFSCRIPT_DIRECT_CALLS", "1")
+        .args(["run", "--link", "whole", "main.ts"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(success(output), "250250 42\n");
+    let counters = stderr.lines().find_map(|line| line.strip_prefix("offscript-direct-call-counts: ")).unwrap();
+    let counters: serde_json::Value = serde_json::from_str(counters).unwrap();
+    assert!(counters["hits"].as_u64().unwrap_or_default() >= 2000, "{stderr}");
+    let tool = Standalone { dir: &dir, cache: dir.0.join("cache") };
+    success(tool.compile(&["main.ts", "-o", "app"]));
+    for name in ["main.ts", "math.wasm", "other.wasm", "ops.mjs"] {
+        fs::remove_file(dir.0.join(name)).unwrap();
+    }
+    let result = tool.run("app", &[], &[("OFFSCRIPT_WASM_TRACE", "1".as_ref())]);
+    let trace = String::from_utf8_lossy(&result.stderr).into_owned();
+    assert_eq!(success(result), "250250 42\n");
+    assert_eq!(trace.matches("WebAssembly precompiled import:").count(), 2, "{trace}");
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn wasm_imports_work_in_http_workers_without_a_compiler() {
+    let dir = Directory::new();
+    let tool = Standalone { dir: &dir, cache: dir.0.join("cache") };
+    let module = dir.0.join("counter.wasm");
+    fs::write(&module, wat::parse_str(r#"(module
+        (memory (export "memory") 1)
+        (global $count (mut i32) (i32.const 0))
+        (func (export "next") (param i32) (result i32)
+          global.get $count local.get 0 i32.add global.set $count global.get $count))"#).unwrap()).unwrap();
+    let source = r#"import { next, memory } from "./counter.wasm";
+const data = new Uint8Array(memory.buffer);
+export default {fetch() { data[0] = next(21); return new Response(String(data[0])); }};"#;
+    let requests = [("GET", "/", ""), ("GET", "/", "")];
+    let expected = ["HTTP/1.1 200 OK 21", "HTTP/1.1 200 OK 42"];
+    for file in ["server.mjs", "server.ts"] {
+        fs::write(dir.0.join(file), source).unwrap();
+        let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+        for args in [vec!["serve", file], vec!["serve", "--link", "whole", file]] {
+            assert_eq!(http_responses(&dir.0, cli, &args, &requests), expected);
+        }
+        success(tool.compile(&["--runtime", "http", file, "-o", &format!("{file}-server")]));
+    }
+    fs::remove_file(module).unwrap();
+    for app in ["server.mjs-server", "server.ts-server"] {
+        assert_eq!(http_responses(&dir.0, &dir.0.join(app), &[], &requests), expected);
+    }
+}
+
+#[test]
 fn wasm_esm_cli_requires_declared_response_types() {
     let dir=Directory::new();
     // Deliberately reversed suffixes: only explicit content types choose Wasm.

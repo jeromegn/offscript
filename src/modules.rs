@@ -19,6 +19,8 @@ pub(crate) mod node_resolve;
 /// CommonJS files wrapped as ES modules.
 #[path = "node_cjs.rs"]
 pub(crate) mod node_cjs;
+/// TypeScript declarations for `.wasm` imports.
+mod wasm_types;
 
 /// Does a JavaScript entry need the checked module loader? Most classic
 /// scripts need no extra parse. Only declarations and import.meta can mark
@@ -27,10 +29,22 @@ pub fn has_module_syntax(source: &str) -> bool {
     (source.contains("import") || source.contains("export")) && node_cjs::has_module_syntax(source)
 }
 
-/// The specifier a checked module's package import is rewritten to: an
-/// untyped (`any`) ambient module, replaced by the package's key when the
-/// graph is linked.
+/// The specifier a checked module's package or `.wasm` import is rewritten
+/// to: an ambient module, untyped (`any`) for a package's JavaScript and
+/// typed from the binary for WebAssembly, replaced by the file's key when
+/// the graph is linked.
 const EXTERNAL_PREFIX: &str = "offscript-external:";
+
+fn is_wasm(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "wasm")
+}
+
+/// Validate a core WebAssembly module and return its export names,
+/// unmodified and in order. A name can be any Unicode string (including
+/// `default`, reserved words and the empty string): quote it in JavaScript.
+pub(crate) fn wasm_exports(bytes: &[u8]) -> Result<Vec<String>> {
+    wasm_types::export_names(bytes)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -85,7 +99,7 @@ pub fn bundle_native_with_options(
     language: Language,
     node_compat: bool,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
-    bundle_native_in(path, language, false, node_compat, None)
+    bundle_native_in(path, language, false, node_compat, None, None)
 }
 
 /// Check an in-memory CLI entry without opening a file for it. Dependencies
@@ -99,7 +113,7 @@ pub fn bundle_eval(
         Language::TypeScript => "[eval].ts",
         Language::JavaScript => "[eval].mjs",
     });
-    bundle_native_in(&path, language, false, node_compat, Some(source))
+    bundle_native_in(&path, language, false, node_compat, Some(source), None)
 }
 
 /// `bundle_native` for the HTTP runtime: local modules are checked against
@@ -110,7 +124,19 @@ pub fn bundle_native_http(
     path: &Path,
     language: Language,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
-    bundle_native_in(path, language, true, false, None)
+    bundle_native_in(path, language, true, false, None, None)
+}
+
+/// Check a file graph and collect the runtime Wasm dependencies of a
+/// standalone executable, excluding type-only imports.
+pub fn bundle_with_imports(
+    path: &Path,
+    language: Language,
+    http: bool,
+    node_compat: bool,
+    capture: Option<&mut crate::module_bundle::WasmImports>,
+) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+    bundle_native_in(path, language, http, node_compat, None, capture)
 }
 
 fn bundle_native_in(
@@ -119,6 +145,7 @@ fn bundle_native_in(
     http: bool,
     node_compat: bool,
     inline: Option<&str>,
+    capture: Option<&mut crate::module_bundle::WasmImports>,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -127,7 +154,7 @@ fn bundle_native_in(
             .spawn_scoped(scope, || {
                 let region = tsrs_core::arena::Region::new(1 << 20);
                 let _region = region.enter();
-                build_native(path, language, http, node_compat, inline)
+                build_native(path, language, http, node_compat, inline, capture)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))
@@ -140,6 +167,7 @@ fn build_native(
     http: bool,
     node_compat: bool,
     inline: Option<&str>,
+    capture: Option<&mut crate::module_bundle::WasmImports>,
 ) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
     let canonical;
     let text;
@@ -245,14 +273,32 @@ fn build_native(
         }
         modules.push((key(id), javascript));
     }
-    // The packages' own graphs, unchecked, after the checked modules.
+    // The packages' own graphs, unchecked, after the checked modules. A
+    // WebAssembly module only types refer to is an input, not a dependency.
     let mut sources: Vec<PathBuf> = graph.files.iter().map(|f| f.path.clone()).collect();
-    if !graph.externals.is_empty() {
+    let mut externals = graph.externals;
+    let mut type_only = Vec::new();
+    if !graph.wasm.is_empty() {
+        let mut used = vec![false; externals.len()];
+        for &id in &order {
+            for &(_, index) in &external_edges[id] {
+                used[index] = true;
+            }
+        }
+        let mut indices = used.into_iter();
+        type_only.extend(externals.extract_if(.., |path| !indices.next().unwrap() && is_wasm(path)));
+    }
+    if !externals.is_empty() {
         let (external_modules, external_table, external_paths) =
-            crate::module_bundle::external_modules(&base, &graph.externals, node_compat)?;
+            crate::module_bundle::external_modules(&base, &externals, node_compat, graph.wasm, capture)?;
         modules.extend(external_modules);
         table.extend(external_table);
         sources.extend(external_paths);
+    }
+    for path in type_only {
+        if !sources.contains(&path) {
+            sources.push(path);
+        }
     }
     let base = format!("{}/", base.display());
     Ok(Some((crate::module_bundle::Graph { modules, edges: table, base: Some(base) }, sources)))
@@ -269,6 +315,7 @@ struct File {
 struct Graph {
     files: Vec<File>,
     identities: HashMap<PathBuf, usize>,
+    wasm: HashMap<PathBuf, crate::module_bundle::wasm::Library>,
     /// For the native module records (`bundle_native`): cycles, namespace
     /// imports and re-exports, top-level await, `import()` and
     /// `import.meta` are allowed. The CommonJS bundle keeps rejecting them.
@@ -276,18 +323,19 @@ struct Graph {
     /// When `true`, Node.js built-ins (`node:*` and bare names) are accepted
     /// and type-checked against `NODE_COMPAT_DTS`.
     node_compat: bool,
-    /// Package files (`node_modules`) the native graph imports. They are not
-    /// checked: each import is typed `any`, and the files join the runtime
-    /// graph unchanged (CommonJS ones wrapped).
+    /// Package files (`node_modules`) and `.wasm` files the native graph
+    /// imports. Package JavaScript is not checked: each import is typed
+    /// `any`, and the files join the runtime graph unchanged (CommonJS ones
+    /// wrapped). WebAssembly imports have the binary's types.
     externals: Vec<PathBuf>,
     resolver: node_resolve::Resolver,
 }
 
 fn parse(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> {
     let file = parse_unchecked(path, source, language);
-    diagnostics(file.diagnostics(), &[])?;
+    diagnostics(file.diagnostics(), &[], &[])?;
     if language == Language::JavaScript {
-        diagnostics(file.js_diagnostics(), &[])?;
+        diagnostics(file.js_diagnostics(), &[], &[])?;
     }
     Ok(file)
 }
@@ -307,9 +355,9 @@ fn parse_entry(path: &str, source: &str, language: Language) -> Result<P<SourceF
     {
         return Ok(file);
     }
-    diagnostics(file.diagnostics(), &[])?;
+    diagnostics(file.diagnostics(), &[], &[])?;
     if language == Language::JavaScript {
-        diagnostics(file.js_diagnostics(), &[])?;
+        diagnostics(file.js_diagnostics(), &[], &[])?;
     }
     Ok(file)
 }
@@ -356,7 +404,7 @@ fn walk(
     result
 }
 
-fn diagnostics(items: &[P<Diagnostic>], files: &[File]) -> Result<()> {
+fn diagnostics(items: &[P<Diagnostic>], files: &[File], externals: &[PathBuf]) -> Result<()> {
     if items.is_empty() {
         return Ok(());
     }
@@ -391,6 +439,10 @@ fn diagnostics(items: &[P<Diagnostic>], files: &[File]) -> Result<()> {
                     .replace(&file.virtual_path, &path)
                     .replace(&format!("./module_{id}"), &path);
             }
+            // Highest index first: a prefix of another index is replaced later.
+            for (index, path) in externals.iter().enumerate().rev() {
+                message = message.replace(&format!("{EXTERNAL_PREFIX}{index}"), &path.to_string_lossy());
+            }
             format!("{location}{message}")
         })
         .collect::<Vec<_>>()
@@ -418,6 +470,15 @@ fn property_name(node: P<Node>, parent: Option<P<Node>>) -> bool {
 }
 
 impl Graph {
+    /// The specifier that names the external file at `path`.
+    fn external(&mut self, path: PathBuf) -> String {
+        let index = self.externals.iter().position(|p| *p == path).unwrap_or_else(|| {
+            self.externals.push(path);
+            self.externals.len() - 1
+        });
+        format!("{EXTERNAL_PREFIX}{index}")
+    }
+
     fn load(&mut self, path: &Path, language: Language) -> Result<usize> {
         let path = path
             .canonicalize()
@@ -584,6 +645,8 @@ impl Graph {
                 continue;
             }
             let text = specifier.text();
+            let start = tsrs_scanner::skip_trivia(source, specifier.pos().expect_source("parsed specifier")) as usize;
+            let end = specifier.end().expect_source("parsed specifier") as usize;
             let mut target = None;
             if self.native && !(text.starts_with("./") || text.starts_with("../") || text.starts_with('/')) {
                 // A package (`pkg`, `@scope/pkg/sub`) or subpath import (`#x`).
@@ -598,18 +661,7 @@ impl Graph {
                         matches!(e.to_str(), Some("ts" | "mts" | "cts" | "js" | "mjs" | "cjs"))
                     });
                 if !local {
-                    let index = match self.externals.iter().position(|p| *p == found) {
-                        Some(index) => index,
-                        None => {
-                            self.externals.push(found);
-                            self.externals.len() - 1
-                        }
-                    };
-                    replacements.push((
-                        tsrs_scanner::skip_trivia(source, specifier.pos().expect_source("parsed specifier")) as usize,
-                        specifier.end().expect_source("parsed specifier") as usize,
-                        serde_json::to_string(&format!("{EXTERNAL_PREFIX}{index}"))?,
-                    ));
+                    replacements.push((start, end, serde_json::to_string(&self.external(found))?));
                     continue;
                 }
                 target = Some(found);
@@ -618,6 +670,18 @@ impl Graph {
                 Some(target) => target,
                 None => resolve(&path, text)?,
             };
+            if is_wasm(&target) {
+                ensure!(
+                    self.native,
+                    "{}: WebAssembly import {text:?} needs the native module graph",
+                    path.display()
+                );
+                // Canonical, as the resolver's results are, so that aliases
+                // of one file share an instance.
+                let target = target.canonicalize().with_context(|| format!("reading module {}", target.display()))?;
+                replacements.push((start, end, serde_json::to_string(&self.external(target))?));
+                continue;
+            }
             let language = if target.extension().is_some_and(|e| {
                 matches!(e.to_str(), Some("ts" | "mts" | "cts"))
             }) {
@@ -628,14 +692,7 @@ impl Graph {
             let dependency = self.load(&target, language)?;
             let name = format!("./module_{dependency}");
             self.files[id].dependencies.push((name.clone(), dependency));
-            replacements.push((
-                tsrs_scanner::skip_trivia(
-                    source,
-                    specifier.pos().expect_source("parsed specifier"),
-                ) as usize,
-                specifier.end().expect_source("parsed specifier") as usize,
-                serde_json::to_string(&name)?,
-            ));
+            replacements.push((start, end, serde_json::to_string(&name)?));
         }
         // Resolve once, then give the checker and emitter the exact same graph.
         // Virtual IDs also collapse symlink aliases and disambiguate foo.ts/foo.js.
@@ -666,7 +723,7 @@ fn resolve(importer: &Path, specifier: &str) -> Result<PathBuf> {
     let path = importer.parent().unwrap().join(specifier);
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         ensure!(
-            matches!(ext, "ts" | "mts" | "cts" | "js" | "mjs" | "cjs"),
+            matches!(ext, "ts" | "mts" | "cts" | "js" | "mjs" | "cjs" | "wasm"),
             "unsupported module extension: {specifier}"
         );
         if path.is_file() {
@@ -765,8 +822,16 @@ fn checked_emit(
         include_str!("script.d.ts").into()
     };
     let mut host_types = host_types;
-    for index in 0..graph.externals.len() {
-        host_types.push_str(&format!("declare module \"{EXTERNAL_PREFIX}{index}\";\n"));
+    for (index, path) in graph.externals.iter().enumerate() {
+        let specifier = format!("{EXTERNAL_PREFIX}{index}");
+        if is_wasm(path) {
+            let bytes = crate::module_bundle::wasm::read(path)?;
+            let (declaration, exports) = wasm_types::declare(&specifier, &bytes).with_context(|| path.display().to_string())?;
+            host_types.push_str(&declaration);
+            graph.wasm.insert(path.clone(), crate::module_bundle::wasm::Library { bytes, exports });
+        } else {
+            host_types.push_str(&format!("declare module \"{specifier}\";\n"));
+        }
     }
     let node_dts = node_compat.then_some(("/offscript/node_compat.d.ts", crate::node_compat::NODE_COMPAT_DTS));
     let fs = tsrs_vfs::vfstest::from_map(
@@ -800,7 +865,7 @@ fn checked_emit(
     {
         options.skip_lib_check = Tristate::True;
     }
-    if !graph.externals.is_empty() {
+    if graph.externals.iter().any(|path| !is_wasm(path)) {
         // Package imports are declared as untyped (`any`) ambient modules, so
         // callbacks passed to package APIs (such as `app.get("/", (c) => ...)`)
         // receive no contextual parameter types.
@@ -876,7 +941,7 @@ fn checked_emit(
                 }),
         );
     }
-    diagnostics(&errors, &graph.files)?;
+    diagnostics(&errors, &graph.files, &graph.externals)?;
     // Emit the checked graph once, rather than repeating compiler work for each file.
     let outputs = Mutex::new(HashMap::new());
     let write = |name: &str, text: &str, data: &mut tsrs_compiler::WriteFileData| {
@@ -900,7 +965,7 @@ fn checked_emit(
             },
         )
         .context("TypeScript emit canceled")?;
-    diagnostics(&result.diagnostics, &graph.files)?;
+    diagnostics(&result.diagnostics, &graph.files, &graph.externals)?;
     ensure!(!result.emit_skipped, "module emission skipped");
     let outputs = outputs.into_inner().unwrap();
     let hints = graph

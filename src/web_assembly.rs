@@ -19,11 +19,13 @@ pub(crate) mod jspi_tests;
 #[cfg(offscript_jspi)]
 #[path = "web_assembly_jspi.rs"]
 mod jspi;
+mod precompiled;
+pub(crate) use precompiled::{adapter, install_import, precompile_import, ImportGuard};
 
 type Js = Option<Rooted<AnyRef>>;
 type Result<T> = std::result::Result<T, Failure>;
 pub(crate) const SOURCE: &str = "// Native WebAssembly facade marker.\n";
-const MAX_MODULE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_MODULE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CUSTOM_SECTIONS: usize = 4096;
 const MAX_NATIVE_TEXT: usize = 64 * 1024 * 1024;
 const MAX_FUNCTION_TEXT: usize = 16 * 1024 * 1024;
@@ -1335,7 +1337,7 @@ struct Runtime {
     import_to_number: Option<Func>,
     import_int32: Option<Func>,
     code_table: Option<Table>,
-    raw_modules: [std::sync::OnceLock<Module>;4],
+    raw_modules: [std::sync::OnceLock<Module>;6],
     typed_number: Global,
     boundary:Func,
     exn_to_js:Func,
@@ -1699,7 +1701,11 @@ fn snapshot<T: Host>(
 
 #[derive(Default)]
 struct CompileOptions { js_string: bool, strings: Option<String>, duplicates: bool, esm: bool }
-#[derive(Clone)]
+impl CompileOptions {
+    /// The options of `new WebAssembly.Module(bytes)`.
+    fn is_default(&self) -> bool {!self.js_string && self.strings.is_none() && !self.duplicates && !self.esm}
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum BuiltinImport { String(String), Function(u8), Internalize, Externalize }
 const STRING_BUILTINS: [&str;13] = ["cast","test","fromCharCodeArray","intoCharCodeArray","fromCharCode","fromCodePoint","charCodeAt","codePointAt","length","concat","substring","equals","compare"];
 fn compile_options<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,v:Js)->Result<CompileOptions> {
@@ -1885,6 +1891,63 @@ struct Compiled {
     globals: usize,
     tags: usize,
 }
+/// Everything code generation and [`Compiled`] need from the author's module.
+struct Transformed {
+    wasm: Vec<u8>,
+    gc_types: bool,
+    metadata: Metadata,
+    // For OFFSCRIPT_WASM_TRACE.
+    functions: u32,
+    validated: std::time::Duration,
+}
+/// The part of [`Compiled`] derived from the author's module alone. It is
+/// stored with ahead-of-time code, so loading that validates nothing again.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Metadata {
+    private_functions: bool,
+    concrete_signatures: bool,
+    metadata_bytes: usize,
+    custom: Vec<(String, Arc<[u8]>)>,
+    builtin_imports: Vec<Option<BuiltinImport>>,
+    exports: Vec<Export>,
+    function_exports: Vec<(u32, String)>,
+    shared_exports: Vec<String>,
+    function_count: usize,
+    start: Option<u32>,
+    globals: usize,
+    tags: usize,
+}
+impl Metadata {
+    /// Combine with the native code of the same transformed module.
+    fn into_compiled(self, module: Module) -> Result<Compiled> {
+        module.offscript_translate_language_traps();
+        if module.text().len() > MAX_NATIVE_TEXT {
+            return Err(api(0, "Compiled WebAssembly code limit exceeded"));
+        }
+        // Without imports, address-taken functions or resource exports, a JS
+        // consumer can obtain one of these function addresses only through the
+        // instance exports. Aliases there already share their wrapper. Passing
+        // it on as a funcref publishes it in the ordinary agent identity cache.
+        let private_exports = self.private_functions && module.imports().len() == 0
+            && self.exports.iter().all(|e| e.kind == 0);
+        Ok(Compiled {
+            private_exports, module,
+            concrete_signatures: self.concrete_signatures,
+            metadata_bytes: self.metadata_bytes,
+            custom: self.custom,
+            info: Default::default(),
+            imports: Default::default(),
+            builtin_imports: self.builtin_imports,
+            exports: self.exports,
+            function_exports: self.function_exports,
+            shared_exports: self.shared_exports,
+            function_count: self.function_count,
+            start: self.start,
+            globals: self.globals,
+            tags: self.tags,
+        })
+    }
+}
 impl Compiled {
     fn imports(&self) -> std::borrow::Cow<'_, [wasmtime::ExternType]> {
         if self.module.imports().len() > 128 {
@@ -1898,6 +1961,7 @@ impl Compiled {
         )
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Export {
     name: String,
     kind: u8,
@@ -2103,7 +2167,6 @@ pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed:
         }
         st.code_bytes += size;
         c.data_mut().runtime_charge(size)?;
-        let module = Arc::new(module);
         esm(&mut c.as_context_mut()).compiled.insert(digest, Arc::downgrade(&module));
         handle(c, Native::Module(module))
     })();
@@ -2605,7 +2668,14 @@ fn javascript_import<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_
                                     // optional shortcut must not reject a valid import.
                                     Err(e)=>if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly import adapter fallback: {e:?}");},
                                 }
-                            } else if plain && ii_i(&parameters,&returns){return fast_import(r,s,value);}
+                            } else if plain && ii_i(&parameters,&returns){
+                                match fast_import(r,s,value) {
+                                    Err(Failure::Host(e)) if e.is::<wasmtime::ThrownException>() || matches!(e.downcast_ref::<Trap>(),Some(Trap::OutOfFuel|Trap::Interrupt))=>return Err(Failure::Host(e)),
+                                    // As above, notably without a run-time compiler.
+                                    Err(e)=>if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly import adapter fallback: {e:?}");},
+                                    ok=>return ok,
+                                }
+                            }
                             let function = value.to_owned_rooted(&mut *s)?;
                             let compatible =
                                 ty.params().chain(ty.results()).all(|t| js_compatible(&t));
@@ -2712,7 +2782,7 @@ fn operation<T: Host>(
             let image = module.module.image_range();
             s.data_mut()
                 .runtime_charge(image.end as usize - image.start as usize+module.metadata_bytes)?;
-            handle(s, Native::Module(Arc::new(module)))
+            handle(s, Native::Module(module))
         }
         2 => {
             let Native::Module(m) = native(s, v)? else {
@@ -2987,13 +3057,9 @@ fn operation<T: Host>(
             let Native::Function(f) = native(s, v)? else {
                 return Err(api(3, "Expected function"));
             };
-            let kind=if !f.scalar_compatible {-1}else if ii_i(&f.params,&f.results) {0}
-                else if matches!(f.params.as_slice(),[ValType::F64]) && matches!(f.results.as_slice(),[ValType::F64]) {1}
-                else if f.params.is_empty() && f.results.is_empty() {2}
-                else if matches!(f.params.as_slice(),[ValType::Ref(t)] if t.is_nullable() && t.heap_type().is_extern()) && matches!(f.results.as_slice(),[ValType::Ref(t)] if t.is_nullable() && t.heap_type().is_extern()) {3}
-                else {-1};
+            let kind=if f.scalar_compatible {scalar_signature(&f)}else{-1};
             let kind=if kind>0 && (s.engine().is_pulley() || std::env::var("OFFSCRIPT_WASM_BOUNDARY").as_deref()==Ok("typed")) {-1}else{kind};
-            let slot=if kind==0 {Some(fast_export(r,s,&f)?)}else if kind>0 {
+            let slot=if kind==0 {Some(fast_export(r,s,&f)?)}else if (1..4).contains(&kind) {
                 // One external-table entry per escaping function, never per call.
                 let index=if let Some(index)=f.fast_index.get(){*index}else{
                     let index=r.external_table.grow(&mut *s,1,Ref::Func(Some(f.func)))? as u32;
@@ -3336,7 +3402,7 @@ fn operation<T: Host>(
                     compile_with_options(&engine, &bytes, &options)
                 }));
                 let result = match outcome {
-                    Ok(Ok(module)) => Ok(Arc::new(module)),
+                    Ok(Ok(module)) => Ok(module),
                     Ok(Err(Failure::Api(kind, message))) => Err((kind, message)),
                     Ok(Err(Failure::Host(error))) => Err((0, error.to_string())),
                     Err(_) => Err((0, "Background compiler failed".into())),
@@ -3559,50 +3625,66 @@ fn fast_call<T: Host>(
     state(&mut c.as_context_mut()).depth -= 1;
     outcome
 }
+/// The typed adapter of a function's signature (`call_protocol::WASM_SIGNATURES`)
+/// or -1. The caller checks that the function type itself is plain.
+fn scalar_signature(f:&Function)->i32 {
+    let external=|t:&ValType|matches!(t,ValType::Ref(t) if t.is_nullable() && t.heap_type().is_extern());
+    match (f.params.as_slice(),f.results.as_slice()) {
+        ([ValType::I32,ValType::I32],[ValType::I32])=>0,
+        ([ValType::F64],[ValType::F64])=>1,
+        ([],[])=>2,
+        ([a],[b]) if external(a) && external(b)=>3,
+        ([ValType::I32],[ValType::I32])=>4,
+        ([ValType::F64,ValType::F64],[ValType::F64])=>5,
+        _=>-1,
+    }
+}
+fn raw_adapter_text(kind:usize)->String {
+    let (params,results,args,save,answer)=match kind {
+        0=>("(param $a i32) (param $b i32)","(result i32)","local.get $a local.get $b","local.set $answer","local.get $answer"),
+        1=>("(param $a f64)","(result f64)","local.get $a","local.set $answer","local.get $answer"),
+        2=>("","","","",""),
+        4=>("(param $a i32)","(result i32)","local.get $a","local.set $answer","local.get $answer"),
+        5=>("(param $a f64) (param $b f64)","(result f64)","local.get $a local.get $b","local.set $answer","local.get $answer"),
+        _=>("(param $a anyref)","(result anyref)","local.get $a ref.is_null if (result externref) i32.const 3 ref.i31 extern.convert_any else local.get $a ref.test (ref i31) if (result i32) local.get $a ref.cast (ref i31) i31.get_s i32.const 2 i32.eq else i32.const 0 end if (result externref) ref.null extern else local.get $a extern.convert_any end end","local.set $answer","local.get $answer ref.is_null if (result anyref) i32.const 2 ref.i31 else local.get $answer any.convert_extern local.tee $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 3 i32.eq else i32.const 0 end if (result anyref) ref.null any else local.get $converted end end"),
+    };
+    let author_params=if kind==3 {"(param externref)"} else {params};
+    let author_results=if kind==3 {"(result externref)"} else {results};
+    let locals=match kind {0|4=>"(local $answer i32)",1|5=>"(local $answer f64)",2=>"",_=>"(local $answer externref) (local $converted anyref)"};
+    let store=match kind {
+        0=>"(func (export \"store\") (param i32 i32 i64) local.get 1 local.get 2 i32.wrap_i64 call $call f64.convert_i32_s global.set $number)",
+        1=>"(func (export \"store\") (param i32 i32 i64) local.get 2 f64.reinterpret_i64 call $call global.set $number)",
+        _=>"",
+    };
+    format!(r#"(module
+        (import "r" "target" (func $target {author_params} {author_results}))
+        (import "r" "boundary" (func $boundary (param i32)))
+        (import "r" "convert" (func $convert (param (ref exn)) (result anyref)))
+        (import "r" "dirty" (global $dirty (mut i32)))
+        (import "r" "number" (global $number (mut f64)))
+        (import "r" "js" (tag $js (param anyref)))
+        (tag $private (export "private"))
+        (func $call (export "call") {params} {results} {locals}
+            block $escaped (result (ref exn)) block $trapped
+              try_table (catch $private $trapped) (catch_all_ref $escaped)
+                {args} call $target {save}
+                global.get $dirty i32.const 2 i32.and if i32.const 37 call $boundary end
+                {answer} return
+              end unreachable
+            end i32.const 36 call $boundary unreachable
+            end call $convert throw $js) {store})"#)
+}
 // Small pads are shared by signature; only their imports vary by export.
 // Compilation happens at first exposure, never during a call. Instances and
 // code are bounded by the existing cumulative per-store function quota.
 fn raw_export<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,f:&Function)->Result<Js> {
-    let kind=if matches!(f.params.as_slice(),[ValType::I32,ValType::I32]) && matches!(f.results.as_slice(),[ValType::I32]) {0}
-        else if matches!(f.params.as_slice(),[ValType::F64]) && matches!(f.results.as_slice(),[ValType::F64]) {1}
-        else if f.params.is_empty() && f.results.is_empty() {2} else {3};
+    let Ok(kind)=usize::try_from(scalar_signature(f)) else {return Ok(None)};
     if s.engine().is_pulley() || std::env::var("OFFSCRIPT_WASM_BOUNDARY").as_deref()==Ok("typed") {
         return Ok(None);
     }
     let index=if let Some(index)=f.raw_entry.get() {*index} else {
-        let (params,results,args,save,answer)=match kind {
-            0=>("(param $a i32) (param $b i32)","(result i32)","local.get $a local.get $b","local.set $answer","local.get $answer"),
-            1=>("(param $a f64)","(result f64)","local.get $a","local.set $answer","local.get $answer"),
-            2=>("","","","",""),
-            _=>("(param $a anyref)","(result anyref)","local.get $a ref.is_null if (result externref) i32.const 3 ref.i31 extern.convert_any else local.get $a ref.test (ref i31) if (result i32) local.get $a ref.cast (ref i31) i31.get_s i32.const 2 i32.eq else i32.const 0 end if (result externref) ref.null extern else local.get $a extern.convert_any end end","local.set $answer","local.get $answer ref.is_null if (result anyref) i32.const 2 ref.i31 else local.get $answer any.convert_extern local.tee $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 3 i32.eq else i32.const 0 end if (result anyref) ref.null any else local.get $converted end end"),
-        };
         if r.raw_modules[kind].get().is_none() {
-            let author_params=if kind==3 {"(param externref)"} else {params};
-            let author_results=if kind==3 {"(result externref)"} else {results};
-            let locals=match kind {0=>"(local $answer i32)",1=>"(local $answer f64)",2=>"",_=>"(local $answer externref) (local $converted anyref)"};
-            let store=match kind {
-                0=>"(func (export \"store\") (param i32 i32 i64) local.get 1 local.get 2 i32.wrap_i64 call $call f64.convert_i32_s global.set $number)",
-                1=>"(func (export \"store\") (param i32 i32 i64) local.get 2 f64.reinterpret_i64 call $call global.set $number)",
-                _=>"",
-            };
-            let text=format!(r#"(module
-                (import "r" "target" (func $target {author_params} {author_results}))
-                (import "r" "boundary" (func $boundary (param i32)))
-                (import "r" "convert" (func $convert (param (ref exn)) (result anyref)))
-                (import "r" "dirty" (global $dirty (mut i32)))
-                (import "r" "number" (global $number (mut f64)))
-                (import "r" "js" (tag $js (param anyref)))
-                (tag $private (export "private"))
-                (func $call (export "call") {params} {results} {locals}
-                    block $escaped (result (ref exn)) block $trapped
-                      try_table (catch $private $trapped) (catch_all_ref $escaped)
-                        {args} call $target {save}
-                        global.get $dirty i32.const 2 i32.and if i32.const 37 call $boundary end
-                        {answer} return
-                      end unreachable
-                    end i32.const 36 call $boundary unreachable
-                    end call $convert throw $js) {store})"#);
-            let module=Module::new(s.engine(),text).map_err(|e|mapped(e,4))?;
+            let module=precompiled::adapter(s.engine(),raw_adapter_text(kind)).map_err(|e|mapped(e,4))?;
             // Opt-in local diagnostics: trusted signature adapters only. Never
             // cache author bytes or publish artifacts on the ordinary path.
             if let Some(dir)=std::env::var_os("OFFSCRIPT_WASM_ADAPTER_DUMP") {
@@ -3655,51 +3737,52 @@ fn fast_export<T: Host>(
     let _ = f.fast_index.set(index);
     Ok(index)
 }
+fn import_adapter_text(kind:usize)->String {
+    let (params,result,args,answer)=match kind{
+        0=>("(param $a i32) (param $b i32)","(result i32)","local.get $a f64.convert_i32_s local.get $b f64.convert_i32_s","local.set $converted local.set $result_number local.get $converted ref.is_null if (result f64) local.get $result_number else local.get $result_number local.get $converted call $number end local.tee $result_number i64.reinterpret_f64 i64.const 1 i64.shl i64.const -8664925683060834304 i64.lt_u if (result i32) local.get $result_number i64.trunc_f64_s i32.wrap_i64 else local.get $result_number call $int32 end"),
+        1=>("(param $a f64)","(result f64)","local.get $a f64.const 0","local.set $converted local.set $result_number local.get $converted ref.is_null if (result f64) local.get $result_number else local.get $result_number local.get $converted call $number end"),
+        2=>("","","ref.null any","drop"),
+        _=>("(param $a externref)","(result externref)","local.get $a ref.is_null if (result anyref) i32.const 2 ref.i31 else local.get $a any.convert_extern local.tee $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 3 i32.eq else i32.const 0 end if (result anyref) ref.null any else local.get $converted end end","local.tee $converted ref.is_null if (result externref) i32.const 3 ref.i31 extern.convert_any else local.get $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 2 i32.eq else i32.const 0 end if (result externref) ref.null extern else local.get $converted extern.convert_any end end"),
+    };
+    let count=match kind{0=>2,2=>0,_=>1};
+    let sig=if kind<2{"(param anyref f64 f64 f64 f64 i32) (result f64 anyref)"}else{"(param anyref anyref anyref i32) (result anyref)"};
+    let fallback=if kind==0{"(param anyref i32 i32) (result i32)"}else if kind==1{"(param anyref f64 f64 i32) (result f64 anyref)"}else{"(param anyref anyref i32) (result anyref)"};
+    let fast_args=if kind<2 {format!("global.get $cb {args} f64.const 0 f64.const 0 i32.const {count}")}else{format!("global.get $cb {args} ref.null any i32.const {count}")};
+    let slow_args=format!("global.get $cb {args} i32.const {count}");
+    let ty=if kind<2{"(result f64 anyref)"}else{"(result anyref)"};
+    let invoke=if kind==0 {
+        format!("global.get $target ref.is_null if global.get $cb local.get $a local.get $b call $fallback return end {fast_args} global.get $target ref.as_non_null call_ref $entry")
+    }else{
+        format!("global.get $target ref.is_null if {ty} {slow_args} call $fallback else {fast_args} global.get $target ref.as_non_null call_ref $entry end")
+    };
+    format!(r#"(module
+      (type $entry (func {sig}))
+      (import "r" "code" (func $code (param anyref) (result i32)))
+      (import "r" "resolve" (func $resolve (result funcref)))
+      (import "r" "fallback" (func $fallback {fallback}))
+      (import "r" "number" (func $number (param f64 anyref) (result f64)))
+      (import "r" "int32" (func $int32 (param f64) (result i32)))
+      (import "r" "cb" (global $cb anyref))
+      (import "r" "js" (tag $js (param anyref)))
+      (import "r" "exn" (func $exn (param anyref) (result (ref exn))))
+      (import "r" "dirty" (global $dirty (mut i32)))
+      (import "r" "boundary" (func $boundary (param i32)))
+      (global $seen (mut i32) (i32.const -2))
+      (global $target (mut (ref null $entry)) (ref.null $entry))
+      (func (export "call") {params} {result} (local $current i32) (local $converted anyref) (local $result_number f64)
+        block $thrown (result anyref) try_table (catch $js $thrown)
+          global.get $dirty i32.const 2 i32.and if i32.const 37 call $boundary end
+          global.get $cb call $code local.tee $current global.get $seen i32.ne
+          if call $resolve ref.cast (ref null $entry) global.set $target local.get $current global.set $seen end
+          {invoke}
+          {answer} return
+        end unreachable end call $exn throw_ref))"#)
+}
 // All four hot import signatures use a Wasm adapter. The code identity is read
 // from the bound live Function; a changed identity resolves once, not per call.
 fn scalar_import<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,value:Rooted<AnyRef>,kind:usize)->Result<Func>{
     if r.import_modules[kind].get().is_none(){
-        let (params,result,args,answer,entry)=match kind{
-            0=>("(param $a i32) (param $b i32)","(result i32)","local.get $a f64.convert_i32_s local.get $b f64.convert_i32_s","local.set $converted local.set $result_number local.get $converted ref.is_null if (result f64) local.get $result_number else local.get $result_number local.get $converted call $number end local.tee $result_number i64.reinterpret_f64 i64.const 1 i64.shl i64.const -8664925683060834304 i64.lt_u if (result i32) local.get $result_number i64.trunc_f64_s i32.wrap_i64 else local.get $result_number call $int32 end", "numeric"),
-            1=>("(param $a f64)","(result f64)","local.get $a f64.const 0","local.set $converted local.set $result_number local.get $converted ref.is_null if (result f64) local.get $result_number else local.get $result_number local.get $converted call $number end","numeric"),
-            2=>("","","ref.null any","drop","scalar"),
-            _=>("(param $a externref)","(result externref)","local.get $a ref.is_null if (result anyref) i32.const 2 ref.i31 else local.get $a any.convert_extern local.tee $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 3 i32.eq else i32.const 0 end if (result anyref) ref.null any else local.get $converted end end","local.tee $converted ref.is_null if (result externref) i32.const 3 ref.i31 extern.convert_any else local.get $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 2 i32.eq else i32.const 0 end if (result externref) ref.null extern else local.get $converted extern.convert_any end end","scalar"),
-        };
-        let count=match kind{0=>2,2=>0,_=>1};
-        let sig=if kind<2{"(param anyref f64 f64 f64 f64 i32) (result f64 anyref)"}else{"(param anyref anyref anyref i32) (result anyref)"};
-        let fallback=if kind==0{"(param anyref i32 i32) (result i32)"}else if kind==1{"(param anyref f64 f64 i32) (result f64 anyref)"}else{"(param anyref anyref i32) (result anyref)"};
-        let fast_args=if kind<2 {format!("global.get $cb {args} f64.const 0 f64.const 0 i32.const {count}")}else{format!("global.get $cb {args} ref.null any i32.const {count}")};
-        let slow_args=format!("global.get $cb {args} i32.const {count}");
-        let ty=if kind<2{"(result f64 anyref)"}else{"(result anyref)"};
-        let invoke=if kind==0 {
-            format!("global.get $target ref.is_null if global.get $cb local.get $a local.get $b call $fallback return end {fast_args} global.get $target ref.as_non_null call_ref $entry")
-        }else{
-            format!("global.get $target ref.is_null if {ty} {slow_args} call $fallback else {fast_args} global.get $target ref.as_non_null call_ref $entry end")
-        };
-        let wat=format!(r#"(module
-          (type $entry (func {sig}))
-          (import "r" "code" (func $code (param anyref) (result i32)))
-          (import "r" "resolve" (func $resolve (result funcref)))
-          (import "r" "fallback" (func $fallback {fallback}))
-          (import "r" "number" (func $number (param f64 anyref) (result f64)))
-          (import "r" "int32" (func $int32 (param f64) (result i32)))
-          (import "r" "cb" (global $cb anyref))
-          (import "r" "js" (tag $js (param anyref)))
-          (import "r" "exn" (func $exn (param anyref) (result (ref exn))))
-          (import "r" "dirty" (global $dirty (mut i32)))
-          (import "r" "boundary" (func $boundary (param i32)))
-          (global $seen (mut i32) (i32.const -2))
-          (global $target (mut (ref null $entry)) (ref.null $entry))
-          (func (export "call") {params} {result} (local $current i32) (local $converted anyref) (local $result_number f64)
-            block $thrown (result anyref) try_table (catch $js $thrown)
-              global.get $dirty i32.const 2 i32.and if i32.const 37 call $boundary end
-              global.get $cb call $code local.tee $current global.get $seen i32.ne
-              if call $resolve ref.cast (ref null $entry) global.set $target local.get $current global.set $seen end
-              {invoke}
-              {answer} return
-            end unreachable end call $exn throw_ref))"#);
-        let _=entry;
-        let module=Module::new(s.engine(),wat)?;module.offscript_translate_language_traps();let _=r.import_modules[kind].set(module);
+        let module=precompiled::adapter(s.engine(),import_adapter_text(kind))?;module.offscript_translate_language_traps();let _=r.import_modules[kind].set(module);
     }
     let cb=Global::new(&mut *s,wasmtime::GlobalType::new(ValType::ANYREF,wasmtime::Mutability::Const),Val::AnyRef(Some(value)))?;
     let runtime=r.clone();
@@ -4405,7 +4488,70 @@ fn reachable_functions(parsed:&Parsed)->BTreeSet<u32> {
     }
     roots
 }
-fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&CompileOptions) -> Result<Compiled> {
+fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&CompileOptions) -> Result<Arc<Compiled>> {
+    let started = std::time::Instant::now();
+    let trace = std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some();
+    if options.is_default() {
+        if let Some(module) = precompiled::lookup(engine, bytes) {
+            if trace {eprintln!("WebAssembly precompiled import: bytes={} ms={:.3}",bytes.len(),started.elapsed().as_secs_f64()*1000.0);}
+            return Ok(module);
+        }
+    }
+    let transformed = transform(engine, bytes, options)?;
+    let prepared = started.elapsed();
+    let author = author_gc(engine) && (transformed.gc_types || cfg!(offscript_jspi));
+    let (builder, quick) = author_builder(engine, &transformed.wasm, bytes.len(), author)?;
+    let module = builder.compile_module().map_err(|e| mapped(e, 0))?;
+    if trace {
+        eprintln!(
+            "WebAssembly compile phases: quick={quick} validate_ms={:.3} transform_ms={:.3} codegen_ms={:.3} parallel_threads={}",
+            transformed.validated.as_secs_f64() * 1000.0,
+            (prepared - transformed.validated).as_secs_f64() * 1000.0,
+            (started.elapsed() - prepared).as_secs_f64() * 1000.0,
+            rayon::current_num_threads()
+        );
+        let image = module.image_range();
+        eprintln!(
+            "WebAssembly layout: state={} runtime={} function={} value_type={} val={} memory={} compiled={} native_image={}",
+            std::mem::size_of::<State>(),
+            std::mem::size_of::<Runtime>(),
+            std::mem::size_of::<Function>(),
+            std::mem::size_of::<ValType>(),
+            std::mem::size_of::<Val>(),
+            std::mem::size_of::<MemoryData>(),
+            std::mem::size_of::<Compiled>(),
+            image.end as usize - image.start as usize
+        );
+        eprintln!(
+            "WebAssembly compiled: bytes={} functions={} host_entries={} text_bytes={}",
+            bytes.len(),
+            transformed.functions,
+            transformed.metadata.function_exports.len(),
+            module.text().len()
+        );
+    }
+    Ok(Arc::new(transformed.metadata.into_compiled(module)?))
+}
+/// The code generation settings of every author module, at run time and ahead
+/// of time, and whether they ask for the quick compiler.
+fn author_builder<'a>(engine:&'a wasmtime::Engine,wasm:&'a [u8],original_length:usize,author:bool)->Result<(wasmtime::CodeBuilder<'a>,bool)> {
+    // Author modules want fast first execution, independently of the engine's
+    // optimized runtime. Never use the experimental, trusted-code-only
+    // single-pass register allocator for bytes supplied by JavaScript.
+    let quick = std::env::var("OFFSCRIPT_WASM_COMPILER").as_deref() != Ok("full")
+        && matches!(
+            engine.offscript_quick_compiler_settings(),
+            Some((_, wasmtime::RegallocAlgorithm::Backtracking))
+        );
+    let mut builder = wasmtime::CodeBuilder::new(engine);
+    builder.offscript_author_gc(author);
+    builder.wasm_binary(wasm, None).map_err(|e| mapped(e, 0))?;
+    builder.offscript_quick(quick);
+    builder.offscript_code_limit(MAX_FUNCTION_TEXT, native_text_limit(original_length));
+    Ok((builder, quick))
+}
+/// Validate the author's module and rewrite it for code generation.
+fn transform(engine: &wasmtime::Engine, bytes: &[u8], options:&CompileOptions) -> Result<Transformed> {
     use wasm_encoder::{ExportKind, ExportSection, RawSection};
     let started = std::time::Instant::now();
     let original_length=bytes.len();
@@ -4503,82 +4649,31 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     if !inserted {
         transformed.section(&exports);
     }
-    // Author modules want fast first execution, independently of the engine's
-    // optimized runtime. Never use the experimental, trusted-code-only
-    // single-pass register allocator for bytes supplied by JavaScript.
-    let quick = std::env::var("OFFSCRIPT_WASM_COMPILER").as_deref() != Ok("full")
-        && matches!(
-            engine.offscript_quick_compiler_settings(),
-            Some((_, wasmtime::RegallocAlgorithm::Backtracking))
-        );
     let mut transformed = transformed.finish();
     if parsed.gc_conversions {
         let count=wasmtime_import_count(&transformed)?;
         transformed=gc::convert(&transformed)?;
         builtin_imports.resize(count,None);builtin_imports.push(Some(BuiltinImport::Internalize));builtin_imports.push(Some(BuiltinImport::Externalize));
     }
-    let prepared = started.elapsed();
-    let mut builder = wasmtime::CodeBuilder::new(engine);
-    builder.offscript_author_gc(author_gc(engine) && (parsed.gc_types || cfg!(offscript_jspi)));
-    builder
-        .wasm_binary(&transformed, None)
-        .map_err(|e| mapped(e, 0))?;
-    builder.offscript_quick(quick);
-    builder.offscript_code_limit(MAX_FUNCTION_TEXT, native_text_limit(original_length));
-    let module = builder.compile_module().map_err(|e| mapped(e, 0))?;
-    module.offscript_translate_language_traps();
-    if std::env::var_os("OFFSCRIPT_WASM_TRACE").is_some() {
-        eprintln!(
-            "WebAssembly compile phases: quick={quick} validate_ms={:.3} transform_ms={:.3} codegen_ms={:.3} parallel_threads={}",
-            validated.as_secs_f64() * 1000.0,
-            (prepared - validated).as_secs_f64() * 1000.0,
-            (started.elapsed() - prepared).as_secs_f64() * 1000.0,
-            rayon::current_num_threads()
-        );
-        let image = module.image_range();
-        eprintln!(
-            "WebAssembly layout: state={} runtime={} function={} value_type={} val={} memory={} compiled={} native_image={}",
-            std::mem::size_of::<State>(),
-            std::mem::size_of::<Runtime>(),
-            std::mem::size_of::<Function>(),
-            std::mem::size_of::<ValType>(),
-            std::mem::size_of::<Val>(),
-            std::mem::size_of::<MemoryData>(),
-            std::mem::size_of::<Compiled>(),
-            image.end as usize - image.start as usize
-        );
-        eprintln!(
-            "WebAssembly compiled: bytes={} functions={} host_entries={} text_bytes={}",
-            bytes.len(),
-            parsed.functions,
-            function_exports.len(),
-            module.text().len()
-        );
-    }
-    if module.text().len() > 64 * 1024 * 1024 {
-        return Err(api(0, "Compiled WebAssembly code limit exceeded"));
-    }
-    // Without imports, address-taken functions or resource exports, a JS
-    // consumer can obtain one of these function addresses only through the
-    // instance exports. Aliases there already share their wrapper. Passing
-    // it on as a funcref publishes it in the ordinary agent identity cache.
-    let private_exports = private_functions && module.imports().len() == 0
-        && parsed.exports.iter().all(|e| e.kind == 0);
-    Ok(Compiled {
-        private_exports, module,
-        concrete_signatures:parsed.concrete_signatures,
-        metadata_bytes:original_length.saturating_mul(4)+parsed.types*256+parsed.type_fields*64+parsed.functions as usize*256,
-        custom: parsed.custom,
-        info: Default::default(),
-        imports: Default::default(),
-        builtin_imports,
-        exports: parsed.exports,
-        function_exports,
-        shared_exports,
-        function_count: parsed.defined_functions as usize,
-        start: parsed.start,
-        globals: parsed.defined_globals,
-        tags: parsed.tags,
+    Ok(Transformed {
+        wasm: transformed,
+        gc_types: parsed.gc_types,
+        functions: parsed.functions,
+        validated,
+        metadata: Metadata {
+            private_functions,
+            concrete_signatures:parsed.concrete_signatures,
+            metadata_bytes:original_length.saturating_mul(4)+parsed.types*256+parsed.type_fields*64+parsed.functions as usize*256,
+            custom: parsed.custom,
+            builtin_imports,
+            exports: parsed.exports,
+            function_exports,
+            shared_exports,
+            function_count: parsed.defined_functions as usize,
+            start: parsed.start,
+            globals: parsed.defined_globals,
+            tags: parsed.tags,
+        },
     })
 }
 fn module_info(m: &Compiled) -> String {

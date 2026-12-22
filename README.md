@@ -209,6 +209,22 @@ When distributing an executable, include the release licenses and
 `NOTICE` alongside it. See [standalone targets](docs/standalone-targets.md)
 and `offscript help compile` for details.
 
+### Import a WebAssembly library
+
+Import a core Wasm module directly from JavaScript or TypeScript. For example,
+if `math.wasm` exports an `add(i32, i32) -> i32` function, Offscript infers
+its TypeScript signature from the binary.
+
+```ts
+import { add } from "./math.wasm";
+
+console.log(add(19, 23)); // 42
+```
+
+`offscript compile` includes the module and its native code in the executable.
+The [library guide](https://offscript.run/docs/modules/#wasm) builds this example
+from C and covers memory and argument types.
+
 ### Compile to WebAssembly
 
 ```sh

@@ -100,25 +100,41 @@ console.log(currency(1950));</code></pre>
 <h2 id="choose-js-or-mjs">Choose .js or .mjs<a class="hash" href="#choose-js-or-mjs" aria-label="Link to Choose .js or .mjs">#</a></h2>
 <p>A <code>.mjs</code> file always uses the native ES module loader, starts in the Tier 0 interpreter, and supports top-level <code>await</code>, dynamic <code>import()</code>, and JSON import attributes. A <code>.js</code> file starts as a classic script, switches to the checked graph loader when static <code>import</code> or <code>export</code> statements appear, and uses the native ES module loader when you pass <code>--module</code>.</p>
 
+<h2 id="wasm">Import a WebAssembly library<a class="hash" href="#wasm" aria-label="Link to Import a WebAssembly library">#</a></h2>
+<p>Build a core <code>.wasm</code> module with any language that can export ordinary Wasm functions. Here’s a C example using Clang with the WebAssembly target and <code>wasm-ld</code>.</p>
+<pre data-label="math.c"><code>int add(int a, int b) { return a + b; }</code></pre>
+<pre data-label="Shell"><code>clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=add math.c -o math.wasm</code></pre>
+<pre data-label="sum.ts"><code>import { add } from "./math.wasm";
+
+console.log(add(19, 23));</code></pre>
+<pre data-label="Shell"><code>offscript sum.ts
+offscript compile sum.ts -o sum
+./sum</code></pre>
+<p>Both runs print <code>42</code>. Offscript reads the signatures from the binary. TypeScript checks <code>i32</code>, <code>f32</code> and <code>f64</code> as <code>number</code>, <code>i64</code> as <code>bigint</code> and multiple results as a tuple. You can also import an exported <code>memory</code> and access its <code>buffer</code>. For strings and arrays, follow the library’s memory layout and allocation rules.</p>
+<p>Static imports work in scripts, HTTP handlers and <a href="../packages/">npm packages</a>. A <a href="../compile/">standalone executable</a> includes native code for the imported modules and a portable fallback. Compatible calls can pass numbers directly between Wasm functions.</p>
+<p>Use core modules up to 8 MiB. A module’s own imports must resolve to available modules and exports. WASI services, component interfaces and Node.js native addons are outside this interface.</p>
+
 <h2 id="load-json-and-dynamic-imports">Load JSON and dynamic imports<a class="hash" href="#load-json-and-dynamic-imports" aria-label="Link to Load JSON and dynamic imports">#</a></h2>
-<p>In a <code>.mjs</code> file or a <code>.js</code> file run with <code>--module</code>, load local JSON with <code>with { type: "json" }</code> and defer code with <code>await import()</code>. Omitting the import attribute parses the JSON file as JavaScript and throws a syntax error.</p>
+<p>Run <code>entry.mjs</code> to greet the person named in <code>settings.json</code>. The static import loads the JSON before the script runs. The dynamic <code>import()</code> loads the greeting function when the script reaches that line.</p>
 <pre data-label="settings.json"><code>{
-  "app": "Offscript",
-  "retries": 3
+  "name": "Ada"
 }</code></pre>
-<pre data-label="extra.mjs"><code>export const greeting = "Loaded on demand";</code></pre>
+<pre data-label="extra.mjs"><code>export function greet(name) {
+  return `Hello, ${name}!`;
+}</code></pre>
 <pre data-label="entry.mjs" data-run="script" data-files="settings.json extra.mjs"><code>import settings from "./settings.json" with { type: "json" };
 
-const { greeting } = await import("./extra.mjs");
-console.log(`${settings.app} (${settings.retries}) ${greeting}`);</code></pre>
+const { greet } = await import("./extra.mjs");
+console.log(greet(settings.name));</code></pre>
 <pre data-label="Shell"><code>offscript entry.mjs</code></pre>
+<p>Use <code>with { type: "json" }</code> so Offscript reads the file as JSON. Without it, Offscript tries to parse the file as JavaScript. For a <code>.js</code> entry, pass <code>--module</code>.</p>
 <p>Read more in <a href="../run/">running scripts</a>, <a href="../node/">Node.js compatibility</a>, and <a href="../tiering/">tiering</a>.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../typescript/" rel="prev"><span class="label">← Previous</span><strong>Check TypeScript</strong></a><a href="../packages/" rel="next"><span class="label">Next →</span><strong>Use npm packages</strong></a></nav>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>
-    <a href="#import-local-files">Import local files</a><a href="#choose-js-or-mjs">Choose .js or .mjs</a><a href="#load-json-and-dynamic-imports">Load JSON and dynamic imports</a>
+    <a href="#import-local-files">Import local files</a><a href="#choose-js-or-mjs">Choose .js or .mjs</a><a href="#wasm">Import a WebAssembly library</a><a href="#load-json-and-dynamic-imports">Load JSON and dynamic imports</a>
   </nav>
 </div>
 </main>
@@ -169,7 +185,7 @@ console.log(`${settings.app} (${settings.retries}) ${greeting}`);</code></pre>
 <script src="../../highlight.js"></script>
 <script src="../../runner.js?v=f41fb92e76ac"></script>
 <script src="../search.js"></script>
-<script src="../../docs/docs.js?v=6339a45bf6db"></script>
+<script src="../../docs/docs.js?v=1261d44099ad"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

@@ -451,7 +451,7 @@ impl Options {
             _ => bail!("cannot infer source language; use --lang ts or --lang js"),
         }
     }
-    fn compile(&self, output: Option<&Path>) -> Result<offscript::Artifact> {
+    fn compile(&self, output: Option<&Path>, mut imports: Option<&mut offscript::module_bundle::WasmImports>) -> Result<offscript::Artifact> {
         let path = || self.input.as_deref().context("missing input");
         let language = self.language()?;
         // TypeScript is checked with TypeScript 7 unless --mode native
@@ -498,7 +498,7 @@ impl Options {
             );
             #[cfg(feature = "http")]
             {
-                let (artifact, sources) = offscript::module_bundle::compile_http(path()?)?;
+                let (artifact, sources) = offscript::module_bundle::compile_http_with_imports(path()?, imports)?;
                 ensure_not_source(output, &sources)?;
                 return Ok(artifact);
             }
@@ -521,18 +521,18 @@ impl Options {
                 return offscript::units::compile_module_entry_with_options(path()?, self.js_options());
             }
             let path = path()?;
-            if link {
-                return offscript::module_bundle::compile_linked_with_options(path, self.js_options());
-            }
-            return offscript::module_bundle::compile(
-                path,
-                offscript::JavascriptOptions {
+            let (artifact, sources) = if link {
+                offscript::module_bundle::compile_linked_with_sources(path, self.js_options())?
+            } else {
+                offscript::module_bundle::compile_with_sources(path, offscript::JavascriptOptions {
                     regexp_engine: self.regexp_engine.unwrap_or_default(),
                     normalizer: self.normalizer.unwrap_or_default(),
                     web_linking: self.web_linking.unwrap_or_default(),
                     ..self.js_options()
-                },
-            );
+                }, imports)?
+            };
+            ensure_not_source(output, &sources)?;
+            return Ok(artifact);
         }
         if mode == Mode::Native {
             let source = self.source()?;
@@ -552,7 +552,7 @@ impl Options {
                     && (source.contains("import") || source.contains("export"))) =>
                     offscript::modules::bundle_eval(source, language_of_bundle, self.node_compat)?,
                 Some(_) => None,
-                None => offscript::modules::bundle_native_with_options(path()?, language_of_bundle, self.node_compat)?,
+                None => offscript::modules::bundle_with_imports(path()?, language_of_bundle, false, self.node_compat, imports.as_deref_mut())?,
             };
             if let Some((graph, sources)) = graph {
                 ensure!(!self.lazy, "--lazy does not support module graphs");
@@ -586,7 +586,7 @@ impl Options {
         #[cfg(feature = "http")]
         if self.runtime == Runtime::Http
             && let Some((graph, sources)) =
-                offscript::modules::bundle_native_http(path, language_of_bundle)?
+                offscript::modules::bundle_with_imports(path, language_of_bundle, true, false, imports)?
         {
             ensure_not_source(output, &sources)?;
             return offscript::module_bundle::compile_graph_http(graph);
@@ -675,7 +675,7 @@ impl Options {
             offscript::script_sources::load_embedded(&wasm)?;
             Ok(wasm)
         } else {
-            Ok(self.compile(None)?.wasm)
+            Ok(self.compile(None, None)?.wasm)
         }
     }
 }
@@ -957,9 +957,12 @@ fn execute(command: &str, options: &Options) -> Result<()> {
                     && !(output.exists() && fs::canonicalize(input)? == fs::canonicalize(&output)?),
                 "output must not overwrite the source file"
             );
-            let artifact = offscript::timings::time("compile", || options.compile(Some(&output)))?;
+            let mut imports = offscript::module_bundle::WasmImports::default();
+            let artifact = offscript::timings::time("compile", || {
+                options.compile(Some(&output), options.standalone.then_some(&mut imports))
+            })?;
             if options.standalone {
-                return standalone(options, input, &output, &artifact.wasm);
+                return standalone(options, input, &output, &artifact.wasm, &imports);
             }
             let engine = wasmtime::Engine::new(&offscript::runtime_config())
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -991,7 +994,7 @@ fn ensure_not_source(output: Option<&Path>, sources: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Result<()> {
+fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8], imports: &offscript::module_bundle::WasmImports) -> Result<()> {
     use offscript::standalone::{self, Runtime as Bundled, StandaloneTarget};
     let target = StandaloneTarget::parse(options.target.as_deref().unwrap_or("baseline"))?;
     let runtime = match options.runtime {
@@ -999,12 +1002,12 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Re
         Runtime::Http => Bundled::Http,
     };
     // Wasmtime validates the module as it compiles it.
-    let cwasm = offscript::timings::time("precompile", || standalone::precompile(wasm, runtime, &target))
+    let (cwasm, images) = offscript::timings::time("precompile", || standalone::precompile_program(wasm, runtime, &target, imports))
         .context("compiling native code")?;
     let runner = standalone::runner_bytes_with_approval(&target, options.runner.as_deref(), options.approve_download)?;
     let program_name = input.file_name().map_or_else(|| input.to_string_lossy(), |name| name.to_string_lossy());
     let written = offscript::timings::time("write executable", || {
-        standalone::write_executable(output, runner, &standalone::Program {
+        standalone::write_executable_with_imports(output, runner, &standalone::Program {
             runtime,
             target_triple: target.triple(),
             program_name: &program_name,
@@ -1012,7 +1015,7 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8]) -> Re
             embed_source: options.embed_source,
             wasm,
             cwasm: &cwasm,
-        })
+        }, &images)
     })?;
     eprintln!(
         "Wrote {} ({} bytes for {}: {} runner, {} native code, {} Wasm)",

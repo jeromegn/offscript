@@ -204,6 +204,13 @@ impl crate::embedding::Host for Host {
     fn allow_web_assembly(&self, realm: crate::embedding::RealmId) -> bool {
         self.compilation_policy.as_ref().is_none_or(|policy| policy(realm, None))
     }
+    fn wasm_global_objects(&self, key: &str) -> bool {
+        // Ordinary .wasm libraries have the same interface in checked,
+        // bundled and runtime-loaded graphs. Explicit MIME responses and
+        // custom loaders continue to use the Wasm ESM live-binding rules.
+        self.module_loader.is_none() && key.ends_with(".wasm")
+            && !matches!(declared_module_types(), Ok(Some(types)) if types.contains_key(key))
+    }
     /// Files: a relative or absolute path, or a `file:` URL, resolved
     /// against the referrer's directory, then as Node.js resolves (extensions,
     /// directories, `#imports`, packages in `node_modules`). JSON and text
@@ -222,28 +229,28 @@ impl crate::embedding::Host for Host {
             ModuleKind::Text => format!("text:{path}"),
             ModuleKind::JavaScript => path.clone(),
         };
-        // A filesystem has no response headers. Its embedding configuration
-        // declares content types explicitly; the engine never guesses from a
-        // URL, suffix or magic bytes (see docs/wasm-esm.md).
-        match declared_module_types() {
+        // The CLI gives ordinary .wasm imports a filesystem default. An
+        // explicit response type always wins, including for other extensions.
+        let mime = match declared_module_types() {
             Err(message) => return ModuleAnswer::Failed(message.clone()),
-            Ok(Some(types)) if types.get(&path).is_some_and(|mime| mime.eq_ignore_ascii_case("application/wasm")) => {
-                return match bounded_file_read(&path, 8 * 1024 * 1024 + 1) {
-                    Ok(bytes) => ModuleAnswer::Wasm { key, url: String::new(), bytes: bytes.into() },
-                    Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error}")),
-                };
-            }
-            Ok(Some(types)) => {
-                if let Some(mime) = types.get(&path) {
-                    let valid = match kind {
-                        ModuleKind::JavaScript => ["text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript"].iter().any(|m| mime.eq_ignore_ascii_case(m)),
-                        ModuleKind::Json => mime.eq_ignore_ascii_case("application/json") || mime.to_ascii_lowercase().ends_with("+json"),
-                        ModuleKind::Text => mime.eq_ignore_ascii_case("text/plain"),
-                    };
-                    if !valid { return ModuleAnswer::Failed(format!("Incompatible declared module content type: {mime}")); }
-                }
-            }
-            _ => {}
+            Ok(types) => types.as_ref().and_then(|types| types.get(&path)),
+        };
+        if mime.map_or_else(
+            || kind == ModuleKind::JavaScript && path.ends_with(".wasm"),
+            |mime| mime.eq_ignore_ascii_case("application/wasm"),
+        ) {
+            return match bounded_file_read(&path, crate::web_assembly::MAX_MODULE_BYTES as u64 + 1) {
+                Ok(bytes) => ModuleAnswer::Wasm { key, url: String::new(), bytes: bytes.into() },
+                Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error}")),
+            };
+        }
+        if let Some(mime) = mime {
+            let valid = match kind {
+                ModuleKind::JavaScript => ["text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript"].iter().any(|m| mime.eq_ignore_ascii_case(m)),
+                ModuleKind::Json => mime.eq_ignore_ascii_case("application/json") || mime.to_ascii_lowercase().ends_with("+json"),
+                ModuleKind::Text => mime.eq_ignore_ascii_case("text/plain"),
+            };
+            if !valid { return ModuleAnswer::Failed(format!("Incompatible declared module content type: {mime}")); }
         }
         match std::fs::read_to_string(&path) {
             // A CommonJS file (`.cjs`, or a package's `.js` without ES
@@ -288,7 +295,7 @@ fn drive_host_fetches(store: &mut Store<Host>, runtime: &Instance) -> Result<()>
     Ok(())
 }
 
-fn bounded_file_read(path: impl AsRef<std::path::Path>, limit: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn bounded_file_read(path: impl AsRef<std::path::Path>, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
@@ -822,7 +829,7 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
         }
         crate::load_timings::mark("scripts");
         page.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())?;
-        settle_tier_up(&mut store);
+        settle_tier_up(&mut store, &runtime);
         crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::load_timings::mark("event loop");
         crate::timings::gc_report(&store);
@@ -849,7 +856,7 @@ pub(crate) fn set_tier_settle_default(ms: u64) {
 
 /// OFFSCRIPT_TIER_SETTLE_MS=N overrides the process default (0 turns the
 /// wait off): see `settle_tier_up_compiles`.
-fn settle_tier_up(store: &mut Store<Host>) {
+fn settle_tier_up(store: &mut Store<Host>, runtime: &wasmtime::Instance) {
     static BOUND: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     let bound = *BOUND.get_or_init(|| {
         std::env::var("OFFSCRIPT_TIER_SETTLE_MS").ok().and_then(|value| value.parse().ok())
@@ -861,7 +868,7 @@ fn settle_tier_up(store: &mut Store<Host>) {
         if crate::timings::enabled() { eprintln!("[timings] tier-up compiles settled at exit: {settled}"); }
     }
     if crate::call_feedback::stats() {
-        eprintln!("offscript-direct-call-counts: {}", crate::dynamic::direct_call_counts(store));
+        eprintln!("offscript-direct-call-counts: {}", crate::dynamic::direct_call_counts(store, runtime));
     }
 
 }
@@ -1201,7 +1208,7 @@ fn run_module_preloaded(
             }
             // Settle completed guest turns even on an uncaught error, before
             // the CLI may retain the Store for process exit.
-            settle_tier_up(&mut store);
+            settle_tier_up(&mut store, &runtime);
             crate::dynamic::flush_module_bodies(&mut store);
             if diagnostics && !store.data().stdout.is_empty() {
                 // The page shell catches and counts failures; native units

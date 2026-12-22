@@ -991,6 +991,17 @@ fn finish_partition(
                 }
                 calls
             });
+            // Whole programs do not install the tier 0 runtime that normally
+            // owns the optional direct-call counters. HTTP graphs also have
+            // no selected web mask, even when they import a Wasm library.
+            let native_wasm = crate::call_feedback::enabled()
+                && (native_wasm || calls.as_ref().is_some_and(|c| c.imports_wasm));
+            if native_wasm && matches!(partition, Partition::Whole) && crate::call_feedback::stats() {
+                crate::call_feedback::install(&mut module);
+                for name in ["sites", "hits", "misses"] {
+                    module.add_export(format!("global/fs_feedback_{name}"), "global", format!("$fs_feedback_{name}"));
+                }
+            }
             time("call protocol", || match &calls {
                 Some(calls) => crate::call_protocol::mark_modules(&mut module, &program, native_wasm, calls),
                 None => crate::call_protocol::mark(&mut module, None, &Default::default(), None, false, Some(&program), native_wasm),

@@ -14,6 +14,7 @@ offscript-crypto-host = { path = "crates/crypto-host", optional = true }
 zstd = { version = "0.13.3", default-features = false }
 offscript-preparation-buffer = { path = "crates/preparation-buffer" }
 anyhow = "1"
+base64 = "0.23"
 # Intl: payloads and locale services for the engine.
 offscript-intl-host = { path = "crates/intl-host" }
 # Math results match musl libm (as QuickJS on wasi-libc computes them) on every platform.

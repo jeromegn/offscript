@@ -11,6 +11,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(crate) mod wasm;
+pub use wasm::WasmImports;
+
 /// A module of the bundle: its key (a path relative to the entry's
 /// directory, prefixed `json:` or `text:` for those types) and source.
 struct Module {
@@ -114,6 +117,15 @@ fn resolve(resolver: &node_resolve::Resolver, referrer: &Path, specifier: &str) 
         .map_err(|error| anyhow::anyhow!("{}: {error}", referrer.display()))
 }
 
+fn file_source(kind: u8, path: &Path, resolver: &node_resolve::Resolver, node: bool,
+    checked: Option<wasm::Library>, capture: Option<&mut WasmImports>) -> Result<String> {
+    if kind == 0 && path.extension().is_some_and(|e| e == "wasm") {
+        return wasm::source(path, checked, capture).with_context(|| format!("importing {}", path.display()));
+    }
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    synthesized(kind, text, path, resolver, node)
+}
+
 /// The module sources a JSON or text import becomes, as in the host loader;
 /// a CommonJS file (src/node_cjs.rs) becomes its ES module wrapper.
 fn synthesized(kind: u8, text: String, path: &Path, resolver: &node_resolve::Resolver, node: bool) -> Result<String> {
@@ -163,6 +175,8 @@ pub(crate) fn external_modules(
     base: &Path,
     entries: &[PathBuf],
     node: bool,
+    mut checked: std::collections::HashMap<PathBuf, wasm::Library>,
+    mut capture: Option<&mut WasmImports>,
 ) -> Result<(Vec<(String, String)>, BTreeMap<(String, String), String>, Vec<PathBuf>)> {
     let resolver = node_resolve::Resolver::new();
     let mut modules = Vec::new();
@@ -180,13 +194,13 @@ pub(crate) fn external_modules(
             path.display()
         );
         let key = relative(base, &path);
-        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         let source = if path.extension().is_some_and(|e| e == "json") {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             serde_json::from_str::<serde::de::IgnoredAny>(&text)
                 .with_context(|| format!("{}: not JSON", path.display()))?;
             format!("export default JSON.parse({});", serde_json::Value::String(text))
         } else {
-            synthesized(0, text, &path, &resolver, node)?
+            file_source(0, &path, &resolver, node, checked.remove(&path), capture.as_deref_mut())?
         };
         let name = path.display().to_string();
         for Request { specifier, kind, static_import } in requests(&source, &name)? {
@@ -389,7 +403,7 @@ enum Pending {
 }
 
 /// Also returns the path of each file module, for the CLI's output check.
-fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, Vec<PathBuf>)> {
+fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: Option<&mut WasmImports>) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, Vec<PathBuf>)> {
     let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
     let base = entry.parent().context("entry directory")?.to_path_buf();
     let mut modules = Vec::new();
@@ -404,8 +418,7 @@ fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool) -> Result<(Vec
         let (key, source, name, path) = match pending {
             Pending::File(path) => {
                 let key = typed_key(&relative(&base, &path), kind);
-                let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-                let source = synthesized(kind, text, &path, &resolver, node)?;
+                let source = file_source(kind, &path, &resolver, node, None, capture.as_deref_mut())?;
                 (key, source, path.display().to_string(), Some(path))
             }
             Pending::Builtin(key, source) => (key.to_owned(), source.to_owned(), key.to_owned(), None),
@@ -501,13 +514,18 @@ pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
 /// `compile_linked` against the runtime for `options`; with `node_compat`,
 /// `node:` built-ins (and their bare names) are embedded in the bundle.
 pub fn compile_linked_with_options(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    Ok(compile_linked_with_sources(entry, options)?.0)
+}
+
+/// Like `compile_linked_with_options`, returning the files the CLI must protect.
+pub fn compile_linked_with_sources(entry: &Path, options: crate::JavascriptOptions) -> Result<(crate::Artifact, Vec<PathBuf>)> {
     let node = crate::node_compat::enabled(options, Some(crate::units::Variant::Script));
-    let (modules, table, _, _) = graph(entry, true, Needs::default(), node)?;
+    let (modules, table, _, paths) = graph(entry, true, Needs::default(), node, None)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
         .unwrap_or_default();
-    linked(modules, table, &base, options)
+    Ok((linked(modules, table, &base, options)?, paths))
 }
 
 fn linked(modules: Vec<Module>, table: BTreeMap<String, String>, base: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
@@ -557,13 +575,18 @@ __es.module_set_file_urls({base});
 
 /// Compile the module graph at `entry` into one whole module.
 pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs, _) = graph(entry, false, Needs { policy: options.web_linking, ..Default::default() }, crate::node_compat::enabled(options, None))?;
+    Ok(compile_with_sources(entry, options, None)?.0)
+}
+
+/// Like `compile`, returning the files the CLI must protect and package.
+pub fn compile_with_sources(entry: &Path, options: crate::JavascriptOptions, capture: Option<&mut WasmImports>) -> Result<(crate::Artifact, Vec<PathBuf>)> {
+    let (modules, table, needs, paths) = graph(entry, false, Needs { policy: options.web_linking, ..Default::default() }, crate::node_compat::enabled(options, None), capture)?;
     // import.meta.url: the compile-time location of each module.
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
         .unwrap_or_default();
-    compile_whole(modules, table, needs, &base, options, false, None)
+    Ok((compile_whole(modules, table, needs, &base, options, false, None)?, paths))
 }
 
 /// Export the `JsRequestBridge` + async event-loop entry points required by
@@ -623,7 +646,7 @@ pub(crate) fn compile_whole_vm_module(
     wrap_default_export: bool,
 ) -> Result<(crate::Artifact, Vec<PathBuf>)> {
     let (mut modules, mut table, mut needs, paths) =
-        graph(entry, false, Needs { whole_vm: true, policy: crate::WebLinking::Names, ..Default::default() }, false)?;
+        graph(entry, false, Needs { whole_vm: true, policy: crate::WebLinking::Names, ..Default::default() }, false, None)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -670,7 +693,13 @@ pub(crate) fn compile_whole_vm_module(
 /// one whole HTTP program; also returns the canonical paths of its files.
 #[cfg(feature = "http")]
 pub fn compile_http(entry: &Path) -> Result<(crate::Artifact, Vec<PathBuf>)> {
-    let (modules, table, needs, paths) = graph(entry, false, Needs { policy: crate::WebLinking::Names, ..Default::default() }, false)?;
+    compile_http_with_imports(entry, None)
+}
+
+/// Compile an HTTP graph and optionally collect its native dependencies.
+#[cfg(feature = "http")]
+pub fn compile_http_with_imports(entry: &Path, capture: Option<&mut WasmImports>) -> Result<(crate::Artifact, Vec<PathBuf>)> {
+    let (modules, table, needs, paths) = graph(entry, false, Needs { policy: crate::WebLinking::Names, ..Default::default() }, false, capture)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -736,7 +765,7 @@ pub(crate) fn try_compile_whole_http_vm(
     entry: &Path,
 ) -> Result<Option<(crate::Artifact, Vec<PathBuf>)>> {
     let (mut modules, mut table, needs, paths) =
-        graph(entry, false, Needs { whole_vm: true, policy: crate::WebLinking::Names, ..Default::default() }, false)?;
+        graph(entry, false, Needs { whole_vm: true, policy: crate::WebLinking::Names, ..Default::default() }, false, None)?;
     if needs.async_iteration_in.is_some() || modules.is_empty() {
         return Ok(None);
     }
@@ -881,7 +910,7 @@ impl crate::http::tiered_modules::Modules {
     /// Read and validate the same closed graph as the whole HTTP compiler.
     /// Keep its keys, source and edges for the runtime module loader.
     pub(crate) fn from_entry(entry: &Path) -> Result<Option<Self>> {
-        let (modules, table, needs, paths) = graph(entry, true, Needs::default(), false)?;
+        let (modules, table, needs, paths) = graph(entry, true, Needs::default(), false, None)?;
         let base = paths.first().and_then(|path| path.parent()).map(|dir| format!("{}/", dir.display())).unwrap_or_default();
         Self::from_bundle(modules, table, needs, base)
     }
@@ -1468,6 +1497,8 @@ pub(crate) fn take_top_fns() -> std::collections::HashSet<String> {
 /// call still checks that the callee is the expected function.
 #[derive(Default)]
 pub(crate) struct ModuleCalls {
+    /// HTTP graphs also carry the Wasm API, without a script web feature mask.
+    pub imports_wasm: bool,
     /// A function's name (as in the code table, without `$`) -> its module.
     pub owners: std::collections::HashMap<String, u32>,
     /// Per module: the key of an import binding -> the module defining the
@@ -2844,7 +2875,10 @@ fn placements(
     }
     let mut memo = std::collections::HashMap::new();
     let mut cached = Vec::with_capacity(lowered.len());
-    let mut calls = ModuleCalls::default();
+    let mut calls = ModuleCalls {
+        imports_wasm: modules.iter().any(|module| module.key.ends_with(".wasm")),
+        ..Default::default()
+    };
     for (module, own) in lowered.iter().enumerate() {
         let (mut constants, mut settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
         let (mut all_constants, mut all_settled) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());

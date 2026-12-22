@@ -2782,8 +2782,9 @@ fn compile<T: crate::embedding::Host>(
                         set.call(&mut *caller, &[record[0].clone(), name, value], &mut [])
                             .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
                     }
-                    if !cache {
-                        let name = host_string(caller, runtime, &"uncached".encode_utf16().collect::<Vec<_>>())?;
+                    for (flag, enabled) in [("globalObjects", caller.data().wasm_global_objects(&key)), ("uncached", !cache)] {
+                        if !enabled { continue; }
+                        let name = host_string(caller, runtime, &flag.encode_utf16().collect::<Vec<_>>())?;
                         let yes = wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(1));
                         set.call(&mut *caller, &[record[0].clone(), name, wasmtime::Val::AnyRef(Some(yes))], &mut [])
                             .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
@@ -8431,13 +8432,11 @@ mod tests {
 }
 
 /// Optional process diagnostics; reads counters only at a host boundary.
-pub(crate) fn direct_call_counts<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) -> serde_json::Value {
+pub(crate) fn direct_call_counts<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>, runtime: &wasmtime::Instance) -> serde_json::Value {
     let mut counts = serde_json::Map::new();
-    if let Some(runtime) = store.data().offscript().dynamic.as_ref().map(|state| state.runtime) {
-        for name in ["sites", "hits", "misses", "unavailable_sites", "construct_sites", "construct_hits", "construct_misses", "construct_protocol_sites", "construct_protocol_hits", "construct_protocol_misses"] {
-            if let Some(global) = runtime.get_global(&mut *store, &format!("global/fs_feedback_{name}")) {
-                counts.insert(name.into(), serde_json::json!(global.get(&mut *store).i64().unwrap_or(0)));
-            }
+    for name in ["sites", "hits", "misses", "unavailable_sites", "construct_sites", "construct_hits", "construct_misses", "construct_protocol_sites", "construct_protocol_hits", "construct_protocol_misses"] {
+        if let Some(global) = runtime.get_global(&mut *store, &format!("global/fs_feedback_{name}")) {
+            counts.insert(name.into(), serde_json::json!(global.get(&mut *store).i64().unwrap_or(0)));
         }
     }
     serde_json::Value::Object(counts)

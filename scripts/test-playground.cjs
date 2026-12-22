@@ -387,7 +387,7 @@ async function test(browser) {
   }
   const examples = {
     compile: [/Hello, Offscript!/, /guide\.md/],
-    modules: [/\$19\.50/, /Offscript \(3\) Loaded on demand/],
+    modules: [/\$19\.50/, /Hello, Ada!/],
     packages: [/hello-offscript-packages/],
     arguments: [/HELLO, ADA \(STAGING\)/],
     node: [/index\.ts c12b310eda33 6f6b/],
@@ -420,8 +420,7 @@ async function test(browser) {
   // reaches the static host. The project belongs in the fragment.
   const editedURL = url => url.pathname === '/playground/' &&
     url.search === '?edit=1' && url.hash.startsWith('#project=');
-  // Check every displayed source, including both versions of total.ts and
-  // supporting files whose run target is another block.
+  // Every project file opens in the editor. Only entry files have Run and output.
   const tab = await browser.newPage();
   await tab.route('**/*', route => {
     const request = route.request();
@@ -444,8 +443,17 @@ async function test(browser) {
     for (const [i, source] of (await sources.all()).entries()) {
       const label = await source.getAttribute('data-label');
       if (!/\.(?:[cm]?[jt]s|json)$/.test(label)) continue;
+      assert.equal(await source.locator('.copy').count(), 1, name + '/' + label);
+      // This CLI example imports a binary built locally with Clang.
+      if (name === 'modules' && label === 'sum.ts') {
+        assert.equal(await source.locator('.example-actions').count(), 0);
+        continue;
+      }
       assert.equal(await source.locator('.example-edit').count(), 1, name + '/' + label);
-      assert.equal(await source.locator('.example-run').count(), 1, name + '/' + label);
+      const isEntry = await source.getAttribute('data-run') !== null;
+      assert.equal(await source.locator('.example-run').count(), Number(isEntry), name + '/' + label);
+      assert.equal(await source.locator('.example-output').count(), Number(isEntry), name + '/' + label);
+      if (isEntry) assert.equal(await source.locator('.example-run').getAttribute('aria-label'), 'Run ' + label);
       const code = await source.locator('code').textContent();
       await tab.goto(docs + name + '/');
       const block = tab.locator('.body pre[data-label]').nth(i);
@@ -456,12 +464,11 @@ async function test(browser) {
       assert.equal(await tab.inputValue('#pg-code'), code);
       assert.equal(await tab.textContent('#pg-hl'), code + '\n');
       assert.equal(await tab.textContent('#pg-status'), 'Ready');
-      const entry = (await source.locator('.example-run').getAttribute('aria-label')).slice(4);
-      assert.equal(await tab.inputValue('#pg-entry'), entry);
       const expected = await source.evaluate(pre => {
         const {entry} = offscriptRunner.guideExamples(document).get(pre);
         return offscriptRunner.exampleInput(entry, pre.dataset.label);
       });
+      assert.equal(await tab.inputValue('#pg-entry'), expected.entry);
       const fields = new URLSearchParams(new URL(tab.url()).hash.slice(1));
       assert.deepEqual(JSON.parse(fields.get('project')), expected);
       assert.equal(await tab.inputValue('#pg-mode'), expected.mode);

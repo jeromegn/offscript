@@ -1,5 +1,7 @@
 <p><code>offscript compile --wasm</code> writes a validated WebAssembly GC module. Passing an output filename ending in <code>.wasm</code> also selects WebAssembly output automatically.</p>
 
+<p>To call a library written in another language from JavaScript or TypeScript, see <a href="../modules/#wasm">Import a WebAssembly library</a>.</p>
+
 <h2>Compile and run script and HTTP modules</h2>
 <p>Use <a href="../run/">app.ts</a> for the script and <a href="../serve/">server.ts</a> for HTTP. Pass <code>--runtime http</code> to build a module for <code>offscript serve</code>.</p>
 <pre data-label="Shell"><code>offscript compile --wasm app.ts -o app.wasm

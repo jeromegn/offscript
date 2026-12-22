@@ -2162,6 +2162,7 @@ name = "offscript"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "brotli",
  "bytes",
  "compact_str",

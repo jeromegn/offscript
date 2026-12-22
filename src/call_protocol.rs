@@ -1774,6 +1774,88 @@ fn wasm_i32_locals(function: &tarnik_ast::WatFunction) -> BTreeSet<tarnik_ast::N
     loop {let mut bad=BTreeSet::new();scan(&function.body.borrow(),&candidates,&mut bad);if bad.is_empty(){break}candidates.retain(|n|!bad.contains(n));}
     candidates
 }
+/// Typed adapter signatures, indexed by the marker's low three bits: the
+/// suffix of the entry type, parameters and result. Six and seven are unused.
+type WasmSignature = (&'static str, &'static [tarnik_ast::WasmType], Option<tarnik_ast::WasmType>);
+const WASM_SIGNATURES: [WasmSignature; 6] = {
+    use tarnik_ast::WasmType as T;
+    [
+        ("ii", &[T::I32, T::I32], Some(T::I32)),
+        ("dd", &[T::F64], Some(T::F64)),
+        ("vv", &[], None),
+        ("rr", &[T::Anyref], Some(T::Anyref)),
+        ("i_i", &[T::I32], Some(T::I32)),
+        ("dd_d", &[T::F64, T::F64], Some(T::F64)),
+    ]
+};
+
+/// Sites of a whole program that may speculate on a Wasm callee beyond the
+/// unboxed numeric ones: each adds a guard, a dispatch and two globals.
+const WASM_GENERIC_SITES_PER_UNIT: usize = 512;
+
+/// An argument of a typed Wasm call. A number local or an immutable,
+/// compiler-owned constant is reused without coercion or boxing. Any other
+/// local is unboxed behind a Number guard: a value that needs ToNumber or
+/// ToInt32 on an object, string or BigInt takes the original call.
+enum WasmArgument<'a> {
+    Number(&'a tarnik_ast::Name),
+    Constant(f64),
+    Value(&'a tarnik_ast::Name),
+}
+
+impl<'a> WasmArgument<'a> {
+    fn new(operand: &'a [W], generic: bool) -> Option<Self> {
+        Some(match operand {
+            [W::LocalGet(local), W::Call(name)] if name == "$fs_box_number" => Self::Number(local),
+            [W::LocalGet(local), W::StructNew(name)] if name == "$Number" => Self::Number(local),
+            [W::F64Const(value), W::Call(name)] if name == "$fs_box_number" || name == "$new_number" => Self::Constant(*value),
+            [W::F64Const(value), W::StructNew(name)] if name == "$Number" => Self::Constant(*value),
+            [W::GlobalGet(name)] => Self::Constant(f64::from_bits(
+                u64::from_str_radix(name.strip_prefix("$fs_constant_number_")?, 16).ok()?)),
+            [W::LocalGet(local)] if generic => Self::Value(local),
+            _ => return None,
+        })
+    }
+
+    fn guard(&self) -> Option<String> {
+        let Self::Value(local) = self else { return None };
+        Some(format!("local.get {local} call $fs_is_small_integer local.get {local} ref.test (ref $Number) i32.or"))
+    }
+
+    fn f64(&self) -> String {
+        match self {
+            Self::Number(local) => format!("local.get {local}"),
+            Self::Constant(v) if v.is_nan() => "f64.const nan".to_owned(),
+            Self::Constant(v) if v.is_infinite() => format!("f64.const {}inf", if *v < 0.0 { "-" } else { "" }),
+            Self::Constant(v) => format!("f64.const {v}"),
+            Self::Value(local) => format!("local.get {local} call $fs_is_small_integer if (result f64)
+                local.get {local} call $fs_small_integer_value f64.convert_i32_s
+                else local.get {local} ref.cast (ref $Number) struct.get $Number $value end"),
+        }
+    }
+
+    fn i32(&self, i32_locals: &BTreeSet<tarnik_ast::Name>) -> String {
+        match self {
+            Self::Number(local) if i32_locals.contains(*local) => format!("local.get {local} i64.trunc_f64_s i32.wrap_i64"),
+            Self::Number(local) => format!("local.get {local} local.tee $fs_direct_wasm_number i64.reinterpret_f64 i64.const 1 i64.shl i64.const -8664925683060834304 i64.lt_u if (result i32) local.get $fs_direct_wasm_number i64.trunc_f64_s i32.wrap_i64 else local.get $fs_direct_wasm_number call $fs_number_int32 end"),
+            // Compiler-owned constants need no runtime conversion. The
+            // remainder is exactly representable because the modulus is a
+            // power of two, including values outside the i64 range.
+            Self::Constant(v) => format!("i32.const {}", if v.is_finite() { (v.trunc() % 4294967296.0) as i64 as i32 } else { 0 }),
+            Self::Value(local) => format!("local.get {local} call $fs_is_small_integer if (result i32)
+                local.get {local} call $fs_small_integer_value
+                else local.get {local} ref.cast (ref $Number) struct.get $Number $value call $fs_number_int32 end"),
+        }
+    }
+}
+
+/// A guarded `call_ref` of a Wasm export's typed adapter. With feedback the
+/// site expects the one signature it observed. A whole program has none: it
+/// dispatches on the live marker among the signatures the site's arity and
+/// operands allow. `generic` admits boxed operands and results; without it
+/// only unboxed numeric, void and reference sites qualify. Returns the site
+/// and the signature of each cache it uses, numbered from `first_cache`.
+#[allow(clippy::too_many_arguments)]
 fn wasm_direct_call(
     arguments: &[&[W]],
     original: &[&[W]],
@@ -1781,67 +1863,43 @@ fn wasm_direct_call(
     call: &str,
     instruction: &W,
     i32_locals: &BTreeSet<tarnik_ast::Name>,
-    cache: &str,
-) -> Option<(Vec<W>, &'static str)> {
+    first_cache: usize,
+    generic: bool,
+) -> Option<(Vec<W>, Vec<usize>)> {
     let split = call == crate::numeric_returns::CALL;
     if !split && call != "$fs_call_scalar" { return None; }
     let raw = target.and_then(|t|t.body.strip_prefix("fs_wasm_source_")?.parse::<u32>().ok());
     if target.is_some() && raw.is_none_or(|r| !crate::call_feedback::wasm_source(r)) { return None; }
-    let arity = arguments.get(6)?.first()?.i32_identity()?;
-    let kind = raw.map(|r|r & 7).unwrap_or(if split {if arity == 2 {0} else {1}} else {if arity == 0 {2} else {3}});
-    if arity != match kind {0=>2,2=>0,_=>1} || !split && kind < 2 || split && kind >= 2 { return None; }
-    if arguments.len() != 8 || arguments[6] != [W::i32_const(arity)]
-        || arguments[7] != [W::ref_null_any()]
+    if arguments.len() != 8 || arguments[7] != [W::ref_null_any()]
         || !matches!(arguments[0], [W::LocalGet(_)])
         || !arguments[1..].iter().all(|a| duplicable(a)) {
         return None;
     }
-    // Reuse a scalar numeric local or an immutable, compiler-owned number pool
-    // constant. Taking the fast arm must not repeat coercions or allocate boxes.
-    let number = |arg: &[W]| match arg {
-        [W::LocalGet(n), W::Call(f)] if f == "$fs_box_number" => Some(format!("local.get {n}")),
-        [W::GlobalGet(n)] => n.strip_prefix("$fs_constant_number_")
-            .and_then(|n| u64::from_str_radix(n, 16).ok()).map(|bits| {
-                let v = f64::from_bits(bits);
-                let text = if v.is_nan() { "nan".to_owned() }
-                    else if v == f64::INFINITY { "inf".to_owned() }
-                    else if v == f64::NEG_INFINITY { "-inf".to_owned() }
-                    else { v.to_string() };
-                format!("f64.const {text}")
-            }),
-        _ => None,
+    let arity = usize::try_from(arguments[6].first()?.i32_identity()?).ok()?;
+    if arity > 2 || arguments[6] != [W::i32_const(arity as i32)] { return None; }
+    let numbers: Option<Vec<WasmArgument>> = arguments[2..2 + arity].iter().map(|a| WasmArgument::new(a, generic)).collect();
+    let numeric = |kind: usize| !matches!(kind, 2 | 3);
+    let mut kinds: Vec<usize> = match raw {
+        Some(raw) => vec![(raw & 7) as usize],
+        None => match arity { 0 => vec![2], 1 => vec![3, 1, 4], _ => vec![0, 5] },
     };
-    let a = if kind < 2 {number(arguments[2])?} else {String::new()};
-    let suffix=match kind {0=>"ii",1=>"dd",2=>"vv",_=>"rr"};
-    let entry=format!("global.get {cache}_target ref.as_non_null call_ref $fs_web_wasm_entry_{suffix}_type");
-    let int32 = |value:String,arg:&[W]| {
-        if let [W::GlobalGet(name)] = arg {
-            if let Some(bits)=name.strip_prefix("$fs_constant_number_").and_then(|n|u64::from_str_radix(n,16).ok()) {
-                let number=f64::from_bits(bits);
-                // Compiler-owned constants need no runtime conversion. The
-                // remainder is exactly representable because the modulus is a
-                // power of two, including values outside the i64 range.
-                let converted=if number.is_finite() {(number.trunc()%4294967296.0) as i64 as i32} else {0};
-                return format!("i32.const {converted}");
-            }
-        }
-        if matches!(arg,[W::LocalGet(n),W::Call(f)] if f=="$fs_box_number" && i32_locals.contains(n)) {
-            return format!("{value} i64.trunc_f64_s i32.wrap_i64");
-        }
-        format!("{value} local.tee $fs_direct_wasm_number i64.reinterpret_f64 i64.const 1 i64.shl i64.const -8664925683060834304 i64.lt_u if (result i32) local.get $fs_direct_wasm_number i64.trunc_f64_s i32.wrap_i64 else local.get $fs_direct_wasm_number call $fs_number_int32 end")
-    };
-    let invoke=match kind {
-        0=>format!("{} {} {entry} f64.convert_i32_s",int32(a,arguments[2]),int32(number(arguments[3])?,arguments[3])),
-        1=>format!("{a} {entry}"),
-        2=>format!("{entry} ref.null any"),
-        _=>format!("{} {entry}",arguments[2].iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")),
-    };
+    // A split site wants an unboxed number; an ordinary one can box it.
+    kinds.retain(|&kind| WASM_SIGNATURES[kind].1.len() == arity
+        && if numeric(kind) { numbers.is_some() && (split || generic) } else { !split });
+    let &last = kinds.last()?;
     let mut fallback: Vec<W> = original.iter().flat_map(|v| v.iter().cloned()).collect();
     fallback.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
     if split {fallback.push(W::local_set(DIRECT_NUMBER));}
     if crate::call_feedback::stats() { fallback.splice(0..0,crate::call_feedback::increment("misses")); }
-    let identity = raw.map(|raw|format!("i32.const {} i32.eq",raw as i32))
-        .unwrap_or_else(||format!("local.tee $fs_direct_wasm_source i32.const -524288 i32.ge_u local.get $fs_direct_wasm_source i32.const 7 i32.and i32.const {kind} i32.eq i32.and"));
+    let identity = match raw {
+        Some(raw) => format!("i32.const {} i32.eq", raw as i32),
+        None => {
+            let mask = kinds.iter().fold(0, |mask, kind| mask | 1 << kind);
+            format!("local.tee $fs_direct_wasm_source i32.const {} i32.ge_u
+                i32.const {mask} local.get $fs_direct_wasm_source i32.const 7 i32.and i32.shr_u i32.const 1 i32.and i32.and",
+                crate::call_feedback::WASM_SOURCE_MIN as i32)
+        }
+    };
     let mut path = arguments[0].to_vec();
     path.push(W::Identifier(crate::allocator::flat_body(&format!(
         "local.tee $fs_direct_wasm_value ref.test (ref $Function) if (result i32)
@@ -1859,24 +1917,59 @@ fn wasm_direct_call(
             end i31.get_u local.set $fs_direct_wasm_entry i32.const 1
           end
         else i32.const 0 end"))));
-    // One typed native target per site. Slots are engine-private, published
-    // once and never reused. This roots no JS Function/Scope: the same native
-    // entry is already kept alive by the Store's external table. Rebinding
-    // compares the live slot and replaces both cache fields before calling.
-    let mut fast = vec![W::Identifier(crate::allocator::flat_body(&format!(
-        "local.get $fs_direct_wasm_entry global.get {cache}_slot i32.ne if
-          local.get $fs_direct_wasm_entry table.get $fs_external_table ref.cast (ref $fs_web_wasm_entry_{suffix}_type) global.set {cache}_target
-          local.get $fs_direct_wasm_entry global.set {cache}_slot
-        end"))), W::call("$fs_call_enter"), W::local_set("$fs_direct_wasm_frame")];
-    fast.push(W::Identifier(crate::allocator::flat_body(&format!(
-        "{invoke} local.set {}", if split {DIRECT_NUMBER} else {DIRECT_RESULT}))));
+    // Boxed operands of a numeric signature must already be Numbers. The
+    // tests are pure, so the original call still performs every coercion.
+    let guards: Vec<String> = if kinds.iter().any(|&kind| numeric(kind)) {
+        numbers.iter().flatten().filter_map(WasmArgument::guard).collect()
+    } else { Vec::new() };
+    if !guards.is_empty() {
+        let mut test = guards.join(" ");
+        test.extend(std::iter::repeat_n(" i32.and", guards.len() - 1));
+        if kinds.contains(&3) {
+            test.push_str(" local.get $fs_direct_wasm_source i32.const 7 i32.and i32.const 3 i32.eq i32.or");
+        }
+        path.push(W::Identifier(crate::allocator::flat_body(&format!("if (result i32) {test} else i32.const 0 end"))));
+    }
+    // One typed native target per site and signature. Slots are engine-private,
+    // published once and never reused. This roots no JS Function/Scope: the
+    // same native entry is already kept alive by the Store's external table.
+    // Rebinding compares the live slot and replaces both cache fields first.
+    let arm = |at: usize, kind: usize| {
+        let cache = format!("$fs_wasm_site_{}", first_cache + at);
+        let ty = format!("$fs_web_wasm_entry_{}_type", WASM_SIGNATURES[kind].0);
+        let numbers = numbers.as_deref().unwrap_or_default();
+        let values = match kind {
+            0 | 4 => numbers.iter().map(|n| n.i32(i32_locals)).collect::<Vec<_>>().join(" "),
+            1 | 5 => numbers.iter().map(WasmArgument::f64).collect::<Vec<_>>().join(" "),
+            2 => String::new(),
+            _ => arguments[2].iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"),
+        };
+        let mut result = match kind { 0 | 4 => " f64.convert_i32_s", 2 => " ref.null any", _ => "" }.to_owned();
+        if numeric(kind) && !split { result.push_str(" struct.new $Number"); }
+        W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $fs_direct_wasm_entry global.get {cache}_slot i32.ne if
+              local.get $fs_direct_wasm_entry table.get $fs_external_table ref.cast (ref {ty}) global.set {cache}_target
+              local.get $fs_direct_wasm_entry global.set {cache}_slot
+            end
+            {values} global.get {cache}_target ref.as_non_null call_ref {ty}{result} local.set {}",
+            if split {DIRECT_NUMBER} else {DIRECT_RESULT})))
+    };
+    let mut dispatch = vec![arm(kinds.len() - 1, last)];
+    for (at, &kind) in kinds.iter().enumerate().rev().skip(1) {
+        dispatch = vec![
+            W::local_get("$fs_direct_wasm_source"), W::i32_const(7), W::I32And, W::i32_const(kind as i32), W::I32Eq,
+            W::r#if(vec![arm(at, kind)], Some(dispatch)),
+        ];
+    }
+    let mut fast = vec![W::call("$fs_call_enter"), W::local_set("$fs_direct_wasm_frame")];
+    fast.extend(dispatch);
     fast.extend([W::local_get("$fs_direct_wasm_frame"),W::call("$fs_call_leave")]);
     if split {fast.extend([W::ref_null_any(),W::local_set(DIRECT_RESULT)]);}
     if crate::call_feedback::stats() {fast.splice(0..0,crate::call_feedback::increment("hits"));}
     path.push(W::r#if(fast, Some(fallback)));
     if split {path.push(W::local_get(DIRECT_NUMBER));}
     path.push(W::local_get(DIRECT_RESULT));
-    Some((path,suffix))
+    Some((path,kinds))
 }
 
 /// Call a marked function directly where the callee is read through a name
@@ -2068,8 +2161,9 @@ fn direct_calls(
         names.sort_by_key(|name| !inline_bodies.contains(name.as_str()));
     }
     let mut total = 0;
-    let mut wasm_used = false;
-    let mut wasm_caches = Vec::new();
+    // The signature of each `$fs_wasm_site_<index>` cache.
+    let mut wasm_caches: Vec<usize> = Vec::new();
+    let mut wasm_generic_sites = 0;
     let mut speculative = 0;
     // Feedback-driven 2-target dispatches in this unit (POLY_FEEDBACK_PER_UNIT).
     let mut poly_feedback = 0usize;
@@ -2127,7 +2221,12 @@ fn direct_calls(
         let own_direct = own_module.and_then(|module| module_direct.get(module)).filter(|targets| !targets.is_empty());
         let own_wide = own_module.and_then(|module| module_wide.get(module)).filter(|targets| !targets.is_empty());
         let own_aliases = own_module.and_then(|module| module_aliases.get(module)).filter(|aliases| !aliases.is_empty());
-        let target_of = |id: &i32| own_direct.and_then(|targets| targets.get(id)).or_else(|| targets.get(id));
+        // An import that resolves to no JS function may be a Wasm export. The
+        // program-wide table would name some other module's function for it.
+        let own_imports: BTreeSet<i32> = own_module.filter(|_| native_wasm).and_then(|module| calls?.imports.get(module))
+            .into_iter().flatten().map(|(id, ..)| *id).collect();
+        let target_of = |id: &i32| own_direct.and_then(|targets| targets.get(id))
+            .or_else(|| if own_imports.contains(id) { None } else { targets.get(id) });
         let resolve_mono_hint = |hint: &CalleeHint| -> Option<((i32, String), bool)> {
             match hint {
                 CalleeHint::Direct(target) => Some((target.clone(), false)),
@@ -2304,14 +2403,23 @@ fn direct_calls(
                     };
                     let arguments: Vec<&[W]> = original.iter().copied().chain(padding.iter().map(Vec::as_slice)).collect();
                     if construct && arguments.last().is_none_or(|meta| *meta == [W::ref_null_any()]) { return Some(instruction); }
-                    let wasm_candidate=observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_"))
-                        || observed_target.is_none() && native_wasm && arguments.first().is_some_and(|a|matches!(**a, [W::LocalGet(ref n)] if !callees.contains_key(n.as_str())));
-                    let wasm_cache=wasm_candidate.then(||format!("$fs_wasm_site_{}",wasm_caches.len()));
-                    if let Some((path,suffix)) = wasm_cache.as_ref().and_then(|cache|
-                        wasm_direct_call(&arguments, &original, observed_target, call, &instruction, &i32_locals, cache)) {
+                    let observed_wasm = observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_"));
+                    let wasm_candidate = observed_wasm || observed_target.is_none() && native_wasm
+                        && arguments.first().is_some_and(|a|matches!(**a, [W::LocalGet(ref n)] if match callees.get(n.as_str()) {
+                            None => true,
+                            // Another module's function of the import's name.
+                            Some(CalleeHint::Named(id, false)) => own_imports.contains(id) && target_of(id).is_none(),
+                            Some(_) => false,
+                        }));
+                    // A known JS callee keeps its own direct path below.
+                    let generic = observed_wasm || wasm_generic_sites < WASM_GENERIC_SITES_PER_UNIT
+                        && !arguments.first().is_some_and(|a|matches!(**a, [W::LocalGet(ref n)]
+                            if binding_name(n).is_some_and(|id| target_of(&id).is_some())));
+                    if wasm_candidate && let Some((path,kinds)) =
+                        wasm_direct_call(&arguments, &original, observed_target, call, &instruction, &i32_locals, wasm_caches.len(), generic) {
+                        if !observed_wasm && generic { wasm_generic_sites += 1; }
                         rewriter.replace_tail(original.iter().map(|v| v.len()).sum(), path);
-                        wasm_used = true;
-                        wasm_caches.push((wasm_cache.unwrap(),suffix));
+                        wasm_caches.extend(kinds);
                         sites += 1;
                         observed_sites += 1;
                         speculative += 1;
@@ -2819,20 +2927,14 @@ fn direct_calls(
         module.globals.retain(|name, _| name.strip_prefix("$fs_external_code_")
             .and_then(|v| v.parse::<i32>().ok()).is_none_or(|id| used_external.contains_key(&id)));
     }
-    if wasm_used {
-        use tarnik_ast::{WasmType as T,Signature};
-        for (suffix,params,result) in [("ii",vec![T::I32,T::I32],Some(T::I32)),
-            ("dd",vec![T::F64],Some(T::F64)),("vv",vec![],None),("rr",vec![T::Anyref],Some(T::Anyref))] {
-            let record=format!("$fs_web_wasm_entry_{suffix}");
-            let ty=format!("{record}_type");
-            if module.get_type_by_name(&ty).is_none() {
-                module.add_type(&ty,T::Func {name:None,signature:Box::new(Signature {params:params.into_iter().map(|t|(None,t)).collect(),result})});
-            }
-        }
-    }
-    for (cache,suffix) in wasm_caches {
-        use tarnik_ast::{WasmType as T, Global};
+    for (index, kind) in wasm_caches.into_iter().enumerate() {
+        use tarnik_ast::{WasmType as T, Global, Signature};
+        let (suffix, params, result) = &WASM_SIGNATURES[kind];
+        let cache=format!("$fs_wasm_site_{index}");
         let ty=format!("$fs_web_wasm_entry_{suffix}_type");
+        if module.get_type_by_name(&ty).is_none() {
+            module.add_type(&ty,T::Func {name:None,signature:Box::new(Signature {params:params.iter().map(|t|(None,t.clone())).collect(),result:result.clone()})});
+        }
         let slot=format!("{cache}_slot");
         module.globals.insert(slot.clone().into(),Global {name:slot.into(),ty:T::I32,mutable:true,init:vec![W::I32Const(-1)]});
         let target=format!("{cache}_target");
@@ -2872,7 +2974,13 @@ fn direct_calls(
     }
     if stats.script_code_bytes != 0 { stats.script_code_bytes += 8192; } // helper and link-state allowance
     if crate::call_feedback::stats() && speculative + poly_feedback != 0 {
-        module.unit_initializers.extend(crate::call_feedback::add_count("sites", (speculative + poly_feedback) as i64));
+        let count = (speculative + poly_feedback) as i64;
+        if let Some(sites) = module.globals.get_mut("$fs_feedback_sites") {
+            // A whole program owns its counters and has no unit initializer.
+            sites.init = vec![W::I64Const(count)];
+        } else {
+            module.unit_initializers.extend(crate::call_feedback::add_count("sites", count));
+        }
         module.unit_initializers.extend(crate::call_feedback::add_count("construct_sites", construct_sites));
         module.unit_initializers.extend(crate::call_feedback::add_count("construct_protocol_sites", construct_protocol_sites));
     }
@@ -4447,5 +4555,50 @@ mod tests {
         assert!(counted(&throwing), "throwing leaf must keep its budget:\n{throwing}");
         let pure = slice("$fs_scalar_body_pureLeaf");
         assert!(!counted(&pure), "a leaf that cannot throw must omit the budget:\n{pure}");
+    }
+
+    /// Exports of a real `WebAssembly.Instance`, imported through a module,
+    /// are called with `call_ref` in a whole program. The proof runs the
+    /// emitted Wasm with a trap in front of every other call of those sites,
+    /// so the program only finishes if the typed native calls ran. Another
+    /// module's functions of the same names must not take the sites.
+    #[test]
+    fn imported_wasm_functions_are_native_calls() {
+        let native = wat::parse_str(r#"(module
+            (func (export "inc") (param i32) (result i32) local.get 0 i32.const 1 i32.add)
+            (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+            (func (export "half") (param f64) (result f64) local.get 0 f64.const 0.5 f64.mul)
+            (func (export "mul") (param f64 f64) (result f64) local.get 0 local.get 1 f64.mul))"#).unwrap();
+        let native = format!("const e = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array({native:?}))).exports;
+            export const inc = e.inc, add = e.add, half = e.half, mul = e.mul;");
+        let main = "import { inc, add, half, mul } from './native.mjs'; import { decoy } from './decoy.mjs';
+            function siteInc(n) { let t = 0; for (let i = 0; i < n; i++) t += inc(i); return t; }
+            function siteAdd(n) { let t = 0; for (let i = 0; i < n; i++) t += add(i, 2); return t; }
+            function siteHalf(n) { let t = 0; for (let i = 0; i < n; i++) t += half(i); return t; }
+            function siteMul(n) { let t = 0; for (let i = 0; i < n; i++) t += mul(i, 1.5); return t; }
+            function siteBoxed(x, y) { const r = mul(x, y); return r; }
+            console.log(siteInc(10), siteAdd(10), siteHalf(10), siteMul(10), siteBoxed(3, 0.5), decoy());";
+        let decoy = "function inc(x) { return x - 1; } function mul(a, b) { return a - b; }
+            export function decoy() { let t = 0; for (let i = 0; i < 3; i++) t += inc(i) + mul(i, i); return t; }";
+        let graph = crate::module_bundle::Graph {
+            modules: vec![("main.mjs".into(), main.into()), ("native.mjs".into(), native), ("decoy.mjs".into(), decoy.into())],
+            edges: ["native.mjs", "decoy.mjs"].into_iter()
+                .map(|key| (("main.mjs".to_owned(), format!("./{key}")), key.to_owned())).collect(),
+            base: None,
+        };
+        let artifact = crate::module_bundle::compile_graph(graph, Default::default()).unwrap();
+        let mut wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        for (name, entry) in [("siteInc", "i_i"), ("siteAdd", "ii"), ("siteHalf", "dd"), ("siteMul", "dd_d"), ("siteBoxed", "dd_d")] {
+            let start = wat.find(&format!("\n  (func $fs_scalar_body_{name}-")).expect(name);
+            let end = wat[start + 1..].find("\n  (").map_or(wat.len(), |i| start + 1 + i);
+            let body = &wat[start..end];
+            assert!(body.contains(&format!("call_ref $fs_web_wasm_entry_{entry}_type")), "{name}:\n{body}");
+            assert!(body.contains("call $fs_call_scalar"), "{name} keeps its fallback:\n{body}");
+            let trapped = body.replace("call $fs_call_scalar", "unreachable call $fs_call_scalar");
+            wat.replace_range(start..end, &trapped);
+        }
+        let wasm = wat::parse_str(&wat).unwrap();
+        let output = crate::run_program(&wasm, crate::RunOptions { fuel: None, stream_output: false, ..Default::default() }).unwrap();
+        assert_eq!(output, "55 65 22.5 67.5 1.5 0\n");
     }
 }

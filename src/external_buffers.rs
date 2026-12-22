@@ -23,7 +23,7 @@ use wasmtime::{AnyRef, AsContextMut, Engine, Instance, Linker, Memory, Module, R
 
 /// The accessors of one memory. Offsets are the runtime's, already checked
 /// against the buffer's length, which the host keeps within the memory.
-const ACCESSORS: &str = r#"(module
+pub(crate) const ACCESSORS: &str = r#"(module
   (type $bytes (array (mut i8)))
   (import "offscript" "memory" (memory $runtime 0))
   (import "external" "memory" (memory $external 0))
@@ -101,7 +101,7 @@ fn accessors(engine: &Engine) -> Result<Module> {
     if let Some((_, module)) = compiled.iter().find(|(known, _)| Engine::same(known, engine)) {
         return Ok(module.clone());
     }
-    let module = Module::new(engine, ACCESSORS).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let module = crate::web_assembly::adapter(engine, ACCESSORS).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if compiled.len() == CACHED_ENGINES {
         compiled.remove(0);
     }

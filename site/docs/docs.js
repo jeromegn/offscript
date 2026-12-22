@@ -67,6 +67,7 @@
 
   const examples = document.querySelector('.body pre[data-run]')
     ? offscriptRunner.guideExamples(document) : new Map();
+  const runButtons = [];
   // One native GET form for the guide. Only the edit marker goes to the
   // static host. Put the selected project in the fragment at submit time.
   if (examples.size && location.protocol !== 'file:') {
@@ -84,12 +85,6 @@
   function addActions({entry}, pre) {
     const actions = document.createElement('span');
     actions.className = 'example-actions';
-    const run = document.createElement('button');
-    run.type = 'button';
-    run.className = 'example-run';
-    const runLabel = entry === pre ? 'Run' : 'Run ' + entry.dataset.label;
-    run.textContent = runLabel;
-    run.setAttribute('aria-label', 'Run ' + entry.dataset.label);
     const edit = document.createElement('button');
     edit.type = 'submit';
     edit.setAttribute('form', 'edit-example');
@@ -99,7 +94,17 @@
     edit.textContent = 'Edit';
     edit.title = 'Edit in the playground';
     edit.setAttribute('aria-label', 'Edit ' + pre.dataset.label + ' in the playground');
-    actions.append(edit, run, pre.querySelector('.copy'));
+    actions.append(edit, pre.querySelector('.copy'));
+    pre.append(actions);
+    // Supporting files open in the same project. Only its entry runs it.
+    if (entry !== pre) return;
+    const run = document.createElement('button');
+    run.type = 'button';
+    run.className = 'example-run';
+    run.textContent = 'Run';
+    run.setAttribute('aria-label', 'Run ' + entry.dataset.label);
+    edit.after(run);
+    runButtons.push(run);
     const output = document.createElement('span');
     output.className = 'example-output';
     output.hidden = true;
@@ -109,16 +114,16 @@
     const times = document.createElement('span');
     times.className = 'run-times';
     output.append(status, result, times);
-    pre.append(actions, output);
+    pre.append(output);
     run.addEventListener('click', () => {
       if (pre.dataset.state === 'run') return offscriptRunner.stop();
       const input = offscriptRunner.exampleInput(entry);
       offscriptRunner.run(input, (state, label, note, text, phases, details) => {
         pre.dataset.state = state;
-        run.textContent = state === 'run' ? 'Stop' : runLabel;
+        run.textContent = state === 'run' ? 'Stop' : 'Run';
         run.setAttribute('aria-label', (state === 'run' ? 'Stop ' : 'Run ') + entry.dataset.label);
-        for (const other of examples.keys()) {
-          if (other !== pre) other.querySelector('.example-run').disabled = state === 'run';
+        for (const other of runButtons) {
+          if (other !== run) other.disabled = state === 'run';
         }
         output.hidden = false;
         status.textContent = label;

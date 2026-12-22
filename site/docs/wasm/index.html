@@ -86,6 +86,8 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
     <div class="body">
 <p><code>offscript compile --wasm</code> writes a validated WebAssembly GC module. Passing an output filename ending in <code>.wasm</code> also selects WebAssembly output automatically.</p>
 
+<p>To call a library written in another language from JavaScript or TypeScript, see <a href="../modules/#wasm">Import a WebAssembly library</a>.</p>
+
 <h2 id="compile-and-run-script-and-http-modules">Compile and run script and HTTP modules<a class="hash" href="#compile-and-run-script-and-http-modules" aria-label="Link to Compile and run script and HTTP modules">#</a></h2>
 <p>Use <a href="../run/">app.ts</a> for the script and <a href="../serve/">server.ts</a> for HTTP. Pass <code>--runtime http</code> to build a module for <code>offscript serve</code>.</p>
 <pre data-label="Shell"><code>offscript compile --wasm app.ts -o app.wasm
@@ -160,7 +162,7 @@ offscript run app.wasm</code></pre>
 <div class="vh" id="copy-status" role="status"></div>
 <script src="../../highlight.js"></script>
 <script src="../search.js"></script>
-<script src="../../docs/docs.js?v=6339a45bf6db"></script>
+<script src="../../docs/docs.js?v=1261d44099ad"></script>
 <script src="../../site.js"></script>
 </body>
 </html>

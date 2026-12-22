@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 pub(crate) mod script;
 
 // Private native function source encodes -(external-slot + 1) * 8.
-// Three low bits are reserved for typed Wasm signature kinds. Ordinary
+// Three low bits are reserved for typed Wasm signature kinds. Kinds 4 (i32 to
+// i32) and 5 (two f64 to f64) have no shared slot: only direct sites decode them. Ordinary
 // native code feedback is tagged near 0x80000000 and never enters this range.
 pub(crate) const WASM_SOURCE_MIN: u32 = 0xfff8_0000;
 pub(crate) fn native_code(raw: u32) -> Option<i32> {
@@ -39,7 +40,7 @@ pub(crate) const SECOND_TARGET: u32 = 0x8000_0000;
 pub(crate) const PAIR_KEYS: u32 = FIRST_TARGET | SECOND_TARGET;
 
 pub(crate) fn wasm_source(raw: u32) -> bool {
-    raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 3
+    raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 5
 }
 
 pub(crate) fn enabled() -> bool {

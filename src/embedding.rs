@@ -562,6 +562,10 @@ pub trait Host: 'static {
     fn load_module(&mut self, _realm: RealmId, _referrer: &str, _specifier: &str, _kind: ModuleKind) -> ModuleAnswer {
         ModuleAnswer::Failed("this host loads no modules".into())
     }
+    /// Expose the instance's WebAssembly.Global objects for this module,
+    /// as a bundled library does. By default the Wasm ESM live bindings
+    /// expose their values instead.
+    fn wasm_global_objects(&self, _key: &str) -> bool { false }
     /// A host may isolate native code generation in a killable, bounded
     /// process. The returned module must belong to the supplied engine.
     fn compile_native(&mut self, engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> anyhow::Result<wasmtime::Module> {

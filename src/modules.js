@@ -336,7 +336,7 @@ function __fsModuleExecute(m) {
     for (i = 0; i < m.exportInfo.length; i++) {
       var entry = m.exportInfo[i], key = m.local[i][1];
       value = raw[entry.name];
-      if (entry.kind === 'global') {
+      if (entry.kind === 'global' && m.globalObjects === undefined) {
         // The proposal leaves unrepresentable globals uninitialized (TDZ).
         if (m.exportBindings[i] < 0) continue;
         if (m.exportBindings[i] === 1) {

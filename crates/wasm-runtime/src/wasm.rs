@@ -61420,7 +61420,10 @@ pub fn generate_module() -> WatModule {
             if ref_test!(fs_web_asm_function_brand,null) {let null_proto:i31ref=2 as i31ref;fs_web_asm_function_brand=fs_new_object(null_proto,null);}
             let slot:i31ref=ToInt32(get_array_element(info,3)) as i31ref;
             let entries:EntriesArray=fs_web_asm_function_entries(handle,slot,private,id);
-            if ToInt32(get_array_element(info,3))>=0 {entries[4]=fs_web_asm_host(59,handle,null);}
+            // Signatures 4 and up keep the generic entry below. Only a direct
+            // call site reads their marker and native adapter (call_protocol).
+            let direct:i32=ToInt32(get_array_element(info,4));
+            if ToInt32(get_array_element(info,3))>=0||direct>=4 {entries[4]=fs_web_asm_host(59,handle,null);}
             let child:Scope=Scope {parent:global_scope,entries:entries,size:0,index:null};
             let candidate:Nullable<Function>=null;
             if ToInt32(get_array_element(info,3))>=0 {
@@ -61437,7 +61440,9 @@ pub fn generate_module() -> WatModule {
                 candidate=fs_named_builtin(new_function(fast_child,fs_web_asm_exported_fast_ii_i,null),data!(""),ToInt32(get_array_element(info,2)));fs_web_asm_mark_fast(candidate as Function);}}}
             }
             else { candidate=fs_named_builtin(new_function(child,fs_web_asm_exported,null),data!(""),ToInt32(get_array_element(info,2))); }
-            let function:Function=candidate as Function;function.own_prototype=get_array_element(fs_web_asm_prototypes as Array,10);function.properties=ToString(get_array_element(info,1));
+            let function:Function=candidate as Function;
+            if direct>=4&&!ref_test!(entries[4],null) {function.source=direct-8;function.home_object=entries[4];}
+            function.own_prototype=get_array_element(fs_web_asm_prototypes as Array,10);function.properties=ToString(get_array_element(info,1));
             if private==0 {fs_web_asm_publish_function(id,function);}return function;
         }
         // WebIDL [EnforceRange] unsigned long: truncate before range check,

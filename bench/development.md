@@ -152,6 +152,64 @@ choice of initial route.
 
 Many scripts under `bench/web/` are **historical development harnesses** whose Node comparison binary is pinned to `/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node`. On another host, they require updating that path or passing `--node` where the script exposes the flag.
 
+### Direct calls to a Wasm library
+
+This measures a loop with three imported calls per iteration. Use Linux with
+`perf` access, Clang with the wasm32 target, and `wasm-ld`. Build the CLI as
+above, then run this from the repository root. Set `CPU` to a quiet core.
+
+```sh
+(
+set -eu
+cli="$PWD/target/test262/offscript"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+export OFFSCRIPT_CACHE_DIR="$work/cache"
+cat > math.c <<'C'
+int add(int a, int b) { return a + b; }
+int inc(int a) { return a + 1; }
+double mul(double a, double b) { return a * b; }
+long long twice(long long x) { return x * 2; }
+C
+clang --target=wasm32-unknown-unknown -nostdlib -O3 -c math.c -o math.o
+wasm-ld --no-entry --export=add --export=inc --export=mul --export=twice math.o -o math.wasm
+cat > hot.ts <<'TS'
+import { add, inc, mul } from "./math.wasm";
+function test(n: number) {
+  let x = 0, y = 0;
+  for (let i = 0; i < n; i++) {
+    x = inc(x);
+    y += mul(0.5, add(i, 1));
+  }
+  return x + y;
+}
+console.log(test(100000));
+TS
+for mode in 1 0; do
+  for n in 10000 310000; do
+    sed "s/test(100000)/test($n)/" hot.ts > loop.ts
+    OFFSCRIPT_DIRECT_CALLS=$mode "$cli" compile loop.ts -o "run-$mode-$n"
+    "./run-$mode-$n"
+  done
+done
+for mode in 1 0 0 1 1 0; do
+  for n in 10000 310000; do
+    perf stat -e instructions:u -o "$n.txt" -x, -- taskset -c "${CPU:-2}" "./run-$mode-$n"
+  done
+  awk -F, -v mode="$mode" '
+    $1 ~ /^[0-9]+$/ && $3 == "instructions:u" { counts[++n] = $1 }
+    END { if (n != 2) exit 1; print mode, (counts[2]-counts[1])/300000 }
+  ' 10000.txt 310000.txt
+done
+)
+```
+
+Check for `25012500` and `24025387500` in both modes. Take the median of
+the three instruction counts per iteration for each mode. Mode 1 enables
+direct calls and mode 0 uses the generic path. Subtracting the shorter run
+removes most startup costs. The counts include the loop and arithmetic.
+
 ## Intl sizing, cold start, and formatting
 
 - **ICU4X code and data sizing** uses [bench/intl/measure.py](intl/measure.py), [bench/intl/cargo.sh](intl/cargo.sh), three `wasm32` probe crates (`bench/intl/probe/`, `bench/intl/probe-locale/`, `bench/intl/probe-segmenter/`), a prototype host (`bench/intl/host/`), and native analysis binaries (`bench/intl/tools/` for `wasm-sizes`, `wasm-reach`, and `subset-data`). It requires an offline crates.io registry cache containing the pinned `icu_*_data` crates and the `wasm32-unknown-unknown` target, writes work files to `target/intl-measure/`, and updates `bench/intl/results/*.json`.
