@@ -136,7 +136,15 @@ used for the binaries. The workflow publishes no crates to crates.io.
 
 ## Website and installer
 
-Serve [site/](../site/) as the document root at `https://offscript.run/`.
+The [Pages workflow](../.github/workflows/pages.yml) checks the generated
+docs and deploys [site/](../site/) as the document root when site files,
+guide sources or the generator change on `main`. Keep **Settings → Pages →
+Source** set to **GitHub Actions**. To redeploy the current site, run
+**Pages** manually on `main`. This works independently of CLI releases.
+
+For the custom domain `https://offscript.run/`, configure the domain in
+Pages settings and point DNS to GitHub Pages. On any other static host,
+serve `site/` as the document root.
 Resolve directory URLs such as [`/playground/`](../site/playground/index.html),
 [`/docs/`](../site/docs/index.html) and
 [`/docs/install/`](../site/docs/install/index.html) to their own `index.html`
