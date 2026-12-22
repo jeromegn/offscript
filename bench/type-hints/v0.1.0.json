@@ -1,0 +1,43 @@
+{
+  "cli": "offscript 0.1.0 (revision a887032afcd5b6a11a248775c0fc41870a65b343; x86_64-unknown-linux-musl; TypeScript 7.1.2; Wasmtime 50.0.0; HTTP enabled)",
+  "samples_ms": {
+    "typescript": [
+      344,
+      326,
+      327,
+      326,
+      338,
+      327,
+      327,
+      325,
+      336
+    ],
+    "javascript": [
+      418,
+      419,
+      418,
+      419,
+      419,
+      419,
+      434,
+      418,
+      418
+    ],
+    "typescript_without_hints": [
+      404,
+      404,
+      403,
+      403,
+      403,
+      402,
+      414,
+      403,
+      402
+    ]
+  },
+  "median_ms": {
+    "typescript": 327,
+    "javascript": 419,
+    "typescript_without_hints": 403
+  }
+}

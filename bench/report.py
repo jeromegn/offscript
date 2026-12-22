@@ -11,7 +11,7 @@ SUITES = ('ssr', 'standalone', 'zoo', 'fixed', 'tenants', 'cached', 'startup')
 
 
 def launches(rows, *fields):
-    """Each HTTP and tenant configuration needs three distinct launches."""
+    """Each HTTP and memory configuration needs three distinct launches."""
     groups = defaultdict(list)
     for row in rows:
         groups[tuple(row[key] for key in fields)].append(row)
@@ -57,13 +57,14 @@ def standalone(rows):
         print(f'Standalone {arm} {route}: {route_summary(runs)}, peak RSS {rss:.1f} MiB')
 
 
-def tenants(rows):
+def sandbox_memory(rows):
     for (app, runtime), runs in launches(rows, 'app', 'runtime').items():
         def mib(count, field='VmRSS'):
             return median(r['samples'][count][field] for r in runs) / 1024
         first, last = mib('1'), mib('100')
-        print(f"{app} {runtime}: RSS {first:.1f} → {last:,.1f} MiB, "
-              f"anonymous {mib('100', 'RssAnon'):,.1f} MiB, {(last-first)/99:.2f} MiB/additional tenant")
+        label = 'Event processing' if app == 'webhook' else app
+        print(f"{label} {runtime}: RSS {first:.1f} → {last:,.1f} MiB, "
+              f"anonymous {mib('100', 'RssAnon'):,.1f} MiB, {(last-first)/99:.2f} MiB per additional instance")
 
 
 def relative(title, values, reference):
@@ -131,7 +132,7 @@ def report(path):
         raise ValueError('empty recording')
     if isinstance(data, list):
         if 'runtime' in data[0]:
-            tenants(data)
+            sandbox_memory(data)
         elif 'route' in data[0]:
             standalone(data)
         else:

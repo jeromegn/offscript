@@ -18,6 +18,7 @@ async function test(browser) {
     ['playground.css', 'text/css'],
     ['runner.js', 'text/javascript'],
     ['docs/index.html', 'text/html; charset=utf-8'],
+    ['docs/tenants/index.html', 'text/html; charset=utf-8'],
     ['docs/docs.css', 'text/css'],
     ['docs/search.js', 'text/javascript'],
     ['docs/docs.js', 'text/javascript'],
@@ -201,13 +202,15 @@ async function test(browser) {
     assert.ok(await page.isHidden('.browse nav'));
     assert.ok(await page.isVisible('#search'));
   });
-  for (const slug of ['', 'environment/', 'compile-server/', 'tenants/']) {
+  for (const slug of ['', 'environment/', 'compile-server/', 'sandboxes/']) {
     await page.goto(docs + slug);
     for (const width of [320, 390, 850, 851, 1101, 1440]) {
       await page.setViewportSize({width, height: 900});
       assert.equal(await page.evaluate(() => document.body.scrollWidth), width, slug);
     }
   }
+  await page.goto(docs + 'tenants/');
+  await page.waitForURL(docs + 'sandboxes/');
   await page.click('.foot-nav a[href="../../"]');
   await page.waitForURL('https://offscript.test/');
   await page.click('a[href="#playground"]');

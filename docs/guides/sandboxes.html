@@ -1,15 +1,15 @@
-<p>Share one Wasmtime <code>Engine</code>, one compiled runtime <code>Module</code>, one program <code>Module</code>, and one <code>Linker</code> across many isolated <code>Store</code> instances. Each tenant receives its own JavaScript heap, global scope, and <a href="../hosts/">custom host</a> state, and compiled native code stays shared across the process.</p>
+<p>Run independent copies of an application in one Rust process. Give each sandbox a fresh Wasmtime <code>Store</code> with its own JavaScript heap, globals and <a href="../hosts/">host permissions</a>. The compiled code can be shared.</p>
 
 <h2>Share code across isolated stores</h2>
 
-<p>The <a href="https://github.com/jeromegn/offscript/blob/main/examples/tenant_memory.rs"><code>tenant_memory</code> example</a> prepares a linked script runtime once with <code>units::runtime_preparation</code>, loads the unit through <code>units::cached_module</code>, and instantiates 100 live stores with a 2 MiB GC heap cap and an epoch deadline.</p>
+<p>The <a href="https://github.com/jeromegn/offscript/blob/main/examples/tenant_memory.rs">memory example</a> shares an <code>Engine</code>, a <code>Linker</code> and the compiled runtime and application modules. It creates 100 stores with a 2 MiB GC heap cap each. This cap covers garbage-collected objects, so set <a href="../limits/">separate limits</a> for other resources.</p>
 
-<p>Pass a fresh host for each tenant, such as <code>AppHost::new(tenant_dir)?</code> from the <a href="../hosts/">host guide</a>.</p>
+<p>Pass a fresh host for each sandbox, such as <code>AppHost::new(root_dir)?</code> from the <a href="../hosts/">host guide</a>. Configure epoch interruption on the engine and advance its epoch to enforce deadlines.</p>
 
 <pre data-label="Rust"><code>use offscript::wasmtime::{self, Engine, Instance, Linker, Module, Store};
 use offscript::{GcHeapPolicy, units};
 
-fn start_tenant&lt;T: offscript::embedding::Host&gt;(
+fn start_sandbox&lt;T: offscript::embedding::Host&gt;(
     engine: &amp;Engine,
     linker: &amp;Linker&lt;T&gt;,
     host: T,
@@ -27,11 +27,11 @@ fn start_tenant&lt;T: offscript::embedding::Host&gt;(
     let code = guest
         .get_typed_func::&lt;(), i32&gt;(&amp;mut store, "wasi:cli/run@0.2.1#run")?
         .call(&amp;mut store, ())?;
-    wasmtime::ensure!(code == 0, "tenant exited with {code}");
+    wasmtime::ensure!(code == 0, "sandbox exited with {code}");
     Ok((store, runtime))
 }</code></pre>
 
-<p>In the <a href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md">100-tenant benchmarks</a>, the webhook workload runs <code>tenant_memory</code> at 27.3 MiB RSS for one tenant and 220.3 MiB for 100 live tenants, averaging 1.95 MiB per additional tenant. For whole-program reuse with default hooks, <code>offscript::execute_javascript_module(&amp;module)</code> runs one module in a fresh store per call.</p>
+<p>In the <a href="../../#sandbox-memory">event processing test</a>, one sandbox used 27.3 MiB of process memory including the shared runtime. With 100 sandboxes the process used 220.3 MiB. The additional 99 averaged 1.95 MiB each after warmup. Measure your own workload before sizing a deployment.</p>
 
 <h2>Reclaim memory between requests</h2>
 

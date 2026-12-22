@@ -1,4 +1,4 @@
-# Memory for 100 embedded tenants
+# Memory for 100 sandboxes
 
 Use [the Linux build environment](../build.md#environment) and run from the
 repository root. This test measures the [Rust host](../../examples/tenant_memory.rs)
@@ -17,13 +17,13 @@ python3 bench/report.py target/tenants.jsonl
 Set `host` to the absolute path of an existing binary to skip the build.
 Choose another idle core if CPU 6 is unavailable.
 
-| Fixture | Warmup per tenant |
+| Fixture | Warmup per instance |
 | --- | --- |
-| [Webhook](webhook.js) | Check 25 JSON events against 64 rules and three regular expressions |
+| [Event processing](webhook.js) | Check 25 JSON events against 64 rules and three regular expressions |
 | [Catalog](catalog.js) | Verify five page renders and five JSON responses from the [Hono app](../ssr/app.mjs) |
 
 [The runner](run.py) rotates runtime order over three rounds. Each process
-keeps the handlers live. After 1 and 100 tenants signal readiness, the
+keeps the handlers live. After 1 and 100 instances signal readiness, the
 runner waits 200 ms and reads `VmRSS`, `RssAnon` and thread count from
 `/proc/PID/status`. The 24 records include the bundled script hashes.
 
@@ -35,9 +35,9 @@ produces `b9ca766d05ba`. Only the path comments differ.
 Offscript shares one engine and compiled code across Wasmtime stores
 with a 2 MiB GC heap cap per store. A separate process primes the code
 cache. [The peers](workers.mjs) use one Node worker thread or Bun/Deno
-Web Worker per tenant, including the cost of thread stacks.
+Web Worker per instance, including the cost of thread stacks.
 
 The chart shows idle resident memory after warmup. Take the median RSS
 at each size, divide KiB by 1,024 and calculate the average additional
 cost as `(RSS at 100 − RSS at 1) / 99` before rounding.
-[Recorded samples](../results/a67390f01/tenants.json) · [Results](../../docs/benchmarks.md#memory-for-100-tenants)
+[Recorded samples](../results/a67390f01/tenants.json) · [Results](../../docs/benchmarks.md#memory-for-100-sandboxes)

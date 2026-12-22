@@ -72,7 +72,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <section><h2>Performance</h2>
 <ul><li><a href="../tiering/">How tiering works</a></li><li><a href="../linking/">Choose a linking mode</a></li><li><a href="../cache/">Manage the code cache</a></li><li><a href="../metrics/">Inspect server metrics</a></li><li><a href="../benchmarks/">Reproduce the benchmarks</a></li></ul></section>
 <section><h2>Embed in Rust</h2>
-<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../tenants/">Isolate tenants</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/" aria-current="page">Security and trust</a></li></ul></section>
+<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../sandboxes/">Isolate code in sandboxes</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/" aria-current="page">Security and trust</a></li></ul></section>
 <section><h2>Reference</h2>
 <ul><li><a href="../cli/">CLI commands and flags</a></li><li><a href="../environment/">Environment variables</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li><li><a href="../source-build/">Build from source</a></li></ul></section>
       </nav>
@@ -87,6 +87,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <p>The <a href="../cli/">CLI</a> runs trusted programs with user privileges, and the <a href="../hosts/">Rust embedding host</a> denies OS I/O by default so your application controls the boundary.</p>
 
 <h2 id="trust-boundaries">Trust boundaries<a class="hash" href="#trust-boundaries" aria-label="Link to Trust boundaries">#</a></h2>
+<p><a href="https://docs.wasmtime.dev/security.html">WebAssembly isolation</a> restricts guest memory access and requires imports for host operations. A host function that accepts arbitrary file paths can still expose sensitive files. Check permissions on each call and limit the resources a guest can consume.</p>
 
 <ul>
 <li><strong>CLI and Node mode.</strong> <a href="../run/"><code>offscript run</code></a> loads local files without prompts. Adding <code>--node</code> exposes the host filesystem (<code>StdFs</code>), full environment (<code>StdEnv</code>), system DNS (<code>StdDns</code>), and unfiltered outbound HTTP(S) (<code>HttpFetch</code>), including loopback, RFC 1918, and <code>169.254.169.254</code>. <code>offscript serve</code> also allows unfiltered HTTP(S) and retains globals across requests. See <a href="../node/">Node.js APIs</a>.</li>
@@ -95,7 +96,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 
 <h2 id="lock-down-an-embedded-host">Lock down an embedded host<a class="hash" href="#lock-down-an-embedded-host" aria-label="Link to Lock down an embedded host">#</a></h2>
 
-<p>This host leaves filesystem and network access disabled. It also denies dynamic code and guest WebAssembly, turns off shared caches and limits charged host work to 64 MiB. Create a fresh host for each tenant.</p>
+<p>This host leaves filesystem and network access disabled. It also denies dynamic code and guest WebAssembly, turns off shared caches and limits charged host work to 64 MiB. Create a fresh host for each sandbox.</p>
 
 <pre data-label="Rust"><code>use offscript::embedding::{Host, RealmId, State};
 use offscript::wasmtime;
@@ -122,7 +123,7 @@ impl Host for Restricted {
 
 <h2 id="defensive-deployment">Defensive deployment<a class="hash" href="#defensive-deployment" aria-label="Link to Defensive deployment">#</a></h2>
 
-<p>Isolate untrusted code in separate <a href="../tenants/">tenant stores</a> and OS processes per trust domain under a non-root user, seccomp, and cgroups. Firewall <code>serve</code> egress, keep <code>--memory-details</code> off on public listeners, add <a href="../limits/">limits</a>, and review <a href="https://github.com/jeromegn/offscript/blob/main/docs/security.md"><code>docs/security.md</code></a>.</p>
+<p>Isolate untrusted code in separate <a href="../sandboxes/">sandbox stores</a> and OS processes per trust domain under a non-root user, seccomp, and cgroups. Firewall <code>serve</code> egress, keep <code>--memory-details</code> off on public listeners, add <a href="../limits/">limits</a>, and review <a href="https://github.com/jeromegn/offscript/blob/main/docs/security.md"><code>docs/security.md</code></a>.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../limits/" rel="prev"><span class="label">← Previous</span><strong>Set resource limits</strong></a><a href="../cli/" rel="next"><span class="label">Next →</span><strong>CLI commands and flags</strong></a></nav>
   </article>

@@ -1,4 +1,12 @@
-<p>Offscript starts eligible code in its Tier 0 bytecode interpreter, counts calls, and compiles hot functions in the background through Wasm GC and Cranelift. Later calls run native code in the same process. This guide covers <a href="../run/"><code>run</code></a> and <a href="../serve/"><code>serve</code></a>.</p>
+<p>Offscript can start running a function before it finishes compiling native code for it. As the program runs, the engine counts calls and spends compilation time on the functions you use most. This is called tiering.</p>
+
+<h2>Three ways to execute a function</h2>
+<ul>
+  <li><strong>Tier 0 · Interpret.</strong> An interpreter reads compact instructions called bytecode. The first request can run before the CPU has native code for the handler.</li>
+  <li><strong>Tier 1 · Compile.</strong> Offscript translates frequently used functions to WebAssembly GC. Wasmtime compiles them into native instructions. Later calls use that code without losing existing objects or closures.</li>
+  <li><strong>Tier 2 · Specialize.</strong> For eligible compiled functions, Offscript can use observations from real calls. For example, when objects share a layout, it can read a field directly after checking that layout. Different inputs still use the general path.</li>
+</ul>
+<p>A program can use several tiers at once. A busy route might run native code while an error handler stays in the interpreter.</p>
 
 <h2>Promotion in run and serve</h2>
 

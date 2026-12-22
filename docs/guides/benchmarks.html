@@ -1,4 +1,4 @@
-<p>The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and multi-tenant memory. Start from a checkout with an <a href="../install/">installed CLI</a> and check <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a>.</p>
+<p>The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and sandbox memory. Start from a checkout with an <a href="../install/">installed CLI</a> and check <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a>.</p>
 
 <h2>Verifying published samples</h2>
 
@@ -48,8 +48,8 @@ python3 bench/report.py target/ssr.jsonl</code></pre>
       <td>Zoo/Octane, 52 fixed-work cases, cached Octane, and CLI startup</td>
     </tr>
     <tr>
-      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/tenants/README.md"><code>bench/tenants/README.md</code></a></td>
-      <td>Idle resident memory across 1 and 100 embedded tenants</td>
+      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/tenants/README.md">Sandbox memory test</a></td>
+      <td>Idle resident memory across 1 and 100 sandboxes</td>
     </tr>
     <tr>
       <td><a href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md"><code>docs/benchmarks.md</code></a></td>

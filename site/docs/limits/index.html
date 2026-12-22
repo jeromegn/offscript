@@ -72,7 +72,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <section><h2>Performance</h2>
 <ul><li><a href="../tiering/">How tiering works</a></li><li><a href="../linking/">Choose a linking mode</a></li><li><a href="../cache/">Manage the code cache</a></li><li><a href="../metrics/">Inspect server metrics</a></li><li><a href="../benchmarks/">Reproduce the benchmarks</a></li></ul></section>
 <section><h2>Embed in Rust</h2>
-<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../tenants/">Isolate tenants</a></li><li><a href="../limits/" aria-current="page">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
+<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../sandboxes/">Isolate code in sandboxes</a></li><li><a href="../limits/" aria-current="page">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
 <section><h2>Reference</h2>
 <ul><li><a href="../cli/">CLI commands and flags</a></li><li><a href="../environment/">Environment variables</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li><li><a href="../source-build/">Build from source</a></li></ul></section>
       </nav>
@@ -128,10 +128,10 @@ fn limited_store() -&gt; offscript::wasmtime::Result&lt;Store&lt;StoreLimits&gt;
 <ul>
 <li><code>--gc-heap-mib</code> (default <code>16</code> on <code>run</code> and <code>serve</code>, <code>4</code> on <code>repl</code>, <code>8</code> in <code>runtime_config</code>) and <code>--gc-target-percent</code> tune sizing, and hard ceilings require <code>GcHeapPolicy::max_capacity_bytes</code> and <code>Store::limiter</code>.</li>
 <li>Fuel adds per-instruction overhead, changes the <a href="../cache/">cache</a> hash, and is rejected by <code>execute_javascript_module</code>.</li>
-<li>Keep <code>max_call_depth</code> within <code>WASM_STACK_BYTES / RECOMMENDED_STACK_PER_CALL</code> (2 MiB / 2 KiB) on <code>GUEST_THREAD_STACK_BYTES</code> (16 MiB) threads. See <a href="https://github.com/jeromegn/offscript/blob/main/src/host.rs"><code>src/host.rs</code></a>, <a href="../hosts/">hosts</a>, <a href="../tenants/">tenants</a>, and <a href="../security/">security</a>.</li>
+<li>Keep <code>max_call_depth</code> within <code>WASM_STACK_BYTES / RECOMMENDED_STACK_PER_CALL</code> (2 MiB / 2 KiB) on <code>GUEST_THREAD_STACK_BYTES</code> (16 MiB) threads. See <a href="https://github.com/jeromegn/offscript/blob/main/src/host.rs"><code>src/host.rs</code></a>, <a href="../hosts/">hosts</a>, <a href="../sandboxes/">sandboxes</a>, and <a href="../security/">security</a>.</li>
 </ul>
     </div>
-    <nav class="pager" aria-label="Reading order"><a href="../tenants/" rel="prev"><span class="label">← Previous</span><strong>Isolate tenants</strong></a><a href="../security/" rel="next"><span class="label">Next →</span><strong>Security and trust</strong></a></nav>
+    <nav class="pager" aria-label="Reading order"><a href="../sandboxes/" rel="prev"><span class="label">← Previous</span><strong>Isolate code in sandboxes</strong></a><a href="../security/" rel="next"><span class="label">Next →</span><strong>Security and trust</strong></a></nav>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>

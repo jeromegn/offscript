@@ -20,7 +20,7 @@ See [Node.js APIs](node-compat.md), [Web APIs](web-platform.md) and
 - **Host permissions.** The default embedding hooks deny filesystem,
   network and environment access. The CLI grants permissions depending
   on the command and flags.
-- **Host responsibilities:** OS/container defense in depth (seccomp, namespaces, cgroups, non-root); SSRF/egress filtering on **resolved IPs at connect time** in `start_fetch`/`start_tcp_connect`/`dns_lookup` (hostname checks fail against DNS rebinding); CPU/memory quotas (§3: epochs/fuel, `runtime_charge`, `ResourceLimiter`, `GcHeapPolicy`); and side-channel isolation (≥1 `Store`/tenant, separate process per trust domain for Spectre-class isolation; enable `SharedArrayBuffer` via `embedding::enable_shared_memory` only if needed—it provides a high-resolution timer).
+- **Host responsibilities:** OS/container defense in depth (seccomp, namespaces, cgroups, non-root); SSRF/egress filtering on **resolved IPs at connect time** in `start_fetch`/`start_tcp_connect`/`dns_lookup` (hostname checks fail against DNS rebinding); CPU/memory quotas (§3: epochs/fuel, `runtime_charge`, `ResourceLimiter`, `GcHeapPolicy`); and side-channel isolation (≥1 `Store`/sandbox, separate process per trust domain for Spectre-class isolation; enable `SharedArrayBuffer` via `embedding::enable_shared_memory` only if needed—it provides a high-resolution timer).
 
 ### Library host vs CLI host
 
@@ -77,8 +77,8 @@ Required methods: `offscript()`, `offscript_mut()`, `runtime_charge(&mut self, b
 | `allow_dynamic(realm, kind: DynamicKind)` | `true` | `eval`/direct eval, `Function`/generator/async ctors, `Script`, `Module`, runtime `import()` (`ModuleLoad`) | `false` or filter by `DynamicKind` (CSP no `unsafe-eval`; blocks guest-triggered Cranelift compiles) |
 | `allow_web_assembly(realm)` | `true` | `WebAssembly.Module`/`compile`/`instantiate` from bytes, Wasm memory/table/fn allocation, sharing | `false`, or `JavascriptOptions { web_assembly: Some(false), .. }` |
 | `allow_local_fetch(realm, url)` | `true` | `data:` and same-registry `blob:` fetches | usually fine (`allow_cross_realm_blob_fetch` is already `false`) |
-| `dynamic_disk_cache()` / `module_cache()` | `true` | writes eval/Function units, tier-up records, module native code in the private runtime cache (SHA-256 of source + config) + process reuse list | `false` for multi-tenant/private/ephemeral hosts (`OFFSCRIPT_MODULE_CACHE=0` disables module cache globally) |
-| `share_tier_up_history()` | `true` | shares tier-up observations via Store checkpoint history | `false` when principals share a `Store` (prefer 1 `Store`/tenant) |
+| `dynamic_disk_cache()` / `module_cache()` | `true` | writes eval/Function units, tier-up records, module native code in the private runtime cache (SHA-256 of source + config) + process reuse list | `false` for shared/private/ephemeral hosts (`OFFSCRIPT_MODULE_CACHE=0` disables module cache globally) |
+| `share_tier_up_history()` | `true` | shares tier-up observations via Store checkpoint history | `false` when principals share a `Store` (prefer 1 `Store`/sandbox) |
 
 ### Deny-by-default hooks
 
@@ -130,7 +130,7 @@ Granting one never grants another: a host that uses `StdFs::rooted` alone still 
 | **Stack** | `WASM_STACK_BYTES` (2 MiB `max_wasm_stack`); run on `GUEST_THREAD_STACK_BYTES` (16 MiB) via `with_guest_stack` / `guest_thread_builder` | — | smaller native stacks (Rust 2 MiB default, Tokio workers) can SIGSEGV; run guests on dedicated threads |
 | **Microtask budget** | `RunOptions::microtask_budget`, `set_microtask_budget`, `run --microtask-budget N` (`0` = off) | library 100,000; CLI `run` unlimited | 1 counter/job; aborts `Promise.then` loops with "Microtask budget exceeded" |
 | **GC heap size** | `Config::gc_heap_initial_size` | Library and `offscript-http` 8 MiB, `run` 16 MiB, `repl` 4 MiB, `serve` 16 MiB per worker | Pages commit on first use. The heap can grow beyond the initial size. |
-| **Hard memory caps** | `Store::limiter(...)` (`StoreLimits`); `configure_gc_heap_policy(store, GcHeapPolicy { max_capacity_bytes: Some(n), .. })` | uncapped | without either, only the OS limits a tenant; `--gc-target-percent` is a growth heuristic, not a cap |
+| **Hard memory caps** | `Store::limiter(...)` (`StoreLimits`); `configure_gc_heap_policy(store, GcHeapPolicy { max_capacity_bytes: Some(n), .. })` | uncapped | without either, only the OS limits a sandbox; `--gc-target-percent` is a growth heuristic, not a cap |
 | **`trim_memory(store, runtime, level)`** | between turns only (errors if re-entrant) | — | `Light`: discards unused GC/linear pages + evicts caches (no GC/guest code). `Full`: adds blocking full GC. `TrimReport.duration_micros` measures cost; doesn't purge allocator |
 | **`serve` workers** | `--workers N` (1–256), `--max-requests N`, `--gc-idle-ms N` | 1, 256, 1000 | 1 thread + 1 `Store`/worker; **app globals persist across requests**. `--max-requests` caps concurrent in-flight requests (semaphore) and does *not* recycle workers; trap/timeout returns 500 on the same `Store` |
 | **Shared memory blocking** | `set_shared_memory_can_block(store, bool)` | `false` for custom hosts | keep `false` on async/Tokio executors so `Atomics.wait` can't block; `true` only on dedicated worker threads |
@@ -173,7 +173,7 @@ apply these checks.
 | Binding | filenames carry `OFFSCRIPT_RUNTIME_BUILD_ID` + engine `precompile_compatibility_hash` (config, GC, ISA, fuel, epoch); Wasmtime re-checks | same |
 | Bounds | 128 runtime files; 512 MiB units (LRU) | — |
 
-Failed checks become cache misses (with a one-line `ignoring unsafe precompiled runtime` warning for distributions). **Operator rules:** never point `OFFSCRIPT_CACHE_DIR` or `OFFSCRIPT_PRECOMPILED_DIR` at shared/world-writable volumes; publish `.cwasm` by atomic rename (never edit mapped files in place); isolate caches per tenant or disable caching (§2).
+Failed checks become cache misses (with a one-line `ignoring unsafe precompiled runtime` warning for distributions). **Operator rules:** never point `OFFSCRIPT_CACHE_DIR` or `OFFSCRIPT_PRECOMPILED_DIR` at shared/world-writable volumes; publish `.cwasm` by atomic rename (never edit mapped files in place); isolate caches per sandbox or disable caching (§2).
 
 ## 5. Lockdown recipe
 
@@ -182,17 +182,17 @@ use offscript::embedding::{self, FetchId, FetchRequest, RealmId};
 use std::net::IpAddr;
 use offscript::wasmtime::{self, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
-struct Tenant {
+struct Sandbox {
     state: embedding::State, limits: StoreLimits, charged: usize, budget: usize,
     egress: Egress, // resolves DNS, re-checks every IP with `forbidden`, then connects
 }
 
-impl embedding::Host for Tenant {
+impl embedding::Host for Sandbox {
     fn offscript(&self) -> &embedding::State { &self.state }
     fn offscript_mut(&mut self) -> &mut embedding::State { &mut self.state }
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()> {
         self.charged = self.charged.saturating_add(bytes);
-        if self.charged > self.budget { wasmtime::bail!("tenant host-work budget exceeded"); }
+        if self.charged > self.budget { wasmtime::bail!("sandbox host-work budget exceeded"); }
         Ok(())
     }
     fn allow_dynamic(&self, _: RealmId, _: offscript::units::DynamicKind) -> bool { false }
@@ -221,9 +221,9 @@ fn forbidden(ip: IpAddr) -> bool {
     }
 }
 
-fn tenant_store(engine: &Engine, egress: Egress) -> Store<Tenant> {
+fn sandbox_store(engine: &Engine, egress: Egress) -> Store<Sandbox> {
     let limits = StoreLimitsBuilder::new().memory_size(64 << 20).instances(16).build();
-    let mut store = Store::new(engine, Tenant { state: embedding::State::default(), limits, charged: 0, budget: 256 << 20, egress });
+    let mut store = Store::new(engine, Sandbox { state: embedding::State::default(), limits, charged: 0, budget: 256 << 20, egress });
     store.limiter(|t| &mut t.limits);
     offscript::configure_gc_heap_policy(&mut store, offscript::GcHeapPolicy { max_capacity_bytes: Some(64 << 20), ..Default::default() }).unwrap();
     store.set_epoch_deadline(50);
@@ -244,7 +244,7 @@ fn engine() -> wasmtime::Result<Engine> {
 
 ## Production checklist
 
-1. Isolate tenants in separate `Store`s (separate processes per trust domain); never run untrusted code on the CLI host, which has the user's file, environment, and network access.
+1. Isolate sandboxes in separate `Store`s (separate processes per trust domain); never run untrusted code on the CLI host, which has the user's file, environment, and network access.
 2. Disable allow-by-default hooks (`allow_dynamic`, `allow_web_assembly`, `dynamic_disk_cache`, `module_cache`, `share_tier_up_history`, or set `OFFSCRIPT_MODULE_CACHE=0`) unless required.
 3. Enable epoch interruption with a watchdog thread and per-turn deadlines (fuel only for deterministic metering), and enforce per-turn host-work + wall-clock budgets in `runtime_charge`.
 4. Cap memory via `Store::limiter` and `GcHeapPolicy::max_capacity_bytes`; call `trim_memory(Light)` between turns.

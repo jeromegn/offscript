@@ -37,7 +37,7 @@
 
 <p>Native <code>.cwasm</code> files are executable code. Offscript opens <code>&lt;cache&gt;/runtimes</code> without following symlinks and requires effective-user ownership, mode <code>0700</code> on the directory, and regular <code>0600</code> files with one link. Writes publish through a <code>0600</code> temporary file and atomic rename. Any failed check becomes a miss.</p>
 
-<p>Keys bind the build ID, Wasmtime compatibility hash (config, GC, ISA, fuel, and epochs), variant, options, and source SHA-256. Keep cache paths off shared or world-writable volumes. Isolate caches per user, tenant, or benchmark, or disable reuse with <code>OFFSCRIPT_MODULE_CACHE=0</code> and <code>OFFSCRIPT_TIER_CACHE=0</code>. See <a href="../security/">security</a> and <a href="https://github.com/jeromegn/offscript/blob/main/docs/security.md#4-precompiled-native-code-cwasm-and-filestore-trust-checks">cache trust checks</a>.</p>
+<p>Keys bind the build ID, Wasmtime compatibility hash (config, GC, ISA, fuel, and epochs), variant, options, and source SHA-256. Keep cache paths off shared or world-writable volumes. Isolate caches per user, sandbox, or benchmark, or disable reuse with <code>OFFSCRIPT_MODULE_CACHE=0</code> and <code>OFFSCRIPT_TIER_CACHE=0</code>. See <a href="../security/">security</a> and <a href="https://github.com/jeromegn/offscript/blob/main/docs/security.md#4-precompiled-native-code-cwasm-and-filestore-trust-checks">cache trust checks</a>.</p>
 
 <h2>Cold and warm runs</h2>
 

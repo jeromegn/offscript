@@ -72,7 +72,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <section><h2>Performance</h2>
 <ul><li><a href="../tiering/">How tiering works</a></li><li><a href="../linking/">Choose a linking mode</a></li><li><a href="../cache/">Manage the code cache</a></li><li><a href="../metrics/">Inspect server metrics</a></li><li><a href="../benchmarks/">Reproduce the benchmarks</a></li></ul></section>
 <section><h2>Embed in Rust</h2>
-<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../tenants/">Isolate tenants</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
+<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../sandboxes/">Isolate code in sandboxes</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
 <section><h2>Reference</h2>
 <ul><li><a href="../cli/">CLI commands and flags</a></li><li><a href="../environment/">Environment variables</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li><li><a href="../source-build/">Build from source</a></li></ul></section>
       </nav>
@@ -105,15 +105,21 @@ console.log(subtotal(12, 3));</code></pre>
 <pre data-label="Shell"><code>offscript total.ts</code></pre>
 
 <h2 id="guarded-type-hints">Guarded type hints<a class="hash" href="#guarded-type-hints" aria-label="Link to Guarded type hints">#</a></h2>
-<p>By default, Offscript forwards checked TypeScript facts about numbers and typed arrays to the JavaScript backend as runtime-guarded hints. Every hint is verified at runtime so standard JavaScript semantics hold across dynamic boundaries. Pass <code>--no-type-hints</code> to <code>offscript run</code> or <code>offscript compile</code> to disable hint generation when measuring or debugging codegen.</p>
+<p>TypeScript and JavaScript share the same optimizer. Offscript can use checked types to generate faster native code for some numeric operations and typed array accesses. The runtime checks its assumptions and falls back to ordinary JavaScript behavior when a value has a different type. This optimization is still limited. It works in the default mode, independently of the experimental <a href="../native-typescript/">native subset</a>.</p>
 <pre data-label="Shell"><code>offscript run --no-type-hints total.ts</code></pre>
+
+<h2 id="compare-the-same-loop">Compare the same loop<a class="hash" href="#compare-the-same-loop" aria-label="Link to Compare the same loop">#</a></h2>
+<p>With Offscript v0.1.0 on Linux x86-64 (Ryzen 9 7950X), a weighted sum over a <code>Float64Array</code> took a median of 327 ms with type hints, 403 ms with hints disabled and 419 ms in JavaScript. Each version ran nine times on one pinned CPU in rotating order. The timer excludes type checking, compilation and 500 warmup calls. Other workloads can give different results.</p>
+<p>Run the <a href="https://github.com/jeromegn/offscript/tree/main/bench/type-hints">numeric loop benchmark</a> from the repository root with an installed CLI. It compares TypeScript with and without type hints, then checks the same loop in JavaScript. All three versions must return <code>4992240000</code>. The browser playground only interprets code, so it cannot measure this optimization.</p>
+<pre data-label="Shell"><code>python3 bench/type-hints/run.py</code></pre>
+
 <p>Explore <a href="../modules/">multi-file modules</a>, the experimental <a href="../native-typescript/">native TypeScript mode</a>, <a href="../compile/">compiling executables</a>, or the <a href="../troubleshoot/">troubleshooting guide</a>.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../upgrade/" rel="prev"><span class="label">← Previous</span><strong>Upgrade the CLI</strong></a><a href="../modules/" rel="next"><span class="label">Next →</span><strong>Import local modules</strong></a></nav>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>
-    <a href="#diagnose-a-type-error">Diagnose a type error</a><a href="#fix-and-run-the-script">Fix and run the script</a><a href="#guarded-type-hints">Guarded type hints</a>
+    <a href="#diagnose-a-type-error">Diagnose a type error</a><a href="#fix-and-run-the-script">Fix and run the script</a><a href="#guarded-type-hints">Guarded type hints</a><a href="#compare-the-same-loop">Compare the same loop</a>
   </nav>
 </div>
 </main>

@@ -88,7 +88,7 @@ the server and its child processes.
 thread counts and Linux memory readings in KiB. We sampled the same
 process at one and 100 warmed tenants, waiting 200 ms after the last
 tenant verified its output at each size. Values are medians over three
-processes in MiB. The [method](../../../docs/benchmarks.md#memory-for-100-tenants)
+processes in MiB. The [method](../../../docs/benchmarks.md#memory-for-100-sandboxes)
 describes the two workloads and isolation mechanisms.
 
 | App | Runtime | RSS at 1 | RSS at 100 | Anonymous RSS at 100 | MiB per additional tenant |
@@ -269,7 +269,7 @@ To recompute the summaries from this directory’s samples, run
 the [build instructions](../../build.md) and the matching runner.
 
 - [SSR, standalone HTTP and Hono](../../ssr/README.md)
-- [Memory for 100 tenants](../../tenants/README.md)
+- [Memory for 100 sandboxes](../../tenants/README.md)
 - [Zoo, fixed work, cached Octane and CLI startup](../../javascript.md)
 
 The Linux build used the optimized `test262` profile with

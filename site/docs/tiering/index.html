@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>How tiering works — Offscript</title>
-<meta name="description" content="Offscript starts eligible code in its Tier 0 bytecode interpreter, counts calls, and compiles hot functions in the background through Wasm GC and Cranelift. Later calls run native code in the same process. This guide covers run and serve.">
+<meta name="description" content="Offscript can start running a function before it finishes compiling native code for it. As the program runs, the engine counts calls and spends compilation time on the functions you use most. This is called tiering.">
 <link rel="canonical" href="https://offscript.run/docs/tiering/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../base.css">
@@ -72,7 +72,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <section><h2>Performance</h2>
 <ul><li><a href="../tiering/" aria-current="page">How tiering works</a></li><li><a href="../linking/">Choose a linking mode</a></li><li><a href="../cache/">Manage the code cache</a></li><li><a href="../metrics/">Inspect server metrics</a></li><li><a href="../benchmarks/">Reproduce the benchmarks</a></li></ul></section>
 <section><h2>Embed in Rust</h2>
-<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../tenants/">Isolate tenants</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
+<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../sandboxes/">Isolate code in sandboxes</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
 <section><h2>Reference</h2>
 <ul><li><a href="../cli/">CLI commands and flags</a></li><li><a href="../environment/">Environment variables</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li><li><a href="../source-build/">Build from source</a></li></ul></section>
       </nav>
@@ -84,7 +84,15 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
       <h1>How tiering works</h1>
     </header>
     <div class="body">
-<p>Offscript starts eligible code in its Tier 0 bytecode interpreter, counts calls, and compiles hot functions in the background through Wasm GC and Cranelift. Later calls run native code in the same process. This guide covers <a href="../run/"><code>run</code></a> and <a href="../serve/"><code>serve</code></a>.</p>
+<p>Offscript can start running a function before it finishes compiling native code for it. As the program runs, the engine counts calls and spends compilation time on the functions you use most. This is called tiering.</p>
+
+<h2 id="three-ways-to-execute-a-function">Three ways to execute a function<a class="hash" href="#three-ways-to-execute-a-function" aria-label="Link to Three ways to execute a function">#</a></h2>
+<ul>
+  <li><strong>Tier 0 · Interpret.</strong> An interpreter reads compact instructions called bytecode. The first request can run before the CPU has native code for the handler.</li>
+  <li><strong>Tier 1 · Compile.</strong> Offscript translates frequently used functions to WebAssembly GC. Wasmtime compiles them into native instructions. Later calls use that code without losing existing objects or closures.</li>
+  <li><strong>Tier 2 · Specialize.</strong> For eligible compiled functions, Offscript can use observations from real calls. For example, when objects share a layout, it can read a field directly after checking that layout. Different inputs still use the general path.</li>
+</ul>
+<p>A program can use several tiers at once. A busy route might run native code while an error handler stays in the interpreter.</p>
 
 <h2 id="promotion-in-run-and-serve">Promotion in run and serve<a class="hash" href="#promotion-in-run-and-serve" aria-label="Link to Promotion in run and serve">#</a></h2>
 
@@ -150,7 +158,7 @@ curl -fsS http://127.0.0.1:8000/</code></pre>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>
-    <a href="#promotion-in-run-and-serve">Promotion in run and serve</a><a href="#cases-that-compile-eagerly">Cases that compile eagerly</a><a href="#inspecting-promotion-locally">Inspecting promotion locally</a>
+    <a href="#three-ways-to-execute-a-function">Three ways to execute a function</a><a href="#promotion-in-run-and-serve">Promotion in run and serve</a><a href="#cases-that-compile-eagerly">Cases that compile eagerly</a><a href="#inspecting-promotion-locally">Inspecting promotion locally</a>
   </nav>
 </div>
 </main>

@@ -127,7 +127,7 @@ individual timings and exclusions.
   9.8 ms cached. Both medians cover 20 fresh processes
   with the runtime cache primed.
 
-## Memory for 100 tenants
+## Memory for 100 sandboxes
 
 The [embedding host](../examples/tenant_memory.rs) and
 [worker harness](../bench/tenants/) keep 100 independent copies of one
@@ -135,25 +135,25 @@ application live in a single process. Each row shows the median of three
 fresh processes. Values are in MiB. Average additional cost is the
 difference between the two RSS medians divided by 99.
 
-| App | Runtime | RSS at 1 | RSS at 100 | Anonymous RSS at 100 | MiB per additional tenant |
+| App | Runtime | RSS at 1 | RSS at 100 | Anonymous RSS at 100 | MiB per additional instance |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Webhook | Offscript | 27.3 | 220.3 | 163.8 | 1.95 |
-| Webhook | Node.js 26.13.0 | 57.1 | 848.4 | 610.5 | 7.99 |
-| Webhook | Bun 1.3.13 | 53.3 | 349.4 | 317.0 | 2.99 |
-| Webhook | Deno 2.9.8 | 46.2 | 772.5 | 566.4 | 7.34 |
+| Event processing | Offscript | 27.3 | 220.3 | 163.8 | 1.95 |
+| Event processing | Node.js 26.13.0 | 57.1 | 848.4 | 610.5 | 7.99 |
+| Event processing | Bun 1.3.13 | 53.3 | 349.4 | 317.0 | 2.99 |
+| Event processing | Deno 2.9.8 | 46.2 | 772.5 | 566.4 | 7.34 |
 | Catalog | Offscript | 34.2 | 312.5 | 251.7 | 2.81 |
 | Catalog | Node.js 26.13.0 | 74.0 | 1,705.4 | 1,456.0 | 16.48 |
 | Catalog | Bun 1.3.13 | 67.6 | 635.7 | 601.5 | 5.74 |
 | Catalog | Deno 2.9.8 | 53.7 | 1,242.1 | 1,008.8 | 12.00 |
 
-The webhook checks 25 events against 64 rules and three regular expressions.
+In the event processing test, each instance routes 25 JSON events using a table of 64 rules and three regular expressions.
 The catalog runs five page renders and five JSON requests through the
 same Hono, Zod and Preact app as the HTTP tests, bundled for embedding.
-Each tenant verifies its responses and retains the handler.
+Each instance verifies its responses and retains the handler.
 [Samples](../bench/results/a67390f01/tenants.json) include thread counts
 and Linux `VmRSS` and `RssAnon` in KiB at both sizes.
 
-Offscript uses one Wasmtime store per tenant and a 2 MiB GC heap cap
+Offscript uses one Wasmtime store per sandbox and a 2 MiB GC heap cap
 per store for both workloads. It shares an engine, runtime and application
 code. Compilation runs in a separate process before measurement. Node
 uses worker threads, Bun and Deno use Web Workers. These workers include

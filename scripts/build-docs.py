@@ -70,7 +70,7 @@ SECTIONS = {
         'rust': 'Run JavaScript from Rust',
         'rust-typescript': 'Check TypeScript from Rust',
         'hosts': 'Implement a host',
-        'tenants': 'Isolate tenants',
+        'sandboxes': 'Isolate code in sandboxes',
         'limits': 'Set resource limits',
         'security': 'Security and trust',
     },
@@ -139,7 +139,7 @@ def library():
   <a class="path" href="rust/">
     <span class="label">03 / Rust SDK</span>
     <h2>Embed Offscript <span aria-hidden="true">↗</span></h2>
-    <p>Run guest code, choose the APIs it can use and isolate tenants.</p>
+    <p>Run scripts in separate sandboxes and choose which APIs each can use.</p>
   </a>
 </section>
 <div class="library">
@@ -253,8 +253,18 @@ def build():
 
     output = {
         'docs/index.html': page('Documentation', INTRO, library()),
+        # Keep bookmarks to the original Rust isolation guide working.
+        'docs/tenants/index.html': """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Offscript sandboxes</title>
+<link rel="canonical" href="https://offscript.run/docs/sandboxes/">
+<meta http-equiv="refresh" content="0;url=../sandboxes/">
+<a href="../sandboxes/">Isolate code in sandboxes</a>
+</html>
+""",
         'playground/index.html': template.substitute(
-            title='Playground', description='Check and run TypeScript in the Offscript Tier 0 interpreter in your browser.',
+            title='Playground', description='Check and run TypeScript in the Offscript interpreter in your browser.',
             root='../', docs='../docs/', path='playground/', skip='main', docs_active='',
             play_active=' aria-current="page"', content=playground(), layout='',
             stylesheet='../' + asset('playground.css'),

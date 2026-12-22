@@ -377,7 +377,7 @@ include unsupported tests and timeouts in the totals. No variant trapped in this
 
 The [December 20 benchmarks](docs/benchmarks.md) cover server-side
 rendering, plaintext and JSON over HTTP, JavaScript performance, startup
-and [memory for 100 tenants](docs/benchmarks.md#memory-for-100-tenants).
+and [memory for 100 sandboxes](docs/benchmarks.md#memory-for-100-sandboxes).
 [Reproduce each benchmark](bench/README.md) or inspect the
 [recorded samples and exclusions](bench/results/a67390f01/).
 

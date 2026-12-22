@@ -8,7 +8,7 @@
 | Use packages | [Import from npm](https://offscript.run/docs/packages/) | [Enable Node.js APIs](https://offscript.run/docs/node/) |
 | Serve HTTP | [Handle a request](https://offscript.run/docs/serve/) | [Build a JSON API](https://offscript.run/docs/json-api/) |
 | Ship an app | [Compile a standalone executable](https://offscript.run/docs/compile/) | [Package a server](https://offscript.run/docs/compile-server/) |
-| Embed in Rust | [Run JavaScript from Rust](https://offscript.run/docs/rust/) | [Isolate tenants](https://offscript.run/docs/tenants/) |
+| Embed in Rust | [Run JavaScript from Rust](https://offscript.run/docs/rust/) | [Isolate code in sandboxes](https://offscript.run/docs/sandboxes/) |
 
 ## Reference
 

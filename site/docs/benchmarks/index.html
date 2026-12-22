@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Reproduce the benchmarks — Offscript</title>
-<meta name="description" content="The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and multi-tenant memory. Start from a checkout with an installed CLI and check bench/README.md.">
+<meta name="description" content="The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and sandbox memory. Start from a checkout with an installed CLI and check bench/README.md.">
 <link rel="canonical" href="https://offscript.run/docs/benchmarks/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../base.css">
@@ -72,7 +72,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <section><h2>Performance</h2>
 <ul><li><a href="../tiering/">How tiering works</a></li><li><a href="../linking/">Choose a linking mode</a></li><li><a href="../cache/">Manage the code cache</a></li><li><a href="../metrics/">Inspect server metrics</a></li><li><a href="../benchmarks/" aria-current="page">Reproduce the benchmarks</a></li></ul></section>
 <section><h2>Embed in Rust</h2>
-<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../tenants/">Isolate tenants</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
+<ul><li><a href="../rust/">Run JavaScript from Rust</a></li><li><a href="../rust-typescript/">Check TypeScript from Rust</a></li><li><a href="../hosts/">Implement a host</a></li><li><a href="../sandboxes/">Isolate code in sandboxes</a></li><li><a href="../limits/">Set resource limits</a></li><li><a href="../security/">Security and trust</a></li></ul></section>
 <section><h2>Reference</h2>
 <ul><li><a href="../cli/">CLI commands and flags</a></li><li><a href="../environment/">Environment variables</a></li><li><a href="../troubleshoot/">Troubleshooting</a></li><li><a href="../source-build/">Build from source</a></li></ul></section>
       </nav>
@@ -84,7 +84,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
       <h1>Reproduce the benchmarks</h1>
     </header>
     <div class="body">
-<p>The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and multi-tenant memory. Start from a checkout with an <a href="../install/">installed CLI</a> and check <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a>.</p>
+<p>The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and sandbox memory. Start from a checkout with an <a href="../install/">installed CLI</a> and check <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a>.</p>
 
 <h2 id="verifying-published-samples">Verifying published samples<a class="hash" href="#verifying-published-samples" aria-label="Link to Verifying published samples">#</a></h2>
 
@@ -134,8 +134,8 @@ python3 bench/report.py target/ssr.jsonl</code></pre>
       <td>Zoo/Octane, 52 fixed-work cases, cached Octane, and CLI startup</td>
     </tr>
     <tr>
-      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/tenants/README.md"><code>bench/tenants/README.md</code></a></td>
-      <td>Idle resident memory across 1 and 100 embedded tenants</td>
+      <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/tenants/README.md">Sandbox memory test</a></td>
+      <td>Idle resident memory across 1 and 100 sandboxes</td>
     </tr>
     <tr>
       <td><a href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md"><code>docs/benchmarks.md</code></a></td>

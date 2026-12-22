@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="canonical" href="https://offscript.run/">
 <title>Offscript — JavaScript &amp; TypeScript on WebAssembly GC</title>
-<meta name="description" content="Run JavaScript, check TypeScript and serve HTTP with one executable. Offscript optimizes hot code in the background and can compile your app ahead of time.">
+<meta name="description" content="Offscript is a new JavaScript engine built on WebAssembly GC. Embed lightweight sandboxes in Rust, run checked TypeScript and serve HTTP from one CLI.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script>
 // Apply the saved override or the system preference before the first paint.
@@ -262,37 +262,41 @@ h1 em{font-style:normal;color:var(--cobalt)}
   .eyebrow{font-size:10px}
 }
 
-/* ───────────── Where it fits (#why, .why-*) ───────────── */
-.why-facts{grid-template-columns:repeat(3,minmax(0,1fr))}
-.why-fact{padding:30px 28px 28px;display:flex;flex-direction:column;gap:12px}
-.why-fact>b{font:600 13px/1 var(--mono);color:var(--cobalt)}
-.why-fact h3,.why-alt h3{font:600 23px/1.12 var(--display);letter-spacing:-.02em}
-.why-fact p{font-size:15px;color:var(--ink-2);max-width:56ch}
-.why-fact .why-m{margin-top:auto;padding-top:14px;border-top:1px solid var(--hair);font:12px/1.5 var(--mono);color:var(--ink-3);max-width:none}
-.why-fact .why-m b{display:block;margin-bottom:3px;font:600 14.5px/1.35 var(--sans);color:var(--ink)}
-.why-sub{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 24px;padding:26px var(--pad) 22px;border-top:1px solid var(--hair);background:var(--cell)}
-.why-sub h3{font:600 22px/1.2 var(--display);letter-spacing:-.015em}
-.why-sub p{font-size:13.5px;color:var(--ink-2);max-width:64ch}
-.why-alts{grid-template-columns:repeat(4,minmax(0,1fr))}
-.why-alt{padding:26px 28px 28px;display:flex;flex-direction:column;gap:10px}
-.why-alt>p{font-size:14.5px;color:var(--ink-2)}
-.why-req{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,9fr);gap:10px 32px;align-items:baseline;padding:24px var(--pad) 28px;background:var(--cell);border-top:1px solid var(--hair);font-size:14.5px;color:var(--ink-2)}
-.why-req h3{font:600 19px/1.2 var(--display);color:var(--ink)}
-.why-req p{max-width:92ch}
-@supports (grid-template-rows:subgrid){
-  @media (min-width:701px){
-    .why-alt{display:grid;grid-template-rows:subgrid;grid-row:span 3;row-gap:10px}
-  }
+/* ───────────── Sandboxes and engine comparison ───────────── */
+.sandbox-cost{margin:0;grid-template-columns:repeat(3,minmax(0,1fr))}
+.sandbox-cost>div{padding:26px var(--pad) 30px}
+.sandbox-cost dt{font:600 clamp(32px,3.4vw,46px)/1.1 var(--display);letter-spacing:-.03em;color:var(--cobalt)}
+.sandbox-cost dd{margin:10px 0 0;font-size:15px;color:var(--ink-2);max-width:34ch}
+.sandbox-cost dd b{display:block;color:var(--ink);font-weight:600;margin-bottom:4px}
+.sandbox-safety{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);background:var(--cell);border-top:1px solid var(--hair)}
+.sandbox-safety>div{padding:28px var(--pad)}
+.sandbox-safety h3{font:600 24px/1.14 var(--display);letter-spacing:-.02em;margin-bottom:12px}
+.sandbox-safety p{font-size:15px;color:var(--ink-2);max-width:78ch}
+.sandbox-safety p+p{margin-top:10px}
+.sandbox-safety a+a{margin-left:16px}
+.comparison{width:100%;border-collapse:collapse;background:var(--cell);text-align:left;font-size:15px;color:var(--ink-2)}
+.comparison :is(th,td){text-align:left;vertical-align:top;border-top:1px solid var(--hair);padding:19px var(--pad) 21px}
+.comparison thead th{padding-block:13px;background:var(--canvas)}
+.comparison tbody th{width:25%;font:600 19px/1.25 var(--display);color:var(--ink)}
+.comparison td{width:37.5%}
+.comparison tbody tr:first-child{background:color-mix(in srgb,var(--cobalt) 6%,var(--cell));box-shadow:inset 3px 0 var(--cobalt)}
+.comparison tbody tr:first-child th{color:var(--cobalt)}
+@media (max-width:950px){
+  .comparison :is(th,td){padding-inline:20px}
 }
-@media (max-width:1180px){
-  .why-alts{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .why-alt{padding-left:var(--pad);padding-right:var(--pad)}
+@media (max-width:760px){
+  .sandbox-cost,.sandbox-safety{grid-template-columns:minmax(0,1fr)}
+  .sandbox-cost>div{display:grid;grid-template-columns: minmax(125px,1fr) minmax(0,2fr);gap:16px;padding-block:20px}
+  .sandbox-cost dt{font-size:clamp(25px,5vw,32px)}
+  .sandbox-cost dd{margin:0}
+  .sandbox-safety>div+div{padding-top:0}
+  .comparison,.comparison tbody,.comparison tr{display:block}
+  .comparison thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .comparison tbody tr{border-top:1px solid var(--hair);padding:22px var(--pad)}
+  .comparison tbody :is(th,td){display:block;width:auto;padding:0;border:0}
+  .comparison tbody td{margin-top:8px}
 }
-@media (max-width:900px){
-  .why-facts,.why-req{grid-template-columns:minmax(0,1fr)}
-  .why-fact{padding-left:var(--pad);padding-right:var(--pad)}
-}
-@media (max-width:700px){.why-alts{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:460px){.sandbox-cost>div{grid-template-columns:minmax(0,1fr);gap:6px}}
 
 /* ───────────── Benchmark mode key (#bench-modes, .modes-*) ───────────── */
 .modes{border-top:1px solid var(--hair);background:var(--cell)}
@@ -306,8 +310,8 @@ h1 em{font-style:normal;color:var(--cobalt)}
 .modes-cmds{display:grid;gap:5px;padding:10px 12px;border:1px solid var(--hair);background:var(--canvas)}
 .modes-cmd{display:block;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere;min-width:0;padding-left:1.6ch;text-indent:-1.6ch}
 .modes-cmd::before{content:"$ ";color:var(--ink-3);white-space:pre}
-.modes-foot .inl{white-space:normal;overflow-wrap:anywhere}
-.modes-foot{padding:14px var(--pad) 16px;border-top:1px solid var(--hair);font-size:13.5px;line-height:1.5;color:var(--ink-2)}
+.section-note .inl{white-space:normal;overflow-wrap:anywhere}
+.section-note{padding:14px var(--pad) 16px;border-top:1px solid var(--hair);font-size:13.5px;line-height:1.5;color:var(--ink-2)}
 @media (max-width:900px){
   .modes-grid{grid-template-columns:minmax(0,1fr)}
   .modes-item{padding-left:var(--pad);padding-right:var(--pad)}
@@ -346,12 +350,12 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <section class="sec hero" id="overview">
     <div class="hero-head">
       <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript<span class="sep" aria-hidden="true"></span>MIT / Apache-2.0</p>
-      <h1>JavaScript &amp; TypeScript on <em>WebAssembly GC.</em></h1>
+      <h1>JavaScript &amp; TypeScript in <em>Wasm sandboxes.</em></h1>
     </div>
 
     <div class="grid hero-strip">
       <div class="lede">
-        <p><b>Run scripts and serve HTTP with one executable.</b> Offscript checks TypeScript and optimizes frequently used JavaScript functions while your app runs. The CLI includes its own Wasm runtime and runs entirely in user space.</p>
+        <p><b>Offscript is a new JavaScript engine built on WebAssembly GC.</b> Embed it in Rust to run many sandboxes in one process. Each gets a private heap while sharing compiled code. Use the CLI to run TypeScript, serve HTTP and build executables.</p>
         <div class="cta">
           <a class="btn solid" href="#playground">Try it online <span class="ar" aria-hidden="true">→</span></a>
           <a class="btn line" href="#benchmarks">See benchmarks</a>
@@ -392,112 +396,122 @@ h1 em{font-style:normal;color:var(--cobalt)}
           <svg class="arr-v" width="12" height="28" viewBox="0 0 12 28"><path d="M6 0v22" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 20 6 27l4.5-7z" fill="currentColor"/></svg>
         </div>
 
-        <div class="p-cap c3 label" id="pipe-run"><span>Run</span><span>Automatic tiering</span></div>
+        <div class="p-cap c3 label" id="pipe-run"><span>Run</span><span>Automatic optimization</span></div>
         <div class="p-box p-loop c3" role="group" aria-labelledby="pipe-run">
           <div class="p-cycle">
             <ol class="p-steps" role="list">
               <li class="p-step primary">
                 <span class="n" aria-hidden="true">01</span>
                 <strong>Interpret</strong>
-                <p>Tier 0 runs eligible functions as bytecode.</p>
+                <p>The interpreter starts running bytecode right away.</p>
               </li>
               <li class="p-step">
                 <svg class="lk lk-h" width="30" height="12" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6h20" stroke="currentColor" stroke-width="1.25"/><path d="M21 1.5 28 6l-7 4.5z" fill="currentColor"/></svg>
                 <svg class="lk lk-v" width="12" height="28" viewBox="0 0 12 28" aria-hidden="true"><path d="M6 2v19" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 19 6 26l4.5-7z" fill="currentColor"/></svg>
                 <span class="n" aria-hidden="true">02</span>
                 <strong>Observe calls</strong>
-                <p>Call counts show which functions run often.</p>
+                <p>Offscript counts calls to find frequently used functions.</p>
               </li>
               <li class="p-step">
                 <svg class="lk lk-h" width="30" height="12" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6h20" stroke="currentColor" stroke-width="1.25"/><path d="M21 1.5 28 6l-7 4.5z" fill="currentColor"/></svg>
                 <svg class="lk lk-v" width="12" height="28" viewBox="0 0 12 28" aria-hidden="true"><path d="M6 2v19" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 19 6 26l4.5-7z" fill="currentColor"/></svg>
                 <span class="n" aria-hidden="true">03</span>
-                <strong>Optimize hot code</strong>
-                <p>In the background, Offscript compiles hot functions to Wasm GC and then native code.</p>
+                <strong>Compile hot code</strong>
+                <p>Background workers compile those functions to Wasm, then native code.</p>
               </li>
               <li class="p-step">
                 <svg class="lk lk-h" width="30" height="12" viewBox="0 0 30 12" aria-hidden="true"><path d="M2 6h20" stroke="currentColor" stroke-width="1.25"/><path d="M21 1.5 28 6l-7 4.5z" fill="currentColor"/></svg>
                 <svg class="lk lk-v" width="12" height="28" viewBox="0 0 12 28" aria-hidden="true"><path d="M6 2v19" stroke="currentColor" stroke-width="1.25"/><path d="M1.5 19 6 26l4.5-7z" fill="currentColor"/></svg>
                 <span class="n" aria-hidden="true">04</span>
                 <strong>Use native code</strong>
-                <p>Later calls use the new code without restarting the app.</p>
+                <p>New calls use the compiled version. Your app keeps its state.</p>
               </li>
             </ol>
             <p class="p-back">
               <svg class="hd-u" width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1.5 8 6 1l4.5 7z" fill="currentColor"/></svg>
               <svg class="hd-r" width="8" height="12" viewBox="0 0 8 12" aria-hidden="true"><path d="M0 1.5 7 6l-7 4.5z" fill="currentColor"/></svg>
-              <span class="label">Keep interpreting cold code</span>
+              <span class="label">Rarely used code stays interpreted</span>
             </p>
           </div>
         </div>
       </div>
 
       <figcaption class="pipe-note">
-        <span><b>Your program runs throughout this loop.</b> As traffic changes, Offscript keeps looking for more functions to compile. Already compiled functions keep running as native code. Objects, closures and pending requests stay in place.</span>
-        <span><code class="inl">offscript serve</code> checks TypeScript and loads dependencies before tiering. With <code class="inl">offscript run</code>, eligible JavaScript scripts and explicit ES modules start in Tier 0. TypeScript, scripts with <code class="inl">--node</code> and <code class="inl">.js</code> entries with static imports or exports compile up front. <a class="text-link" href="#bench-modes">Compare startup modes</a></span>
+        <span><b>A tier is a way to run a function.</b> Tier 0 is the interpreter. It reads compact instructions called bytecode, so a server can start handling requests while the compiler works. At Tier 1, the CPU runs compiled code directly. Tier 2 can specialize eligible functions for patterns it sees, such as repeated reads of the same object fields.</span>
+        <span>For example, your product page can switch to native code while the rarely used refund handler stays interpreted. <code class="inl">offscript serve</code> checks TypeScript before starting this loop. Some inputs, including TypeScript scripts under <code class="inl">offscript run</code>, compile up front. <a class="text-link" href="docs/tiering/">How tiering works</a></span>
       </figcaption>
     </figure>
   </section>
 
-  <!-- ═════════ Where it fits ═════════ -->
+  <!-- ═════════ Sandboxes ═════════ -->
   <section class="sec" id="why" aria-labelledby="why-title">
     <div class="sec-head">
-      <div><span class="label">Where it fits</span><h2 id="why-title">Shared code, private heaps</h2></div>
-      <p class="aside">When you host the same app for many customers, you can compile it once and give each customer a separate JavaScript heap. Each copy keeps its own globals, closures and request state.</p>
+      <div><span class="label">Why Offscript</span><h2 id="why-title">One process, many sandboxes</h2></div>
+      <p class="aside">Give each plugin its own globals, memory limit and permissions. In our event processing test, one process kept 100 sandboxes ready to run without dedicating a thread to each one.</p>
     </div>
+    <dl class="grid sandbox-cost">
+      <div>
+        <dt>1.95 MiB</dt>
+        <dd><b>Per additional sandbox</b>Average increase in resident memory as we went from one sandbox to 100.</dd>
+      </div>
+      <div>
+        <dt>220 MiB</dt>
+        <dd><b>For 100 sandboxes</b>Total process memory, including the Rust host, shared engine and compiled code.</dd>
+      </div>
+      <div>
+        <dt>2 MiB</dt>
+        <dd><b>Heap limit in this test</b>The host sets a separate limit for each sandbox’s garbage-collected objects.</dd>
+      </div>
+    </dl>
+    <p class="section-note">Each sandbox processed 25 JSON events using 64 routing rules. We measured the process while idle after warmup. <a class="text-link" href="#sandbox-memory">Compare memory across workloads</a></p>
+    <div class="sandbox-safety">
+      <div>
+        <h3>What Wasm protects</h3>
+        <p><a class="text-link" href="docs/sandboxes/">Build a sandbox</a><a class="text-link" href="docs/security/">Security guide</a></p>
+      </div>
+      <div>
+        <p>Beyond separate JavaScript heaps, WebAssembly enforces a boundary between guest code and host memory. That boundary holds when code compiles to native instructions. A script can read a file or open a connection only through functions the host provides.</p>
+        <p>For untrusted code, use the <a class="text-link" href="docs/rust/">Rust SDK</a>. Give each sandbox a fresh store, restrict its permissions, and set CPU and memory limits. Separate trust domains into OS processes. The CLI is for trusted programs.</p>
+      </div>
+    </div>
+  </section>
 
-    <div class="grid why-facts">
-      <article class="why-fact">
-        <b aria-hidden="true">01</b>
-        <h3>Share compiled code</h3>
-        <p>Load one compiled application into a Rust host. Each tenant gets a Wasmtime store that reuses the same engine and code, without needing a dedicated thread.</p>
-        <p class="why-m"><b>100 webhook tenants in 220 MiB</b>Process RSS after warmup</p>
-      </article>
-      <article class="why-fact">
-        <b aria-hidden="true">02</b>
-        <h3>Set limits per tenant</h3>
-        <p>Set each store’s GC heap limit and choose the I/O it can use. A tenant’s objects stay in its own heap even when it shares code with another tenant.</p>
-        <p class="why-m"><b>1.95 MiB per additional webhook tenant</b>Average RSS increase with a 2 MiB GC heap cap</p>
-      </article>
-      <article class="why-fact">
-        <b aria-hidden="true">03</b>
-        <h3>Compile the JavaScript itself</h3>
-        <p>Offscript turns JavaScript functions into Wasm GC functions. The host can compile them to native code and collect their objects directly.</p>
-        <p class="why-m"><b>Start from source or ship an executable</b>Choose when to pay for compilation</p>
-      </article>
+  <!-- ═════════ Engine comparison ═════════ -->
+  <section class="sec" id="alternatives" aria-labelledby="compare-title">
+    <div class="sec-head">
+      <div><span class="label">Engine comparison</span><h2 id="compare-title">How Offscript compares</h2></div>
+      <p class="aside">Offscript is an independent JavaScript engine. Its interpreter and compiler were built for WebAssembly, and it uses Wasm GC to manage JavaScript objects.</p>
     </div>
-
-    <div class="why-sub">
-      <h3>How the alternatives differ</h3>
-      <p>The <a class="text-link" href="#tenant-memory">memory test</a> measures the cost of keeping tenants live and idle after warmup. See the <a class="text-link" href="#http-ssr">HTTP tests</a> for throughput under load.</p>
-    </div>
-    <div class="grid why-alts">
-      <article class="why-alt">
-        <span class="label">Engine isolate</span>
-        <h3>V8 isolates</h3>
-        <p><a class="text-link" href="https://v8.dev/docs/embed">V8</a> gives each isolate its own heap and optimizes JavaScript with a JIT. Deno led our <a class="text-link" href="#http-ssr">SSR test</a>. Our memory figures include full Deno and Node.js workers, so they can’t tell you the cost of a bare isolate.</p>
-      </article>
-      <article class="why-alt">
-        <span class="label">JavaScriptCore</span>
-        <h3>Bun Workers</h3>
-        <p>Each <a class="text-link" href="https://bun.com/docs/runtime/workers">Bun Worker</a> runs JavaScript on its own thread. Bun led our <a class="text-link" href="#http-standalone">plain JSON test</a>. Keeping 100 webhook workers live took 349 MiB, compared with 220 MiB for Offscript stores.</p>
-      </article>
-      <article class="why-alt">
-        <span class="label">Engine inside Wasm</span>
-        <h3>SpiderMonkey in Wasm</h3>
-        <p><a class="text-link" href="https://github.com/bytecodealliance/StarlingMonkey">StarlingMonkey</a> puts SpiderMonkey inside a WebAssembly component. It’s a good fit when you need the component model and a WASI host. The engine manages JavaScript objects in linear memory.</p>
-      </article>
-      <article class="why-alt">
-        <span class="label">Interpreter inside Wasm</span>
-        <h3>QuickJS in Wasm</h3>
-        <p><a class="text-link" href="https://github.com/justjake/quickjs-emscripten">QuickJS in Wasm</a> packages a small interpreter that runs JavaScript bytecode. Offscript can compile hot functions to native code. Our JavaScript charts use native QuickJS-NG as their baseline.</p>
-      </article>
-    </div>
-
-    <div class="why-req">
-      <h3>Hosting Offscript</h3>
-      <p>The CLI includes the runtime for trusted scripts. To host tenants, use the <a class="text-link" href="#rust">Rust API</a> with a separate store per tenant. Offscript modules need host functions beyond standard WASI. The playground supplies a subset in your browser. <a class="text-link" href="docs/security/">Security model</a></p>
-    </div>
+    <table class="comparison" aria-labelledby="compare-title">
+      <thead><tr><th scope="col" class="label">Approach</th><th scope="col" class="label">How code runs</th><th scope="col" class="label">What that means for your app</th></tr></thead>
+      <tbody>
+        <tr>
+          <th scope="row">Offscript</th>
+          <td>Offscript compiles frequently used JavaScript functions to WebAssembly GC. Wasmtime turns them into native code.</td>
+          <td>You can reuse compiled code across <a class="text-link" href="#sandbox-memory">many private heaps</a>. Modules need Offscript’s host APIs.</td>
+        </tr>
+        <tr>
+          <th scope="row"><a class="text-link" href="https://v8.dev/docs/embed">V8 isolates</a></th>
+          <td>Each isolate has its own heap. V8’s optimizing compiler generates native code for hot JavaScript.</td>
+          <td>Deno led our <a class="text-link" href="#http-ssr">SSR test</a>. The memory chart measures full Node.js and Deno workers, which include more than a bare isolate.</td>
+        </tr>
+        <tr>
+          <th scope="row"><a class="text-link" href="https://bun.com/docs/runtime/workers">Bun Workers</a></th>
+          <td>Each Worker runs a JavaScriptCore instance on a separate thread.</td>
+          <td>Workers can run CPU-heavy tasks in parallel. Bun led our <a class="text-link" href="#http-standalone">plain JSON test</a>.</td>
+        </tr>
+        <tr>
+          <th scope="row"><a class="text-link" href="https://github.com/bytecodealliance/StarlingMonkey">SpiderMonkey in Wasm</a></th>
+          <td>StarlingMonkey packages the SpiderMonkey engine inside a WebAssembly component.</td>
+          <td>You can deploy JavaScript to a compatible WASI component host.</td>
+        </tr>
+        <tr>
+          <th scope="row"><a class="text-link" href="https://github.com/justjake/quickjs-emscripten">QuickJS in Wasm</a></th>
+          <td>A WebAssembly build of QuickJS interprets JavaScript bytecode.</td>
+          <td>You can embed an interpreter in a web app. Our <a class="text-link" href="#javascript">JavaScript benchmarks</a> use native QuickJS-NG.</td>
+        </tr>
+      </tbody>
+    </table>
   </section>
 
   <!-- ═════════ Quickstart ═════════ -->
@@ -510,7 +524,7 @@ h1 em{font-style:normal;color:var(--cobalt)}
       <div class="pg-head">
         <div class="pg-intro">
           <h3 id="pg-title">Try Offscript in your browser</h3>
-          <p>Edit a sample and press Run. Offscript checks your TypeScript and runs it in the Tier 0 interpreter, right in this tab. Your code stays on your device.</p>
+          <p>Edit a sample and press Run. Offscript checks and interprets your TypeScript in this tab. Your code stays on your device.</p>
         </div>
         <!-- Shared playground controls -->
         <div class="pg-bar">
@@ -622,6 +636,11 @@ Hello, Offscript!</pre>
         </div>
       </article>
     </div>
+    <div class="key" id="typescript">
+      <h3>TypeScript performance</h3>
+      <p>Offscript checks your code with TypeScript 7, then runs it on the same engine as JavaScript. Checking adds startup time. Once running, typed code can match or beat equivalent JS. A small, growing set of optimizations uses checked types to speed up numeric code and typed arrays. The experimental <a class="text-link" href="docs/native-typescript/"><code class="inl">--mode native</code></a> supports a narrower subset.</p>
+      <a class="text-link" href="docs/typescript/#guarded-type-hints">See a measured example</a>
+    </div>
     <div class="key" id="rust">
       <h3>Embedding in Rust</h3>
       <p>Use <code class="inl">offscript::embedding</code> to supply I/O hooks and set resource limits in your own host.</p>
@@ -663,7 +682,7 @@ Hello, Offscript!</pre>
           <p>Build the linked Wasm module ahead of time. At launch, Offscript still compiles it to native code. Startup timings exclude the separate build.</p>
         </li>
       </ul>
-      <p class="modes-foot">For a standalone executable, <code class="inl">offscript compile --runtime http server.ts -o ./server</code> also builds the native code ahead of time. We used this option for the framework-free tests.
+      <p class="section-note">For a standalone executable, <code class="inl">offscript compile --runtime http server.ts -o ./server</code> also builds the native code ahead of time. We used this option for the framework-free tests.
         <a class="text-link" href="docs/tiering/">Startup and promotion</a>
       </p>
     </div>
@@ -775,7 +794,7 @@ Hello, Offscript!</pre>
           </span></span></p>
       </article>
 
-      <article class="chart ssr">
+      <article class="chart ssr" id="javascript">
         <div class="chart-h">
           <h3>JavaScript performance</h3><span class="dir">Higher is better</span>
           <p>Relative to QuickJS-NG in each suite · geometric mean of per-workload ratios</p>
@@ -809,39 +828,39 @@ Hello, Offscript!</pre>
           </span></span></p>
       </article>
 
-      <article class="chart stack" id="tenant-memory">
+      <article class="chart stack" id="sandbox-memory">
         <div class="chart-h">
-          <h3>Memory for 100 embedded tenants</h3><span class="dir">Lower is better</span>
-          <p>Process RSS for 100 live tenants in one host process · median of three runs</p>
+          <h3>Memory for 100 sandboxes</h3><span class="dir">Lower is better</span>
+          <p>Resident memory after warmup · one process · median of three runs</p>
           <ul class="segkey" aria-label="Bar segments">
-            <li><span class="sws" aria-hidden="true"><i class="sw os"></i><i class="sw jt"></i></span><span>First tenant <small>Includes the shared runtime</small></span></li>
-            <li><span class="sws" aria-hidden="true"><i class="sw os x"></i><i class="sw jt x"></i></span><span>99 additional tenants <small>RSS(100) − RSS(1)</small></span></li>
+            <li><span class="sws" aria-hidden="true"><i class="sw os"></i><i class="sw jt"></i></span><span>First instance <small>Includes the shared runtime</small></span></li>
+            <li><span class="sws" aria-hidden="true"><i class="sw os x"></i><i class="sw jt x"></i></span><span>99 additional instances <small>RSS(100) − RSS(1)</small></span></li>
           </ul>
         </div>
         <div class="duo">
           <div class="grp">
-            <div class="grp-h"><span>Webhook &amp; rule sandboxes <small>64 rules and 25 JSON requests per tenant</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
+            <div class="grp-h"><span>Event processing <small>25 JSON events and 64 routing rules per sandbox</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
             <div class="rows" style="--max:900">
-              <div class="r hl" data-d="27.3 MiB with one tenant + 193.0 MiB for 99 more (+1.95 MiB/tenant)"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:220.3"><i class="os" style="--s:27.3"></i><i class="os x" style="--s:193.0"></i></span><span class="v"><span>220 MiB</span><span class="vh"> · </span><small>+1.95/tenant</small></span></span></div>
-              <div class="r" data-d="53.3 MiB with one tenant + 296.1 MiB for 99 more (+2.99 MiB/tenant)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:349.4"><i class="jt" style="--s:53.3"></i><i class="jt x" style="--s:296.1"></i></span><span class="v"><span>349 MiB</span><span class="vh"> · </span><small>+2.99/tenant</small></span></span></div>
-              <div class="r" data-d="46.2 MiB with one tenant + 726.3 MiB for 99 more (+7.34 MiB/tenant)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:772.5"><i class="jt" style="--s:46.2"></i><i class="jt x" style="--s:726.3"></i></span><span class="v"><span>773 MiB</span><span class="vh"> · </span><small>+7.34/tenant</small></span></span></div>
-              <div class="r" data-d="57.1 MiB with one tenant + 791.3 MiB for 99 more (+7.99 MiB/tenant)"><span class="l">Node.js 26.13 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:848.4"><i class="jt" style="--s:57.1"></i><i class="jt x" style="--s:791.3"></i></span><span class="v"><span>848 MiB</span><span class="vh"> · </span><small>+7.99/tenant</small></span></span></div>
+              <div class="r hl" data-d="27.3 MiB with one instance + 193.0 MiB for 99 more (+1.95 MiB/instance)"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:220.3"><i class="os" style="--s:27.3"></i><i class="os x" style="--s:193.0"></i></span><span class="v"><span>220 MiB</span><span class="vh"> · </span><small>+1.95 MiB</small></span></span></div>
+              <div class="r" data-d="53.3 MiB with one instance + 296.1 MiB for 99 more (+2.99 MiB/instance)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:349.4"><i class="jt" style="--s:53.3"></i><i class="jt x" style="--s:296.1"></i></span><span class="v"><span>349 MiB</span><span class="vh"> · </span><small>+2.99 MiB</small></span></span></div>
+              <div class="r" data-d="46.2 MiB with one instance + 726.3 MiB for 99 more (+7.34 MiB/instance)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:772.5"><i class="jt" style="--s:46.2"></i><i class="jt x" style="--s:726.3"></i></span><span class="v"><span>773 MiB</span><span class="vh"> · </span><small>+7.34 MiB</small></span></span></div>
+              <div class="r" data-d="57.1 MiB with one instance + 791.3 MiB for 99 more (+7.99 MiB/instance)"><span class="l">Node.js 26.13 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:848.4"><i class="jt" style="--s:57.1"></i><i class="jt x" style="--s:791.3"></i></span><span class="v"><span>848 MiB</span><span class="vh"> · </span><small>+7.99 MiB</small></span></span></div>
             </div>
           </div>
           <div class="grp">
-            <div class="grp-h"><span>Hono, Zod and Preact apps <small>5 page renders and 5 JSON requests per tenant</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
+            <div class="grp-h"><span>Hono, Zod and Preact apps <small>5 page renders and 5 JSON requests per instance</small></span><span class="rank"><i class="sw os" aria-hidden="true"></i><span class="vh">Offscript ranks </span>1st of 4</span></div>
             <div class="rows" style="--max:1800">
-              <div class="r hl" data-d="34.2 MiB with one tenant + 278.3 MiB for 99 more (+2.81 MiB/tenant)"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:312.5"><i class="os" style="--s:34.2"></i><i class="os x" style="--s:278.3"></i></span><span class="v"><span>313 MiB</span><span class="vh"> · </span><small>+2.81/tenant</small></span></span></div>
-              <div class="r" data-d="67.6 MiB with one tenant + 568.1 MiB for 99 more (+5.74 MiB/tenant)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:635.7"><i class="jt" style="--s:67.6"></i><i class="jt x" style="--s:568.1"></i></span><span class="v"><span>636 MiB</span><span class="vh"> · </span><small>+5.74/tenant</small></span></span></div>
-              <div class="r" data-d="53.7 MiB with one tenant + 1,188.4 MiB for 99 more (+12.00 MiB/tenant)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:1242.1"><i class="jt" style="--s:53.7"></i><i class="jt x" style="--s:1188.4"></i></span><span class="v"><span>1,242 MiB</span><span class="vh"> · </span><small>+12.00/tenant</small></span></span></div>
-              <div class="r" data-d="74.0 MiB with one tenant + 1,631.4 MiB for 99 more (+16.48 MiB/tenant)"><span class="l">Node.js 26.13 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:1705.4"><i class="jt" style="--s:74.0"></i><i class="jt x" style="--s:1631.4"></i></span><span class="v"><span>1,705 MiB</span><span class="vh"> · </span><small>+16.48/tenant</small></span></span></div>
+              <div class="r hl" data-d="34.2 MiB with one instance + 278.3 MiB for 99 more (+2.81 MiB/instance)"><span class="l">Offscript <small>Stores</small></span><span class="t"><span class="b stk" style="--v:312.5"><i class="os" style="--s:34.2"></i><i class="os x" style="--s:278.3"></i></span><span class="v"><span>313 MiB</span><span class="vh"> · </span><small>+2.81 MiB</small></span></span></div>
+              <div class="r" data-d="67.6 MiB with one instance + 568.1 MiB for 99 more (+5.74 MiB/instance)"><span class="l">Bun 1.3 <small>JSC Workers</small></span><span class="t"><span class="b stk" style="--v:635.7"><i class="jt" style="--s:67.6"></i><i class="jt x" style="--s:568.1"></i></span><span class="v"><span>636 MiB</span><span class="vh"> · </span><small>+5.74 MiB</small></span></span></div>
+              <div class="r" data-d="53.7 MiB with one instance + 1,188.4 MiB for 99 more (+12.00 MiB/instance)"><span class="l">Deno 2.9 <small>V8 Workers</small></span><span class="t"><span class="b stk" style="--v:1242.1"><i class="jt" style="--s:53.7"></i><i class="jt x" style="--s:1188.4"></i></span><span class="v"><span>1,242 MiB</span><span class="vh"> · </span><small>+12.00 MiB</small></span></span></div>
+              <div class="r" data-d="74.0 MiB with one instance + 1,631.4 MiB for 99 more (+16.48 MiB/instance)"><span class="l">Node.js 26.13 <small>worker_threads</small></span><span class="t"><span class="b stk" style="--v:1705.4"><i class="jt" style="--s:74.0"></i><i class="jt x" style="--s:1631.4"></i></span><span class="v"><span>1,705 MiB</span><span class="vh"> · </span><small>+16.48 MiB</small></span></span></div>
             </div>
           </div>
         </div>
-        <p class="chart-f"><span><span>Offscript used one Wasmtime store per tenant with a 2 MiB GC heap cap. All stores shared the same engine and precompiled code.</span>
-          <span>The other runtimes used one worker per tenant. The smaller labels show the average cost per additional tenant in MiB.
-            <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#memory-for-100-tenants">Memory measurements</a>
-            · <a class="text-link" href="https://github.com/jeromegn/offscript/tree/main/bench/tenants">Run the tenant tests</a>
+        <p class="chart-f"><span><span>Offscript used one Wasmtime store per sandbox with a 2 MiB GC heap cap. All stores shared the same engine and precompiled code.</span>
+          <span>Node.js, Deno and Bun used one worker per instance. The smaller labels show the average memory cost of each additional instance.
+            <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#memory-for-100-sandboxes">Memory measurements</a>
+            · <a class="text-link" href="https://github.com/jeromegn/offscript/tree/main/bench/tenants">Run the memory tests</a>
           </span></span></p>
       </article>
     </div>

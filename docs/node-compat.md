@@ -162,7 +162,7 @@ uses:
 
 | Built-in | Grants | Typical use |
 | --- | --- | --- |
-| `StdFs` / `StdFs::rooted(jail_dir)` | `fs_*` hooks over the host filesystem, optionally confined to one directory | Tools, build steps, a per-tenant data directory |
+| `StdFs` / `StdFs::rooted(jail_dir)` | `fs_*` hooks over the host filesystem, optionally confined to one directory | Tools, build steps, a private directory for each sandbox |
 | `StdDns` | `dns_lookup` through the system resolver | Database and API clients |
 | `HttpFetch` | `start_fetch` over a real HTTP(S) client | Outbound `fetch` / `node:http` client |
 | `StdEnv` | `env_vars`, `cwd`, `argv` from the process | CLI-like programs |
