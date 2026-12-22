@@ -99,13 +99,18 @@ if [[ "$target" != "$host" ]]; then
             exit 1
         }
         export "$cc_var=musl-gcc"
+        flags_var=CFLAGS_$suffix
+        # Ubuntu's AArch64 libgcc dispatches outlined atomics via glibc's
+        # __getauxval. Emit baseline ARMv8 instructions for musl instead.
+        if [[ "$target" == aarch64-unknown-linux-musl ]]; then
+            export "$flags_var=${!flags_var:-} -mno-outline-atomics"
+        fi
         # Debian/Ubuntu musl-gcc omits <linux/random.h> used by AWS-LC.
         # Expose only kernel headers, keeping glibc headers out of the search.
         if ! echo '#include <linux/random.h>' | musl-gcc -E -x c - >/dev/null 2>&1; then
             headers="$bootstrap_dir/kernel-headers"
             mkdir -p "$headers"
             ln -sfn /usr/include/linux /usr/include/asm-generic "/usr/include/$(gcc -print-multiarch)/asm" "$headers/"
-            flags_var=CFLAGS_$suffix
             export "$flags_var=${!flags_var:-} -isystem$headers"
         fi
     fi

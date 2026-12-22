@@ -109,6 +109,8 @@ kvm-ioctls = { version = "0.19", optional = true }
 # examples/native_probe.rs reads Wasmtime's per-function compile log.
 [dev-dependencies]
 log = "0.4"
+# The author-GC regression warms the compiler cache before checking layout isolation.
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["incremental-cache"] }
 wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb" }
 wasmprinter = "=0.261.0"
 

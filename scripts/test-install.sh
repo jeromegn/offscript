@@ -49,14 +49,18 @@ SH
 chmod +x bin/uname bin/curl
 ln -s curl bin/wget
 
-fixture() { # tag version [--version exit status] [reported target]
-    name=offscript-$1-$target
+# Pass the target explicitly. Some /bin/sh versions keep assignments
+# preceding a function call in the caller's environment.
+fixture() { # target tag version [--version exit status] [reported target]
+    fixture_target=$1
+    shift
+    name=offscript-$1-$fixture_target
     archive=releases/$1/$name.tar.gz
     mkdir -p "releases/$1" "$name"
     # The fixture checks its own arguments when the installer runs it.
     # shellcheck disable=SC2016
     printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 1' \
-        "echo 'offscript $2 (revision test; ${4:-$target}; fixture)'" "exit ${3:-0}" > "$name/offscript"
+        "echo 'offscript $2 (revision test; ${4:-$fixture_target}; fixture)'" "exit ${3:-0}" > "$name/offscript"
     tar -czf "$archive" "$name/offscript"
     if command -v sha256sum >/dev/null; then
         sha256sum "$archive" > "$archive.sha256"
@@ -75,7 +79,7 @@ reject() {
 }
 
 # Piped installer, latest release, automatic PATH hint and idempotent reinstall.
-fixture v1.2.3 1.2.3
+fixture "$target" v1.2.3 1.2.3
 sh -s < "$installer" > "$log" 2>&1 || fail "latest"
 check_log 'export PATH='
 [ "$("$dest" --version)" = "offscript 1.2.3 (revision test; $target; fixture)" ]
@@ -85,7 +89,7 @@ if grep -q 'export PATH=' "$log"; then fail "unnecessary PATH hint"; fi
 grep -q '/repos/jeromegn/offscript/releases/latest' requests
 
 # A pin fetches only its matching checksum and archive. Embedded upgrades use sh -c.
-fixture v2.0.0-rc.1 2.0.0-rc.1
+fixture "$target" v2.0.0-rc.1 2.0.0-rc.1
 : > requests
 OFFSCRIPT_VERSION=2.0.0-rc.1 sh -c "$(cat "$installer")" offscript-install > "$log" 2>&1 || fail "pinned"
 [ "$(wc -l < requests)" -eq 2 ]
@@ -93,44 +97,44 @@ OFFSCRIPT_VERSION=2.0.0-rc.1 sh -c "$(cat "$installer")" offscript-install > "$l
 cp "$dest" original
 
 # Linux ARM64 uses a static package too. Apple Silicon keeps its own target.
-target=aarch64-unknown-linux-musl fixture v1.2.3 1.2.3
+fixture aarch64-unknown-linux-musl v1.2.3 1.2.3
 OFFSCRIPT_INSTALL_DIR="$root/arm" arch=arm64 sh "$installer" > "$log" 2>&1 || fail "Linux arm64"
 check_log 'aarch64-unknown-linux-musl'
-target=aarch64-apple-darwin fixture v1.2.3 1.2.3
+fixture aarch64-apple-darwin v1.2.3 1.2.3
 OFFSCRIPT_INSTALL_DIR="$root/arm" system=Darwin arch=arm64 sh "$installer" > "$log" 2>&1 || fail "macOS arm64"
 check_log 'aarch64-apple-darwin'
 
 # Offline installs support local dev archives and custom locations.
-fixture dev-abc123 0.1.0
+fixture "$target" dev-abc123 0.1.0
 : > requests
 custom="$root/another install"
 OFFSCRIPT_INSTALL_DIR="$custom" OFFSCRIPT_OFFLINE=1 sh -s -- --from "$archive" \
     < "$installer" > "$log" 2>&1 || fail "offline"
 [ "$("$custom/offscript" --version)" = "offscript 0.1.0 (revision test; $target; fixture)" ]
-OFFSCRIPT_OFFLINE=1 reject 'OFFSCRIPT_OFFLINE=1'
-OFFSCRIPT_VERSION=../bad reject 'invalid OFFSCRIPT_VERSION'
-arch=riscv64 reject 'unsupported platform'
-arch=arm64 reject 'aarch64-unknown-linux-musl' --from "$archive"
-system=Darwin arch=arm64 reject 'aarch64-apple-darwin' --from "$archive"
+( export OFFSCRIPT_OFFLINE=1; reject 'OFFSCRIPT_OFFLINE=1' )
+( export OFFSCRIPT_VERSION=../bad; reject 'invalid OFFSCRIPT_VERSION' )
+( export arch=riscv64; reject 'unsupported platform' )
+( export arch=arm64; reject 'aarch64-unknown-linux-musl' --from "$archive" )
+( export system=Darwin arch=arm64; reject 'aarch64-apple-darwin' --from "$archive" )
 # A locally selected older GNU archive is allowed for the same CPU only.
-target=x86_64-unknown-linux-gnu fixture dev-legacy 0.1.0
+fixture x86_64-unknown-linux-gnu dev-legacy 0.1.0
 OFFSCRIPT_INSTALL_DIR="$custom" sh "$installer" --from "$archive" > "$log" 2>&1 || fail "legacy GNU"
 check_log 'x86_64-unknown-linux-gnu'
-arch=arm64 reject 'aarch64-unknown-linux-gnu' --from "$archive"
-target=x86_64-unknown-linux-gnu fixture dev-legacy 0.1.0 1
+( export arch=arm64; reject 'aarch64-unknown-linux-gnu' --from "$archive" )
+fixture x86_64-unknown-linux-gnu dev-legacy 0.1.0 1
 reject 'Use the static x86_64-unknown-linux-musl archive' --from "$archive"
 [ ! -s requests ] || fail "unexpected download"
 
 # Every failure must leave the previous binary and its version intact.
-use_api=unavailable reject 'cannot find a stable release'
-OFFSCRIPT_VERSION=v4.0.0 reject 'cannot download checksum'
-fixture v1.0.0 1.0.0 0 x86_64-unknown-linux-gnu
+( export use_api=unavailable; reject 'cannot find a stable release' )
+( export OFFSCRIPT_VERSION=v4.0.0; reject 'cannot download checksum' )
+fixture "$target" v1.0.0 1.0.0 0 x86_64-unknown-linux-gnu
 reject "expected $target" --from "$archive"
-fixture v1.0.0 1.0.1
+fixture "$target" v1.0.0 1.0.1
 reject 'expected v1.0.0' --from "$archive"
-fixture v1.0.0 1.0.0 1
+fixture "$target" v1.0.0 1.0.0 1
 reject 'cannot run' --from "$archive"
-fixture v1.0.0 1.0.0
+fixture "$target" v1.0.0 1.0.0
 printf 'damaged' >> "$archive"
 reject 'checksum mismatch' --from "$archive"
 rm "$archive.sha256"
