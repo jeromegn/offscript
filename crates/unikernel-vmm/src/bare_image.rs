@@ -1,5 +1,4 @@
-//! Bare-metal boot artifacts for `offscript-unikernel` without `unikernel-vmm`
-//! (docs/unikernel-bare-metal-boot.md):
+//! Bare-metal boot artifacts for `offscript-unikernel` without `unikernel-vmm`:
 //!
 //! - [`BareMetalPack`]: the deterministic `OFFSBM01` payload (Slot 0 shared
 //!   blobs, Slot 1 `unit.cwasm`, `ControlPage` template), passed as the

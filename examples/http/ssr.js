@@ -1,7 +1,7 @@
 // Server-side rendering without dependencies: a small router, an h()/vnode
 // tree and renderToString with escaping, in the shape of a Hono + Preact SSR
 // page. Used to compare `offscript serve` with `offscript vm serve` on the
-// KVM and offscript_ring backends (docs/unikernel-cpl3-ring.md).
+// KVM and offscript_ring backends.
 //
 //   GET /ssr?category=compute   rendered catalog page with per-item work
 //   GET /ssr?category=NAME      rendered catalog page for one category

@@ -1,5 +1,5 @@
 // A minified-style library: the one-letter names its functions use recur in
-// every other module of the graph (docs/whole-program-call-inlining.md).
+// every other module of the graph.
 var g = Array.isArray, u = 0;
 /** @type {(n: any) => boolean} */
 var t;

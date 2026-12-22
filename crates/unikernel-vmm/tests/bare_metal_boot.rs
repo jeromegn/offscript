@@ -1,5 +1,5 @@
 //! Bare-metal boot of `offscript-unikernel` with **zero `unikernel-vmm`
-//! runtime involvement** (docs/unikernel-bare-metal-boot.md): standalone
+//! runtime involvement**: standalone
 //! `qemu-system-x86_64` boots the kernel ELF through Xen PVH (`-kernel` +
 //! `-initrd` `OFFSBM01` pack) and through OVMF -> `\EFI\BOOT\BOOTX64.EFI` on a
 //! GPT/FAT32 ESP. The guest prints over its 16550 UART and exits through

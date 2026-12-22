@@ -1,4 +1,4 @@
-//! Track DW-3 end to end (docs/unikernel-nvme-qd32-node-l0.md).
+//! Track DW-3 end to end.
 //!
 //! 1. A shared `--node-compat` `L0` ([`NodeL0Template`]) and two linked
 //!    multi-file ES module tenants compiled by liboffscript
@@ -533,7 +533,7 @@ fn kvm_node_l0_linked_tenants_hot_swap_and_reset_with_zero_host_calls() {
 /// The same tenants as linked ES module graphs. A linked unit embeds its
 /// module sources; its `$init` compiles each module once, through the
 /// sidecar `OffscriptDynamicBackend` configured with the node-compat options
-/// of the `L0` runtime (docs/unikernel-nvme-qd32-node-l0.md).
+/// of the `L0` runtime.
 #[test]
 fn kvm_node_l0_linked_esm_tenants() {
     let [a, b] = hook_tenants(UnitKind::LinkedEsm, ["esm_A", "esm_B"]);

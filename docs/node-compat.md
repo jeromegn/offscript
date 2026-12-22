@@ -22,32 +22,6 @@ replace the CLI's I/O hooks
 (`offscript::embedding::{StdFs, StdDns, HttpFetch, StdEnv}`). For untrusted programs, also review [dynamic code, WebAssembly
 and caching defaults](security.md#2-host-surface-offscriptembeddinghost).
 
-## Design
-
-- **Zero default overhead:** off by default (`JavascriptOptions::node_compat = false`,
-  `units::option_bits` bit 50). When off, all `fs_node_*` natives, globals, and
-  `offscript:node` imports are stripped (`+51 B` / `+0.005%` minimal Wasm,
-  `0.0%` Zoo instruction delta).
-- **I/O permissions.** The default `embedding::Host` hooks deny external I/O
-  (empty env, `"/"` cwd, `ECONNREFUSED`
-  TCP, `ENOTSUP` STARTTLS, `ENOTFOUND` DNS, `EACCES` FS). The CLI grants real
-  I/O through the same hooks.
-- **Pure-Rust host services & sandboxed SQLite:** `node:crypto` uses pinned
-  RustCrypto crates (zero `ring`); `node:zlib` uses `flate2`/`brotli`/`zstd`;
-  `node:sqlite` (bundled SQLite 3.54, default `node-sqlite` feature) runs over an
-  in-process custom VFS whose file databases go through the host's `fs_*`
-  hooks, never through SQLite's own OS layer.
-- **Native engine integration:** `process.nextTick` drains ahead of microtasks
-  via `fs_tick_poll`; `AsyncLocalStorage` binds to `fs_job_owner_{get,set}`;
-  `util/types` checks internal brands via `fs_node_type_of`;
-  `Error.captureStackTrace` supports `Error.prepareStackTrace`.
-  When Web Crypto is included, `node:crypto`'s `randomUUID()` shares its
-  internal UUID formatter and draws fresh bytes on every call. Replacing
-  `globalThis.crypto.randomUUID` has no effect on the Node method. Builds
-  without Web Crypto retain the JS formatter and optional entropy cache.
-- **Dual specifier routing:** all 46 built-ins resolve under `node:<name>` and
-  bare `<name>` before `Host::load_module`.
-
 ## Enable & quickstart
 
 Save this example as `path.mjs`. It uses a built-in module, so no package
@@ -249,7 +223,7 @@ impl Host for App {
 > `fs_atomics_poll` synchronously instead of returning so the host can service
 > `start_fetch` / `start_tcp_connect`.
 
-## Bounds, performance & verification
+## Resource limits and tested packages
 
 - **Resource bounds** (full threat model in [`security.md`](security.md)):
   64 MiB caps on crypto/zlib/IO/WASI/SQLite payloads and DBs; 1 MiB key caps &
@@ -260,22 +234,8 @@ impl Host for App {
   `createRequire` JSON cache; bounded `perf_hooks` entries (~10,000);
   `child_process` (`EACCES`) and `worker_threads.Worker` (`ERR_NOT_IMPLEMENTED`)
   disabled.
-- **Default-path gate (`node_compat: false`, `scripts/perf-gate.py` 54/54 ok):**
-  `+51 B` (`+0.005%`) minimal Wasm, `0.0%` Zoo instruction delta, `-0.6%`
-  compile peak RSS.
-- **Soak & throughput (`--node`, [`benchmarks.md`](benchmarks.md)):** on
-  identical `node:*` code vs. Node.js 26, middleware + `AsyncLocalStorage` +
-  HMAC + gzip hits **7.1k vs. 5.8k req/s** (**7.4 vs. 15.1 ms** p99, **78 vs.
-  151 MiB** RSS). The 5,000-request concurrency soak (AES-256-GCM, HMAC,
-  gzip/gunzip `pipeline`, `http.Server#handleFetch`, `AsyncLocalStorage`,
-  `perf_hooks`) completes in 2.95 s with **35.1 vs. 45.2 ms** p99 and 99 MiB
-  peak RSS (**+6.3 MiB** over the 500-req baseline vs. Node **+52.6 MiB**),
-  0 ALS leaks, and 0 handle exhaustions.
-- **Test & ecosystem coverage:** 92/92 Rust unit/integration tests, 27/27
-  pure-Rust crypto tests (incl. RFC 9106 Argon2), 1,026/1,026 `js_regressions`,
-  9,375/9,375 Test262 across 14 core suites, 34/46 modules at 100% static ESM
-  export parity with Node v24.22.2, 8/8 Node v24.22.2 differential suites, and
-  **169 unmodified npm packages** (30 direct unbundled ESM imports), including:
+- **Package compatibility.** The following packages have been exercised with
+  Offscript. Test the APIs and package versions your application uses.
   - *Web & SSR:* React 19, Vue 3, Preact, Hono, Express, Koa, Fastify, H3, tRPC, `ws`
   - *Databases & Wasm-in-Wasm:* Drizzle (incl. `sqlite-proxy`), Kysely, Knex, `postgres`, `pg`, `mysql2`, `ioredis`, `hash-wasm`, `@resvg/resvg-wasm`
   - *Cloud, AI, Auth & Crypto:* Stripe, Axios, OpenAI, Anthropic, Vercel AI, Supabase, Resend, AWS SDK v3, Better Auth, `jose`, `jsonwebtoken`, `bcryptjs`, Zod, Valibot, Ajv, GraphQL, Effect, RxJS

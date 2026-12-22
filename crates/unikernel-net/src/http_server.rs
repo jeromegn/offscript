@@ -2,8 +2,7 @@
 //!
 //! Requests are parsed off `smoltcp` TCP sockets (keep-alive and pipelining,
 //! `content-length` or `chunked` bodies) straight into the flat request
-//! framing the guest's JS HTTP bridge already consumes
-//! (`docs/unikernel-http-bridge.md`):
+//! framing the guest's JS HTTP bridge already consumes:
 //!
 //! - ingress: `E` + `METHOD\tURL\n` + `name\tvalue\n`* + `\n` + body;
 //! - egress (the bridge's reply): `STATUS\n` + `name\tvalue\n`* + `\n` + body,

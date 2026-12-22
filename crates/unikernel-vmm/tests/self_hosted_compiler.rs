@@ -1,4 +1,4 @@
-//! Self-hosted Slot 0 `compiler.cwasm` (docs/unikernel-self-hosted-compiler.md):
+//! Self-hosted Slot 0 `compiler.cwasm`:
 //! `eval`, `new Function`, and Tier-0 -> Cranelift tier-up compiled inside
 //! the Ring-0 guest, with `host_cap_flags == 0` and no host
 //! `DynamicCompilerBackend` attached, so the host cannot compile anything.

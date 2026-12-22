@@ -1,4 +1,4 @@
-//! Storage experiments for docs/unikernel-volume-forks.md. No deploy path.
+//! Storage experiments for writable volume forks. No deploy path.
 use super::{tests::Scratch, *};
 use greff_wal::slatedb::{
     CloneSourceSpec, DbReader, DbReaderMode, DbReaderSnapshot,

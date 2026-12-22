@@ -1,5 +1,4 @@
-//! Self-hosted Offscript + Cranelift compiler for Ring-0 unikernels
-//! (docs/unikernel-self-hosted-compiler.md).
+//! Self-hosted Offscript + Cranelift compiler for Ring-0 unikernels.
 //!
 //! Built for `wasm32-wasip1` and precompiled once on the host into the shared
 //! read-only Slot 0 `compiler.cwasm`. The Ring-0 guest

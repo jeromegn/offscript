@@ -623,8 +623,7 @@ pub fn precompile_for_unikernel_with_gc_layout(
 /// [`precompile_for_unikernel_with_gc_layout`] with explicit inlining:
 /// `inlining == false` matches a guest booted with [`FLAG_NO_INLINING`] (A/B
 /// only). The default, `Inlining::Yes` as in the host `runtime_config`, lets
-/// Cranelift inline small helpers within a module
-/// (docs/unikernel-js-throughput-parity.md).
+/// Cranelift inline small helpers within a module.
 pub fn precompile_for_unikernel_ab(
     wasm_or_wat: &[u8],
     gc_heap_initial_bytes: u64,

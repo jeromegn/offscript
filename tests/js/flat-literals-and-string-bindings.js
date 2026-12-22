@@ -1,6 +1,5 @@
 // Pooled empty and character literals (flat primitives), wide object
-// literals with per-site shapes, and `+` on proven string bindings
-// (docs/flat-constant-strings.md).
+// literals with per-site shapes, and `+` on proven string bindings.
 
 // Empty and one-character literals in every kind of use.
 function literals(x) {

@@ -10,8 +10,7 @@ use tarnik_ast::{
 };
 /// Pooled literals. Each pooled value is an immutable global, and the
 /// collector traces every reference global at each collection: a larger
-/// pool costs more than its rarely used literals save
-/// (docs/flat-constant-strings.md).
+/// pool costs more than its rarely used literals save.
 const MAX_CONSTANTS: usize = 512;
 const PROGRAM_LOOP_WEIGHT: u64 = 256;
 // The flat empty/ASCII primitives have a separate, fixed limit. Bound the

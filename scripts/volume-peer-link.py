@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private test link for two local WAL gateways. See docs/unikernel-wal-peers.md."""
+"""Private test link for two local WAL gateways."""
 
 import argparse
 import asyncio

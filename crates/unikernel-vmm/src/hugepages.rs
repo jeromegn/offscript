@@ -4,8 +4,8 @@
 //! The guest maps Slot 0 (`0x0020_0000`) and its Slot 3 identity map above the
 //! first 2 MiB with 2 MiB stage-1 PDEs, and demand-commits the Wasm GC heap and
 //! linear memories (`>= 0x0100_0000_0000`) with 2 MiB stage-1 PDEs backed by
-//! 2 MiB-aligned Slot 3 frames wherever a VMA covers a whole 2 MiB window
-//! (`docs/unikernel-stage1-hugepages.md`). Whether a TLB miss also ends in a single
+//! 2 MiB-aligned Slot 3 frames wherever a VMA covers a whole 2 MiB window.
+//! Whether a TLB miss also ends in a single
 //! 2 MiB **stage-2** (NPT/EPT) entry is decided on the host by KVM's TDP MMU
 //! (`kvm_mmu_hugepage_adjust` / `host_pfn_mapping_level`). It installs a 2 MiB
 //! leaf only when all of the following hold:
@@ -120,9 +120,8 @@ impl HugepageMode {
     ///
     /// `FullCompute2M` one-shot VMs fault their THPs lazily
     /// ([`Slot3Backing::PRIVATE_2M_LAZY`]): prefaulting a 64 MiB Slot 3 cost
-    /// 50-63 ms of setup for a < 1 ms faster run of an 18 MiB GC workload
-    /// (`docs/unikernel-stage1-hugepages.md`). Warm VMs reuse Slot 3 and keep
-    /// the prefault.
+    /// 50-63 ms of setup for a < 1 ms faster run of an 18 MiB GC workload.
+    /// Warm VMs reuse Slot 3 and keep the prefault.
     #[inline]
     pub fn oneshot_slot3_backing(self) -> Slot3Backing {
         match self {

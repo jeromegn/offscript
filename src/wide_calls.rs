@@ -9,8 +9,7 @@
 //! Passes before `lower` slice those sites by `$fs_call_wide`'s six-slot
 //! signature, so it keeps that signature; `lower` moves both forms to the
 //! eight-slot frontend `$fs_call_wide8` (`widen_sites`), and no call of up to
-//! eight plain arguments allocates its argument vector
-//! (docs/wide-eight-slot-calls.md).
+//! eight plain arguments allocates its argument vector.
 use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
 use tarnik_ast::{

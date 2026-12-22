@@ -21,7 +21,7 @@
 //! `VMEXIT`s. Writable data VMAs at or above the GC heap base that cover a whole
 //! 2 MiB window get one 2 MiB-aligned frame and a 2 MiB `PTE_PS` PDE, so a
 //! 2 MiB host page (THP) backs the window with a single combined TLB entry;
-//! everything else gets a 4 KiB PTE (`docs/unikernel-stage1-hugepages.md`).
+//! everything else gets a 4 KiB PTE.
 //! Faults on guard pages (`prot == 0`) or protection violations are forwarded
 //! to Wasmtime's [`TRAP_HANDLER`] via [`dispatch_wasm_trap`].
 

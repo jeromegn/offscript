@@ -981,9 +981,8 @@ fn finish_partition(
                 .into_iter()
                 .collect();
             let native_wasm = translator.web_features != u64::MAX && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Wasm)!=0;
-            // A module graph's call sites resolve names in their own module
-            // (docs/whole-program-call-inlining.md); a typed entry is its
-            // function's module's.
+            // A module graph's call sites resolve names in their own module.
+            // A typed entry resolves names in its function's module.
             let calls = matches!(partition, Partition::Whole).then(crate::module_bundle::take_calls).flatten().map(|mut calls| {
                 for (function, entry, _) in typed_entries.iter().flatten() {
                     if let Some(&owner) = calls.owners.get(function.trim_start_matches('$')) {

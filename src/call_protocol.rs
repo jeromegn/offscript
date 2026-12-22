@@ -771,7 +771,7 @@ pub(crate) fn mark(
 
 /// `mark` for a whole program of ES modules (`module_bundle::compile_whole`),
 /// whose call sites resolve a callee's name in their own module first
-/// (`module_bundle::ModuleCalls`, docs/whole-program-call-inlining.md).
+/// (`module_bundle::ModuleCalls`).
 pub(crate) fn mark_modules(
     module: &mut WatModule,
     program: &BTreeSet<String>,

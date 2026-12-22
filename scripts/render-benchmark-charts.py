@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""Render the SVG charts in docs/charts/ from the numbers in docs/benchmarks.md.
+"""Render the historical measurements embedded below as SVG charts.
 
-Pure standard library and deterministic: the same data always produces
-byte-identical files. The data below is copied from the tables in
-docs/benchmarks.md (Zoo, workloads, memory/start-up) and from
-scripts/bench-http-node-compare.py's `report` medians (HTTP, --node-compat);
-update both together.
+For the current charts and samples, see bench/README.md.
 
-    scripts/render-benchmark-charts.py            # writes docs/charts/*.svg
+    scripts/render-benchmark-charts.py            # writes target/bench/charts/*.svg
     scripts/render-benchmark-charts.py --check    # fails if a chart is stale
 
 Every chart is a self-contained SVG on an opaque light card, so it reads the
@@ -23,7 +19,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / 'docs/charts'
+OUT = ROOT / 'target/bench/charts'
 
 # --- Data -------------------------------------------------------------------
 

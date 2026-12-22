@@ -1,7 +1,7 @@
 //! `Config::unikernel_fixed_gc_heap`: the GC heap at `0x0100_0000_0000` and the
 //! generational card table at `0x8000_0000`, so compiled code materializes the
 //! heap base as a constant and a card mark is `shr r, 9; mov byte [r], 1`
-//! (`card_table_biased == 0`). See `docs/unikernel-fixed-gc-heap.md`.
+//! (`card_table_biased == 0`).
 //!
 //! 1. Codegen: the fixed `.cwasm` bakes in `movabs r, 0x10000000000`, emits the
 //!    two-instruction card mark, and has a smaller `.text` than the legacy
@@ -9,13 +9,13 @@
 //! 2. Ring 0: a Wasm GC old-to-young mutation + `array.copy` card stress and an
 //!    ES2025 JS object-graph GC stress produce identical, verified results in
 //!    both layouts (A/B on the same ELF via `FLAG_LEGACY_GC_LAYOUT`), with
-//!    per-layout `call_cycles` medians for the benchmark in the doc.
-//! 3. 2 MiB stage-1 pages for the lazily committed Wasm heap
-//!    (`docs/unikernel-stage1-hugepages.md`): the guest lazy-memory self-test
+//!    per-layout `call_cycles` medians.
+//! 3. 2 MiB stage-1 pages for the lazily committed Wasm heap,
+//!    the guest lazy-memory self-test
 //!    (`CALL_VM_SELFTEST`: PDE splits, unmap, remap, frame recycling), a
 //!    stage-1 x stage-2 page-size ablation of the JS GC stress against host
 //!    userspace, and the unchanged small-VM footprint.
-//! 4. Guest/host JS throughput parity (`docs/unikernel-js-throughput-parity.md`):
+//! 4. Guest/host JS throughput parity:
 //!    an ablation of the guest configuration levers (Offscript's GC heap
 //!    policy via `FLAG_STOCK_GC_POLICY`, `Inlining::Yes` via
 //!    `FLAG_NO_INLINING`, the initial GC heap, whole module vs `L0` + split
@@ -317,7 +317,7 @@ fn report_codegen(what: &str, fixed: &CodegenStats, legacy: &CodegenStats) {
 
 /// A materialized fixed base is a 10-byte `movabs` where the legacy layout
 /// loads it with two 4-byte loads, while each card mark loses a load: about
-/// size-neutral overall (`docs/unikernel-fixed-gc-heap.md`). Guards against
+/// size-neutral overall. Guards against
 /// a regression such as constant folding one `movabs` per field offset
 /// (+3.8% on the JS app). Tiny modules vary more with register allocation.
 fn assert_code_size_within(fixed: &CodegenStats, legacy: &CodegenStats, percent: usize) {
@@ -349,8 +349,7 @@ fn fixed_gc_heap_codegen_bakes_constant_base_and_zero_bias_card_marks() {
     // Without inlining, the fixed layout is about size-neutral (+0.14%).
     // With `Inlining::Yes` (the default), every inlined copy of a runtime
     // helper materializes the base with its own 10-byte `movabs` where the
-    // legacy layout loads it from `vmctx`: +2.2% on this app
-    // (docs/unikernel-js-throughput-parity.md).
+    // legacy layout loads it from `vmctx`: +2.2% on this app.
     for (inlining, percent) in [(false, 1), (true, 3)] {
         let fixed = codegen_stats("js_graph", &wasm, 2 << 20, true, inlining);
         let legacy = codegen_stats("js_graph", &wasm, 2 << 20, false, inlining);
@@ -614,7 +613,7 @@ fn host_fixed_gc_heap_store_runs_rejects_overlap_and_remaps_after_drop() {
 }
 
 // ---------------------------------------------------------------------------
-// Stage-1 2 MiB guest PDEs x stage-2 host THP (`docs/unikernel-stage1-hugepages.md`)
+// Stage-1 2 MiB guest PDEs x stage-2 host THP
 // ---------------------------------------------------------------------------
 
 /// The guest's lazy-memory self-test (`CALL_VM_SELFTEST`): 2 MiB stage-1
@@ -785,8 +784,7 @@ fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
     // the host backing. Under Wasmtime's stock policy (heap doubling from
     // 2 MiB: 4,166 -> 78 faults) every heap size is a 2 MiB multiple; under
     // Offscript's policy (grow to 3x the live set) each growth leaves its
-    // last, partially covered window at 4 KiB: 3,509 -> 1,976
-    // (docs/unikernel-js-throughput-parity.md).
+    // last, partially covered window at 4 KiB: 3,509 -> 1,976.
     for (four_k, two_m) in [(0, 1), (2, 3)] {
         let (pf_4k, pf_2m) = (med(&samples[four_k].demand_commits), med(&samples[two_m].demand_commits));
         assert!(
@@ -920,9 +918,8 @@ enum ParityRun {
     Host { gc_heap_mib: u64 },
 }
 
-/// `JS_GRAPH_STRESS`: the guest/host gap one configuration lever at a time
-/// (docs/unikernel-js-throughput-parity.md). Each arm adds one lever to the
-/// previous: Offscript's GC heap policy, `Inlining::Yes`, the 16 MiB initial
+/// `JS_GRAPH_STRESS`: the guest/host gap one configuration lever at a time.
+/// Each arm builds on the previous one, adding Offscript's GC heap policy, `Inlining::Yes`, the 16 MiB initial
 /// GC heap of `offscript run`, then the split `--link runtime` unit on an
 /// `L0` restore. Arms rotate every round; `OFFSCRIPT_PARITY_ROUNDS` (default
 /// 5) sets the rounds.

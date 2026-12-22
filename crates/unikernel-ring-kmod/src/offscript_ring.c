@@ -20,8 +20,6 @@
  * A template slot shares the pages the tenant only reads with a read-only
  * template mapping and keeps a pinned private copy of each page it writes,
  * with an exact dirty log; RESET_DIRTY restores those copies in place.
- *
- * See docs/unikernel-cpl3-ring.md for the design and the invariants.
  */
 #define pr_fmt(fmt) "offscript_ring: " fmt
 

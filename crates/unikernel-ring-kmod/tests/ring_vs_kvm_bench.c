@@ -29,8 +29,7 @@
  *
  * Experiment knobs for the KVM guest (environment): KVM_CR4_OR and
  * KVM_EFER_OR OR extra bits into the guest's CR4/EFER, KVM_IRQCHIP=1 creates
- * an in-kernel irqchip. See docs/unikernel-cpl3-ring.md for the open
- * question they were added for.
+ * an in-kernel irqchip.
  */
 #include "ring_test_util.h"
 

@@ -3586,7 +3586,7 @@ impl WarmVm {
     }
 
     /// Resume a request turn that the guest handed off from the SPSC ring
-    /// (its `\0H` marker reply; see `docs/unikernel-http-streaming.md`) after
+    /// (its `\0H` marker reply) after
     /// [`Self::serve_spsc`] detached. Same events as
     /// [`Self::serve_request_streaming`]; no new ingress is posted.
     pub fn continue_request_streaming(

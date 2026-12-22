@@ -55,4 +55,4 @@ with your results. Hardware, host load and build settings affect timings.
 
 - [Development benchmarks](development.md) cover microbenchmarks, Web APIs, profiling, VM and kernel tests, and external fixtures.
 - [Fixed-work reference](fixed-work.md) describes the [workload manifests](workloads/), [source checksums](sources.md) and how to add a case. List individual cases with `python3 scripts/bench.py list`.
-- [Results and methodology](../docs/benchmarks.md) contains the published tables and historical comparisons. [Earlier recordings](results/) include the [previous run](results/96f22a009/).
+- [Results and methodology](../docs/benchmarks.md) covers the published tables. [Earlier recordings](results/) include the [previous run](results/96f22a009/).

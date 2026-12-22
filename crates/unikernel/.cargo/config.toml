@@ -2,7 +2,7 @@
 # dlmalloc, the crypto kernels and the host bridge): native TZCNT/LZCNT/POPCNT,
 # ANDN, SHRX/SHLX/SARX, RORX, MULX and MOVBE. They change neither the ABI nor
 # any XMM/YMM state, unlike `+sse2`, which cannot take effect on this
-# soft-float target (docs/unikernel-ring0-crypto-intl.md).
+# soft-float target.
 #
 # The guest therefore requires an Intel Haswell or AMD Zen (or later) host CPU.
 #

@@ -1,8 +1,7 @@
 //! Multi-turn Ring-0 JS/HTTP request & response bridge (`__es.module_host`).
 //!
 //! One request turn is a short conversation with the HTTP epilogue that
-//! `offscript vm` appends to handler modules (`VM_HTTP_EPILOGUE`,
-//! `docs/unikernel-http-streaming.md`):
+//! `offscript vm` appends to handler modules (`VM_HTTP_EPILOGUE`):
 //!
 //! | op  | argument            | result |
 //! | --- | ------------------- | ------ |

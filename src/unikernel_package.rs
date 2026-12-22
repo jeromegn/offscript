@@ -1,5 +1,5 @@
 //! Immutable deployment packages and the self-hosted multi-tenant runner:
-//! `offscript vm package | inspect | deploy` (`docs/unikernel-packaging.md`).
+//! `offscript vm package | inspect | deploy`.
 //!
 //! - [`package`] turns a JS/TS app, a `--link runtime` Offscript unit, or a
 //!   native WASI `.wasm` server into one stateless `OFFSPKG1` file: manifest,
@@ -1946,7 +1946,7 @@ impl InspectReport {
 // ---------------------------------------------------------------------------
 
 pub const PACKAGE_HELP: &str = "\
-Packaging & self-hosted deployment (docs/unikernel-packaging.md):
+Packaging & self-hosted deployment:
   offscript vm package <app.js|app.mjs|app.ts|app.wasm|app.wat|unit.cwasm> -o <app.offspkg>
                        [--name NAME] [--version SEMVER] [--mode js|native] [--node-compat]
                        [--host-fetch|--no-host-fetch] [--export NAME] [--env KEY=VAL]...

@@ -1,6 +1,6 @@
 # Browser playground
 
-The [playground](../site/playground/index.html), [landing page](../site/index.html)
+The [playground](https://offscript.run/playground/), [landing page](https://offscript.run/)
 and runnable guide examples check and run TypeScript on the visitor’s device.
 Serve the contents of [site/](../site/) together over
 HTTP or HTTPS. The playground uses only static files. To try it locally,
@@ -141,45 +141,3 @@ JavaScript, `.css` as CSS and `.wasm.gz` as ordinary gzip files or with
 `Content-Encoding: gzip`. Keep the modules, worker and page in sync.
 Browsers need Web Workers, gzip decompression, Wasm GC and Wasm exception
 handling. Opening a page as a local file disables Run.
-
-## Rebuild and verify
-
-The checked-in modules let you deploy the static directory without
-installing Rust. To update them, use the project’s Linux agent environment
-with the pinned Rust toolchain, gzip and cached dependencies for the
-[WASI compiler workspace](../crates/unikernel-compiler-wasm/Cargo.toml).
-The [build script](../scripts/build-playground.sh) uses the locked,
-offline agent wrapper to build the [checker](../crates/unikernel-compiler-wasm/examples/playground.rs)
-and [interpreters](../examples/playground_runtime.rs) along with the stream
-codec, then compresses them
-without timestamps or file names.
-
-```sh
-rustup target add wasm32-wasip1
-scripts/build-playground.sh
-```
-
-The [browser test](../scripts/test-playground.cjs) checks the docs, installer
-and playground using Playwright’s request interception to load the static
-files without a web server. With
-Node.js 24 and Chromium on PATH, install the test dependency outside the checkout.
-
-```sh
-deps=$(mktemp -d)
-npm install --prefix "$deps" --ignore-scripts playwright-core@1.66.1
-export CHROMIUM="$(command -v chromium)" NODE_PATH="$deps/node_modules"
-node scripts/test-playground-node.cjs
-node scripts/test-playground-http.cjs
-node scripts/test-playground-sqlite.cjs
-node scripts/test-playground-packages.cjs
-node scripts/test-playground.cjs
-```
-
-The default checks use local files, including mock npm archives. To exercise
-real downloads, all runnable guides, automatic dependency discovery and
-IndexedDB reuse with the registry subsequently blocked, run both live checks.
-
-```sh
-node scripts/test-playground-packages.cjs --live
-node scripts/test-playground.cjs --live
-```

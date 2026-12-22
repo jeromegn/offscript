@@ -3,8 +3,8 @@
 //!
 //! All parsing (`oxc`), JS->Wasm lowering (`tarnik_ast`), and Cranelift `.cwasm`
 //! compilation happen on the host, or, when the VMM packed the self-hosted
-//! Slot 0 `compiler.cwasm`, inside the guest with no host involvement
-//! (docs/unikernel-self-hosted-compiler.md). The guest stays tiny (`< 2.0 MiB` RX `PT_LOAD`)
+//! Slot 0 `compiler.cwasm`, inside the guest with no host involvement.
+//! The guest stays tiny (`< 2.0 MiB` RX `PT_LOAD`)
 //! while linking units into the live `Store`, mapping dynamic `.cwasm` buffers
 //! into `PML4[1..256]` with hardware `W^X` (`RW -> RX -> RO+NX`), and reclaiming
 //! unreferenced dynamic instances & physical 4 KiB frames via `release_instances`.

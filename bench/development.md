@@ -114,7 +114,16 @@ Every `bench/tier0/` script writes its private caches and JSON receipts under `-
 
 ### Live Tier 2 promotion and branch guidance
 
-[bench/tier2/branch-feedback.mjs](tier2/branch-feedback.mjs) exercises live Tier 2 specialization and branch-hint placement over `/fast`, `/slow`, and `/mixed`. Full runnable instructions and expected `/__offscript/metrics` counters live in [docs/automatic-branch-guidance.md](../docs/automatic-branch-guidance.md). Related promotion studies are documented in [docs/tier2-promotion.md](../docs/tier2-promotion.md), [docs/automatic-promotion.md](../docs/automatic-promotion.md), and [docs/promotion-scheduling.md](../docs/promotion-scheduling.md) (with archived CSV/JSON evidence in `bench/results/automatic-promotion*.{csv,json}` and `bench/results/promotion-scheduling.csv`).
+Run [the quote workload](tier2/branch-feedback.mjs) from the repository root.
+
+```sh
+OFFSCRIPT_METRICS=1 offscript serve bench/tier2/branch-feedback.mjs --workers 1 --listen 127.0.0.1:3000
+```
+
+In a second terminal, request `/fast` until `tier2.specialized_installs` increases
+at `/__offscript/metrics`. Then request `/slow` and `/mixed`. Expect response bodies
+of `184320`, `147456` and `165888` respectively. Restart the server for each
+choice of initial route.
 
 ### Lazy compilation, milestones, and frontend/cache probes
 
@@ -160,7 +169,7 @@ Three Intl scripts require **external data or host-specific paths**. `bench/intl
 
 ## Development HTTP, SSR renderer, and memory profiling
 
-Beyond the headline loopback HTTP and SSR comparison in [docs/benchmarks.md](../docs/benchmarks.md), the repository tracks focused HTTP transport, SSR renderer, and memory attribution harnesses. Design context lives in [docs/http-runtime.md](../docs/http-runtime.md), [docs/http-service-costs.md](../docs/http-service-costs.md), [docs/ssr-codegen-results.md](../docs/ssr-codegen-results.md), and [docs/ssr-codegen-integration.md](../docs/ssr-codegen-integration.md).
+Beyond the headline loopback HTTP and SSR comparison in [docs/benchmarks.md](../docs/benchmarks.md), the repository tracks focused HTTP transport, SSR renderer, and memory attribution harnesses. See [HTTP startup and workers](../docs/http-runtime.md).
 
 - **Isolated Preact SSR renderer** ([bench/ssr/renderer.py](ssr/renderer.py)) measures warm Preact rendering instructions without TCP or compilation. It requires installing npm dependencies in `bench/ssr/` first (`bench/ssr/package.json`) and prints medians to stdout.
 
@@ -176,9 +185,9 @@ python3 bench/ssr/renderer.py target/test262/offscript --cpu 14 --rounds 3
 
 Linux x86-64 unikernel benchmarks live in `crates/unikernel-vmm` and `crates/unikernel-ring-kmod`. They require `/dev/kvm` (or a loaded `offscript_ring.ko` module for ring runs) and sufficient `vm.max_map_count` and open-file limits for large VM counts.
 
-- **Multi-VM density, CoW footprint, and reclaim** ([crates/unikernel-vmm/src/bin/density_bench.rs](../crates/unikernel-vmm/src/bin/density_bench.rs)) forks per-core worker processes over shared Slot 0 and L0/L1 `memfd` templates. See [docs/unikernel-aot.md](../docs/unikernel-aot.md) and [docs/unikernel-hugepages.md](../docs/unikernel-hugepages.md) for architecture and results.
-- **Stage-2 2 MiB hugepage ablation** ([crates/unikernel-vmm/src/bin/tlb_hugepage_bench.rs](../crates/unikernel-vmm/src/bin/tlb_hugepage_bench.rs)) runs four interleaved THP and CoW arms on cold bursts, round-robin VMs, and one-shot calls. Full invocation and interpretation live in [docs/unikernel-hugepages.md](../docs/unikernel-hugepages.md).
-- **KVM vs CPL3 ring backend** ([crates/unikernel-vmm/src/bin/ring_bench.rs](../crates/unikernel-vmm/src/bin/ring_bench.rs)) compares `KvmBackend` and `/dev/offscript-ring` across JS GC stress, Wasm GC card stress, and warm request loops. The companion C microbenchmark ([crates/unikernel-ring-kmod/tests/ring_vs_kvm_bench.c](../crates/unikernel-ring-kmod/tests/ring_vs_kvm_bench.c)) and shell orchestrators ([crates/unikernel-ring-kmod/scripts/bare-metal-bench.sh](../crates/unikernel-ring-kmod/scripts/bare-metal-bench.sh) and [http-backend-bench.sh](../crates/unikernel-ring-kmod/scripts/http-backend-bench.sh)) build via `make` in `crates/unikernel-ring-kmod/` and log to `target/ring-bare-metal/`. See [docs/unikernel-cpl3-ring.md](../docs/unikernel-cpl3-ring.md) for kernel prerequisites (`insmod`, optional `kernel.perf_event_paranoid=1`) and full methodology.
+- **Multi-VM density, CoW footprint, and reclaim** ([crates/unikernel-vmm/src/bin/density_bench.rs](../crates/unikernel-vmm/src/bin/density_bench.rs)) forks per-core worker processes over shared Slot 0 and L0/L1 `memfd` templates.
+- **Stage-2 2 MiB hugepage ablation** ([crates/unikernel-vmm/src/bin/tlb_hugepage_bench.rs](../crates/unikernel-vmm/src/bin/tlb_hugepage_bench.rs)) runs four interleaved THP and CoW arms on cold bursts, round-robin VMs, and one-shot calls.
+- **KVM vs CPL3 ring backend** ([crates/unikernel-vmm/src/bin/ring_bench.rs](../crates/unikernel-vmm/src/bin/ring_bench.rs)) compares `KvmBackend` and `/dev/offscript-ring` across JS GC stress, Wasm GC card stress, and warm request loops. The companion C microbenchmark ([crates/unikernel-ring-kmod/tests/ring_vs_kvm_bench.c](../crates/unikernel-ring-kmod/tests/ring_vs_kvm_bench.c)) and shell orchestrators ([crates/unikernel-ring-kmod/scripts/bare-metal-bench.sh](../crates/unikernel-ring-kmod/scripts/bare-metal-bench.sh) and [http-backend-bench.sh](../crates/unikernel-ring-kmod/scripts/http-backend-bench.sh)) build via `make` in `crates/unikernel-ring-kmod/` and log to `target/ring-bare-metal/`.
 
 ```sh
 ./scripts/agent-cargo.sh build --manifest-path crates/unikernel-vmm/Cargo.toml --bin density_bench --bin tlb_hugepage_bench --bin ring_bench
@@ -218,4 +227,4 @@ Older iteration harnesses and single-workload probes rely on the `--features ben
 
 - Legacy Zoo and Navier scripts ([scripts/bench-zoo-generalization.py](../scripts/bench-zoo-generalization.py), [scripts/bench-zoo-navier.py](../scripts/bench-zoo-navier.py), [scripts/bench-zoo-cli.py](../scripts/bench-zoo-cli.py), [scripts/bench-navier-short.py](../scripts/bench-navier-short.py), [scripts/probe-zoo-navier.py](../scripts/probe-zoo-navier.py), [scripts/profile-zoo-navier.py](../scripts/profile-zoo-navier.py)) drive `vendor/javascript-zoo/bench/` and write under `target/zoo-*` and `target/navier-*`. Helper runners are `scripts/{deno-bench,quickjs-bench,navier-bench,navier-wasm-deno,zoo-deno}.mjs`.
 - Alternative Wasm engine comparison ([scripts/bench-wasmedge.py](../scripts/bench-wasmedge.py) and [scripts/navier-wasmedge.c](../scripts/navier-wasmedge.c)) runs a prebuilt Navier Wasm module from `target/navier` on WasmEdge and writes to `target/wasmedge`. It **requires an external WasmEdge SDK** under `target/tools/wasmedge-*` or `--sdk`.
-- Supporting capture and plotting utilities are [scripts/fetch-lazy-youtube.py](../scripts/fetch-lazy-youtube.py) (fetches live YouTube classic scripts outside git into `/tmp/offscript-lazy-youtube`) and [scripts/render-benchmark-charts.py](../scripts/render-benchmark-charts.py) (regenerates `docs/charts/*.svg` from [docs/benchmarks.md](../docs/benchmarks.md)).
+- Supporting capture and plotting utilities are [scripts/fetch-lazy-youtube.py](../scripts/fetch-lazy-youtube.py) (fetches live YouTube classic scripts outside git into `/tmp/offscript-lazy-youtube`) and [scripts/render-benchmark-charts.py](../scripts/render-benchmark-charts.py) (renders historical data embedded in the script to `target/bench/charts/`).

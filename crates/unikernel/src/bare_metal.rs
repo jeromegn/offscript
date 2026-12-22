@@ -7,7 +7,7 @@
 //! directly and leaves `FLAG_BARE_METAL` clear, so the only cost on that path is
 //! one `ControlPage::flags` load in [`active`] (Slot 2, never dirty-logged).
 //!
-//! Boot flow (docs/unikernel-bare-metal-boot.md):
+//! Boot flow:
 //!
 //! 1. Entry in 32-bit protected mode with paging off: `_pvh_start32` (Xen PVH
 //!    `XEN_ELFNOTE_PHYS32_ENTRY`, `ebx` = `hvm_start_info`), `_mb2_start32`

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explore the small handoff model in docs/unikernel-volume-migration.md.
+"""Explore volume migration with a small handoff model.
 
 One volume, one move, one late source commit and one old destination reader.
 Only durable facts and outstanding operations survive between steps. The

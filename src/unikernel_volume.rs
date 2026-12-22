@@ -358,7 +358,7 @@ pub const VOLUME_HELP: &str = "\
                       stay up. Keep the source objects accessible for cold reads.
   offscript vm volume gateway --local-wal --state-dir DIR --socket PATH
   offscript vm volume move <app> --local-wal --state-dir FROM --to-peer BUCKET_ID [--name NAME]
-                      Uses a private forwarded gateway socket. See docs/unikernel-wal-peers.md.
+                      Uses a private forwarded gateway socket.
   offscript vm volume list [<app>] [--state-dir DIR] [--json]
   offscript vm volume destroy <app> [--name NAME] --yes [--state-dir DIR]
                       App volumes (default name `data`), attached at /nvme by `vm deploy` when a

@@ -1,5 +1,5 @@
 'use strict';
-// Calls of five to eight arguments (docs/wide-eight-slot-calls.md): the
+// Calls of five to eight arguments: the
 // eight-slot frontend, eight-slot bodies with loops and self tail calls,
 // guarded direct calls of a named eight-slot function, Function.prototype.call
 // beyond the scalar slots, and a strict caller of a RegExp method.

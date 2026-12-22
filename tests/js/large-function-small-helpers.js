@@ -1,8 +1,7 @@
 // A function large enough to pass Wasmtime's inlining sum threshold still
 // inlines the engine's small helpers (typeof and nullish tests, loose
 // equality with literals, Array.isArray, number boxing and named reads), and
-// internal helpers without an entry epoch check keep their results
-// (docs/wasmtime-inlining-epochs.md).
+// internal helpers without an entry epoch check keep their results.
 function classify(v, o) {
   let s = 0, t = '';
   if (typeof v === 'string') { s += v.length + 1; t += 's'; }

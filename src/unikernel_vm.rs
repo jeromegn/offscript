@@ -189,7 +189,7 @@ function serve(handler) {
 /// JS HTTP bridge epilogue wiring `__offscript_vm_handler` or `export default`
 /// onto `__es.module_host` for synchronous request turns over Slot 2/3.
 ///
-/// Wire format (no JSON on the hot path; see `docs/unikernel-http-bridge.md`):
+/// Wire format (no JSON on the hot path):
 /// - Ingress: `L|E` + `METHOD\tURL\n` + `name\tvalue\n`* + `\n` + body. `L`
 ///   means the host verified that `URL` is already WHATWG-serialized and
 ///   `METHOD` needs no normalization, so a lazy `VmRequest` may return them
@@ -198,13 +198,13 @@ function serve(handler) {
 /// - Binary ingress: `B` + `u32` head length + `METHOD\tURL\n` + headers +
 ///   raw body bytes. The guest bridge hands the body over as an `ArrayBuffer`
 ///   (`module_host(102, buf)`) before `module_host(100, "B" + head)`.
-/// - Multi-tick turns (`docs/unikernel-http-streaming.md`): `100`/`101`
+/// - Multi-tick turns: `100`/`101`
 ///   return egress text, `\0P` (pending: the host pumps the event loop and
 ///   polls `101`), or `\0B` + head when the body crosses as bytes (binary,
 ///   undeclared or non-UTF-8 content types, `ReadableStream`/SSE); `103`
 ///   then yields `Uint8Array` chunks, `\0P`, `\0E` (end) or `\0X` + error;
 ///   `104` abandons the in-flight response.
-/// - Batch turns (`docs/vm-serve-request-batching.md`): `M` + (7-digit
+/// - Batch turns: `M` + (7-digit
 ///   length + `L`/`E` request)* runs the requests in order in one turn and
 ///   returns `200\nx-offscript-batch\tN[+];LEN,..\n\n` + each settled egress
 ///   followed by `\n` (`LEN` in UTF-16 units). The first request that does not
@@ -2950,7 +2950,7 @@ pub fn create_snapshot(opts: &SnapshotOptions) -> Result<SnapshotReport> {
 pub fn run_vm(opts: &VmRunOptions) -> Result<VmRunResult> {
     // One-shot microVMs get a private Slot 3 with lazily faulted 2 MiB THPs and
     // no dirty log (2 MiB stage-1 x 2 MiB stage-2 on the GC heap, ~4% faster
-    // on GC-heavy JS, docs/unikernel-stage1-hugepages.md). `--vm-stats` keeps
+    // on GC-heavy JS). `--vm-stats` keeps
     // 4 KiB + dirty logging so it can report the dirty Slot 3 footprint.
     let oneshot_hugepages = if opts.vm_stats {
         HugepageMode::default()
@@ -3616,7 +3616,7 @@ pub mod serve {
     /// Ingress scratch capacity used by classic `M` batch framing tests.
     #[cfg(test)]
     const SCRATCH_RETAIN_BYTES: usize = 64 << 10;
-    /// Most requests one batch turn runs (`docs/vm-serve-request-batching.md`).
+    /// Most requests one batch turn runs.
     const BATCH_MAX_REQUESTS: usize = 32;
     /// Largest `M` ingress used by classic `M` batch framing tests.
     #[cfg(test)]
@@ -5324,7 +5324,7 @@ pub mod serve {
         }
     }
 
-    /// A batching worker's request loop (`docs/vm-serve-request-batching.md`).
+    /// A batching worker's request loop.
     /// Once the VM is free it runs what is queued: one request through its
     /// own turn, two or more in one batch turn. After a turn that batched it
     /// first yields once, so every connection of this thread with a request

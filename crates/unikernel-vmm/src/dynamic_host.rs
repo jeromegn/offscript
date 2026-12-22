@@ -30,7 +30,7 @@ pub trait DynamicCompilerBackend: Send {
 }
 
 // ---------------------------------------------------------------------------
-// Self-hosted Slot 0 `compiler.cwasm` (docs/unikernel-self-hosted-compiler.md)
+// Self-hosted Slot 0 `compiler.cwasm`
 // ---------------------------------------------------------------------------
 
 use crate::{UnikernelImage, alloc_slot0, finish_slot0, snapshot};

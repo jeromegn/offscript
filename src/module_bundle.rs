@@ -1463,8 +1463,8 @@ pub(crate) fn take_top_fns() -> std::collections::HashSet<String> {
 
 /// Which module of a whole program owns each function, and what each
 /// module's names resolve to, so that direct calls resolve a callee's name
-/// in its caller's module instead of across the program
-/// (docs/whole-program-call-inlining.md). Every use is a hint: a direct
+/// in its caller's module instead of across the program.
+/// Every use is a hint: a direct
 /// call still checks that the callee is the expected function.
 #[derive(Default)]
 pub(crate) struct ModuleCalls {
@@ -3049,7 +3049,7 @@ mod tests {
     /// other names, an anonymous function assigned at top level) and
     /// aliases of `Array.isArray` take its intrinsic, while parameters that
     /// shadow those names, a written alias, Proxies and a revoked Proxy
-    /// keep their semantics (docs/whole-program-call-inlining.md).
+    /// keep their semantics.
     #[test]
     fn whole_programs_resolve_calls_in_each_module() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/js/whole-program-calls");

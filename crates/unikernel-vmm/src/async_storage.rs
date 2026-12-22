@@ -27,7 +27,7 @@
 //!    [`outbound_fetch_at_yield`] / [`resume_after_fetch`] (`HC_YIELD_ASYNC`),
 //!    and the blocking drivers [`run_to_completion_blocking`] /
 //!    [`serve_request_blocking`] over a [`BlockingAsyncHost`] (batched
-//!    concurrent `fetch()` + timer waits, docs/unikernel-async-event-loop.md).
+//!    concurrent `fetch()` + timer waits).
 //! 2. With the `async-storage` feature (tokio): [`AsyncWarmVm`]
 //!    (`serve_request_async` / `run_to_completion_async`: vCPU segments run
 //!    on `spawn_blocking`, storage waits are plain `.await`s) and

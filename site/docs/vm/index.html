@@ -99,7 +99,7 @@ cargo build --locked --release --features unikernel-vm,http --bin offscript
 ./target/release/offscript vm prewarm
 ./target/release/offscript vm run app.ts</code></pre>
 <pre data-label="Output"><code>Hello, Offscript!</code></pre>
-<p><code>vm prewarm</code> stores the cached base image in <code>~/.cache/offscript/unikernel</code>. With <code>unikernel-vm,http</code> enabled, <code>./target/release/offscript vm serve server.ts --listen 127.0.0.1:8080</code> serves HTTP requests on KVM workers. See <a href="https://github.com/jeromegn/offscript/blob/main/docs/unikernel-aot.md">the microVM architecture guide</a> and <a href="../cli/">CLI reference</a> for snapshots and packaging.</p>
+<p><code>vm prewarm</code> stores the cached base image in <code>~/.cache/offscript/unikernel</code>. With <code>unikernel-vm,http</code> enabled, <code>./target/release/offscript vm serve server.ts --listen 127.0.0.1:8080</code> serves HTTP requests on KVM workers. See <a href="../serve/">the HTTP guide</a> for a sample handler.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../containers/" rel="prev"><span class="label">← Previous</span><strong>Run in a container</strong></a><a href="../tiering/" rel="next"><span class="label">Next →</span><strong>How tiering works</strong></a></nav>
   </article>

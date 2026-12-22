@@ -8,9 +8,6 @@
 //! cleaned of client-supplied `Tailscale-*` headers, its tailnet caller is
 //! identified, and the per-app policy is enforced.
 //!
-//! See `docs/unikernel-tailscale-isolation.md` for the architecture comparison
-//! and deployment steps.
-//!
 //! Costs: per app one listening fd, one accept task, and one `AppRoute`
 //! (a few hundred bytes). Per connection hyper's HTTP/1 buffers. Per request
 //! two `Arc` clones and one header scan; nothing is allocated unless a
@@ -1831,7 +1828,7 @@ pub(crate) mod tests {
         line.split_whitespace().nth(1).unwrap().parse().unwrap()
     }
 
-    /// Footprint and latency figures for docs/unikernel-tailscale-isolation.md:
+    /// Measure listener footprint and latency with
     /// `--ignored --nocapture measure_isolated_listener_cost`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "measurement"]

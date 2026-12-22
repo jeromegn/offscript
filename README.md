@@ -232,17 +232,8 @@ You can [run a script](https://offscript.run/docs/run/),
 [embed Offscript in Rust](https://offscript.run/docs/rust/).
 The [CLI reference](https://offscript.run/docs/cli/) lists flags and defaults.
 
-### Implementation guides
-
-| Guide | Covers |
-| --- | --- |
-| [Playground](docs/playground.md) | Run the browser playground locally or rebuild the static files |
-| [`docs/web-platform.md`](docs/web-platform.md) | Web Platform APIs, `Intl`/`Temporal`/`WebAssembly`, WPT coverage, embedder hooks |
-| [`docs/node-compat.md`](docs/node-compat.md) | Node.js layer (`--node`), 46 built-ins, `node_modules` resolution, CLI and `Host` I/O, verified npm packages |
-| [`docs/http-runtime.md`](docs/http-runtime.md) | Per-worker HTTP runtime, direct framing, and guest Web fast paths |
-| [`docs/benchmarks.md`](docs/benchmarks.md) | HTTP, multi-tenant density, JavaScript Zoo, Node.js, Deno, Bun, QuickJS, and Hermes benchmarks |
-| [`docs/security.md`](docs/security.md) | CLI vs library trust model, capability lockdown, DoS/resource controls, cache/artifact trust boundaries |
-| [`docs/native-typescript.md`](docs/native-typescript.md) | Experimental native TypeScript subset (`--mode native`), Wasm GC lowering, scalar replacement |
+For compatibility tables, platform requirements and permissions, see the
+[reference guides](docs/README.md#reference).
 
 ## Execution modes
 
@@ -380,10 +371,7 @@ the JavaScript backend as runtime-guarded hints.
 The [December 20, 2026 run](tests/test262-progress/7363183e100857c4fe1881ad9a0bcc86e2b4470b1fad8ddda68d4b57b825dc28.json) used the optimized
 GNU/Linux x86-64 test binary built from `44f0dd5a3` and the structured adapter. The
 [scope breakdown and list of standard variants that did not pass](bench/results/44f0dd5a3/test262.json)
-include unsupported tests and timeouts in the totals. The
-[fixes for sparse arrays and asynchronous disposal](docs/array-length-and-async-disposal.md)
-resolved all 15 standard traps and six staging traps from the previous run.
-No variant trapped in this run.
+include unsupported tests and timeouts in the totals. No variant trapped in this run.
 
 ### Benchmarks
 

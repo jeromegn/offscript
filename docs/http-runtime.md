@@ -1,8 +1,7 @@
-# HTTP runtime dispatch
+# Serving HTTP
 
-How `offscript serve`, `offscript compile --runtime http` executables and
-`offscript-http` move a request through the host and the guest. The code is in
-`src/http/{server,session,protocol}.rs` and the guest side in `src/http/web.js`.
+Start with [your first HTTP handler](https://offscript.run/docs/serve/).
+This guide covers startup, workers and request failures.
 
 ## Startup and promotion
 
@@ -32,15 +31,6 @@ after the first successful request dispatch to identify active modules.
 It groups the functions these requests called, then adds eligible siblings
 when a complete set fits. This lets the compiler optimize calls within a
 module. Small classic scripts can promote together.
-
-The worker samples at most 4,096 counters (16 KiB) across 256 modules and
-releases the snapshot after the first successful dispatch. It can open up
-to eight extra compilation jobs alongside functions that have already
-reached their normal heat threshold. The worker can expand up to eight
-modules with sibling functions, including those reached on later routes.
-All speculative selections share a budget of 64 functions and 32 KiB of
-source spans. Ordinary demand compilation continues after the budget runs
-out, so the first request can be a health check.
 
 A worker can join a matching in-flight compilation in the same engine.
 On restart, background workers look up selected batches in the private
@@ -73,21 +63,14 @@ timings, so leave it off when benchmarking.
 
 ## Workers
 
-Each worker is an OS thread with a 16 MiB stack. It runs its own
-`current_thread` Tokio runtime and `LocalSet`, and it owns its guest instance.
+Each worker runs its own copy of the application with a private heap.
+The server assigns connections to workers in round-robin order. Requests
+on the same connection stay on the same worker. A long synchronous handler
+can delay every connection on that worker.
 
-The acceptor distributes connections to workers in round-robin order.
-The calling runtime also drives guest deadlines via the epoch ticker
-and schedules guest timers.
-
-Each connection is served by hyper on the worker that received it. No request
-crosses threads.
-
-Per-worker state lives in a cache-line-aligned `Shard`: counters, request
-tables, memory metrics, timers and a lazily built outbound HTTP client. Global
-state is limited to admission (`in_flight`, a compare-and-swap counter bounded
-by `--max-requests`) and the stop flag. `/__offscript/metrics` and the memory
-report sum the shards and keep the same JSON keys.
+`--max-requests` limits in-flight requests across all workers.
+See [worker settings](https://offscript.run/docs/workers/) and
+[server metrics](https://offscript.run/docs/metrics/).
 
 ### Request failures
 
@@ -96,56 +79,3 @@ gets a plain `500 Internal Server Error`. Each worker logs at most one
 dispatch failure per second to stderr. Set `OFFSCRIPT_WASM_BACKTRACE=1` to
 include engine details in those logs. Application exceptions and explicit
 `Response` objects follow the handler's usual error and response paths.
-
-## In-place fast path
-
-A request whose body is already complete (no body, or a known length of at most
-one chunk) becomes a `Job` on its worker's queue. One local task dispatches the
-whole batch back to back. This keeps guest code hot in the instruction cache and
-branch predictors; interleaving dispatches with hyper and syscalls measurably
-lowered guest IPC.
-
-- **Framing.** The request is framed directly from `hyper` parts. Latin-1 text
-  uses an ASCII fast path, and no JSON value is built. The bytes are identical to
-  the general framing (`direct_request_framing_matches_json_metadata_framing`).
-- **Response.** If the guest answers with exactly one complete response packet
-  (status, at most 256 valid headers, inline or single bulk body), it is decoded
-  straight into a `HeaderMap` and sent without registering request state.
-  Anything else (streams, fetches, timers, errors, delayed or partial responses)
-  falls back to the general command state machine. The fast decoder rejects
-  everything the general one would treat differently
-  (`complete_response_fast_decoding_agrees_with_general_decoding`).
-- **Streaming bodies.** These always use the general path.
-
-`Session` skips work that a dispatch does not need:
-
-- The Wasm call hook that counts host calls is installed only when metrics or
-  memory diagnostics are enabled.
-- The bulk-transfer globals are reset only when the guest left bulk bodies
-  behind.
-
-## Guest side (`web.js`)
-
-- `Request#headers` and `Request#signal` are prototype accessors. Incoming
-  requests build them on first access. A cancelled request whose signal was
-  never read records the cancellation, and the signal is created already
-  aborted.
-- A handler that synchronously returns a `Response` (not a thenable) is sent
-  after the microtasks queued during the handler have drained. Promise results
-  use the original path.
-- `bytes()`, `text()` and `json()` on a fully buffered, undisturbed body read
-  the queued chunks directly. A single runtime-owned chunk is returned without a
-  copy. Subclass or own-property overrides of these methods use the general
-  reader.
-- `Headers#set` and `Headers#delete` compact pairs in place.
-  `new Response(string)` appends `content-type` directly when no headers were
-  given.
-
-## Tradeoffs
-
-- **Pinned connections.** Connections stay on one worker. A long synchronous
-  handler, a guest GC pause or the kernel preempting that worker thread delays
-  every connection on that worker. Before, any idle worker picked up the next
-  request. Under CPU contention on the server cores this shows up in p99.
-- **Prototype accessors.** `Object.keys(request)` no longer lists `headers` and
-  `signal`.
