@@ -4,9 +4,10 @@ import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
-from statistics import geometric_mean, median
+from statistics import geometric_mean, mean, median
 
 RECORDED = Path(__file__).resolve().parent / 'results' / 'a67390f01'
+WASM_ENGINES = Path(__file__).resolve().parent / 'wasm-engines' / 'v0.1.0.json'
 SUITES = ('ssr', 'standalone', 'zoo', 'fixed', 'tenants', 'cached', 'startup')
 
 
@@ -96,6 +97,61 @@ def fixed(workloads):
     relative('Fixed work', rates, 'qjs')
 
 
+def wasm_metrics(data):
+    """Keep a matching pair even if another engine fails the workload."""
+    engines = ('compiled', 'run', 'javy', 'starling', 'nightmonkey')
+    shared, memory = {}, defaultdict(list)
+    matched = {peer: [] for peer in engines[2:]}
+    warmup = data['warmup']
+    for name, row in sorted(data['workloads'].items()):
+        times, digests = {}, {}
+        for key in engines:
+            if key in row['errors']:
+                continue
+            samples = row['samples'][key]
+            if len(samples) != data['rounds'] or any(
+                    len(s['iters']) != warmup + data['measured'] or min(s['iters']) <= 0
+                    for s in samples):
+                raise ValueError(f'incomplete timings for {name} on {key}')
+            times[key] = median(mean(s['iters'][warmup:]) for s in samples)
+            digests[key] = {s['digest'] for s in samples}
+        for peer in matched:
+            keys = ('compiled', 'run', peer)
+            if times.keys() >= set(keys) and len(set.union(*(digests[k] for k in keys))) == 1:
+                matched[peer].append(times)
+        if len(times) != len(engines) or len(set.union(*digests.values())) != 1:
+            continue
+        shared[name] = times
+        for key in engines:
+            memory[key].append(median(s['rss_kib'] for s in row['samples'][key]) / 1024)
+    if not shared:
+        raise ValueError('no shared Wasm workloads')
+    rates = {k: geometric_mean(t['javy'] / t[k] for t in shared.values()) for k in engines}
+    startup = {k: median(data['startup_ms'][k]) for k in engines}
+    rss = {k: median(memory[k]) for k in engines}
+    return shared, matched, rates, startup, rss
+
+
+def wasm_engines(data):
+    shared, matched, rates, startup, rss = wasm_metrics(data)
+    print(f'Wasm engines ({len(shared)} shared, relative to Javy)')
+    print(f'{"ms per iteration":20}', *(f'{key:>12}' for key in rates))
+    for name in sorted(data['workloads']):
+        if name in shared:
+            print(f'{name:20}', *(f'{shared[name][key]:12.2f}' for key in rates))
+        else:
+            print(name, 'excluded from common set', data['workloads'][name]['errors'])
+    for key in rates:
+        print(f'  {key}: {rates[key]:.2f}×, startup {startup[key]:.2f} ms, peak RSS {rss[key]:.1f} MiB')
+    for peer, rows in matched.items():
+        if rows:
+            for base in ('compiled', 'run'):
+                ratios = [t[peer] / t[base] for t in rows]
+                wins = sum(r > 1 for r in ratios)
+                print(f'{base} vs {peer}  {geometric_mean(ratios):.2f}x  '
+                      f'Offscript faster on {wins}/{len(rows)} matching workloads')
+
+
 def octane(data):
     scores = defaultdict(lambda: defaultdict(list))
     repetitions = data.get('repetitions', 3)
@@ -137,6 +193,8 @@ def report(path):
             standalone(data)
         else:
             ssr(data)
+    elif 'startup_ms' in data and 'workloads' in data:
+        wasm_engines(data)
     elif 'workloads' in data:
         fixed(data['workloads'])
     elif data.get('runs') and 'arm' in data['runs'][0]:
@@ -157,7 +215,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('files', type=Path, nargs='*', help='runner JSON or JSONL (default: published samples)')
     args = parser.parse_args()
-    for path in args.files or [RECORDED / f'{name}.json' for name in SUITES]:
+    recordings = [RECORDED / f'{name}.json' for name in SUITES] + [WASM_ENGINES]
+    for path in args.files or recordings:
         try:
             report(path)
         except (ValueError, KeyError, TypeError, IndexError, OSError, ZeroDivisionError) as error:

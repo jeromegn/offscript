@@ -1,7 +1,8 @@
 # Reproduce the Offscript benchmarks
 
 The [site charts](https://offscript.run/#benchmarks) use the
-[December 20, 2026 samples](results/a67390f01/). To check the numbers
+[December 20, 2026 samples](results/a67390f01/) and the
+[December 22 Wasm engine comparison](wasm-engines/). To check the numbers
 without installing any runtimes, run this from the repository root with
 Python 3.11 or newer.
 
@@ -24,6 +25,7 @@ recorded samples and check how the report handles invalid results.
 | [Hono HTTP](ssr/README.md#hono-http) | The same routes with routing, middleware and validation | [Hono in SSR launches](results/a67390f01/ssr.json) |
 | [Zoo / Octane](javascript.md#zoo-and-octane) | 15 programs, 17 scores, empty script cache | [Zoo](results/a67390f01/zoo.json) |
 | [Fixed work](javascript.md#fixed-work) | 52 workloads, 39 shared results across five engines | [Scoreboard](results/a67390f01/fixed.json) |
+| [Wasm engines](wasm-engines/) | JavaScript execution, process startup and peak RSS against Javy and StarlingMonkey | [CLI v0.1.0](wasm-engines/v0.1.0.json) |
 | [Sandbox memory](tenants/README.md) | Event processing and catalog RSS at 1 and 100 instances | [Memory](results/a67390f01/tenants.json) |
 | [Cached Octane](javascript.md#cached-octane) | 13 throughput scores with a populated cache | [Cached](results/a67390f01/cached.json) |
 | [CLI startup](javascript.md#cli-startup) | Fresh processes with cold and warm script caches | [Startup](results/a67390f01/startup.json) |

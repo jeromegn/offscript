@@ -204,9 +204,8 @@ def guide(category, slug, body):
 </div>"""
 
 
-def playground():
+def playground(home):
     # Both editors use the same accessible controls and keyboard bindings.
-    home = (SITE / 'index.html').read_text()
     start = '<!-- Shared playground controls -->'
     stop = '<!-- End playground controls -->'
     controls = home[home.index(start) + len(start):home.index(stop)].rstrip()
@@ -229,14 +228,21 @@ def build():
     template = Template((SOURCE / 'page.tmpl').read_text())
     layout = '<script>\n' + (SOURCE / 'layout.js').read_text() + '</script>'
 
-    # Keep the guide form and the receiving editor in sync across deploys.
+    # Keep markup and its styles and scripts in sync across deploys.
     def asset(name):
         revision = hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:12]
         return f'{name}?v={revision}'
 
+    base_style = asset('base.css')
     runner = asset('runner.js')
     docs_script = asset('docs/docs.js')
     docs_style = asset('docs/docs.css')
+
+    # The homepage is hand-written. Only refresh the shared stylesheet URL.
+    home, count = re.subn(r'href="base\.css(?:\?v=[a-f0-9]+)?"', f'href="{base_style}"',
+                          (SITE / 'index.html').read_text())
+    if count != 1:
+        raise ValueError('Expected a single base.css link in site/index.html')
 
     def page(title, description, content, slug=''):
         root, docs = ('../../', '../') if slug else ('../', './')
@@ -248,10 +254,11 @@ def build():
             title=escape(title), description=escape(description), root=root, docs=docs,
             path='docs/' + (slug + '/' if slug else ''), skip='guide' if slug else 'main',
             docs_active=f' aria-current="{current}"', play_active='', content=content,
-            layout=layout, stylesheet=root + docs_style,
+            layout=layout, base_style=base_style, stylesheet=root + docs_style,
             scripts='\n'.join(f'<script src="{s}"></script>' for s in scripts))
 
     output = {
+        'index.html': home,
         'docs/index.html': page('Documentation', INTRO, library()),
         # Keep bookmarks to the original Rust isolation guide working.
         'docs/tenants/index.html': """<!doctype html>
@@ -266,8 +273,8 @@ def build():
         'playground/index.html': template.substitute(
             title='Playground', description='Check and run TypeScript in the Offscript interpreter in your browser.',
             root='../', docs='../docs/', path='playground/', skip='main', docs_active='',
-            play_active=' aria-current="page"', content=playground(), layout='',
-            stylesheet='../' + asset('playground.css'),
+            play_active=' aria-current="page"', content=playground(home), layout='',
+            base_style=base_style, stylesheet='../' + asset('playground.css'),
             scripts='\n'.join(f'<script src="../{s}"></script>' for s in
                               [runner, asset('project-editor.js'), asset('playground.js')])),
     }
@@ -311,7 +318,7 @@ class Links(HTMLParser):
 
 
 def validate(output):
-    pages = {'/': Links('/', (SITE / 'index.html').read_text())}
+    pages = {}
     for path, source in output.items():
         if path.endswith('index.html'):
             url = '/' + path.removesuffix('index.html')

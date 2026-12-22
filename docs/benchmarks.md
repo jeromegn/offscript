@@ -1,7 +1,9 @@
 # Benchmarks
 
-On December 20, 2026, we measured Offscript `a67390f01` on a Ryzen 9 7950X
-running Linux x86-64. All benchmarks ran in user space. The CLI was a
+We measured Offscript `a67390f01` on December 20, 2026 and used the v0.1.0
+release for the [Wasm engine comparison](#javascript-engines-in-webassembly)
+on December 22. All benchmarks ran in user space on a Ryzen 9 7950X
+running Linux x86-64. The CLI was a
 static musl build with embedded runtimes. The memory test used a Rust
 host built from the same source. The [samples and commands](../bench/results/a67390f01/)
 include build details, individual scores and exclusions.
@@ -126,6 +128,37 @@ individual timings and exclusions.
   36.3 ms with a fresh script cache and
   9.8 ms cached. Both medians cover 20 fresh processes
   with the runtime cache primed.
+
+## JavaScript engines in WebAssembly
+
+We ran Offscript v0.1.0, Javy 9.1.0 and two StarlingMonkey configurations
+from ComponentizeJS 0.25.1. Offscript used its bundled Wasmtime fork.
+We precompiled the other engines’ Wasm with Wasmtime 52.0.0.
+
+| Configuration | Throughput relative to Javy | Startup | Peak RSS |
+| --- | ---: | ---: | ---: |
+| Offscript precompiled | 4.48× | 4.84 ms | 47.1 MiB |
+| Offscript default tiering | 3.90× | 7.48 ms | 43.7 MiB |
+| StarlingMonkey with NightMonkey | 1.91× | 5.80 ms | 65.0 MiB |
+| Javy | 1.00× | 4.45 ms | 23.4 MiB |
+| StarlingMonkey default | 0.76× | 5.48 ms | 57.7 MiB |
+
+NightMonkey and `offscript compile` both compile JavaScript before launch.
+The tiered row uses `offscript run` with a reusable cache. We timed six
+iterations after four warmups in each of ten processes per workload.
+Throughput is the geometric mean of per-workload speed ratios.
+The separate startup test measures 80 fresh processes per configuration
+printing a line and exiting with warm file caches.
+
+Throughput and peak RSS cover the 13 workloads where all results matched.
+We excluded `app-number` because Javy returned a different BigInt.
+For example, `BigInt.asUintN(64, -1n)` returned `-1n` in Javy 9.1.0.
+Across all 14 workloads shared with NightMonkey, precompiled Offscript
+averaged 2.14× its throughput and default tiering averaged 1.88×.
+NightMonkey led both modes on numeric and typed-array work.
+
+[Reproduce the comparison](../bench/wasm-engines/) or inspect
+the [samples from both passes](../bench/wasm-engines/v0.1.0.json).
 
 ## Memory for 100 sandboxes
 

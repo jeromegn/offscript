@@ -105,7 +105,16 @@ async function test(browser) {
   const install = 'curl -fsSL https://offscript.run/install.sh | sh';
   assert.equal(await page.textContent('#cmd-install'), install);
   const docs = 'https://offscript.test/docs/';
+  async function checkHeaderActions() {
+    const discord = await page.locator('.mast .discord').boundingBox();
+    const theme = await page.locator('#theme').boundingBox();
+    assert.ok(discord.x + discord.width <= theme.x, 'Discord and theme controls must stay side by side');
+    assert.equal(discord.y + discord.height / 2, theme.y + theme.height / 2);
+  }
   async function checkHeaderLinks() {
+    // An unversioned URL can reuse the stylesheet from before Discord was added.
+    assert.equal(await page.locator('link[href*="base.css?v="]').count(), 1);
+    await checkHeaderActions();
     const rust = page.locator('.nav').getByRole('link', {name: 'Rust SDK', exact: true});
     assert.equal(await rust.evaluate(a => a.href), docs + 'rust/');
     const discord = page.getByRole('link', {name: 'Join Offscript on Discord', exact: true});
@@ -113,6 +122,22 @@ async function test(browser) {
     await discord.locator('img').evaluate(img => img.decode());
   }
   await checkHeaderLinks();
+  // The homepage shows recorded compiler results. The interpreter in the
+  // playground can't measure the effect of enabling native type hints.
+  const hints = page.locator('#typescript');
+  assert.match(await hints.innerText(), /--no-type-hints/);
+  assert.equal(await hints.locator('#sample-ts').textContent(),
+    fs.readFileSync(path.join(__dirname, '..', 'bench/type-hints/sample.ts'), 'utf8').trimEnd());
+  assert.ok(await hints.locator('#sample-ts .k').count());
+  assert.equal(await hints.locator('a[href*="playground"]').count(), 0);
+  assert.ok(await hints.locator('a[href*="/bench/type-hints"]').count());
+  const comparison = page.locator('#alternatives');
+  const destinations = comparison.locator('a[href^="https://"]');
+  assert.equal(await destinations.count(), 4);
+  for (const link of await destinations.all()) {
+    assert.equal(await link.getAttribute('target'), '_blank');
+    assert.match(await link.getAttribute('rel'), /\bnoopener\b/);
+  }
   await page.click('.nav a[href="docs/"]');
   await page.waitForURL('https://offscript.test/docs/');
   await checkHeaderLinks();
@@ -247,7 +272,18 @@ async function test(browser) {
   await editor.fill(original);
   for (const width of [320, 390, 780, 820, 1041, 1440]) {
     await page.setViewportSize({ width, height: 900 });
+    await checkHeaderActions();
     assert.equal(await page.evaluate(() => document.body.scrollWidth), width);
+    const compatibility = await page.locator('#ecosystem').boundingBox();
+    const quickstart = await page.locator('#use').boundingBox();
+    assert.ok(compatibility.y < quickstart.y);
+    // The last cell used to keep its desktop width in the stacked layout.
+    if (width <= 390) {
+      const cells = comparison.locator('tbody tr:first-child td');
+      const first = await cells.first().boundingBox();
+      const last = await cells.last().boundingBox();
+      assert.equal(last.width, first.width);
+    }
     assert.equal(await page.isVisible('#pg-lines'), width > 640);
     assert.deepEqual(await editor.boundingBox(), await page.locator('#pg-hl').boundingBox());
   }
@@ -489,15 +525,12 @@ async function test(browser) {
   assert.equal(await editor.inputValue(), 'console.log("draft from home");');
   await run(/draft from home/);
 
-  await page.goto('https://offscript.test/');
-  await page.click('.lede a[href="#typescript"]');
-  const total = await page.textContent('#total-ts');
-  assert.ok(await page.locator('#total-ts .k').count());
-  await page.click('#try-total');
-  await page.waitForURL(url => url.pathname === '/playground/' && url.hash.startsWith('#project='));
-  assert.equal(await page.inputValue('#pg-entry'), 'total.ts');
-  assert.equal(await editor.inputValue(), total);
-  await run(/^42\s*$/);
+  // Sharing a benchmark URL should land directly on its chart even if the
+  // surrounding section is collapsed when visitors open the homepage.
+  for (const id of ['http-standalone', 'http-hono']) {
+    await page.goto('https://offscript.test/#' + id);
+    await page.locator('#' + id + ' .rows').first().waitFor({state: 'visible'});
+  }
 
   await page.goto(docs + 'files/');
   await page.locator('pre[data-label="tasks.json"] .example-edit').click();

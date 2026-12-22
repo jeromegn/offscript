@@ -8,7 +8,7 @@
 <meta name="description" content="The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and sandbox memory. Start from a checkout with an installed CLI and check bench/README.md.">
 <link rel="canonical" href="https://offscript.run/docs/benchmarks/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../../base.css">
+<link rel="stylesheet" href="../../base.css?v=fdae787f6ef9">
 <link rel="stylesheet" href="../../docs/docs.css?v=6915d1d5d3ed">
 <script>
 // Apply the saved override or the system preference before the first paint.
@@ -132,6 +132,10 @@ python3 bench/report.py target/ssr.jsonl</code></pre>
     <tr>
       <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/javascript.md"><code>bench/javascript.md</code></a></td>
       <td>Zoo/Octane, 52 fixed-work cases, cached Octane, and CLI startup</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/jeromegn/offscript/tree/main/bench/wasm-engines">Wasm engines</a></td>
+      <td>Throughput, startup, and peak memory for Offscript, Javy, and StarlingMonkey with and without NightMonkey</td>
     </tr>
     <tr>
       <td><a href="https://github.com/jeromegn/offscript/blob/main/bench/tenants/README.md">Sandbox memory test</a></td>
