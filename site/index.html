@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="canonical" href="https://offscript.run/">
-<title>Offscript — JavaScript &amp; TypeScript on WebAssembly GC</title>
-<meta name="description" content="Offscript is a new JavaScript engine built on WebAssembly GC. Embed lightweight sandboxes in Rust, run checked TypeScript and serve HTTP from one CLI.">
+<title>Offscript — A new engine that compiles JavaScript to Wasm</title>
+<meta name="description" content="Offscript compiles JavaScript and checked TypeScript to WebAssembly GC. Run scripts and HTTP servers with the CLI or embed lightweight sandboxes in Rust.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script>
 // Apply the saved override or the system preference before the first paint.
@@ -350,12 +350,12 @@ h1 em{font-style:normal;color:var(--cobalt)}
   <section class="sec hero" id="overview">
     <div class="hero-head">
       <p class="eyebrow label"><span class="sq" aria-hidden="true"></span>Offscript<span class="sep" aria-hidden="true"></span>MIT / Apache-2.0</p>
-      <h1>JavaScript &amp; TypeScript in <em>Wasm sandboxes.</em></h1>
+      <h1>A new engine that compiles <em>JavaScript to Wasm.</em></h1>
     </div>
 
     <div class="grid hero-strip">
       <div class="lede">
-        <p><b>Offscript is a new JavaScript engine built on WebAssembly GC.</b> Embed it in Rust to run many sandboxes in one process. Each gets a private heap while sharing compiled code. Use the CLI to run TypeScript, serve HTTP and build executables.</p>
+        <p><b>Offscript runs JavaScript and checked TypeScript with its own interpreter and compiler.</b> Use the CLI to run scripts, serve HTTP and build executables. Embed it in Rust to share compiled code across lightweight sandboxes, each with its own heap and permissions.</p>
         <div class="cta">
           <a class="btn solid" href="#playground">Try it online <span class="ar" aria-hidden="true">→</span></a>
           <a class="btn line" href="#benchmarks">See benchmarks</a>
