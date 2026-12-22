@@ -126,7 +126,7 @@ jobs:
           done
           prerelease=()
           if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
-          if [[ $(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha) != "$GITHUB_SHA" ]]; then
+          if [[ $(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha) != "$GITHUB_SHA" ]]; then
             echo "Could not confirm that $TAG still points to $GITHUB_SHA" >&2
             exit 1
           fi
