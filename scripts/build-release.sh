@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Build a single-file production `offscript` CLI with embedded precompiled
-# runtimes, in two stages:
+# Build the production `offscript` CLI with embedded precompiled runtimes
+# and companion runners for `offscript compile`.
 #
 #   1. A bootstrap CLI from these exact sources (target/release-bootstrap/).
-#   2. The final CLI, whose build.rs runs the bootstrap's `precompile` command
-#      and embeds the resulting native runtime artifacts (target/release/).
+#   2. The final CLI, whose build.rs pins the compact runners and runs the
+#      bootstrap's `precompile` command to embed the native runtime artifacts.
 #
-# The result is target/release/offscript. Usage: scripts/build-release.sh
+# The CLI works alone. Keep offscript-runner-{script,http} beside it for
+# smaller executables. Usage: scripts/build-release.sh
 #
 # On x86-64 and ARM64 Linux, install the matching Rust musl target and
-# musl-tools first. See docs/releasing.md for the build prerequisites.
+# musl-tools and binutils first.
 #
 # Environment knobs:
 #   OFFSCRIPT_RELEASE_TARGET      Defaults to static musl on x86-64 and ARM64
@@ -116,6 +117,7 @@ if [[ "$target" != "$host" ]]; then
     fi
 fi
 
+unset OFFSCRIPT_COMPACT_RUNNER_DIR
 echo "==> Stage 1: bootstrap CLI ($target, features: $features)" >&2
 "${cargo[@]}" "${build[@]}" --features "$features"
 bootstrap="$bootstrap_dir/offscript"
@@ -123,6 +125,30 @@ cp -f "$binary" "$bootstrap.new"
 mv -f "$bootstrap.new" "$bootstrap"
 chmod 0755 "$bootstrap"
 
+# Keep Wasmtime's compiler features out of the runners. Use separate Cargo
+# invocations and copy each output before building the next feature set.
+build_runner() {
+    local kind=$1
+    shift
+    local artifact="${CARGO_TARGET_DIR:-$root/crates/runner/target}/$target/release/offscript-runner"
+    local dest="$root/target/release/offscript-runner-$kind"
+    echo "==> Compact $kind runner ($target)" >&2
+    "${cargo[@]}" build --manifest-path crates/runner/Cargo.toml --locked --release \
+        --target "$target" --bin offscript-runner --no-default-features "$@"
+    case "$target" in
+        *-linux-*)
+            # Compress DWARF before appending the program, retaining symbols.
+            objcopy --compress-debug-sections=zlib-gabi "$artifact" "$dest.new"
+            chmod 0644 "$dest.new"
+            ;;
+        *) install -m 0644 "$artifact" "$dest.new" ;;
+    esac
+    mv -f "$dest.new" "$dest"
+}
+mkdir -p "$root/target/release"
+build_runner script
+build_runner http --features http
+export OFFSCRIPT_COMPACT_RUNNER_DIR="$root/target/release"
 export OFFSCRIPT_PRECOMPILE_BIN="$bootstrap"
 export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli,http}"
 export OFFSCRIPT_PRECOMPILE_TARGET="${OFFSCRIPT_PRECOMPILE_TARGET:-baseline}"

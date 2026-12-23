@@ -198,9 +198,13 @@ offscript compile --runtime http server.mjs -o ./my-server
 ./my-server --listen 127.0.0.1:8080 --workers 4
 ```
 
-An executable includes Wasmtime, native code for the program and a compressed
-fallback. Use `offscript compile --node cli.ts -o ./my-cli` for a script with
-Node.js APIs. For cross-compilation, `--target` selects a platform such as
+The output is one file. For local builds, the release CLI automatically
+uses a smaller runner when it can run the program without a compiler.
+The build summary says which runner it chose. Pass `--full-runner` to keep
+Wasm recompilation on incompatible CPUs or to change a server’s initial
+heap size at startup. Scripts built with `--node` use the full runner.
+
+For cross-compilation, `--target` selects a platform such as
 `linux-aarch64` and `--runner PATH` provides that platform's matching binary.
 The Linux aliases `linux-x64` and `linux-arm64` select static musl runners.
 Without a target, the executable uses the CLI's own platform and linkage.

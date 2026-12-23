@@ -16,8 +16,11 @@ path = "lib.rs"
 all-locales = []
 # Carry the word segmentation dictionaries and LSTM models (4 MB).
 segmenter-dictionaries = []
+# Compact runners decode one process-wide copy of the payloads on first use.
+compressed-data = ["dep:zstd"]
 
 [dependencies]
+zstd = { version = "0.13.3", default-features = false, optional = true }
 # `sync`: the canonicalizer and expander live in process-wide statics.
 icu_provider = { version = "2.3.1", default-features = false, features = ["alloc", "sync"] }
 icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc"] }
@@ -31,6 +34,7 @@ jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-s
 # `Serialize` for each component's data structs, and markers.rs invokes the
 # data crates' macros.
 [build-dependencies]
+zstd = { version = "0.13.3", default-features = false, optional = true }
 postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
 serde = { version = "1", default-features = false }
 yoke = "0.8.4"

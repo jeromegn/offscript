@@ -21,6 +21,13 @@ const STORED_PREFIX: &str = "runtime-";
 pub(crate) const UNIT_BYTES: u64 = 512 << 20;
 const UNIT_PREFIX: &str = "unit-";
 
+pub(crate) fn security_diagnostic(detail: impl std::fmt::Display) {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("offscript: ignoring unsafe precompiled runtime: {detail}");
+    }
+}
+
 fn trusted(uid: u32, mode: u32) -> bool {
     (uid == 0 || uid == rustix::process::geteuid().as_raw()) && mode & 0o022 == 0
 }
@@ -41,7 +48,7 @@ impl FileStore {
     /// The Test262 runner's private cache directory when it provides one,
     /// otherwise a private directory under the user's cache directory.
     pub(crate) fn open() -> Option<Self> {
-        #[cfg(all(feature = "test262-cache", target_os = "linux"))]
+        #[cfg(all(feature = "test262-cache", target_os = "linux", not(offscript_compact)))]
         if let Some(directory) = crate::test262_cache::private_directory() {
             return Some(Self { directory, access: Access::Private });
         }
@@ -155,7 +162,7 @@ impl FileStore {
             Mode::empty(),
         ).map_err(|error| {
             if self.access != Access::Private && error != rustix::io::Errno::NOENT {
-                crate::precompiled::security_diagnostic(name);
+                security_diagnostic(name);
             }
         }).ok()?;
         let stat = fstat(&fd).ok()?;
@@ -166,7 +173,7 @@ impl FileStore {
             } else { !trusted(stat.st_uid, stat.st_mode as u32) }
             || stat.st_size as u64 > limit
         {
-            if self.access != Access::Private { crate::precompiled::security_diagnostic(name); }
+            if self.access != Access::Private { security_diagnostic(name); }
             return None;
         }
         if self.access == Access::Private && name.starts_with(UNIT_PREFIX) {

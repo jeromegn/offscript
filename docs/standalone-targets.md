@@ -1,14 +1,37 @@
 # Standalone executable targets
 
-Run `offscript --version` to see the target of your CLI. By default,
-`offscript compile` reuses that executable as the runner. The Linux
-release CLI produces static executables, so building for the same machine
-works offline.
+Run `offscript --version` to see your CLI's target. By default,
+`offscript compile` builds offline for that target. The result is one
+executable you can copy to another machine with a compatible CPU.
 
 ```sh
 offscript compile app.ts -o ./app
 ./app
 ```
+
+## Choose a runner
+
+The build summary reports which runner is inside your executable.
+
+- **Compact** loads the program's native code directly. It omits the compiler.
+  Compact servers use a 2 MiB initial GC heap per worker.
+- **Full** includes the compiler and can recompile the bundled Wasm if the
+  CPU or initial heap differs. Offscript uses it for Node.js compatibility,
+  imported Wasm libraries, and programs whose requirements it cannot establish.
+- **Custom** uses the binary you supply with `--runner PATH`.
+
+To keep the fallback when deploying to different CPUs, or to use a different
+`--gc-heap-mib` at startup, build with the full runner.
+
+```sh
+offscript compile --full-runner --runtime http server.ts -o ./server
+./server --gc-heap-mib 8
+```
+
+The installer places `offscript-runner-script` and `offscript-runner-http`
+next to the CLI. Each CLI checks the selected file against the SHA-256 recorded
+at build time. If it is missing or mismatched, the CLI uses the full runner.
+Only the build machine needs these files.
 
 ## Choose a platform
 
@@ -48,8 +71,7 @@ when the destination uses a different architecture.
 offscript compile app.ts --target linux-arm64 --runner ./arm64/offscript -o ./app-arm64
 ```
 
-Without `--runner`, the compiler reuses its own executable on an exact
-target match. Otherwise it looks for `$OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE`
+For another target, the compiler looks for `$OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE`
 and then checks its versioned runner cache. The GNU and musl entries are
 separate.
 

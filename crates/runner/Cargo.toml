@@ -1,0 +1,61 @@
+# Separate workspace and Cargo invocation so compiler features from the CLI
+# cannot be unified into the Wasmtime runtime used by standalone executables.
+[workspace]
+
+[package]
+name = "offscript-runner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "offscript-runner"
+path = "src/main.rs"
+test = false
+
+[features]
+test262-cache = []
+intl = ["dep:offscript-intl-host"]
+jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
+http = [
+    "intl", "jemalloc", "dep:bytes", "dep:hyper", "dep:tokio", "dep:http-body-util",
+    "dep:hyper-util", "dep:reqwest", "dep:openssl-probe", "dep:rustls",
+    "dep:webpki-roots",
+]
+
+[dependencies]
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "runtime", "gc-copying", "threads", "stack-switching", "call-hook"] }
+offscript-intl-host = { path = "../intl-host", features = ["compressed-data"], optional = true }
+anyhow = "1"
+bytes = { version = "1", optional = true }
+jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+libc = "0.2"
+libm = "=0.2.16"
+rand = "0.8.5"
+rustix = { version = "1", features = ["fs", "mm", "param", "process", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zstd = { version = "0.13.3", default-features = false }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "io-util"], optional = true }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream", "http2"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The HTTP client uses bundled roots only on Linux without a system CA store.
+openssl-probe = { version = "0.2.1", optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
+tikv-jemallocator = { version = "0.7", features = ["background_threads"], optional = true }
+tikv-jemalloc-sys = { version = "0.7", optional = true }
+
+[profile.release]
+lto = "thin"
+strip = "none"
+
+[profile.test262]
+inherits = "release"

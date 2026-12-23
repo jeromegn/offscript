@@ -11,6 +11,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod compact;
 pub(crate) mod wasm;
 pub use wasm::WasmImports;
 
@@ -297,6 +298,7 @@ pub(crate) fn check_static_vm_source(
 
 #[derive(Default)]
 struct Needs {
+    compact: compact::Check,
     whole_vm: bool,
     /// Top-level await or async iteration: the async generator driver.
     asynchronous: bool,
@@ -333,6 +335,7 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
     if needs.whole_vm {
         check_static_vm_source(&parsed.program, checked.semantic.scoping())?;
     }
+    needs.compact.observe(&parsed.program, Some(checked.semantic.scoping()));
     crate::syntax_support::check_module_oxc(&parsed.program, units).with_context(|| name.to_owned())?;
     let mut requests = Vec::new();
     let mut seen_requests = std::collections::HashSet::new();
@@ -404,6 +407,7 @@ enum Pending {
 
 /// Also returns the path of each file module, for the CLI's output check.
 fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: Option<&mut WasmImports>) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, Vec<PathBuf>)> {
+    needs.compact = compact::Check::start(capture.as_deref());
     let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
     let base = entry.parent().context("entry directory")?.to_path_buf();
     let mut modules = Vec::new();
@@ -458,6 +462,7 @@ fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: O
         paths.extend(path);
     }
     ensure!(modules.len() <= u16::MAX as usize, "too many modules");
+    needs.compact.finish(capture);
     Ok((modules, table, needs, paths))
 }
 
@@ -711,8 +716,27 @@ pub fn compile_http_with_imports(entry: &Path, capture: Option<&mut WasmImports>
 /// one whole HTTP program.
 #[cfg(feature = "http")]
 pub fn compile_graph_http(graph: Graph) -> Result<crate::Artifact> {
-    let (modules, table, needs, base) = graph.prepare(false, crate::WebLinking::Names, false)?;
+    compile_graph_http_with_imports(graph, None)
+}
+
+/// Compile a checked HTTP graph with the standalone compiler's dependency capture.
+#[doc(hidden)]
+#[cfg(feature = "http")]
+pub fn compile_graph_http_with_imports(graph: Graph, capture: Option<&mut WasmImports>) -> Result<crate::Artifact> {
+    let (modules, table, needs, base) = graph.prepare(false, crate::WebLinking::Names, false, capture)?;
     compile_whole_http(modules, table, needs, &base)
+}
+
+/// A classic HTTP script, after any TypeScript lowering and package bundling.
+#[doc(hidden)]
+#[cfg(feature = "http")]
+pub fn compile_http_script_with_imports(source: &str, capture: Option<&mut WasmImports>) -> Result<crate::Artifact> {
+    let mut options = crate::JavascriptOptions::default();
+    if let Some(capture) = capture {
+        capture.check_compact_script(source);
+        capture.compact.configure_http(&mut options);
+    }
+    crate::http::guest::compile_inner(&[source], options)
 }
 
 /// The key of the module an HTTP program's entry runs under when the entry
@@ -879,7 +903,9 @@ fn compile_whole_http(
     base: &str,
 ) -> Result<crate::Artifact> {
     prepare_http_entry(&mut modules, &mut table, &needs)?;
-    compile_whole(modules, table, needs, base, crate::JavascriptOptions::default(), true, None)
+    let mut options = crate::JavascriptOptions::default();
+    needs.compact.configure_http(&mut options);
+    compile_whole(modules, table, needs, base, options, true, None)
 }
 
 #[cfg(feature = "http")]
@@ -916,7 +942,7 @@ impl crate::http::tiered_modules::Modules {
     }
 
     pub(crate) fn from_graph(graph: Graph) -> Result<Option<Self>> {
-        let (modules, table, needs, base) = graph.prepare(true, crate::WebLinking::Names, false)?;
+        let (modules, table, needs, base) = graph.prepare(true, crate::WebLinking::Names, false, None)?;
         Self::from_bundle(modules, table, needs, base)
     }
 
@@ -950,8 +976,9 @@ impl Graph {
         units: bool,
         policy: crate::WebLinking,
         node: bool,
+        capture: Option<&mut WasmImports>,
     ) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, String)> {
-        let mut needs = Needs{policy,..Default::default()};
+        let mut needs = Needs { policy, compact: compact::Check::start(capture.as_deref()), ..Default::default() };
         let mut modules = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (key, source) in self.modules {
@@ -994,14 +1021,21 @@ impl Graph {
             }
             ensure!(modules.len() <= u16::MAX as usize, "too many modules");
         }
+        needs.compact.finish(capture);
         Ok((modules, table, needs, self.base.unwrap_or_default()))
     }
 }
 
 /// Compile an in-memory module graph into one whole module.
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    compile_graph_with_imports(graph, options, None)
+}
+
+/// Compile a checked script graph with the standalone compiler's dependency capture.
+#[doc(hidden)]
+pub fn compile_graph_with_imports(graph: Graph, options: crate::JavascriptOptions, capture: Option<&mut WasmImports>) -> Result<crate::Artifact> {
     let node = crate::node_compat::enabled(options, None);
-    let (modules, table, needs, base) = graph.prepare(false, options.web_linking, node)?;
+    let (modules, table, needs, base) = graph.prepare(false, options.web_linking, node, capture)?;
     compile_whole(modules, table, needs, &base, options, false, None)
 }
 
@@ -1013,7 +1047,7 @@ pub fn compile_graph_linked(graph: Graph) -> Result<crate::Artifact> {
 /// `compile_graph_linked` against the runtime for `options`.
 pub fn compile_graph_linked_with_options(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let node = crate::node_compat::enabled(options, Some(crate::units::Variant::Script));
-    let (modules, table, _, base) = graph.prepare(true, crate::WebLinking::Names, node)?;
+    let (modules, table, _, base) = graph.prepare(true, crate::WebLinking::Names, node, None)?;
     linked(modules, table, &base, options)
 }
 

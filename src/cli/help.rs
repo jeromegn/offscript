@@ -72,6 +72,8 @@ const COMPILE: &str = "\
 offscript compile INPUT [-o OUTPUT] [options]
 
 Write an executable named after the input without its extension.
+Eligible local builds use a compact runner when installed. It requires a
+compatible CPU and the default initial HTTP heap size (2 MiB).
 Use --wasm or an output name ending in .wasm to emit an Offscript module.
 
   offscript compile app.ts -o app
@@ -84,9 +86,10 @@ Use --wasm or an output name ending in .wasm to emit an Offscript module.
   --embed-source          Include source for Function.prototype.toString.
   --target TARGET         baseline (default), native, x86-64-v2, x86-64-v3,
                           linux-x64, linux-arm64, macos-arm64 or a target triple.
-                          CPU presets reuse this executable. Linux platform
+                          CPU presets use local runners. Linux platform
                           names select static musl runners. Exact GNU triples
                           require a matching local binary.
+  --full-runner           Keep the compiler for Wasm fallback and HTTP heap changes.
   --runner PATH           Use a matching Offscript binary for another platform.
   -y, --yes               Allow downloading a missing runner from GitHub Releases.
 ";

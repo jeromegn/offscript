@@ -88,7 +88,25 @@ fn source_identity() -> String {
     format!("{:x}", hash.finalize())
 }
 
+// Bind the optional native hosts to the CLI at release build time. A copied
+// CLI still works by itself. A stale or substituted sibling is never bundled.
+fn compact_runners() {
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_COMPACT_RUNNER_DIR");
+    let Some(dir) = env::var_os("OFFSCRIPT_COMPACT_RUNNER_DIR") else { return };
+    for kind in ["script", "http"] {
+        let path = PathBuf::from(&dir).join(format!("offscript-runner-{kind}"));
+        println!("cargo:rerun-if-changed={}", path.display());
+        let mut file = std::fs::File::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut hash = Sha256::new();
+        let size = std::io::copy(&mut file, &mut hash).expect("read compact runner");
+        assert!(size != 0, "empty compact runner");
+        println!("cargo:rustc-env=OFFSCRIPT_{}_RUNNER={size}:{:x}", kind.to_uppercase(), hash.finalize());
+    }
+}
+
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(offscript_compact)");
+    compact_runners();
     // The private WAL manifest enables this feature. Keep its code checked
     // for misspelled cfgs even in the public build, which omits the dependency.
     println!("cargo:rustc-check-cfg=cfg(feature, values(\"unikernel-local-wal\"))");

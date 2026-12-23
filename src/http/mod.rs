@@ -16,6 +16,8 @@ mod session;
 mod url_collections;
 mod url_host;
 mod url_primitives;
+use crate::embedding as trim;
+use prepared::TieredApplication;
 pub use guest::compile as compile_http;
 pub use protocol::Packet;
 pub use session::{Session, SessionMetrics};

@@ -4842,11 +4842,7 @@ fn prepare_call_sites(code: &mut [u8], sites: &[(u32, u32)], threshold: u32, dis
     }
 }
 
-/// Marks the call-site table a record's bytecode ends with, just before its
-/// scope keys: pairs of (pc offset in the record, byte offset of the call in
-/// the function's text), ascending by pc, then their count, then this word
-/// (src/stack_traces.rs reads it back from the scope keys' address).
-pub(crate) const CALL_SITES_MAGIC: u32 = 0x5354_4b31;
+pub(crate) use crate::stack_traces::CALL_SITES_MAGIC;
 
 fn call_sites_len(sites: &[(u32, u32)]) -> usize {
     let count = sites.iter().filter(|(_, at)| *at != u32::MAX).count();

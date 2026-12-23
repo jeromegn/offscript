@@ -35,7 +35,9 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use wasmtime::{Config, Engine, Module};
+use wasmtime::{Engine, Module};
+#[cfg(not(offscript_compact))]
+use wasmtime::Config;
 
 /// Size of the fixed trailer at the end of a standalone executable.
 pub const TRAILER_LEN: usize = 48;
@@ -182,6 +184,7 @@ pub fn bundle_start(bytes: &[u8]) -> Option<u64> {
 
 /// The machine a standalone executable runs on.
 #[derive(Clone, Copy, Debug)]
+#[cfg(not(offscript_compact))]
 pub enum StandaloneTarget {
     /// This executable's own target triple, with a CPU preset.
     Host(crate::PrecompileTarget),
@@ -198,6 +201,7 @@ const GNU_ARM64: &str = "aarch64-unknown-linux-gnu";
 /// The targets for which GitHub Releases provides standalone runners.
 pub const TRIPLES: [&str; 3] = [LINUX_X64, LINUX_ARM64, MACOS_ARM64];
 
+#[cfg(not(offscript_compact))]
 impl StandaloneTarget {
     /// `baseline`, `x86-64-v2`, `x86-64-v3`, `native`, a triple of
     /// [`TRIPLES`], or an alias (`linux-x64`, `linux-arm64`, `macos-arm64`, ...).
@@ -260,6 +264,7 @@ impl StandaloneTarget {
 
 /// The engine configuration a standalone executable runs `runtime` with:
 /// the CLI's for scripts (`run`), `serve`'s for HTTP applications.
+#[cfg(not(offscript_compact))]
 fn runtime_config(runtime: Runtime) -> Config {
     match runtime {
         Runtime::Script => crate::precompiled::cli_runtime_config(),
@@ -276,6 +281,7 @@ const HTTP_INITIAL_HEAP: u64 = 2 << 20;
 
 /// The configuration that compiles native code for `target` that the
 /// standalone runtime's engine loads.
+#[cfg(not(offscript_compact))]
 pub fn precompile_config(runtime: Runtime, target: &StandaloneTarget) -> Result<Config> {
     let mut config = runtime_config(runtime);
     target.configure(&mut config)?;
@@ -283,6 +289,7 @@ pub fn precompile_config(runtime: Runtime, target: &StandaloneTarget) -> Result<
 }
 
 /// Compile `wasm` to serialized native code (`.cwasm`) for `target`.
+#[cfg(not(offscript_compact))]
 pub fn precompile(wasm: &[u8], runtime: Runtime, target: &StandaloneTarget) -> Result<Vec<u8>> {
     Ok(precompile_program(wasm, runtime, target, &Default::default())?.0)
 }
@@ -293,13 +300,14 @@ pub struct NativeImports(Vec<u8>);
 
 /// Compile the program and its imported core modules for exactly the same
 /// engine configuration. Distinct paths can share code but never instances.
+#[cfg(not(offscript_compact))]
 pub fn precompile_program(wasm: &[u8], runtime: Runtime, target: &StandaloneTarget, imports: &crate::module_bundle::WasmImports) -> Result<(Vec<u8>, NativeImports)> {
     let engine = Engine::new(&precompile_config(runtime, target)?).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let main = engine.precompile_module(wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let mut images = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut adapters = std::collections::HashSet::new();
-    for (path, bytes) in &imports.0 {
+    for (path, bytes) in &imports.files {
         let digest: [u8; 32] = Sha256::digest(bytes).into();
         if !seen.insert(digest) {
             continue;
@@ -321,6 +329,7 @@ pub fn precompile_program(wasm: &[u8], runtime: Runtime, target: &StandaloneTarg
 /// this executable for its own triple, else a release build of this version
 /// from `$OFFSCRIPT_RUNNER_DIR`, the cache, or GitHub. A download needs the
 /// user's approval: see [`runner_bytes_with_approval`].
+#[cfg(not(offscript_compact))]
 pub fn runner_bytes(target: &StandaloneTarget, runner: Option<&Path>) -> Result<Vec<u8>> {
     runner_bytes_with_approval(target, runner, false)
 }
@@ -328,6 +337,7 @@ pub fn runner_bytes(target: &StandaloneTarget, runner: Option<&Path>) -> Result<
 /// [`runner_bytes`], where `approve_download` (`compile --yes`) allows a
 /// download from GitHub without asking. Otherwise an interactive terminal is
 /// asked first, and a non-interactive caller gets an error naming the URL.
+#[cfg(not(offscript_compact))]
 pub fn runner_bytes_with_approval(target: &StandaloneTarget, runner: Option<&Path>, approve_download: bool) -> Result<Vec<u8>> {
     let path = match runner {
         Some(path) => path.to_path_buf(),
@@ -944,6 +954,7 @@ impl Bundle {
         }
     }
 
+    #[cfg(not(offscript_compact))]
     fn install_imports(&self, engine: &Engine) -> Result<Vec<crate::web_assembly::ImportGuard>> {
         fn take<'a>(input: &mut &'a [u8]) -> Result<&'a [u8]> {
             let (len, bytes) = input.split_first_chunk::<4>().context("missing native import length")?;
@@ -978,12 +989,33 @@ impl Bundle {
 
     /// Run the bundled program with this process's arguments.
     pub fn run(self) -> Result<()> {
+        #[cfg(offscript_compact)]
+        ensure!(!self.metadata.node_compat && self.metadata.imports.is_none(),
+            "this application needs the full runner, rebuild with --full-runner");
         match self.metadata.runtime {
             Runtime::Script => self.run_script(),
             Runtime::Http => self.run_http(),
         }
     }
 
+    #[cfg(offscript_compact)]
+    fn require_native(&self, engine: &Engine) -> Result<Module> {
+        self.native_module(engine).context(
+            "cannot load this native image on the current CPU or runtime. Rebuild with offscript compile --full-runner for Wasm fallback"
+        )
+    }
+
+    #[cfg(offscript_compact)]
+    fn run_script(self) -> Result<()> {
+        crate::intl_use_system_locale();
+        self.load_sections()?;
+        let module = self.require_native(&crate::engine(false, 16 << 20)?)?;
+        crate::load_timings::mark("program native");
+        drop(self);
+        crate::host::run_script(&module)
+    }
+
+    #[cfg(not(offscript_compact))]
     fn run_script(self) -> Result<()> {
         crate::intl_use_system_locale();
         self.load_sections()?;
@@ -1014,6 +1046,21 @@ impl Bundle {
         Ok(())
     }
 
+    #[cfg(all(feature = "http", not(offscript_compact)))]
+    fn http_module(&self, heap: u64) -> Result<(Module, Vec<crate::web_assembly::ImportGuard>)> {
+        // Wasmtime checks the initial heap setting against the native image.
+        if heap == HTTP_INITIAL_HEAP
+            && let Some(module) = self.native_module(&crate::http::prepared::engine_for_precompiled(Some(heap))?)
+        {
+            let imports = self.install_imports(module.engine())?;
+            return Ok((module, imports));
+        }
+        let wasm = self.decode(Part::Wasm)?;
+        let engine = crate::http::prepared::engine_with_gc_heap(Some(heap))?;
+        let module = Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        Ok((module, Vec::new()))
+    }
+
     #[cfg(not(feature = "http"))]
     fn run_http(self) -> Result<()> {
         bail!("this executable was built without HTTP support")
@@ -1028,21 +1075,15 @@ impl Bundle {
         };
         self.load_sections()?;
         crate::intl_use_system_locale();
-        // The native code was compiled for the default initial GC heap, which
-        // Wasmtime checks when loading it; another size compiles the Wasm.
-        let native = match options.gc_heap_bytes {
-            HTTP_INITIAL_HEAP => self.native_module(&crate::http::prepared::engine_for_precompiled(Some(HTTP_INITIAL_HEAP))?),
-            _ => None,
+        #[cfg(not(offscript_compact))]
+        let (module, _imports) = self.http_module(options.gc_heap_bytes)?;
+        #[cfg(offscript_compact)]
+        let module = {
+            ensure!(options.gc_heap_bytes == HTTP_INITIAL_HEAP,
+                "a different --gc-heap-mib requires compiling with --full-runner");
+            self.require_native(&crate::engine(true, HTTP_INITIAL_HEAP)?)?
         };
-        let _imports = native.as_ref().map(|module| self.install_imports(module.engine())).transpose()?;
-        let module = match native {
-            Some(module) => module,
-            None => {
-                let wasm = self.decode(Part::Wasm)?;
-                let engine = crate::http::prepared::engine_with_gc_heap(Some(options.gc_heap_bytes))?;
-                Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?
-            }
-        };
+        drop(self);
         ensure!(
             module.exports().any(|export| export.name() == "offscript.http.dispatch"),
             "the bundled program is not an HTTP application"
@@ -1084,6 +1125,11 @@ impl Bundle {
 
 #[cfg(feature = "http")]
 fn http_help(program: &str) -> String {
+    let heap_note = if cfg!(offscript_compact) {
+        "This compact executable uses a 2 MiB initial GC heap. Rebuild with --full-runner to change it."
+    } else {
+        "--gc-heap-mib (default 2) other than 2 compiles the program at startup instead of loading its native code."
+    };
     format!(
         "{program} (an Offscript HTTP application)
 
@@ -1092,8 +1138,7 @@ Usage: [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N]
        [--native-heap-idle-ms N] [--memory-details]
 
 Default listen: 127.0.0.1:8000. See offscript --help (serve) for the options.
---gc-heap-mib (default 2) other than 2 compiles the program at startup instead
-of loading its native code.
+{heap_note}
 "
     )
 }
@@ -1639,10 +1684,10 @@ mod tests {
         let library = wat::parse_str(r#"(module
             (memory (export "memory") 1)
             (func (export "inc") (param i32) (result i32) local.get 0 i32.const 1 i32.add))"#).unwrap();
-        let imports = crate::module_bundle::WasmImports(vec![
+        let imports = crate::module_bundle::WasmImports { files: vec![
             ("a.wasm".into(), library.clone()),
             ("b.wasm".into(), library),
-        ]);
+        ], ..Default::default() };
         for (name, machine, os) in [
             ("linux-x64", 62u16, "linux"), ("linux-arm64", 183, "linux"), ("macos-arm64", 183, "macos"),
         ] {

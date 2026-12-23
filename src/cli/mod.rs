@@ -1,5 +1,6 @@
 #[path = "compare.rs"]
 mod comparison;
+mod compact;
 mod diagnostics;
 mod help;
 mod precompile;
@@ -75,6 +76,7 @@ struct Options {
     target: Option<String>,
     /// `compile --runner`.
     runner: Option<PathBuf>,
+    full_runner: bool,
     /// `compile -y`/`--yes`: download a cross-target runner without asking.
     approve_download: bool,
     /// `run INPUT -- ARGS...`: the program's `process.argv` after INPUT.
@@ -129,6 +131,7 @@ impl Options {
             emit_wasm: false,
             target: None,
             runner: None,
+            full_runner: false,
             approve_download: false,
             script_args: Vec::new(),
             lazy: false,
@@ -227,6 +230,7 @@ impl Options {
                 "--standalone" if command == "compile" => result.standalone_explicit = true,
                 "--wasm" if command == "compile" => result.emit_wasm = true,
                 "--target" if command == "compile" => result.target = Some(value()?),
+                "--full-runner" if command == "compile" => result.full_runner = true,
                 "--runner" if command == "compile" => result.runner = Some(value()?.into()),
                 "-y" | "--yes" if command == "compile" => result.approve_download = true,
                 // --node-compat is the earlier spelling.
@@ -347,6 +351,8 @@ impl Options {
             }
             result.standalone = !result.emit_wasm;
         }
+        ensure!(!result.full_runner || result.runner.is_none(), "cannot combine --runner and --full-runner");
+        ensure!(!result.full_runner || result.standalone, "--full-runner applies to standalone executables, not Wasm output");
         ensure!(result.standalone || (result.target.is_none() && result.runner.is_none() && !result.approve_download),
             "--target, --runner and --yes apply to standalone executables, not Wasm output");
         if result.standalone {
@@ -560,7 +566,7 @@ impl Options {
                 if link {
                     return offscript::module_bundle::compile_graph_linked_with_options(graph, self.js_options());
                 }
-                return offscript::module_bundle::compile_graph(
+                return offscript::module_bundle::compile_graph_with_imports(
                     graph,
                     offscript::JavascriptOptions {
                         regexp_engine: self.regexp_engine.unwrap_or_default(),
@@ -568,6 +574,7 @@ impl Options {
                         web_linking: self.web_linking.unwrap_or_default(),
                         ..self.js_options()
                     },
+                    imports,
                 );
             }
         }
@@ -575,9 +582,9 @@ impl Options {
             if language == Language::Ts {
                 let (javascript, hints) =
                     offscript::checked_javascript_with_node_compat_and_hints(source, false, self.node_compat)?;
-                return self.compile_script(&javascript, language, link, hints);
+                return self.compile_script(&javascript, language, link, hints, imports);
             }
-            return self.compile_script(source, language, link, offscript::TypeHints::default());
+            return self.compile_script(source, language, link, offscript::TypeHints::default(), imports);
         }
         let path = path()?;
         // A checked HTTP module graph: ES modules on the module records,
@@ -586,10 +593,10 @@ impl Options {
         #[cfg(feature = "http")]
         if self.runtime == Runtime::Http
             && let Some((graph, sources)) =
-                offscript::modules::bundle_with_imports(path, language_of_bundle, true, false, imports)?
+                offscript::modules::bundle_with_imports(path, language_of_bundle, true, false, imports.as_deref_mut())?
         {
             ensure_not_source(output, &sources)?;
-            return offscript::module_bundle::compile_graph_http(graph);
+            return offscript::module_bundle::compile_graph_http_with_imports(graph, imports);
         }
         let bundle = offscript::timings::time("read and bundle", || {
             offscript::modules::bundle_file_with_options(
@@ -600,7 +607,7 @@ impl Options {
             )
         })?;
         ensure_not_source(output, &bundle.sources)?;
-        self.compile_script(&bundle.javascript, language, link, bundle.hints)
+        self.compile_script(&bundle.javascript, language, link, bundle.hints, imports)
     }
 
     fn compile_script(
@@ -609,6 +616,7 @@ impl Options {
         language: Language,
         link: bool,
         hints: offscript::TypeHints,
+        imports: Option<&mut offscript::module_bundle::WasmImports>,
     ) -> Result<offscript::Artifact> {
         let hints = if self.type_hints {
             hints
@@ -618,7 +626,7 @@ impl Options {
         if self.runtime == Runtime::Http {
             #[cfg(feature = "http")]
             {
-                return offscript::http::compile_http(javascript);
+                return offscript::module_bundle::compile_http_script_with_imports(javascript, imports);
             }
             #[cfg(not(feature = "http"))]
             {
@@ -649,6 +657,9 @@ impl Options {
                 return Ok(artifact);
             }
             return offscript::units::compile_script_with_hints(javascript, self.js_options(), &hints);
+        }
+        if let Some(imports) = imports {
+            imports.check_compact_script(javascript);
         }
         offscript::compile_javascript_with_hints(
             javascript,
@@ -958,6 +969,9 @@ fn execute(command: &str, options: &Options) -> Result<()> {
                 "output must not overwrite the source file"
             );
             let mut imports = offscript::module_bundle::WasmImports::default();
+            if compact::candidate(options) {
+                imports.request_compact();
+            }
             let artifact = offscript::timings::time("compile", || {
                 options.compile(Some(&output), options.standalone.then_some(&mut imports))
             })?;
@@ -1004,7 +1018,16 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8], impor
     // Wasmtime validates the module as it compiles it.
     let (cwasm, images) = offscript::timings::time("precompile", || standalone::precompile_program(wasm, runtime, &target, imports))
         .context("compiling native code")?;
-    let runner = standalone::runner_bytes_with_approval(&target, options.runner.as_deref(), options.approve_download)?;
+    let compact = if imports.compact_eligible() {
+        compact::load(options.runtime, wasm)
+    } else {
+        None
+    };
+    let kind = if compact.is_some() { "compact" } else if options.runner.is_some() { "custom" } else { "full" };
+    let runner = match compact {
+        Some(bytes) => bytes,
+        None => standalone::runner_bytes_with_approval(&target, options.runner.as_deref(), options.approve_download)?,
+    };
     let program_name = input.file_name().map_or_else(|| input.to_string_lossy(), |name| name.to_string_lossy());
     let written = offscript::timings::time("write executable", || {
         standalone::write_executable_with_imports(output, runner, &standalone::Program {
@@ -1018,7 +1041,7 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8], impor
         }, &images)
     })?;
     eprintln!(
-        "Wrote {} ({} bytes for {}: {} runner, {} native code, {} Wasm)",
+        "Wrote {} ({} bytes for {}: {} {kind} runner, {} native code, {} Wasm)",
         output.display(),
         written.total_bytes,
         target.triple(),

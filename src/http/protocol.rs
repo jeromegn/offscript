@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use serde_json::Value;
 
+pub const FRAME_CAPACITY: usize = 2 * 1024 * 1024;
 pub const HEADER_SIZE: usize = 20;
 pub const MAX_METADATA: usize = 64 * 1024;
 pub const CHUNK_SIZE: usize = 64 * 1024;
@@ -39,7 +40,7 @@ impl Packet {
         let meta = serde_json::to_vec(&self.meta)?;
         ensure!(meta.len() <= MAX_METADATA, "HTTP metadata limit");
         let size = HEADER_SIZE + meta.len() + self.body.len();
-        ensure!(size <= super::guest::FRAME_CAPACITY, "HTTP packet limit");
+        ensure!(size <= FRAME_CAPACITY, "HTTP packet limit");
         let mut out = Vec::with_capacity(size);
         for n in [
             self.kind,
@@ -122,7 +123,7 @@ impl Packet {
         let ml = out.len() - HEADER_SIZE;
         ensure!(ml <= MAX_METADATA, "HTTP metadata limit");
         ensure!(
-            out.len() + self.body.len() <= super::guest::FRAME_CAPACITY,
+            out.len() + self.body.len() <= FRAME_CAPACITY,
             "HTTP packet limit"
         );
         out[20..24].copy_from_slice(&flags.to_le_bytes());
@@ -166,7 +167,7 @@ impl Packet {
                 .and_then(|n| n.checked_add(ml))
                 .and_then(|n| n.checked_add(bl))
                 .context("HTTP length overflow")?;
-            ensure!(logical <= super::guest::FRAME_CAPACITY, "HTTP output limit");
+            ensure!(logical <= FRAME_CAPACITY, "HTTP output limit");
             let end = HEADER_SIZE
                 .checked_add(ml)
                 .and_then(|n| n.checked_add(if bulk { 4 } else { bl }))
@@ -261,7 +262,7 @@ impl RequestHead<'_> {
         }
         let ml = out.len() - HEADER_SIZE;
         ensure!(
-            out.len() + body <= super::guest::FRAME_CAPACITY,
+            out.len() + body <= FRAME_CAPACITY,
             "HTTP packet limit"
         );
         out[20..24].copy_from_slice(&7u32.to_le_bytes());
@@ -340,7 +341,7 @@ pub(crate) fn complete_response(frame: &[u8], id: u32, bulk: bool) -> Option<Res
     }
     let logical = (HEADER_SIZE + ml).checked_add(bl)?;
     let end = HEADER_SIZE + ml + if bulk { 4 } else { bl };
-    if logical > super::guest::FRAME_CAPACITY || end != frame.len() {
+    if logical > FRAME_CAPACITY || end != frame.len() {
         return None;
     }
     if bulk && n(HEADER_SIZE + ml) != 0 {

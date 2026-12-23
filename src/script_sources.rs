@@ -27,6 +27,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+// The native runner can validate embedded script records without linking
+// the Wasm compiler or its dynamic source-snapshot machinery.
+#[cfg(offscript_compact)]
+#[path = "../crates/wasm-runtime/src/script_identity.rs"]
+mod jawsm;
+
 /// The custom section that carries script text with a module.
 pub const SECTION: &str = "offscript.sources";
 
@@ -46,12 +52,17 @@ pub fn set_embedding(enabled: bool) {
 
 enum ScriptText {
     Owned(Box<str>),
+    #[cfg(not(offscript_compact))]
     Snapshot(Arc<crate::units::DynamicRequest>),
 }
 impl std::ops::Deref for ScriptText {
     type Target = str;
     fn deref(&self) -> &str {
-        match self { Self::Owned(text) => text, Self::Snapshot(request) => &request.body }
+        match self {
+            Self::Owned(text) => text,
+            #[cfg(not(offscript_compact))]
+            Self::Snapshot(request) => &request.body,
+        }
     }
 }
 impl AsRef<str> for ScriptText {
@@ -61,6 +72,7 @@ impl ScriptText {
     fn retained_bytes(&self) -> usize {
         match self {
             Self::Owned(text) => text.len(),
+            #[cfg(not(offscript_compact))]
             Self::Snapshot(request) => request.body.capacity()
                 + std::mem::size_of::<crate::units::DynamicRequest>()
                 + std::mem::size_of_val(request.names.as_ref())
@@ -440,6 +452,7 @@ pub fn register_named(text: &str, name: &str) -> (u64, u32) {
 
 thread_local! {
     /// The scripts registered inside `transient` on this thread, held.
+    #[cfg(not(offscript_compact))]
     static SNAPSHOT_SOURCE: std::cell::RefCell<Option<Arc<crate::units::DynamicRequest>>> = const { std::cell::RefCell::new(None) };
     static TRANSIENT: std::cell::RefCell<Option<Vec<HeldScript>>> = const { std::cell::RefCell::new(None) };
 }
@@ -450,6 +463,7 @@ thread_local! {
 /// be retained just to keep text alive. Tiny scripts keep owned text. Nested
 /// and error paths restore the pin. Slack is at most 1/8 of the text or
 /// 64 KiB, whichever is smaller; registry accounting includes that capacity.
+#[cfg(not(offscript_compact))]
 pub(crate) fn with_snapshot_source<R>(request: &Arc<crate::units::DynamicRequest>, f: impl FnOnce() -> R) -> R {
     if request.body.len() < 64 << 10 || request.names.capacity() != 0
         || request.parameters.capacity() != 0
@@ -679,14 +693,16 @@ fn insert(identity: (u64, u32), text: &str) {
             return;
         }
     }
+    #[cfg(not(offscript_compact))]
     let owner = SNAPSHOT_SOURCE.with(|slot| slot.borrow().as_ref()
         .filter(|request| std::ptr::eq(request.body.as_str(), text)).cloned());
+    #[cfg(not(offscript_compact))]
     if let Some(owner) = owner {
         let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
         insert_text_into(&mut registry, identity, ScriptText::Snapshot(owner));
-    } else {
-        insert_script(identity, text.into());
+        return;
     }
+    insert_script(identity, text.into());
 }
 
 fn insert_script(identity: (u64, u32), text: Box<str>) -> Arc<Script> {

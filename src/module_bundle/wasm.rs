@@ -14,7 +14,10 @@ use crate::web_assembly::MAX_MODULE_BYTES as LIMIT;
 /// A compilation's runtime dependencies. Capture the same bytes the
 /// checker and portable bundle saw, even if files change during codegen.
 #[derive(Default)]
-pub struct WasmImports(pub(crate) Vec<(PathBuf, Vec<u8>)>);
+pub struct WasmImports {
+    pub(crate) files: Vec<(PathBuf, Vec<u8>)>,
+    pub(crate) compact: super::compact::Check,
+}
 
 pub(crate) struct Library {
     pub bytes: Vec<u8>,
@@ -78,7 +81,7 @@ pub(super) fn source(path: &Path, checked: Option<Library>, capture: Option<&mut
         source.push_str("export {};");
     }
     if let Some(imports) = capture {
-        imports.0.push((path.to_owned(), bytes));
+        imports.files.push((path.to_owned(), bytes));
     }
     Ok(source)
 }

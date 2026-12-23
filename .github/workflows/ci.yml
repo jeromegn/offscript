@@ -89,8 +89,14 @@ jobs:
           rustup default 1.100.0
           rustc -vV
       - uses: Swatinem/rust-cache@v2
-      # `http` is a default feature, so every step below shares one feature
-      # graph and reuses the same build.
+      # The standalone hosts are a separate workspace. Check both feature
+      # sets here so a shared-source change cannot break only the release.
+      - name: Check compact script and HTTP runners
+        shell: bash
+        run: |
+          cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target
+          cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target --features http
+      # The remaining steps share the CLI's default feature graph.
       - name: cargo check (bins, tests)
         shell: bash
         run: cargo check --locked --bins --tests

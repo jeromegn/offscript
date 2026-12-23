@@ -19,7 +19,6 @@ extern crate alloc;
 
 use icu_provider::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write;
 
 pub struct AllBaked;
 
@@ -412,8 +411,12 @@ fn main() {
     write_unit_marker_groups(&out_dir);
     let mut out = Vec::new();
     write(&blob, &available, &mut out);
-    let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("intl-data.bin");
-    std::fs::File::create(&path).unwrap().write_all(&out).unwrap();
+    std::fs::write(out_dir.join("intl-data.bin"), &out).unwrap();
+    #[cfg(feature = "compressed-data")]
+    {
+        let compressed = zstd::bulk::compress(&out, 19).expect("compressing Intl data");
+        std::fs::write(out_dir.join("intl-data.bin.zst"), compressed).unwrap();
+    }
     println!(
         "cargo:warning=Intl data: {} bytes, {} payloads, {} locales{}",
         out.len(),

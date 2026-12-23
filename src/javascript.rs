@@ -1,9 +1,13 @@
 //! Additional host capabilities used by classic JavaScript benchmarks.
+#[cfg(not(offscript_compact))]
 use anyhow::{Context, Result};
+#[cfg(not(offscript_compact))]
 use jawsm::WasmTranslator;
+#[cfg(not(offscript_compact))]
 use tarnik_ast::{Nullable, Signature, WasmType as T, WatFunction, WatInstruction as W};
 use wasmtime::{Caller, Linker};
 
+#[cfg(not(offscript_compact))]
 pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     crate::collections::install(translator)?;
     crate::embedding::install_module_host(&mut translator.module);
@@ -564,8 +568,11 @@ pub(crate) fn discard_linear_range<T: 'static>(
 }
 
 pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
-    crate::host_fetch::link(linker)?;
-    crate::node_compat::link(linker)?;
+    #[cfg(not(offscript_compact))]
+    {
+        crate::host_fetch::link(linker)?;
+        crate::node_compat::link(linker)?;
+    }
     linker.func_wrap(
         "offscript:weak", "ref",
         |mut caller: Caller<'_, T>, operation: i32, value: Option<wasmtime::Rooted<wasmtime::AnyRef>>|
@@ -848,6 +855,7 @@ fn ecmascript_atan2(y: f64, x: f64) -> f64 {
     libm::atan2(y, x)
 }
 
+#[cfg(not(offscript_compact))]
 fn utf16(value: &str) -> Vec<u8> {
     value.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }

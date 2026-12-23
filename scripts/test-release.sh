@@ -26,6 +26,9 @@ export PATH="$OFFSCRIPT_INSTALL_DIR:$PATH" OFFSCRIPT_OFFLINE=1
 unset OFFSCRIPT_PRECOMPILED_DIR
 sh "$(dirname "$archive")/install.sh" --from "$archive"
 bin="$OFFSCRIPT_INSTALL_DIR/offscript"
+for runner in "${bin}-runner-script" "${bin}-runner-http"; do
+    [[ -s $runner && ! -x $runner ]] || { echo "Missing runner data: $runner" >&2; exit 1; }
+done
 version=$("$bin" --version)
 echo "$version"
 if [[ -n ${OFFSCRIPT_BUILD_REVISION:-} ]]; then
@@ -53,6 +56,8 @@ if [[ $(uname -s) == Linux ]]; then
         exit 1
     }
     check_static_linux "$bin"
+    check_static_linux "${bin}-runner-script"
+    check_static_linux "${bin}-runner-http"
     case $(uname -m) in
         x86_64) alias_target=linux-x64 ;;
         aarch64) alias_target=linux-arm64 ;;
@@ -62,6 +67,18 @@ if [[ $(uname -s) == Linux ]]; then
         "$scripts/test-release-linux.sh" "$archive"
     fi
 fi
+
+# Check what the CLI selected and that compact apps actually shrink.
+cli_bytes=$(wc -c < "$bin")
+compile_with() {
+    local expected=$1 output=$2
+    shift 2
+    "$bin" compile "$@" -o "$output" 2>&1 | tee compile.log
+    grep -Fq " $expected runner," compile.log || { echo "Expected $expected runner for $output" >&2; exit 1; }
+    if [[ $expected == compact ]]; then
+        (( $(wc -c < "$output") < cli_bytes )) || { echo "$output exceeds CLI size" >&2; exit 1; }
+    fi
+}
 
 # Exercise the installer embedded in the CLI. A bad update must leave the
 # working copy intact, and reapplying the correct archive must be safe.
@@ -74,6 +91,14 @@ if "$bin" upgrade --from "invalid/${archive##*/}" > upgrade.log 2>&1; then
 fi
 grep -q 'checksum mismatch' upgrade.log || { cat upgrade.log >&2; exit 1; }
 [[ $("$bin" --version) == "$version" ]]
+# A stale companion must never become the generated executable. Reinstall
+# the same version to restore both broken and missing runners.
+echo 'console.log(42)' > fallback.js
+# Change one byte without changing the file length, exercising the hash check.
+printf '\377' | dd of="${bin}-runner-script" bs=1 seek=8 conv=notrunc 2>/dev/null
+rm "${bin}-runner-http"
+compile_with full ./fallback fallback.js
+[[ $(./fallback) == 42 ]]
 OFFSCRIPT_INSTALL_DIR="$smoke/not-in-use" "$bin" upgrade --from "$archive"
 [[ ! -e "$smoke/not-in-use/offscript" ]]
 [[ $("$bin" --version) == "$version" ]]
@@ -110,34 +135,90 @@ echo 'function add(a: number, b: number): number { return a + b; } console.log(a
 [[ $("$bin" hello.ts) == 42 ]]
 echo 'console.log(process.argv.slice(2).join(","));' > args.js
 [[ $("$bin" run --node args.js -- --help -h) == '--help,-h' ]]
+compile_with full ./args --node args.js
+[[ $(./args --help -h) == '--help,-h' ]]
+# Plain JavaScript can also require the full host without any CLI flags.
+cat > shared.js <<'JS'
+const view = new Int32Array(new SharedArrayBuffer(4));
+Atomics.store(view, 0, 42);
+console.log(Atomics.load(view, 0));
+JS
+compile_with full ./shared shared.js
+[[ $(./shared) == 42 ]]
+compile_with full ./forced --full-runner fallback.js
+[[ $(./forced) == 42 ]]
+rm ./fallback ./args ./shared ./forced
 
-# Check both standalone entry points after removing their original sources.
-echo 'console.log("hello from js", 1 + 2)' > hello.js
+# Check both source languages without the original files. The compact script
+# host must run promise jobs before timers and respect cancellation.
+cat > hello.js <<'JS'
+const start = performance.now();
+const canceled = setTimeout(() => console.log("unexpected timer"), 100);
+clearTimeout(canceled);
+let n = 0;
+Promise.resolve().then(() => n++);
+setTimeout(() => console.log(n === 1 && performance.now() >= start), 1);
+JS
 for lang in js ts; do
     if [[ $lang == ts && -n ${alias_target:-} ]]; then
-        "$bin" compile --standalone "hello.$lang" --target "$alias_target" -o "./hello-$lang"
+        compile_with compact "./hello-$lang" --standalone "hello.$lang" --target "$alias_target"
     else
-        "$bin" compile --standalone "hello.$lang" -o "./hello-$lang"
+        compile_with compact "./hello-$lang" --standalone "hello.$lang"
     fi
     if [[ $(uname -s) == Linux ]]; then
         check_static_linux "./hello-$lang"
     fi
     rm "hello.$lang"
 done
-[[ $(./hello-js) == 'hello from js 3' ]]
+[[ $(./hello-js) == true ]]
 [[ $(./hello-ts) == 42 ]]
 
-# Promotion must preserve the actual module state and the active server.
+# Scripts using Intl reuse the larger companion's locale tables.
+echo 'console.log(new Intl.NumberFormat("en-US").format(1234))' > locale.js
+compile_with compact ./locale locale.js
+[[ $(./locale) == '1,234' ]]
+
+start_server() {
+    local i
+    : > server.log
+    "$@" --listen 127.0.0.1:0 2> server.log &
+    server_pid=$!
+    for i in {1..300}; do
+        url="$(sed -n 's/^Listening on \(http:[^ ]*\) .*/\1/p' server.log)"
+        if [[ -n "$url" ]]; then return; fi
+        kill -0 "$server_pid" || break
+        sleep 0.1
+    done
+    cat server.log >&2
+    exit 1
+}
+
 echo 'let n = 0; export default { fetch() { return new Response(String(++n)); } };' > server.mjs
-OFFSCRIPT_TIER_STATS=1 "$bin" serve server.mjs --listen 127.0.0.1:0 2> server.log &
-server_pid=$!
-for i in {1..300}; do
-    url="$(sed -n 's/^Listening on \(http:[^ ]*\) .*/\1/p' server.log)"
-    if [[ -n "$url" ]]; then break; fi
-    kill -0 "$server_pid" || { cat server.log >&2; exit 1; }
-    sleep 0.1
+compile_with compact ./server --runtime http server.mjs
+start_server ./server --workers 2 --memory-details
+# New connections rotate across isolated counters on the two workers.
+for expected in 1 1 2; do
+    [[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == "$expected" ]]
 done
-[[ -n "$url" ]] || { cat server.log >&2; exit 1; }
+curl --noproxy '*' -fsS --max-time 5 -X POST "$url/__offscript/diagnostics/trim?level=full" > trim.json
+grep -q '"workers"' trim.json
+kill "$server_pid"
+wait "$server_pid"
+server_pid=
+
+# A transitive dependency can require a compiler even if the entry point
+# appears to be a simple response.
+echo 'export const ok = WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0]));' > check.mjs
+echo 'import { ok } from "./check.mjs"; export default { fetch() { return new Response(String(ok)); } };' > dynamic.mjs
+compile_with full ./dynamic --runtime http dynamic.mjs
+start_server ./dynamic --workers 1
+[[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == true ]]
+kill "$server_pid"
+wait "$server_pid"
+server_pid=
+
+# Promotion must preserve the actual module state and the active server.
+OFFSCRIPT_TIER_STATS=1 start_server "$bin" serve server.mjs
 for i in {1..100}; do
     [[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == "$i" ]]
     if grep -q 'offscript-tier-up-install:' server.log; then break; fi

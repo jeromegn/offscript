@@ -18,14 +18,19 @@
 //! A Temporal object is an ordinary object whose value slot holds a
 //! `$TemporalRecord`: its kind (`Kind` in crates/temporal/lib.rs) and its
 //! fields as numbers.
+#[cfg(not(offscript_compact))]
 use anyhow::{Context, Result};
+#[cfg(not(offscript_compact))]
 use jawsm::WasmTranslator;
+#[cfg(not(offscript_compact))]
 use tarnik_ast::{Global, Signature, StructField, WasmType as T, WatFunction, WatInstruction as W};
 
 /// The JavaScript layer.
+#[cfg(not(offscript_compact))]
 pub(crate) const SOURCE: &str = include_str!("temporal.js");
 
 /// The engine's exports that the runtime calls, with their parameter counts.
+#[cfg(not(offscript_compact))]
 const ENGINE_EXPORTS: [(&str, usize); 5] = [
     ("fs_temporal_io", 0),
     ("fs_temporal_text", 2),
@@ -36,6 +41,7 @@ const ENGINE_EXPORTS: [(&str, usize); 5] = [
 
 /// The host functions the engine imports (crates/temporal/zones.rs), with
 /// their parameter and result types.
+#[cfg(not(offscript_compact))]
 const HOST_IMPORTS: [(&str, &[T], T); 8] = [
     ("tz_get", &[T::I32, T::I32], T::I32),
     ("tz_name", &[T::I32, T::I32, T::I32], T::I32),
@@ -52,11 +58,13 @@ pub(crate) const HOST_MODULE: &str = "offscript:temporal";
 /// The export through which the host reads and writes the engine's memory.
 pub(crate) const MEMORY_EXPORT: &str = "offscript.temporal.memory";
 
+#[cfg(not(offscript_compact))]
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
 /// Add Temporal to a module whose program can reach it.
+#[cfg(not(offscript_compact))]
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     if !translator.may_use_temporal {
         return Ok(());
@@ -136,6 +144,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
 }
 
 /// Marshalling between values and the engine's memory.
+#[cfg(not(offscript_compact))]
 fn helpers(m: &mut tarnik_ast::WatModule) {
     use crate::ecmascript::raw;
     let (range_error, _) = m.add_data(utf16("RangeError"));
@@ -384,6 +393,7 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
 }
 
 /// The natives on `__es`, and `fs_temporal_setup`, which installs them.
+#[cfg(not(offscript_compact))]
 fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     let (temporal, _) = m.add_data(utf16("Temporal"));
     let (get_prefix, _) = m.add_data(utf16("get "));

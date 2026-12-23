@@ -8,6 +8,7 @@
 use super::{
     protocol::{CHUNK_SIZE, Packet, RequestHead, latin1_text, transport_header},
     session::{CompleteResponse, Dispatched, Session, SessionMetrics},
+    trim,
 };
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -44,6 +45,7 @@ type ResponseSender = oneshot::Sender<(u16, Vec<(String, String)>, Option<Bytes>
 #[derive(Clone, Copy, Debug)]
 pub enum EngineKind {
     Wasm,
+    #[cfg(not(offscript_compact))]
     Native,
 }
 #[derive(Clone)]
@@ -51,6 +53,7 @@ pub struct ServerConfig {
     pub listen: SocketAddr,
     pub workers: usize,
     pub engine: EngineKind,
+    #[cfg(not(offscript_compact))]
     pub source: String,
     pub max_requests: usize,
     pub timeout: Duration,
@@ -81,6 +84,7 @@ impl Default for ServerConfig {
             listen: ([127, 0, 0, 1], 0).into(),
             workers: 1,
             engine: EngineKind::Wasm,
+            #[cfg(not(offscript_compact))]
             source: "serve(function () { return new Response('Hello, world!'); });".into(),
             max_requests: 256,
             timeout: Duration::from_secs(30),
@@ -143,8 +147,8 @@ enum WorkerMessage {
     IdleMaintenance(Option<(Duration, oneshot::Sender<bool>)>),
     CollectMemory(oneshot::Sender<Result<Value>>),
     TrimMemory(
-        crate::embedding::TrimLevel,
-        oneshot::Sender<Result<crate::embedding::TrimReport>>,
+        trim::TrimLevel,
+        oneshot::Sender<Result<trim::TrimReport>>,
         Arc<tokio::sync::OwnedSemaphorePermit>,
     ),
     MemoryDetails(
@@ -164,10 +168,12 @@ struct WorkerMemory {
 }
 impl WorkerMemory {
     fn update(&self, guest: &Worker) {
-        let (gc_heap, linear) = guest.memory_capacities();
-        self.gc_heap.store(gc_heap, Ordering::Relaxed);
-        self.linear.store(linear, Ordering::Relaxed);
-        if let Worker::Wasm(session) = guest {
+        // A shard belongs to one worker. The native reference worker has
+        // no guest mappings and keeps the initial zero counters.
+        if let Some(session) = guest.session() {
+            let (gc_heap, linear) = session.memory_capacities();
+            self.gc_heap.store(gc_heap, Ordering::Relaxed);
+            self.linear.store(linear, Ordering::Relaxed);
             self.idle_reclaims
                 .store(session.idle_reclaims, Ordering::Relaxed);
             self.idle_discard_bytes
@@ -484,7 +490,10 @@ impl Hub {
         result["idle_gc_discard_bytes"] = json!(memory_sum(&|m| &m.idle_discard_bytes));
         result["idle_gc_nanoseconds"] = json!(memory_sum(&|m| &m.idle_gc_ns));
         result["linear_memory_bytes"] = json!(memory.iter().map(|m| m.1).sum::<u64>());
-        result["tier2"] = crate::tier2::metrics();
+        #[cfg(not(offscript_compact))]
+        {
+            result["tier2"] = crate::tier2::metrics();
+        }
         result["worker_memory"] = json!(
             memory
                 .iter()
@@ -513,7 +522,7 @@ impl Hub {
     }
     async fn trim_memory(
         &self,
-        level: crate::embedding::TrimLevel,
+        level: trim::TrimLevel,
         permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<Value> {
         let mut replies = Vec::with_capacity(self.shards.len());
@@ -1209,7 +1218,7 @@ impl Local {
     }
     fn trace(&self, guest: &mut Worker) {
         if self.trace_gc
-            && let Worker::Wasm(session) = guest
+            && let Some(session) = guest.session_mut()
         {
             let requests = self.hub.sum_tables(|t| t.active.len());
             let fetches = self.hub.sum_tables(|t| t.owners.len());
@@ -1252,6 +1261,7 @@ impl Local {
                     Dispatched::Commands(packets) if complete => complete_packet(packets, id),
                     output => output,
                 }),
+            #[cfg(not(offscript_compact))]
             Worker::Native(native) => native
                 .dispatch(&head.packet(id, complete, body.clone()))
                 .map(|packets| {
@@ -1341,7 +1351,7 @@ impl Local {
         if !self.idle_reclaimed.get()
             && gc_idle_after.is_some_and(|delay| self.last_event.get().elapsed() >= delay)
             && self.hub.no_active_requests()
-            && let Worker::Wasm(session) = &mut *guest
+            && let Some(session) = guest.session_mut()
         {
             match session.reclaim_idle_memory() {
                 Ok(()) => self.idle_reclaimed.set(true),
@@ -1352,7 +1362,7 @@ impl Local {
         if let Some((delay, reply)) = reply {
             // This FIFO acknowledgement also ensures each worker's
             // GC has finished before the process-wide trim.
-            let gc_ready = !matches!(*guest, Worker::Wasm(_))
+            let gc_ready = guest.session().is_none()
                 || gc_idle_after.is_none()
                 || self.idle_reclaimed.get();
             let _ = reply.send(gc_ready && self.last_event.get().elapsed() >= delay);
@@ -1395,8 +1405,8 @@ async fn handle(
             return Ok(reply(405, br#"{"error":"POST required"}"#.to_vec()));
         }
         let level = match request.uri().query().unwrap_or("level=light") {
-            "level=light" => crate::embedding::TrimLevel::Light,
-            "level=full" => crate::embedding::TrimLevel::Full,
+            "level=light" => trim::TrimLevel::Light,
+            "level=full" => trim::TrimLevel::Full,
             _ => {
                 return Ok(reply(
                     400,
@@ -1687,29 +1697,26 @@ async fn run_worker(
             WorkerMessage::TrimMemory(level, reply, _permit) => {
                 if !reply.is_closed() {
                     let mut guest = local.guest.borrow_mut();
-                    let result = match &mut *guest {
-                        Worker::Wasm(session) => session.trim_memory(level),
-                        _ => Err(anyhow::anyhow!("memory trim requires the Wasm engine")),
-                    };
+                    let result = guest.session_mut()
+                        .context("memory trim requires the Wasm engine")
+                        .and_then(|session| session.trim_memory(level));
                     local.shard().memory.update(&guest);
                     let _ = reply.send(result);
                 }
             }
             WorkerMessage::CollectMemory(reply) => {
                 let mut guest = local.guest.borrow_mut();
-                let result = match &mut *guest {
-                    Worker::Wasm(session) => session.collect_memory(),
-                    _ => Err(anyhow::anyhow!("diagnostic GC requires a guest engine")),
-                };
+                let result = guest.session_mut()
+                    .context("diagnostic GC requires a guest engine")
+                    .and_then(Session::collect_memory);
                 local.shard().memory.update(&guest);
                 let _ = reply.send(result);
             }
             WorkerMessage::MemoryDetails(reply, _permit) => {
                 if !reply.is_closed() {
-                    let result = match &*local.guest.borrow() {
-                        Worker::Wasm(session) => Ok(session.memory_details()),
-                        _ => Err(anyhow::anyhow!("memory details require a guest engine")),
-                    };
+                    let result = local.guest.borrow().session()
+                        .context("memory details require a guest engine")
+                        .map(Session::memory_details);
                     let _ = reply.send(result);
                 }
                 // Sampling is not application activity: leave the
@@ -1817,9 +1824,10 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
 
 /// Start a source application against the shared HTTP runtime. Keep the
 /// prepared-module API for standalone executables and embedders unchanged.
+#[cfg(not(offscript_compact))]
 pub async fn start_tiered(
     mut config: ServerConfig,
-    application: super::prepared::TieredApplication,
+    application: super::TieredApplication,
 ) -> Result<Server> {
     ensure!(config.prepared_module.is_none() && !config.count_allocations,
         "a tiered application supplies its own uninstrumented module");
@@ -1829,7 +1837,7 @@ pub async fn start_tiered(
 
 async fn start_inner(
     config: ServerConfig,
-    application: Option<Arc<super::prepared::TieredApplication>>,
+    application: Option<Arc<super::TieredApplication>>,
 ) -> Result<Server> {
     ensure!(
         config
@@ -1857,11 +1865,11 @@ async fn start_inner(
     );
     ensure!(config.max_requests > 0, "Invalid concurrency limit");
     ensure!(
-        !config.memory_details || !matches!(config.engine, EngineKind::Native),
+        !config.memory_details || matches!(config.engine, EngineKind::Wasm),
         "memory details require the Wasm engine"
     );
     ensure!(
-        !config.memory_diagnostics || !matches!(config.engine, EngineKind::Native),
+        !config.memory_diagnostics || matches!(config.engine, EngineKind::Wasm),
         "diagnostic GC requires the Wasm engine"
     );
     let diagnostic_permits = if config.memory_diagnostics {
@@ -1888,6 +1896,9 @@ async fn start_inner(
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
     let start = Instant::now();
+    #[cfg(offscript_compact)]
+    let module = Some(config.prepared_module.context("compact HTTP requires a precompiled application")?);
+    #[cfg(not(offscript_compact))]
     let module = if matches!(config.engine, EngineKind::Wasm) {
         if let Some(module) = config.prepared_module.clone() {
             Some(module)
@@ -1999,20 +2010,18 @@ async fn start_inner(
                 drop(application);
                 let guest = match guest {
                     Ok(mut g) => {
-                        if hub.memory_details.is_some()
-                            && let Worker::Wasm(session) = &mut g
-                        {
-                            session.enable_memory_details();
-                        }
-                        if let Worker::Wasm(session) = &mut g
-                            && let Err(error) = session.set_gc_target_percent(gc_target_percent)
-                        {
-                            let _ = ready_tx.send(Err(error));
-                            return;
+                        if let Some(session) = g.session_mut() {
+                            if hub.memory_details.is_some() {
+                                session.enable_memory_details();
+                            }
+                            if let Err(error) = session.set_gc_target_percent(gc_target_percent) {
+                                let _ = ready_tx.send(Err(error));
+                                return;
+                            }
                         }
                         // Startup timers must be registered even before the first
                         // incoming request. Startup dispatch is excluded from serving counters.
-                        if !matches!(kind, EngineKind::Native) {
+                        if matches!(kind, EngineKind::Wasm) {
                             match g.dispatch(&Packet::new(9, 0, 0, json!({}), vec![])) {
                                 Ok(commands) => hub.commands(index, commands),
                                 Err(error) => {
@@ -2141,19 +2150,28 @@ async fn start_inner(
 }
 enum Worker {
     Wasm(Box<Session>),
+    #[cfg(not(offscript_compact))]
     Native(super::reference::Native),
 }
 impl Worker {
-    fn memory_capacities(&self) -> (u64, u64) {
+    fn session(&self) -> Option<&Session> {
         match self {
-            Self::Wasm(session) => session.memory_capacities(),
-            _ => (0, 0),
+            Self::Wasm(session) => Some(session),
+            #[cfg(not(offscript_compact))]
+            Self::Native(_) => None,
+        }
+    }
+    fn session_mut(&mut self) -> Option<&mut Session> {
+        match self {
+            Self::Wasm(session) => Some(session),
+            #[cfg(not(offscript_compact))]
+            Self::Native(_) => None,
         }
     }
     fn new(
         kind: EngineKind,
         module: Option<&wasmtime::Module>,
-        application: Option<&super::prepared::TieredApplication>,
+        application: Option<&super::TieredApplication>,
         timeout: Duration,
         count_host_calls: bool,
     ) -> Result<Self> {
@@ -2165,18 +2183,21 @@ impl Worker {
                 true,
                 count_host_calls,
             )?))),
+            #[cfg(not(offscript_compact))]
             EngineKind::Native => Ok(Self::Native(super::reference::Native::default())),
         }
     }
     fn dispatch(&mut self, p: &Packet) -> Result<Vec<Packet>> {
         match self {
             Self::Wasm(s) => s.dispatch(p),
+            #[cfg(not(offscript_compact))]
             Self::Native(s) => s.dispatch(p),
         }
     }
     fn metrics(&self) -> &SessionMetrics {
         match self {
             Self::Wasm(s) => &s.metrics,
+            #[cfg(not(offscript_compact))]
             Self::Native(s) => &s.metrics,
         }
     }

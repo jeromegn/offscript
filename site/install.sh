@@ -41,7 +41,7 @@ latest_version() {
 }
 
 cleanup() {
-    if [ -n "$staged" ]; then rm -f "$staged"; fi
+    if [ -n "$staged" ]; then rm -rf "$staged"; fi
     if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
 }
 
@@ -133,13 +133,28 @@ install_offscript() {
     [ -n "$expected" ] && [ "$expected" = "${actual%% *}" ] \
         || fail "checksum mismatch for $name.tar.gz. Download the archive and matching .sha256 file again."
 
-    # Extract only the binary, directly into the destination filesystem.
-    # A failed check leaves the previous install intact, including on upgrade.
+    # Older releases contain only the CLI. Stage the complete set on the
+    # destination filesystem and check every file before replacing any of it.
     mkdir -p "$install_dir" || fail "cannot create $install_dir. Choose a writable OFFSCRIPT_INSTALL_DIR."
-    staged=$(mktemp "$install_dir/.offscript.XXXXXXXX") || fail "cannot write to $install_dir"
-    tar -xzOf "$archive" "$name/offscript" > "$staged" || fail "cannot extract $name/offscript"
-    chmod 0755 "$staged"
-    if ! build=$("$staged" --version </dev/null); then
+    staged=$(mktemp -d "$install_dir/.offscript.XXXXXXXX") || fail "cannot write to $install_dir"
+    tar -tzf "$archive" > "$staged/members" || fail "cannot list $archive"
+    set -- "$name/offscript"
+    for runner in offscript-runner-script offscript-runner-http; do
+        if grep -Fxq "$name/$runner" "$staged/members"; then
+            [ ! -d "$install_dir/$runner" ] || fail "$install_dir/$runner is a directory"
+            set -- "$@" "$name/$runner"
+        fi
+    done
+    [ "$#" -ne 2 ] || fail "incomplete compact runner pair in $archive"
+    # -o keeps the installing user's ownership even when installing as root.
+    tar -xozf "$archive" -C "$staged" "$@" || fail "cannot extract $name"
+    for member do
+        [ -f "$staged/$member" ] && [ ! -L "$staged/$member" ] && [ -s "$staged/$member" ] \
+            || fail "expected a regular file at $member"
+    done
+    binary="$staged/$name/offscript"
+    chmod 0755 "$binary"
+    if ! build=$("$binary" --version </dev/null); then
         case "$target" in
             *-linux-gnu) fail "cannot run this GNU build. Use the static ${target%-gnu}-musl archive." ;;
             *) fail "cannot run $name on this machine. Check that the destination permits execution." ;;
@@ -161,11 +176,17 @@ install_offscript() {
             ;;
     esac
 
-    if [ -x "$dest" ] && cmp -s "$staged" "$dest"; then
+    # Restore missing companions even when reinstalling the same CLI. Each CLI
+    # checks its runner hashes, so an interrupted update can use the full CLI.
+    shift
+    for member do
+        chmod 0644 "$staged/$member"
+        mv -f "$staged/$member" "$install_dir/${member##*/}"
+    done
+    if [ -x "$dest" ] && cmp -s "$binary" "$dest"; then
         say "$build is already installed at $dest"
     else
-        mv -f "$staged" "$dest"
-        staged=
+        mv -f "$binary" "$dest"
         say "installed $build to $dest"
     fi
 

@@ -1,6 +1,6 @@
 use super::{
-    guest,
     protocol::{self, BULK_THRESHOLD, Packet, RequestHead},
+    trim,
 };
 use bytes::Bytes;
 use anyhow::{Context, Result, ensure};
@@ -37,6 +37,7 @@ struct BulkTransfer {
     head: Global,
     count: Global,
 }
+#[cfg(not(offscript_compact))]
 #[derive(Clone, Copy, PartialEq)]
 enum Tiering {
     Whole,
@@ -46,6 +47,7 @@ enum Tiering {
 }
 
 pub struct Session {
+    #[cfg(not(offscript_compact))]
     tiering: Tiering,
     instance: wasmtime::Instance,
     store: Store<crate::host::Host>,
@@ -116,16 +118,16 @@ impl Session {
 
     pub(crate) fn reclaim_idle_memory(&mut self) -> Result<()> {
         let start = Instant::now();
-        let discarded = crate::embedding::reclaim_gc_memory(&mut self.store,
-            crate::embedding::TrimLevel::Full, 64 * 1024)?;
+        let discarded = trim::reclaim_gc_memory(&mut self.store,
+            trim::TrimLevel::Full, 64 * 1024)?;
         self.idle_reclaims += 1;
         self.idle_discard_bytes += discarded as u64;
         self.idle_gc_ns += start.elapsed().as_nanos() as u64;
         Ok(())
     }
-    pub fn trim_memory(&mut self, level: crate::embedding::TrimLevel) -> Result<crate::embedding::TrimReport> {
+    pub fn trim_memory(&mut self, level: trim::TrimLevel) -> Result<trim::TrimReport> {
         let start = Instant::now();
-        let mut report = crate::embedding::trim_memory(&mut self.store, self.instance, level)?;
+        let mut report = trim::trim_memory(&mut self.store, self.instance, level)?;
         report.cache_bytes += self.input_packet.capacity() + self.output_packet.capacity();
         self.input_packet = Vec::new();
         self.output_packet = Vec::new();
@@ -193,14 +195,17 @@ impl Session {
 
     pub(crate) fn with_application(
         module: &Module,
-        application: Option<&super::prepared::TieredApplication>,
+        application: Option<&super::TieredApplication>,
         timeout: std::time::Duration,
         bulk_enabled: bool,
         count_host_calls: bool,
     ) -> Result<Self> {
         let epoch_ticks = (timeout.as_millis() / 10).max(1) as u64;
         let (mut store, instance) = match application {
+            #[cfg(not(offscript_compact))]
             Some(app) => crate::host::initialize_tiered_http(app, epoch_ticks),
+            #[cfg(offscript_compact)]
+            Some(never) => match *never {},
             None => crate::host::initialize_with_deadline(module.engine(), module, false, epoch_ticks),
         }.map_err(|e| anyhow::anyhow!("{e:#}"))?;
         flush_logs(&mut store);
@@ -218,9 +223,9 @@ impl Session {
             .get_memory(&mut store, "memory")
             .context("HTTP guest memory")?;
         let input = memory.data_size(&store);
-        let output = input + guest::FRAME_CAPACITY;
+        let output = input + protocol::FRAME_CAPACITY;
         memory
-            .grow(&mut store, (2 * guest::FRAME_CAPACITY / 65536) as u64)
+            .grow(&mut store, (2 * protocol::FRAME_CAPACITY / 65536) as u64)
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         for (name, value) in [("fs_http_in", input), ("fs_http_out", output)] {
             instance
@@ -313,6 +318,7 @@ impl Session {
             });
         }
         Ok(Self {
+            #[cfg(not(offscript_compact))]
             tiering: if application.is_some() { Tiering::WaitingForRequest } else { Tiering::Whole },
             instance,
             store,
@@ -419,6 +425,9 @@ impl Session {
         if let Some(counter) = self.number_counter {
             self.metrics.number_allocations = counter.get(&mut self.store).i64().unwrap() as u64;
         }
+        #[cfg(offscript_compact)]
+        let _ = request;
+        #[cfg(not(offscript_compact))]
         if self.tiering != Tiering::Whole {
             if let Err(error) = crate::placed_data::intact(&mut self.store, self.memory) {
                 // A truncated mapped script cannot be retried on this worker.
@@ -447,6 +456,7 @@ impl Session {
         result
     }
     fn dispatch_encoded(&mut self, body: &[u8], fast: Option<u32>) -> Result<Dispatched> {
+        #[cfg(not(offscript_compact))]
         ensure!(self.tiering != Tiering::Damaged, "HTTP worker cannot resume after a failed link or damaged script");
         let bytes = &self.input_packet;
         let input_length = bytes.len() + body.len();
@@ -477,7 +487,7 @@ impl Session {
         // Keep the typed trap for the worker's diagnostic. Guest logs are
         // flushed separately, including on failure, and never enter a reply.
         let size = usize::try_from(result.map_err(anyhow::Error::msg).context("HTTP guest")?)?;
-        ensure!(size <= guest::FRAME_CAPACITY, "HTTP output size");
+        ensure!(size <= protocol::FRAME_CAPACITY, "HTTP output size");
         let count = if let Some(bulk) = &self.bulk {
             usize::try_from(
                 bulk.count
@@ -641,7 +651,7 @@ fn flush_logs(store: &mut Store<crate::host::Host>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(offscript_compact)))]
 mod tests {
     use super::*;
     use serde_json::json;

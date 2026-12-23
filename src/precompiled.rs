@@ -393,12 +393,8 @@ struct Package {
 struct Package;
 static PACKAGE: OnceLock<Option<Package>> = OnceLock::new();
 
-pub(crate) fn security_diagnostic(detail: impl std::fmt::Display) {
-    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("offscript: ignoring unsafe precompiled runtime: {detail}");
-    }
-}
+#[cfg(unix)]
+use crate::runtime_cache::security_diagnostic;
 fn incompatible(detail: impl std::fmt::Display) {
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if std::env::var_os("OFFSCRIPT_PRECOMPILED_DIAGNOSTICS").is_some()

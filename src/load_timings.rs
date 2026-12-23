@@ -151,6 +151,7 @@ pub fn note(text: &str) {
 }
 
 /// Resident bytes of the mapping that contains `address` (0 when unknown).
+#[cfg(not(offscript_compact))]
 pub fn mapping_resident(address: usize) -> u64 {
     crate::timings::resident_bytes(address).unwrap_or(0)
 }

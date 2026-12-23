@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use jawsm::WasmTranslator;
 use tarnik_ast::{Global, WasmType as T, WatFunction, WatInstruction as W};
 
-pub const FRAME_CAPACITY: usize = 2 * 1024 * 1024;
+pub use super::protocol::FRAME_CAPACITY;
 
 /// The runtime scripts every HTTP program starts with, in order; module
 /// graphs (src/module_bundle.rs) add theirs after these.
@@ -33,7 +33,7 @@ pub(crate) fn runtime_options() -> crate::JavascriptOptions {
 }
 
 pub fn compile(source: &str) -> Result<crate::Artifact> {
-    compile_inner(&[source])
+    compile_inner(&[source], crate::JavascriptOptions::default())
 }
 
 /// WHATWG `Uint8Array` `bytes()` + Base64 `atob`/`btoa` prelude enabled for
@@ -74,10 +74,10 @@ __fsVmEnableUint8Bytes();
 
 #[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
 pub(crate) fn compile_for_vm(source: &str) -> Result<crate::Artifact> {
-    compile_inner(&[VM_VARIANT_HTTP_PRELUDE, source])
+    compile_inner(&[VM_VARIANT_HTTP_PRELUDE, source], crate::JavascriptOptions::default())
 }
 
-fn compile_inner(user_sources: &[&str]) -> Result<crate::Artifact> {
+pub(crate) fn compile_inner(user_sources: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let inherit_tier2 = crate::tier2::in_compile_scope();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -103,7 +103,7 @@ fn compile_inner(user_sources: &[&str]) -> Result<crate::Artifact> {
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, true)?;
                 install(&mut translator)?;
-                crate::backend::finish_javascript(translator, crate::JavascriptOptions::default())
+                crate::backend::finish_javascript(translator, options)
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))

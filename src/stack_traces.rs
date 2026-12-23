@@ -24,6 +24,42 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::ControlFlow;
 use wasmtime::{AsContextMut, Caller, WasmBacktrace};
 
+/// Marks the call-site table a record's bytecode ends with, just before its
+/// scope keys: pairs of (pc offset in the record, byte offset of the call in
+/// the function's text), ascending by pc, then their count, then this word
+/// (src/stack_traces.rs reads it back from the scope keys' address).
+pub(crate) const CALL_SITES_MAGIC: u32 = 0x5354_4b31;
+
+/// The name of the Wasm function whose JavaScript body `name` runs part of,
+/// for the functions the compiler derives from a body: the scalar entry
+/// (`fs_scalar_body_f-1`), the pieces of an async function
+/// (`fs_async_f-1_b3`, `fs_async_f-1_b0_resume`, `fs_async_f-1_settle`) and
+/// the continuations of an await (`fc-f-1-2`).
+pub(crate) fn derived_base(name: &str) -> Option<&str> {
+    let name = if let Some(scalar) = name.strip_prefix("fs_scalar_body_") {
+        let scalar = scalar.strip_suffix("_numbers").unwrap_or(scalar);
+        scalar.strip_suffix("_numeric_return").unwrap_or(scalar)
+    } else {
+        name
+    };
+    // Only the copied source body is a JS frame. Its budget/strictness
+    // wrapper remains internal, avoiding a duplicate frame if not inlined.
+    let name = name.strip_suffix("_wasm_numbers_body").unwrap_or(name);
+    if let Some(rest) = name.strip_prefix("fs_async_") {
+        // `f-1` then `_b<digits>` or `_settle`.
+        let cut = rest.rfind("_settle").filter(|&at| at + 7 == rest.len()).or_else(|| {
+            let at = rest.find("_b")?;
+            rest[at + 2..].starts_with(|c: char| c.is_ascii_digit()).then_some(at)
+        })?;
+        return Some(&rest[..cut]);
+    }
+    if let Some(rest) = name.strip_prefix("fc-") {
+        let (base, counter) = rest.rsplit_once('-')?;
+        return counter.bytes().all(|b| b.is_ascii_digit()).then_some(base);
+    }
+    Some(name)
+}
+
 /// The most JavaScript frames a stack keeps, whatever `Error.stackTraceLimit`
 /// says.
 const MAX_FRAMES: usize = 100;
@@ -161,7 +197,7 @@ fn parse_function_name(name: &str) -> Option<(usize, u32, &str)> {
     let (head, tail) = name.rsplit_once('@')?;
     let tail = tail.split_once('#').map_or(tail, |(site, _)| site);
     let (script, start) = tail.split_once('.')?;
-    let head = crate::wasm_names::derived_base(head).unwrap_or(head);
+    let head = derived_base(head).unwrap_or(head);
     let head = match head.rsplit_once('-') {
         Some((base, counter)) if !counter.is_empty() && counter.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => head,
@@ -461,7 +497,7 @@ fn interpreted_site(memory: &[u8], record: u32, pc: u32) -> u32 {
     let lookup = || -> Option<u32> {
         let offset = pc.checked_sub(record).filter(|_| pc != 0)?;
         let end = word(record as usize + 24)? as usize;
-        if word(end.checked_sub(4)?)? != crate::tier0::CALL_SITES_MAGIC {
+        if word(end.checked_sub(4)?)? != CALL_SITES_MAGIC {
             return None;
         }
         let count = word(end - 8)? as usize;
@@ -709,6 +745,7 @@ pub(crate) fn link<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) 
 
 /// The imports for a standalone artifact: no frames, so errors show their
 /// header only.
+#[cfg(not(offscript_compact))]
 pub(crate) fn link_without_frames<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     linker.func_wrap("offscript:js", "stack_capture", |_: i32, _: i32, _: i32, _: i32| -> i32 { -1 })?;
     linker.func_wrap("offscript:js", "stack_format", |_: i32, _: i32, _: i32| -> i32 { 0 })?;

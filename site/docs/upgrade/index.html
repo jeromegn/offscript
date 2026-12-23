@@ -90,7 +90,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <p>Online upgrades require <code>curl</code> or GNU Wget and fetch the latest stable release from GitHub. On Linux, online updates always select the static musl build for your CPU.</p>
 <pre data-label="Shell"><code>offscript upgrade
 offscript --version</code></pre>
-<p>The installer verifies the checksum and tests the new binary before replacing the current one. It follows symlinks. Check the version printed by the second command.</p>
+<p>The installer verifies the checksum and tests the new binary before replacing the current one. It follows symlinks. Check the version printed by the second command. If you upgraded from a CLI that installed only one file, rerun <code>offscript upgrade</code> to install the <a href="../compile/">compact runners</a> too.</p>
 
 <h2 id="pin-a-release-tag">Pin a release tag<a class="hash" href="#pin-a-release-tag" aria-label="Link to Pin a release tag">#</a></h2>
 <p>Pass <code>--version</code> with a tag from <a href="https://github.com/jeromegn/offscript/releases">GitHub Releases</a> to move to an exact version. Setting <code>OFFSCRIPT_VERSION</code> applies the same default pin to both installs and upgrades.</p>

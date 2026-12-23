@@ -76,35 +76,7 @@ fn prune_selected_names(mut module: Vec<u8>, runtime: bool) -> Result<Vec<u8>> {
     Ok(module)
 }
 
-/// The name of the Wasm function whose JavaScript body `name` runs part of,
-/// for the functions the compiler derives from a body: the scalar entry
-/// (`fs_scalar_body_f-1`), the pieces of an async function
-/// (`fs_async_f-1_b3`, `fs_async_f-1_b0_resume`, `fs_async_f-1_settle`) and
-/// the continuations of an await (`fc-f-1-2`).
-pub(crate) fn derived_base(name: &str) -> Option<&str> {
-    let name = if let Some(scalar) = name.strip_prefix("fs_scalar_body_") {
-        let scalar = scalar.strip_suffix("_numbers").unwrap_or(scalar);
-        scalar.strip_suffix("_numeric_return").unwrap_or(scalar)
-    } else {
-        name
-    };
-    // Only the copied source body is a JS frame. Its budget/strictness
-    // wrapper remains internal, avoiding a duplicate frame if not inlined.
-    let name = name.strip_suffix("_wasm_numbers_body").unwrap_or(name);
-    if let Some(rest) = name.strip_prefix("fs_async_") {
-        // `f-1` then `_b<digits>` or `_settle`.
-        let cut = rest.rfind("_settle").filter(|&at| at + 7 == rest.len()).or_else(|| {
-            let at = rest.find("_b")?;
-            rest[at + 2..].starts_with(|c: char| c.is_ascii_digit()).then_some(at)
-        })?;
-        return Some(&rest[..cut]);
-    }
-    if let Some(rest) = name.strip_prefix("fc-") {
-        let (base, counter) = rest.rsplit_once('-')?;
-        return counter.bytes().all(|b| b.is_ascii_digit()).then_some(base);
-    }
-    Some(name)
-}
+pub(crate) use crate::stack_traces::derived_base;
 
 /// The call sites of each function (by function index): the offset of each
 /// call instruction from the start of the function's body, and the byte

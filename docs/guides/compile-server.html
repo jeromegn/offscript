@@ -22,5 +22,5 @@
 <ul>
   <li>Bind <code>0.0.0.0:8080</code> when accepting traffic beyond loopback, such as inside <a href="../containers/">a container</a>, and restrict outbound egress at the firewall as covered in <a href="../security/">security</a>.</li>
   <li>Each <a href="../workers/">worker</a> runs on its own thread with isolated JavaScript globals that persist across requests on that worker.</li>
-  <li>Keep <code>--gc-heap-mib</code> at its default of <code>2</code> to load the embedded native code directly. Other values compile the bundled WebAssembly at startup.</li>
+  <li>Compact servers start with a 2 MiB GC heap per worker. To choose another initial size with <code>--gc-heap-mib</code> at startup, add <code>--full-runner</code> when compiling the server.</li>
 </ul>

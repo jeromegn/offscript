@@ -6,7 +6,8 @@
 //! [`serve`]. The payloads are in a blob that build.rs exports from ICU4X's
 //! compiled data for a default set of locales (all of them with the
 //! `all-locales` feature); `serve` finds one with ICU4X's locale fallback
-//! and hands out a slice of the blob, without copying or allocating.
+//! and hands out a slice of the blob. With `compressed-data` the first use
+//! decodes the blob once for all threads in the process.
 //!
 //! The locale services are here too, because the host knows which locales
 //! it has: [`canonicalize`] (CanonicalizeUnicodeLocaleId with alias data),
@@ -22,6 +23,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 /// The exported payloads (build.rs).
+#[cfg(not(feature = "compressed-data"))]
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin"));
 static CANONICAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-canonical.bin"));
 
@@ -29,18 +31,25 @@ static CANONICAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-canonic
 /// zero-copy read-only sharing (e.g. microVM Slot 0 mappings).
 #[inline]
 pub fn raw_data_blob() -> &'static [u8] {
+    #[cfg(feature = "compressed-data")]
+    return &tables().data;
+    #[cfg(not(feature = "compressed-data"))]
     BLOB
 }
 
 include!(concat!(env!("OUT_DIR"), "/intl-unit-markers.rs"));
 
-fn u32_at(at: usize) -> u32 {
-    u32::from_le_bytes(BLOB[at..at + 4].try_into().unwrap())
+fn read_word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
 /// The blob's tables: markers (16 bytes each), entries (12), payloads (8),
 /// checksums (12) and available locales (8).
 struct Tables {
+    // The blob shares its indexes' OnceLock so the binary search loops
+    // can read entries without checking initialization on each comparison.
+    #[cfg(feature = "compressed-data")]
+    data: Box<[u8]>,
     markers: usize,
     marker_count: usize,
     entries: usize,
@@ -51,10 +60,45 @@ struct Tables {
     available_count: usize,
 }
 
+impl Tables {
+    #[inline]
+    fn bytes(&'static self) -> &'static [u8] {
+        #[cfg(feature = "compressed-data")]
+        return &self.data;
+        #[cfg(not(feature = "compressed-data"))]
+        BLOB
+    }
+
+    fn u32_at(&'static self, at: usize) -> u32 {
+        read_word(self.bytes(), at)
+    }
+
+    fn slice_at(&'static self, at: usize) -> &'static [u8] {
+        let offset = self.u32_at(at) as usize;
+        &self.bytes()[offset..offset + self.u32_at(at + 4) as usize]
+    }
+
+    fn key(&'static self, entry: usize) -> &'static [u8] {
+        self.slice_at(self.entries + entry * 12)
+    }
+}
+
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
-        assert_eq!(&BLOB[..4], b"FSI1", "unknown Intl data blob");
+        #[cfg(feature = "compressed-data")]
+        let data = {
+            // Only the length of the original asset enters the binary.
+            const SIZE: usize = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin")).len();
+            let compressed = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin.zst"));
+            let bytes = zstd::bulk::decompress(compressed, SIZE).expect("decoding embedded Intl data");
+            assert_eq!(bytes.len(), SIZE, "wrong size for embedded Intl data");
+            bytes.into_boxed_slice()
+        };
+        #[cfg(not(feature = "compressed-data"))]
+        let data = BLOB;
+        assert_eq!(&data[..4], b"FSI1", "unknown Intl data blob");
+        let u32_at = |at| read_word(&data, at);
         let marker_count = u32_at(4) as usize;
         let markers = 8;
         let entries = markers + marker_count * 16 + 4;
@@ -66,6 +110,8 @@ fn tables() -> &'static Tables {
         let available = checksums + checksum_count * 12 + 4;
         let available_count = u32_at(available - 4) as usize;
         Tables {
+            #[cfg(feature = "compressed-data")]
+            data,
             markers,
             marker_count,
             entries,
@@ -102,13 +148,13 @@ fn marker(hash: u32) -> Option<Marker> {
     let (mut low, mut high) = (0, t.marker_count);
     while low < high {
         let mid = (low + high) / 2;
-        let found = u32_at(t.markers + mid * 16);
+        let found = t.u32_at(t.markers + mid * 16);
         if found == hash {
             let at = t.markers + mid * 16;
             return Some(Marker {
-                priority: u32_at(at + 4),
-                first: u32_at(at + 8) as usize,
-                count: u32_at(at + 12) as usize,
+                priority: t.u32_at(at + 4),
+                first: t.u32_at(at + 8) as usize,
+                count: t.u32_at(at + 12) as usize,
             });
         }
         if found < hash {
@@ -120,26 +166,19 @@ fn marker(hash: u32) -> Option<Marker> {
     None
 }
 
-fn key(entry: usize) -> &'static [u8] {
-    let at = tables().entries + entry * 12;
-    let offset = u32_at(at) as usize;
-    &BLOB[offset..offset + u32_at(at + 4) as usize]
-}
-
 fn payload(entry: usize) -> Payload {
     let t = tables();
-    let index = u32_at(t.entries + entry * 12 + 8);
+    let index = t.u32_at(t.entries + entry * 12 + 8);
     let at = t.payloads + index as usize * 8;
-    let offset = u32_at(at) as usize;
-    let bytes = &BLOB[offset..offset + u32_at(at + 4) as usize];
+    let bytes = t.slice_at(at);
     let (mut low, mut high) = (0, t.checksum_count);
     let mut checksum = None;
     while low < high {
         let mid = (low + high) / 2;
         let at = t.checksums + mid * 12;
-        let found = u32_at(at);
+        let found = t.u32_at(at);
         if found == index {
-            checksum = Some(u64::from(u32_at(at + 4)) | (u64::from(u32_at(at + 8)) << 32));
+            checksum = Some(u64::from(t.u32_at(at + 4)) | (u64::from(t.u32_at(at + 8)) << 32));
             break;
         }
         if found < index {
@@ -154,17 +193,18 @@ fn payload(entry: usize) -> Payload {
 /// The entry for `wanted` in a marker's sorted keys; with `prefix`, the
 /// first key that starts with it.
 fn find(marker: &Marker, wanted: &[u8], prefix: bool) -> Option<usize> {
+    let t = tables();
     let (mut low, mut high) = (marker.first, marker.first + marker.count);
     while low < high {
         let mid = (low + high) / 2;
-        if key(mid) < wanted {
+        if t.key(mid) < wanted {
             low = mid + 1
         } else {
             high = mid
         }
     }
     if low < marker.first + marker.count {
-        let found = key(low);
+        let found = t.key(low);
         if found == wanted || (prefix && found.starts_with(wanted)) {
             return Some(low);
         }
@@ -440,8 +480,7 @@ fn available_index(tag: &str) -> Option<usize> {
     while low < high {
         let mid = (low + high) / 2;
         let at = t.available + mid * 8;
-        let offset = u32_at(at) as usize;
-        let found = &BLOB[offset..offset + u32_at(at + 4) as usize];
+        let found = t.slice_at(at);
         match found.cmp(tag.as_bytes()) {
             std::cmp::Ordering::Equal => return Some(mid),
             std::cmp::Ordering::Less => low = mid + 1,
@@ -567,8 +606,9 @@ pub fn collations(tag: &str) -> Option<String> {
 fn marker_attributes(hash: u32) -> Vec<&'static str> {
     let mut values = BTreeSet::new();
     if let Some(marker) = marker(hash) {
+        let t = tables();
         for i in marker.first..marker.first + marker.count {
-            if let Ok(key) = std::str::from_utf8(key(i)) {
+            if let Ok(key) = std::str::from_utf8(t.key(i)) {
                 if let Some((_, attr)) = key.split_once('\x1e') {
                     if !attr.is_empty() {
                         values.insert(attr);
@@ -753,6 +793,16 @@ pub fn time_zones() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "compressed-data")]
+    #[test]
+    fn compact_blob_matches_export_and_is_shared() {
+        let original = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin"));
+        let other = std::thread::spawn(raw_data_blob);
+        let data = raw_data_blob();
+        assert!(data == original.as_slice());
+        assert!(std::ptr::eq(data, other.join().unwrap()));
+    }
 
     /// The blob serves the payloads the engine starts with, with fallback.
     #[test]

@@ -1,5 +1,5 @@
 use wasmtime::error::Context;
-use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Result, Store, bail, ensure};
+use wasmtime::{Config, Engine, Instance, Linker, Module, Result, Store, bail, ensure};
 
 pub(crate) const FUEL_LIMIT: u64 = 100_000_000;
 
@@ -317,116 +317,8 @@ fn declared_module_types() -> &'static std::result::Result<Option<std::collectio
     })
 }
 
-/// Which sentinels the collector has swept, for weak collections and
-/// FinalizationRegistry cells (docs/weak-references.md).
-///
-/// The guest hangs a sentinel `externref` on something only the object it
-/// watches can reach. Wasmtime drops an `externref`'s host data inside the
-/// collection that finds it unreachable, so a [`Sentinel`]'s `Drop` runs there;
-/// it cannot touch the store, and only records its id. The guest drains the
-/// ids at points of its choosing. Each list is bounded by the number of live
-/// sentinels, and the guest drains one each time it creates one.
-#[derive(Default)]
-pub(crate) struct WeakDeaths {
-    retained: std::sync::atomic::AtomicUsize,
-    slots: std::sync::Mutex<Vec<u32>>,
-    /// Cells by kind: 1 plus the realm that registered them, so one realm's
-    /// poll never takes another's.
-    cells: std::sync::Mutex<
-        std::collections::HashMap<i32, std::collections::BinaryHeap<std::cmp::Reverse<(u64, u64)>>>,
-    >,
-    queued_slots: std::sync::atomic::AtomicUsize,
-    queued_cells: std::sync::atomic::AtomicUsize,
-}
-
-impl WeakDeaths {
-    /// Inspect a weak collection death without polling or consuming its notice.
-    pub(crate) fn diagnostic_dead_slot(&self, slot: u32) -> bool {
-        self.slots.lock().unwrap_or_else(|e| e.into_inner()).contains(&slot)
-    }
-
-    pub(crate) fn reserve(&self, limit: usize) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.retained.fetch_update(Relaxed, Relaxed, |n| (n < limit).then(|| n + 1)).is_ok()
-    }
-
-    /// A queued weak collection slot, if any. The count makes the usual
-    /// empty answer a single atomic load.
-    pub(crate) fn pop_slot(&self) -> Option<u32> {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.queued_slots.load(Relaxed) == 0 {
-            return None;
-        }
-        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = slots.pop();
-        if slot.is_some() { self.retained.fetch_sub(1, Relaxed); }
-        self.queued_slots.store(slots.len(), Relaxed);
-        slot
-    }
-
-    /// Discard dead large-buffer runs without consuming the death notices:
-    /// the guest still needs them to add runs to its allocator's free list.
-    pub(crate) fn discard_linear_runs(&self, mut discard: impl FnMut(u64) -> usize) -> usize {
-        let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(runs) = cells.get_mut(&-1) else { return 0 };
-        let mut entries = std::mem::take(runs).into_vec();
-        let mut bytes = 0;
-        for std::cmp::Reverse((_, id)) in &mut entries {
-            if *id & (1u64 << 40) != 0 { continue; }
-            let released = discard(*id);
-            if released != 0 { *id |= 1u64 << 40; bytes += released; }
-        }
-        *runs = std::collections::BinaryHeap::from(entries);
-        bytes
-    }
-
-    /// A queued FinalizationRegistry cell id of this kind, if any.
-    pub(crate) fn pop_cell(&self, kind: i32) -> Option<u64> {
-        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
-        if self.queued_cells.load(Relaxed) == 0 {
-            return None;
-        }
-        let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
-        // Earliest registration first, so callbacks run in registration order
-        // whatever ids the guest reuses.
-        let heap = cells.get_mut(&kind)?;
-        let cell = heap.pop().map(|std::cmp::Reverse((_, id))| id);
-        // Keep a small reusable queue, not the capacity of a completed burst.
-        if heap.is_empty() && heap.capacity() > 64 { heap.shrink_to(16); }
-        if cell.is_some() {
-            self.queued_cells.fetch_sub(1, SeqCst);
-            self.retained.fetch_sub(1, Relaxed);
-        }
-        cell
-    }
-}
-
-/// The host data of a sentinel `externref`.
-pub(crate) struct Sentinel {
-    pub kind: i32,
-    pub id: u64,
-    /// Registration order of a cell.
-    pub order: u64,
-    pub deaths: std::sync::Arc<WeakDeaths>,
-}
-
-impl Drop for Sentinel {
-    fn drop(&mut self) {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.kind == 0 {
-            let mut slots = self.deaths.slots.lock().unwrap_or_else(|e| e.into_inner());
-            slots.push(self.id as u32);
-            self.deaths.queued_slots.store(slots.len(), Relaxed);
-        } else {
-            let mut cells = self.deaths.cells.lock().unwrap_or_else(|e| e.into_inner());
-            cells
-                .entry(self.kind)
-                .or_default()
-                .push(std::cmp::Reverse((self.order, self.id)));
-            self.deaths.queued_cells.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-}
+mod weak;
+pub(crate) use weak::{Sentinel, WeakDeaths};
 
 /// Options for running an application, independent of the comparison harness.
 #[derive(Default)]
@@ -1009,12 +901,8 @@ pub(crate) fn initialize_tiered_http(
     Ok((store, runtime))
 }
 
-// A private WASI descriptor for the CLI's top-level catch, passed only
-// to runtimes that support it. Program stdout and stderr stay streamed.
-// There is no additional buffer in the normal path. The unused output
-// vector of a streaming Store holds at most one bounded diagnostic.
-const UNCAUGHT_FD: i32 = 3;
-const UNCAUGHT_LIMIT: usize = 16 * 1024;
+mod wasi;
+use wasi::UNCAUGHT_FD;
 
 fn run_module_preloaded(
     engine: &Engine, module: &Module, options: RunOptions,
@@ -1632,105 +1520,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
     crate::embedding::link_page(&mut linker)?;
     crate::test262_agents::link(&mut linker)?;
-    linker.func_wrap(
-        "wasi_snapshot_preview1",
-        "fd_write",
-        |mut caller: Caller<'_, Host>,
-         fd: i32,
-         iovs: i32,
-         count: i32,
-         written: i32|
-         -> Result<i32> {
-            caller.data_mut().import_calls += 1;
-            let diagnostic = fd == UNCAUGHT_FD && caller.data().stream_output && crate::cli_process_exit::diagnostics();
-            ensure!(fd == 1 || fd == 2 || diagnostic, "unsupported file descriptor {fd}");
-            ensure!(
-                iovs >= 0 && count >= 0 && written >= 0,
-                "invalid fd_write arguments"
-            );
-            let memory = caller
-                .get_cached_export(export_key!("memory"))
-                .and_then(|e| e.into_memory())
-                .context("missing guest memory")?;
-            let (data, host) = memory.data_and_store_mut(&mut caller);
-            let read_u32 = |offset: usize| -> Result<usize> {
-                let bytes = data
-                    .get(offset..offset.checked_add(4).context("pointer overflow")?)
-                    .context("out-of-bounds iovec")?;
-                Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
-            };
-            let mut bytes = Vec::new();
-            let mut total = 0u32;
-            for index in 0..count as usize {
-                let iovec = (iovs as usize)
-                    .checked_add(index.checked_mul(8).context("iovec overflow")?)
-                    .context("iovec overflow")?;
-                let start = read_u32(iovec)?;
-                let len = read_u32(iovec + 4)?;
-                let end = start.checked_add(len).context("buffer overflow")?;
-                let slice = data.get(start..end).context("out-of-bounds write")?;
-                total = total.checked_add(len as u32).context("fd_write size overflow")?;
-                if diagnostic {
-                    // Bound the copy itself, even for a single huge iovec.
-                    // A long message can span several fd_write calls.
-                    let remaining = UNCAUGHT_LIMIT.saturating_sub(host.stdout.len());
-                    host.stdout.extend_from_slice(&slice[..len.min(remaining)]);
-                    if len > remaining && host.stdout.len() == UNCAUGHT_LIMIT {
-                        host.stdout.extend_from_slice(b"... [truncated]");
-                    }
-                } else {
-                    bytes.extend_from_slice(slice);
-                }
-            }
-            memory.write(&mut caller, written as usize, &total.to_le_bytes())?;
-            if diagnostic {
-                return Ok(0);
-            }
-            if caller.data().stream_output {
-                use std::io::Write;
-                if fd == 1 {
-                    let mut output = std::io::stdout().lock();
-                    output.write_all(&bytes)?;
-                    output.flush()?;
-                } else {
-                    let mut output = std::io::stderr().lock();
-                    output.write_all(&bytes)?;
-                    output.flush()?;
-                }
-            } else {
-                caller.data_mut().stdout.extend(bytes);
-            }
-            Ok(0)
-        },
-    )?;
-    linker.func_wrap(
-        "wasi_snapshot_preview1",
-        "proc_exit",
-        |mut caller: Caller<'_, Host>, code: i32| -> Result<()> {
-            caller.data_mut().import_calls += 1;
-            bail!("unexpected proc_exit({code}); the host calls the run export")
-        },
-    )?;
-    linker.func_wrap(
-        "wasi:io/poll@0.2.1",
-        "poll",
-        |mut caller: Caller<'_, Host>, _ptr: i32, len: i32, _out: i32| -> Result<()> {
-            caller.data_mut().import_calls += 1;
-            ensure!(
-                len == 0,
-                "asynchronous polling unsupported in the demo host"
-            );
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        "wasi:clocks/monotonic-clock@0.2.1",
-        "subscribe-duration",
-        |mut caller: Caller<'_, Host>, _duration: i64| -> Result<i32> {
-            caller.data_mut().import_calls += 1;
-            bail!("timers unsupported in the demo host")
-        },
-    )?;
+    wasi::link(&mut linker, crate::cli_process_exit::diagnostics)?;
     Ok(linker)
 }
 
