@@ -10,7 +10,7 @@ use rand::{
 use std::sync::Arc;
 use wasmtime::{Caller, Engine, InstancePre, Linker, Module, ResourceLimiter, Store};
 
-pub(super) struct Compiler {
+pub(in crate::sandbox) struct Compiler {
     pre: InstancePre<Io>,
 }
 
@@ -22,7 +22,7 @@ impl Compiler {
         Ok(Self { pre })
     }
 
-    pub(super) fn prepare(
+    pub(in crate::sandbox) fn prepare(
         &self,
         names: &Arc<[u8]>,
         source: Vec<u8>,

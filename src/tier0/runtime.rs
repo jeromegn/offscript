@@ -2611,6 +2611,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         else local.get $scope local.get $pc local.get $creator call $fs_tier0_resolve_saved end
         local.tee $acc table.set $fs_tier0_registers".into());
     lengths.push(8);
+    // Ordinary functions and strict eval already use the correct scope.
+    // Sloppy eval alone needs the caller's var environment for hoisting
+    // functions and for forwarding that environment through nested eval.
+    debug_assert_eq!(handlers.len(), super::Op::EvalVarScope as usize);
+    handlers.push("global.get $fs_tier0_eval_var_scope ref.cast (ref $Scope) local.set $function_scope".into());
+    lengths.push(1);
     let index = super::Op::ReadGlobalData as usize;
     handlers[index] = format!("block $done block $refill
         local.get $pc i32.load offset=5 local.tee $index i32.const -2 i32.gt_s br_if $refill

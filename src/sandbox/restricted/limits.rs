@@ -59,7 +59,7 @@ impl CompileLimits {
 /// store's lifetime. Initialization and each subsequent call get fresh
 /// fuel, time, host work and console budgets.
 ///
-/// Each store runs one fixed interpreter with at most eight memories and
+/// Each store runs one runtime with at most eight memories and
 /// eight tables. Guest storage limits exclude shared code, stacks, virtual
 /// address space reservations, allocator overhead and host data structures.
 #[derive(Clone, Debug)]
@@ -208,6 +208,10 @@ impl Capacity {
 pub enum LimitError {
     /// Input source size.
     Source,
+    /// Dynamic compilation attempts per turn or per sandbox.
+    EvalCompilations,
+    /// Cumulative bytecode and source retained for dynamic evaluation.
+    EvalBytes,
     /// Compiled bytecode size.
     Bytecode,
     /// Compiler diagnostic size.
@@ -242,6 +246,8 @@ impl fmt::Display for LimitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let resource = match self {
             Self::Source => "source size",
+            Self::EvalCompilations => "dynamic compilation count",
+            Self::EvalBytes => "dynamic code storage",
             Self::Bytecode => "bytecode size",
             Self::Diagnostics => "compiler diagnostic size",
             Self::CompilerMemory => "compiler memory",
@@ -292,7 +298,8 @@ impl Counter {
     }
 }
 
-pub(super) struct Budget {
+pub(in crate::sandbox) struct Budget {
+    pub(in crate::sandbox) published: bool,
     per_memory: usize,
     memories: Counter,
     tables: Counter,
@@ -303,6 +310,7 @@ pub(super) struct Budget {
 impl Budget {
     pub(super) fn new(limits: &ExecutionLimits) -> Self {
         Self {
+            published: false,
             per_memory: limits.memory_bytes,
             memories: Counter::new(limits.total_memory_bytes),
             tables: Counter::new(limits.table_elements),
@@ -316,7 +324,7 @@ impl Budget {
         self.denied = None;
     }
 
-    pub(super) fn charge(&mut self, bytes: usize) -> wasmtime::Result<()> {
+    pub(in crate::sandbox) fn charge(&mut self, bytes: usize) -> wasmtime::Result<()> {
         if !self.host.charge(bytes) {
             self.denied = Some(LimitError::HostWork);
             return Err(LimitError::HostWork.into());
@@ -371,10 +379,9 @@ impl ResourceLimiter for Budget {
         Ok(true)
     }
 
-    // Each store instantiates one fixed interpreter with five linear memories
-    // and eight tables. Wasmtime counts the GC heap toward memory bytes.
+    // A published script adds one instance importing the fixed runtime.
     fn instances(&self) -> usize {
-        1
+        1 + usize::from(self.published)
     }
     fn memories(&self) -> usize {
         8

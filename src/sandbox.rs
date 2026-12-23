@@ -9,6 +9,8 @@
 //! JS compilation is off by default. GC and execution limits do not bound the entire host process.
 //! Enable the `sandbox-tier0` Cargo feature for `sandbox::restricted`, which
 //! meters both the compiler and the interpreter in separate Wasm stores.
+//! The same feature includes `sandbox::published` for authenticated native
+//! apps with optional metered, interpreted dynamic JavaScript.
 //! Isolate compilation and execution in a separate resource-limited process
 //! when accepting untrusted source.
 
@@ -28,6 +30,8 @@ mod host;
 /// Compile and run a single script in separate metered Wasm stores.
 #[cfg(feature = "sandbox-tier0")]
 pub mod restricted;
+#[cfg(feature = "sandbox-tier0")]
+pub mod published;
 #[cfg(test)]
 mod tests;
 

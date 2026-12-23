@@ -12,7 +12,7 @@
 //! memory or the impact of a native runtime defect. See the repository's
 //! Rust sandbox guide for the threat model and the remaining limitations.
 mod compiler;
-mod host;
+pub(super) mod host;
 mod limits;
 mod record;
 #[cfg(test)]
@@ -23,8 +23,8 @@ use super::{
     bridge::{self, Bridge, BridgeHost},
 };
 use anyhow::{Context, Result, bail, ensure};
-use compiler::Compiler;
-use host::Host;
+pub(super) use compiler::Compiler;
+pub(super) use host::Host;
 pub use limits::{Capacity, CompileLimits, ExecutionLimits, LimitError};
 use record::Record;
 use serde_json::Value;
@@ -40,7 +40,7 @@ use wasmtime::{Config, Engine, InstancePre, Module, Store, Trap, Val};
 // trap before the JavaScript guard for functions with large frames.
 const WASM_STACK: usize = 512 << 10;
 
-fn error(cause: wasmtime::Error) -> anyhow::Error {
+pub(super) fn error(cause: wasmtime::Error) -> anyhow::Error {
     if let Some(limit) = cause.downcast_ref::<LimitError>() {
         return (*limit).into();
     }
@@ -54,7 +54,7 @@ fn error(cause: wasmtime::Error) -> anyhow::Error {
     }
 }
 
-fn setup_error(store: &Store<Host>, cause: wasmtime::Error) -> anyhow::Error {
+pub(super) fn setup_error(store: &Store<Host>, cause: wasmtime::Error) -> anyhow::Error {
     match store.data().budget.denied() {
         Some(limit) => limit.into(),
         None => error(cause),
@@ -63,10 +63,11 @@ fn setup_error(store: &Store<Host>, cause: wasmtime::Error) -> anyhow::Error {
 
 impl BridgeHost for Host {
     fn guest_error(&self, cause: wasmtime::Error) -> anyhow::Error {
-        if matches!(
+        if (matches!(
             cause.downcast_ref::<Trap>(),
             Some(Trap::UnreachableCodeReached)
-        ) && let Some(limit) = self.budget.denied()
+        ) || (self.dynamic.is_some() && !cause.is::<Trap>() && !cause.is::<LimitError>()))
+            && let Some(limit) = self.budget.denied()
         {
             return limit.into();
         }
@@ -78,7 +79,7 @@ impl BridgeHost for Host {
     }
 }
 
-fn ticks(timeout: Duration) -> Result<u64> {
+pub(super) fn ticks(timeout: Duration) -> Result<u64> {
     Ok(u64::try_from(
         timeout.as_nanos().div_ceil(TICK.as_nanos()) + 1,
     )?)
@@ -86,11 +87,11 @@ fn ticks(timeout: Duration) -> Result<u64> {
 
 // Reject instead of queueing unbounded host work. Every reservation releases
 // on early return, including compiler diagnostics and traps during startup.
-struct Slots {
+pub(super) struct Slots {
     left: AtomicUsize,
     exhausted: LimitError,
 }
-struct Permit(Arc<Slots>);
+pub(super) struct Permit(Arc<Slots>);
 impl Slots {
     fn new(n: usize, exhausted: LimitError) -> Arc<Self> {
         Arc::new(Self {
@@ -98,7 +99,7 @@ impl Slots {
             exhausted,
         })
     }
-    fn take(self: &Arc<Self>) -> Result<Permit> {
+    pub(super) fn take(self: &Arc<Self>) -> Result<Permit> {
         self.left
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .map_err(|_| self.exhausted)?;
@@ -112,16 +113,76 @@ impl Drop for Permit {
 }
 
 struct Shared {
-    engine: Engine,
-    clock: Clock,
-    compiler: Compiler,
+    core: Arc<Core>,
     interpreter: InstancePre<Host>,
     names: Arc<[u8]>,
     start: u32,
-    compilers: Arc<Slots>,
-    programs: Arc<Slots>,
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
+
+// Shared admission, metering and compiler infrastructure for both paths.
+pub(super) struct Core {
+    pub(super) engine: Engine,
+    clock: Clock,
+    compiler: std::sync::OnceLock<std::result::Result<Arc<Compiler>, String>>,
+    pub(super) compilers: Arc<Slots>,
+    pub(super) programs: Arc<Slots>,
     sandboxes: Arc<Slots>,
     turns: Arc<Slots>,
+}
+
+impl Core {
+    pub(super) fn new(capacity: Capacity) -> Result<Arc<Self>> {
+        capacity.validate()?;
+        let mut config = Config::new();
+        config
+            .collector(wasmtime::Collector::Generational)
+            .wasm_gc(true)
+            .wasm_function_references(true)
+            .wasm_exceptions(true)
+            .wasm_threads(false)
+            .max_wasm_stack(WASM_STACK)
+            .wasm_backtrace_max_frames(None)
+            .compiler_inlining(wasmtime::Inlining::No)
+            .offscript_host_entries_for_exports_only(true)
+            .epoch_interruption(true)
+            .consume_fuel(true)
+            .gc_heap_initial_size(MIN_HEAP as u64);
+        let engine = Engine::new(&config).map_err(error)?;
+        Ok(Arc::new(Self {
+            clock: Clock::new(&engine)?,
+            engine,
+            compiler: Default::default(),
+            compilers: Slots::new(capacity.compilers, LimitError::Compilers),
+            programs: Slots::new(capacity.programs, LimitError::Programs),
+            sandboxes: Slots::new(capacity.sandboxes, LimitError::Sandboxes),
+            turns: Slots::new(capacity.turns, LimitError::Turns),
+        }))
+    }
+
+    // Only initialize from trusted setup, before starting a guest turn.
+    pub(super) fn compiler(&self) -> Result<&Arc<Compiler>> {
+        self.compiler
+            .get_or_init(|| {
+                crate::units::on_compiler_thread(|| {
+                    let module = Module::from_binary(
+                        &self.engine,
+                        &unpack(include_bytes!("wasm/compiler.wasm.gz"), 32 << 20)?,
+                    )
+                    .map_err(error)?;
+                    Compiler::new(&self.engine, module).map(Arc::new)
+                })
+                .map_err(|e| format!("{e:#}"))
+            })
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
 }
 
 fn unpack(data: &[u8], max: usize) -> Result<Vec<u8>> {
@@ -156,50 +217,25 @@ impl Runtime {
 
     /// Set maximum concurrency and resident program and sandbox counts.
     pub fn with_capacity(capacity: Capacity) -> Result<Self> {
-        capacity.validate()?;
-        let mut config = Config::new();
-        config
-            .collector(wasmtime::Collector::Generational)
-            .wasm_gc(true)
-            .wasm_function_references(true)
-            .wasm_exceptions(true)
-            .wasm_threads(false)
-            .max_wasm_stack(WASM_STACK)
-            .wasm_backtrace_max_frames(None)
-            .compiler_inlining(wasmtime::Inlining::No)
-            .offscript_host_entries_for_exports_only(true)
-            .epoch_interruption(true)
-            .consume_fuel(true)
-            .gc_heap_initial_size(MIN_HEAP as u64);
-        let engine = Engine::new(&config).map_err(error)?;
-        let (compiler, interpreter, names) = crate::units::on_compiler_thread(|| {
-            let compiler = Module::from_binary(
-                &engine,
-                &unpack(include_bytes!("wasm/compiler.wasm.gz"), 32 << 20)?,
-            )
-            .map_err(error)?;
+        let core = Core::new(capacity)?;
+        core.compiler()?;
+        let engine = &core.engine;
+        let (interpreter, names) = crate::units::on_compiler_thread(|| {
             let wasm = unpack(include_bytes!("wasm/interpreter.wasm.gz"), 8 << 20)?;
             let names = names(&wasm)?;
-            let interpreter = Module::from_binary(&engine, &wasm).map_err(error)?;
-            Ok((compiler, interpreter, names))
+            let interpreter = Module::from_binary(engine, &wasm).map_err(error)?;
+            Ok((interpreter, names))
         })?;
         // Names.start is the first postcard field in the trusted module.
         let (start, _) = postcard::take_from_bytes::<u32>(&names)?;
-        let compiler = Compiler::new(&engine, compiler)?;
-        let interpreter = host::linker(&engine)?
+        let interpreter = host::linker(engine)?
             .instantiate_pre(&interpreter)
             .map_err(error)?;
         Ok(Self(Arc::new(Shared {
-            clock: Clock::new(&engine)?,
-            engine,
-            compiler,
+            core,
             interpreter,
             names,
             start,
-            compilers: Slots::new(capacity.compilers, LimitError::Compilers),
-            programs: Slots::new(capacity.programs, LimitError::Programs),
-            sandboxes: Slots::new(capacity.sandboxes, LimitError::Sandboxes),
-            turns: Slots::new(capacity.turns, LimitError::Turns),
         })))
     }
 
@@ -234,7 +270,7 @@ impl Runtime {
         let bytes = {
             let _clock = self.0.clock.enter();
             self.0
-                .compiler
+                .compiler()?
                 .prepare(&self.0.names, input, limits, ticks(limits.timeout)?)?
         };
         let record = Record::parse(bytes, self.0.start)?;
@@ -280,68 +316,87 @@ impl SandboxBuilder<'_> {
     pub fn build(self) -> Result<Sandbox> {
         let Prepared { shared, record, .. } = self.program;
         let limits = self.limits;
-        limits.validate()?;
-        let ticks = ticks(limits.timeout)?;
-        let permit = shared.sandboxes.take()?;
-        let _turn = shared.turns.take()?;
-        let mut store = Store::new(
-            &shared.engine,
-            Host::new(&limits, record.source.clone(), record.identity),
-        );
-        store.limiter(|host| &mut host.budget);
-        crate::configure_gc_heap_policy(
-            &mut store,
-            crate::GcHeapPolicy {
-                max_capacity_bytes: Some(limits.gc_heap_bytes),
-                ..Default::default()
-            },
-        )
-        .map_err(|cause| setup_error(&store, cause))?;
-        let _clock = shared.clock.enter();
-        store.set_fuel(limits.fuel).map_err(error)?;
-        store.set_epoch_deadline(ticks);
-        let instance = shared
-            .interpreter
-            .instantiate(&mut store)
-            .map_err(|cause| setup_error(&store, cause))?;
-        record.install(&mut store, instance)?;
-        ensure!(
-            crate::set_max_call_depth(&mut store, &instance, limits.call_depth).map_err(error)?
-                && crate::set_microtask_budget(&mut store, &instance, limits.microtasks)
-                    .map_err(error)?,
-            "missing interpreter limits"
-        );
-        for (name, args, results) in [
-            ("func/fs_runtime_start", &[][..], &mut [][..]),
-            (
-                "func/fs_tier0_script_record",
-                &[Val::I32(record.root)][..],
-                &mut [Val::null_any_ref()][..],
-            ),
-            ("func/fs_promise_drain", &[][..], &mut [][..]),
-        ] {
-            instance
-                .get_func(&mut store, name)
-                .context(name)?
-                .call(&mut store, args, results)
-                .map_err(|cause| bridge::initialization_error(&mut store, instance, cause))?;
-        }
-        crate::embedding::clear_kept_objects(&mut store).map_err(error)?;
-        let bridge = Bridge::new(&mut store, instance)?;
-        Ok(Sandbox {
-            shared: shared.clone(),
-            fuel: limits.fuel,
-            ticks,
-            instance: Some(Live {
-                store,
-                bridge,
-                _permit: permit,
-            }),
-            input: Input::new(limits.message_units),
+        let host = Host::new(&limits, record.source.clone(), record.identity);
+        start(&shared.core, &limits, host, |store| {
+            let instance = shared
+                .interpreter
+                .instantiate(&mut *store)
+                .map_err(|cause| setup_error(store, cause))?;
+            record.install(&mut *store, instance)?;
+            set_limits(store, instance, &limits)?;
+            for (name, args, results) in [
+                ("func/fs_runtime_start", &[][..], &mut [][..]),
+                (
+                    "func/fs_tier0_script_record",
+                    &[Val::I32(record.root)][..],
+                    &mut [Val::null_any_ref()][..],
+                ),
+                ("func/fs_promise_drain", &[][..], &mut [][..]),
+            ] {
+                instance
+                    .get_func(&mut *store, name)
+                    .context(name)?
+                    .call(&mut *store, args, results)
+                    .map_err(|cause| bridge::initialization_error(&mut *store, instance, cause))?;
+            }
+            Ok(instance)
         })
     }
 }
 
+pub(super) fn set_limits(
+    store: &mut Store<Host>,
+    instance: wasmtime::Instance,
+    limits: &ExecutionLimits,
+) -> Result<()> {
+    ensure!(
+        crate::set_max_call_depth(&mut *store, &instance, limits.call_depth).map_err(error)?
+            && crate::set_microtask_budget(&mut *store, &instance, limits.microtasks)
+                .map_err(error)?,
+        "missing runtime limits"
+    );
+    Ok(())
+}
+
+pub(super) fn start(
+    shared: &Arc<Core>,
+    limits: &ExecutionLimits,
+    host: Host,
+    initialize: impl FnOnce(&mut Store<Host>) -> Result<wasmtime::Instance>,
+) -> Result<Sandbox> {
+    limits.validate()?;
+    let ticks = ticks(limits.timeout)?;
+    let permit = shared.sandboxes.take()?;
+    let _turn = shared.turns.take()?;
+    let mut store = Store::new(&shared.engine, host);
+    store.limiter(|host| &mut host.budget);
+    crate::configure_gc_heap_policy(
+        &mut store,
+        crate::GcHeapPolicy {
+            max_capacity_bytes: Some(limits.gc_heap_bytes),
+            ..Default::default()
+        },
+    )
+    .map_err(|cause| setup_error(&store, cause))?;
+    let _clock = shared.clock.enter();
+    store.set_fuel(limits.fuel).map_err(error)?;
+    store.set_epoch_deadline(ticks);
+    store.data_mut().begin_turn();
+    let instance = initialize(&mut store)?;
+    crate::embedding::clear_kept_objects(&mut store).map_err(error)?;
+    let bridge = Bridge::new(&mut store, instance)?;
+    Ok(Sandbox {
+        shared: shared.clone(),
+        fuel: limits.fuel,
+        ticks,
+        instance: Some(Live {
+            store,
+            bridge,
+            _permit: permit,
+        }),
+        input: Input::new(limits.message_units),
+    })
+}
 // Match serde_json's default maximum of 127 nested containers. Delimiters
 // appear only at the formatter boundary, never inside quoted text.
 struct Depth(u8);
@@ -381,7 +436,7 @@ struct Live {
 
 /// One plugin's private state. A trap drops the entire execution store.
 pub struct Sandbox {
-    shared: Arc<Shared>,
+    shared: Arc<Core>,
     ticks: u64,
     fuel: u64,
     instance: Option<Live>,
@@ -443,8 +498,7 @@ impl Sandbox {
             text.len() <= max || text.encode_utf16().count() <= max,
             LimitError::Message
         );
-        store.data_mut().budget.begin_turn();
-        store.data_mut().output.clear();
+        store.data_mut().begin_turn();
         store
             .data_mut()
             .budget

@@ -7,8 +7,10 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::sync::Arc;
 use wasmtime::{AnyRef, Caller, Engine, ExternRef, Linker, Memory, Result, Rooted};
 
-pub(super) struct Host {
-    pub(super) budget: Budget,
+pub(in crate::sandbox) struct Host {
+    pub(in crate::sandbox) program_slot: Option<Arc<super::Permit>>,
+    pub(in crate::sandbox) dynamic: Option<Box<crate::sandbox::published::Dynamic>>,
+    pub(in crate::sandbox) budget: Budget,
     pub(super) output: Vec<u8>,
     pub(super) message_units: usize,
     console_bytes: usize,
@@ -26,8 +28,14 @@ enum SourceUnits {
 }
 
 impl Host {
-    pub(super) fn new(limits: &ExecutionLimits, source: Arc<str>, identity: u64) -> Self {
+    pub(in crate::sandbox) fn new(
+        limits: &ExecutionLimits,
+        source: Arc<str>,
+        identity: u64,
+    ) -> Self {
         Self {
+            program_slot: None,
+            dynamic: None,
             budget: Budget::new(limits),
             output: Vec::new(),
             message_units: limits.message_units,
@@ -38,6 +46,14 @@ impl Host {
             random: None,
             weak: None,
             weak_limit: limits.weak_records,
+        }
+    }
+
+    pub(super) fn begin_turn(&mut self) {
+        self.budget.begin_turn();
+        self.output.clear();
+        if let Some(dynamic) = &mut self.dynamic {
+            dynamic.begin_turn();
         }
     }
 
@@ -67,7 +83,21 @@ impl Host {
         let Some(end) = start.checked_add(out.len() / 2) else {
             return Ok(false);
         };
-        if identity != self.identity || end > length || length > self.source.len() {
+        if identity != self.identity {
+            let Some(units) = self
+                .dynamic
+                .as_ref()
+                .and_then(|d| d.source(identity, length))
+                .and_then(|u| u.get(start..end))
+            else {
+                return Ok(false);
+            };
+            for (pair, unit) in out.chunks_exact_mut(2).zip(units) {
+                pair.copy_from_slice(&unit.to_le_bytes());
+            }
+            return Ok(true);
+        }
+        if end > length || length > self.source.len() {
             return Ok(false);
         }
         if self.units.is_none() {
@@ -294,7 +324,7 @@ fn link_weak(linker: &mut Linker<Host>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn linker(engine: &Engine) -> anyhow::Result<Linker<Host>> {
+pub(in crate::sandbox) fn linker(engine: &Engine) -> anyhow::Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
     install(&mut linker).map_err(super::error)?;
     Ok(linker)
@@ -371,7 +401,19 @@ fn install(linker: &mut Linker<Host>) -> Result<()> {
         };
     }
     deny!("wasi_snapshot_preview1", "proc_exit", (i32) -> ());
-    deny!("wasi:io/poll@0.2.1", "poll", (i32, i32, i32) -> ());
+    // The script entry point probes the empty task queue after draining
+    // microtasks. No timer, handle or blocking poll is available.
+    linker.func_wrap(
+        "wasi:io/poll@0.2.1",
+        "poll",
+        |mut caller: Caller<'_, Host>, _: i32, count: i32, _: i32| -> Result<()> {
+            wasmtime::ensure!(
+                caller.data().budget.published && count == 0,
+                "poll unsupported"
+            );
+            caller.data_mut().budget.charge(1)
+        },
+    )?;
     deny!("wasi:clocks/monotonic-clock@0.2.1", "subscribe-duration", (i64) -> i32);
     deny!("offscript:js", "local_zone_push", (f64) -> f64);
     deny!("offscript:js", "local_zone_select", () -> f64);

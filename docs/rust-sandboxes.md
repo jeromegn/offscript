@@ -3,9 +3,15 @@
 This experimental API is available from the source revision containing this guide.
 Offscript v0.1.1 has the [lower-level embedding API](https://offscript.run/docs/hosts/).
 
-Use the [metered compiler and interpreter](#meter-compilation-and-execution)
-for a smaller host surface and separate compilation budgets. The native SDK
-below compiles scripts outside the execution budget.
+Choose where compilation happens.
+
+| API | Application | Dynamic JavaScript |
+| --- | --- | --- |
+| [Published](#publish-once-and-run-in-private-stores) | Compile ahead of time in a trusted build service | Optional metered interpreter |
+| [Restricted](#meter-compilation-and-execution) | Check, compile and interpret inside metered Wasm stores | Disabled |
+| [Native](#limits-for-the-native-sdk) | Compile directly in a trusted host | Optional native compilation |
+
+The published and restricted APIs require the `sandbox-tier0` Cargo feature.
 
 A host can compile a script once and give each user a fresh copy of its globals.
 The host decides which JSON data crosses the boundary. This example normalizes
@@ -92,6 +98,98 @@ compiler memory, stacks and host allocations count toward process memory
 separately. Bound how many programs and stores your application retains.
 Read the [security model](security.md) before exposing an embedding service.
 
+## Publish once and run in private stores
+
+Use this path when app authors submit JavaScript or TypeScript ahead of time.
+Your build service compiles the application to native code through Wasm GC.
+Each server loads that code once and shares it across private instances.
+There is no application warmup or tier promotion. The fixed runtime still
+builds once at host startup.
+
+```rust
+use offscript::sandbox::published::{PublicationKey, Runtime};
+use serde_json::json;
+
+fn main() -> anyhow::Result<()> {
+    offscript::with_guest_stack(|| {
+        let runtime = Runtime::new()?;
+        let key = PublicationKey::generate()?;
+
+        // Build service
+        let package = runtime.publish(
+            "function price(row) { const cost = row.cost; return eval(row.rule); }",
+            &key,
+        )?;
+
+        // Serving process
+        let program = runtime.load(&package, &key)?;
+        let mut cart = program.sandbox().allow_eval(true).build()?;
+        let row = json!({"cost": 30, "rule": "cost + 12"});
+        assert_eq!(cart.call("price", &row)?, 42);
+        Ok(())
+    })
+}
+```
+
+Run the [complete example](../examples/published_sandbox.rs) with
+`cargo run --release --features sandbox-tier0 --example published_sandbox`.
+Use `publish_typescript` for checked TypeScript. Both paths take a single
+classic script. The usual synchronous JSON bridge and
+[execution limits](#execution-limits) apply from initialization onward.
+
+### Protect the publication boundary
+
+- Accept source from authors. Run checking and native compilation under
+  external CPU and memory limits. Only platform-controlled code may
+  authenticate the result. Native compilation runs outside the Wasm budgets.
+- `generate()` makes a process-local key for this example. Separate services
+  must restore the same dedicated 32-byte random secret from a trusted key
+  store using `unsafe PublicationKey::from_trusted_bytes`. Anyone holding that
+  key can authorize arbitrary native code. Never let app authors provide it.
+- Bound downloads by `PublicationKey::MAX_ARTIFACT_BYTES`. Packages include
+  plaintext JavaScript for source reflection. Store an authorized digest per
+  app revision separately to prevent substitution or rollback. A valid
+  authenticator alone admits any package published with that key.
+- `load` verifies the HMAC, build, runtime and engine compatibility before
+  deserializing native code. Rebuild on incompatibility. Use the same
+  Offscript build and compatible CPU settings on both sides. A live sandbox
+  holds its program slot even after the last `Program` handle drops.
+
+### Dynamic evaluation
+
+Evaluation is disabled by default. With `allow_eval(true)`, direct `eval`
+can read and update local variables. Indirect `eval` and `new Function` use
+the sandbox's own global scope. Only grant the option to apps that should
+be able to execute data as code. It grants no file, network, module loader
+or guest WebAssembly compiler access.
+
+Call `runtime.prepare_eval()?` at startup to prewarm the built-in Wasm
+frontend. Otherwise the first enabled builder prepares it. Each new
+expression gets a fresh metered compiler store. The resulting Tier 0
+bytecode runs in the caller's store. Repeated source in the same context
+can reuse the linked bytecode with fresh bindings. Generated code stays
+interpreted. Unsupported constructs fail without native fallback, including
+contextual `super()` and class private names that the interpreter cannot
+resolve. Source strings must also convert to UTF-8. A lone UTF-16 surrogate
+in the source is rejected. An ordinary syntax error can be caught in JavaScript.
+
+Use `eval_limits(EvalLimits { ... })` on the sandbox builder. These defaults
+apply in addition to the surrounding turn's deadline and host-work budget.
+
+| Budget | Default |
+| --- | --- |
+| Compiler invocations | 16 per turn, 256 over the store lifetime, including failed attempts |
+| Cumulative compiler output and retained UTF-16 source | 4 MiB per store |
+| Source and compiler output | 64 KiB input and 1 MiB output per invocation |
+| Compiler resources | 128 MiB linear memory, 1 billion fuel, 4 MiB host work per invocation |
+| Deadline | Earlier of the remaining turn deadline and the compiler's 10 s limit |
+
+Linked bytecode and source needed for function reflection live until the store is dropped.
+A compiler trap or hard budget error retires the affected instance. Capacity
+limits apply independently to each runtime. Each active compiler uses its
+own memory in addition to the executing sandbox's memory. Account separately
+for native modules, runtime startup, Wasmtime, stacks and host allocations.
+
 ## Meter compilation and execution
 
 Enable the `sandbox-tier0` Cargo feature and import
@@ -160,7 +258,7 @@ to the corresponding `_with_limits` method to override them per submission.
 | Field | Default | What counts |
 | --- | --- | --- |
 | `source_bytes` | 256 KiB | UTF-8 input, checked before copying |
-| `memory_bytes` | 256 MiB | Compiler linear memory including initial pages. The embedded module starts at 29.75 MiB and can grow to 512 MiB |
+| `memory_bytes` | 256 MiB | Compiler linear memory including initial pages. The embedded module starts at about 30 MiB and can grow to 512 MiB |
 | `fuel` | 20 billion | Wasmtime fuel for the whole frontend, including type checking |
 | `timeout` | 10 s | Compiler store deadline |
 | `bytecode_bytes` | 4 MiB | Entire emitted record including header, names and JavaScript source |
@@ -219,6 +317,8 @@ cargo run --release --example sandbox_corpus -- --default-limits
 cargo run --release --example sandbox_corpus
 cargo run --release --example sandbox_corpus -- --allow-eval
 cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --tier0
+cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published --allow-eval --default-limits
+cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published --allow-eval eval
 ```
 
 The [fanout example](../examples/sandbox_fanout.rs) verifies balances across
@@ -231,6 +331,12 @@ limit to 512 KiB to accommodate stress tests. Combine either configuration
 with `--allow-eval` or pass filename fragments to select a subset. It exits nonzero
 on differences, including scripts expecting capabilities omitted by this host.
 The opt-in run uses only the repository's trusted fixtures.
+
+The `--published` run publishes and authenticates each fixture before running it.
+Without `--default-limits` it also raises fuel to one billion, host work to
+32 MiB, the memory limits to 128 MiB per memory and 256 MiB total, and
+dynamic compilation limits to 512 invocations and 16 MiB of cumulative data.
+Use these larger budgets only for trusted stress tests.
 
 The `--tier0` run always uses restricted defaults and rejects `--allow-eval`.
 Its failures include APIs outside the restricted surface, resource limits

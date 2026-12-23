@@ -543,7 +543,17 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data=T>, runtime: wasmtime::Instance,
     memory: wasmtime::Memory, data_start: u32, tier0: &crate::tier0::linked::Data, base: u32,
 ) -> Result<()> {
-    let count = base.checked_add(tier0.count).context("tier0 directory overflow")?;
+    let source = data_start.checked_add(tier0.directory).context("tier0 directory offset overflow")?;
+    register_tier0_directory(store, runtime, memory, source, tier0.count, base)
+}
+
+/// Append an already namespace-bound directory to the interpreter. Only the
+/// linked unit path has a Wasm module and its relocation metadata.
+pub(super) fn register_tier0_directory<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, runtime: wasmtime::Instance,
+    memory: wasmtime::Memory, source: u32, entries: u32, base: u32,
+) -> Result<()> {
+    let count = base.checked_add(entries).context("tier0 directory overflow")?;
     let old_count = global_i32(store, runtime, RuntimeGlobal::Tier0Count)? as u32;
     let mut directory = global_i32(store, runtime, RuntimeGlobal::Tier0Directory)? as u32;
     let capacity = store.as_context().data().offscript().dynamic.as_ref().unwrap().tier0_capacity;
@@ -571,9 +581,9 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     ensure!(base >= old_count, "overlapping tier0 namespace");
     let data = memory.data_mut(&mut *store);
     data[directory as usize + old_count as usize * 4..directory as usize + base as usize * 4].fill(0);
-    let source = data_start as usize + tier0.directory as usize;
+    let source = source as usize;
     let destination = directory as usize + base as usize * 4;
-    data.copy_within(source..source + tier0.count as usize * 4, destination);
+    data.copy_within(source..source + entries as usize * 4, destination);
     runtime.get_cached_global(&mut *store, export_key!("global/fs_tier0_count")).context("tier0 count")?
         .set(&mut *store, wasmtime::Val::I32(count as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     Ok(())

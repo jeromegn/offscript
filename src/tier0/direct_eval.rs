@@ -41,6 +41,7 @@ const CALLS: &[&str] = &[
     "$fs_tier0_class_field_run",
     "$fs_define_class_method_named",
     "$fs_define_class_accessor_named",
+    "$fs_annexb_call_assignment_error",
 ];
 
 /// Class definitions the interpreter compiled (OFFSCRIPT_TIER_STATS):

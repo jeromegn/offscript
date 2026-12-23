@@ -10,6 +10,8 @@
 //! same store and returns its entry, which the runtime calls.
 pub(crate) mod lazy_script;
 pub(crate) mod lazy_diagnostic;
+#[cfg(all(feature = "sandbox-tier0", not(target_arch = "wasm32")))]
+pub(crate) mod sandbox;
 mod background;
 mod regions;
 pub use background::*;
@@ -2560,6 +2562,40 @@ fn set_global_i32<T: crate::embedding::Host>(
         .map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
+/// Caller context shared by the native and metered interpreter compilers.
+fn dynamic_request(
+    kind: DynamicKind,
+    flags: i32,
+    parameters: String,
+    body: String,
+    names: std::sync::Arc<Vec<(u32, Vec<u8>)>>,
+    names_key: (u64, u64),
+    table_length: usize,
+) -> DynamicRequest {
+    DynamicRequest {
+        kind,
+        strict_caller: flags & 1 != 0,
+        in_function: flags & 2 != 0,
+        in_parameters: flags & 4 != 0,
+        in_derived_constructor: flags & 8 != 0,
+        in_field_initializer: flags & 16 != 0,
+        has_new_target: flags & 32 != 0,
+        in_method: flags & 64 != 0,
+        in_class: flags & 128 != 0,
+        in_with: flags & 256 != 0,
+        in_parameter_expressions: flags & 512 != 0,
+        parameters,
+        body,
+        names,
+        names_key,
+        data_start: 0,
+        names_start: None,
+        table_length,
+        param_feedback: Default::default(),
+        script_call_feedback: Default::default(),
+    }
+}
+
 fn compile<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>,
     kind: i32,
@@ -2867,28 +2903,7 @@ fn compile<T: crate::embedding::Host>(
     // its source's UTF-8 bytes for the YouTube inline scripts, and pages it
     // leaves untouched cost no memory. A unit that does not fit is compiled
     // again for a larger region.
-    let mut request = DynamicRequest {
-            kind,
-            strict_caller: flags & 1 != 0,
-            in_function: flags & 2 != 0,
-            in_parameters: flags & 4 != 0,
-            in_derived_constructor: flags & 8 != 0,
-            in_field_initializer: flags & 16 != 0,
-            has_new_target: flags & 32 != 0,
-            in_method: flags & 64 != 0,
-            in_class: flags & 128 != 0,
-            in_with: flags & 256 != 0,
-            in_parameter_expressions: flags & 512 != 0,
-            parameters,
-            body,
-            names,
-            names_key,
-            data_start: 0,
-            names_start: None,
-            table_length,
-            param_feedback: Default::default(),
-            script_call_feedback: Default::default(),
-        };
+    let mut request = dynamic_request(kind, flags, parameters, body, names, names_key, table_length);
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().offscript().dynamic.as_ref().unwrap().tiered {
         let eval_threshold = caller.data().offscript().dynamic.as_ref().unwrap().eval_threshold;
         Some(match eval_threshold {

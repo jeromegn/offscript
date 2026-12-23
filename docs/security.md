@@ -5,6 +5,15 @@ lets the host set permissions, CPU and memory budgets, and cache policy.
 See [Node.js APIs](node-compat.md), [Web APIs](web-platform.md) and
 [HTTP startup](http-runtime.md#startup-and-promotion).
 
+The experimental [published Rust SDK](rust-sandboxes.md#publish-once-and-run-in-private-stores)
+accepts native packages authenticated by a trusted build service. Keep
+publication keys private and dedicated to this protocol. A compromised key
+gives an attacker native code execution on every host that trusts it. Pin
+the intended package digest per app revision in trusted deployment metadata.
+Limit untrusted source compilation externally at publication time. The
+optional execution-time eval compiler runs inside metered Wasm, emits
+interpreter data only and shares no linked code across stores.
+
 The experimental [restricted Rust SDK](rust-sandboxes.md#meter-compilation-and-execution)
 runs the JavaScript and TypeScript frontend in Wasm and uses a separate
 Wasm interpreter for execution. Its two explicit import lists are in the

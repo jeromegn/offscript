@@ -83,6 +83,7 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "io-util"], optional = true }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream", "http2"], optional = true }
+hmac = { version = "0.12.1", optional = true }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"], optional = true }
 brotli = { version = "9.1.1", default-features = false, features = ["std"], optional = true }
 libsqlite3-sys = { version = "0.39.1", optional = true, features = ["bundled", "column_metadata"] }
@@ -118,7 +119,7 @@ wasmprinter = "=0.261.0"
 
 [features]
 # Embed the fixed, metered compiler and interpreter for the restricted SDK.
-sandbox-tier0 = ["dep:flate2"]
+sandbox-tier0 = ["dep:flate2", "dep:hmac"]
 # Public JSPI uses privately compiled guest continuations on first use.
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
@@ -266,4 +267,8 @@ required-features = ["wasm-owned-continuations"]
 
 [[example]]
 name = "restricted_sandbox"
+required-features = ["sandbox-tier0"]
+
+[[example]]
+name = "published_sandbox"
 required-features = ["sandbox-tier0"]

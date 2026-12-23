@@ -4,6 +4,7 @@
 use super::*;
 use crate::tier0::direct;
 mod bridge;
+mod evaluation;
 mod project;
 
 /// A sorted index into one buffer, instead of a separate allocation for every
@@ -115,13 +116,21 @@ fn build_interpreter(
             Ok(())
         },
     )?;
+    Ok(crate::script_sources::custom_section(
+        runtime.wasm,
+        "offscript.tier0.names",
+        &encode_names(start, state.names)?,
+    ))
+}
+
+pub(super) fn encode_names(start: u32, mut names: Vec<(usize, Vec<u8>)>) -> Result<Vec<u8>> {
     // Match the runtime lookup's last-wins policy for duplicate strings.
-    state.names.reverse();
-    state.names.sort_by(|a, b| a.1.cmp(&b.1));
-    state.names.dedup_by(|a, b| a.1 == b.1);
-    let mut entries = Vec::with_capacity(state.names.len());
+    names.reverse();
+    names.sort_by(|a, b| a.1.cmp(&b.1));
+    names.dedup_by(|a, b| a.1 == b.1);
+    let mut entries = Vec::with_capacity(names.len());
     let mut bytes = Vec::new();
-    for (address, name) in state.names {
+    for (address, name) in names {
         let lo = bytes.len().try_into()?;
         bytes.extend_from_slice(&name);
         entries.push((lo, bytes.len().try_into()?, address.try_into()?));
@@ -131,11 +140,7 @@ fn build_interpreter(
         entries,
         bytes,
     };
-    Ok(crate::script_sources::custom_section(
-        runtime.wasm,
-        "offscript.tier0.names",
-        &postcard::to_allocvec(&names)?,
-    ))
+    Ok(postcard::to_allocvec(&names)?)
 }
 
 /// Stdin consists of the interpreter's trusted name section followed by the
@@ -170,6 +175,9 @@ pub fn prepare_sandbox(
 ) -> Result<()> {
     let (names, payload) = postcard::take_from_bytes::<Names>(input)?;
     let (language, source) = payload.split_first().context("missing script language")?;
+    if *language == 2 {
+        return evaluation::emit(names, source, out);
+    }
     let source = std::str::from_utf8(source)?;
     let mut js = match language {
         0 => source.to_owned(),

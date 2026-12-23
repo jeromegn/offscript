@@ -4,6 +4,8 @@
 //! this host deliberately omits. It does not replace the JS regression suite.
 use anyhow::{Context, Result, ensure};
 use offscript::sandbox::Runtime;
+#[cfg(feature = "sandbox-tier0")]
+use offscript::sandbox::published;
 use std::{
     fs,
     path::Path,
@@ -14,6 +16,8 @@ enum Host {
     Native(Runtime),
     #[cfg(feature = "sandbox-tier0")]
     Tier0(offscript::sandbox::restricted::Runtime),
+    #[cfg(feature = "sandbox-tier0")]
+    Published(published::Runtime, published::PublicationKey),
 }
 
 fn check(host: &Host, path: &Path, eval: bool, default_limits: bool) -> Result<bool> {
@@ -27,6 +31,36 @@ fn check(host: &Host, path: &Path, eval: bool, default_limits: bool) -> Result<b
                     .console_limit(512 << 10)
                     .timeout(Duration::from_secs(10))
                     .gc_heap_limit(128 << 20);
+            }
+            let sandbox = builder.build().context("initialize")?;
+            compare(path, sandbox.output())
+        }
+        #[cfg(feature = "sandbox-tier0")]
+        Host::Published(runtime, key) => {
+            let bytes = runtime.publish(&source, key).context("publish")?;
+            let program = runtime.load(&bytes, key).context("load")?;
+            drop(bytes);
+            let mut builder = program.sandbox().allow_eval(eval);
+            if !default_limits {
+                // Stress fixtures intentionally generate hundreds of distinct
+                // sources. Keep finite limits even in the larger profile.
+                builder = builder
+                    .limits(published::ExecutionLimits {
+                        console_bytes: 512 << 10,
+                        timeout: Duration::from_secs(10),
+                        gc_heap_bytes: 128 << 20,
+                        memory_bytes: 128 << 20,
+                        total_memory_bytes: 256 << 20,
+                        host_bytes: 32 << 20,
+                        fuel: 1_000_000_000,
+                        ..Default::default()
+                    })
+                    .eval_limits(published::EvalLimits {
+                        per_turn: 512,
+                        per_sandbox: 512,
+                        total_bytes: 16 << 20,
+                        ..Default::default()
+                    });
             }
             let sandbox = builder.build().context("initialize")?;
             compare(path, sandbox.output())
@@ -66,13 +100,15 @@ fn main() -> Result<()> {
         let mut filters = Vec::new();
         let mut eval = false;
         #[cfg(feature = "sandbox-tier0")]
-        let mut tier0 = false;
+        let (mut tier0, mut published) = (false, false);
         let mut default_limits = false;
         for arg in std::env::args().skip(1) {
             match arg.as_str() {
                 "--allow-eval" => eval = true,
                 #[cfg(feature = "sandbox-tier0")]
                 "--tier0" => tier0 = true,
+                #[cfg(feature = "sandbox-tier0")]
+                "--published" => published = true,
                 "--default-limits" => default_limits = true,
                 option if option.starts_with('-') => anyhow::bail!("unknown option {option}"),
                 _ => filters.push(arg),
@@ -91,7 +127,14 @@ fn main() -> Result<()> {
         ensure!(!scripts.is_empty(), "no matching scripts");
         scripts.sort();
         #[cfg(feature = "sandbox-tier0")]
-        let runtime = if tier0 {
+        let runtime = if published {
+            ensure!(!tier0, "choose one sandbox mode");
+            let runtime = published::Runtime::new()?;
+            if eval {
+                runtime.prepare_eval()?;
+            }
+            Host::Published(runtime, published::PublicationKey::generate()?)
+        } else if tier0 {
             ensure!(!eval, "the restricted SDK never enables eval");
             Host::Tier0(offscript::sandbox::restricted::Runtime::new()?)
         } else {

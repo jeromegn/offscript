@@ -1574,6 +1574,19 @@ impl Direct {
         let index = GLOBALS.iter().position(|candidate| *candidate == name).expect("direct recipe ABI global");
         self.word(STORE_GLOBAL, index as u32);
     }
+    /// Eval receives new.target as a value. Tier 0 expects constructor
+    /// metadata in slot three, or the original null for an ordinary call.
+    pub fn eval_metadata(&mut self) {
+        self.global("$fs_tier0_eval_new_target");
+        self.code.push(TEST + TYPES.iter().position(|ty| *ty == "$Function").unwrap() as u8);
+        let branch = self.code.len();
+        self.word(7, 0);
+        self.global("$fs_tier0_eval_new_target");
+        self.call("$fs_create_constructor_metadata");
+        self.set(3);
+        let end = self.code.len() as u32;
+        self.code[branch + 1..branch + 5].copy_from_slice(&end.to_le_bytes());
+    }
     pub fn finish(mut self, module: &mut WatModule) -> Result<u32> {
         self.code.push(0);
         let at = (module.data_offset + 3) & !3;
