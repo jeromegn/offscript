@@ -1,12 +1,11 @@
 # Benchmarks
 
-We measured Offscript `a67390f01` on December 20, 2026 and used the v0.1.0
-release for the [Wasm engine comparison](#javascript-engines-in-webassembly)
-on December 22. All benchmarks ran in user space on a Ryzen 9 7950X
-running Linux x86-64. The CLI was a
-static musl build with embedded runtimes. The memory test used a Rust
-host built from the same source. The [samples and commands](../bench/results/a67390f01/)
-include build details, individual scores and exclusions.
+All benchmarks ran in user space on a Ryzen 9 7950X running Linux x86-64.
+The [December 20, 2026 recordings](../bench/results/a67390f01/) used Offscript
+`a67390f01`. On December 22 we used a [build with compact runners](../bench/results/2026-12-22/)
+for standalone HTTP and executable size, and the v0.1.0 release for the
+[Wasm engine comparison](#javascript-engines-in-webassembly). The CLIs were
+static musl builds with embedded runtimes.
 
 [Run the benchmarks](../bench/README.md) or recompute these tables from the
 saved samples with `python3 bench/report.py`.
@@ -67,17 +66,19 @@ before and after each timed run.
 
 | Server | Plaintext req/s | Plaintext p99 | Plaintext peak RSS | JSON req/s | JSON p99 | JSON peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Offscript | 369,152 | 1.29 ms | 43.0 MiB | 235,423 | 0.87 ms | 43.1 MiB |
-| Node.js 26.13.0 | 396,395 | 0.72 ms | 402.2 MiB | 306,692 | 0.95 ms | 412.9 MiB |
-| Bun 1.3.13 | 406,279 | 1.09 ms | 91.0 MiB | 340,035 | 3.05 ms | 101.2 MiB |
-| Deno 2.9.8 | 428,491 | 0.65 ms | 77.3 MiB | 218,281 | 1.81 ms | 363.8 MiB |
+| Offscript | 415,440 | 0.59 ms | 27.5 MiB | 248,367 | 0.79 ms | 27.8 MiB |
+| Node.js 26.13.0 | 410,658 | 0.69 ms | 454.5 MiB | 309,946 | 1.00 ms | 450.3 MiB |
+| Bun 1.3.13 | 412,395 | 0.88 ms | 104.2 MiB | 341,346 | 2.85 ms | 118.0 MiB |
+| Deno 2.9.8 | 435,832 | 0.64 ms | 88.1 MiB | 217,307 | 1.86 ms | 370.9 MiB |
 
-Offscript compiled [the handler](../examples/http/app.js) to a standalone
-executable with `compile --runtime http`. Bun and Deno ran that handler
+Offscript compiled [the handler](../examples/http/app.js) to a 19.4 MiB
+executable with `compile --runtime http`. The CLI selected the compact runner.
+Bun and Deno ran that handler
 through their Fetch APIs. Node ran an equivalent `node:http` server with
 cluster workers. We launched a fresh server per route, warmed it for
 two seconds and timed five seconds. Peak RSS sums the process high-water
-marks for the server and its children. [Standalone samples](../bench/results/a67390f01/standalone.json)
+marks for the server and its children. The plaintext ranges for Offscript,
+Node.js and Bun overlap across the [three rounds](../bench/results/2026-12-22/standalone.json).
 
 ## Hono HTTP
 
@@ -100,6 +101,26 @@ Each sample sums the three load generators’ rates and reports the
 highest of their p99 latencies. The generator checks the status of every
 response. The harness also checks response bodies before and after load.
 [Hono samples](../bench/results/a67390f01/ssr.json) are stored alongside their SSR launches.
+
+## Executable size
+
+We compiled each program twice with the same Linux x86-64 CLI. The default
+build selected a compact runner, which loads the native code directly.
+Adding `--full-runner` includes a compiler that can recompile the bundled
+Wasm at startup. Both builds kept their symbol tables.
+
+| Program | Default (compact) | Full runner | Reduction |
+| --- | ---: | ---: | ---: |
+| TypeScript greeting | 6.6 MiB | 140.5 MiB | 95% |
+| Plaintext and JSON server | 19.4 MiB | 141.6 MiB | 86% |
+| Hono and Preact catalog | 23.8 MiB | 146.1 MiB | 84% |
+
+Each value measures the complete executable on disk. We checked the
+greeting and both servers’ responses under each runner. The compiler
+chooses the full runner for programs requiring Node.js compatibility or
+imported Wasm libraries. See [runner selection](standalone-targets.md#choose-a-runner),
+[exact byte counts](../bench/results/2026-12-22/sizes.json) and
+[reproduction steps](../bench/ssr/README.md#executable-size).
 
 ## JavaScript performance
 

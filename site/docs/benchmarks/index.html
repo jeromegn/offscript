@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Reproduce the benchmarks — Offscript</title>
-<meta name="description" content="The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and sandbox memory. Start from a checkout with an installed CLI and check bench/README.md.">
+<meta name="description" content="The benchmark index lists each suite, its recorded samples and how to run it. Start from the repository root with an installed CLI.">
 <link rel="canonical" href="https://offscript.run/docs/benchmarks/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../base.css?v=fdae787f6ef9">
@@ -84,7 +84,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
       <h1>Reproduce the benchmarks</h1>
     </header>
     <div class="body">
-<p>The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and sandbox memory. Start from a checkout with an <a href="../install/">installed CLI</a> and check <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a>.</p>
+<p>The <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md">benchmark index</a> lists each suite, its recorded samples and how to run it. Start from the repository root with an <a href="../install/">installed CLI</a>.</p>
 
 <h2 id="verifying-published-samples">Verifying published samples<a class="hash" href="#verifying-published-samples" aria-label="Link to Verifying published samples">#</a></h2>
 
@@ -108,6 +108,14 @@ python3 bench/ssr/serve.py --cli "$CLI" --generator target/release/http-bench --
 python3 bench/report.py target/ssr.jsonl</code></pre>
 
 <p>The SSR runner rotates <a href="../tiering/">default tiering</a>, <a href="../linking/"><code>--link whole</code></a>, and precompiled Wasm over three rounds with an empty <a href="../cache/">cache</a> per launch, plus a warm-cache restart for default tiering. First-response latency includes launch compilation. The first 250 ms rate separates empty-cache warmup from warm-cache restarts. Adjust <code>--server-cpus</code> and <code>--client-cpus</code> on smaller hosts so workers and generators stay on separate cores.</p>
+
+<h2 id="measuring-standalone-apps">Measuring standalone apps<a class="hash" href="#measuring-standalone-apps" aria-label="Link to Measuring standalone apps">#</a></h2>
+
+<p>With the setup above, run the plaintext and JSON tests on a <a href="../compile/">standalone executable</a>. The size test also needs <code>readelf</code> and both compact runners beside the CLI. It checks the output of each app with the default runner and <code>--full-runner</code>.</p>
+
+<pre data-label="Shell"><code>python3 bench/ssr/serve.py --cli "$CLI" --generator target/release/http-bench --standalone &gt; target/standalone.jsonl
+python3 bench/ssr/sizes.py --cli "$CLI" &gt; target/sizes.json
+python3 bench/report.py target/standalone.jsonl target/sizes.json</code></pre>
 
 <h2 id="interpreting-results-and-deeper-suites">Interpreting results and deeper suites<a class="hash" href="#interpreting-results-and-deeper-suites" aria-label="Link to Interpreting results and deeper suites">#</a></h2>
 
@@ -152,7 +160,7 @@ python3 bench/report.py target/ssr.jsonl</code></pre>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>
-    <a href="#verifying-published-samples">Verifying published samples</a><a href="#running-the-ssr-and-http-suites">Running the SSR and HTTP suites</a><a href="#interpreting-results-and-deeper-suites">Interpreting results and deeper suites</a>
+    <a href="#verifying-published-samples">Verifying published samples</a><a href="#running-the-ssr-and-http-suites">Running the SSR and HTTP suites</a><a href="#measuring-standalone-apps">Measuring standalone apps</a><a href="#interpreting-results-and-deeper-suites">Interpreting results and deeper suites</a>
   </nav>
 </div>
 </main>

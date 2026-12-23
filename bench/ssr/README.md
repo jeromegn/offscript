@@ -1,4 +1,4 @@
-# HTTP benchmarks
+# HTTP and executable benchmarks
 
 Run from the repository root after [setting up the CLI](../README.md#setup).
 Linux supplies `taskset` and `/proc`. Use an HTTP-enabled CLI, npm and Python 3.
@@ -54,6 +54,10 @@ caches separately. Restarts are excluded from steady rates.
 
 ## Standalone HTTP
 
+For the December 22 results, use a [build with compact runners](../build.md#compact-runners).
+Keep the runners next to the CLI and check for `compact runner` in the
+compiler output. A CLI installed alone uses the full runner.
+
 ```sh
 python3 bench/ssr/serve.py --cli "$CLI" --peers --standalone > target/standalone.jsonl
 python3 bench/report.py target/standalone.jsonl
@@ -68,7 +72,31 @@ This run needs no npm packages.
 a count. Each route gets a fresh server, two seconds of warmup and five
 seconds of measurement. Report the median of three launches for each
 metric. Peak RSS sums Linux `VmHWM` across the server and its live children.
-[Recorded samples](../results/a67390f01/standalone.json)
+[Recorded samples](../results/2026-12-22/standalone.json)
+
+## Executable size
+
+Use the same CLI as the standalone HTTP test, Python 3.11+, Linux with
+`readelf` from binutils and an executable temporary directory. Only the
+catalog needs npm packages. No load generator or peer runtimes are required.
+
+```sh
+npm --prefix bench/ssr ci --ignore-scripts
+python3 bench/ssr/sizes.py --cli "$CLI" > target/sizes.json
+python3 bench/report.py target/sizes.json
+```
+
+[The script](sizes.py) builds the homepage TypeScript greeting, the
+[framework-free handler](../../examples/http/app.js) and the
+[Hono and Preact catalog](app.mjs). It runs `offscript compile` with
+`--runtime http` for the servers, then repeats each build with
+`--full-runner`. It checks the runner selected, the ELF symbol table,
+the greeting and the exact HTTP fixtures for both builds.
+
+The [recording](../results/2026-12-22/sizes.json) stores the file length
+in bytes, including the runner and the bundled program. Divide by 1,048,576
+for MiB. The reduction is one minus compact bytes divided by full bytes,
+calculated before rounding.
 
 ## Hono HTTP
 

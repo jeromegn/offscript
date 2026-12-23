@@ -1,0 +1,18 @@
+{
+  "cli": "offscript 0.1.0 (runtime build b74b274d5bc23f387df3794a8f246d8156d77316f9a9230bd12c0973998406de; x86_64-unknown-linux-musl; TypeScript 7.1.2; Wasmtime 50.0.0; HTTP enabled)",
+  "cli_sha256": "84e00066f2a6d181186ffd1ebcb10e69d54b68d7c9774378933041ad637cc163",
+  "executable_bytes": {
+    "hello": {
+      "compact": 6908056,
+      "full": 147284628
+    },
+    "http": {
+      "compact": 20321917,
+      "full": 148513271
+    },
+    "catalog": {
+      "compact": 24957722,
+      "full": 153147212
+    }
+  }
+}

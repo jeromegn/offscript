@@ -7,8 +7,10 @@ from pathlib import Path
 from statistics import geometric_mean, mean, median
 
 RECORDED = Path(__file__).resolve().parent / 'results' / 'a67390f01'
+STANDALONE = RECORDED.parent / '2026-12-22'
 WASM_ENGINES = Path(__file__).resolve().parent / 'wasm-engines' / 'v0.1.0.json'
-SUITES = ('ssr', 'standalone', 'zoo', 'fixed', 'tenants', 'cached', 'startup')
+SUITES = {name: RECORDED / f'{name}.json' for name in ('ssr', 'zoo', 'fixed', 'tenants', 'cached', 'startup')}
+SUITES.update(standalone=STANDALONE / 'standalone.json', sizes=STANDALONE / 'sizes.json', wasm=WASM_ENGINES)
 
 
 def launches(rows, *fields):
@@ -53,9 +55,22 @@ def ssr(rows):
 
 
 def standalone(rows):
-    for (arm, route), runs in launches(rows, 'arm', 'route').items():
+    groups = launches(rows, 'arm', 'route')
+    for arm in {arm for arm, _ in groups}:
+        if (arm, '/fixed') not in groups or (arm, '/json') not in groups:
+            raise ValueError(f'missing standalone route for {arm}')
+    for (arm, route), runs in groups.items():
         rss = median(r['peak_rss_mib'] for r in runs)
         print(f'Standalone {arm} {route}: {route_summary(runs)}, peak RSS {rss:.1f} MiB')
+
+
+def executable_sizes(sizes):
+    for case in ('hello', 'http', 'catalog'):
+        compact, full = sizes[case]['compact'], sizes[case]['full']
+        if not all(type(n) is int and n > 0 for n in (compact, full)):
+            raise ValueError(f'invalid executable byte count for {case}')
+        print(f'Executable {case}: compact {compact / 2**20:.1f} MiB, full {full / 2**20:.1f} MiB, '
+              f'{1 - compact / full:.0%} saved')
 
 
 def sandbox_memory(rows):
@@ -193,6 +208,8 @@ def report(path):
             standalone(data)
         else:
             ssr(data)
+    elif 'executable_bytes' in data:
+        executable_sizes(data['executable_bytes'])
     elif 'startup_ms' in data and 'workloads' in data:
         wasm_engines(data)
     elif 'workloads' in data:
@@ -215,8 +232,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('files', type=Path, nargs='*', help='runner JSON or JSONL (default: published samples)')
     args = parser.parse_args()
-    recordings = [RECORDED / f'{name}.json' for name in SUITES] + [WASM_ENGINES]
-    for path in args.files or recordings:
+    for path in args.files or SUITES.values():
         try:
             report(path)
         except (ValueError, KeyError, TypeError, IndexError, OSError, ZeroDivisionError) as error:

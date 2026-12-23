@@ -38,6 +38,26 @@ ln -sfn /usr/include/linux /usr/include/asm-generic "/usr/include/$(gcc -print-m
 export CFLAGS_x86_64_unknown_linux_musl="-isystem$headers"
 ```
 
+## Compact runners
+
+For the [standalone measurements](results/2026-12-22/), build the two
+compiler-free runners separately and place them next to the CLI. Use
+GNU binutils to compress debug data while keeping the symbol tables.
+Skip this step for older revisions without `crates/runner`.
+
+```bash
+unset OFFSCRIPT_BUILD_REVISION
+scripts/agent-cargo.sh fetch --locked --manifest-path crates/runner/Cargo.toml
+export OFFSCRIPT_COMPACT_RUNNER_DIR="$PWD/target/$target/test262"
+for kind in script http; do
+  features=()
+  if [[ $kind == http ]]; then features=(--features http); fi
+  scripts/agent-cargo.sh build --target "$target" --manifest-path crates/runner/Cargo.toml "${features[@]}"
+  objcopy --compress-debug-sections=zlib-gabi "$OFFSCRIPT_COMPACT_RUNNER_DIR/offscript-runner" \
+    "$OFFSCRIPT_COMPACT_RUNNER_DIR/offscript-runner-$kind"
+done
+```
+
 ## CLI
 
 Build a bootstrap executable, then use it to embed the baseline script and
@@ -58,7 +78,7 @@ sha256sum "$CLI"
 
 ## Matching the recorded revision
 
-Keep this checkout for the runners. For the published source revision,
+Keep this checkout for the runners. For the December 20 measurements,
 build the CLI in a separate checkout of [`a67390f01`](https://github.com/jeromegn/offscript/commit/a67390f01).
 Leave `CLI` pointing at its absolute path when returning here. The benchmark
 drivers and tenant example were checked in *after* that revision. To build

@@ -1,4 +1,4 @@
-<p>The Offscript repository includes reproducible runners, recorded samples, and a summary script for HTTP SSR, standalone HTTP, JavaScript throughput, CLI startup, and sandbox memory. Start from a checkout with an <a href="../install/">installed CLI</a> and check <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md"><code>bench/README.md</code></a>.</p>
+<p>The <a href="https://github.com/jeromegn/offscript/blob/main/bench/README.md">benchmark index</a> lists each suite, its recorded samples and how to run it. Start from the repository root with an <a href="../install/">installed CLI</a>.</p>
 
 <h2>Verifying published samples</h2>
 
@@ -22,6 +22,14 @@ python3 bench/ssr/serve.py --cli "$CLI" --generator target/release/http-bench --
 python3 bench/report.py target/ssr.jsonl</code></pre>
 
 <p>The SSR runner rotates <a href="../tiering/">default tiering</a>, <a href="../linking/"><code>--link whole</code></a>, and precompiled Wasm over three rounds with an empty <a href="../cache/">cache</a> per launch, plus a warm-cache restart for default tiering. First-response latency includes launch compilation. The first 250 ms rate separates empty-cache warmup from warm-cache restarts. Adjust <code>--server-cpus</code> and <code>--client-cpus</code> on smaller hosts so workers and generators stay on separate cores.</p>
+
+<h2>Measuring standalone apps</h2>
+
+<p>With the setup above, run the plaintext and JSON tests on a <a href="../compile/">standalone executable</a>. The size test also needs <code>readelf</code> and both compact runners beside the CLI. It checks the output of each app with the default runner and <code>--full-runner</code>.</p>
+
+<pre data-label="Shell"><code>python3 bench/ssr/serve.py --cli "$CLI" --generator target/release/http-bench --standalone &gt; target/standalone.jsonl
+python3 bench/ssr/sizes.py --cli "$CLI" &gt; target/sizes.json
+python3 bench/report.py target/standalone.jsonl target/sizes.json</code></pre>
 
 <h2>Interpreting results and deeper suites</h2>
 
