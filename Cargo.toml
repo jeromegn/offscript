@@ -117,6 +117,8 @@ wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1
 wasmprinter = "=0.261.0"
 
 [features]
+# Embed the fixed, metered compiler and interpreter for the restricted SDK.
+sandbox-tier0 = ["dep:flate2"]
 # Public JSPI uses privately compiled guest continuations on first use.
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
@@ -261,3 +263,7 @@ opt-level = 0
 [[example]]
 name = "wasm_jspi_memory"
 required-features = ["wasm-owned-continuations"]
+
+[[example]]
+name = "restricted_sandbox"
+required-features = ["sandbox-tier0"]

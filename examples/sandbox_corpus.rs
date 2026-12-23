@@ -10,21 +10,40 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn check(runtime: &Runtime, path: &Path, eval: bool, default_limits: bool) -> Result<bool> {
+enum Host {
+    Native(Runtime),
+    #[cfg(feature = "sandbox-tier0")]
+    Tier0(offscript::sandbox::restricted::Runtime),
+}
+
+fn check(host: &Host, path: &Path, eval: bool, default_limits: bool) -> Result<bool> {
     let source = fs::read_to_string(path)?;
-    let program = runtime.compile(&source).context("compile")?;
-    let mut builder = program.sandbox().allow_eval(eval);
-    if !default_limits {
-        builder = builder
-            .console_limit(512 << 10)
-            .timeout(Duration::from_secs(10))
-            .gc_heap_limit(128 << 20);
+    match host {
+        Host::Native(runtime) => {
+            let program = runtime.compile(&source).context("compile")?;
+            let mut builder = program.sandbox().allow_eval(eval);
+            if !default_limits {
+                builder = builder
+                    .console_limit(512 << 10)
+                    .timeout(Duration::from_secs(10))
+                    .gc_heap_limit(128 << 20);
+            }
+            let sandbox = builder.build().context("initialize")?;
+            compare(path, sandbox.output())
+        }
+        #[cfg(feature = "sandbox-tier0")]
+        Host::Tier0(runtime) => {
+            let program = runtime.compile(&source).context("compile")?;
+            let sandbox = program.sandbox().build().context("initialize")?;
+            compare(path, sandbox.output())
+        }
     }
-    let sandbox = builder.build().context("initialize")?;
+}
+
+fn compare(path: &Path, output: &[u8]) -> Result<bool> {
     let expected = path.with_extension("stdout");
     if expected.try_exists()? {
         let expected = fs::read(expected)?;
-        let output = sandbox.output();
         if expected != output {
             let offset = expected
                 .iter()
@@ -46,10 +65,14 @@ fn main() -> Result<()> {
     offscript::with_guest_stack(|| {
         let mut filters = Vec::new();
         let mut eval = false;
+        #[cfg(feature = "sandbox-tier0")]
+        let mut tier0 = false;
         let mut default_limits = false;
         for arg in std::env::args().skip(1) {
             match arg.as_str() {
                 "--allow-eval" => eval = true,
+                #[cfg(feature = "sandbox-tier0")]
+                "--tier0" => tier0 = true,
                 "--default-limits" => default_limits = true,
                 option if option.starts_with('-') => anyhow::bail!("unknown option {option}"),
                 _ => filters.push(arg),
@@ -67,7 +90,15 @@ fn main() -> Result<()> {
         }
         ensure!(!scripts.is_empty(), "no matching scripts");
         scripts.sort();
-        let runtime = Runtime::new()?;
+        #[cfg(feature = "sandbox-tier0")]
+        let runtime = if tier0 {
+            ensure!(!eval, "the restricted SDK never enables eval");
+            Host::Tier0(offscript::sandbox::restricted::Runtime::new()?)
+        } else {
+            Host::Native(Runtime::new()?)
+        };
+        #[cfg(not(feature = "sandbox-tier0"))]
+        let runtime = Host::Native(Runtime::new()?);
         let start = Instant::now();
         let mut failures = 0;
         let mut matched = 0;

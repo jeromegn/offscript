@@ -7,6 +7,8 @@
 //!
 //! This API provides no filesystem, network, timer or Node.js hooks. Dynamic
 //! JS compilation is off by default. GC and execution limits do not bound the entire host process.
+//! Enable the `sandbox-tier0` Cargo feature for `sandbox::restricted`, which
+//! meters both the compiler and the interpreter in separate Wasm stores.
 //! Isolate compilation and execution in a separate resource-limited process
 //! when accepting untrusted source.
 
@@ -23,6 +25,9 @@ use wasmtime::{Engine, Linker, Module, Store};
 
 mod bridge;
 mod host;
+/// Compile and run a single script in separate metered Wasm stores.
+#[cfg(feature = "sandbox-tier0")]
+pub mod restricted;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +44,10 @@ struct Shared {
     engine: Engine,
     runtime: Module,
     linker: Linker<Host>,
+    clock: Clock,
+}
+
+struct Clock {
     active: Arc<AtomicUsize>,
     wake: mpsc::SyncSender<()>,
 }
@@ -51,14 +60,37 @@ impl Drop for Turn<'_> {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
-impl Shared {
-    fn enter(&self, store: &mut Store<Host>, ticks: u64) -> Turn<'_> {
+impl Clock {
+    fn new(engine: &Engine) -> Result<Self> {
+        let (wake, rx) = mpsc::sync_channel(1);
+        let active = Arc::new(AtomicUsize::new(0));
+        let clock = engine.clone();
+        let running = active.clone();
+        std::thread::Builder::new()
+            .name("offscript-epoch".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    while running.load(Ordering::Acquire) > 0 {
+                        std::thread::sleep(TICK);
+                        clock.increment_epoch();
+                    }
+                }
+            })?;
+        Ok(Self { active, wake })
+    }
+    fn enter(&self) -> Turn<'_> {
         if self.active.fetch_add(1, Ordering::AcqRel) == 0 {
             let _ = self.wake.try_send(());
         }
+        Turn(&self.active)
+    }
+}
+impl Shared {
+    fn enter(&self, store: &mut Store<Host>, ticks: u64) -> Turn<'_> {
+        let turn = self.clock.enter();
         store.set_epoch_deadline(ticks);
         store.data_mut().begin_turn();
-        Turn(&self.active)
+        turn
     }
 }
 
@@ -81,26 +113,12 @@ impl Runtime {
             units::runtime_preparation(units::Variant::Script, Default::default())?.module(&engine)
         })?;
         let linker = linker(&engine)?;
-        let (wake, rx) = mpsc::sync_channel(1);
-        let active = Arc::new(AtomicUsize::new(0));
-        let clock = engine.clone();
-        let running = active.clone();
-        std::thread::Builder::new()
-            .name("offscript-epoch".into())
-            .spawn(move || {
-                while rx.recv().is_ok() {
-                    while running.load(Ordering::Acquire) > 0 {
-                        std::thread::sleep(TICK);
-                        clock.increment_epoch();
-                    }
-                }
-            })?;
+        let clock = Clock::new(&engine)?;
         Ok(Self(Arc::new(Shared {
             engine,
             runtime,
             linker,
-            active,
-            wake,
+            clock,
         })))
     }
 
@@ -255,7 +273,7 @@ impl SandboxBuilder<'_> {
             ticks,
             instance: Some((store, bridge)),
             _sources: self.program.sources.clone(),
-            input: Input::default(),
+            input: Input::new(MAX_UNITS),
         })
     }
 }
@@ -321,11 +339,15 @@ impl Sandbox {
 
 // Bound serialization even when passed a huge JSON value. UTF-8 takes at
 // most three bytes per UTF-16 code unit. Reuse the buffer between calls.
-#[derive(Default)]
-struct Input(Vec<u8>);
+struct Input(Vec<u8>, usize);
+impl Input {
+    fn new(units: usize) -> Self {
+        Self(Vec::new(), 3 * units)
+    }
+}
 impl std::io::Write for Input {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > 3 * MAX_UNITS - self.0.len() {
+        if bytes.len() > self.1 - self.0.len() {
             return Err(std::io::Error::other("sandbox input too long"));
         }
         self.0.extend_from_slice(bytes);

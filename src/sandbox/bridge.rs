@@ -8,43 +8,38 @@ const _: () = assert!(MAX_UNITS * 2 <= units::SCRATCH_BYTES);
 
 // No host data is interpolated into source. A successful JSON document can
 // never start with '!'. Do not expose Wasmtime references to the caller.
-pub(super) const BRIDGE: &str = r#"
-globalThis.__offscriptInvoke = function(name, text) {
-    try {
-        const fn = globalThis[name];
-        if (typeof fn !== "function" || !Object.hasOwn(globalThis, name))
-            return "!missing function " + name;
-        const result = fn(JSON.parse(text));
-        if (result != null && typeof result.then === "function")
-            return "!expected a synchronous result";
-        const json = JSON.stringify(result);
-        return json === undefined ? "!expected a JSON result" : json;
-    } catch (error) {
-        return "!" + String(error);
+pub(super) const BRIDGE: &str = concat!("\n", include_str!("dispatch.js"), "__fsDrain();\n");
+
+pub(super) trait BridgeHost: Send + 'static {
+    fn guest_error(&self, cause: wasmtime::Error) -> anyhow::Error;
+    fn check_result(&mut self, units: usize) -> Result<()> {
+        ensure!(units <= MAX_UNITS, "sandbox output too long");
+        Ok(())
     }
-};
-__fsDrain();
-"#;
+}
+impl BridgeHost for Host {
+    fn guest_error(&self, cause: wasmtime::Error) -> anyhow::Error {
+        Host::guest_error(self, cause)
+    }
+}
 
 // Cache handles once per store. Use the runtime's reserved UTF-16 scratch
 // space between guest calls, with no per-character Wasm crossings.
 pub(super) struct Bridge {
     strings: Strings,
     invoke: Val,
-    string: Func,
     args: Func,
     call: Func,
-
     drain: Func,
 }
-fn one(ctx: &mut StoreContextMut<'_, Host>, func: Func, args: &[Val]) -> Result<Val> {
+fn one(ctx: &mut StoreContextMut<'_, impl BridgeHost>, func: Func, args: &[Val]) -> Result<Val> {
     let mut result = [Val::null_any_ref()];
     func.call(&mut *ctx, args, &mut result)
         .map_err(|cause| ctx.data().guest_error(cause))?;
     Ok(result[0])
 }
 impl Bridge {
-    pub(super) fn new(store: &mut Store<Host>, runtime: Instance) -> Result<Self> {
+    pub(super) fn new(store: &mut Store<impl BridgeHost>, runtime: Instance) -> Result<Self> {
         let mut ctx = store.as_context_mut();
         macro_rules! func {
             ($key:literal) => {
@@ -58,39 +53,28 @@ impl Bridge {
             .get_cached_global(&mut ctx, export_key!("global/global_this"))
             .context("global_this")?
             .get(&mut ctx);
-        let name = embedding::guest_string(&mut ctx, runtime, "__offscriptInvoke")?;
+        let name = strings.put(&mut ctx, "__offscriptInvoke")?;
         let get = func!("get_property_value_str");
-        let invoke = one(&mut ctx, get, &[this, Val::AnyRef(Some(name))])?;
+        let invoke = one(&mut ctx, get, &[this, name])?;
         Ok(Self {
             strings,
             invoke,
-            string: func!("fs_memory_utf16_string"),
             args: func!("create_arguments_2"),
             call: func!("call_function"),
             drain: func!("fs_promise_drain"),
         })
     }
 
-    fn put(&self, ctx: &mut StoreContextMut<'_, Host>, s: &str) -> Result<Val> {
-        let dest = &mut self.strings.memory.data_mut(&mut *ctx)
-            [self.strings.offset..self.strings.offset + MAX_UNITS * 2];
-        let mut n = 0;
-        for (unit, bytes) in s.encode_utf16().zip(dest.chunks_exact_mut(2)) {
-            bytes.copy_from_slice(&unit.to_le_bytes());
-            n += 1;
-        }
-        one(
-            ctx,
-            self.string,
-            &[Val::I32(self.strings.offset as i32), Val::I32(n)],
-        )
-    }
-
-    pub(super) fn call(&self, store: &mut Store<Host>, name: &str, text: &str) -> Result<String> {
+    pub(super) fn call(
+        &self,
+        store: &mut Store<impl BridgeHost>,
+        name: &str,
+        text: &str,
+    ) -> Result<String> {
         let mut scope = RootScope::new(store);
         let mut ctx = scope.as_context_mut();
-        let name = self.put(&mut ctx, name)?;
-        let text = self.put(&mut ctx, text)?;
+        let name = self.strings.put(&mut ctx, name)?;
+        let text = self.strings.put(&mut ctx, text)?;
         let args = one(&mut ctx, self.args, &[name, text])?;
         let null = Val::null_any_ref();
         let result = one(&mut ctx, self.call, &[self.invoke, null, args, null])?;
@@ -106,7 +90,7 @@ impl Bridge {
 // the Wasm error if even reading the exception fails. Formatting stays under
 // the original execution deadline and the same output budget as a call.
 pub(super) fn initialization_error(
-    store: &mut Store<Host>,
+    store: &mut Store<impl BridgeHost>,
     runtime: Instance,
     cause: wasmtime::Error,
 ) -> anyhow::Error {
@@ -128,13 +112,28 @@ pub(super) fn initialization_error(
 }
 
 struct Strings {
+    string: Func,
     memory: Memory,
     offset: usize,
     length: Func,
     write: Func,
 }
 impl Strings {
-    fn new(ctx: &mut StoreContextMut<'_, Host>, runtime: Instance) -> Result<Self> {
+    fn put(&self, ctx: &mut StoreContextMut<'_, impl BridgeHost>, s: &str) -> Result<Val> {
+        let dest = &mut self.memory.data_mut(&mut *ctx)[self.offset..self.offset + MAX_UNITS * 2];
+        let mut n = 0;
+        for (unit, bytes) in s.encode_utf16().zip(dest.chunks_exact_mut(2)) {
+            bytes.copy_from_slice(&unit.to_le_bytes());
+            n += 1;
+        }
+        one(
+            ctx,
+            self.string,
+            &[Val::I32(self.offset as i32), Val::I32(n)],
+        )
+    }
+
+    fn new(ctx: &mut StoreContextMut<'_, impl BridgeHost>, runtime: Instance) -> Result<Self> {
         let memory = runtime
             .get_cached_memory(&mut *ctx, export_key!("memory"))
             .context("missing memory")?;
@@ -149,12 +148,18 @@ impl Strings {
             .get(&mut *ctx)
             .unwrap_i32() as usize;
         ensure!(
-            offset + MAX_UNITS * 2 <= end && end <= memory.data_size(&*ctx),
+            offset
+                .checked_add(MAX_UNITS * 2)
+                .is_some_and(|limit| limit <= end)
+                && end <= memory.data_size(&*ctx),
             "invalid runtime scratch space"
         );
         Ok(Self {
             memory,
             offset,
+            string: runtime
+                .get_cached_func(&mut *ctx, export_key!("func/fs_memory_utf16_string"))
+                .context("missing string constructor")?,
             length: runtime
                 .get_cached_func(&mut *ctx, export_key!("func/fs_dynamic_length"))
                 .context("missing string length")?,
@@ -163,9 +168,9 @@ impl Strings {
                 .context("missing string writer")?,
         })
     }
-    fn read(&self, ctx: &mut StoreContextMut<'_, Host>, result: Val) -> Result<String> {
+    fn read(&self, ctx: &mut StoreContextMut<'_, impl BridgeHost>, result: Val) -> Result<String> {
         let n = one(ctx, self.length, &[result])?.unwrap_i32() as usize;
-        ensure!(n <= MAX_UNITS, "sandbox output too long");
+        ctx.data_mut().check_result(n)?;
         self.write
             .call(&mut *ctx, &[result, Val::I32(self.offset as i32)], &mut [])
             .map_err(|cause| ctx.data().guest_error(cause))?;

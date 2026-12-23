@@ -29,16 +29,26 @@ impl tarnik_ast::SharedDataLookup for Names {
 /// Unlike a linkable runtime, it never needs to export all its functions
 /// and globals to future units.
 pub fn interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
-    build_interpreter(options, false)
+    build_interpreter(options, false, false)
 }
 
 /// Projects pass request bodies, command-line arguments and initial files
 /// separately from the bundle. Changing a request only needs a new instance.
 pub fn project_interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
-    build_interpreter(options, true)
+    build_interpreter(options, true, false)
 }
 
-fn build_interpreter(options: crate::JavascriptOptions, project: bool) -> Result<Vec<u8>> {
+/// The restricted SDK only needs a few additional exports for repeated
+/// synchronous calls into the same script instance.
+pub fn sandbox_interpreter(options: crate::JavascriptOptions) -> Result<Vec<u8>> {
+    build_interpreter(options, false, true)
+}
+
+fn build_interpreter(
+    options: crate::JavascriptOptions,
+    project: bool,
+    sandbox: bool,
+) -> Result<Vec<u8>> {
     let mut state = crate::backend::RuntimeState {
         link_portable_engines: true,
         ..Default::default()
@@ -59,6 +69,20 @@ fn build_interpreter(options: crate::JavascriptOptions, project: bool) -> Result
             module.exports.retain(|(name, _, _)| {
                 crate::regex_engine::is_engine_export(name)
                     || (project && name == "func/main_loop")
+                    || (sandbox
+                        && matches!(
+                            name.as_str(),
+                            "offscript.max_call_depth"
+                                | "offscript.microtask_budget"
+                                | "global/global_this"
+                                | "func/get_property_value_str"
+                                | "func/fs_memory_utf16_string"
+                                | "func/create_arguments_2"
+                                | "func/call_function"
+                                | "func/ToString"
+                                | "func/fs_dynamic_length"
+                                | "func/fs_dynamic_store"
+                        ))
                     || matches!(
                         name.as_str(),
                         "memory"
@@ -120,7 +144,7 @@ fn build_interpreter(options: crate::JavascriptOptions, project: bool) -> Result
 pub fn prepare(
     input: &[u8],
     compiler: &crate::target::Compiler,
-    mut out: impl std::io::Write,
+    out: impl std::io::Write,
 ) -> Result<()> {
     let (names, source) = postcard::take_from_bytes::<Names>(input)?;
     let js = if let Some(payload) = source.strip_prefix(&[0]) {
@@ -133,6 +157,32 @@ pub fn prepare(
             )?
             .javascript()?
     };
+    emit_record(names, js, out)
+}
+
+/// The Rust SDK passes a language byte followed by a single script. Type
+/// checking and bytecode emission both happen inside the compiler instance.
+/// The dispatch helper is ordinary guest code with no host privileges.
+pub fn prepare_sandbox(
+    input: &[u8],
+    compiler: &crate::target::Compiler,
+    out: impl std::io::Write,
+) -> Result<()> {
+    let (names, payload) = postcard::take_from_bytes::<Names>(input)?;
+    let (language, source) = payload.split_first().context("missing script language")?;
+    let source = std::str::from_utf8(source)?;
+    let mut js = match language {
+        0 => source.to_owned(),
+        1 => compiler
+            .check_typescript(source, crate::target::SCRIPT_DECLARATIONS)?
+            .javascript()?,
+        _ => anyhow::bail!("unknown script language"),
+    };
+    js.push_str(concat!("\n;\n", include_str!("../sandbox/dispatch.js")));
+    emit_record(names, js, out)
+}
+
+fn emit_record(names: Names, js: String, mut out: impl std::io::Write) -> Result<()> {
     let prepared = direct::prepare_standalone(&js)?;
     let start = names.start;
     let mut module = WatModule::new();

@@ -5,6 +5,21 @@ lets the host set permissions, CPU and memory budgets, and cache policy.
 See [Node.js APIs](node-compat.md), [Web APIs](web-platform.md) and
 [HTTP startup](http-runtime.md#startup-and-promotion).
 
+The experimental [restricted Rust SDK](rust-sandboxes.md#meter-compilation-and-execution)
+runs the JavaScript and TypeScript frontend in Wasm and uses a separate
+Wasm interpreter for execution. Its two explicit import lists are in the
+[compiler host](../src/sandbox/restricted/compiler.rs) and
+[interpreter host](../src/sandbox/restricted/host.rs). Only the embedded
+modules reach the native compiler. The host checks the bytecode envelope and copies it
+into private guest memory for interpretation. The dispatcher runs as guest
+code and can be modified by the script. Treat every result as untrusted.
+
+The native boundary still includes the pinned Wasmtime fork and its GC,
+Cranelift for the fixed modules, the Rust host, and the libraries that
+handle guest data. Resource budgets do not cover the whole process.
+Use separate processes for mutually hostile workloads that require crash
+containment or protection from shared-process side channels.
+
 ## 1. Threat model
 
 - **Execution.** Offscript runs bytecode in its interpreter and compiles
