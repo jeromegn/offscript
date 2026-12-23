@@ -6,13 +6,18 @@ See [Node.js APIs](node-compat.md), [Web APIs](web-platform.md) and
 [HTTP startup](http-runtime.md#startup-and-promotion).
 
 The experimental [published Rust SDK](rust-sandboxes.md#publish-once-and-run-in-private-stores)
-accepts native packages authenticated by a trusted build service. Keep
-publication keys private and dedicated to this protocol. A compromised key
-gives an attacker native code execution on every host that trusts it. Pin
-the intended package digest per app revision in trusted deployment metadata.
-Limit untrusted source compilation externally at publication time. The
-optional execution-time eval compiler runs inside metered Wasm, emits
-interpreter data only and shares no linked code across stores.
+accepts runtime images and app packages authenticated by a trusted build
+service. The two formats use separate authentication domains. Keep publication
+keys private and dedicated to this protocol. A compromised key gives an
+attacker native code execution on every host that trusts it. Pin the runtime
+digest and intended package digest per app revision in trusted deployment
+metadata. Limit untrusted source compilation externally at publication time.
+
+The precompiled `Server` verifies images before native deserialization and
+rejects incompatible artifacts without recompilation. A runtime image can
+omit eval entirely. When present, the JavaScript frontend runs inside metered
+Wasm only for instances with explicit permission. It emits interpreter data
+only and shares no linked code across stores.
 
 The experimental [restricted Rust SDK](rust-sandboxes.md#meter-compilation-and-execution)
 runs the JavaScript and TypeScript frontend in Wasm and uses a separate

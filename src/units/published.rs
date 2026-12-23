@@ -1,14 +1,15 @@
 //! Fixed runtime and eager script compiler for published sandboxes.
 //!
-//! Build the runtime from this binary's own sources. A regular Script cache
-//! entry with the same JavaScript options could require host-loaded engines.
+//! Publishers build the runtime from this binary's own sources. A regular
+//! Script cache entry with the same options could require host-loaded engines.
+//! Serving an authenticated runtime needs neither this build nor its metadata.
 
 use super::{
     BUILDING, Lookups, Manifest, Runtime, RuntimeBaseline, Variant, baseline, compile_oxc_unit,
     on_compiler_thread, standalone,
 };
 use crate::JavascriptOptions;
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
 use wasmtime::{Engine, Module};
@@ -34,10 +35,12 @@ pub(crate) fn options() -> JavascriptOptions {
     }
 }
 
-/// One process-wide image, independent of the applications being served.
-/// The portable compiler view is only materialized on a publishing host.
+/// Only the source-build path initializes this slot. No serving handle owns
+/// the Wasm bytes, compiler manifest, or native compiler view.
+static IMAGE: OnceLock<std::result::Result<Image, String>> = OnceLock::new();
+
 struct Image {
-    wasm: Vec<u8>,
+    wasm: Box<[u8]>,
     names: Arc<[u8]>,
     abi: [u8; 32],
     manifest: Arc<Manifest>,
@@ -50,6 +53,7 @@ impl Image {
         let _building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = crate::backend::RuntimeState {
             link_portable_engines: true,
+            omit_wat: std::env::var_os("OFFSCRIPT_UNITS_DUMP").is_none(),
             ..Default::default()
         };
         let options = options();
@@ -68,7 +72,7 @@ impl Image {
             .finalize()
             .into();
         Ok(Self {
-            wasm: runtime.wasm,
+            wasm: runtime.wasm.into_boxed_slice(),
             names: names.into(),
             abi,
             manifest: runtime.manifest,
@@ -97,12 +101,10 @@ pub(crate) struct Published {
     pub(crate) module: Module,
     pub(crate) names: Arc<[u8]>,
     pub(crate) abi: [u8; 32],
-    image: &'static Image,
 }
 
 impl Published {
     pub(crate) fn build(engine: &Engine) -> Result<Self> {
-        static IMAGE: OnceLock<std::result::Result<Image, String>> = OnceLock::new();
         on_compiler_thread(|| {
             let image = IMAGE
                 .get_or_init(|| Image::build().map_err(|e| format!("{e:#}")))
@@ -113,7 +115,6 @@ impl Published {
                     .map_err(|e| anyhow::anyhow!("{e:#}"))?,
                 names: image.names.clone(),
                 abi: image.abi,
-                image,
             })
         })
     }
@@ -125,6 +126,13 @@ impl Published {
         bridge: &str,
         hints: &crate::TypeHints,
     ) -> Result<Module> {
+        // Never implicitly build a publisher in a serving process, or bind a
+        // unit to a manifest for a different runtime.
+        let image = IMAGE
+            .get()
+            .and_then(|built| built.as_ref().ok())
+            .context("publisher image unavailable")?;
+        ensure!(self.abi == image.abi, "incompatible publisher image");
         on_compiler_thread(|| {
             // Reuse the fixed image's local IR handles on the bounded idle
             // compiler pool. Never place this view in the CLI runtime cache.
@@ -132,7 +140,7 @@ impl Published {
                 static VIEW: std::cell::OnceCell<Runtime> = const { std::cell::OnceCell::new() };
             }
             let (artifact, held) = VIEW.with(|view| {
-                let runtime = view.get_or_init(|| self.image.compiler());
+                let runtime = view.get_or_init(|| image.compiler());
                 crate::script_sources::transient(|| {
                     // A separate script preserves directives and type-hint offsets.
                     // Bypass the CLI's probing and lazy compilation policies.

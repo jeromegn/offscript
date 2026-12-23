@@ -15,11 +15,15 @@ pub(in crate::sandbox) struct Compiler {
 }
 
 impl Compiler {
-    pub(super) fn new(engine: &Engine, module: Module) -> Result<Self> {
+    pub(in crate::sandbox) fn new(engine: &Engine, module: Module) -> Result<Self> {
         let mut linker = Linker::new(engine);
         link(&mut linker).map_err(error)?;
         let pre = linker.instantiate_pre(&module).map_err(error)?;
         Ok(Self { pre })
+    }
+
+    pub(in crate::sandbox) fn module(&self) -> &Module {
+        self.pre.module()
     }
 
     pub(in crate::sandbox) fn prepare(

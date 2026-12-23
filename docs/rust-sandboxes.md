@@ -49,7 +49,8 @@ JavaScript number precision.
 
 ## Keep the runtime alive
 
-Create one `Runtime` for the process and one `Program` per source revision.
+Create one `Server` per process for precompiled apps, or one `Runtime` if you
+compile locally. Reuse one `Program` per source revision.
 Run initialization and calls on threads with enough stack. Wrap the host loop
 once with `with_guest_stack`, or use `guest_thread_builder` for a worker pool.
 Each sandbox owns a Wasmtime store. Calls on one sandbox are sequential.
@@ -101,28 +102,35 @@ Read the [security model](security.md) before exposing an embedding service.
 ## Publish once and run in private stores
 
 Use this path when app authors submit JavaScript or TypeScript ahead of time.
-Your build service compiles the application to native code through Wasm GC.
-Each server loads that code once and shares it across private instances.
-There is no application warmup or tier promotion. The fixed runtime still
-builds once at host startup.
+Your build service produces two artifacts. The runtime image is shared by
+every app on the same build and target. Each app package includes its own
+native code and JavaScript source. Both can be built before deployment.
+Servers verify and load the images without compiling code or warming up
+the app.
 
 ```rust
-use offscript::sandbox::published::{PublicationKey, Runtime};
+use offscript::sandbox::published::{PublicationKey, Runtime, Server};
 use serde_json::json;
 
 fn main() -> anyhow::Result<()> {
     offscript::with_guest_stack(|| {
-        let runtime = Runtime::new()?;
         let key = PublicationKey::generate()?;
 
-        // Build service
-        let package = runtime.publish(
+        // Build service, once per build and target
+        let publisher = Runtime::new()?;
+        let image = publisher.precompile_with_eval(&key)?;
+
+        // Once per app revision
+        let package = publisher.publish(
             "function price(row) { const cost = row.cost; return eval(row.rule); }",
             &key,
         )?;
 
         // Serving process
-        let program = runtime.load(&package, &key)?;
+        let server = Server::from_precompiled(&image, &key)?;
+        drop(image);
+        let program = server.load(&package, &key)?;
+        drop(package);
         let mut cart = program.sandbox().allow_eval(true).build()?;
         let row = json!({"cost": 30, "rule": "cost + 12"});
         assert_eq!(cart.call("price", &row)?, 42);
@@ -133,9 +141,26 @@ fn main() -> anyhow::Result<()> {
 
 Run the [complete example](../examples/published_sandbox.rs) with
 `cargo run --release --features sandbox-tier0 --example published_sandbox`.
-Use `publish_typescript` for checked TypeScript. Both paths take a single
-classic script. The usual synchronous JSON bridge and
+The example runs both phases in one process. Use separate processes in
+production so the server never allocates the publisher's compiler metadata
+or scratch buffers.
+
+Use `publish_typescript` for checked TypeScript. Both publication methods
+take a single classic script. The usual synchronous JSON bridge and
 [execution limits](#execution-limits) apply from initialization onward.
+
+### Share the runtime
+
+Use `publisher.precompile(&key)` if no app needs dynamic code. This omits
+the eval compiler and its name table. An attempt to enable eval on this
+server fails when building the sandbox. With `precompile_with_eval`, both
+modules load at startup and each sandbox still defaults to eval disabled.
+
+Call `Server::from_precompiled_with_capacity(&image, &key, capacity)` to set
+the [admission limits](#choose-a-policy). Clones share one set of limits
+and one copy of the code. Drop the input buffers after loading. During
+startup, budget for both the serialized bytes and Wasmtime's native mappings.
+Each sandbox adds its own heap and execution state.
 
 ### Protect the publication boundary
 
@@ -146,14 +171,15 @@ classic script. The usual synchronous JSON bridge and
   must restore the same dedicated 32-byte random secret from a trusted key
   store using `unsafe PublicationKey::from_trusted_bytes`. Anyone holding that
   key can authorize arbitrary native code. Never let app authors provide it.
-- Bound downloads by `PublicationKey::MAX_ARTIFACT_BYTES`. Packages include
-  plaintext JavaScript for source reflection. Store an authorized digest per
-  app revision separately to prevent substitution or rollback. A valid
-  authenticator alone admits any package published with that key.
-- `load` verifies the HMAC, build, runtime and engine compatibility before
-  deserializing native code. Rebuild on incompatibility. Use the same
-  Offscript build and compatible CPU settings on both sides. A live sandbox
-  holds its program slot even after the last `Program` handle drops.
+- Bound runtime downloads by `PublicationKey::MAX_RUNTIME_BYTES` and app
+  downloads by `PublicationKey::MAX_ARTIFACT_BYTES`. Pin the authorized
+  digests for the runtime and each app revision in trusted deployment
+  metadata to prevent substitution or rollback.
+- Both loaders verify the HMAC, build and engine configuration before
+  deserializing native code. App packages must also match the runtime ABI.
+  Rebuild on incompatibility. Use the same Offscript build and compatible
+  CPU settings on both sides. A live sandbox holds its program slot even
+  after the last `Program` handle drops.
 
 ### Dynamic evaluation
 
@@ -163,15 +189,18 @@ the sandbox's own global scope. Only grant the option to apps that should
 be able to execute data as code. It grants no file, network, module loader
 or guest WebAssembly compiler access.
 
-Call `runtime.prepare_eval()?` at startup to prewarm the built-in Wasm
-frontend. Otherwise the first enabled builder prepares it. Each new
-expression gets a fresh metered compiler store. The resulting Tier 0
-bytecode runs in the caller's store. Repeated source in the same context
+Each new expression gets a fresh metered Wasm store running a JavaScript-only
+compiler. The resulting Tier 0 bytecode runs in the caller's store.
+Repeated source in the same context
 can reuse the linked bytecode with fresh bindings. Generated code stays
 interpreted. Unsupported constructs fail without native fallback, including
 contextual `super()` and class private names that the interpreter cannot
 resolve. Source strings must also convert to UTF-8. A lone UTF-16 surrogate
 in the source is rejected. An ordinary syntax error can be caught in JavaScript.
+
+For local development, `Runtime::load` runs apps in the publisher process.
+Here `runtime.prepare_eval()?` prewarms the compiler, or the first enabled
+builder prepares it. A precompiled `Server` needs no such step.
 
 Use `eval_limits(EvalLimits { ... })` on the sandbox builder. These defaults
 apply in addition to the surrounding turn's deadline and host-work budget.
@@ -332,7 +361,8 @@ with `--allow-eval` or pass filename fragments to select a subset. It exits nonz
 on differences, including scripts expecting capabilities omitted by this host.
 The opt-in run uses only the repository's trusted fixtures.
 
-The `--published` run publishes and authenticates each fixture before running it.
+The `--published` run builds one runtime image, loads it into a separate
+`Server` in the same process, then publishes and verifies each fixture.
 Without `--default-limits` it also raises fuel to one billion, host work to
 32 MiB, the memory limits to 128 MiB per memory and 256 MiB total, and
 dynamic compilation limits to 512 invocations and 16 MiB of cumulative data.
@@ -345,6 +375,6 @@ conclusions about compatibility.
 
 To update the embedded modules, install the pinned toolchain's `wasm32-wasip1`
 target and run `scripts/build-sandbox.sh` on the Linux development host.
-Regenerate both files in `src/sandbox/wasm/` together whenever the compiler,
-interpreter or dispatch helper changes. Run
-`cargo test --lib --features sandbox-tier0 -- sandbox::` against the new pair.
+Regenerate the script compiler, eval compiler and interpreter in
+`src/sandbox/wasm/` together whenever a compiler, interpreter or dispatch
+helper changes. Run `cargo test --lib --features sandbox-tier0 -- sandbox::`.

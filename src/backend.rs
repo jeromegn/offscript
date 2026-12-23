@@ -681,6 +681,9 @@ pub(crate) enum Partition<'a> {
 pub(crate) struct RuntimeState {
     /// A standalone interpreter can include engines without host dependencies.
     pub link_portable_engines: bool,
+    /// This runtime consumes only the binary result. Keep the text encoder
+    /// available for fallback and comparison without changing host preferences.
+    pub omit_wat: bool,
     pub names: Vec<(usize, Vec<u8>)>,
     pub counters: std::collections::HashMap<String, u32>,
     pub template_source: u64,
@@ -1153,7 +1156,8 @@ fn finish_partition(
     } else {
         None
     };
-    let text = encoded.is_none() || crate::wat_text() || crate::encode::check();
+    let omit_wat = matches!(&partition, Partition::Runtime(state) if state.omit_wat);
+    let text = encoded.is_none() || (!omit_wat && crate::wat_text()) || crate::encode::check();
     let (legacy_wat, mut wat) = if text {
         let legacy_wat = time("print WAT", || module.to_string());
         crate::timings::size("WAT", legacy_wat.len());

@@ -1,6 +1,6 @@
-//! Native code is accepted only from a trusted Offscript publisher. The
-//! package contains an exact Wasmtime serialization, the UTF-8 script, a
-//! versioned footer with the native byte count and an HMAC over all three.
+//! Only a trusted Offscript publisher can authorize native code. App packages
+//! and shared runtime images use distinct MAC domains. Both authenticate the
+//! exact Wasmtime serializations and their boundaries before deserialization.
 
 use anyhow::{Context, Result, ensure};
 use hmac::{Hmac, Mac};
@@ -9,16 +9,38 @@ use sha2::Sha256;
 use std::sync::Arc;
 use wasmtime::{Engine, Module};
 
-use crate::sandbox::error;
+use crate::{sandbox::error, units::published::Published};
 
+const APP_DOMAIN: &[u8] = b"offscript/published-app/v1\0";
 const MAGIC: &[u8; 8] = b"OSAPP\0\0\x01";
 const FOOTER: usize = MAGIC.len() + size_of::<u32>();
 const TAG: usize = 32;
 const MAX_NATIVE_BYTES: usize = 256 << 20;
 
-/// Authority to publish and load native apps. Keep this key in the trusted
-/// build and execution services. Give users the package only. A package
-/// contains plaintext JavaScript and native code.
+const RUNTIME_DOMAIN: &[u8] = b"offscript/published-runtime/v1\0";
+const RUNTIME_MAGIC: &[u8; 8] = b"OSRUN\0\0\x01";
+const RUNTIME_FOOTER: usize = RUNTIME_MAGIC.len() + 2 * size_of::<u32>();
+const RUNTIME_OVERHEAD: usize = RUNTIME_FOOTER + 32 /* ABI */ + TAG;
+const MAX_FIXED_MODULE_BYTES: usize = 64 << 20;
+const MAX_NAMES_BYTES: usize = 4 << 20;
+
+fn serialize(module: &Module, limit: usize) -> Result<Vec<u8>> {
+    let image = module.image_range();
+    ensure!(
+        image.end.addr() - image.start.addr() <= limit,
+        "native module too large"
+    );
+    let bytes = module.serialize().map_err(error)?;
+    ensure!(
+        (1..=limit).contains(&bytes.len()),
+        "invalid native module size"
+    );
+    Ok(bytes)
+}
+
+/// Authority to publish and load native apps and runtime images. Keep this
+/// key in the trusted build and execution services. Give users the package
+/// only. An app package contains plaintext JavaScript and native code.
 ///
 /// Authentication covers the publisher and contents. Authorize the expected
 /// app and revision separately, e.g. by pinning the package digest in trusted
@@ -32,6 +54,10 @@ impl PublicationKey {
 
     /// Bound package reads to this many bytes before passing them to the SDK.
     pub const MAX_ARTIFACT_BYTES: usize = MAX_NATIVE_BYTES + Self::MAX_SOURCE_BYTES + FOOTER + TAG;
+
+    /// Bound precompiled runtime reads to this many bytes, including optional eval.
+    pub const MAX_RUNTIME_BYTES: usize =
+        2 * MAX_FIXED_MODULE_BYTES + MAX_NAMES_BYTES + RUNTIME_OVERHEAD;
 
     /// Generate a fresh, process-local key. Clone it to share authority
     /// across runtimes. Dropping the last copy ends access to its packages.
@@ -57,13 +83,13 @@ impl PublicationKey {
         Self(Arc::new(bytes))
     }
 
-    fn mac(&self, engine: &Engine, abi: &[u8; 32], envelope: &[u8]) -> Hmac<Sha256> {
+    fn mac(&self, domain: &[u8], engine: &Engine, abi: &[u8; 32], envelope: &[u8]) -> Hmac<Sha256> {
         let mut mac =
             Hmac::<Sha256>::new_from_slice(self.0.as_ref()).expect("HMAC accepts 32-byte keys");
         // Bind locally supplied context as well as the on-wire version.
         // The build ID includes the pinned Wasmtime fork, target and sources.
         // Wasmtime's compatibility hash omits the fork's quick compiler.
-        mac.update(b"offscript/published-app/v1\0");
+        mac.update(domain);
         mac.update(env!("OFFSCRIPT_RUNTIME_BUILD_ID").as_bytes());
         mac.update(abi);
         mac.update(&crate::units::engine_hash(engine).to_le_bytes());
@@ -83,17 +109,8 @@ impl PublicationKey {
             source.len() <= Self::MAX_SOURCE_BYTES,
             "published script too large"
         );
-        let image = module.image_range();
-        ensure!(
-            image.end.addr() - image.start.addr() <= MAX_NATIVE_BYTES,
-            "native module too large"
-        );
-        let mut bytes = module.serialize().map_err(error)?;
+        let mut bytes = serialize(module, MAX_NATIVE_BYTES)?;
         let n = bytes.len();
-        ensure!(
-            (1..=MAX_NATIVE_BYTES).contains(&n),
-            "invalid native module size"
-        );
         // A footer lets us append to the serializer's allocation without
         // shifting the entire native image to make room for a header.
         bytes.try_reserve_exact(source.len() + FOOTER + TAG)?;
@@ -101,7 +118,7 @@ impl PublicationKey {
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&(n as u32).to_le_bytes());
         let tag = self
-            .mac(module.engine(), abi, &bytes)
+            .mac(APP_DOMAIN, module.engine(), abi, &bytes)
             .finalize()
             .into_bytes();
         bytes.extend_from_slice(&tag);
@@ -128,7 +145,7 @@ impl PublicationKey {
                 && payload.len() - n <= Self::MAX_SOURCE_BYTES,
             "invalid published app lengths"
         );
-        self.mac(engine, abi, envelope)
+        self.mac(APP_DOMAIN, engine, abi, envelope)
             .verify_slice(tag)
             .map_err(|_| anyhow::anyhow!("unauthenticated or incompatible published app"))?;
         let (native, source) = payload.split_at(n);
@@ -140,12 +157,216 @@ impl PublicationKey {
         let module = unsafe { Module::deserialize(engine, native) }.map_err(error)?;
         Ok((module, Arc::from(source)))
     }
+
+    // The runtime comes first. Only eval needs the name table, so the
+    // compiler and names travel together or are both absent.
+    pub(super) fn seal_runtime(
+        &self,
+        runtime: &Published,
+        eval: Option<&Module>,
+    ) -> Result<Vec<u8>> {
+        let engine = runtime.module.engine();
+        let (compiler, names) = if let Some(eval) = eval {
+            ensure!(Engine::same(engine, eval.engine()), "foreign eval compiler");
+            ensure!(
+                (1..=MAX_NAMES_BYTES).contains(&runtime.names.len()),
+                "invalid runtime name table size"
+            );
+            (
+                serialize(eval, MAX_FIXED_MODULE_BYTES)?,
+                runtime.names.as_ref(),
+            )
+        } else {
+            (Vec::new(), &[][..])
+        };
+        let mut bytes = serialize(&runtime.module, MAX_FIXED_MODULE_BYTES)?;
+        let runtime_len = bytes.len() as u32;
+        let eval_len = compiler.len() as u32;
+        bytes.try_reserve_exact(compiler.len() + names.len() + RUNTIME_OVERHEAD)?;
+        bytes.extend_from_slice(&compiler);
+        drop(compiler);
+        bytes.extend_from_slice(names);
+        bytes.extend_from_slice(RUNTIME_MAGIC);
+        bytes.extend_from_slice(&runtime_len.to_le_bytes());
+        bytes.extend_from_slice(&eval_len.to_le_bytes());
+        let tag = self
+            .mac(RUNTIME_DOMAIN, engine, &runtime.abi, &bytes)
+            .finalize()
+            .into_bytes();
+        bytes.extend_from_slice(&runtime.abi);
+        bytes.extend_from_slice(&tag);
+        Ok(bytes)
+    }
+
+    pub(super) fn open_runtime(
+        &self,
+        engine: &Engine,
+        bytes: &[u8],
+    ) -> Result<(Published, Option<Module>)> {
+        ensure!(
+            (RUNTIME_OVERHEAD..=Self::MAX_RUNTIME_BYTES).contains(&bytes.len()),
+            "invalid runtime image size"
+        );
+        let (signed, tag) = bytes.split_at(bytes.len() - TAG);
+        let (envelope, abi) = signed
+            .split_last_chunk::<32>()
+            .context("missing runtime ABI")?;
+        let (payload, footer) = envelope.split_at(envelope.len() - RUNTIME_FOOTER);
+        ensure!(footer.starts_with(RUNTIME_MAGIC), "invalid runtime version");
+        let lengths = &footer[RUNTIME_MAGIC.len()..];
+        let runtime_len = u32::from_le_bytes(lengths[..4].try_into()?) as usize;
+        let eval_len = u32::from_le_bytes(lengths[4..].try_into()?) as usize;
+        let (native, rest) = payload
+            .split_at_checked(runtime_len)
+            .context("truncated runtime")?;
+        let (compiler, names) = rest
+            .split_at_checked(eval_len)
+            .context("truncated eval compiler")?;
+        ensure!(
+            (1..=MAX_FIXED_MODULE_BYTES).contains(&runtime_len)
+                && eval_len <= MAX_FIXED_MODULE_BYTES
+                && names.len() <= MAX_NAMES_BYTES
+                && compiler.is_empty() == names.is_empty(),
+            "invalid runtime image lengths"
+        );
+        self.mac(RUNTIME_DOMAIN, engine, abi, envelope)
+            .verify_slice(tag)
+            .map_err(|_| anyhow::anyhow!("unauthenticated or incompatible runtime image"))?;
+        // SAFETY: seal_runtime authenticates only exact Module::serialize
+        // outputs from the trusted runtime builder. The verified lengths
+        // select those same immutable slices. Wasmtime copies each image
+        // into its own mapping and checks compatibility with this engine.
+        let load = |image: &[u8]| unsafe { Module::deserialize(engine, image) }.map_err(error);
+        let runtime = Published {
+            module: load(native)?,
+            names: Arc::from(names),
+            abi: *abi,
+        };
+        let eval = (!compiler.is_empty()).then(|| load(compiler)).transpose()?;
+        Ok((runtime, eval))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use wasmtime::{Config, Instance, Store};
+
+    fn fixed_modules(engine: &Engine) -> Result<(Published, Module)> {
+        let runtime = Published {
+            module: Module::new(engine, r#"(module (func (export "runtime")))"#).map_err(error)?,
+            names: Arc::from([1, 2, 3]),
+            abi: [7; 32],
+        };
+        let eval = Module::new(engine, r#"(module (func (export "eval")))"#).map_err(error)?;
+        Ok((runtime, eval))
+    }
+
+    #[test]
+    fn runtime_loads_in_a_fresh_engine_with_or_without_eval() -> Result<()> {
+        let key = PublicationKey::generate()?;
+        let (plain, full) = {
+            let engine = Engine::new(&Config::new()).map_err(error)?;
+            let (runtime, eval) = fixed_modules(&engine)?;
+            (
+                key.seal_runtime(&runtime, None)?,
+                key.seal_runtime(&runtime, Some(&eval))?,
+            )
+        };
+        let engine = Engine::new(&Config::new()).map_err(error)?;
+        let (runtime, eval) = key.open_runtime(&engine, &plain)?;
+        assert!(eval.is_none() && runtime.names.is_empty());
+        assert_eq!(
+            plain.len(),
+            runtime.module.serialize().map_err(error)?.len() + RUNTIME_OVERHEAD
+        );
+        let (loaded, compiler) = key.open_runtime(&engine, &full)?;
+        drop(full);
+        assert_eq!(loaded.abi, runtime.abi);
+        assert_eq!(&*loaded.names, &[1, 2, 3]);
+        assert!(loaded.module.get_export("runtime").is_some());
+        assert!(compiler.unwrap().get_export("eval").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_rejects_a_different_key_engine_or_package_domain() -> Result<()> {
+        let engine = Engine::new(&Config::new()).map_err(error)?;
+        let metered = Engine::new(Config::new().consume_fuel(true)).map_err(error)?;
+        let (runtime, eval) = fixed_modules(&engine)?;
+        let key = PublicationKey::generate()?;
+        let mut image = key.seal_runtime(&runtime, Some(&eval))?;
+        let rejected = |key: &PublicationKey, engine: &Engine, image: &[u8]| {
+            let cause = key.open_runtime(engine, image).err().unwrap();
+            assert_eq!(
+                cause.to_string(),
+                "unauthenticated or incompatible runtime image"
+            );
+        };
+        rejected(&PublicationKey::generate()?, &engine, &image);
+        rejected(&key, &metered, &image);
+        let foreign = Module::new(&metered, "(module)").map_err(error)?;
+        assert!(key.seal_runtime(&runtime, Some(&foreign)).is_err());
+        assert!(key.open(&engine, &runtime.abi, &image).is_err());
+        let app = key.seal(&runtime.module, &runtime.abi, "")?;
+        assert!(key.open_runtime(&engine, &app).is_err());
+        // Even with a well-formed runtime footer the app domain cannot
+        // authorize a runtime image.
+        let (signed, tag) = image.split_last_chunk_mut::<TAG>().unwrap();
+        let (envelope, abi) = signed.split_last_chunk::<32>().unwrap();
+        let wrong = key
+            .mac(APP_DOMAIN, &engine, abi, envelope)
+            .finalize()
+            .into_bytes();
+        tag.copy_from_slice(&wrong);
+        rejected(&key, &engine, &image);
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_rejects_edits_to_both_modules_names_abi_and_lengths() -> Result<()> {
+        let engine = Engine::new(&Config::new()).map_err(error)?;
+        let (runtime, eval) = fixed_modules(&engine)?;
+        let key = PublicationKey::generate()?;
+        let mut image = key.seal_runtime(&runtime, Some(&eval))?;
+        let invalid = |bytes: &[u8]| key.open_runtime(&engine, bytes).is_err();
+        let compiler = runtime.module.serialize().map_err(error)?.len();
+        let footer = image.len() - RUNTIME_OVERHEAD;
+        let lengths = footer + RUNTIME_MAGIC.len();
+        let abi = footer + RUNTIME_FOOTER;
+        for n in [
+            0,
+            RUNTIME_OVERHEAD - 1,
+            RUNTIME_OVERHEAD,
+            compiler,
+            image.len() - 1,
+        ] {
+            assert!(invalid(&image[..n]));
+        }
+        for pos in [
+            0,
+            compiler,
+            footer - 1,
+            footer,
+            lengths,
+            lengths + 4,
+            abi,
+            image.len() - 1,
+        ] {
+            image[pos] ^= 1;
+            assert!(invalid(&image), "accepted edit at {pos}");
+            image[pos] ^= 1;
+        }
+        for pos in [lengths, lengths + 4] {
+            let old: [u8; 4] = image[pos..pos + 4].try_into()?;
+            for n in [0, u32::MAX] {
+                image[pos..pos + 4].copy_from_slice(&n.to_le_bytes());
+                assert!(invalid(&image));
+            }
+            image[pos..pos + 4].copy_from_slice(&old);
+        }
+        Ok(())
+    }
 
     #[test]
     fn package_survives_publisher_and_rejects_wrong_authority_or_build() -> Result<()> {

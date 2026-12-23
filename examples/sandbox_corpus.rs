@@ -17,7 +17,11 @@ enum Host {
     #[cfg(feature = "sandbox-tier0")]
     Tier0(offscript::sandbox::restricted::Runtime),
     #[cfg(feature = "sandbox-tier0")]
-    Published(published::Runtime, published::PublicationKey),
+    Published(
+        published::Runtime,
+        published::Server,
+        published::PublicationKey,
+    ),
 }
 
 fn check(host: &Host, path: &Path, eval: bool, default_limits: bool) -> Result<bool> {
@@ -36,9 +40,9 @@ fn check(host: &Host, path: &Path, eval: bool, default_limits: bool) -> Result<b
             compare(path, sandbox.output())
         }
         #[cfg(feature = "sandbox-tier0")]
-        Host::Published(runtime, key) => {
+        Host::Published(runtime, server, key) => {
             let bytes = runtime.publish(&source, key).context("publish")?;
-            let program = runtime.load(&bytes, key).context("load")?;
+            let program = server.load(&bytes, key).context("load")?;
             drop(bytes);
             let mut builder = program.sandbox().allow_eval(eval);
             if !default_limits {
@@ -130,10 +134,14 @@ fn main() -> Result<()> {
         let runtime = if published {
             ensure!(!tier0, "choose one sandbox mode");
             let runtime = published::Runtime::new()?;
-            if eval {
-                runtime.prepare_eval()?;
-            }
-            Host::Published(runtime, published::PublicationKey::generate()?)
+            let key = published::PublicationKey::generate()?;
+            let image = if eval {
+                runtime.precompile_with_eval(&key)?
+            } else {
+                runtime.precompile(&key)?
+            };
+            let server = published::Server::from_precompiled(&image, &key)?;
+            Host::Published(runtime, server, key)
         } else if tier0 {
             ensure!(!eval, "the restricted SDK never enables eval");
             Host::Tier0(offscript::sandbox::restricted::Runtime::new()?)

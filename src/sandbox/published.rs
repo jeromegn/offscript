@@ -5,8 +5,10 @@
 //! [PublicationKey] and all native code generation under platform control.
 //! A package is build- and machine-specific. It contains plaintext JavaScript.
 //!
-//! [Runtime::load] verifies the package before loading native code. It never
-//! recompiles an incompatible app. At execution time [SandboxBuilder::allow_eval]
+//! Precompile the shared runtime once with [Runtime::precompile] or
+//! [Runtime::precompile_with_eval]. Each serving process creates one [Server]
+//! from that image. [Server::load] verifies apps before loading native code.
+//! It never recompiles an incompatible app. At execution time [SandboxBuilder::allow_eval]
 //! optionally enables a metered Wasm frontend that emits interpreted bytecode.
 //! Use [crate::with_guest_stack] or a worker with [crate::GUEST_THREAD_STACK_BYTES].
 //! See the Rust sandbox guide for the isolation boundary and remaining limits.
@@ -18,25 +20,67 @@ mod tests;
 pub use super::restricted::{Capacity, CompileLimits, ExecutionLimits, LimitError, Sandbox};
 use super::{
     BRIDGE, bridge,
-    restricted::{self, Core, Host, Permit, error, setup_error, ticks},
+    restricted::{self, Compiler, Core, Host, Permit, error, setup_error, ticks},
 };
 use crate::{embedding, units::published::Published};
 use anyhow::{Context, Result, ensure};
 pub use artifact::PublicationKey;
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
-use wasmtime::{Instance, InstancePre, Module};
+use wasmtime::{Engine, Instance, InstancePre, Module};
+
+// Only the publisher has a path to native compilation. Keep the loader
+// indirect so serving-only hosts needn't link the compressed guest either.
+enum Eval {
+    Disabled,
+    Ready(Arc<Compiler>),
+    OnDemand {
+        build: fn(&Engine) -> Result<Compiler>,
+        cached: OnceLock<Result<Arc<Compiler>, String>>,
+    },
+}
 
 struct Shared {
     core: Arc<Core>,
     code: Published,
     runtime: InstancePre<Host>,
+    eval: Eval,
 }
 
-/// One fixed runtime, its private compiler and shared admission limits.
+impl Shared {
+    fn link(core: Arc<Core>, code: Published, eval: Eval) -> Result<Arc<Self>> {
+        let runtime = restricted::host::linker(&core.engine)?
+            .instantiate_pre(&code.module)
+            .map_err(error)?;
+        Ok(Arc::new(Self {
+            core,
+            code,
+            runtime,
+            eval,
+        }))
+    }
+
+    fn compiler(&self) -> Result<&Arc<Compiler>> {
+        match &self.eval {
+            Eval::Disabled => anyhow::bail!("runtime image does not include the eval compiler"),
+            Eval::Ready(compiler) => Ok(compiler),
+            Eval::OnDemand { build, cached } => cached
+                .get_or_init(|| {
+                    build(&self.core.engine)
+                        .map(Arc::new)
+                        .map_err(|e| format!("{e:#}"))
+                })
+                .as_ref()
+                .map_err(|e| anyhow::anyhow!("{e}")),
+        }
+    }
+}
+
+/// A trusted publisher. Can also load its own apps for local execution.
+/// Use [Server] to skip runtime generation and native compilation at startup.
 #[derive(Clone)]
 pub struct Runtime(Arc<Shared>);
 
@@ -50,20 +94,37 @@ impl Runtime {
     pub fn with_capacity(capacity: Capacity) -> Result<Self> {
         let core = Core::new(capacity)?;
         let code = Published::build(&core.engine)?;
-        let runtime = restricted::host::linker(&core.engine)?
-            .instantiate_pre(&code.module)
-            .map_err(error)?;
-        Ok(Self(Arc::new(Shared {
-            core,
-            code,
-            runtime,
-        })))
+        let eval = Eval::OnDemand {
+            cached: OnceLock::new(),
+            build: |engine| {
+                crate::units::on_compiler_thread(|| {
+                    let wasm = restricted::unpack(include_bytes!("wasm/eval.wasm.gz"), 8 << 20)?;
+                    let module = Module::from_binary(engine, &wasm).map_err(error)?;
+                    Compiler::new(engine, module)
+                })
+            },
+        };
+        Ok(Self(Shared::link(core, code, eval)?))
     }
 
     /// Prepare the built-in Wasm frontend once, before admitting eval-enabled
     /// sandboxes. Otherwise the first such sandbox builder does this.
     pub fn prepare_eval(&self) -> Result<()> {
-        self.0.core.compiler().map(|_| ())
+        self.0.compiler().map(|_| ())
+    }
+
+    /// Produce the authenticated runtime image once per build and machine
+    /// configuration. A [Server] using this image cannot enable eval.
+    pub fn precompile(&self, key: &PublicationKey) -> Result<Vec<u8>> {
+        let _slot = self.0.core.compilers.take()?;
+        key.seal_runtime(&self.0.code, None)
+    }
+
+    /// Also precompile the metered JavaScript frontend. Individual sandboxes
+    /// still need [SandboxBuilder::allow_eval] to evaluate code.
+    pub fn precompile_with_eval(&self, key: &PublicationKey) -> Result<Vec<u8>> {
+        let _slot = self.0.core.compilers.take()?;
+        key.seal_runtime(&self.0.code, Some(self.0.compiler()?.module()))
     }
 
     /// Compile and authenticate a classic JavaScript script. Native compilation
@@ -105,22 +166,63 @@ impl Runtime {
     /// Check authenticity and compatibility before loading. The caller must
     /// separately authorize this particular app and revision for the request.
     pub fn load(&self, package: &[u8], key: &PublicationKey) -> Result<Program> {
-        let slot = self.0.core.programs.take()?;
-        let (unit, source) = key.open(&self.0.core.engine, &self.0.code.abi, package)?;
+        self.0.load(package, key)
+    }
+}
+
+/// A serving host for precompiled apps. Create once per process. Clones
+/// share the native modules, interrupt clock and admission limits.
+#[derive(Clone)]
+pub struct Server(Arc<Shared>);
+
+impl Server {
+    /// Verify and load a shared image with the default [Capacity].
+    /// Limit input to [PublicationKey::MAX_RUNTIME_BYTES] before reading.
+    /// The input buffer can be released immediately after this call.
+    pub fn from_precompiled(image: &[u8], key: &PublicationKey) -> Result<Self> {
+        Self::from_precompiled_with_capacity(image, key, Capacity::default())
+    }
+
+    /// Load a runtime with host-selected admission limits. Invalid or
+    /// incompatible images fail without starting a native compiler.
+    pub fn from_precompiled_with_capacity(
+        image: &[u8],
+        key: &PublicationKey,
+        capacity: Capacity,
+    ) -> Result<Self> {
+        let core = Core::new(capacity)?;
+        let (code, frontend) = key.open_runtime(&core.engine, image)?;
+        let eval = match frontend {
+            Some(module) => Eval::Ready(Arc::new(Compiler::new(&core.engine, module)?)),
+            None => Eval::Disabled,
+        };
+        Ok(Self(Shared::link(core, code, eval)?))
+    }
+
+    /// Verify and load one published app. Authorize its identity and revision
+    /// separately. The input buffer can be released after loading.
+    pub fn load(&self, package: &[u8], key: &PublicationKey) -> Result<Program> {
+        self.0.load(package, key)
+    }
+}
+
+impl Shared {
+    fn load(self: &Arc<Self>, package: &[u8], key: &PublicationKey) -> Result<Program> {
+        let slot = self.core.programs.take()?;
+        let (unit, source) = key.open(&self.core.engine, &self.code.abi, package)?;
         let identity = jawsm::script_identity(&source).0;
         // Resolve the immutable import layout once for all stores.
         let exports = unit
             .imports()
             .map(|import| {
-                self.0
-                    .code
+                self.code
                     .module
                     .get_export_index(import.name())
                     .with_context(|| format!("missing runtime export {}", import.name()))
             })
             .collect::<Result<Box<[_]>>>()?;
         Ok(Program(Arc::new(Prepared {
-            shared: self.0.clone(),
+            shared: self.clone(),
             unit,
             exports,
             source,
@@ -200,7 +302,7 @@ impl SandboxBuilder<'_> {
         if self.eval {
             self.eval_limits.validate()?;
             host.dynamic = Some(Box::new(Dynamic {
-                compiler: shared.core.compiler()?.clone(),
+                compiler: shared.compiler()?.clone(),
                 slots: shared.core.compilers.clone(),
                 names: shared.code.names.clone(),
                 limits: self.eval_limits,

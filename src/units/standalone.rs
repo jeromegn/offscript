@@ -175,9 +175,6 @@ pub fn prepare_sandbox(
 ) -> Result<()> {
     let (names, payload) = postcard::take_from_bytes::<Names>(input)?;
     let (language, source) = payload.split_first().context("missing script language")?;
-    if *language == 2 {
-        return evaluation::emit(names, source, out);
-    }
     let source = std::str::from_utf8(source)?;
     let mut js = match language {
         0 => source.to_owned(),
@@ -188,6 +185,16 @@ pub fn prepare_sandbox(
     };
     js.push_str(concat!("\n;\n", include_str!("../sandbox/dispatch.js")));
     emit_record(names, js, out)
+}
+
+/// Only published apps use dynamic JavaScript. A separate entry point lets
+/// the Wasm linker omit the TypeScript checker and its bundled libraries.
+pub fn prepare_sandbox_eval(input: &[u8], out: impl std::io::Write) -> Result<()> {
+    let (names, payload) = postcard::take_from_bytes::<Names>(input)?;
+    let request = payload
+        .strip_prefix(&[2])
+        .context("expected eval request")?;
+    evaluation::emit(names, request, out)
 }
 
 fn emit_record(names: Names, js: String, mut out: impl std::io::Write) -> Result<()> {

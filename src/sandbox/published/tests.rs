@@ -322,6 +322,47 @@ fn generated_code_is_metered_during_compilation_and_execution() -> anyhow::Resul
 }
 
 #[test]
+fn serving_without_an_eval_compiler_cannot_fall_back_to_native_compilation() -> anyhow::Result<()> {
+    with_runtime(|publisher| {
+        let key = PublicationKey::generate()?;
+        // Even if the publisher has already warmed eval, the image omits it.
+        publisher.prepare_eval()?;
+        let image = publisher.precompile(&key)?;
+        let package =
+            publisher.publish_typescript("function scale(x: number) { return x * 2; }", &key)?;
+        let server = Server::from_precompiled_with_capacity(
+            &image,
+            &key,
+            Capacity {
+                programs: 1,
+                ..Default::default()
+            },
+        )?;
+        drop(image);
+        assert!(server.0.code.names.is_empty());
+        let program = server.load(&package, &key)?;
+        let error = program.sandbox().allow_eval(true).build().err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("does not include the eval compiler")
+        );
+        let mut store = program.sandbox().build()?;
+        drop(program);
+        assert_eq!(store.call("scale", &json!(21))?, 42);
+        let full = server.clone().load(&package, &key).err().unwrap();
+        assert_eq!(
+            full.downcast_ref::<LimitError>(),
+            Some(&LimitError::Programs)
+        );
+        drop(store);
+        server.load(&package, &key)?;
+        assert!(!server.0.core.engine.offscript_compiler_initialized());
+        Ok(())
+    })
+}
+
+#[test]
 fn publication_survives_process_restart() -> anyhow::Result<()> {
     use anyhow::Context;
     use rand::{RngCore, rngs::OsRng};
@@ -336,11 +377,17 @@ fn publication_survives_process_restart() -> anyhow::Result<()> {
         // SAFETY: a fresh, private test key passed via the parent's pipe.
         let key = unsafe { PublicationKey::from_trusted_bytes(secret) };
         return with_runtime(|runtime| {
-            let bytes = runtime.publish("function answer(input) { return input + 1; }", &key)?;
+            let bytes = runtime.publish(
+                "function answer(input) { const x = 41; return eval(input); }",
+                &key,
+            )?;
+            let image = runtime.precompile_with_eval(&key)?;
             let mut out = std::io::stdout().lock();
             out.write_all(b"OFFSCRIPT-PACKAGE\0")?;
             out.write_all(&(bytes.len() as u64).to_le_bytes())?;
+            out.write_all(&(image.len() as u64).to_le_bytes())?;
             out.write_all(&bytes)?;
+            out.write_all(&image)?;
             Ok(())
         });
     }
@@ -366,13 +413,33 @@ fn publication_survives_process_restart() -> anyhow::Result<()> {
         .position(|w| w == marker)
         .context("publisher did not return a package")?
         + marker.len();
-    let at = head + 8;
-    let end = at + u64::from_le_bytes(output.stdout[head..at].try_into()?) as usize;
+    let at = head + 16;
+    let end = at + u64::from_le_bytes(output.stdout[head..head + 8].try_into()?) as usize;
+    let image_end = end + u64::from_le_bytes(output.stdout[head + 8..at].try_into()?) as usize;
     // SAFETY: the secret was only shared with this executable via stdin.
     let key = unsafe { PublicationKey::from_trusted_bytes(secret) };
-    with_runtime(|runtime| {
-        let program = runtime.load(&output.stdout[at..end], &key)?;
-        assert_eq!(program.sandbox().build()?.call("answer", &json!(41))?, 42);
+    crate::with_guest_stack(move || {
+        let server = Server::from_precompiled(&output.stdout[end..image_end], &key)?;
+        let program = server.load(&output.stdout[at..end], &key)?;
+        drop(output);
+        let input = json!("x + 1");
+        assert!(program.sandbox().build()?.call("answer", &input).is_err());
+        let mut sandbox = program
+            .sandbox()
+            .allow_eval(true)
+            .eval_limits(EvalLimits {
+                per_sandbox: 1,
+                ..Default::default()
+            })
+            .build()?;
+        assert_eq!(sandbox.call("answer", &input)?, 42);
+        assert_eq!(sandbox.call("answer", &input)?, 42);
+        let err = sandbox.call("answer", &json!("x + 2")).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<LimitError>(),
+            Some(&LimitError::EvalCompilations)
+        );
+        assert!(!server.0.core.engine.offscript_compiler_initialized());
         Ok(())
     })
 }

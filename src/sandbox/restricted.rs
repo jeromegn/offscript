@@ -114,6 +114,7 @@ impl Drop for Permit {
 
 struct Shared {
     core: Arc<Core>,
+    compiler: Compiler,
     interpreter: InstancePre<Host>,
     names: Arc<[u8]>,
     start: u32,
@@ -126,11 +127,10 @@ impl std::ops::Deref for Shared {
     }
 }
 
-// Shared admission, metering and compiler infrastructure for both paths.
+// Both paths use the same admission and metering, with distinct frontends.
 pub(super) struct Core {
     pub(super) engine: Engine,
     clock: Clock,
-    compiler: std::sync::OnceLock<std::result::Result<Arc<Compiler>, String>>,
     pub(super) compilers: Arc<Slots>,
     pub(super) programs: Arc<Slots>,
     sandboxes: Arc<Slots>,
@@ -158,39 +158,26 @@ impl Core {
         Ok(Arc::new(Self {
             clock: Clock::new(&engine)?,
             engine,
-            compiler: Default::default(),
             compilers: Slots::new(capacity.compilers, LimitError::Compilers),
             programs: Slots::new(capacity.programs, LimitError::Programs),
             sandboxes: Slots::new(capacity.sandboxes, LimitError::Sandboxes),
             turns: Slots::new(capacity.turns, LimitError::Turns),
         }))
     }
-
-    // Only initialize from trusted setup, before starting a guest turn.
-    pub(super) fn compiler(&self) -> Result<&Arc<Compiler>> {
-        self.compiler
-            .get_or_init(|| {
-                crate::units::on_compiler_thread(|| {
-                    let module = Module::from_binary(
-                        &self.engine,
-                        &unpack(include_bytes!("wasm/compiler.wasm.gz"), 32 << 20)?,
-                    )
-                    .map_err(error)?;
-                    Compiler::new(&self.engine, module).map(Arc::new)
-                })
-                .map_err(|e| format!("{e:#}"))
-            })
-            .as_ref()
-            .map_err(|e| anyhow::anyhow!("{e}"))
-    }
 }
 
-fn unpack(data: &[u8], max: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(data)
-        .take((max + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= max, "oversized embedded module");
+pub(super) fn unpack(data: &[u8], max: usize) -> Result<Vec<u8>> {
+    // All inputs are gzip members embedded at build time. Reserve the original
+    // length from ISIZE to avoid repeatedly moving a multi-MiB buffer.
+    let trailer = data
+        .last_chunk::<4>()
+        .context("truncated embedded module")?;
+    let size = u32::from_le_bytes(*trailer) as usize;
+    ensure!(size <= max, "oversized embedded module");
+    let mut bytes = vec![0; size];
+    let mut decoder = flate2::read::GzDecoder::new(data);
+    decoder.read_exact(&mut bytes)?;
+    ensure!(decoder.read(&mut [0])? == 0, "invalid embedded module size");
     Ok(bytes)
 }
 
@@ -218,13 +205,18 @@ impl Runtime {
     /// Set maximum concurrency and resident program and sandbox counts.
     pub fn with_capacity(capacity: Capacity) -> Result<Self> {
         let core = Core::new(capacity)?;
-        core.compiler()?;
         let engine = &core.engine;
-        let (interpreter, names) = crate::units::on_compiler_thread(|| {
+        let (compiler, interpreter, names) = crate::units::on_compiler_thread(|| {
+            let frontend = Module::from_binary(
+                engine,
+                &unpack(include_bytes!("wasm/compiler.wasm.gz"), 32 << 20)?,
+            )
+            .map_err(error)?;
+            let compiler = Compiler::new(engine, frontend)?;
             let wasm = unpack(include_bytes!("wasm/interpreter.wasm.gz"), 8 << 20)?;
             let names = names(&wasm)?;
             let interpreter = Module::from_binary(engine, &wasm).map_err(error)?;
-            Ok((interpreter, names))
+            Ok((compiler, interpreter, names))
         })?;
         // Names.start is the first postcard field in the trusted module.
         let (start, _) = postcard::take_from_bytes::<u32>(&names)?;
@@ -233,6 +225,7 @@ impl Runtime {
             .map_err(error)?;
         Ok(Self(Arc::new(Shared {
             core,
+            compiler,
             interpreter,
             names,
             start,
@@ -270,7 +263,7 @@ impl Runtime {
         let bytes = {
             let _clock = self.0.clock.enter();
             self.0
-                .compiler()?
+                .compiler
                 .prepare(&self.0.names, input, limits, ticks(limits.timeout)?)?
         };
         let record = Record::parse(bytes, self.0.start)?;
