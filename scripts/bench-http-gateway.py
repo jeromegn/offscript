@@ -96,7 +96,7 @@ def main():
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     if (out/'report.json').exists(): parser.error('choose a new output directory')
     server=args.server.resolve()
-    source=ROOT/'examples/http/gateway.js';fixture=ROOT/'examples/http/gateway-upstream.js'
+    source=ROOT/'bench/http/gateway.js';fixture=ROOT/'bench/http/gateway-upstream.js'
     for p in [source,fixture,Path(__file__),ROOT/'scripts/http_memory.py',ROOT/'scripts/bench-http.py',ROOT/'Cargo.lock']:shutil.copy2(p,out/p.name)
     report={'settings':{k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},'complete':False,'runs':[],
         'protocol':'serial fresh process per configuration; rotated engines; HTTP/1.1 keepalive; 0.5s warmup; isolated compiler exits before serving; separate pinned shared upstream; full body checks before and after, status and byte counts during load',

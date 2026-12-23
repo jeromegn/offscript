@@ -1,4 +1,4 @@
-// examples/navier-stokes.ts with its type annotations removed, plus a
+// bench/native-typescript/navier-stokes.ts with its type annotations removed, plus a
 // fixed-frame driver. FRAMES is the work count.
 const FRAMES = 6; // work
 /*

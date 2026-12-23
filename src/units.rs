@@ -19,6 +19,8 @@ mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
 pub mod standalone;
+#[cfg(all(feature = "sandbox-tier0", not(target_arch = "wasm32")))]
+pub(crate) mod published;
 mod manifest_storage;
 mod entity_index;
 mod table_names;
@@ -917,16 +919,24 @@ impl Runtime {
     }
 
     fn from_baseline(translator: WasmTranslator, variant: Variant, options: crate::JavascriptOptions) -> Result<Self> {
+        Self::from_baseline_with_state(translator, variant, options, &mut Default::default())
+    }
+
+    fn from_baseline_with_state(
+        translator: WasmTranslator,
+        variant: Variant,
+        options: crate::JavascriptOptions,
+        state: &mut crate::backend::RuntimeState,
+    ) -> Result<Self> {
         // Prelude closures are reached through Function references/code tables.
         // Script units never import their generated Wasm bodies by name.
         let private: HashSet<String> = translator.translated_functions.iter()
             .map(|name| name.trim_start_matches('$').to_string()).collect();
-        let mut state = crate::backend::RuntimeState::default();
         let mut manifest = None;
         let artifact = crate::backend::finish_with_partition(
             translator,
             options,
-            crate::backend::Partition::Runtime(&mut state),
+            crate::backend::Partition::Runtime(state),
             |module| {
                 manifest = Some(describe(module, variant, options, &private)?);
                 runtime_layout::pack(module);
@@ -965,7 +975,7 @@ impl Runtime {
             .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, u32::try_from(bytes.len())?)))
             .collect::<Result<_>>()?;
         manifest.name_bytes = state.names.iter().map(|(_, bytes)| hex(bytes)).collect::<String>().into();
-        manifest.counters = state.counters.into_iter().collect();
+        manifest.counters = std::mem::take(&mut state.counters).into_iter().collect();
         manifest.template_source = state.template_source;
         manifest.template_sites = state.template_sites;
         manifest.new_sites = state.new_sites;
@@ -6962,6 +6972,14 @@ pub fn compile_script_with_hints(source: &str, options: crate::JavascriptOptions
         let runtime = crate::timings::time("runtime", || runtime_metadata(Variant::Script, options))?;
         compile_script_in_runtime(&runtime, source, hints)
     })
+}
+
+// Keep the user's directive prologue and type-hint offsets intact. A
+// restricted host cannot compile deferred functions during execution.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn compile_sandbox_script(source: &str, bridge: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+    let runtime = runtime_metadata(Variant::Script, Default::default())?;
+    compile_unit(&runtime, &[source, bridge], |_, _| {}, false, None, false, Some(hints))
 }
 
 pub(crate) fn compile_script_in_runtime(runtime: &Runtime, source: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {

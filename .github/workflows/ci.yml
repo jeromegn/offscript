@@ -97,13 +97,13 @@ jobs:
           cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target
           cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target --features http
           cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target --features node
-      # The remaining steps share the CLI's default feature graph.
+      # Only library tests need the optional embedded sandbox modules.
       - name: cargo check (bins, tests)
         shell: bash
         run: cargo check --locked --bins --tests
-      - name: cargo test --lib
+      - name: Library tests including metered sandboxes
         shell: bash
-        run: cargo test --locked --lib
+        run: cargo test --locked --lib --features sandbox-tier0
       - name: cargo test --test js_regressions
         shell: bash
         run: cargo test --locked --test js_regressions

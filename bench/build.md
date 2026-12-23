@@ -82,8 +82,13 @@ sha256sum "$CLI"
 Keep this checkout for the runners. For the December 20 measurements,
 build the CLI in a separate checkout of [`a67390f01`](https://github.com/jeromegn/offscript/commit/a67390f01).
 Leave `CLI` pointing at its absolute path when returning here. The benchmark
-drivers and tenant example were checked in *after* that revision. To build
-the matching Rust host, copy [tenant_memory.rs](../examples/tenant_memory.rs)
-into that checkout’s `examples/` before following the [tenant instructions](tenants/README.md).
+drivers and memory probe were checked in *after* that revision. To build
+the matching Rust host, run the following in the older checkout, then
+follow the [memory benchmark instructions](tenants/README.md).
+
+```sh
+git show v0.1.1:examples/tenant_memory.rs > examples/tenant_memory.rs
+```
+
 Compare [recorded hashes](results/a67390f01/README.md) when available.
 Compiler, linker and system-library differences can change binary hashes.

@@ -7,7 +7,7 @@ Use --offscript PATH before the subcommand to test a packaged CLI.
     scripts/bench-http-node-compare.py nodecompat # identical node:* programs
     scripts/bench-http-node-compare.py report target/bench-http-live/{tcp,nodecompat}.json
 
-`tcp`: examples/http/app.js compiled with `offscript compile --runtime http`
+`tcp`: bench/http/app.js compiled with `offscript compile --runtime http`
 against a Node.js `http.createServer` with the same routes and responses
 (`node:cluster` for several workers). One worker is pinned to CPU 2 (Node: one
 process on CPU 2); four workers to CPUs 2-5 (Node: four cluster workers plus
@@ -58,7 +58,7 @@ OUT = ROOT / 'target/bench-http-live'
 OFFSCRIPT = ROOT / 'target/test262/offscript'
 HTTP_BENCH = ROOT / 'target/test262/http-bench'
 NODE = ROOT / 'target/tools/node-v26.13.0/bin/node'
-APP = ROOT / 'examples/http/app.js'
+APP = ROOT / 'bench/http/app.js'
 
 NODE_SERVER = r"""
 import http from 'node:http';

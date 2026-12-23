@@ -326,6 +326,8 @@ enum Op {
     ProbeCallee = 253,
     RepeatArgument = 254,
     ResolveSaved = 255,
+    // Only emitted for a sandbox eval root, never in a stored unit.
+    EvalVarScope,
 }
 }
 
@@ -530,6 +532,8 @@ enum Site {
 }
 
 enum Reference<'a> {
+    /// A target whose evaluation always throws before the RHS runs.
+    InvalidCall,
     Local(u16),
     Frame(block_slots::FrameBinding),
     /// A binding declared below the script's top level, found where the
@@ -1537,7 +1541,7 @@ impl<'a> Emitter<'a, '_> {
         let reference = match target {
             Target::Assignment(t) => if let Some(t) = t.as_simple_assignment_target() { Some(self.reference(t, false)?) } else { None },
             Target::Identifier(id, _) => Some(self.identifier_reference(id)?),
-            Target::Binding(BindingPattern::BindingIdentifier(id), 4) if self.with_bindings => {
+            Target::Binding(BindingPattern::BindingIdentifier(id), 4) if self.resolve_var_initializer() => {
                 let scope = self.temp()?;
                 self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
                 Some(Reference::Binding(id.name.as_str(), scope))
@@ -1685,6 +1689,13 @@ impl<'a> Emitter<'a, '_> {
         self.next = mark;
         Some(())
     }
+    // Var initializers are assignments through the current lexical
+    // environment. In sloppy eval that can include a caller's simple catch
+    // parameter. Hoisted function declarations always target the var scope.
+    fn resolve_var_initializer(&self) -> bool {
+        self.with_bindings || self.field_captures.direct && self.field_captures.eval_code
+            && self.function_scope_id == Some(self.scopes.root_scope_id())
+    }
     fn write_var(&mut self, id: &'a BindingIdentifier<'a>) -> Option<()> {
         if self.catch_names.contains(&id.name.as_str()) {
             if let Some(binding) = self.frame_name(id.name.as_str()) { self.frame_op(Op::WriteFrame, binding); return Some(()); }
@@ -1739,7 +1750,7 @@ impl<'a> Emitter<'a, '_> {
                 continue;
             };
             if let Some(init) = &d.init {
-                let reference = if self.with_bindings && v.kind == VariableDeclarationKind::Var {
+                let reference = if self.resolve_var_initializer() && v.kind == VariableDeclarationKind::Var {
                     let slot = self.temp()?;
                     self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, slot);
                     Some(slot)
@@ -1838,11 +1849,24 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::Store, receiver);
                 Reference::Private(m.field.name.as_str(), receiver)
             }
+            SimpleAssignmentTarget::CallExpression(call)
+                if self.field_captures.direct && self.field_captures.eval_code && !call.optional =>
+            {
+                // Annex B accepts this in sloppy code. Evaluate the call for
+                // its effects, then throw before any read, RHS or write.
+                let mut shorts = Vec::new();
+                self.call(call, &mut shorts)?;
+                if !shorts.is_empty() { return self.unsupported("optional assignment target"); }
+                self.intrinsic("$fs_annexb_call_assignment_error", &[])?;
+                self.op(Op::Throw);
+                Reference::InvalidCall
+            }
             _ => return self.unsupported("assignment target"),
         })
     }
     fn read_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
+            Reference::InvalidCall => {}
             Reference::Local(register) => self.reg_op(Op::Load, register),
             Reference::Frame(binding) => self.frame_op(Op::ReadFrame, binding),
             Reference::Cached(name, site) => self.read_name(name, site),
@@ -1874,6 +1898,7 @@ impl<'a> Emitter<'a, '_> {
     }
     fn write_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
+            Reference::InvalidCall => {}
             Reference::Local(register) => self.reg_op(Op::Store, register),
             Reference::Frame(binding) => self.frame_op(if binding.constant { Op::WriteConstFrame } else { Op::WriteFrame }, binding),
             Reference::Cached(name, site) => self.write_name(name, site),
@@ -4338,7 +4363,19 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     if script {
         let slot = emitter.temp()?;
         emitter.completion_register = Some(slot);
-        emitter.op(Op::Undefined); emitter.reg_op(Op::Store, slot);
+        if fields.direct && fields.eval_code && emitter.eval_flags & 1 == 0 {
+            // The lexical environment (possibly a fresh let scope) and
+            // the var environment inherited by nested eval are distinct.
+            emitter.op(Op::EvalVarScope);
+        }
+        // In eval a directive is also an expression statement, and its
+        // completion survives subsequent empty statements or declarations.
+        if let Some(directive) = body.filter(|_| fields.eval_code).and_then(|body| body.directives.last()) {
+            emitter.string(directive.expression.value.encode_utf16().collect());
+        } else {
+            emitter.op(Op::Undefined);
+        }
+        emitter.reg_op(Op::Store, slot);
     }
     for (index, param) in params.items.iter().enumerate() {
         for id in pattern_names(&param.pattern) {
@@ -4869,11 +4906,11 @@ pub(crate) fn place(
     bodies: HashMap<u32, Body>,
     threshold: u32,
 ) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key, (0, 0))
+    place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key, (0, 0), "")
 }
 
-fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[direct::Stub], bodies: direct::Bodies, threshold: u32, names: &mut direct::NameKeys, setup_counts: (usize, usize)) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name), setup_counts)
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[direct::Stub], bodies: direct::Bodies, threshold: u32, names: &mut direct::NameKeys, setup_counts: (usize, usize), eval_private_names: &str) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+    place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name), setup_counts, eval_private_names)
 }
 
 trait PlacementStub {
@@ -4964,7 +5001,7 @@ impl<B, S: std::hash::BuildHasher> PlacementBodies<B> for HashMap<u32, B, S> {
     fn remove(&mut self, id: &u32) -> Option<B> { self.remove(id) }
 }
 
-fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmTranslator, stubs: &[P], mut bodies: impl PlacementBodies<B>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32, setup_counts: (usize, usize)) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmTranslator, stubs: &[P], mut bodies: impl PlacementBodies<B>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32, setup_counts: (usize, usize), eval_private_names: &str) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
@@ -5129,7 +5166,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         for (at, name) in &body.private_fixups {
             if name.is_empty() {
                 let (index, length) = *eval_names.get_or_insert_with(|| {
-                    let mut names = String::new();
+                    // Outer eval names grant syntax validation only. Never
+                    // include them in the private slot lookup below.
+                    let mut names = eval_private_names.to_owned();
                     if let Some(context) = stub.context() {
                         for name in context.private_names.iter().flatten() {
                             if !names.is_empty() { names.push('\n'); }

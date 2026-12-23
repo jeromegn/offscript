@@ -95,8 +95,8 @@ if want http; then
 fi
 
 if want e2e; then
-	step "HTTP end to end (examples/http/ssr.js /ssr?category=compute)"
-	"$kmod/scripts/http-backend-bench.sh" "$root/examples/http/ssr.js" "/ssr?category=compute" 1 4 \
+	step "HTTP end to end (bench/http/ssr.js /ssr?category=compute)"
+	"$kmod/scripts/http-backend-bench.sh" "$root/bench/http/ssr.js" "/ssr?category=compute" 1 4 \
 		>"$OUT/e2e.log" 2>&1
 	grep -v '^{' "$OUT/e2e.log" | tee -a "$OUT/summary.txt"
 fi

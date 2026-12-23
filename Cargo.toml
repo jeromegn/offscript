@@ -61,8 +61,8 @@ tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
 # Keep the CLI, crypto host, VMM, guest and self-hosted compiler on one
 # revision. Native artifacts produced by the host must load in the guest.
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", optional = true }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", optional = true }
 rayon = "1.12"
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 # Wasm emitted from syntax trees rather than text (src/encode.rs); the
@@ -83,6 +83,7 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "io-util"], optional = true }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream", "http2"], optional = true }
+hmac = { version = "0.12.1", optional = true }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"], optional = true }
 brotli = { version = "9.1.1", default-features = false, features = ["std"], optional = true }
 libsqlite3-sys = { version = "0.39.1", optional = true, features = ["bundled", "column_metadata"] }
@@ -108,15 +109,17 @@ offscript-unikernel-abi = { path = "crates/unikernel-abi", optional = true }
 offscript-unikernel-nvme = { path = "crates/unikernel-nvme", optional = true }
 kvm-ioctls = { version = "0.19", optional = true }
 
-# examples/native_probe.rs reads Wasmtime's per-function compile log.
+# bench/probes/native_probe.rs reads Wasmtime's per-function compile log.
 [dev-dependencies]
 log = "0.4"
 # The author-GC regression warms the compiler cache before checking layout isolation.
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["incremental-cache", "cranelift-x86", "cranelift-arm64"] }
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288" }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", default-features = false, features = ["incremental-cache", "cranelift-x86", "cranelift-arm64"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f" }
 wasmprinter = "=0.261.0"
 
 [features]
+# Embed the fixed, metered compiler and interpreter for the restricted SDK.
+sandbox-tier0 = ["dep:flate2", "dep:hmac"]
 # Public JSPI uses privately compiled guest continuations on first use.
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
@@ -259,5 +262,202 @@ debug = false
 opt-level = 0
 
 [[example]]
+name = "restricted_sandbox"
+required-features = ["sandbox-tier0"]
+
+[[example]]
+name = "published_sandbox"
+required-features = ["sandbox-tier0"]
+
+# Internal tools keep their Cargo target names and output paths for benchmark
+# runners and build scripts. Only the runnable guides live under examples/.
+
+[[example]]
+name = "call_run_probe"
+path = "bench/probes/call_run_probe.rs"
+
+[[example]]
+name = "frontend_layout_probe"
+path = "bench/probes/frontend_layout_probe.rs"
+
+[[example]]
+name = "frontend_probe"
+path = "bench/probes/frontend_probe.rs"
+
+[[example]]
+name = "host_entry"
+path = "bench/probes/host_entry.rs"
+
+[[example]]
+name = "host_fetch_startup_probe"
+path = "bench/probes/host_fetch_startup_probe.rs"
+
+[[example]]
+name = "interp_props"
+path = "bench/probes/interp_props.rs"
+
+[[example]]
+name = "intl_guest_probe"
+path = "bench/probes/intl_guest_probe.rs"
+
+[[example]]
+name = "lazy_linked"
+path = "bench/probes/lazy_linked.rs"
+
+[[example]]
+name = "lazy_promotion"
+path = "bench/probes/lazy_promotion.rs"
+
+[[example]]
+name = "link_globals_probe"
+path = "bench/probes/link_globals_probe.rs"
+
+[[example]]
+name = "native_probe"
+path = "bench/probes/native_probe.rs"
+
+[[example]]
+name = "page_tiers"
+path = "bench/probes/page_tiers.rs"
+
+[[example]]
+name = "precompile_startup"
+path = "bench/probes/precompile_startup.rs"
+
+[[example]]
+name = "restricted_fanout"
+path = "bench/probes/restricted_fanout.rs"
+required-features = ["sandbox-tier0"]
+
+[[example]]
+name = "runtime_helper_counts"
+path = "bench/probes/runtime_helper_counts.rs"
+
+[[example]]
+name = "sandbox_corpus"
+path = "bench/probes/sandbox_corpus.rs"
+
+[[example]]
+name = "sandbox_fanout"
+path = "bench/probes/sandbox_fanout.rs"
+
+[[example]]
+name = "startup_identity"
+path = "bench/probes/startup_identity.rs"
+
+[[example]]
+name = "startup_instances"
+path = "bench/probes/startup_instances.rs"
+
+[[example]]
+name = "tenant_memory"
+path = "bench/probes/tenant_memory.rs"
+
+[[example]]
+name = "tier0_background"
+path = "bench/probes/tier0_background.rs"
+
+[[example]]
+name = "tier0_baseline"
+path = "bench/probes/tier0_baseline.rs"
+
+[[example]]
+name = "tier0_eval"
+path = "bench/probes/tier0_eval.rs"
+
+[[example]]
+name = "tier0_frontend"
+path = "bench/probes/tier0_frontend.rs"
+
+[[example]]
+name = "tier0_inline"
+path = "bench/probes/tier0_inline.rs"
+
+[[example]]
+name = "tier0_load_cost"
+path = "bench/probes/tier0_load_cost.rs"
+
+[[example]]
+name = "tier0_memory"
+path = "bench/probes/tier0_memory.rs"
+
+[[example]]
+name = "tier0_page_memory"
+path = "bench/probes/tier0_page_memory.rs"
+
+[[example]]
+name = "tier0_prepare"
+path = "bench/probes/tier0_prepare.rs"
+
+[[example]]
+name = "tier0_probe"
+path = "bench/probes/tier0_probe.rs"
+
+[[example]]
+name = "tier0_profile_browser"
+path = "bench/probes/tier0_profile_browser.rs"
+
+[[example]]
+name = "tier0_scope_census"
+path = "bench/probes/tier0_scope_census.rs"
+
+[[example]]
+name = "tier0_steady"
+path = "bench/probes/tier0_steady.rs"
+
+[[example]]
+name = "tier0_stream_parse"
+path = "bench/probes/tier0_stream_parse.rs"
+
+[[example]]
+name = "tier0_suspension"
+path = "bench/probes/tier0_suspension.rs"
+
+[[example]]
+name = "tier0_units"
+path = "bench/probes/tier0_units.rs"
+
+[[example]]
+name = "unit_reuse_probe"
+path = "bench/probes/unit_reuse_probe.rs"
+
+[[example]]
+name = "visit_tiers"
+path = "bench/probes/visit_tiers.rs"
+
+[[example]]
 name = "wasm_jspi_memory"
+path = "bench/probes/wasm_jspi_memory.rs"
 required-features = ["wasm-owned-continuations"]
+
+[[example]]
+name = "wasm_runtime_split"
+path = "bench/probes/wasm_runtime_split.rs"
+
+[[example]]
+name = "web_assembly_floor"
+path = "bench/probes/web_assembly_floor.rs"
+
+[[example]]
+name = "web_assembly_metadata"
+path = "bench/probes/web_assembly_metadata.rs"
+
+[[example]]
+name = "web_assembly_presence"
+path = "bench/probes/web_assembly_presence.rs"
+
+[[example]]
+name = "web_assembly_trace_cli"
+path = "bench/probes/web_assembly_trace_cli.rs"
+
+[[example]]
+name = "web_assembly_wpt"
+path = "bench/probes/web_assembly_wpt.rs"
+
+[[example]]
+name = "web_crypto_memory"
+path = "bench/probes/web_crypto_memory.rs"
+
+[[example]]
+name = "playground_runtime"
+path = "scripts/playground_runtime.rs"

@@ -55,7 +55,7 @@ pub(crate) struct Prepared {
 
 /// How `emit_showing` instantiates eval code's root.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EvalCode {
+pub(crate) enum EvalCode<'a> {
     /// Not eval code: a classic script or a Function constructor's source.
     No,
     /// Sloppy indirect eval code: global code with configurable declarations.
@@ -63,6 +63,11 @@ pub(crate) enum EvalCode {
     /// Sloppy direct eval code that declares nothing and reads nothing from
     /// its caller's environments, so it is the same as indirect eval code.
     Direct,
+    /// A metered, bytecode-only eval. Direct calls inherit their caller's
+    /// lexical and variable environments through fs_tier0_eval_root.
+    Sandbox { direct: bool, function: bool, parameters: bool, private_names: &'a str },
+    /// Dynamic functions always close over the global environment.
+    SandboxConstructor,
 }
 
 /// Bytecode and deferred plans own their binding layouts after emission.
@@ -219,7 +224,7 @@ pub(crate) fn prepare_code(source: &str, legacy_timers: bool, independent_only: 
 }
 
 fn prepare_with_regions(source: &str, legacy_timers: bool, statement_regions: bool, independent_only: bool) -> Result<Option<Prepared>> {
-    prepare_script(source, ScriptOptions { legacy_timers, statement_regions, independent_only, standalone: false })
+    prepare_script(source, ScriptOptions { legacy_timers, statement_regions, independent_only, ..Default::default() })
 }
 
 // A standalone interpreter has no compiler callback on first invocation.
@@ -229,16 +234,23 @@ pub(crate) fn prepare_standalone(source: &str) -> Result<Prepared> {
         .context("This script requires the Offscript CLI.")
 }
 
+pub(crate) fn prepare_sandbox_eval(source: &str, context: crate::early_errors::Context<'_>, in_with: bool) -> Result<Prepared> {
+    prepare_script(source, ScriptOptions { standalone: true, eval: Some((context, in_with)), ..Default::default() })?
+        .context("unsupported Tier 0 eval")
+}
+
 #[derive(Default)]
-struct ScriptOptions {
+struct ScriptOptions<'a> {
+    eval: Option<(crate::early_errors::Context<'a>, bool)>,
     legacy_timers: bool,
     statement_regions: bool,
     independent_only: bool,
     standalone: bool,
 }
 
-fn prepare_script(source: &str, options: ScriptOptions) -> Result<Option<Prepared>> {
-    let ScriptOptions { legacy_timers, statement_regions, independent_only, standalone } = options;
+fn prepare_script(source: &str, options: ScriptOptions<'_>) -> Result<Option<Prepared>> {
+    let ScriptOptions { legacy_timers, statement_regions, independent_only, standalone, eval } = options;
+    let (context, in_with) = eval.unwrap_or_default();
     let account = std::env::var_os("OFFSCRIPT_PREPARSE_STATS").is_some();
     let compact = !standalone && std::env::var_os("OFFSCRIPT_PREPARSE_COMPACT").is_some();
     let trivial = !standalone && !compact && std::env::var_os("OFFSCRIPT_PREPARSE_TRIVIAL").is_some();
@@ -262,7 +274,7 @@ fn prepare_script(source: &str, options: ScriptOptions) -> Result<Option<Prepare
                 preparse_function_body: scratch.then_some(super::preparse::summarize_function),
                 preparse_eager_invocations: source.len() <= 64 * 1024,
                 preparse_syntax_only: scratch && std::env::var_os("OFFSCRIPT_PREPARSE_AST").is_none(),
-                ..crate::early_errors::options(Default::default())
+                ..crate::early_errors::options(context)
             });
         if let Some(regions) = regions.as_ref().filter(|_| scratch) { parser.parse_with_statement_regions(regions) }
         else { parser.parse() }
@@ -281,7 +293,7 @@ fn prepare_script(source: &str, options: ScriptOptions) -> Result<Option<Prepare
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats_bytes(source.len(), arena.used_bytes() + regions.as_ref().map_or(0, |r| r.memory().0), parsed.semantic_identifiers)).build(&parsed.program)
+        crate::early_errors::semantics(context).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats_bytes(source.len(), arena.used_bytes() + regions.as_ref().map_or(0, |r| r.memory().0), parsed.semantic_identifiers)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
@@ -294,7 +306,7 @@ fn prepare_script(source: &str, options: ScriptOptions) -> Result<Option<Prepare
         return Ok(None);
     }
     if let Some(error) =
-        crate::early_errors::contextual_error(&parsed.program, scopes, Default::default())
+        crate::early_errors::contextual_error(&parsed.program, scopes, context)
     {
         return Err(Syntax(error).into());
     }
@@ -310,6 +322,16 @@ fn prepare_script(source: &str, options: ScriptOptions) -> Result<Option<Prepare
     catalog.legacy_timers = legacy_timers;
     catalog.direct = true;
     catalog.compact_creation_plans = scratch;
+    if eval.is_some() {
+        catalog.inherit_context(context);
+        catalog.eval_code = true;
+        if in_with {
+            for scope in &mut catalog.scopes { scope.in_with = true; }
+        }
+        // A derived constructor's super() also initializes the caller's
+        // lexical this cell. A standalone recipe cannot do that.
+        anyhow::ensure!(!catalog.functions[0].super_call, "eval needs its caller's super constructor");
+    }
     discover_fields(&mut catalog, &parsed.program.body);
 
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
@@ -1112,6 +1134,7 @@ pub(crate) fn emit(
 pub(crate) fn eval_eligible(prepared: &Prepared, eval_code: EvalCode) -> bool {
     match eval_code {
         EvalCode::No => true,
+        EvalCode::Sandbox { .. } | EvalCode::SandboxConstructor => !prepared.deferred_root,
         EvalCode::Indirect | EvalCode::Direct => !(prepared.deferred_root || prepared.catalog.functions[0].strict
             || !prepared.catalog.global_names
             || prepared.root.binding_flags.iter().any(|flags| flags & 3 != 0))
@@ -1139,7 +1162,11 @@ pub(crate) fn emit_showing(
     shown: Option<jawsm::ShownSource<'_>>,
     eval_code: EvalCode,
 ) -> Result<Option<Emitted>> {
-    let eval = eval_code != EvalCode::No;
+    let sandbox = matches!(eval_code, EvalCode::Sandbox { .. } | EvalCode::SandboxConstructor);
+    let eval = !matches!(eval_code, EvalCode::No | EvalCode::SandboxConstructor);
+    // A linked sandbox unit lives until the store is dropped. Its data
+    // address stays unique even if it contains no function descriptors.
+    let template_namespace = if sandbox { u32::try_from(translator.module.data_offset)? } else { 0 };
     let module_entry = prepared.module_info.is_some();
     if !eval_eligible(&prepared, eval_code) {
         return Ok(None);
@@ -1189,6 +1216,11 @@ pub(crate) fn emit_showing(
         }
         active.push(id);
     }
+    // A standalone root is insufficient. Every reachable child must have
+    // real bytecode too, including callbacks which may escape this eval.
+    if sandbox && active.iter().any(|id| !prepared.bodies.get(id).is_some_and(|body| !body.deferred())) {
+        return Ok(None);
+    }
     active.sort_unstable();
     drop(pending);
     drop(visited);
@@ -1212,6 +1244,16 @@ pub(crate) fn emit_showing(
             }
         }
     });
+    if let EvalCode::Sandbox { function: true, parameters, .. } = eval_code {
+        // A nested eval keeps the caller's var environment even though this
+        // bytecode root has no Function object of its own.
+        for (at, name) in &prepared.root.private_fixups {
+            if name.is_empty() {
+                prepared.root.code[*at - 2] |= 2;
+                if parameters { prepared.root.code[*at - 1] |= 2; } // parameter expression (512)
+            }
+        }
+    }
     let mut functions = Vec::with_capacity(active.len());
     // Global-only names can start at the global environment after promotion.
     // Dynamic environments retain the complete by-name fallback. Store only
@@ -1227,7 +1269,9 @@ pub(crate) fn emit_showing(
     let display_identity = shown.map_or(identity, |shown| jawsm::script_identity(shown.text));
     let display_position = |position: u32| shown.map_or(position, |shown|
         position + if position >= shown.at { shown.inserted } else { 0 });
-    if let Some(shown) = shown { crate::script_sources::register_identified(display_identity, shown.text); }
+    if !sandbox && let Some(shown) = shown {
+        crate::script_sources::register_identified(display_identity, shown.text);
+    }
     let mut blob = Vec::with_capacity(16 + active.len() * 24);
     blob.extend((display_identity.0 as u32).to_le_bytes());
     blob.extend(((display_identity.0 >> 32) as u32).to_le_bytes());
@@ -1561,6 +1605,7 @@ pub(crate) fn emit_showing(
             }.primary();
         }
     }
+    if sandbox && !deferred.is_empty() { return Ok(None); }
     // These source/recipe indexes have finished patching their last creation.
     // Do not overlap their source-sized capacities with final bytecode data.
     drop(by_span);
@@ -1645,7 +1690,7 @@ pub(crate) fn emit_showing(
     }
     for (owner, site) in templates {
         let mut rows = Vec::with_capacity(20 + site.quasis.len() * 16);
-        rows.extend(0u32.to_le_bytes()); // namespace, rebound with the unit
+        rows.extend(template_namespace.to_le_bytes()); // rebound later for relocatable units
         // Native template sites use the displayed script coordinates too.
         rows.extend(display_position(positions[&site.start]).to_le_bytes());
         rows.extend(script_index.to_le_bytes());
@@ -1797,8 +1842,12 @@ pub(crate) fn emit_showing(
     let setup_relocations = if module_entry { 4 } else if binding_count >= 8 { binding_count + 2 }
         else { binding_count * 2 + 1 };
     let relocation_tail = patches.len() + setup_relocations;
+    let private_names = match eval_code {
+        EvalCode::Sandbox { direct: true, private_names, .. } => private_names,
+        _ => "",
+    };
     let (directory, _, native_patches) =
-        crate::timings::time("tier0 direct placement", || super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys, (relocation_tail, setup_relocations)))?
+        crate::timings::time("tier0 direct placement", || super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys, (relocation_tail, setup_relocations), private_names))?
             .context("direct bytecode directory missing")?;
     drop(stubs);
     ensure!(
@@ -1891,6 +1940,9 @@ pub(crate) fn emit_showing(
         let mut entry = recipes::Direct::with_capacity(4, 30);
         entry.module_register(root_record, es, register, offset as u32, length as u32);
         entry.finish(&mut translator.module)?
+    } else if let EvalCode::Sandbox { direct, function, parameters, .. } = eval_code {
+        let main = &prepared.catalog.functions[0];
+        eval_entry(translator, root_record, &root_bindings, &declarations, main, direct, function, parameters)?
     } else {
         script_entry(translator, prepared.catalog.functions[0].strict, eval, root_record, root_bindings, declarations)?
     };
@@ -1904,6 +1956,97 @@ pub(crate) fn emit_showing(
         global_names,
         undefined_constant,
     }))
+}
+
+/// EvalDeclarationInstantiation with the same environment split as
+/// WasmTranslator::oxc_eval_declarations. The recipe runs on every call,
+/// so even identical source can see different bindings or this values.
+fn eval_entry(
+    translator: &mut jawsm::WasmTranslator, record: u32, bindings: &[(u32, u32)],
+    declarations: &[u32], main: &crate::function_catalog::Function,
+    direct: bool, function: bool, parameters: bool,
+) -> Result<u32> {
+    let mut root = recipes::Direct::new(4);
+    root.int(u32::from(main.strict));
+    root.global_set("$global_strict_mode");
+    if direct {
+        root.global("$fs_tier0_eval_this");
+        root.set(1);
+        if main.new_target || main.direct_eval {
+            root.eval_metadata();
+        }
+    }
+    let variables = bindings.iter().filter_map(|&(key, flags)| (flags & 3 == 0).then_some(key));
+    if main.strict {
+        if direct { root.global("$fs_tier0_eval_scope"); } else { root.local(0); }
+        root.call("$new_scope");
+        root.set(0);
+    } else {
+        if direct {
+            for key in variables.clone() {
+                root.global("$fs_tier0_eval_scope");
+                root.global("$fs_tier0_eval_var_scope");
+                root.address(key);
+                root.call(if function && parameters { "$fs_eval_check_parameter" } else { "$fs_eval_check_var" });
+            }
+            root.global("$fs_tier0_eval_var_scope");
+            root.set(0);
+        }
+        if !function {
+            for key in variables.clone() {
+                root.local(0);
+                root.address(key);
+                root.call("$fs_validate_global_var");
+            }
+            for &key in declarations {
+                root.address(key);
+                root.call("$fs_validate_global_function");
+            }
+        }
+        root.int(4);
+        root.global_set("$fs_eval_configurable");
+    }
+    for key in variables {
+        root.local(0);
+        root.address(key);
+        root.null();
+        root.int(4 | 32); // VAR_WITHOUT_INITIALIZER preserves existing bindings
+        root.call("$declare_variable");
+    }
+    root.call("$fs_script_lexicals_instantiated");
+    if !main.strict {
+        root.int(0);
+        root.global_set("$fs_eval_configurable");
+        if direct {
+            root.global("$fs_tier0_eval_scope");
+            root.set(0);
+        } else {
+            // Indirect eval starts at the global environment.
+            root.local(0);
+            root.global_set("$fs_tier0_eval_var_scope");
+        }
+        if bindings.iter().any(|&(_, flags)| flags & 3 != 0) {
+            root.local(0);
+            root.call("$new_scope");
+            root.set(0);
+        }
+    }
+    for &(key, flags) in bindings {
+        if flags & 3 != 0 {
+            root.local(0);
+            root.address(key);
+            root.int(flags);
+            root.call("$fs_predeclare_lexical");
+        }
+    }
+    root.address(record);
+    root.local(0);
+    root.local(1);
+    root.local(2);
+    root.int(u32::MAX);
+    root.local(3);
+    root.call("$fs_tier0_run");
+    root.finish(&mut translator.module)
 }
 
 fn script_entry(

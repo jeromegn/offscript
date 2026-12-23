@@ -45,8 +45,8 @@ def main():
         data=None;ctype='application/json'
         if a.workload in ['gateway','proxy','json']:
             fixture='gateway-upstream.js' if a.workload=='gateway' else 'workloads-upstream.js'
-            up=g.common.Server(g.pin('4,5',[a.deno,'run','--quiet','--no-config','--no-prompt','--allow-net=127.0.0.1',str(ROOT/'examples/http'/fixture)]),out,'upstream')
-            source=('var GATEWAY_UPSTREAM='+json.dumps(up.base+'/')+';\n'+(ROOT/'examples/http/gateway.js').read_text()) if a.workload=='gateway' else ('var WORKLOAD_UPSTREAM='+json.dumps(up.base)+';\n'+(ROOT/'examples/http/workloads.js').read_text())
+            up=g.common.Server(g.pin('4,5',[a.deno,'run','--quiet','--no-config','--no-prompt','--allow-net=127.0.0.1',str(ROOT/'bench/http'/fixture)]),out,'upstream')
+            source=('var GATEWAY_UPSTREAM='+json.dumps(up.base+'/')+';\n'+(ROOT/'bench/http/gateway.js').read_text()) if a.workload=='gateway' else ('var WORKLOAD_UPSTREAM='+json.dumps(up.base)+';\n'+(ROOT/'bench/http/workloads.js').read_text())
             route='/aggregate?q=tea+%2B+coffee&delay=5' if a.workload=='gateway' else '/'+a.workload
             if a.workload=='proxy':data=bytes(range(256))*4096;ctype='application/octet-stream';expected=data
             elif a.workload=='json':
@@ -55,7 +55,7 @@ def main():
                 lines=[{'id':x['id'],'amount':x['quantity']*x['price']} for x in items]
                 expected=json.dumps({'customer':'café + tea','count':len(items),'total':sum(x['amount'] for x in lines),'lines':lines},separators=(',',':'),ensure_ascii=False).encode()
             else:expected=json.dumps(g.expected('tea + coffee'),separators=(',',':'),ensure_ascii=False).encode()
-        elif a.workload in ['catalog','stats']:source=(ROOT/'examples/http/catalog.js').read_text();route='/api/products?limit=10' if a.workload=='catalog' else '/api/stats';expected=None
+        elif a.workload in ['catalog','stats']:source=(ROOT/'bench/http/catalog.js').read_text();route='/api/products?limit=10' if a.workload=='catalog' else '/api/stats';expected=None
         else:source="serve(function(){return new Response('ok');});";route='/';expected=b'ok'
         src=out/'application.js';src.write_text(source)
         command=g.pin('2,3',[str(a.server.resolve()),'--workers','2','--max-requests','512','--engine',a.engine]+([] if a.production_residency and not a.post_load_census else ['--memory-diagnostics'])+(['--memory-details'] if a.production_residency else [])+(['--isolate-compilation','--gc-heap-mib',str(a.gc_heap_mib)]+([] if a.production_residency else ['--gc-idle-ms','0']) if a.engine=='wasm' else [])+(['--count-allocations'] if a.allocation_sites else [])+[str(src)])

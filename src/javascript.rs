@@ -485,7 +485,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     Ok(())
 }
 
-fn ecma_number_exponentiate(base: f64, exponent: f64) -> f64 {
+pub(crate) fn ecma_number_exponentiate(base: f64, exponent: f64) -> f64 {
     if exponent.is_nan() {
         return f64::NAN;
     }
@@ -810,7 +810,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
     Ok(())
 }
 
-fn ecmascript_atan2(y: f64, x: f64) -> f64 {
+pub(crate) fn ecmascript_atan2(y: f64, x: f64) -> f64 {
     use std::f64::consts::PI;
 
     if y.is_nan() || x.is_nan() {

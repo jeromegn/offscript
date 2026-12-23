@@ -1,4 +1,4 @@
-"""Generate linked plain-call workloads for examples/interp_props."""
+"""Generate linked plain-call workloads for bench/probes/interp_props.rs."""
 import argparse
 from pathlib import Path
 

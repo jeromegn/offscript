@@ -20,7 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "target/http-heap-sweep/matrix")
     parser.add_argument("--server", type=Path, default=ROOT / "target/release/offscript-http")
-    parser.add_argument("--application", type=Path, default=ROOT / "examples/http/catalog.js")
+    parser.add_argument("--application", type=Path, default=ROOT / "bench/http/catalog.js")
     parser.add_argument("--oha", default=shutil.which("oha"))
     parser.add_argument("--oracle", type=Path, help="original catalog TypeScript, checked in Deno")
     parser.add_argument("--deno", default=shutil.which("deno"))

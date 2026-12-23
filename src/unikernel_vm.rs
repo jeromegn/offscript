@@ -7016,7 +7016,7 @@ mod tests {
         fs::create_dir_all(&tmp).unwrap();
 
         // 1. Strict Native .ts
-        let native_ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/loop.ts");
+        let native_ts = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/native-typescript/loop.ts");
         let native_res = run_vm(&VmRunOptions {
             input: native_ts,
             mode: Some(RunMode::Native),
@@ -7153,7 +7153,7 @@ console.log("ts-js:", sum);
 
         // 1. Compiled Native TS -> `.wasm` -> `offscript vm run`
         let native_src = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/loop.ts"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/native-typescript/loop.ts"),
         )
         .unwrap();
         let native_art = crate::compile_native(&native_src).expect("compile_native");

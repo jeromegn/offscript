@@ -7,7 +7,7 @@
 #
 #   http-backend-bench.sh [APP] [PATH] [WORKERS...]
 #
-# Defaults: examples/http/ssr.js, /ssr?category=compute, workers 1 and 4.
+# Defaults: bench/http/ssr.js, /ssr?category=compute, workers 1 and 4.
 # Environment:
 #   MODES        modes to run (default "host kvm ring")
 #   SECONDS_RUN  load duration per run (default 5)
@@ -26,7 +26,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-app=${1:-$root/examples/http/ssr.js}
+app=${1:-$root/bench/http/ssr.js}
 path=${2:-/ssr?category=compute}
 shift $(( $# > 2 ? 2 : $# )) || true
 workers=("$@")

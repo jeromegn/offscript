@@ -64,6 +64,8 @@ mod dynamic;
 pub mod module_bundle;
 mod ecmascript;
 pub mod embedding;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sandbox;
 mod element_reads;
 mod object_cse;
 mod empty_arguments;

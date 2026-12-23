@@ -68,7 +68,7 @@ routes alternated by launch. The table uses medians of the three launches.
 
 ### Standalone handlers
 
-[Standalone samples](standalone.json) · [Fetch handler](../../../examples/http/app.js).
+[Standalone samples](standalone.json) · [Fetch handler](../../http/app.js).
 Offscript used a standalone executable, Node used `node:http` with cluster
 workers, Bun used port reuse, and Deno used parallel workers. Each route
 had three fresh launches and each sample followed two seconds of warmup

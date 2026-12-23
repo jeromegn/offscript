@@ -1644,8 +1644,8 @@ mod tests {
 
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let root = manifest.parent().unwrap().parent().unwrap();
-        let ts_source = std::fs::read_to_string(root.join("examples/loop.ts"))
-            .expect("reading examples/loop.ts");
+        let ts_source = std::fs::read_to_string(root.join("bench/native-typescript/loop.ts"))
+            .expect("reading bench/native-typescript/loop.ts");
         let wasm = compile_with_offscript_cli("native_loop", "ts", &ts_source, &["--mode", "native"]);
         let t_aot = Instant::now();
         let cwasm = precompile_for_unikernel(&wasm, 512 << 10).expect("precompiling native TS");
@@ -1662,7 +1662,7 @@ mod tests {
         let report = run_cwasm_once(&kvm, &kernel, &cwasm, &req)
             .expect("running real Offscript Native TS in KVM microVM");
         eprintln!(
-            "Real Offscript Native TS (examples/loop.ts): wasm={} KiB, cwasm={} KiB, aot={} ms, dirty={} KiB, report={report:#?}",
+            "Real Offscript Native TS (bench/native-typescript/loop.ts): wasm={} KiB, cwasm={} KiB, aot={} ms, dirty={} KiB, report={report:#?}",
             wasm.len() / 1024,
             cwasm.len() / 1024,
             aot_ms,

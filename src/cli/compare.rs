@@ -2,7 +2,10 @@ use anyhow::{Context, Result, ensure};
 use std::{fs, path::PathBuf};
 
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let input = PathBuf::from(args.next().unwrap_or_else(|| "examples/hybrid.ts".into()));
+    let input = PathBuf::from(
+        args.next()
+            .unwrap_or_else(|| "bench/native-typescript/hybrid.ts".into()),
+    );
     let output = PathBuf::from(args.next().unwrap_or_else(|| "target/demo".into()));
     let mut with_deno = false;
     let mut with_quickjs = false;

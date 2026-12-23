@@ -71,7 +71,7 @@ before and after each timed run.
 | Bun 1.3.13 | 412,395 | 0.88 ms | 104.2 MiB | 341,346 | 2.85 ms | 118.0 MiB |
 | Deno 2.9.8 | 435,832 | 0.64 ms | 88.1 MiB | 217,307 | 1.86 ms | 370.9 MiB |
 
-Offscript compiled [the handler](../examples/http/app.js) with
+Offscript compiled [the handler](../bench/http/app.js) with
 `offscript compile --runtime http`.
 Bun and Deno ran that handler
 through their Fetch APIs. Node ran an equivalent `node:http` server with
@@ -182,7 +182,7 @@ the [samples from both passes](../bench/wasm-engines/v0.1.0.json).
 
 ## Memory for 100 sandboxes
 
-The [embedding host](../examples/tenant_memory.rs) and
+The [embedding host](../bench/probes/tenant_memory.rs) and
 [worker harness](../bench/tenants/) keep 100 independent copies of one
 application live in a single process. Each row shows the median of three
 fresh processes. Values are in MiB. Average additional cost is the

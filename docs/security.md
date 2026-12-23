@@ -5,6 +5,37 @@ lets the host set permissions, CPU and memory budgets, and cache policy.
 See [Node.js APIs](node-compat.md), [Web APIs](web-platform.md) and
 [HTTP startup](http-runtime.md#startup-and-promotion).
 
+The experimental [published Rust SDK](rust-sandboxes.md#publish-once-and-run-in-private-stores)
+accepts runtime images and app packages authenticated by a trusted build
+service. The two formats use separate authentication domains. Keep publication
+keys private and dedicated to this protocol. A compromised key gives an
+attacker native code execution on every host that trusts it. Pin the runtime
+digest and intended package digest per app revision in trusted deployment
+metadata. Limit untrusted source compilation externally at publication time.
+
+The precompiled `Server` verifies images before native deserialization and
+rejects incompatible artifacts without recompilation. Published sandboxes
+allow `eval` and function constructors by default. Use `allow_eval(false)`
+before `build()` to disable dynamic code for an instance, including during
+initialization. The server loads the bundled compiler on demand. It runs
+in metered Wasm and emits bytecode that stays interpreted and private to
+the calling sandbox.
+
+The experimental [restricted Rust SDK](rust-sandboxes.md#meter-compilation-and-execution)
+runs the JavaScript and TypeScript frontend in Wasm and uses a separate
+Wasm interpreter for execution. Its two explicit import lists are in the
+[compiler host](../src/sandbox/restricted/compiler.rs) and
+[interpreter host](../src/sandbox/restricted/host.rs). Only the embedded
+modules reach the native compiler. The host checks the bytecode envelope and copies it
+into private guest memory for interpretation. The dispatcher runs as guest
+code and can be modified by the script. Treat every result as untrusted.
+
+The native boundary still includes the pinned Wasmtime fork and its GC,
+Cranelift for the fixed modules, the Rust host, and the libraries that
+handle guest data. Resource budgets do not cover the whole process.
+Use separate processes for mutually hostile workloads that require crash
+containment or protection from shared-process side channels.
+
 ## 1. Threat model
 
 - **Execution.** Offscript runs bytecode in its interpreter and compiles

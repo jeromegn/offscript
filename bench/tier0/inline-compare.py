@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare source preparation and preparation+execution in persistent realms.
 
-Build examples/tier0_inline.rs, then run under a quiet CPU lock:
+Build bench/probes/tier0_inline.rs, then run under a quiet CPU lock:
   flock /data/ferro-agents/tools/.measure-cpu-15.lock \
     python3 bench/tier0/inline-compare.py --cpu 15 --work target/inline-compare
 

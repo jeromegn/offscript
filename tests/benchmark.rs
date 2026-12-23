@@ -2,7 +2,7 @@ use offscript::{BenchmarkOptions, benchmark, compile_for_benchmark};
 
 #[test]
 fn numeric_loop_allocates_nothing_and_measurements_exclude_startup() {
-    let comparison = compile_for_benchmark(include_str!("../examples/loop.ts"), "numeric").unwrap();
+    let comparison = compile_for_benchmark(include_str!("../bench/native-typescript/loop.ts"), "numeric").unwrap();
     let options = BenchmarkOptions {
         argument: 25.0,
         warmup_runs: 1,
@@ -30,7 +30,7 @@ fn numeric_loop_allocates_nothing_and_measurements_exclude_startup() {
 #[test]
 fn native_record_loop_allocates_one_struct_per_iteration_without_number_boxes() {
     let comparison =
-        compile_for_benchmark(include_str!("../examples/loop.ts"), "workload").unwrap();
+        compile_for_benchmark(include_str!("../bench/native-typescript/loop.ts"), "workload").unwrap();
     let options = BenchmarkOptions {
         argument: 25.0,
         warmup_runs: 1,
