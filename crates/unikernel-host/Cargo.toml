@@ -7,7 +7,7 @@ description = "#![no_std] Offscript runtime host bridge for Ring-0 Wasmtime AoT 
 
 [dependencies]
 offscript-unikernel-abi = { path = "../unikernel-abi" }
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["runtime", "gc", "gc-copying"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", default-features = false, features = ["runtime", "gc", "gc-copying"] }
 libm = "=0.2.16"
 offscript-unikernel-crypto = { path = "../unikernel-crypto", features = ["password"] }
 offscript-unikernel-nvme = { path = "../unikernel-nvme" }

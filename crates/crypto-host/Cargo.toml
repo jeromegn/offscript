@@ -11,7 +11,7 @@ path = "lib.rs"
 
 [dependencies]
 # Only the runtime API is required; the engine selects compiler features.
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["std", "runtime", "gc"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", default-features = false, features = ["std", "runtime", "gc"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

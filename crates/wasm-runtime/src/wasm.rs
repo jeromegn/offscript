@@ -14277,8 +14277,9 @@ pub fn generate_module() -> WatModule {
         // are not resident either.
         static mut fs_linear_threshold: i32 = 262144;
         static mut fs_linear_free_head: i32 = 0;
-        // Pages taken since the last collection this allocator asked for:
-        // a dead buffer's pages return only after a collection finds it.
+        // Pages allocated since the last collection this allocator requested,
+        // including GC fallbacks. Stop counting at the first crossing of
+        // 64 MiB so sustained free-list reuse cannot wrap the counter.
         static mut fs_linear_pressure: i32 = 0;
         // Raw memory operations on the runtime's memory, replaced by
         // src/linear_buffers.rs: memory.grow, little-endian loads and stores
@@ -14294,20 +14295,22 @@ pub fn generate_module() -> WatModule {
         fn fs_linear_set_i32(address: i32, value: i32) { return; }
         fn fs_linear_u8(address: i32) -> i32 { return 0; }
         fn fs_linear_set_u8(address: i32, value: i32) { return; }
-        // Linear storage for `length` (at least fs_linear_threshold, so at
-        // least 1) zero bytes, or null when it would reach past 2 GiB of
-        // memory (the caller then allocates a GC array).
+        // Zero-filled linear storage (length > 0), or null if growth is
+        // denied or the run would extend beyond 2 GiB.
         fn fs_linear_bytes(length: i32) -> Nullable<LinearBytes> {
             let pages: i32 = ((length - 1) >> 16) + 1;
             fs_linear_reclaim();
             let address: i32 = fs_linear_take(pages, length);
-            if address == 0 && fs_linear_pressure >= 1024 {
-                // 64 MiB of large buffers since the last such collection:
-                // find the dead ones before growing memory again.
+            let next_pressure: i32 = fs_linear_pressure;
+            if next_pressure < 1024 {
+                next_pressure += pages;
+            } else if address == 0 {
+                // Only a collection can make dead buffers' pages available.
                 fs_linear_pressure = 0;
                 fs_weak_collect();
                 fs_linear_reclaim();
                 address = fs_linear_take(pages, length);
+                next_pressure = pages;
             }
             if address == 0 {
                 let first: i32 = fs_linear_grow(pages);
@@ -14315,7 +14318,7 @@ pub fn generate_module() -> WatModule {
                 if first < 0 || first > 32768 - pages { return null; }
                 address = first << 16;
             }
-            fs_linear_pressure += pages;
+            fs_linear_pressure = next_pressure;
             let id: f64 = ((address >> 16) as f64) * 131072.0 + (pages as f64);
             return LinearBytes { address: address, length: length, sentinel: fs_weak_sentinel(-1, id, 0.0) };
         }
@@ -14400,6 +14403,10 @@ pub fn generate_module() -> WatModule {
             if length >= fs_linear_threshold {
                 let linear: Nullable<LinearBytes> = fs_linear_bytes(length);
                 if !ref_test!(linear, null) { return linear; }
+                // The GC array can replace a still-live linear buffer. Count
+                // it so the next miss checks for that buffer's released run.
+                // A miss above the threshold already reset the counter.
+                fs_linear_pressure += ((length - 1) >> 16) + 1;
             }
             let bytes: ArrayBufferBytes = [0; length];
             return bytes;

@@ -199,6 +199,53 @@ fn bounded_gc_and_temporary_roots() -> Result<()> {
 }
 
 #[test]
+fn large_strings_use_free_space_across_the_nursery_boundary() -> Result<()> {
+    // Each string is slightly larger than 4 MiB with its object header.
+    // Exercise heap growth without enabling dynamic compilation.
+    let program = runtime().compile(
+        r#"
+        'x'.repeat(3 << 20);
+        const held = [];
+        for (let i = 0; i < 3; i++) held.push('y'.repeat(4 << 20));
+        console.log(held.length, held[2].length);
+        "#,
+    )?;
+    let s = program
+        .sandbox()
+        .gc_heap_limit(128 << 20)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    assert_eq!(s.output(), b"3 4194304\n");
+    Ok(())
+}
+
+#[test]
+fn large_buffer_fallback_reclaims_linear_pages() -> Result<()> {
+    // Two of these arrays cannot coexist in either memory. The second
+    // allocation falls back to GC and the third needs the first one's pages.
+    let program = runtime().compile(
+        r#"
+        let buffer;
+        function replace(n) {
+            buffer = new Uint8Array(64 << 20);
+            const clean = buffer[0] === 0;
+            buffer[0] = n;
+            return clean && buffer[0] === n;
+        }
+        "#,
+    )?;
+    let mut s = program
+        .sandbox()
+        .gc_heap_limit(128 << 20)
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    for n in 1..=4 {
+        assert_eq!(s.call("replace", &json!(n))?, true);
+    }
+    Ok(())
+}
+
+#[test]
 fn console_and_input_limits() -> Result<()> {
     let program = runtime().compile(
         r#"

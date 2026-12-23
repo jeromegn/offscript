@@ -61,8 +61,8 @@ tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
 # Keep the CLI, crypto host, VMM, guest and self-hosted compiler on one
 # revision. Native artifacts produced by the host must load in the guest.
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", optional = true }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", optional = true }
 rayon = "1.12"
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 # Wasm emitted from syntax trees rather than text (src/encode.rs); the
@@ -112,8 +112,8 @@ kvm-ioctls = { version = "0.19", optional = true }
 [dev-dependencies]
 log = "0.4"
 # The author-GC regression warms the compiler cache before checking layout isolation.
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["incremental-cache", "cranelift-x86", "cranelift-arm64"] }
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288" }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f", default-features = false, features = ["incremental-cache", "cranelift-x86", "cranelift-arm64"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "f1dda497152fcd881c1b3eb8bfddc7139f26708f" }
 wasmprinter = "=0.261.0"
 
 [features]
