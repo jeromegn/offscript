@@ -2,7 +2,7 @@
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Context, Result, ensure};
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 use counters::Counters;
 use support::{Host, error, linker};

@@ -106,7 +106,7 @@ fn empty_collections_and_unused_typed_functions_validate() {
 #[test]
 fn retained_workload_cannot_be_scalar_replaced() {
     let program =
-        compile_for_benchmark(include_str!("../../examples/retained.ts"), "workload").unwrap();
+        compile_for_benchmark(include_str!("../../bench/native-typescript/retained.ts"), "workload").unwrap();
     let options = BenchmarkOptions {
         argument: 33.0,
         warmup_runs: 0,

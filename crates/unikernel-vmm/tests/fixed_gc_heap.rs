@@ -550,12 +550,12 @@ fn kvm_fixed_gc_heap_js_object_graph_gc_stress_parity_and_ab() {
 }
 
 /// The small-footprint case of `kvm_executes_real_offscript_native_typescript`
-/// (`examples/loop.ts`): what the fixed layout costs in page-table frames.
+/// (`bench/native-typescript/loop.ts`): what the fixed layout costs in page-table frames.
 #[test]
 fn kvm_fixed_gc_heap_native_typescript_footprint_ab() {
     let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
-    let source = std::fs::read_to_string(workspace_root().join("examples/loop.ts")).unwrap();
+    let source = std::fs::read_to_string(workspace_root().join("bench/native-typescript/loop.ts")).unwrap();
     let wasm = compile_source("loop", "ts", &source);
     let req = RunRequest {
         export_name: "wasi:cli/run@0.2.1#run",
@@ -567,7 +567,7 @@ fn kvm_fixed_gc_heap_native_typescript_footprint_ab() {
     let medians = ab_medians(&kvm, &kernel, &wasm, &req, 3, |fixed, r| {
         assert_eq!(r.console, "loop: 100\n", "fixed={fixed}");
     });
-    report_ab("Native TS examples/loop.ts", medians);
+    report_ab("Native TS bench/native-typescript/loop.ts", medians);
 }
 
 /// The same runtime path on host Linux (`Mmap::new_at` with an `mmap` hint):
@@ -800,14 +800,14 @@ fn kvm_stage1_x_stage2_hugepage_ablation_js_graph_stress() {
     }
 }
 
-/// The small-VM case (`examples/loop.ts`, 512 KiB GC heap, 4 MiB Slot 3):
+/// The small-VM case (`bench/native-typescript/loop.ts`, 512 KiB GC heap, 4 MiB Slot 3):
 /// no VMA covers a whole 2 MiB window, so stage-1 promotion must leave the
 /// fault count, the dirty footprint and the Slot 3 high-watermark unchanged.
 #[test]
 fn kvm_stage1_2m_small_vm_footprint_unchanged() {
     let kvm = ring_backend::open_kvm().expect("opening /dev/kvm");
     let kernel = load_kernel();
-    let source = std::fs::read_to_string(workspace_root().join("examples/loop.ts")).unwrap();
+    let source = std::fs::read_to_string(workspace_root().join("bench/native-typescript/loop.ts")).unwrap();
     let wasm = compile_source("loop_paging", "ts", &source);
     let req = RunRequest {
         export_name: "wasi:cli/run@0.2.1#run",

@@ -16,6 +16,8 @@ what you're building with Offscript.
 
 Try the [TypeScript playground](https://offscript.run/playground/) in your
 browser or [install the CLI](https://offscript.run/docs/install/).
+The [runnable examples](examples/README.md) cover scripts, HTTP servers,
+Rust sandboxes and a desktop app.
 
 ### Install
 

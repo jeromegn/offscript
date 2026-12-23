@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use support::{Host, error, linker};
 use wasmtime::{Engine, Store, Val};
 
-#[path = "../src/bin/shared/allocator.rs"]
+#[path = "../../src/bin/shared/allocator.rs"]
 mod allocator;
 
 /// Diagnostic only: distinguish resident file/code pages from anonymous

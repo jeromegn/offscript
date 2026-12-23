@@ -1,5 +1,5 @@
 //! Host for bench/tenants/run.py. Hold all warmed Stores until the sampler exits.
-#[path = "../src/bin/shared/allocator.rs"]
+#[path = "../../src/bin/shared/allocator.rs"]
 mod native_allocator;
 #[path = "tier0/support.rs"]
 mod support;

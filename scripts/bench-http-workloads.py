@@ -32,7 +32,7 @@ def main():
     if not args.oha or not args.deno or min(args.clients+args.heaps+[args.repetitions,args.seconds])<=0:p.error('invalid settings or missing tools')
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     if (out/'report.json').exists():p.error('choose a fresh output directory')
-    source=ROOT/'examples/http/workloads.js';fixture=ROOT/'examples/http/workloads-upstream.js'
+    source=ROOT/'bench/http/workloads.js';fixture=ROOT/'bench/http/workloads-upstream.js'
     server=args.server.resolve()
     for path in [source,fixture,Path(__file__),ROOT/'scripts/http_memory.py',ROOT/'scripts/bench-http.py',ROOT/'scripts/bench-http-gateway.py',ROOT/'Cargo.lock']:shutil.copy2(path,out/path.name)
     items=[{'id':i,'quantity':i%7+1,'price':100+i,'label':'item '+str(i)+' café'} for i in range(64)]

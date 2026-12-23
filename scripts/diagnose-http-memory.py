@@ -70,8 +70,8 @@ def main():
     try:
         payload = None; load_extra = []
         if args.workload in ['gateway', 'proxy']:
-            fixture = ROOT/('examples/http/workloads-upstream.js' if args.workload == 'proxy' else 'examples/http/gateway-upstream.js')
-            source = ROOT/('examples/http/workloads.js' if args.workload == 'proxy' else 'examples/http/gateway.js')
+            fixture = ROOT/('bench/http/workloads-upstream.js' if args.workload == 'proxy' else 'bench/http/gateway-upstream.js')
+            source = ROOT/('bench/http/workloads.js' if args.workload == 'proxy' else 'bench/http/gateway.js')
             for path in [fixture, source]: shutil.copy2(path, out/path.name)
             report['hashes']['application'] = gateway.common.digest(source)
             upstream = gateway.common.Server(gateway.pin(args.upstream_cpus, [args.deno, 'run', '--quiet',

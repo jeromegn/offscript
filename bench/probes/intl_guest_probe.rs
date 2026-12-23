@@ -10,7 +10,7 @@ use wasmparser::{Parser, Payload, TypeRef};
 use wasmtime::{Caller, Engine, Linker, Memory, Module, Store};
 
 #[allow(dead_code)]
-#[path = "../src/intl_partition.rs"]
+#[path = "../../src/intl_partition.rs"]
 mod intl_partition;
 
 fn main() -> Result<()> {

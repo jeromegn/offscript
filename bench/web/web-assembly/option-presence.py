@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Alternate the public WebAssembly option on one precompiled empty runtime.
-Build examples/web_assembly_presence separately with scripts/agent-cargo.sh.
+Build bench/probes/web_assembly_presence.rs separately with scripts/agent-cargo.sh.
 """
 import argparse,hashlib,json,os,random,statistics,subprocess,time
 from pathlib import Path

@@ -1,5 +1,5 @@
 //! Allocation and Linux RSS attribution for independent tier 0 preparation.
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 #[path = "tier0/support.rs"]
 mod support;

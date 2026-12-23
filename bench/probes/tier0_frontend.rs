@@ -1,6 +1,6 @@
 //! Opt-in parser/scope/emission throughput probe, with unsupported AST operations
 //! represented by a placeholder. This output is a sizing/throughput IR, not executable JS.
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::{Expression, FunctionBody};

@@ -18,7 +18,7 @@ global classic script).
     scripts/bench-engine-compare.py zoo        # Octane scores through the Zoo prelude
     scripts/bench-engine-compare.py workloads  # fixed-iteration bench/workloads
     scripts/bench-engine-compare.py startup    # empty-script floor and start-up
-    scripts/bench-engine-compare.py ts         # examples/*.ts: native, --mode js, emitted JS
+    scripts/bench-engine-compare.py ts         # bench/native-typescript/*.ts: native, --mode js, emitted JS
     scripts/bench-engine-compare.py report target/bench-live/*.json
 
 Scratch data, caches and JSON results stay in target/bench-live/ (`--out`).
@@ -405,11 +405,12 @@ def cmd_ts(args, engines):
     env = engines.env()
     result = {'versions': versions(args), 'cases': {}}
     for file, function, driver, calls, count_argument in TS_CASES:
+        fixture = ROOT / 'bench/native-typescript' / file
         key = f'{file}:{function}'
         work = directory / f'{Path(file).stem}-{function}'
         shutil.rmtree(work, ignore_errors=True)
         entry = result['cases'][key] = {'calls': calls, 'driver': driver}
-        emit = subprocess.run([engines.offscript, 'compare', ROOT / 'examples' / file, work / 'emit'],
+        emit = subprocess.run([engines.offscript, 'compare', fixture, work / 'emit'],
                               env=env, capture_output=True, text=True, timeout=3600)
         if (work / 'emit/baseline.js').exists():
             entry['emitted_by'] = 'tsrs (offscript compare)'
@@ -419,18 +420,18 @@ def cmd_ts(args, engines):
             entry['emitted_by'] = 'node:module stripTypeScriptTypes (compare: ' + emit.stderr.strip().splitlines()[-1] + ')'
             (work / 'emit').mkdir(parents=True, exist_ok=True)
             stripped = subprocess.run([NODE, '-e', 'process.stdout.write(require("node:module").stripTypeScriptTypes('
-                                       'require("fs").readFileSync(process.argv[1], "utf8")))', ROOT / 'examples' / file],
+                                       'require("fs").readFileSync(process.argv[1], "utf8")))', fixture],
                                       capture_output=True, text=True, check=True)
             (work / 'emit/baseline.js').write_text(stripped.stdout)
         if count_argument:
             # executed allocation instructions per call (fuel-bounded, so a small argument)
-            counted = subprocess.run([engines.offscript, 'compare', ROOT / 'examples' / file, work / 'counts', '--bench',
+            counted = subprocess.run([engines.offscript, 'compare', fixture, work / 'counts', '--bench',
                                       function, str(count_argument), '--warmup', '2', '--samples', '3', '--batch', '5'],
                                      env=env, capture_output=True, text=True, timeout=3600)
             report = work / 'counts/benchmark.txt'
             entry['counts_argument'] = count_argument
             entry['counts'] = parse_compare(report.read_text()) if report.exists() else {'error': counted.stderr[-2000:]}
-        sources = {'ts': (ROOT / 'examples' / file).read_text(), 'js': (work / 'emit/baseline.js').read_text()}
+        sources = {'ts': fixture.read_text(), 'js': (work / 'emit/baseline.js').read_text()}
         # (engine, source kind, flags, N): native code and V8's JIT get 20x the calls for a stable delta
         variants = {'native': ('offscript', 'ts', [], calls * 20), 'mode-js': ('offscript', 'ts', ['--mode', 'js'], calls),
                     'emitted-js': ('offscript', 'js', [], calls), 'qjs': ('qjs', 'js', [], calls),

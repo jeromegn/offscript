@@ -1,6 +1,6 @@
 //! Parser-only streaming experiment. This does not prepare executable units or
 //! replace the preparation probe; scope/catalog/emission integration is pending.
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 
 use anyhow::{Context, Result, ensure};

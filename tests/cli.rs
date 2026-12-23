@@ -322,21 +322,21 @@ fn serve_checked_typescript_and_precompiled_http_wasm() {
     let dir = Directory::new();
     fs::write(
         dir.0.join("http.ts"),
-        include_str!("../examples/http/modules/main.ts"),
+        include_str!("fixtures/http-modules/main.ts"),
     )
     .unwrap();
     for (path, source) in [
         (
             "handler.ts",
-            include_str!("../examples/http/modules/handler.ts"),
+            include_str!("fixtures/http-modules/handler.ts"),
         ),
         (
             "response.ts",
-            include_str!("../examples/http/modules/response.ts"),
+            include_str!("fixtures/http-modules/response.ts"),
         ),
         (
             "timing.ts",
-            include_str!("../examples/http/modules/timing.ts"),
+            include_str!("fixtures/http-modules/timing.ts"),
         ),
     ] {
         fs::write(dir.0.join(path), source).unwrap();

@@ -1,11 +1,11 @@
 //! Shared-engine empty-page costs. N PHASE [cli|bowser].
 //! PHASE: all, instantiate, run; globals/prelude split runtime-start diagnostically.
 //! Precompile the matching runtime before measuring; retain every Store.
-#[path = "../src/bin/shared/allocator.rs"]
+#[path = "../../src/bin/shared/allocator.rs"]
 mod native_allocator;
 #[path = "tier0/support.rs"]
 mod support;
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 use anyhow::{Context, Result, ensure};
 use offscript::{Profile, units::{self, Variant}};

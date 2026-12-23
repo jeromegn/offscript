@@ -32,7 +32,7 @@ impl Drop for Directory {
 fn quickjs_runs_tsrs_output_and_rejects_result_or_stdout_mismatches() {
     let directory = Directory::new();
     let comparison =
-        compile_for_benchmark(include_str!("../../examples/retained.ts"), "workload").unwrap();
+        compile_for_benchmark(include_str!("../../bench/native-typescript/retained.ts"), "workload").unwrap();
     fs::write(directory.0.join("baseline.js"), comparison.javascript).unwrap();
     let options = BenchmarkOptions {
         argument: 33.0,

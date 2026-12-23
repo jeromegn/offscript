@@ -68,7 +68,7 @@ fn run() -> Result<()> {
     let source = if let Some(path) = &source_path {
         fs::read_to_string(path)?
     } else {
-        include_str!("../../examples/navier-stokes.ts").into()
+        include_str!("../../bench/native-typescript/navier-stokes.ts").into()
     };
     let program = compile_stateful(
         &source,

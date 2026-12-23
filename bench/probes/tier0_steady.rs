@@ -1,6 +1,6 @@
 //! Warm a real linked tiered program before an acknowledged perf instruction
 //! window. Input defines __tier0Run(); use bench/tier0/steady.py's Zoo drivers.
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 #[path = "tier0/support.rs"]
 mod support;

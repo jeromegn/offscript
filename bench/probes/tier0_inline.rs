@@ -1,7 +1,7 @@
 //! Repeated independent scripts in one warm realm. See bench/tier0/inline-compare.py.
 #[path = "tier0/support.rs"]
 mod support;
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 
 use anyhow::{Context, Result, ensure};

@@ -32,11 +32,11 @@ def main():
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     if (out/'perf.data').exists(): parser.error('choose a fresh output directory')
     upstream=gateway.common.Server(gateway.pin('4,5',[args.deno,'run','--quiet','--no-config',
-        '--no-prompt','--allow-net=127.0.0.1',str(ROOT/'examples/http/gateway-upstream.js')]),out,'upstream')
+        '--no-prompt','--allow-net=127.0.0.1',str(ROOT/'bench/http/gateway-upstream.js')]),out,'upstream')
     process=None;control_read,control_write=os.pipe()
     try:
         source=out/'gateway.js'
-        source.write_text('var GATEWAY_UPSTREAM='+json.dumps(upstream.base+'/')+';\n'+(ROOT/'examples/http/gateway.js').read_text())
+        source.write_text('var GATEWAY_UPSTREAM='+json.dumps(upstream.base+'/')+';\n'+(ROOT/'bench/http/gateway.js').read_text())
         command=['perf','record','-e','cycles:u','-F','499','--user-callchains','-g','--call-graph','fp',
             '--delay=-1','--control',f'fd:{control_read}','-o',str(out/'perf.data'),'--']+gateway.pin('2,3',[
             str(args.server.resolve()),'--workers','2','--max-requests','512','--isolate-compilation',

@@ -1,5 +1,5 @@
 // node bench/arguments-census.cjs FIXTURE_DIR OUTPUT_DIR
-// Generate separate counted .src/.driver/.check inputs for examples/interp_props.
+// Generate separate counted .src/.driver/.check inputs for bench/probes/interp_props.rs.
 const fs = require('node:fs');
 const path = require('node:path');
 

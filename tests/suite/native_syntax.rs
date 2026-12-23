@@ -518,10 +518,13 @@ fn native_linked_runtime_preserves_recursive_layouts_and_native_values() {
 
 #[test]
 fn native_linked_runtime_matches_existing_examples() {
-    for source in [include_str!("../../examples/hybrid.ts"), include_str!("../../examples/loop.ts"),
-        include_str!("../../examples/records.ts"), include_str!("../../examples/retained.ts"),
-        include_str!("../../examples/roundtrip.ts")]
-    {
+    for source in [
+        include_str!("../../bench/native-typescript/hybrid.ts"),
+        include_str!("../../bench/native-typescript/loop.ts"),
+        include_str!("../../bench/native-typescript/records.ts"),
+        include_str!("../../bench/native-typescript/retained.ts"),
+        include_str!("../../bench/native-typescript/roundtrip.ts"),
+    ] {
         let whole = offscript::compile_native(source).unwrap();
         let linked = offscript::compile_native_linked(source).unwrap();
         assert_eq!(offscript::run_program(&linked.wasm, Default::default()).unwrap(),

@@ -2,7 +2,7 @@
 
 <h2>Share code across isolated stores</h2>
 
-<p>The <a href="https://github.com/jeromegn/offscript/blob/main/examples/tenant_memory.rs">memory example</a> shares an <code>Engine</code>, a <code>Linker</code> and the compiled runtime and application modules. It creates 100 stores with a 2 MiB GC heap cap each. This cap covers garbage-collected objects, so set <a href="../limits/">separate limits</a> for other resources.</p>
+<p>The <a href="https://github.com/jeromegn/offscript/blob/main/bench/probes/tenant_memory.rs">memory example</a> shares an <code>Engine</code>, a <code>Linker</code> and the compiled runtime and application modules. It creates 100 stores with a 2 MiB GC heap cap each. This cap covers garbage-collected objects, so set <a href="../limits/">separate limits</a> for other resources.</p>
 
 <p>Pass a fresh host for each sandbox, such as <code>AppHost::new(root_dir)?</code> from the <a href="../hosts/">host guide</a>. Configure epoch interruption on the engine and advance its epoch to enforce deadlines.</p>
 

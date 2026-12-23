@@ -1,9 +1,9 @@
 //! Instruction-trace host: production CLI setup, on its process leader.
 //! The companion trace-call.py supplies a 16 MiB main stack and controls only
 //! the exact PID it spawns. Production keeps its normal guest worker thread.
-#[path = "../src/cli/mod.rs"]
+#[path = "../../src/cli/mod.rs"]
 mod cli;
-#[path = "../src/cli/allocator.rs"]
+#[path = "../../src/cli/allocator.rs"]
 mod native_allocator;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

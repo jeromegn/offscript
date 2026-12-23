@@ -231,7 +231,7 @@ fn replay_stress(args: &[String]) -> Result<()> {
     let wake =
         e::enable_tier_up_checkpoints(&mut store, history.clone(), move |s| host.poll(s, false))?;
     scheduler.wake.set(wake).ok().context("duplicate wake")?;
-    let source = include_str!("../tests/js/replay-defaults-template.js");
+    let source = include_str!("../../tests/js/replay-defaults-template.js");
     let policy = LazyOptions {
         tier_threshold: Some(threshold),
         batch_bytes: 1,

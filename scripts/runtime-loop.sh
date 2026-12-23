@@ -18,7 +18,7 @@ source_fingerprint() {
     # Include untracked sources too. Refuse an ambiguous baseline when an edit
     # arrives while waiting for a build slot or while rustc reads the sources.
     {
-        rg --files src crates examples \
+        rg --files src crates bench/probes bench/tier0/counters.rs \
             -0 | sort -z | xargs -0 sha256sum
         sha256sum Cargo.toml Cargo.lock build.rs
     } | sha256sum

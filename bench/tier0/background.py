@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare synchronous and worker tier-ups with shared runtime/engines warmed.
-The probe must be examples/tier0_background built with release settings. Source
+The probe must be bench/probes/tier0_background.rs built with release settings. Source
 must be the complete dom-shim + base.js load, including its load-end check.
 """
 import argparse

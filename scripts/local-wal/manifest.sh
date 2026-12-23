@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 out="$PWD/target/local-wal"
 mkdir -p "$out"
-for entry in build.rs crates examples link scripts src tests vendor; do
+for entry in bench build.rs crates examples link scripts src tests vendor; do
     if [ ! -L "$out/$entry" ]; then
         ln -sT "../../$entry" "$out/$entry" || test -L "$out/$entry"
     fi

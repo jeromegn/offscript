@@ -27,7 +27,7 @@ Try a [typed array example](https://offscript.run/docs/native-typescript/)
 or run the sample in the repository.
 
 ```sh
-offscript run --mode native examples/loop.ts
+offscript run --mode native bench/native-typescript/loop.ts
 ```
 
 ## Supported vs. rejected
@@ -49,13 +49,13 @@ offscript run --mode native examples/loop.ts
 ```rust
 use offscript::{RunOptions, StatefulEntrypoints, capture_state, compile_stateful};
 
-let src = std::fs::read_to_string("examples/loop.ts")?;
+let src = std::fs::read_to_string("bench/native-typescript/loop.ts")?;
 let artifact = offscript::compile_native(&src)?; // or compile_native_linked(&src)
 let out = offscript::run_native_program_auto(&src, RunOptions::default())?;
 
 // Stateful simulations (closed native state; host resets/steps/inspects exact f64 bits):
 let sim = compile_stateful(
-    &std::fs::read_to_string("examples/navier-stokes.ts")?,
+    &std::fs::read_to_string("bench/native-typescript/navier-stokes.ts")?,
     StatefulEntrypoints { setup: "setup", step: "step", inspect: "inspect" },
 )?;
 let snapshots = capture_state(&sim.scalar, &[0, 1, 2], 8)?;

@@ -112,7 +112,7 @@ fn buffer_length_proof_accounts_for_every_allocation() {
 #[test]
 fn navier_port_checks_and_preserves_checksum() {
     let program =
-        compile_stateful(include_str!("../../examples/navier-stokes.ts"), entries()).unwrap();
+        compile_stateful(include_str!("../../bench/native-typescript/navier-stokes.ts"), entries()).unwrap();
     let snapshots = capture_state(&program.scalar, &[15], 16900).unwrap();
     let sum: i32 = snapshots[0].values[7000..7100]
         .iter()

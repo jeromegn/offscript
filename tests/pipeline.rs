@@ -2,7 +2,7 @@ use offscript::{compile, execute};
 
 #[test]
 fn hybrid_program_matches_jawsm_and_keeps_arithmetic_unboxed() {
-    let compilation = compile(include_str!("../examples/hybrid.ts")).unwrap();
+    let compilation = compile(include_str!("../bench/native-typescript/hybrid.ts")).unwrap();
     let baseline = execute(&compilation.baseline.wasm).unwrap();
     let typed = execute(&compilation.typed.wasm).unwrap();
     assert_eq!(
@@ -64,7 +64,7 @@ fn rejects_type_errors_and_unsupported_or_unsound_escape_hatches() {
 
 #[test]
 fn boxed_numeric_fields_roundtrip_through_aliases() {
-    let compilation = compile(include_str!("../examples/roundtrip.ts")).unwrap();
+    let compilation = compile(include_str!("../bench/native-typescript/roundtrip.ts")).unwrap();
     assert_eq!(
         execute(&compilation.baseline.wasm).unwrap().stdout,
         "roundtrip: 86\n"
@@ -97,7 +97,7 @@ fn immutable_fields_keep_their_value_after_numeric_source_binding_changes() {
 
 #[test]
 fn loops_keep_record_provenance_and_numeric_locals_stable() {
-    let compilation = compile(include_str!("../examples/loop.ts")).unwrap();
+    let compilation = compile(include_str!("../bench/native-typescript/loop.ts")).unwrap();
     assert_eq!(
         execute(&compilation.baseline.wasm).unwrap().stdout,
         "loop: 100\n"

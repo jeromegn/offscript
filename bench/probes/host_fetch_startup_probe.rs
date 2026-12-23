@@ -2,7 +2,7 @@
 //! Pass `script` or `browser`; set FETCH_JS_HOOK for the legacy transport.
 //! PROBE_PERF_CTL/ACK gate perf counters around guest start, after compilation,
 //! linking and Store configuration. No author code touches the Fetch globals.
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 #[path = "tier0/support.rs"]
 mod support;

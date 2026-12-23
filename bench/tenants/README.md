@@ -1,7 +1,7 @@
 # Memory for 100 sandboxes
 
 Use [the Linux build environment](../build.md#environment) and run from the
-repository root. This test measures the [Rust host](../../examples/tenant_memory.rs)
+repository root. This test measures the [Rust host](../probes/tenant_memory.rs)
 directly. It also needs Node.js 26.13.0, Bun 1.3.13 and Deno 2.9.8 on
 `PATH`. Bun bundles the two fixtures before sampling.
 

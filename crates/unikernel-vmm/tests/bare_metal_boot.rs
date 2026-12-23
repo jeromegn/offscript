@@ -484,8 +484,8 @@ fn qemu_pvh_boots_native_typescript_and_split_es2025_javascript_without_vmm() {
     std::fs::write(&kernel_path, &elf).unwrap();
     let timeout = Duration::from_secs(if kvm_usable() { 60 } else { 600 });
 
-    // 1. Native TypeScript (`examples/loop.ts`), single `unit.cwasm`.
-    let ts = std::fs::read_to_string(root().join("examples/loop.ts")).unwrap();
+    // 1. Native TypeScript (`bench/native-typescript/loop.ts`), single `unit.cwasm`.
+    let ts = std::fs::read_to_string(root().join("bench/native-typescript/loop.ts")).unwrap();
     let wasm = compile(&cli, &dir, "loop.ts", &ts, &[]);
     let cwasm = precompile_for_unikernel(&wasm, 512 << 10).unwrap();
     let pack = BareMetalPack::new(cwasm.as_slice())

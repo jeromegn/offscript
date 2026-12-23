@@ -81,7 +81,7 @@ fn guest_runtime_value_semantics() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn persistent_handler_headers_json_owned_bytes_and_failure_recovery() {
-    let server = http::start(config(include_str!("../../examples/http/app.js")))
+    let server = http::start(config(include_str!("../../bench/http/app.js")))
         .await
         .unwrap();
     let client = reqwest::Client::new();
@@ -228,7 +228,7 @@ async fn outbound_parallel_requests_do_not_block_worker_and_streaming_is_bounded
             });
         }
     });
-    let server = http::start(config(include_str!("../../examples/http/app.js")))
+    let server = http::start(config(include_str!("../../bench/http/app.js")))
         .await
         .unwrap();
     let client = reqwest::Client::new();

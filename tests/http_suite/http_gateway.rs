@@ -62,7 +62,7 @@ async fn gateway_parallel_fetch_merge_retry_deadline_disconnect_and_keepalive() 
     });
     let source = format!(
         "var GATEWAY_UPSTREAM='http://{address}/';\n{}",
-        include_str!("../../examples/http/gateway.js")
+        include_str!("../../bench/http/gateway.js")
     );
     let configs = vec![
         (EngineKind::Wasm, Some(2 * 1024 * 1024)),

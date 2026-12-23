@@ -15,7 +15,7 @@ are excluded.
 | `stencil.js` | five-point stencil `x[at - 1] + x[at + 1] + x[at - w] + x[at + w]`; `w` is a parameter, so `at + w` is not statically a Number |
 | `image.js` | RGBA brightness/contrast and grayscale pass over a `Uint8ClampedArray` |
 | `gather.js` | `out[i] = src[idx[i]]`: keys read from an `Int32Array` |
-| `navier.js` | `examples/navier-stokes.ts` with its type annotations removed, six frames |
+| `navier.js` | `bench/native-typescript/navier-stokes.ts` with its type annotations removed, six frames |
 
 ```sh
 bench/web/typedarray/measure.py --cli new=target/test262/offscript --cli old=/path/to/reference/offscript

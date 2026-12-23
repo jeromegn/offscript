@@ -1,10 +1,10 @@
 //! Model of a page host with a manual compiler worker. Run this ignored test
 //! in its own test process because Browser binding registration is process-wide.
-#[path = "../examples/tier0/page.rs"]
+#[path = "../bench/probes/tier0/page.rs"]
 mod page;
-#[path = "../examples/tier0/support.rs"]
+#[path = "../bench/probes/tier0/support.rs"]
 mod support;
-#[path = "../examples/tier0/visits.rs"]
+#[path = "../bench/probes/tier0/visits.rs"]
 mod visits;
 
 use crate::{

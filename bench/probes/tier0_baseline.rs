@@ -1,5 +1,5 @@
 //! Reconstruct a compiler thread's view after the shared runtime is prepared.
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 use anyhow::Result;
 use offscript::{

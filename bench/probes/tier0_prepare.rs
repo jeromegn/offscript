@@ -1,8 +1,8 @@
 //! Source-cold independent-unit preparation, with fixed runtime/engines excluded.
 #[cfg(all(feature = "probe-native-allocator", not(feature = "probe-allocation-accounting")))]
-#[path = "../src/bin/shared/allocator.rs"]
+#[path = "../../src/bin/shared/allocator.rs"]
 mod native_allocator;
-#[path = "../bench/tier0/counters.rs"]
+#[path = "../tier0/counters.rs"]
 mod counters;
 #[cfg(feature = "probe-allocation-accounting")]
 #[path = "tier0/allocation_accounting.rs"]

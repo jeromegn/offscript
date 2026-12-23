@@ -62,7 +62,7 @@ python3 bench/ssr/serve.py --cli "$CLI" --peers --standalone > target/standalone
 python3 bench/report.py target/standalone.jsonl
 ```
 
-Offscript compiles [the handler](../../examples/http/app.js) to a native
+Offscript compiles [the handler](../http/app.js) to a native
 executable with `compile --runtime http`. Bun and Deno use the same
 handler. [Node](../../scripts/bench-http-node-compare.py) uses `node:http`.
 This run needs no npm packages.
@@ -86,7 +86,7 @@ python3 bench/report.py target/sizes.json
 ```
 
 [The script](sizes.py) builds the homepage TypeScript greeting, the
-[framework-free handler](../../examples/http/app.js) and the
+[framework-free handler](../http/app.js) and the
 [Hono and Preact catalog](app.mjs). It also builds the
 [command-line tool](../../docs/guides/compile.html) that reads an argument
 and prints its filename with `node:path`. It runs `offscript compile`

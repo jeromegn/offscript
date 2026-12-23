@@ -227,13 +227,13 @@ for native modules, runtime startup, Wasmtime, stacks and host allocations.
 
 ## Meter compilation and execution
 
-Enable the `sandbox-tier0` Cargo feature and import
-`offscript::sandbox::restricted::Runtime` to run the example above with
-a narrower host. You can also disable Cargo's default features. See the
-[complete example](../examples/restricted_sandbox.rs).
+The [discount rule](../examples/restricted_sandbox.rs) uses
+`offscript::sandbox::restricted::Runtime` to limit the source size during
+compilation and set a timeout for each call. Enable the `sandbox-tier0`
+Cargo feature. You can also disable Cargo's default features.
 
 ```sh
-cargo run --release --no-default-features --features sandbox-tier0 --example restricted_sandbox -- 100
+cargo run --release --no-default-features --features sandbox-tier0 --example restricted_sandbox
 ```
 
 Create one runtime at service startup. Wasmtime compiles two fixed, embedded
@@ -348,6 +348,7 @@ See the [security model](security.md).
 
 ```sh
 cargo run --release --example sandbox_fanout -- 1000
+cargo run --release --no-default-features --features sandbox-tier0 --example restricted_fanout -- 100
 cargo run --release --example sandbox_corpus -- --default-limits
 cargo run --release --example sandbox_corpus
 cargo run --release --example sandbox_corpus -- --allow-eval
@@ -357,9 +358,10 @@ cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --publi
 cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published --no-eval eval
 ```
 
-The [fanout example](../examples/sandbox_fanout.rs) verifies balances across
-independent stores and reports process RSS on Linux. Compare fresh and cached
-processes separately. The [corpus tool](../examples/sandbox_corpus.rs) checks
+The [native](../bench/probes/sandbox_fanout.rs) and
+[restricted](../bench/probes/restricted_fanout.rs) probes verify balances across
+independent stores and report process RSS on Linux. Compare fresh and cached
+processes separately. The [corpus tool](../bench/probes/sandbox_corpus.rs) checks
 each script in `tests/js` and compares its console bytes with any stdout fixture.
 Use `--default-limits` to measure the SDK with its usual limits. Without this flag, the
 tool raises the heap to 128 MiB, the deadline to ten seconds and the console
