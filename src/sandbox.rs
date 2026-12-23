@@ -57,8 +57,7 @@ impl Shared {
             let _ = self.wake.try_send(());
         }
         store.set_epoch_deadline(ticks);
-        store.data_mut().charged = 0;
-        store.data_mut().output.clear();
+        store.data_mut().begin_turn();
         Turn(&self.active)
     }
 }
@@ -205,7 +204,7 @@ impl SandboxBuilder<'_> {
             &shared.engine,
             Host::new(self.heap, self.console, self.eval),
         );
-        store.limiter(|h| &mut h.limits);
+        store.limiter(|h| h);
         embedding::set_shared_memory_can_block(&mut store, false);
         crate::configure_gc_heap_policy(
             &mut store,

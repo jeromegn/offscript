@@ -70,6 +70,12 @@ let mut sandbox = program.sandbox()
 | Guest linear memory | Eight memory slots including the runtime, each limited to the larger of 64 MiB and the configured GC heap limit |
 | Guest execution | 1,000 nested calls and 1,024 jobs per microtask checkpoint |
 
+The GC heap and each linear memory have separate budgets. Large buffers can
+fall back to the GC heap when a linear memory cannot grow. The regex engine
+uses its own linear memory. If a guest hits an `unreachable` trap after the
+host denied growth in the same turn, the error includes the last requested
+size and the per-memory limit. A denial alone leaves the sandbox usable.
+
 The synchronous host has no file, network, Node.js, timer, shared buffer or
 module loading hooks. It denies guest WebAssembly compilation. Trusted
 applications can opt into JavaScript `eval` and function constructors with

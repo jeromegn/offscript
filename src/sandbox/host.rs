@@ -1,12 +1,13 @@
 use super::error;
 use crate::{embedding, units};
 use anyhow::Result;
-use wasmtime::{Caller, Engine, Linker, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Caller, Engine, Linker, ResourceLimiter, Trap};
 
 pub(super) struct Host {
     state: embedding::State,
-    pub(super) limits: StoreLimits,
-    pub(super) charged: usize,
+    pub(super) memory_limit: usize,
+    denied_growth: usize,
+    charged: usize,
     console: usize,
     eval: bool,
     pub(super) output: Vec<u8>,
@@ -16,17 +17,68 @@ impl Host {
         Self {
             state: Default::default(),
             // Wasmtime applies this per-memory limit to GC growth too.
-            // The runtime reserves five memory slots at startup.
-            limits: StoreLimitsBuilder::new()
-                .memory_size(heap.max(64 << 20))
-                .memories(8)
-                .table_elements(100_000)
-                .build(),
+            memory_limit: heap.max(64 << 20),
+            denied_growth: 0,
             eval,
             console,
             charged: 0,
             output: Vec::new(),
         }
+    }
+
+    pub(super) fn begin_turn(&mut self) {
+        self.charged = 0;
+        self.denied_growth = 0;
+        self.output.clear();
+    }
+
+    #[cold]
+    pub(super) fn guest_error(&self, cause: wasmtime::Error) -> anyhow::Error {
+        // A Rust allocation failure in a guest can surface as unreachable.
+        // The denial is evidence from this turn, not proof of the cause.
+        if self.denied_growth != 0
+            && matches!(
+                cause.downcast_ref::<Trap>(),
+                Some(Trap::UnreachableCodeReached)
+            )
+        {
+            return anyhow::anyhow!(
+                "sandbox denied memory growth to {} bytes this turn (limit {} bytes per memory): {cause:#}",
+                self.denied_growth,
+                self.memory_limit,
+            );
+        }
+        error(cause)
+    }
+}
+
+impl ResourceLimiter for Host {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if desired > self.memory_limit {
+            // Return -1 to the guest. ArrayBuffers can fall back to GC storage.
+            self.denied_growth = desired;
+            return Ok(false);
+        }
+        Ok(maximum.is_none_or(|max| desired <= max))
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(desired <= 100_000 && maximum.is_none_or(|max| desired <= max))
+    }
+
+    fn memories(&self) -> usize {
+        // The runtime reserves five slots at startup.
+        8
     }
 }
 impl embedding::Host for Host {

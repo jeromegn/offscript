@@ -39,7 +39,8 @@ pub(super) struct Bridge {
 }
 fn one(ctx: &mut StoreContextMut<'_, Host>, func: Func, args: &[Val]) -> Result<Val> {
     let mut result = [Val::null_any_ref()];
-    func.call(ctx, args, &mut result).map_err(error)?;
+    func.call(&mut *ctx, args, &mut result)
+        .map_err(|cause| ctx.data().guest_error(cause))?;
     Ok(result[0])
 }
 impl Bridge {
@@ -93,7 +94,9 @@ impl Bridge {
         let args = one(&mut ctx, self.args, &[name, text])?;
         let null = Val::null_any_ref();
         let result = one(&mut ctx, self.call, &[self.invoke, null, args, null])?;
-        self.drain.call(&mut ctx, &[], &mut []).map_err(error)?;
+        self.drain
+            .call(&mut ctx, &[], &mut [])
+            .map_err(|cause| ctx.data().guest_error(cause))?;
         embedding::clear_kept_objects(&mut ctx).map_err(error)?;
         self.strings.read(&mut ctx, result)
     }
@@ -120,7 +123,7 @@ pub(super) fn initialization_error(
     })();
     match message {
         Some(message) => anyhow::anyhow!("plugin initialization failed: {message}"),
-        None => error(cause),
+        None => ctx.data().guest_error(cause),
     }
 }
 
@@ -165,7 +168,7 @@ impl Strings {
         ensure!(n <= MAX_UNITS, "sandbox output too long");
         self.write
             .call(&mut *ctx, &[result, Val::I32(self.offset as i32)], &mut [])
-            .map_err(error)?;
+            .map_err(|cause| ctx.data().guest_error(cause))?;
         let bytes = &self.memory.data(&*ctx)[self.offset..self.offset + n * 2];
         Ok(char::decode_utf16(
             bytes

@@ -93,13 +93,16 @@ fn builtins_and_eval_policy() -> Result<()> {
         function runCode() { return eval("6 * 7"); }
     "#,
     )?;
-    let mut restricted = program.sandbox().timeout(Duration::from_secs(2)).build()?;
+    // First use of Intl can compile its builtins on a cold debug build.
+    // Exercise the dynamic-code policy here. The interrupt test owns timing.
+    let timeout = Duration::from_secs(30);
+    let mut restricted = program.sandbox().timeout(timeout).build()?;
     assert_eq!(restricted.call("format", &json!(1000))?, "1,000");
     assert!(restricted.call("runCode", &Value::Null).is_err());
     let mut trusted = program
         .sandbox()
         .allow_eval(true)
-        .timeout(Duration::from_secs(2))
+        .timeout(timeout)
         .build()?;
     assert_eq!(trusted.call("runCode", &Value::Null)?, 42);
     assert!(restricted.call("runCode", &Value::Null).is_err());
@@ -243,6 +246,46 @@ fn large_buffer_fallback_reclaims_linear_pages() -> Result<()> {
         assert_eq!(s.call("replace", &json!(n))?, true);
     }
     Ok(())
+}
+
+#[test]
+fn reports_denied_growth_on_a_guest_allocation_trap() -> Result<()> {
+    let program = runtime()
+        .compile("function test(n) { return new RegExp('a|'.repeat(n) + 'z').test('z'); }")?;
+    let timeout = Duration::from_secs(10);
+    let mut s = program.sandbox().timeout(timeout).build()?;
+    // Constrain the regex engine locally to avoid a huge pattern in this test.
+    s.instance.as_mut().unwrap().0.data_mut().memory_limit = 4 << 20;
+    let err = s.call("test", &json!(20_000)).unwrap_err().to_string();
+    assert!(err.contains("denied memory growth"), "{err}");
+    assert!(err.contains("4194304 bytes per memory"), "{err}");
+    assert!(err.contains("unreachable"), "{err}");
+    assert!(s.is_retired());
+    let mut other = program.sandbox().timeout(timeout).build()?;
+    assert_eq!(other.call("test", &json!(20_000))?, true);
+    Ok(())
+}
+
+#[test]
+fn growth_diagnostics_expire_at_the_next_turn() {
+    use wasmtime::{ResourceLimiter, Trap};
+
+    let mut host = Host::new(MIN_HEAP, 0, false);
+    let trap = || wasmtime::Error::from(Trap::UnreachableCodeReached);
+    let limit = 64 << 20;
+    assert_eq!(host.memories(), 8);
+    assert!(host.table_growing(0, 100_000, None).unwrap());
+    assert!(!host.table_growing(0, 100_001, None).unwrap());
+    assert!(!host.table_growing(0, 10, Some(9)).unwrap());
+    assert!(host.memory_growing(0, limit, None).unwrap());
+    assert!(!host.memory_growing(0, limit, Some(limit / 2)).unwrap());
+    assert!(!host.guest_error(trap()).to_string().contains("denied"));
+    assert!(!host.memory_growing(0, limit + 65536, None).unwrap());
+    assert!(host.guest_error(trap()).to_string().contains("denied"));
+    let timeout = host.guest_error(wasmtime::Error::from(Trap::Interrupt));
+    assert!(!timeout.to_string().contains("denied"));
+    host.begin_turn();
+    assert!(!host.guest_error(trap()).to_string().contains("denied"));
 }
 
 #[test]
