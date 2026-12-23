@@ -86,6 +86,7 @@ Read the [security model](security.md) before exposing an embedding service.
 
 ```sh
 cargo run --release --example sandbox_fanout -- 1000
+cargo run --release --example sandbox_corpus -- --default-limits
 cargo run --release --example sandbox_corpus
 cargo run --release --example sandbox_corpus -- --allow-eval
 ```
@@ -94,7 +95,9 @@ The [fanout example](../examples/sandbox_fanout.rs) verifies balances across
 independent stores and reports process RSS on Linux. Compare fresh and cached
 processes separately. The [corpus tool](../examples/sandbox_corpus.rs) checks
 each script in `tests/js` and compares its console bytes with any stdout fixture.
-It uses a 128 MiB heap, ten seconds and 512 KiB of console output to accommodate
-larger programs. Pass filename fragments to select a subset. It exits nonzero
+Use `--default-limits` to measure the SDK with its usual limits. Without this flag, the
+tool raises the heap to 128 MiB, the deadline to ten seconds and the console
+limit to 512 KiB to accommodate stress tests. Combine either configuration
+with `--allow-eval` or pass filename fragments to select a subset. It exits nonzero
 on differences, including scripts expecting capabilities omitted by this host.
 The opt-in run uses only the repository's trusted fixtures.

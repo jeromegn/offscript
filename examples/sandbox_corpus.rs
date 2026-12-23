@@ -10,17 +10,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn check(runtime: &Runtime, path: &Path, eval: bool) -> Result<bool> {
+fn check(runtime: &Runtime, path: &Path, eval: bool, default_limits: bool) -> Result<bool> {
     let source = fs::read_to_string(path)?;
     let program = runtime.compile(&source).context("compile")?;
-    let sandbox = program
-        .sandbox()
-        .allow_eval(eval)
-        .console_limit(512 << 10)
-        .timeout(Duration::from_secs(10))
-        .gc_heap_limit(128 << 20)
-        .build()
-        .context("initialize")?;
+    let mut builder = program.sandbox().allow_eval(eval);
+    if !default_limits {
+        builder = builder
+            .console_limit(512 << 10)
+            .timeout(Duration::from_secs(10))
+            .gc_heap_limit(128 << 20);
+    }
+    let sandbox = builder.build().context("initialize")?;
     let expected = path.with_extension("stdout");
     if expected.try_exists()? {
         let expected = fs::read(expected)?;
@@ -44,10 +44,16 @@ fn check(runtime: &Runtime, path: &Path, eval: bool) -> Result<bool> {
 
 fn main() -> Result<()> {
     offscript::with_guest_stack(|| {
-        let mut filters: Vec<_> = std::env::args().skip(1).collect();
-        let eval = filters.first().is_some_and(|s| s == "--allow-eval");
-        if eval {
-            filters.remove(0);
+        let mut filters = Vec::new();
+        let mut eval = false;
+        let mut default_limits = false;
+        for arg in std::env::args().skip(1) {
+            match arg.as_str() {
+                "--allow-eval" => eval = true,
+                "--default-limits" => default_limits = true,
+                option if option.starts_with('-') => anyhow::bail!("unknown option {option}"),
+                _ => filters.push(arg),
+            }
         }
         let mut scripts = Vec::new();
         for file in fs::read_dir("tests/js")? {
@@ -66,7 +72,7 @@ fn main() -> Result<()> {
         let mut failures = 0;
         let mut matched = 0;
         for (index, path) in scripts.iter().enumerate() {
-            match check(&runtime, path, eval) {
+            match check(&runtime, path, eval, default_limits) {
                 Ok(true) => matched += 1,
                 Ok(false) => (),
                 Err(e) => {
