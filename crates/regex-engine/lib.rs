@@ -72,7 +72,8 @@ unsafe impl GlobalAlloc for Budget {
 static ALLOCATOR: Budget = Budget;
 
 /// Compiled programs that stay cached, at most CACHE_SLOTS of them and at
-/// most CACHE_BYTES of program and pattern. A handle whose program was
+/// most CACHE_BYTES of program and pattern. A larger program can stay
+/// cached alone until the next miss. A handle whose program was
 /// evicted is reported as such, and the caller recompiles from the retained
 /// source. Real programs cycle through more than 64 patterns (Octane's
 /// RegExp benchmark, marked's lexer rules), which recompiled them on every
@@ -105,8 +106,8 @@ struct Entry {
 
 /// A pattern that `fs_regex_validate` parsed: its parse tree, to finish
 /// compiling (optimize and emit) on the first `fs_regex_compile` without
-/// parsing again; afterwards the entry only records that the pattern is
-/// valid. The tree's type is private to regress, so the entry keeps the
+/// parsing again. Afterwards only small patterns keep a validation entry.
+/// The tree's type is private to regress, so the entry keeps the
 /// finishing step as a closure.
 struct Parsed {
     hash: u32,
@@ -274,6 +275,17 @@ fn pattern_hash(pattern: &[u16], flags: u32) -> u32 {
     hash
 }
 
+/// Look up a compiled program by source and mark it recently used.
+fn cached_program(slots: &mut [Option<Entry>], pattern: &[u16], hash: u32, flags: u32, clock: u64) -> Option<i64> {
+    for entry in slots.iter_mut().flatten() {
+        if entry.hash == hash && entry.flags == flags && *entry.pattern == *pattern {
+            entry.used = clock;
+            return Some(entry.id as i64);
+        }
+    }
+    None
+}
+
 /// The least recently used entry's slot, if any.
 fn oldest(slots: &[Option<Entry>]) -> Option<usize> {
     let mut found: Option<(usize, u64)> = None;
@@ -325,8 +337,14 @@ pub extern "C" fn fs_regex_validate(units: u32, flags: u32) -> i64 {
     let hash = pattern_hash(pattern, flags);
     state.clock += 1;
     let clock = state.clock;
-    // Only the few validated patterns are searched: a scan of the program
-    // cache's 1024 slots would cost a new pattern as much as its parse.
+    // Large patterns transfer their source to the program cache when
+    // compiled. For ordinary patterns keep validation in the small cache:
+    // a scan of 1024 slots would cost a new pattern as much as its parse.
+    if pattern.len() > RETAINED_UNITS
+        && let Some(id) = cached_program(&mut state.slots, pattern, hash, flags, clock)
+    {
+        return id;
+    }
     let mut known = None;
     for entry in state.parsed.iter_mut().flatten() {
         if entry.hash == hash && entry.flags == flags && *entry.pattern == *pattern {
@@ -385,11 +403,14 @@ pub extern "C" fn fs_regex_compile(units: u32, flags: u32) -> i64 {
     let hash = pattern_hash(pattern, flags);
     state.clock += 1;
     let clock = state.clock;
-    for entry in state.slots.iter_mut().flatten() {
-        if entry.hash == hash && entry.flags == flags && *entry.pattern == *pattern {
-            entry.used = clock;
-            return entry.id as i64;
-        }
+    if let Some(id) = cached_program(&mut state.slots, pattern, hash, flags, clock) {
+        return id;
+    }
+    // A program over budget occupies the cache alone. After a miss we
+    // must evict it anyway, so release it before allocating the next
+    // program's parse tree and instructions.
+    if state.bytes > CACHE_BYTES && let Some(slot) = oldest(&state.slots) {
+        state.bytes -= state.slots[slot].take().unwrap().size;
     }
     // A validated pattern's parse tree, if it is still kept.
     let mut finish = None;
@@ -434,7 +455,13 @@ pub extern "C" fn fs_regex_compile(units: u32, flags: u32) -> i64 {
     };
     state.serial += 1;
     let id = state.serial * CACHE_SLOTS + slot as u64 + 1;
-    let pattern = pattern.into();
+    // Move large sources out of the validation cache so a second copy
+    // cannot outlive the compiled program.
+    let pattern = if pattern.len() > RETAINED_UNITS && let Some(index) = parsed_slot.take() {
+        state.parsed[index].take().unwrap().pattern
+    } else {
+        pattern.into()
+    };
     state.bytes += size;
     state.slots[slot] = Some(Entry { id, hash, flags, pattern, regex, used: clock, size });
     if let Some(index) = parsed_slot {

@@ -43,3 +43,16 @@ for (var [levels, width, capture] of [[120, 2, true], [127, 1, true], [255, 1, f
   try { out = new RegExp(nested(levels, width, capture)).exec('z')[0]; } catch (e) { out = e.constructor.name; }
   console.log(levels, width, out === 'z' || out === 'SyntaxError');
 }
+
+// The source alone exceeds the program cache's 2 MiB budget in UTF-16.
+// A repeat can reuse the compiled program. Changing the flags displaces
+// it, and the earlier objects must still recompile with the original flags.
+var source = '^([' + 'x'.repeat(1 << 20) + '])a$';
+var exact = new RegExp(source);
+if (exact.exec('xa')[1] !== 'x') throw new Error('large capture');
+var again = new RegExp(source);
+if (again.test('xA')) throw new Error('large cache hit');
+var folded = new RegExp(source, 'i');
+if (!folded.test('xA') || exact.test('xA') || !again.test('xa') || !folded.test('xA')) {
+  throw new Error('large pattern eviction lost flags');
+}

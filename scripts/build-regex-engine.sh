@@ -2,7 +2,7 @@
 # Rebuild src/regex_engine.wasm, the ECMAScript regular expression engine that
 # src/regex_engine.rs links into every compiled program (docs/regexp-engine.md).
 # Requires the pinned toolchain's wasm32-unknown-unknown target:
-#   rustup target add --toolchain 1.99.0 wasm32-unknown-unknown
+#   rustup target add wasm32-unknown-unknown
 #
 #   scripts/build-regex-engine.sh           # the checked-in engine
 #   scripts/build-regex-engine.sh --names   # the same code with a name section,
@@ -24,7 +24,8 @@ esac
 
 toplevel="$(git rev-parse --show-toplevel)"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-rustc="$(rustup which --toolchain 1.99.0 rustc)"
+# Resolve the same rust-toolchain.toml as scripts/cargo.sh.
+rustc="$(cd "$toplevel" && unset RUSTUP_TOOLCHAIN && rustup which rustc)"
 # rustc maps the standard library's /rustc/<commit> paths to an installed
 # rust-src component; map them back.
 std_source="$("$rustc" --print sysroot)/lib/rustlib/src/rust=/rustc/$("$rustc" -vV | sed -n 's/^commit-hash: //p')"
