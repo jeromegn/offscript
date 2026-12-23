@@ -93,6 +93,9 @@ fn source_identity() -> String {
 fn compact_runners() {
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_COMPACT_RUNNER_DIR");
     let Some(dir) = env::var_os("OFFSCRIPT_COMPACT_RUNNER_DIR") else { return };
+    // One tagged constant lets a cross-compiler read the same pins from a
+    // trusted target CLI without executing it or trusting a sidecar manifest.
+    let mut pins = format!("OFFSCRIPT_HOSTS_V1/{}/{}/", env!("CARGO_PKG_VERSION"), env::var("TARGET").unwrap());
     for kind in ["script", "http"] {
         let path = PathBuf::from(&dir).join(format!("offscript-runner-{kind}"));
         println!("cargo:rerun-if-changed={}", path.display());
@@ -100,8 +103,9 @@ fn compact_runners() {
         let mut hash = Sha256::new();
         let size = std::io::copy(&mut file, &mut hash).expect("read compact runner");
         assert!(size != 0, "empty compact runner");
-        println!("cargo:rustc-env=OFFSCRIPT_{}_RUNNER={size}:{:x}", kind.to_uppercase(), hash.finalize());
+        pins.push_str(&format!("{size}:{:x};", hash.finalize()));
     }
+    println!("cargo:rustc-env=OFFSCRIPT_HOST_PINS={pins}");
 }
 
 fn main() {

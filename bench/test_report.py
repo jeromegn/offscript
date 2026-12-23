@@ -58,20 +58,17 @@ class ReportTests(unittest.TestCase):
         self.assertIn('17 shared', tables['zoo'])
         self.assertIn('39 shared', tables['fixed'])
 
-    def test_executable_size_labels_and_savings(self):
+    def test_executable_size_labels(self):
         sizes = json.loads(report.SUITES['sizes'].read_text())['executable_bytes']
         site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
         article = site.split('id="executable-size"', 1)[1].split('</article>', 1)[0]
-        groups = article.split('<div class="grp">')[1:]
-        for group, key in zip(groups, ('hello', 'http', 'catalog'), strict=True):
-            pair = sizes[key]
-            self.assertIn(f"{1 - pair['compact'] / pair['full']:.0%} smaller", group)
-            rows = re.findall(r'data-d="(.*?)"><span class="l">(.*?)</span>.*?--v:([\d.]+).*?class="v">(.*?)</span>', group)
-            expected = []
-            for name in ('compact', 'full'):
-                mib = f'{pair[name] / 2**20:.1f}'
-                expected.append((f'{pair[name]:,} bytes', name.capitalize(), mib, f'{mib} MiB'))
-            self.assertEqual(rows, expected)
+        rows = re.findall(r'data-d="(.*?)"><span class="l">(.*?)</span>.*?--v:([\d.]+).*?class="v">(.*?)</span>', article)
+        expected = []
+        for key, label in [('hello', 'TypeScript greeting'), ('http', 'Plaintext and JSON server'),
+                           ('catalog', 'Hono and Preact catalog')]:
+            mib = f'{sizes[key] / 2**20:.1f}'
+            expected.append((f'{sizes[key]:,} bytes', label, mib, f'{mib} MiB'))
+        self.assertEqual(rows, expected)
 
     def test_standalone_rates_latency_and_memory(self):
         site = (Path(__file__).resolve().parents[1] / 'site/index.html').read_text()
@@ -98,7 +95,7 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing standalone route'):
             report.standalone([r for r in rows if r['route'] == '/fixed'])
         with self.assertRaisesRegex(ValueError, 'invalid executable byte count'):
-            report.executable_sizes({'hello': {'compact': 0, 'full': 100}})
+            report.executable_sizes({'hello': 0})
 
     def test_wasm_engine_labels_and_samples(self):
         data = json.loads(report.WASM_ENGINES.read_text())

@@ -23,7 +23,7 @@ recorded samples and check how the report handles invalid results.
 | --- | --- | --- |
 | [Server-side rendering](ssr/README.md#server-side-rendering) | First response, first 250 ms and sustained throughput | [SSR](results/a67390f01/ssr.json) |
 | [Standalone HTTP](ssr/README.md#standalone-http) | Plaintext and JSON throughput, p99 and peak RSS | [Standalone](results/2026-12-22/standalone.json) |
-| [Executable size](ssr/README.md#executable-size) | Compact and full runners for TypeScript, HTTP and SSR | [File lengths](results/2026-12-22/sizes.json) |
+| [Executable size](ssr/README.md#executable-size) | Complete TypeScript, HTTP and SSR executables | [File lengths](results/2026-12-22/sizes.json) |
 | [Hono HTTP](ssr/README.md#hono-http) | The same routes with routing, middleware and validation | [Hono in SSR launches](results/a67390f01/ssr.json) |
 | [Zoo / Octane](javascript.md#zoo-and-octane) | 15 programs, 17 scores, empty script cache | [Zoo](results/a67390f01/zoo.json) |
 | [Fixed work](javascript.md#fixed-work) | 52 workloads, 39 shared results across five engines | [Scoreboard](results/a67390f01/fixed.json) |
@@ -47,7 +47,7 @@ unset OFFSCRIPT_TEST262_CACHE_DIR RAYON_NUM_THREADS OFFSCRIPT_JS_THREADS
 
 To match the published builds, follow the [Linux build recipe](build.md).
 We used static musl CLIs with embedded runtimes on a Ryzen 9 7950X.
-The [standalone tests](results/2026-12-22/) use a build with compact runners.
+The [standalone tests](results/2026-12-22/) use the [packaged runtime files](build.md#standalone-runtimes).
 The December 20 suites use Offscript `a67390f01`.
 The HTTP and memory comparisons used Node.js 26.13.0,
 Bun 1.3.13 and Deno 2.9.8 on `PATH`. The JavaScript suites pin their own

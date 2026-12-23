@@ -38,7 +38,7 @@ ln -sfn /usr/include/linux /usr/include/asm-generic "/usr/include/$(gcc -print-m
 export CFLAGS_x86_64_unknown_linux_musl="-isystem$headers"
 ```
 
-## Compact runners
+## Standalone runtimes
 
 For the [standalone measurements](results/2026-12-22/), build the two
 compiler-free runners separately and place them next to the CLI. Use

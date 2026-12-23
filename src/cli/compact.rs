@@ -1,25 +1,20 @@
-//! Automatically use a companion only for a local, compiler-produced whole
-//! program. Each release CLI pins the exact bytes it was built with. A CLI
-//! copied on its own, or upgraded before its companions, stays self-contained.
-use super::{Mode, Options, Runtime};
+//! Select a native host for a closed program, using the fingerprints pinned
+//! in the destination CLI. A CLI copied without these files still works.
+use super::{Options, Runtime};
 use offscript::standalone::StandaloneTarget;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
 
-const SCRIPT: Option<&str> = option_env!("OFFSCRIPT_SCRIPT_RUNNER");
-const HTTP: Option<&str> = option_env!("OFFSCRIPT_HTTP_RUNNER");
+const PINS: Option<&str> = option_env!("OFFSCRIPT_HOST_PINS");
 
 pub(super) fn candidate(options: &Options) -> bool {
-    SCRIPT.is_some()
-        && HTTP.is_some()
-        && options.standalone
-        && !options.full_runner
-        && options.runner.is_none()
+    options.standalone
         && !options.node_compat
-        && options.mode != Some(Mode::Native)
-        && StandaloneTarget::parse(options.target.as_deref().unwrap_or("baseline"))
-            .is_ok_and(|target| target.is_host())
+        && (PINS.is_some()
+            || options.runner.is_some()
+            || StandaloneTarget::parse(options.target.as_deref().unwrap_or("baseline"))
+                .is_ok_and(|target| !target.is_host()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,20 +23,65 @@ enum Companion {
     Http,
 }
 
-pub(super) fn load(runtime: Runtime, wasm: &[u8]) -> Option<Vec<u8>> {
-    let (name, fingerprint) = match select(runtime, wasm)? {
-        Companion::Script => ("offscript-runner-script", SCRIPT?),
-        Companion::Http => ("offscript-runner-http", HTTP?),
+pub(super) fn load(
+    runtime: Runtime,
+    wasm: &[u8],
+    cli: &Path,
+    target: &StandaloneTarget,
+    local: bool,
+) -> Option<Vec<u8>> {
+    let host = select(runtime, wasm)?;
+    let record;
+    let pins = if local {
+        PINS?.rsplit_once('/')?.1
+    } else {
+        // The target CLI may be hundreds of MiB. Read only through its
+        // record and leave the rest on disk when using a pinned runtime.
+        record = target_pins(std::fs::File::open(cli).ok()?, target.triple())?;
+        &record
     };
-    read_verified(
-        &std::env::current_exe().ok()?.with_file_name(name),
-        fingerprint,
-    )
+    let (script, rest) = pins.split_once(';')?;
+    let (http, _) = rest.split_once(';')?;
+    if host == Companion::Script
+        && let Some(bytes) = read_verified(&cli.with_file_name("offscript-runner-script"), script)
+    {
+        return Some(bytes);
+    }
+    // The HTTP runtime can also run scripts if the smaller host is absent.
+    read_verified(&cli.with_file_name("offscript-runner-http"), http)
+}
+
+fn target_pins(mut file: impl Read, triple: &str) -> Option<String> {
+    let tag = format!("OFFSCRIPT_HOSTS_V1/{}/{triple}/", env!("CARGO_PKG_VERSION"));
+    let finder = memchr::memmem::Finder::new(tag.as_bytes());
+    // Each pin is a decimal file length, a colon, 64 hex digits and a ';'.
+    // Preserve one record across reads, including a split tag.
+    let overlap = tag.len() + 2 * (20 + 1 + 64 + 1);
+    let mut buf = vec![0; 128 * 1024];
+    let mut kept = 0;
+    loop {
+        let n = file.read(&mut buf[kept..]).ok()?;
+        let end = kept + n;
+        if let Some(at) = finder.find(&buf[..end]) {
+            let data = &buf[at + tag.len()..end];
+            if let Some(last) = memchr::memchr_iter(b';', data).nth(1) {
+                return std::str::from_utf8(&data[..=last]).ok().map(str::to_owned);
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        kept = overlap.min(end);
+        buf.copy_within(end - kept..end, 0);
+    }
 }
 
 fn read_verified(path: &Path, fingerprint: &str) -> Option<Vec<u8>> {
     let (size, expected) = fingerprint.split_once(':')?;
     let size = size.parse::<usize>().ok()?;
+    if size == 0 || size > 512 << 20 || expected.len() != 64 {
+        return None;
+    }
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() != size as u64 {
         return None;
@@ -227,12 +267,45 @@ mod tests {
     }
 
     #[test]
-    fn full_runner_only_applies_to_default_executable_output() {
+    fn target_runtime_pins_are_bound_to_version_and_platform() {
+        let tag = format!(
+            "OFFSCRIPT_HOSTS_V1/{}/test-target/",
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut cli = vec![0; 128 * 1024 - 3];
+        cli.extend_from_slice(tag.as_bytes());
+        cli.extend_from_slice(b"12:a;34:b;other data");
+        assert_eq!(
+            target_pins(&cli[..], "test-target").as_deref(),
+            Some("12:a;34:b;")
+        );
+        assert!(target_pins(&cli[..], "other-target").is_none());
+        assert!(target_pins(&cli[..cli.len() - 11], "test-target").is_none());
+    }
+
+    #[test]
+    fn choose_runtime_for_explicit_and_cross_platform_builds() {
         let parse = |args: &[&str]| Options::parse("compile", args.iter().map(|s| s.to_string()));
-        let options = parse(&["--full-runner", "app.ts"]).unwrap();
-        assert!(options.full_runner);
-        assert!(!candidate(&options));
-        assert!(parse(&["--full-runner", "--wasm", "app.ts"]).is_err());
-        assert!(parse(&["--full-runner", "--runner", "program", "app.ts"]).is_err());
+        assert!(candidate(
+            &parse(&["--runner", "program", "app.ts"]).unwrap()
+        ));
+        assert!(!candidate(
+            &parse(&["--node", "--runner", "program", "app.ts"]).unwrap()
+        ));
+        assert!(!candidate(&parse(&["--wasm", "app.ts"]).unwrap()));
+        assert!(parse(&["--gc-heap-mib", "8", "app.ts"]).is_err());
+        assert!(
+            parse(&[
+                "--runtime",
+                "http",
+                "--gc-heap-mib",
+                "8",
+                "--wasm",
+                "app.ts"
+            ])
+            .is_err()
+        );
+        let options = parse(&["--runtime", "http", "--gc-heap-mib", "8", "app.ts"]).unwrap();
+        assert_eq!(options.heap, 8 << 20);
     }
 }

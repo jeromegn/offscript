@@ -198,11 +198,11 @@ offscript compile --runtime http server.mjs -o ./my-server
 ./my-server --listen 127.0.0.1:8080 --workers 4
 ```
 
-The output is one file. For local builds, the release CLI automatically
-uses a smaller runner when it can run the program without a compiler.
-The build summary says which runner it chose. Pass `--full-runner` to keep
-Wasm recompilation on incompatible CPUs or to change a server’s initial
-heap size at startup. Scripts built with `--node` use the full runner.
+The output is one self-contained executable. Offscript automatically picks
+the smallest available runtime that supports your program on the target
+platform. The build prints the final file size. For HTTP servers, pass
+`--gc-heap-mib N` when compiling to set the initial heap per worker
+(default 2 MiB).
 
 For cross-compilation, `--target` selects a platform such as
 `linux-aarch64` and `--runner PATH` provides that platform's matching binary.

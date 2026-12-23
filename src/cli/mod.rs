@@ -76,7 +76,6 @@ struct Options {
     target: Option<String>,
     /// `compile --runner`.
     runner: Option<PathBuf>,
-    full_runner: bool,
     /// `compile -y`/`--yes`: download a cross-target runner without asking.
     approve_download: bool,
     /// `run INPUT -- ARGS...`: the program's `process.argv` after INPUT.
@@ -131,7 +130,6 @@ impl Options {
             emit_wasm: false,
             target: None,
             runner: None,
-            full_runner: false,
             approve_download: false,
             script_args: Vec::new(),
             lazy: false,
@@ -148,6 +146,7 @@ impl Options {
             // under HTTP request load; `repl` keeps 4 MiB (docs/memory.md).
             heap: match command {
                 "run" | "serve" => offscript::precompiled::CLI_INITIAL_HEAP,
+                "compile" => 0, // use the standalone runtime default unless explicitly set
                 _ => 4 << 20,
             },
             fuel: None,
@@ -230,7 +229,6 @@ impl Options {
                 "--standalone" if command == "compile" => result.standalone_explicit = true,
                 "--wasm" if command == "compile" => result.emit_wasm = true,
                 "--target" if command == "compile" => result.target = Some(value()?),
-                "--full-runner" if command == "compile" => result.full_runner = true,
                 "--runner" if command == "compile" => result.runner = Some(value()?.into()),
                 "-y" | "--yes" if command == "compile" => result.approve_download = true,
                 // --node-compat is the earlier spelling.
@@ -238,7 +236,7 @@ impl Options {
                 "--no-type-hints" if command == "compile" || command == "run" => {
                     result.type_hints = false
                 }
-                "--gc-heap-mib" if command != "compile" => {
+                "--gc-heap-mib" => {
                     result.heap = value()?
                         .parse::<u64>()?
                         .checked_mul(1024 * 1024)
@@ -350,9 +348,9 @@ impl Options {
                 result.emit_wasm = true;
             }
             result.standalone = !result.emit_wasm;
+            ensure!(result.heap == 0 || (result.standalone && result.runtime == Runtime::Http),
+                "compile --gc-heap-mib requires an HTTP executable (--runtime http)");
         }
-        ensure!(!result.full_runner || result.runner.is_none(), "cannot combine --runner and --full-runner");
-        ensure!(!result.full_runner || result.standalone, "--full-runner applies to standalone executables, not Wasm output");
         ensure!(result.standalone || (result.target.is_none() && result.runner.is_none() && !result.approve_download),
             "--target, --runner and --yes apply to standalone executables, not Wasm output");
         if result.standalone {
@@ -1016,39 +1014,37 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8], impor
         Runtime::Http => Bundled::Http,
     };
     // Wasmtime validates the module as it compiles it.
-    let (cwasm, images) = offscript::timings::time("precompile", || standalone::precompile_program(wasm, runtime, &target, imports))
-        .context("compiling native code")?;
-    let compact = if imports.compact_eligible() {
-        compact::load(options.runtime, wasm)
+    let (cwasm, images) = offscript::timings::time("precompile", || {
+        standalone::precompile_program_with_heap(wasm, runtime, &target, imports, (options.heap != 0).then_some(options.heap))
+    }).context("compiling native code")?;
+    let cli = standalone::runner_path_with_approval(&target, options.runner.as_deref(), options.approve_download)?;
+    // The native TypeScript subset cannot access dynamic JavaScript globals.
+    // Still check its final Wasm imports and exports like any other program.
+    let native = if imports.compact_eligible() || options.mode == Some(Mode::Native) {
+        compact::load(options.runtime, wasm, &cli, &target, target.is_host() && options.runner.is_none())
     } else {
         None
     };
-    let kind = if compact.is_some() { "compact" } else if options.runner.is_some() { "custom" } else { "full" };
-    let runner = match compact {
-        Some(bytes) => bytes,
-        None => standalone::runner_bytes_with_approval(&target, options.runner.as_deref(), options.approve_download)?,
-    };
     let program_name = input.file_name().map_or_else(|| input.to_string_lossy(), |name| name.to_string_lossy());
+    let program = standalone::Program {
+        runtime,
+        target_triple: target.triple(),
+        program_name: &program_name,
+        node_compat: options.node_compat,
+        embed_source: options.embed_source,
+        wasm,
+        cwasm: &cwasm,
+    };
     let written = offscript::timings::time("write executable", || {
-        standalone::write_executable_with_imports(output, runner, &standalone::Program {
-            runtime,
-            target_triple: target.triple(),
-            program_name: &program_name,
-            node_compat: options.node_compat,
-            embed_source: options.embed_source,
-            wasm,
-            cwasm: &cwasm,
-        }, &images)
+        if let Some(runner) = native {
+            standalone::validate_runner(&target, &cli, &runner)?;
+            standalone::write_native_executable(output, runner, &program, &images)
+        } else {
+            let runner = standalone::runner_bytes(&target, Some(&cli))?;
+            standalone::write_executable_with_imports(output, runner, &program, &images)
+        }
     })?;
-    eprintln!(
-        "Wrote {} ({} bytes for {}: {} {kind} runner, {} native code, {} Wasm)",
-        output.display(),
-        written.total_bytes,
-        target.triple(),
-        written.runner_bytes,
-        written.cwasm_bytes,
-        written.wasm_bytes,
-    );
+    eprintln!("Wrote {} ({} bytes for {})", output.display(), written.total_bytes, target.triple());
     if target.triple().ends_with("apple-darwin") && !cfg!(target_os = "macos") {
         eprintln!("note: sign it on macOS before running it: codesign --force --sign - {}", output.display());
     }

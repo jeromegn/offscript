@@ -4,7 +4,7 @@
 <p>Online upgrades require <code>curl</code> or GNU Wget and fetch the latest stable release from GitHub. On Linux, online updates always select the static musl build for your CPU.</p>
 <pre data-label="Shell"><code>offscript upgrade
 offscript --version</code></pre>
-<p>The installer verifies the checksum and tests the new binary before replacing the current one. It follows symlinks. Check the version printed by the second command. If you upgraded from a CLI that installed only one file, rerun <code>offscript upgrade</code> to install the <a href="../compile/">compact runners</a> too.</p>
+<p>The installer verifies the checksum and tests the new binary before replacing the current one. It follows symlinks. Check the version printed by the second command. If you upgraded from a CLI that installed only one file, rerun <code>offscript upgrade</code> to install the runtime files used by <a href="../compile/">offscript compile</a>.</p>
 
 <h2>Pin a release tag</h2>
 <p>Pass <code>--version</code> with a tag from <a href="https://github.com/jeromegn/offscript/releases">GitHub Releases</a> to move to an exact version. Setting <code>OFFSCRIPT_VERSION</code> applies the same default pin to both installs and upgrades.</p>

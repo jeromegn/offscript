@@ -111,7 +111,7 @@ python3 bench/report.py target/ssr.jsonl</code></pre>
 
 <h2 id="measuring-standalone-apps">Measuring standalone apps<a class="hash" href="#measuring-standalone-apps" aria-label="Link to Measuring standalone apps">#</a></h2>
 
-<p>With the setup above, run the plaintext and JSON tests on a <a href="../compile/">standalone executable</a>. The size test also needs <code>readelf</code> and both compact runners beside the CLI. It checks the output of each app with the default runner and <code>--full-runner</code>.</p>
+<p>With the setup above, run the plaintext and JSON tests on a <a href="../compile/">standalone executable</a>. The size test needs <code>readelf</code> and the runtime files installed with the CLI. It measures each complete executable, checks for symbols and runs the app.</p>
 
 <pre data-label="Shell"><code>python3 bench/ssr/serve.py --cli "$CLI" --generator target/release/http-bench --standalone &gt; target/standalone.jsonl
 python3 bench/ssr/sizes.py --cli "$CLI" &gt; target/sizes.json

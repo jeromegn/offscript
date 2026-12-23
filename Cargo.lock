@@ -2178,6 +2178,7 @@ dependencies = [
  "libm",
  "libsqlite3-sys",
  "log",
+ "memchr",
  "num-bigint 0.4.8",
  "offscript-crypto-host",
  "offscript-interner",

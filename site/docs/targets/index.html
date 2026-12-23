@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cross-compile for another platform — Offscript</title>
-<meta name="description" content="By default, offscript compile builds offline for the same platform and selects a compact runner when possible. Run offscript --version to inspect your CLI’s target triple. The examples use app.ts.">
+<meta name="description" content="By default, offscript compile builds a standalone executable offline for the current platform. Run offscript --version to inspect your CLI’s target triple. The examples use app.ts.">
 <link rel="canonical" href="https://offscript.run/docs/targets/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../base.css?v=fdae787f6ef9">
@@ -84,12 +84,12 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
       <h1>Cross-compile for another platform</h1>
     </header>
     <div class="body">
-<p>By default, <code>offscript compile</code> builds offline for the same platform and selects a <a href="../compile/">compact runner</a> when possible. Run <code>offscript --version</code> to inspect your CLI’s target triple. The examples use <a href="../run/">app.ts</a>.</p>
+<p>By default, <code>offscript compile</code> builds a <a href="../compile/">standalone executable</a> offline for the current platform. Run <code>offscript --version</code> to inspect your CLI’s target triple. The examples use <a href="../run/">app.ts</a>.</p>
 
 <h2 id="cpu-presets-for-the-current-platform">CPU presets for the current platform<a class="hash" href="#cpu-presets-for-the-current-platform" aria-label="Link to CPU presets for the current platform">#</a></h2>
 <p>The presets <code>baseline</code>, <code>x86-64-v2</code>, <code>x86-64-v3</code>, and <code>native</code> keep your CLI's platform and linkage and tune generated native code. <code>baseline</code> defaults to x86-64-v2 on x86-64 and base AArch64 on ARM64.</p>
 <pre data-label="Shell"><code>offscript compile app.ts --target x86-64-v3 -o ./app-v3</code></pre>
-<p>Compact executables require the selected CPU features. Add <code>--full-runner</code> to let older CPUs recompile the bundled WebAssembly at startup. A GNU CLI built <a href="../source-build/">from source</a> emits GNU binaries under CPU presets.</p>
+<p>Choose a preset supported by every destination CPU. Use <code>native</code> only when all of them support the build machine’s CPU features. A GNU CLI built <a href="../source-build/">from source</a> emits GNU binaries under CPU presets.</p>
 
 <h2 id="cross-platform-targets">Cross-platform targets<a class="hash" href="#cross-platform-targets" aria-label="Link to Cross-platform targets">#</a></h2>
 <p>Pass a platform alias or triple to target another OS or CPU. Linux aliases select static musl runners.</p>
@@ -103,7 +103,7 @@ offscript compile app.ts --target macos-arm64 -o ./app-mac</code></pre>
 <p>Sign Linux-built Apple Silicon binaries on macOS with <code>codesign --force --sign - ./app-mac</code> before running them. Exact GNU triples require a matching local runner.</p>
 
 <h2 id="runners-and-offline-builds">Runners and offline builds<a class="hash" href="#runners-and-offline-builds" aria-label="Link to Runners and offline builds">#</a></h2>
-<p>For cross-compilation, use the destination platform's Offscript CLI at the same version. Without <code>--runner</code>, the compiler checks <code>$OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE</code> and the runner cache, then prompts to download a SHA-256-verified archive using <code>curl</code> and <code>tar</code>.</p>
+<p>Extract the destination platform’s release of the same Offscript version. Keep the runtime files next to its CLI and pass that CLI to <code>--runner</code>. Without <code>--runner</code>, the compiler checks <code>$OFFSCRIPT_RUNNER_DIR/offscript-TRIPLE</code> and the runner cache, then prompts to download a SHA-256-verified archive using <code>curl</code> and <code>tar</code>.</p>
 <pre data-label="Shell"><code>OFFSCRIPT_OFFLINE=1 offscript compile app.ts --target linux-arm64 --runner ./arm64/offscript -o ./app-arm64</code></pre>
 <p>Use <code>--yes</code> for scripted downloads or <code>OFFSCRIPT_OFFLINE=1</code> to forbid network access. See <a href="https://github.com/jeromegn/offscript/blob/main/docs/standalone-targets.md">standalone targets</a> and <a href="../containers/">containers</a>.</p>
     </div>

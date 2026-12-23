@@ -3,7 +3,7 @@
 # and companion runners for `offscript compile`.
 #
 #   1. A bootstrap CLI from these exact sources (target/release-bootstrap/).
-#   2. The final CLI, whose build.rs pins the compact runners and runs the
+#   2. The final CLI, whose build.rs pins the runtime files and runs the
 #      bootstrap's `precompile` command to embed the native runtime artifacts.
 #
 # The CLI works alone. Keep offscript-runner-{script,http} beside it for
@@ -132,7 +132,7 @@ build_runner() {
     shift
     local artifact="${CARGO_TARGET_DIR:-$root/crates/runner/target}/$target/release/offscript-runner"
     local dest="$root/target/release/offscript-runner-$kind"
-    echo "==> Compact $kind runner ($target)" >&2
+    echo "==> Standalone $kind runtime ($target)" >&2
     "${cargo[@]}" build --manifest-path crates/runner/Cargo.toml --locked --release \
         --target "$target" --bin offscript-runner --no-default-features "$@"
     case "$target" in

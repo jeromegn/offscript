@@ -41,17 +41,13 @@ def verify_server(binary, env, catalog):
                 server.kill()
 
 
-def measure(cli, directory, key, source, runner):
-    binary = directory / f'{key}-{runner}'
+def measure(cli, directory, key, source):
+    binary = directory / key
     env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(directory / 'cache'))
     cmd = [cli, 'compile']
     if key != 'hello':
         cmd += ['--runtime', 'http']
-    if runner == 'full':
-        cmd.append('--full-runner')
-    result = subprocess.run([*cmd, source, '-o', binary], env=env, text=True, stderr=subprocess.PIPE)
-    if result.returncode or f' {runner} runner,' not in result.stderr:
-        raise RuntimeError(f'expected {runner} runner for {key}. Check the CLI and its companions.\n{result.stderr}')
+    subprocess.run([*cmd, source, '-o', binary], env=env, check=True)
     sections = subprocess.check_output(['readelf', '-SW', binary])
     if b'.symtab' not in sections:
         raise ValueError(f'missing symbol table in {binary}')
@@ -78,8 +74,7 @@ def main():
         hello = directory / 'app.ts'
         hello.write_text(HELLO)
         inputs = {'hello': hello, 'http': serve.TCP['APP'], 'catalog': serve.APP}
-        sizes = {key: {runner: measure(cli, directory, key, source, runner)
-                       for runner in ('compact', 'full')} for key, source in inputs.items()}
+        sizes = {key: measure(cli, directory, key, source) for key, source in inputs.items()}
     print(json.dumps(dict(cli=subprocess.check_output([cli, '--version'], text=True).strip(),
                           cli_sha256=digest, executable_bytes=sizes), indent=2))
 

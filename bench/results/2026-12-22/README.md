@@ -1,12 +1,14 @@
 # Standalone benchmarks · December 22, 2026
 
-We tested the [compact runner changes](https://github.com/jeromegn/offscript/commit/1f15d593ad0504b305b171fde01ae337d4140deb)
-on a Ryzen 9 7950X running Linux 7.3.8 x86-64. The [size recording](sizes.json)
-includes the exact runtime build ID. The v0.1.0 release predates these runners.
+We measured throughput and file size on a Ryzen 9 7950X running Linux
+7.3.8 x86-64. Both [builds](../../build.md#standalone-runtimes) used Rust
+1.100.0, the optimized `test262` profile, static musl and embedded runtimes.
+The runtime files retain symbols and use compressed debug sections.
 
-The [benchmark build](../../build.md#compact-runners) used Rust 1.100.0,
-the optimized `test262` profile, static musl and embedded runtimes.
-The companions retain symbols and use compressed debug sections.
+## HTTP throughput
+
+The HTTP samples used [Offscript `1f15d593a`](https://github.com/jeromegn/offscript/commit/1f15d593ad0504b305b171fde01ae337d4140deb).
+The v0.1.0 release predates these builds.
 
 | Binary | SHA-256 |
 | --- | --- |
@@ -18,16 +20,18 @@ The companions retain symbols and use compressed debug sections.
 | Bun 1.3.13 | `b940e3fea8161fc932705f7439301170b7953d9657333959e33f252e818826e1` |
 | Deno 2.9.8 | `368bca08999e02c6911b8f248167b582276b1f547db5712b6e736d7eda1dbda7` |
 
-## Measurements
+[HTTP samples](standalone.json) cover three rounds, four runtimes and two routes.
+Four workers used CPUs 12–15. Three load generators held 43, 43 and 42
+connections on CPUs 6–7, 8–9 and 10–11. The [HTTP harness](../../ssr/README.md#standalone-http)
+verified responses before and after load on all 24 launches.
 
-- [HTTP samples](standalone.json) cover three rounds, four runtimes and two routes.
-  Four workers used CPUs 12–15. Three load generators held 43, 43 and 42
-  connections on CPUs 6–7, 8–9 and 10–11. The [HTTP harness](../../ssr/README.md#standalone-http)
-  verified responses before and after load on all 24 launches.
-- [File lengths](sizes.json) cover the same HTTP handler, a TypeScript
-  greeting and the SSR catalog. The [size harness](../../ssr/README.md#executable-size)
-  checked all six executables. The compact HTTP file measured 20,321,917
-  bytes in both runs.
+## Executable size
+
+[File lengths](sizes.json) use the subsequent build that omits portable
+Wasm from executables that only load native code. The recording gives
+the exact runtime build ID and CLI digest. The [size harness](../../ssr/README.md#executable-size)
+measured the same HTTP handler, the TypeScript greeting and the SSR
+catalog. It verified each executable’s output and symbol table.
 
 Recompute the [published results](../../../docs/benchmarks.md#standalone-http) from the repository root.
 

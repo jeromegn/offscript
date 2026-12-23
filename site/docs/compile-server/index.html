@@ -108,7 +108,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 <ul>
   <li>Bind <code>0.0.0.0:8080</code> when accepting traffic beyond loopback, such as inside <a href="../containers/">a container</a>, and restrict outbound egress at the firewall as covered in <a href="../security/">security</a>.</li>
   <li>Each <a href="../workers/">worker</a> runs on its own thread with isolated JavaScript globals that persist across requests on that worker.</li>
-  <li>Compact servers start with a 2 MiB GC heap per worker. To choose another initial size with <code>--gc-heap-mib</code> at startup, add <code>--full-runner</code> when compiling the server.</li>
+  <li>Each worker starts with a 2 MiB GC heap. To start with 8 MiB per worker, add <code>--gc-heap-mib 8</code> to <code>offscript compile --runtime http</code>.</li>
 </ul>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../compile/" rel="prev"><span class="label">← Previous</span><strong>Build a standalone executable</strong></a><a href="../wasm/" rel="next"><span class="label">Next →</span><strong>Compile to WebAssembly</strong></a></nav>

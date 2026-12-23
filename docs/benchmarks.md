@@ -2,7 +2,7 @@
 
 All benchmarks ran in user space on a Ryzen 9 7950X running Linux x86-64.
 The [December 20, 2026 recordings](../bench/results/a67390f01/) used Offscript
-`a67390f01`. On December 22 we used a [build with compact runners](../bench/results/2026-12-22/)
+`a67390f01`. On December 22 we used [development builds](../bench/results/2026-12-22/)
 for standalone HTTP and executable size, and the v0.1.0 release for the
 [Wasm engine comparison](#javascript-engines-in-webassembly). The CLIs were
 static musl builds with embedded runtimes.
@@ -71,8 +71,8 @@ before and after each timed run.
 | Bun 1.3.13 | 412,395 | 0.88 ms | 104.2 MiB | 341,346 | 2.85 ms | 118.0 MiB |
 | Deno 2.9.8 | 435,832 | 0.64 ms | 88.1 MiB | 217,307 | 1.86 ms | 370.9 MiB |
 
-Offscript compiled [the handler](../examples/http/app.js) to a 19.4 MiB
-executable with `compile --runtime http`. The CLI selected the compact runner.
+Offscript compiled [the handler](../examples/http/app.js) with
+`offscript compile --runtime http`.
 Bun and Deno ran that handler
 through their Fetch APIs. Node ran an equivalent `node:http` server with
 cluster workers. We launched a fresh server per route, warmed it for
@@ -104,21 +104,18 @@ response. The harness also checks response bodies before and after load.
 
 ## Executable size
 
-We compiled each program twice with the same Linux x86-64 CLI. The default
-build selected a compact runner, which loads the native code directly.
-Adding `--full-runner` includes a compiler that can recompile the bundled
-Wasm at startup. Both builds kept their symbol tables.
+We measured the complete file written by `offscript compile` on Linux
+x86-64, including native code, runtime and symbols. The two servers use
+`--runtime http`. Offscript selects the runtime automatically for each app.
 
-| Program | Default (compact) | Full runner | Reduction |
-| --- | ---: | ---: | ---: |
-| TypeScript greeting | 6.6 MiB | 140.5 MiB | 95% |
-| Plaintext and JSON server | 19.4 MiB | 141.6 MiB | 86% |
-| Hono and Preact catalog | 23.8 MiB | 146.1 MiB | 84% |
+| Program | Executable size |
+| --- | ---: |
+| TypeScript greeting | 6.2 MiB |
+| Plaintext and JSON server | 18.9 MiB |
+| Hono and Preact catalog | 22.5 MiB |
 
-Each value measures the complete executable on disk. We checked the
-greeting and both servers’ responses under each runner. The compiler
-chooses the full runner for programs requiring Node.js compatibility or
-imported Wasm libraries. See [runner selection](standalone-targets.md#choose-a-runner),
+We ran each executable and checked the greeting and both servers’ responses.
+See [what ships in the executable](standalone-targets.md#what-goes-into-the-executable),
 [exact byte counts](../bench/results/2026-12-22/sizes.json) and
 [reproduction steps](../bench/ssr/README.md#executable-size).
 

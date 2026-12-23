@@ -8,8 +8,8 @@
 //! ```
 //!
 //! The `.cwasm` is the program's Wasmtime native code for the chosen target;
-//! the `.wasm` is the portable program, compiled when the native code does
-//! not load (another CPU, another Wasmtime configuration); the custom
+//! only a host with a compiler needs the portable `.wasm` for fallback
+//! when the native image does not fit the machine or engine. The custom
 //! sections carry the program's script names and, with `--embed-source`, its
 //! text, which the native code does not keep.
 //!
@@ -72,6 +72,9 @@ pub struct Metadata {
     pub program_name: String,
     pub node_compat: bool,
     pub embed_source: bool,
+    /// Present for an HTTP image compiled with a nondefault heap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_initial_heap: Option<u64>,
     pub cwasm_sha256: String,
     pub cwasm_offset: u64,
     pub cwasm_len: u64,
@@ -296,13 +299,31 @@ pub fn precompile(wasm: &[u8], runtime: Runtime, target: &StandaloneTarget) -> R
 
 /// Only Offscript's compiler can construct this native executable payload.
 #[derive(Default)]
-pub struct NativeImports(Vec<u8>);
+pub struct NativeImports {
+    payload: Vec<u8>,
+    http_initial_heap: Option<u64>,
+}
 
 /// Compile the program and its imported core modules for exactly the same
 /// engine configuration. Distinct paths can share code but never instances.
 #[cfg(not(offscript_compact))]
 pub fn precompile_program(wasm: &[u8], runtime: Runtime, target: &StandaloneTarget, imports: &crate::module_bundle::WasmImports) -> Result<(Vec<u8>, NativeImports)> {
-    let engine = Engine::new(&precompile_config(runtime, target)?).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    precompile_program_with_heap(wasm, runtime, target, imports, None)
+}
+
+/// Wasmtime verifies the initial heap setting when loading an image. Keep
+/// that setting with the compiled images so the server can use them directly.
+#[cfg(not(offscript_compact))]
+pub fn precompile_program_with_heap(
+    wasm: &[u8], runtime: Runtime, target: &StandaloneTarget,
+    imports: &crate::module_bundle::WasmImports, http_initial_heap: Option<u64>,
+) -> Result<(Vec<u8>, NativeImports)> {
+    let mut config = precompile_config(runtime, target)?;
+    if let Some(heap) = http_initial_heap {
+        ensure!(runtime == Runtime::Http && heap > 0, "expected a positive HTTP heap size");
+        config.gc_heap_initial_size(heap);
+    }
+    let engine = Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let main = engine.precompile_module(wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let mut images = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -318,7 +339,7 @@ pub fn precompile_program(wasm: &[u8], runtime: Runtime, target: &StandaloneTarg
         images.extend_from_slice(&u32::try_from(image.len())?.to_le_bytes());
         images.extend_from_slice(&image);
     }
-    Ok((main, NativeImports(images)))
+    Ok((main, NativeImports { payload: images, http_initial_heap }))
 }
 
 // ---------------------------------------------------------------------------
@@ -334,26 +355,40 @@ pub fn runner_bytes(target: &StandaloneTarget, runner: Option<&Path>) -> Result<
     runner_bytes_with_approval(target, runner, false)
 }
 
+/// Locate the trusted CLI whose directory also contains its runtime files.
+#[cfg(not(offscript_compact))]
+pub fn runner_path_with_approval(target: &StandaloneTarget, runner: Option<&Path>, approve_download: bool) -> Result<PathBuf> {
+    match runner {
+        Some(path) => Ok(path.to_owned()),
+        None if target.is_host() => std::env::current_exe().context("locating this executable"),
+        None => cross_runner(target.triple(), approve_download),
+    }
+}
+
 /// [`runner_bytes`], where `approve_download` (`compile --yes`) allows a
 /// download from GitHub without asking. Otherwise an interactive terminal is
 /// asked first, and a non-interactive caller gets an error naming the URL.
 #[cfg(not(offscript_compact))]
 pub fn runner_bytes_with_approval(target: &StandaloneTarget, runner: Option<&Path>, approve_download: bool) -> Result<Vec<u8>> {
-    let path = match runner {
-        Some(path) => path.to_path_buf(),
-        None if target.is_host() => std::env::current_exe().context("locating this executable")?,
-        None => cross_runner(target.triple(), approve_download)?,
-    };
+    let path = runner_path_with_approval(target, runner, approve_download)?;
     let bytes = std::fs::read(&path).with_context(|| format!("reading runner {}", path.display()))?;
+    validate_runner(target, &path, &bytes)?;
+    Ok(bytes)
+}
+
+/// Linux release aliases must select a static image of the right architecture
+/// whether the bytes came from a target CLI or one of its runtime files.
+#[cfg(not(offscript_compact))]
+pub fn validate_runner(target: &StandaloneTarget, path: &Path, bytes: &[u8]) -> Result<()> {
     if let StandaloneTarget::Triple(LINUX_X64 | LINUX_ARM64) = *target {
         let machine = if target.triple() == LINUX_X64 { 62 } else { 183 }; // EM_X86_64 or EM_AARCH64
         ensure!(
-            static_linux_runner(&bytes, machine),
+            static_linux_runner(bytes, machine),
             "expected a static {} executable at {}. Use --runner with the matching release binary",
             target.triple(), path.display()
         );
     }
-    Ok(bytes)
+    Ok(())
 }
 
 // Check supplied runners without executing them. A static PIE can contain
@@ -492,16 +527,28 @@ fn download_runner(triple: &str, directory: &Path) -> Result<PathBuf> {
             .arg(&archive)
             .arg("-C")
             .arg(&scratch)
-            .arg(format!("{name}/offscript"))
+            .arg(&name)
             .status()
             .context("running tar")?;
         ensure!(status.success(), "extracting {name}/offscript failed");
-        let path = directory.join("offscript");
-        std::fs::rename(scratch.join(&name).join("offscript"), &path)?;
-        Ok(path)
+        install_runner_files(&scratch.join(&name), directory)
     })();
     let _ = std::fs::remove_dir_all(&scratch);
     result
+}
+
+// Publish the CLI last. Older archives only contain the CLI, and a stale
+// runtime file cannot match a different build's pinned fingerprint.
+fn install_runner_files(source: &Path, directory: &Path) -> Result<PathBuf> {
+    for file in ["offscript-runner-script", "offscript-runner-http"] {
+        let path = source.join(file);
+        if path.is_file() {
+            std::fs::rename(&path, directory.join(file))?;
+        }
+    }
+    let path = directory.join("offscript");
+    std::fs::rename(source.join("offscript"), &path)?;
+    Ok(path)
 }
 
 /// `runner` without an earlier standalone bundle or a Mach-O code signature,
@@ -606,15 +653,22 @@ pub fn write_executable(output: &Path, runner: Vec<u8>, program: &Program<'_>) -
 
 /// `write_executable`, signing a Mach-O for macOS when `sign` is set.
 fn write(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool) -> Result<Written> {
-    write_bundle(output, runner, program, sign, &NativeImports::default())
+    write_bundle(output, runner, program, sign, &NativeImports::default(), true)
 }
 
 /// As `write_executable`, with the native dependencies of `precompile_program`.
 pub fn write_executable_with_imports(output: &Path, runner: Vec<u8>, program: &Program<'_>, imports: &NativeImports) -> Result<Written> {
-    write_bundle(output, runner, program, cfg!(target_os = "macos"), imports)
+    write_bundle(output, runner, program, cfg!(target_os = "macos"), imports, true)
 }
 
-fn write_bundle(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool, images: &NativeImports) -> Result<Written> {
+/// Write a verified runtime that only loads precompiled images. Retain
+/// script names and requested source text even when omitting portable code.
+pub fn write_native_executable(output: &Path, runner: Vec<u8>, program: &Program<'_>, imports: &NativeImports) -> Result<Written> {
+    ensure!(!program.cwasm.is_empty() && !program.node_compat && imports.payload.is_empty(), "expected a standalone native image");
+    write_bundle(output, runner, program, cfg!(target_os = "macos"), imports, false)
+}
+
+fn write_bundle(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: bool, images: &NativeImports, portable: bool) -> Result<Written> {
     let (runner, linkedit) = prepare_runner(runner)?;
     if program.target_triple.ends_with("apple-darwin") {
         ensure!(linkedit.is_some(), "the runner for {} must be a 64-bit Mach-O executable", program.target_triple);
@@ -645,11 +699,11 @@ fn write_bundle(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: boo
             Ok((format!("{:x}", Sha256::digest(bytes)), offset, out.count - offset, bytes.len() as u64))
         };
         let (cwasm_sha256, cwasm_offset, cwasm_len, cwasm_size) = part(program.cwasm, &mut out)?;
-        let (wasm_sha256, wasm_offset, wasm_len, wasm_size) = part(program.wasm, &mut out)?;
+        let (wasm_sha256, wasm_offset, wasm_len, wasm_size) = part(if portable { program.wasm } else { &[] }, &mut out)?;
         let sections = custom_sections(program.wasm);
         let (sections_sha256, sections_offset, sections_len, sections_size) = part(&sections, &mut out)?;
         drop(sections);
-        let (sha256, offset, len, size) = part(&images.0, &mut out)?;
+        let (sha256, offset, len, size) = part(&images.payload, &mut out)?;
         let imports = (len != 0).then_some(ImportPart { sha256, offset, len, size });
         let metadata = Metadata {
             version: FORMAT_VERSION,
@@ -658,6 +712,7 @@ fn write_bundle(output: &Path, runner: Vec<u8>, program: &Program<'_>, sign: boo
             program_name: program.program_name.into(),
             node_compat: program.node_compat,
             embed_source: program.embed_source,
+            http_initial_heap: images.http_initial_heap,
             cwasm_sha256,
             cwasm_offset,
             cwasm_len,
@@ -853,7 +908,7 @@ impl Bundle {
                 "corrupt standalone metadata"
             );
         }
-        ensure!(bundle.metadata.wasm_len > 0, "corrupt standalone metadata");
+        ensure!(bundle.metadata.wasm_len > 0 || bundle.metadata.cwasm_len > 0, "corrupt standalone metadata");
         Ok(bundle)
     }
 
@@ -930,7 +985,7 @@ impl Bundle {
     /// instead).
     fn native_module(&self, engine: &Engine) -> Option<Module> {
         if self.metadata.cwasm_len == 0
-            || std::env::var_os("OFFSCRIPT_STANDALONE_FORCE_WASM").is_some_and(|value| value == "1")
+            || self.metadata.wasm_len != 0 && std::env::var_os("OFFSCRIPT_STANDALONE_FORCE_WASM").is_some_and(|value| value == "1")
         {
             return None;
         }
@@ -991,7 +1046,7 @@ impl Bundle {
     pub fn run(self) -> Result<()> {
         #[cfg(offscript_compact)]
         ensure!(!self.metadata.node_compat && self.metadata.imports.is_none(),
-            "this application needs the full runner, rebuild with --full-runner");
+            "runtime does not support this application. Rebuild it with offscript compile");
         match self.metadata.runtime {
             Runtime::Script => self.run_script(),
             Runtime::Http => self.run_http(),
@@ -1001,7 +1056,7 @@ impl Bundle {
     #[cfg(offscript_compact)]
     fn require_native(&self, engine: &Engine) -> Result<Module> {
         self.native_module(engine).context(
-            "cannot load this native image on the current CPU or runtime. Rebuild with offscript compile --full-runner for Wasm fallback"
+            "cannot load this native image on the current CPU or runtime. Rebuild with offscript compile --target baseline for this platform"
         )
     }
 
@@ -1049,7 +1104,7 @@ impl Bundle {
     #[cfg(all(feature = "http", not(offscript_compact)))]
     fn http_module(&self, heap: u64) -> Result<(Module, Vec<crate::web_assembly::ImportGuard>)> {
         // Wasmtime checks the initial heap setting against the native image.
-        if heap == HTTP_INITIAL_HEAP
+        if heap == self.metadata.http_initial_heap.unwrap_or(HTTP_INITIAL_HEAP)
             && let Some(module) = self.native_module(&crate::http::prepared::engine_for_precompiled(Some(heap))?)
         {
             let imports = self.install_imports(module.engine())?;
@@ -1068,9 +1123,10 @@ impl Bundle {
 
     #[cfg(feature = "http")]
     fn run_http(self) -> Result<()> {
-        let options = HttpOptions::parse(std::env::args().skip(1))?;
+        let heap = self.metadata.http_initial_heap.unwrap_or(HTTP_INITIAL_HEAP);
+        let options = HttpOptions::parse(std::env::args().skip(1), heap)?;
         let Some(options) = options else {
-            print!("{}", http_help(&self.metadata.program_name));
+            print!("{}", http_help(&self.metadata.program_name, heap));
             return Ok(());
         };
         self.load_sections()?;
@@ -1079,9 +1135,10 @@ impl Bundle {
         let (module, _imports) = self.http_module(options.gc_heap_bytes)?;
         #[cfg(offscript_compact)]
         let module = {
-            ensure!(options.gc_heap_bytes == HTTP_INITIAL_HEAP,
-                "a different --gc-heap-mib requires compiling with --full-runner");
-            self.require_native(&crate::engine(true, HTTP_INITIAL_HEAP)?)?
+            ensure!(options.gc_heap_bytes == heap,
+                "this server starts with a {} MiB heap per worker. Rebuild with offscript compile --runtime http --gc-heap-mib {} to change it",
+                heap >> 20, options.gc_heap_bytes >> 20);
+            self.require_native(&crate::engine(true, heap)?)?
         };
         drop(self);
         ensure!(
@@ -1124,21 +1181,22 @@ impl Bundle {
 }
 
 #[cfg(feature = "http")]
-fn http_help(program: &str) -> String {
-    let heap_note = if cfg!(offscript_compact) {
-        "This compact executable uses a 2 MiB initial GC heap. Rebuild with --full-runner to change it."
+fn http_help(program: &str, heap: u64) -> String {
+    let mib = heap >> 20;
+    let (heap_option, heap_note) = if cfg!(offscript_compact) {
+        ("", "Set --gc-heap-mib when compiling to change it.")
     } else {
-        "--gc-heap-mib (default 2) other than 2 compiles the program at startup instead of loading its native code."
+        ("[--gc-heap-mib N] ", "Changing --gc-heap-mib at startup recompiles the program.")
     };
     format!(
         "{program} (an Offscript HTTP application)
 
 Usage: [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N]
-       [--gc-heap-mib N] [--gc-target-percent N] [--gc-idle-ms N]
+       {heap_option}[--gc-target-percent N] [--gc-idle-ms N]
        [--native-heap-idle-ms N] [--memory-details]
 
 Default listen: 127.0.0.1:8000. See offscript --help (serve) for the options.
-{heap_note}
+Initial GC heap per worker: {mib} MiB. {heap_note}
 "
     )
 }
@@ -1159,13 +1217,13 @@ struct HttpOptions {
 #[cfg(feature = "http")]
 impl HttpOptions {
     /// `serve`'s server options; `None` for --help.
-    fn parse(args: impl Iterator<Item = String>) -> Result<Option<Self>> {
+    fn parse(args: impl Iterator<Item = String>, heap: u64) -> Result<Option<Self>> {
         let mut options = Self {
             listen: ([127, 0, 0, 1], 8000).into(),
             workers: 1,
             timeout_ms: 30_000,
             max_requests: 256,
-            gc_heap_bytes: HTTP_INITIAL_HEAP,
+            gc_heap_bytes: heap,
             gc_target_percent: None,
             gc_idle_ms: 1000,
             native_heap_idle_ms: 0,
@@ -1467,6 +1525,17 @@ mod tests {
         let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
         assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "answer").unwrap().call(&mut store, ()).unwrap(), 42);
 
+        // An image-only host never recompiles. Keep source metadata, even
+        // though the original Wasm is absent from the file.
+        let native = scratch.0.join("native");
+        let image = write_bundle(&native, runner.clone(), &program(&wasm, &cwasm), false, &Default::default(), false).unwrap();
+        assert_eq!(image.wasm_bytes, 0);
+        assert!(image.total_bytes < written.total_bytes);
+        let native = detect_file(File::open(native).unwrap(), false).unwrap().unwrap();
+        assert_eq!(native.decode(Part::Sections).unwrap(), sections);
+        assert_eq!(native.decode(Part::Cwasm).unwrap(), cwasm);
+        assert!(native.native_module(&engine).is_some());
+
         // Re-wrapping a standalone executable replaces its bundle.
         let again = scratch.0.join("again");
         write(&again, bytes.clone(), &program(&wasm, &cwasm), false).unwrap();
@@ -1636,6 +1705,24 @@ mod tests {
     }
 
     #[test]
+    fn standalone_target_cache_keeps_runtime_files_when_available() {
+        let dir = Scratch::new("target-cache");
+        let source = dir.0.join("unpacked");
+        std::fs::create_dir(&source).unwrap();
+        for file in ["offscript", "offscript-runner-script", "offscript-runner-http"] {
+            std::fs::write(source.join(file), file).unwrap();
+        }
+        let cli = install_runner_files(&source, &dir.0).unwrap();
+        for file in ["offscript", "offscript-runner-script", "offscript-runner-http"] {
+            assert_eq!(std::fs::read_to_string(dir.0.join(file)).unwrap(), file);
+        }
+        // An older archive has no companion files.
+        std::fs::write(source.join("offscript"), "older").unwrap();
+        assert_eq!(install_runner_files(&source, &dir.0).unwrap(), cli);
+        assert_eq!(std::fs::read_to_string(cli).unwrap(), "older");
+    }
+
+    #[test]
     fn standalone_runner_aliases_select_the_exact_abi() {
         for (name, triple) in [
             ("linux-x64", LINUX_X64), ("linux-x86_64", LINUX_X64),
@@ -1695,7 +1782,7 @@ mod tests {
             for runtime in [Runtime::Script, Runtime::Http] {
                 let (cwasm, images) = precompile_program(&wasm, runtime, &target, &imports).unwrap();
                 // These files have identical contents and share one native image.
-                let (len, image) = images.0.split_first_chunk::<4>().unwrap();
+                let (len, image) = images.payload.split_first_chunk::<4>().unwrap();
                 assert_eq!(u32::from_le_bytes(*len) as usize, image.len());
                 assert_eq!(&cwasm[..4], b"\x7fELF", "{name}");
                 assert_eq!(u16::from_le_bytes([cwasm[18], cwasm[19]]), machine, "{name}");
@@ -1724,7 +1811,7 @@ mod tests {
     #[cfg(feature = "http")]
     #[test]
     fn http_options_take_an_initial_gc_heap() {
-        let parse = |args: &[&str]| HttpOptions::parse(args.iter().map(|a| a.to_string()));
+        let parse = |args: &[&str]| HttpOptions::parse(args.iter().map(|a| a.to_string()), HTTP_INITIAL_HEAP);
         assert_eq!(parse(&[]).unwrap().unwrap().gc_heap_bytes, HTTP_INITIAL_HEAP);
         assert_eq!(parse(&["--gc-heap-mib", "8"]).unwrap().unwrap().gc_heap_bytes, 8 << 20);
         assert!(parse(&["--gc-heap-mib", "0"]).is_err());

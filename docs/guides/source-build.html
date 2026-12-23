@@ -16,7 +16,7 @@ cd offscript</code></pre>
 <p>Default features enable <code>http</code>, <code>jemalloc</code>, <code>web-crypto</code>, <code>web-compression</code>, and <code>node-sqlite</code>. Pass <code>--no-default-features</code> to omit optional features or drop <code>jemalloc</code>.</p>
 
 <h2>Packaged two-stage build</h2>
-<p>Run <a href="https://github.com/jeromegn/offscript/blob/main/scripts/build-release.sh"><code>scripts/build-release.sh</code></a> to embed precompiled script, Node compatibility, and HTTP runtimes in <code>target/release/offscript</code>. The script also builds <code>offscript-runner-script</code> and <code>offscript-runner-http</code>. Keep them beside the CLI for smaller local executables. Both stages execute locally, and Linux x86-64 and ARM64 default to static musl. Set <code>OFFSCRIPT_RELEASE_TARGET=host</code> to build for your local Rust host.</p>
+<p>Run <a href="https://github.com/jeromegn/offscript/blob/main/scripts/build-release.sh"><code>scripts/build-release.sh</code></a> to embed precompiled script, Node compatibility, and HTTP runtimes in <code>target/release/offscript</code>. The script also builds <code>offscript-runner-script</code> and <code>offscript-runner-http</code>. Keep both files beside the CLI so it can select a runtime for each executable. Both stages execute locally, and Linux x86-64 and ARM64 default to static musl. Set <code>OFFSCRIPT_RELEASE_TARGET=host</code> to build for your local Rust host.</p>
 <pre data-label="Shell"><code>./scripts/build-release.sh
 export PATH="$PWD/target/release:$PATH"
 offscript --version</code></pre>

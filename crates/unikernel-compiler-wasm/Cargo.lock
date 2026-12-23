@@ -1774,6 +1774,7 @@ dependencies = [
  "jiff",
  "libc",
  "libm",
+ "memchr",
  "num-bigint 0.4.8",
  "offscript-crypto-host",
  "offscript-interner",

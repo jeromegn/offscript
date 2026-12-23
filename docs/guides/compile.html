@@ -1,4 +1,4 @@
-<p><code>offscript compile</code> packages a TypeScript or JavaScript entry and its imported files into one standalone executable. The compiler picks a runner for your program and embeds it with the native code. You can copy the resulting file to a compatible machine.</p>
+<p><code>offscript compile</code> packages a TypeScript or JavaScript entry and its imported files into one standalone executable. Offscript combines the native code with the smallest available runtime that supports the program. You can copy the resulting file to a compatible machine.</p>
 
 <h2>Build a script executable</h2>
 <p>Try the script here, then save it as <code>app.ts</code> and use the CLI to build the executable. Omitting <code>-o</code> names the executable after the input stem, and the compiler refuses to overwrite any source file.</p>
@@ -8,9 +8,8 @@ console.log(greet("Offscript"));</code></pre>
 ./app</code></pre>
 <p>Type checking runs before compilation, and local imports and packages from <code>node_modules</code> are compiled together into the binary. Pass <code>--embed-source</code> if your code reads function text with <code>Function.prototype.toString</code>.</p>
 
-<h2>Check the runner</h2>
-<p>Look for <code>compact runner</code> in the build summary. It means the compiler stayed on the build machine. If your program needs features such as Node.js APIs or imported Wasm libraries, Offscript selects the full runner automatically.</p>
-<p>Use <code>--full-runner</code> to keep the WebAssembly fallback when deploying to CPUs that might lack the features you <a href="../targets/">targeted</a>.</p>
+<h2>Distribute the executable</h2>
+<p>The build prints the size of the file you can ship. Programs using Node.js APIs or Wasm libraries can include extra runtime code. Check that the destination supports the <a href="../targets/">target CPU</a>. Keep the default <code>baseline</code> when distributing to machines with different CPU features.</p>
 
 <h2>Compile with Node.js APIs</h2>
 <p>Add <code>--node</code> to bundle the experimental <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md">Node.js compatibility layer</a> into a script executable. Arguments passed to the binary appear in <code>process.argv</code> starting at index 2.</p>

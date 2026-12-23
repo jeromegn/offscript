@@ -153,7 +153,7 @@ reject 'Use the static x86_64-unknown-linux-musl archive' --from "$archive"
 
 # Every failure must leave the previous binary and its version intact.
 fixture "$target" v1.0.0 1.0.0 0 '' script
-reject 'incomplete compact runner pair' --from "$archive"
+reject 'incomplete runtime files' --from "$archive"
 ( export use_api=unavailable; reject 'cannot find a stable release' )
 ( export OFFSCRIPT_VERSION=v4.0.0; reject 'cannot download checksum' )
 fixture "$target" v1.0.0 1.0.0 0 x86_64-unknown-linux-gnu

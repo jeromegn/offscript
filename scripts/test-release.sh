@@ -68,16 +68,21 @@ if [[ $(uname -s) == Linux ]]; then
     fi
 fi
 
-# Check what the CLI selected and that compact apps actually shrink.
+# Check the emitted file, independent of CLI wording. The test fixtures
+# are small enough that each should fit below the next runtime's size.
 cli_bytes=$(wc -c < "$bin")
-compile_with() {
-    local expected=$1 output=$2
+http_bytes=$(wc -c < "${bin}-runner-http")
+compile_app() {
+    local expected=$1 output=$2 bytes
     shift 2
-    "$bin" compile "$@" -o "$output" 2>&1 | tee compile.log
-    grep -Fq " $expected runner," compile.log || { echo "Expected $expected runner for $output" >&2; exit 1; }
-    if [[ $expected == compact ]]; then
-        (( $(wc -c < "$output") < cli_bytes )) || { echo "$output exceeds CLI size" >&2; exit 1; }
-    fi
+    "$bin" compile "$@" -o "$output"
+    bytes=$(wc -c < "$output")
+    case "$expected" in
+        script) (( bytes < http_bytes )) ;;
+        http) (( bytes >= http_bytes && bytes < cli_bytes )) ;;
+        compiler) (( bytes >= cli_bytes )) ;;
+        *) return 1 ;;
+    esac || { echo "Unexpected file size for $output ($bytes bytes)" >&2; exit 1; }
 }
 
 # Exercise the installer embedded in the CLI. A bad update must leave the
@@ -96,8 +101,12 @@ grep -q 'checksum mismatch' upgrade.log || { cat upgrade.log >&2; exit 1; }
 echo 'console.log(42)' > fallback.js
 # Change one byte without changing the file length, exercising the hash check.
 printf '\377' | dd of="${bin}-runner-script" bs=1 seek=8 conv=notrunc 2>/dev/null
+# When the script runtime fails verification, the HTTP runtime can
+# still run the same script. With both unavailable, the CLI works alone.
+compile_app http ./alternate fallback.js
+[[ $(./alternate) == 42 ]]
 rm "${bin}-runner-http"
-compile_with full ./fallback fallback.js
+compile_app compiler ./fallback fallback.js
 [[ $(./fallback) == 42 ]]
 OFFSCRIPT_INSTALL_DIR="$smoke/not-in-use" "$bin" upgrade --from "$archive"
 [[ ! -e "$smoke/not-in-use/offscript" ]]
@@ -135,21 +144,30 @@ echo 'function add(a: number, b: number): number { return a + b; } console.log(a
 [[ $("$bin" hello.ts) == 42 ]]
 echo 'console.log(process.argv.slice(2).join(","));' > args.js
 [[ $("$bin" run --node args.js -- --help -h) == '--help,-h' ]]
-compile_with full ./args --node args.js
+"$bin" compile --node args.js -o ./args
 [[ $(./args --help -h) == '--help,-h' ]]
-# Plain JavaScript can also require the full host without any CLI flags.
+# Plain JavaScript can require shared memory support without any CLI flags.
 cat > shared.js <<'JS'
 const view = new Int32Array(new SharedArrayBuffer(4));
 Atomics.store(view, 0, 42);
 console.log(Atomics.load(view, 0));
 JS
-compile_with full ./shared shared.js
+"$bin" compile shared.js -o ./shared
 [[ $(./shared) == 42 ]]
-compile_with full ./forced --full-runner fallback.js
-[[ $(./forced) == 42 ]]
-rm ./fallback ./args ./shared ./forced
+rm ./alternate ./fallback ./args ./shared
 
-# Check both source languages without the original files. The compact script
+# An explicitly supplied destination CLI must select the same runtime as
+# the installed CLI. Read its pins without running it, as for cross-builds.
+compile_app script ./supplied --runner "$bin" fallback.js
+[[ $(./supplied) == 42 ]]
+compile_app script ./numeric --mode native hello.ts
+[[ $(./numeric) == 42 ]]
+echo 'function answer() { return 42; } console.log(answer.toString())' > source.js
+compile_app script ./source --embed-source source.js
+rm source.js
+[[ $(./source) == 'function answer() { return 42; }' ]]
+
+# Check both source languages without the original files. The script
 # host must run promise jobs before timers and respect cancellation.
 cat > hello.js <<'JS'
 const start = performance.now();
@@ -161,9 +179,9 @@ setTimeout(() => console.log(n === 1 && performance.now() >= start), 1);
 JS
 for lang in js ts; do
     if [[ $lang == ts && -n ${alias_target:-} ]]; then
-        compile_with compact "./hello-$lang" --standalone "hello.$lang" --target "$alias_target"
+        compile_app script "./hello-$lang" --standalone "hello.$lang" --target "$alias_target"
     else
-        compile_with compact "./hello-$lang" --standalone "hello.$lang"
+        compile_app script "./hello-$lang" --standalone "hello.$lang"
     fi
     if [[ $(uname -s) == Linux ]]; then
         check_static_linux "./hello-$lang"
@@ -175,7 +193,7 @@ done
 
 # Scripts using Intl reuse the larger companion's locale tables.
 echo 'console.log(new Intl.NumberFormat("en-US").format(1234))' > locale.js
-compile_with compact ./locale locale.js
+compile_app http ./locale locale.js
 [[ $(./locale) == '1,234' ]]
 
 start_server() {
@@ -194,7 +212,7 @@ start_server() {
 }
 
 echo 'let n = 0; export default { fetch() { return new Response(String(++n)); } };' > server.mjs
-compile_with compact ./server --runtime http server.mjs
+compile_app http ./server --runtime http server.mjs
 start_server ./server --workers 2 --memory-details
 # New connections rotate across isolated counters on the two workers.
 for expected in 1 1 2; do
@@ -206,11 +224,20 @@ kill "$server_pid"
 wait "$server_pid"
 server_pid=
 
+# A different heap is baked into the same precompiled runtime.
+compile_app http ./heap --runtime http --gc-heap-mib 8 server.mjs
+./heap --help | grep -q '8 MiB'
+start_server ./heap
+[[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == 1 ]]
+kill "$server_pid"
+wait "$server_pid"
+server_pid=
+
 # A transitive dependency can require a compiler even if the entry point
 # appears to be a simple response.
 echo 'export const ok = WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0]));' > check.mjs
 echo 'import { ok } from "./check.mjs"; export default { fetch() { return new Response(String(ok)); } };' > dynamic.mjs
-compile_with full ./dynamic --runtime http dynamic.mjs
+"$bin" compile --runtime http dynamic.mjs -o ./dynamic
 start_server ./dynamic --workers 1
 [[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == true ]]
 kill "$server_pid"

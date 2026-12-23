@@ -145,7 +145,7 @@ install_offscript() {
             set -- "$@" "$name/$runner"
         fi
     done
-    [ "$#" -ne 2 ] || fail "incomplete compact runner pair in $archive"
+    [ "$#" -ne 2 ] || fail "incomplete runtime files in $archive"
     # -o keeps the installing user's ownership even when installing as root.
     tar -xozf "$archive" -C "$staged" "$@" || fail "cannot extract $name"
     for member do

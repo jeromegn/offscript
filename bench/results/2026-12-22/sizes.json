@@ -1,18 +1,9 @@
 {
-  "cli": "offscript 0.1.0 (runtime build b74b274d5bc23f387df3794a8f246d8156d77316f9a9230bd12c0973998406de; x86_64-unknown-linux-musl; TypeScript 7.1.2; Wasmtime 50.0.0; HTTP enabled)",
-  "cli_sha256": "84e00066f2a6d181186ffd1ebcb10e69d54b68d7c9774378933041ad637cc163",
+  "cli": "offscript 0.1.0 (runtime build ca130ec87a98eb7226b96d5c98fb52f814eb8e6dbb6e81de7e1e7454d3d61bd9; x86_64-unknown-linux-musl; TypeScript 7.1.2; Wasmtime 50.0.0; HTTP enabled)",
+  "cli_sha256": "b39325563684cac182bbd8a0b2dabc62450b107f3fed164f5fa7846d6a9245d0",
   "executable_bytes": {
-    "hello": {
-      "compact": 6908056,
-      "full": 147284628
-    },
-    "http": {
-      "compact": 20321917,
-      "full": 148513271
-    },
-    "catalog": {
-      "compact": 24957722,
-      "full": 153147212
-    }
+    "hello": 6549000,
+    "http": 19803978,
+    "catalog": 23614486
   }
 }

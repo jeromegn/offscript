@@ -66,11 +66,10 @@ def standalone(rows):
 
 def executable_sizes(sizes):
     for case in ('hello', 'http', 'catalog'):
-        compact, full = sizes[case]['compact'], sizes[case]['full']
-        if not all(type(n) is int and n > 0 for n in (compact, full)):
+        size = sizes.get(case)
+        if type(size) is not int or size <= 0:
             raise ValueError(f'invalid executable byte count for {case}')
-        print(f'Executable {case}: compact {compact / 2**20:.1f} MiB, full {full / 2**20:.1f} MiB, '
-              f'{1 - compact / full:.0%} saved')
+        print(f'Executable {case}: {size / 2**20:.1f} MiB ({size:,} bytes)')
 
 
 def sandbox_memory(rows):

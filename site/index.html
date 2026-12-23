@@ -252,7 +252,11 @@ h1 em{display:block;font-style:normal;color:var(--cobalt)}
 .ssr .r:not(.hl) .b{background:var(--neutral-1)}
 .ssr .rows{--rg:12px;--vp:80px;--bh:17px}
 #http-ssr .l small,#wasm-engines .l small{display:block;margin:2px 0 0}
-#executable-size .rows{--lw:78px;--vp:78px;--rg:8px}
+#executable-size .rows{--lw:200px;--vp:72px;--rg:14px}
+@media (max-width:540px){
+  #executable-size .r{grid-template-columns:1fr;gap:4px}
+  #executable-size .rows::before{display:none}
+}
 #wasm-engines .rows{--lw:122px;--vp:69px;--rg:8px}
 #wasm-engines .r{min-height:34px}
 #wasm-engines .grp-h small{display:block;margin-top:2px}
@@ -526,7 +530,7 @@ console.log(greet(<span class="s">"Offscript"</span>));</pre>
       <article class="way">
         <div class="way-txt">
           <h3>Build an executable</h3>
-          <p>Compile the first script for your machine. The executable includes the runtime, so it runs without the CLI or the original source file. <a class="text-link" href="#executable-size">Compare file sizes</a></p>
+          <p>Compile the first script for your machine. The executable includes the runtime, so it runs without the CLI or the original source file. <a class="text-link" href="#executable-size">See executable sizes</a></p>
         </div>
         <div class="code">
           <div class="code-h"><span>terminal</span><button class="copy" type="button" data-target="build-app" aria-label="Copy build and run commands">Copy</button></div>
@@ -996,34 +1000,18 @@ let (runtime, guest) = units::instantiate(
 
       <article class="chart ssr" id="executable-size">
         <div class="chart-h">
-          <h3>Standalone executable size</h3><span class="dir">Lower is better</span>
-          <p>Linux x86-64 · file size with symbols</p>
+          <h3>Standalone executable size</h3>
+          <p>Linux x86-64 · static musl · symbols retained</p>
         </div>
-        <div class="engine-grid">
-          <div class="grp">
-            <div class="grp-h"><span>TypeScript greeting</span><span class="rank">95% smaller</span></div>
-            <div class="rows" style="--max:150">
-              <div class="r hl" data-d="6,908,056 bytes"><span class="l">Compact</span><span class="t"><i class="b os" style="--v:6.6"></i><span class="v">6.6 MiB</span></span></div>
-              <div class="r" data-d="147,284,628 bytes"><span class="l">Full</span><span class="t"><i class="b" style="--v:140.5"></i><span class="v">140.5 MiB</span></span></div>
-            </div>
-          </div>
-          <div class="grp">
-            <div class="grp-h"><span>Plaintext and JSON server</span><span class="rank">86% smaller</span></div>
-            <div class="rows" style="--max:150">
-              <div class="r hl" data-d="20,321,917 bytes"><span class="l">Compact</span><span class="t"><i class="b os" style="--v:19.4"></i><span class="v">19.4 MiB</span></span></div>
-              <div class="r" data-d="148,513,271 bytes"><span class="l">Full</span><span class="t"><i class="b" style="--v:141.6"></i><span class="v">141.6 MiB</span></span></div>
-            </div>
-          </div>
-          <div class="grp">
-            <div class="grp-h"><span>Hono and Preact catalog</span><span class="rank">84% smaller</span></div>
-            <div class="rows" style="--max:150">
-              <div class="r hl" data-d="24,957,722 bytes"><span class="l">Compact</span><span class="t"><i class="b os" style="--v:23.8"></i><span class="v">23.8 MiB</span></span></div>
-              <div class="r" data-d="153,147,212 bytes"><span class="l">Full</span><span class="t"><i class="b" style="--v:146.1"></i><span class="v">146.1 MiB</span></span></div>
-            </div>
+        <div class="grp">
+          <div class="rows" style="--max:24">
+            <div class="r hl" data-d="6,549,000 bytes"><span class="l">TypeScript greeting</span><span class="t"><i class="b os" style="--v:6.2"></i><span class="v">6.2 MiB</span></span></div>
+            <div class="r hl" data-d="19,803,978 bytes"><span class="l">Plaintext and JSON server</span><span class="t"><i class="b os" style="--v:18.9"></i><span class="v">18.9 MiB</span></span></div>
+            <div class="r hl" data-d="23,614,486 bytes"><span class="l">Hono and Preact catalog</span><span class="t"><i class="b os" style="--v:22.5"></i><span class="v">22.5 MiB</span></span></div>
           </div>
         </div>
-        <p class="chart-f"><span><span>We built each app twice with the same CLI. <code>offscript compile</code> chose a compact runner by default for all three. It loads native code directly and leaves the compiler on the build machine.</span>
-          <span>Add <code>--full-runner</code> so the app can recompile its Wasm on older CPUs. Apps that use <code>--node</code> or import Wasm libraries already include the compiler.
+        <p class="chart-f"><span><span>Each bar shows the complete file you ship. <code>offscript compile</code> selects the smallest available runtime that supports the app and bundles it with the native code.</span>
+          <span>The greeting uses the script runtime. Both servers include HTTP support, and the catalog also bundles its npm dependencies.
             <a class="text-link" href="docs/compile/">Build an executable</a>
             · <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/bench/ssr/README.md#executable-size" target="_blank" rel="noopener">Reproduce the sizes</a>
           </span></span></p>
@@ -1136,7 +1124,7 @@ let (runtime, guest) = units::instantiate(
           </div>
         </div>
         <p class="chart-f"><span><span>Offscript, Bun and Deno ran the same Fetch handler. Node.js used <code>node:http</code> with cluster workers. Each server returned the same bytes.</span>
-          <span>Offscript ran the <a class="text-link" href="#executable-size">19.4 MiB compact executable</a>. Each rate is the median of three five-second samples. The plaintext ranges for Offscript, Node.js and Bun overlapped.
+          <span>Offscript ran the <a class="text-link" href="#executable-size">standalone executable</a>. Each rate is the median of three five-second samples. The plaintext ranges for Offscript, Node.js and Bun overlapped.
             <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/docs/benchmarks.md#standalone-http" target="_blank" rel="noopener">Latency and memory</a>
             · <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/bench/ssr/README.md#standalone-http" target="_blank" rel="noopener">Run standalone HTTP</a>
           </span></span></p>

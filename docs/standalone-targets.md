@@ -9,29 +9,26 @@ offscript compile app.ts -o ./app
 ./app
 ```
 
-## Choose a runner
+## What goes into the executable
 
-The build summary reports which runner is inside your executable.
+Offscript packages native code with the smallest available runtime that
+supports the program. The size printed by `offscript compile` includes both.
+Scripts with Node.js APIs, imported Wasm libraries or dynamic WebAssembly
+can need more runtime support. If Offscript cannot determine every
+requirement in advance, it includes the compiler.
 
-- **Compact** loads the program's native code directly. It omits the compiler.
-  Compact servers use a 2 MiB initial GC heap per worker.
-- **Full** includes the compiler and can recompile the bundled Wasm if the
-  CPU or initial heap differs. Offscript uses it for Node.js compatibility,
-  imported Wasm libraries, and programs whose requirements it cannot establish.
-- **Custom** uses the binary you supply with `--runner PATH`.
-
-To keep the fallback when deploying to different CPUs, or to use a different
-`--gc-heap-mib` at startup, build with the full runner.
+HTTP executables start with a 2 MiB heap per worker by default. Set the
+initial size at compile time so the native code matches the server settings.
 
 ```sh
-offscript compile --full-runner --runtime http server.ts -o ./server
-./server --gc-heap-mib 8
+offscript compile --runtime http --gc-heap-mib 8 server.ts -o ./server
+./server
 ```
 
-The installer places `offscript-runner-script` and `offscript-runner-http`
-next to the CLI. Each CLI checks the selected file against the SHA-256 recorded
-at build time. If it is missing or mismatched, the CLI uses the full runner.
-Only the build machine needs these files.
+Keep `offscript-runner-script` and `offscript-runner-http` beside the CLI
+on the build machine. Offscript checks each runtime against the SHA-256
+digest embedded in the target CLI. Missing or mismatched files can increase
+the executable size. The destination needs only the resulting executable.
 
 ## Choose a platform
 
@@ -64,8 +61,10 @@ runners.
 ## Supply a runner offline
 
 A runner is the Offscript CLI binary for the destination. Choose a trusted
-binary of the same Offscript version. You can pass a path directly, even
-when the destination uses a different architecture.
+binary of the same Offscript version. Extract the destination release
+archive into its own directory and point `--runner` at its CLI. Leave the
+runtime files alongside it so the compiler can use them without executing
+the destination CLI.
 
 ```sh
 offscript compile app.ts --target linux-arm64 --runner ./arm64/offscript -o ./app-arm64
@@ -78,4 +77,4 @@ separate.
 If a release runner is missing, the CLI asks before downloading it from
 GitHub Releases. In a script, use `--yes` to allow downloads or set
 `OFFSCRIPT_OFFLINE=1` to require a local runner. Downloads need `curl`
-and `tar`. Offscript checks the archive's SHA-256 before caching the binary.
+and `tar`. Offscript checks the archive's SHA-256 before caching the CLI and its runtime files.
