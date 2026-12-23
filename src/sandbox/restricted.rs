@@ -212,7 +212,7 @@ impl Runtime {
                 &unpack(include_bytes!("wasm/compiler.wasm.gz"), 32 << 20)?,
             )
             .map_err(error)?;
-            let compiler = Compiler::new(engine, frontend)?;
+            let compiler = Compiler::new(frontend)?;
             let wasm = unpack(include_bytes!("wasm/interpreter.wasm.gz"), 8 << 20)?;
             let names = names(&wasm)?;
             let interpreter = Module::from_binary(engine, &wasm).map_err(error)?;

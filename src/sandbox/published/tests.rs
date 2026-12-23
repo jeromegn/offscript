@@ -7,7 +7,12 @@ use std::sync::{Mutex, OnceLock};
 fn with_runtime(test: impl FnOnce(&Runtime) -> anyhow::Result<()> + Send) -> anyhow::Result<()> {
     static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
     crate::with_guest_stack(|| {
-        let runtime = RUNTIME.get_or_init(|| Mutex::new(Runtime::new().unwrap()));
+        let runtime = RUNTIME.get_or_init(|| {
+            let publisher = Runtime::new().unwrap();
+            // Keep building the local Wasm frontend outside the timed turns.
+            publisher.prepare_eval().unwrap();
+            Mutex::new(publisher)
+        });
         let guard = runtime.lock().unwrap_or_else(|e| e.into_inner());
         test(&guard)
     })
@@ -88,7 +93,7 @@ fn dynamic_code_permission_belongs_to_each_instance() -> anyhow::Result<()> {
                 function make(code) { return new Function(code)(); }
             "#,
         )?;
-        let mut allowed = program.sandbox().allow_eval(true).build()?;
+        let mut allowed = program.sandbox().build()?;
         for (entry, source) in [
             ("direct", "6 * 7"),
             ("indirect", "6 * 7"),
@@ -97,7 +102,7 @@ fn dynamic_code_permission_belongs_to_each_instance() -> anyhow::Result<()> {
             // A successful call must never transfer its permission to a
             // sibling running exactly the same published code and input.
             assert_eq!(allowed.call(entry, &json!(source))?, 42);
-            let mut denied = program.sandbox().build()?;
+            let mut denied = program.sandbox().allow_eval(false).build()?;
             assert!(denied.call(entry, &json!(source)).is_err(), "{entry}");
         }
         Ok(())
@@ -118,7 +123,7 @@ fn direct_eval_reads_and_updates_the_current_native_frame() -> anyhow::Result<()
                 }
             "#,
         )?;
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let mut sandbox = program.sandbox().build()?;
         let mut row = json!({"start": 18, "delta": 3, "source": "total += delta; total * 2"});
         assert_eq!(sandbox.call("apply", &row)?, json!([42, 21]));
         row["start"] = json!(8);
@@ -142,8 +147,8 @@ fn indirect_eval_and_function_constructors_use_the_private_global_scope() -> any
                 }
             "#,
         )?;
-        let mut a = program.sandbox().allow_eval(true).build()?;
-        let mut b = program.sandbox().allow_eval(true).build()?;
+        let mut a = program.sandbox().build()?;
+        let mut b = program.sandbox().build()?;
         let expr = json!("factor * 7");
         assert_eq!(a.call("read", &expr)?, json!([14, 42, 42]));
         assert_eq!(a.call("set", &json!("globalThis.factor = 9"))?, 9);
@@ -172,7 +177,7 @@ fn generated_functions_and_captured_locals_survive_later_calls() -> anyhow::Resu
                 function advance(n) { return combine(next(n), 2); }
             "#,
         )?;
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let mut sandbox = program.sandbox().build()?;
         let closure = json!("(function advance(n) { state += n; return state; })");
         assert_eq!(sandbox.call("install", &closure)?, 1);
         assert_eq!(sandbox.call("configure", &json!("return a * b;"))?, 12);
@@ -199,7 +204,7 @@ fn dynamic_syntax_errors_are_catchable_and_do_not_poison_later_calls() -> anyhow
                 }
             "#,
         )?;
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let mut sandbox = program.sandbox().build()?;
         for (make, code) in [(false, "const x = ;"), (true, "return )")] {
             let invalid = json!({"make":make, "code":code});
             assert_eq!(sandbox.call("evaluate", &invalid)?, "syntax");
@@ -213,17 +218,36 @@ fn dynamic_syntax_errors_are_catchable_and_do_not_poison_later_calls() -> anyhow
 #[test]
 fn dynamic_policy_applies_during_initialization_without_granting_host_apis() -> anyhow::Result<()> {
     with_runtime(|runtime| {
-        let program = publish(
-            runtime,
+        let key = PublicationKey::generate()?;
+        let package = runtime.publish(
             r#"
                 const inspect = new Function(
                     "return [typeof process, typeof require, typeof Deno, typeof Bun]"
                 );
                 function globals() { return inspect(); }
             "#,
+            &key,
         )?;
-        assert!(program.sandbox().build().is_err());
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let server = Server::from_precompiled(&runtime.precompile(&key)?, &key)?;
+        let program = server.load(&package, &key)?;
+        assert!(program.sandbox().allow_eval(false).build().is_err());
+        assert!(!server.0.eval.initialized());
+
+        // Refuse a busy compiler before spending any work on cold startup.
+        let slots = (0..Capacity::default().compilers)
+            .map(|_| server.0.core.compilers.take())
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let error = program.sandbox().build().err().unwrap();
+        assert_eq!(
+            error.downcast_ref::<LimitError>(),
+            Some(&LimitError::Compilers)
+        );
+        assert!(!server.0.eval.initialized());
+        drop(slots);
+
+        let mut sandbox = program.sandbox().build()?;
+        assert!(server.0.eval.initialized());
+        assert!(!server.0.core.engine.offscript_compiler_initialized());
         assert_eq!(
             sandbox.call("globals", &Value::Null)?,
             json!(["undefined", "undefined", "undefined", "undefined"])
@@ -245,7 +269,6 @@ fn compilation_counts_reset_per_turn_and_expire_with_the_store() -> anyhow::Resu
         let build = || {
             program
                 .sandbox()
-                .allow_eval(true)
                 .eval_limits(EvalLimits {
                     per_turn: 1,
                     per_sandbox: 2,
@@ -298,16 +321,12 @@ fn generated_code_is_metered_during_compilation_and_execution() -> anyhow::Resul
                 LimitError::Bytecode => limits.compiler.bytecode_bytes = 1,
                 _ => unreachable!(),
             }
-            let mut sandbox = program
-                .sandbox()
-                .allow_eval(true)
-                .eval_limits(limits)
-                .build()?;
+            let mut sandbox = program.sandbox().eval_limits(limits).build()?;
             let err = sandbox.call("apply", &json!("6 * 7")).unwrap_err();
             assert_eq!(err.downcast_ref::<LimitError>(), Some(&expected), "{err:#}");
             assert!(sandbox.is_retired());
         }
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let mut sandbox = program.sandbox().build()?;
         let err = sandbox.call("apply", &json!("for (;;) {}")).unwrap_err();
         assert_eq!(
             err.downcast_ref::<LimitError>(),
@@ -315,18 +334,17 @@ fn generated_code_is_metered_during_compilation_and_execution() -> anyhow::Resul
             "{err:#}"
         );
         assert!(sandbox.is_retired());
-        let mut fresh = program.sandbox().allow_eval(true).build()?;
+        let mut fresh = program.sandbox().build()?;
         assert_eq!(fresh.call("apply", &json!("6 * 7"))?, 42);
         Ok(())
     })
 }
 
 #[test]
-fn serving_without_an_eval_compiler_cannot_fall_back_to_native_compilation() -> anyhow::Result<()> {
+fn ordinary_calls_leave_eval_cold_until_explicitly_prepared() -> anyhow::Result<()> {
     with_runtime(|publisher| {
         let key = PublicationKey::generate()?;
-        // Even if the publisher has already warmed eval, the image omits it.
-        publisher.prepare_eval()?;
+        assert!(publisher.0.eval.initialized());
         let image = publisher.precompile(&key)?;
         let package =
             publisher.publish_typescript("function scale(x: number) { return x * 2; }", &key)?;
@@ -339,14 +357,7 @@ fn serving_without_an_eval_compiler_cannot_fall_back_to_native_compilation() -> 
             },
         )?;
         drop(image);
-        assert!(server.0.code.names.is_empty());
         let program = server.load(&package, &key)?;
-        let error = program.sandbox().allow_eval(true).build().err().unwrap();
-        assert!(
-            error
-                .to_string()
-                .contains("does not include the eval compiler")
-        );
         let mut store = program.sandbox().build()?;
         drop(program);
         assert_eq!(store.call("scale", &json!(21))?, 42);
@@ -356,7 +367,41 @@ fn serving_without_an_eval_compiler_cannot_fall_back_to_native_compilation() -> 
             Some(&LimitError::Programs)
         );
         drop(store);
-        server.load(&package, &key)?;
+        let another = server.clone();
+        another.load(&package, &key)?;
+        assert!(!server.0.eval.initialized());
+        another.prepare_eval()?;
+        assert!(server.0.eval.initialized());
+        server.prepare_eval()?;
+        assert!(!server.0.core.engine.offscript_compiler_initialized());
+        Ok(())
+    })
+}
+
+#[test]
+fn failed_frontend_load_is_cached_and_ordinary_apps_still_run() -> anyhow::Result<()> {
+    with_runtime(|publisher| {
+        let key = PublicationKey::generate()?;
+        let package = publisher.publish("function run(x) { return eval(x); }", &key)?;
+        let core = Core::new(Capacity::default())?;
+        let (code, _) = key.open_runtime(&core.engine, &publisher.precompile(&key)?)?;
+        let server = Server(Shared::link(core, code, || {
+            anyhow::bail!("frontend unavailable")
+        })?);
+        let program = server.load(&package, &key)?;
+        let mut a = program.sandbox().build()?;
+        // A non-string argument passes through eval without compiling.
+        assert_eq!(a.call("run", &json!(42))?, 42);
+        assert!(!server.0.eval.initialized());
+        assert!(a.call("run", &json!("6 * 7")).is_err());
+        assert!(a.is_retired());
+        assert!(server.0.eval.initialized());
+        assert_eq!(
+            server.prepare_eval().unwrap_err().to_string(),
+            "frontend unavailable"
+        );
+        let mut b = program.sandbox().build()?;
+        assert_eq!(b.call("run", &json!(17))?, 17);
         assert!(!server.0.core.engine.offscript_compiler_initialized());
         Ok(())
     })
@@ -376,12 +421,27 @@ fn publication_survives_process_restart() -> anyhow::Result<()> {
         std::io::stdin().read_exact(&mut secret)?;
         // SAFETY: a fresh, private test key passed via the parent's pipe.
         let key = unsafe { PublicationKey::from_trusted_bytes(secret) };
-        return with_runtime(|runtime| {
+        return crate::with_guest_stack(|| {
+            let runtime = Runtime::new()?;
             let bytes = runtime.publish(
                 "function answer(input) { const x = 41; return eval(input); }",
                 &key,
             )?;
-            let image = runtime.precompile_with_eval(&key)?;
+            // This process has no shared test fixture to prewarm the local
+            // publisher. Allow for the cost of building its fixed frontend.
+            let mut store = runtime
+                .load(&bytes, &key)?
+                .sandbox()
+                .limits(ExecutionLimits {
+                    timeout: Duration::from_secs(10),
+                    ..Default::default()
+                })
+                .build()?;
+            assert!(!runtime.0.eval.initialized());
+            assert_eq!(store.call("answer", &json!("x + 1"))?, 42);
+            assert!(runtime.0.eval.initialized());
+            drop(store);
+            let image = runtime.precompile(&key)?;
             let mut out = std::io::stdout().lock();
             out.write_all(b"OFFSCRIPT-PACKAGE\0")?;
             out.write_all(&(bytes.len() as u64).to_le_bytes())?;
@@ -423,16 +483,31 @@ fn publication_survives_process_restart() -> anyhow::Result<()> {
         let program = server.load(&output.stdout[at..end], &key)?;
         drop(output);
         let input = json!("x + 1");
-        assert!(program.sandbox().build()?.call("answer", &input).is_err());
-        let mut sandbox = program
+        let mut denied = program.sandbox().allow_eval(false).build()?;
+        assert!(denied.call("answer", &input).is_err());
+        let mut limits = EvalLimits::default();
+        limits.compiler.source_bytes = 1;
+        let mut limited = program
             .sandbox()
             .allow_eval(true)
+            .eval_limits(limits)
+            .build()?;
+        let error = limited.call("answer", &input).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<LimitError>(),
+            Some(&LimitError::Source)
+        );
+        assert!(!server.0.eval.initialized());
+        let mut sandbox = program
+            .sandbox()
             .eval_limits(EvalLimits {
                 per_sandbox: 1,
                 ..Default::default()
             })
             .build()?;
+        assert!(!server.0.eval.initialized());
         assert_eq!(sandbox.call("answer", &input)?, 42);
+        assert!(server.0.eval.initialized());
         assert_eq!(sandbox.call("answer", &input)?, 42);
         let err = sandbox.call("answer", &json!("x + 2")).unwrap_err();
         assert_eq!(
@@ -457,7 +532,7 @@ fn contextual_eval_and_constructor_source() -> anyhow::Result<()> {
             function show(body) { return new Function("x", body).toString(); }
         "#,
         )?;
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let mut sandbox = program.sandbox().build()?;
         for (source, expected) in [
             ("let a = x + 1; a * 3", json!(42)),
             ("'ok'", json!("ok")),
@@ -488,8 +563,8 @@ fn cache_hits_run_under_the_current_scope_without_a_compiler_slot() -> anyhow::R
             function read(row) { const x = row.x; return eval(row.code); }
         "#,
         )?;
-        let mut a = program.sandbox().allow_eval(true).build()?;
-        let mut b = program.sandbox().allow_eval(true).build()?;
+        let mut a = program.sandbox().build()?;
+        let mut b = program.sandbox().build()?;
         let mut input = json!({"x":41, "code":"eval('x + 1')"});
         assert_eq!(a.call("read", &input)?, 42);
         let slots = (0..Capacity::default().compilers)
@@ -505,7 +580,7 @@ fn cache_hits_run_under_the_current_scope_without_a_compiler_slot() -> anyhow::R
         );
         assert!(b.is_retired());
         drop(slots);
-        let mut c = program.sandbox().allow_eval(true).build()?;
+        let mut c = program.sandbox().build()?;
         assert_eq!(c.call("read", &input)?, 10);
         Ok(())
     })
@@ -530,7 +605,6 @@ fn dynamically_created_functions_stay_interpreted_when_hot() -> anyhow::Result<(
         )?;
         let mut sandbox = program
             .sandbox()
-            .allow_eval(true)
             .eval_limits(EvalLimits {
                 per_sandbox: 1,
                 ..Default::default()
@@ -562,7 +636,6 @@ fn declaration_environments_across_nested_eval_and_catch() -> anyhow::Result<()>
         ] {
             publish(runtime, source)?
                 .sandbox()
-                .allow_eval(true)
                 .build()
                 .with_context(|| format!("{name} environment"))?;
         }
@@ -587,43 +660,51 @@ fn var_initialization_and_hoisting_choose_distinct_environments() -> anyhow::Res
             }
         "#,
         )?;
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let mut sandbox = program.sandbox().build()?;
         assert_eq!(sandbox.call("check", &Value::Null)?, "function");
         Ok(())
     })
 }
 
 #[test]
-fn parallel_eval_stores_do_not_share_bindings_or_call_budgets() -> anyhow::Result<()> {
+fn parallel_first_eval_shares_the_compiler_but_keeps_stores_private() -> anyhow::Result<()> {
     with_runtime(|runtime| {
-        let program = publish(
-            runtime,
+        let key = PublicationKey::generate()?;
+        let package = runtime.publish(
             r#"
             let total = 0;
             function add(row) { const n = row.n; return eval(row.source); }
         "#,
+            &key,
         )?;
-        std::thread::scope(|scope| -> anyhow::Result<()> {
-            let mut handles = Vec::new();
-            for n in [1, 3] {
-                let program = program.clone();
-                handles.push(crate::guest_thread_builder().spawn_scoped(
-                    scope,
-                    move || -> anyhow::Result<()> {
-                        let mut store = program.sandbox().allow_eval(true).build()?;
-                        let input = json!({"n":n,"source":"total += n"});
-                        for round in 1..=100 {
-                            assert_eq!(store.call("add", &input)?, round * n);
-                        }
-                        Ok(())
-                    },
-                )?);
-            }
-            for handle in handles {
-                handle.join().unwrap()?;
+        let server = Server::from_precompiled(&runtime.precompile(&key)?, &key)?;
+        let a = server.load(&package, &key)?;
+        let b = server.clone().load(&package, &key)?;
+        let start = std::sync::Barrier::new(2);
+        let run = |program: Program, n: i32| -> anyhow::Result<()> {
+            start.wait();
+            let mut store = program
+                .sandbox()
+                .eval_limits(EvalLimits {
+                    per_sandbox: 1,
+                    ..Default::default()
+                })
+                .build()?;
+            let input = json!({"n":n,"source":"total += n"});
+            for round in 1..=100 {
+                assert_eq!(store.call("add", &input)?, round * n);
             }
             Ok(())
-        })
+        };
+        assert!(!server.0.eval.initialized());
+        std::thread::scope(|scope| -> anyhow::Result<()> {
+            let handle = crate::guest_thread_builder().spawn_scoped(scope, || run(a, 1))?;
+            run(b, 3)?;
+            handle.join().unwrap()
+        })?;
+        assert!(server.0.eval.initialized());
+        assert!(!server.0.core.engine.offscript_compiler_initialized());
+        Ok(())
     })
 }
 
@@ -642,7 +723,7 @@ fn invalid_assignment_calls_only_evaluate_the_target() -> anyhow::Result<()> {
             }
         "#,
         )?;
-        let mut sandbox = program.sandbox().allow_eval(true).build()?;
+        let mut sandbox = program.sandbox().build()?;
         for source in [
             "target() = (calls += 10)",
             "++target()",

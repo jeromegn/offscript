@@ -10,7 +10,7 @@
 //! Enable the `sandbox-tier0` Cargo feature for `sandbox::restricted`, which
 //! meters both the compiler and the interpreter in separate Wasm stores.
 //! The same feature includes `sandbox::published` for authenticated native
-//! apps with optional metered, interpreted dynamic JavaScript.
+//! apps with metered, interpreted dynamic JavaScript enabled by default.
 //! Isolate compilation and execution in a separate resource-limited process
 //! when accepting untrusted source.
 

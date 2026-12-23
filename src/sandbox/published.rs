@@ -5,11 +5,12 @@
 //! [PublicationKey] and all native code generation under platform control.
 //! A package is build- and machine-specific. It contains plaintext JavaScript.
 //!
-//! Precompile the shared runtime once with [Runtime::precompile] or
-//! [Runtime::precompile_with_eval]. Each serving process creates one [Server]
+//! Precompile the shared runtime once with [Runtime::precompile].
+//! Each serving process creates one [Server]
 //! from that image. [Server::load] verifies apps before loading native code.
-//! It never recompiles an incompatible app. At execution time [SandboxBuilder::allow_eval]
-//! optionally enables a metered Wasm frontend that emits interpreted bytecode.
+//! It never recompiles an incompatible app. Published sandboxes support
+//! dynamic JavaScript by default through a lazy, metered bytecode compiler.
+//! Use [SandboxBuilder::allow_eval] to disable it for an individual store.
 //! Use [crate::with_guest_stack] or a worker with [crate::GUEST_THREAD_STACK_BYTES].
 //! See the Rust sandbox guide for the isolation boundary and remaining limits.
 
@@ -27,55 +28,60 @@ use anyhow::{Context, Result, ensure};
 pub use artifact::PublicationKey;
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
-use wasmtime::{Engine, Instance, InstancePre, Module};
+use wasmtime::{Instance, InstancePre, Module};
 
-// Only the publisher has a path to native compilation. Keep the loader
-// indirect so serving-only hosts needn't link the compressed guest either.
-enum Eval {
-    Disabled,
-    Ready(Arc<Compiler>),
-    OnDemand {
-        build: fn(&Engine) -> Result<Compiler>,
-        cached: OnceLock<Result<Arc<Compiler>, String>>,
-    },
+// A single initializer owns the authenticated compiler bytes until first
+// use. LazyLock consumes it even on failure. There is no reload or fallback.
+type Init = Box<dyn FnOnce() -> Result<Compiler, String> + Send + Sync>;
+struct Eval {
+    compiler: LazyLock<Result<Compiler, String>, Init>,
+    slots: Arc<restricted::Slots>,
+    names: Arc<[u8]>,
+}
+
+impl Eval {
+    fn compiler(&self) -> Result<&Compiler> {
+        self.compiler.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    #[cfg(test)]
+    fn initialized(&self) -> bool {
+        LazyLock::get(&self.compiler).is_some()
+    }
 }
 
 struct Shared {
     core: Arc<Core>,
     code: Published,
     runtime: InstancePre<Host>,
-    eval: Eval,
+    eval: Arc<Eval>,
 }
 
 impl Shared {
-    fn link(core: Arc<Core>, code: Published, eval: Eval) -> Result<Arc<Self>> {
+    fn link(
+        core: Arc<Core>,
+        code: Published,
+        load: impl FnOnce() -> Result<Module> + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
         let runtime = restricted::host::linker(&core.engine)?
             .instantiate_pre(&code.module)
             .map_err(error)?;
+        let eval = Arc::new(Eval {
+            compiler: LazyLock::new(Box::new(move || {
+                load().and_then(Compiler::new).map_err(|e| format!("{e:#}"))
+            })),
+            slots: core.compilers.clone(),
+            names: code.names.clone(),
+        });
         Ok(Arc::new(Self {
             core,
             code,
             runtime,
             eval,
         }))
-    }
-
-    fn compiler(&self) -> Result<&Arc<Compiler>> {
-        match &self.eval {
-            Eval::Disabled => anyhow::bail!("runtime image does not include the eval compiler"),
-            Eval::Ready(compiler) => Ok(compiler),
-            Eval::OnDemand { build, cached } => cached
-                .get_or_init(|| {
-                    build(&self.core.engine)
-                        .map(Arc::new)
-                        .map_err(|e| format!("{e:#}"))
-                })
-                .as_ref()
-                .map_err(|e| anyhow::anyhow!("{e}")),
-        }
     }
 }
 
@@ -94,37 +100,26 @@ impl Runtime {
     pub fn with_capacity(capacity: Capacity) -> Result<Self> {
         let core = Core::new(capacity)?;
         let code = Published::build(&core.engine)?;
-        let eval = Eval::OnDemand {
-            cached: OnceLock::new(),
-            build: |engine| {
-                crate::units::on_compiler_thread(|| {
-                    let wasm = restricted::unpack(include_bytes!("wasm/eval.wasm.gz"), 8 << 20)?;
-                    let module = Module::from_binary(engine, &wasm).map_err(error)?;
-                    Compiler::new(engine, module)
-                })
-            },
-        };
-        Ok(Self(Shared::link(core, code, eval)?))
+        let engine = core.engine.clone();
+        Ok(Self(Shared::link(core, code, move || {
+            crate::units::on_compiler_thread(|| {
+                let wasm = restricted::unpack(include_bytes!("wasm/eval.wasm.gz"), 8 << 20)?;
+                Module::from_binary(&engine, &wasm).map_err(error)
+            })
+        })?))
     }
 
-    /// Prepare the built-in Wasm frontend once, before admitting eval-enabled
-    /// sandboxes. Otherwise the first such sandbox builder does this.
+    /// For local execution, compile the built-in frontend outside guest
+    /// deadlines. [Self::precompile] also does this automatically.
     pub fn prepare_eval(&self) -> Result<()> {
-        self.0.compiler().map(|_| ())
+        self.0.eval.compiler().map(|_| ())
     }
 
     /// Produce the authenticated runtime image once per build and machine
-    /// configuration. A [Server] using this image cannot enable eval.
+    /// configuration. Includes the metered JavaScript frontend for lazy use.
     pub fn precompile(&self, key: &PublicationKey) -> Result<Vec<u8>> {
         let _slot = self.0.core.compilers.take()?;
-        key.seal_runtime(&self.0.code, None)
-    }
-
-    /// Also precompile the metered JavaScript frontend. Individual sandboxes
-    /// still need [SandboxBuilder::allow_eval] to evaluate code.
-    pub fn precompile_with_eval(&self, key: &PublicationKey) -> Result<Vec<u8>> {
-        let _slot = self.0.core.compilers.take()?;
-        key.seal_runtime(&self.0.code, Some(self.0.compiler()?.module()))
+        key.seal_runtime(&self.0.code, self.0.eval.compiler()?.module())
     }
 
     /// Compile and authenticate a classic JavaScript script. Native compilation
@@ -192,11 +187,14 @@ impl Server {
     ) -> Result<Self> {
         let core = Core::new(capacity)?;
         let (code, frontend) = key.open_runtime(&core.engine, image)?;
-        let eval = match frontend {
-            Some(module) => Eval::Ready(Arc::new(Compiler::new(&core.engine, module)?)),
-            None => Eval::Disabled,
-        };
-        Ok(Self(Shared::link(core, code, eval)?))
+        Ok(Self(Shared::link(core, code, move || frontend.load())?))
+    }
+
+    /// Load the precompiled frontend once across all clones. Use this for
+    /// short deadlines. Otherwise the first dynamic compilation pays the
+    /// setup cost within its turn.
+    pub fn prepare_eval(&self) -> Result<()> {
+        self.0.eval.compiler().map(|_| ())
     }
 
     /// Verify and load one published app. Authorize its identity and revision
@@ -245,12 +243,12 @@ struct Prepared {
 #[derive(Clone)]
 pub struct Program(Arc<Prepared>);
 impl Program {
-    /// Create an independent instance. Dynamic evaluation is off by default.
+    /// Create an independent instance. Metered dynamic evaluation is on by default.
     pub fn sandbox(&self) -> SandboxBuilder<'_> {
         SandboxBuilder {
             program: &self.0,
             limits: ExecutionLimits::default(),
-            eval: false,
+            eval: true,
             eval_limits: EvalLimits::default(),
         }
     }
@@ -271,14 +269,15 @@ impl SandboxBuilder<'_> {
         self
     }
 
-    /// Allow dynamic JavaScript via the metered interpreter. This never
-    /// grants imports, I/O, Wasm compilation or native tier promotion.
+    /// Pass false to disable eval and function constructors, including
+    /// during initialization. Dynamic code stays interpreted and has the
+    /// same host permissions as the surrounding script.
     pub fn allow_eval(mut self, allow: bool) -> Self {
         self.eval = allow;
         self
     }
 
-    /// Configure the optional frontend. Call [Self::allow_eval] to enable it.
+    /// Configure limits on dynamic compilation in this instance.
     pub fn eval_limits(mut self, limits: EvalLimits) -> Self {
         self.eval_limits = limits;
         self
@@ -302,9 +301,7 @@ impl SandboxBuilder<'_> {
         if self.eval {
             self.eval_limits.validate()?;
             host.dynamic = Some(Box::new(Dynamic {
-                compiler: shared.compiler()?.clone(),
-                slots: shared.core.compilers.clone(),
-                names: shared.code.names.clone(),
+                eval: shared.eval.clone(),
                 limits: self.eval_limits,
                 timeout: limits.timeout,
                 started: Instant::now(),
@@ -391,11 +388,9 @@ impl EvalLimits {
 }
 
 pub(super) struct Dynamic {
-    compiler: Arc<restricted::Compiler>,
-    slots: Arc<restricted::Slots>,
-    names: Arc<[u8]>,
+    eval: Arc<Eval>,
     limits: EvalLimits,
-    state: embedding::State,
+    state: LazyLock<Box<embedding::State>>,
     timeout: Duration,
     started: Instant,
     compilations: usize,
@@ -436,7 +431,7 @@ impl embedding::Host for Host {
         &self.dynamic.as_ref().expect("eval enabled").state
     }
     fn offscript_mut(&mut self) -> &mut embedding::State {
-        &mut self.dynamic.as_mut().expect("eval enabled").state
+        LazyLock::force_mut(&mut self.dynamic.as_mut().expect("eval enabled").state).as_mut()
     }
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()> {
         self.budget.charge(bytes)
@@ -485,16 +480,22 @@ impl crate::dynamic::sandbox::Host for Host {
         }
         d.turn += 1;
         d.compilations += 1;
-        let _slot = d.slots.take().map_err(compiler_error)?;
+        let _slot = d.eval.slots.take().map_err(compiler_error)?;
         let limits = &d.limits.compiler;
+        // Admission and source checks precede first use. Loading or waiting
+        // for the shared compiler must not extend the enclosing deadline.
+        if d.started.elapsed() >= d.timeout {
+            return Err(LimitError::Timeout.into());
+        }
+        let compiler = d.eval.compiler().map_err(compiler_error)?;
         let remaining = d
             .timeout
             .checked_sub(d.started.elapsed())
+            .filter(|time| !time.is_zero())
             .ok_or(LimitError::Timeout)?;
         let deadline = ticks(remaining.min(limits.timeout)).map_err(compiler_error)?;
-        let output = d
-            .compiler
-            .prepare(&d.names, input, limits, deadline)
+        let output = compiler
+            .prepare(&d.eval.names, input, limits, deadline)
             .map_err(compiler_error)?;
         if d.started.elapsed() >= d.timeout {
             return Err(LimitError::Timeout.into());

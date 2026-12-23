@@ -5,7 +5,7 @@
 use anyhow::{Context, Result, ensure};
 use hmac::{Hmac, Mac};
 use rand::{RngCore, rngs::OsRng};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use wasmtime::{Engine, Module};
 
@@ -17,12 +17,77 @@ const FOOTER: usize = MAGIC.len() + size_of::<u32>();
 const TAG: usize = 32;
 const MAX_NATIVE_BYTES: usize = 256 << 20;
 
-const RUNTIME_DOMAIN: &[u8] = b"offscript/published-runtime/v1\0";
-const RUNTIME_MAGIC: &[u8; 8] = b"OSRUN\0\0\x01";
-const RUNTIME_FOOTER: usize = RUNTIME_MAGIC.len() + 2 * size_of::<u32>();
+const RUNTIME_DOMAIN: &[u8] = b"offscript/published-runtime/v2\0";
+const RUNTIME_MAGIC: &[u8; 8] = b"OSRUN\0\0\x02";
+// The runtime, zstd compiler and names are followed by the magic, runtime
+// length, compressed and original compiler lengths, and original code digest.
+const RUNTIME_FOOTER: usize = RUNTIME_MAGIC.len() + 3 * size_of::<u32>() + 32;
 const RUNTIME_OVERHEAD: usize = RUNTIME_FOOTER + 32 /* ABI */ + TAG;
 const MAX_FIXED_MODULE_BYTES: usize = 64 << 20;
 const MAX_NAMES_BYTES: usize = 4 << 20;
+
+/// The server owns only the authenticated, compressed compiler section until
+/// the first compile. No copy of the enclosing image or key is needed.
+pub(super) struct DeferredEval {
+    engine: Engine,
+    compressed: Box<[u8]>,
+    len: usize,
+    digest: [u8; 32],
+}
+
+impl DeferredEval {
+    pub(super) fn load(self) -> Result<Module> {
+        with_scratch(self.len, |native| self.unpack(native))
+    }
+
+    fn unpack(self, native: &mut [u8]) -> Result<Module> {
+        let written = zstd::bulk::Decompressor::new()?
+            .decompress_to_buffer(&self.compressed, native)
+            .context("decompressing eval compiler")?;
+        drop(self.compressed);
+        ensure!(written == self.len, "invalid eval compiler size");
+        ensure!(
+            <[u8; 32]>::from(Sha256::digest(&*native)) == self.digest,
+            "invalid eval compiler digest"
+        );
+        // SAFETY: open_runtime authenticated this digest, length and engine
+        // before retaining the compressed section. Only seal_runtime creates
+        // them, directly from Module::serialize. The checked buffer is owned
+        // here and Wasmtime copies it before it is dropped.
+        unsafe { Module::deserialize(&self.engine, native) }.map_err(error)
+    }
+}
+
+// Wasmtime copies the unpacked code into its own executable mapping. Avoid
+// retaining another ~11 MiB in a host allocator arena after that one copy.
+fn with_scratch<T>(len: usize, use_bytes: impl FnOnce(&mut [u8]) -> Result<T>) -> Result<T> {
+    use rustix::mm::{MapFlags, ProtFlags, mmap_anonymous, munmap};
+    struct Scratch(*mut std::ffi::c_void, usize);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // SAFETY: this guard uniquely owns the entire mapping.
+            let _ = unsafe { munmap(self.0, self.1) };
+        }
+    }
+    ensure!(
+        (1..=MAX_FIXED_MODULE_BYTES).contains(&len),
+        "invalid scratch size"
+    );
+    // SAFETY: the OS chooses a fresh, private, zero-filled mapping.
+    let ptr = unsafe {
+        mmap_anonymous(
+            std::ptr::null_mut(),
+            len,
+            ProtFlags::READ | ProtFlags::WRITE,
+            MapFlags::PRIVATE,
+        )?
+    };
+    let _guard = Scratch(ptr, len);
+    ensure!(!ptr.is_null(), "null scratch mapping");
+    // SAFETY: len is bounded, the mapping is writable, and the borrow
+    // cannot escape the callback or outlive the guard.
+    use_bytes(unsafe { std::slice::from_raw_parts_mut(ptr.cast(), len) })
+}
 
 fn serialize(module: &Module, limit: usize) -> Result<Vec<u8>> {
     let image = module.image_range();
@@ -55,7 +120,7 @@ impl PublicationKey {
     /// Bound package reads to this many bytes before passing them to the SDK.
     pub const MAX_ARTIFACT_BYTES: usize = MAX_NATIVE_BYTES + Self::MAX_SOURCE_BYTES + FOOTER + TAG;
 
-    /// Bound precompiled runtime reads to this many bytes, including optional eval.
+    /// Bound precompiled runtime reads to this many bytes, including eval.
     pub const MAX_RUNTIME_BYTES: usize =
         2 * MAX_FIXED_MODULE_BYTES + MAX_NAMES_BYTES + RUNTIME_OVERHEAD;
 
@@ -158,37 +223,35 @@ impl PublicationKey {
         Ok((module, Arc::from(source)))
     }
 
-    // The runtime comes first. Only eval needs the name table, so the
-    // compiler and names travel together or are both absent.
-    pub(super) fn seal_runtime(
-        &self,
-        runtime: &Published,
-        eval: Option<&Module>,
-    ) -> Result<Vec<u8>> {
+    pub(super) fn seal_runtime(&self, runtime: &Published, eval: &Module) -> Result<Vec<u8>> {
         let engine = runtime.module.engine();
-        let (compiler, names) = if let Some(eval) = eval {
-            ensure!(Engine::same(engine, eval.engine()), "foreign eval compiler");
-            ensure!(
-                (1..=MAX_NAMES_BYTES).contains(&runtime.names.len()),
-                "invalid runtime name table size"
-            );
-            (
-                serialize(eval, MAX_FIXED_MODULE_BYTES)?,
-                runtime.names.as_ref(),
-            )
-        } else {
-            (Vec::new(), &[][..])
-        };
+        ensure!(Engine::same(engine, eval.engine()), "foreign eval compiler");
+        let names = runtime.names.as_ref();
+        ensure!(
+            (1..=MAX_NAMES_BYTES).contains(&names.len()),
+            "invalid runtime name table size"
+        );
+        let native = serialize(eval, MAX_FIXED_MODULE_BYTES)?;
+        let eval_len = native.len() as u32;
+        let digest = Sha256::digest(&native);
+        let compiler = zstd::bulk::compress(&native, 3)?;
+        drop(native);
+        ensure!(
+            compiler.len() <= MAX_FIXED_MODULE_BYTES,
+            "compressed compiler too large"
+        );
+        let packed_len = compiler.len() as u32;
         let mut bytes = serialize(&runtime.module, MAX_FIXED_MODULE_BYTES)?;
         let runtime_len = bytes.len() as u32;
-        let eval_len = compiler.len() as u32;
         bytes.try_reserve_exact(compiler.len() + names.len() + RUNTIME_OVERHEAD)?;
         bytes.extend_from_slice(&compiler);
         drop(compiler);
         bytes.extend_from_slice(names);
         bytes.extend_from_slice(RUNTIME_MAGIC);
         bytes.extend_from_slice(&runtime_len.to_le_bytes());
+        bytes.extend_from_slice(&packed_len.to_le_bytes());
         bytes.extend_from_slice(&eval_len.to_le_bytes());
+        bytes.extend_from_slice(&digest);
         let tag = self
             .mac(RUNTIME_DOMAIN, engine, &runtime.abi, &bytes)
             .finalize()
@@ -202,7 +265,7 @@ impl PublicationKey {
         &self,
         engine: &Engine,
         bytes: &[u8],
-    ) -> Result<(Published, Option<Module>)> {
+    ) -> Result<(Published, DeferredEval)> {
         ensure!(
             (RUNTIME_OVERHEAD..=Self::MAX_RUNTIME_BYTES).contains(&bytes.len()),
             "invalid runtime image size"
@@ -213,36 +276,43 @@ impl PublicationKey {
             .context("missing runtime ABI")?;
         let (payload, footer) = envelope.split_at(envelope.len() - RUNTIME_FOOTER);
         ensure!(footer.starts_with(RUNTIME_MAGIC), "invalid runtime version");
-        let lengths = &footer[RUNTIME_MAGIC.len()..];
+        let (lengths, digest) = footer[RUNTIME_MAGIC.len()..]
+            .split_last_chunk::<32>()
+            .context("missing eval digest")?;
         let runtime_len = u32::from_le_bytes(lengths[..4].try_into()?) as usize;
-        let eval_len = u32::from_le_bytes(lengths[4..].try_into()?) as usize;
+        let packed_len = u32::from_le_bytes(lengths[4..8].try_into()?) as usize;
+        let eval_len = u32::from_le_bytes(lengths[8..].try_into()?) as usize;
         let (native, rest) = payload
             .split_at_checked(runtime_len)
             .context("truncated runtime")?;
         let (compiler, names) = rest
-            .split_at_checked(eval_len)
+            .split_at_checked(packed_len)
             .context("truncated eval compiler")?;
         ensure!(
             (1..=MAX_FIXED_MODULE_BYTES).contains(&runtime_len)
-                && eval_len <= MAX_FIXED_MODULE_BYTES
-                && names.len() <= MAX_NAMES_BYTES
-                && compiler.is_empty() == names.is_empty(),
+                && (1..=MAX_FIXED_MODULE_BYTES).contains(&packed_len)
+                && (1..=MAX_FIXED_MODULE_BYTES).contains(&eval_len)
+                && (1..=MAX_NAMES_BYTES).contains(&names.len()),
             "invalid runtime image lengths"
         );
         self.mac(RUNTIME_DOMAIN, engine, abi, envelope)
             .verify_slice(tag)
             .map_err(|_| anyhow::anyhow!("unauthenticated or incompatible runtime image"))?;
-        // SAFETY: seal_runtime authenticates only exact Module::serialize
-        // outputs from the trusted runtime builder. The verified lengths
-        // select those same immutable slices. Wasmtime copies each image
+        // SAFETY: seal_runtime authenticates the exact Module::serialize
+        // output and its boundaries. Wasmtime copies the immutable slice
         // into its own mapping and checks compatibility with this engine.
-        let load = |image: &[u8]| unsafe { Module::deserialize(engine, image) }.map_err(error);
+        let module = unsafe { Module::deserialize(engine, native) }.map_err(error)?;
         let runtime = Published {
-            module: load(native)?,
+            module,
             names: Arc::from(names),
             abi: *abi,
         };
-        let eval = (!compiler.is_empty()).then(|| load(compiler)).transpose()?;
+        let eval = DeferredEval {
+            engine: engine.clone(),
+            compressed: Box::from(compiler),
+            len: eval_len,
+            digest: *digest,
+        };
         Ok((runtime, eval))
     }
 }
@@ -263,29 +333,39 @@ mod tests {
     }
 
     #[test]
-    fn runtime_loads_in_a_fresh_engine_with_or_without_eval() -> Result<()> {
+    fn deferred_eval_outlives_the_image_and_key_in_a_fresh_engine() -> Result<()> {
         let key = PublicationKey::generate()?;
-        let (plain, full) = {
+        let image = {
             let engine = Engine::new(&Config::new()).map_err(error)?;
             let (runtime, eval) = fixed_modules(&engine)?;
-            (
-                key.seal_runtime(&runtime, None)?,
-                key.seal_runtime(&runtime, Some(&eval))?,
-            )
+            key.seal_runtime(&runtime, &eval)?
         };
         let engine = Engine::new(&Config::new()).map_err(error)?;
-        let (runtime, eval) = key.open_runtime(&engine, &plain)?;
-        assert!(eval.is_none() && runtime.names.is_empty());
-        assert_eq!(
-            plain.len(),
-            runtime.module.serialize().map_err(error)?.len() + RUNTIME_OVERHEAD
-        );
-        let (loaded, compiler) = key.open_runtime(&engine, &full)?;
-        drop(full);
-        assert_eq!(loaded.abi, runtime.abi);
+        let (loaded, compiler) = key.open_runtime(&engine, &image)?;
+        drop((image, key));
+        assert_eq!(loaded.abi, [7; 32]);
         assert_eq!(&*loaded.names, &[1, 2, 3]);
         assert!(loaded.module.get_export("runtime").is_some());
-        assert!(compiler.unwrap().get_export("eval").is_some());
+        assert!(compiler.load()?.get_export("eval").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_eval_checks_size_and_digest_before_deserialization() -> Result<()> {
+        let engine = Engine::new(&Config::new()).map_err(error)?;
+        let (runtime, eval) = fixed_modules(&engine)?;
+        let key = PublicationKey::generate()?;
+        let image = key.seal_runtime(&runtime, &eval)?;
+        let deferred = || key.open_runtime(&engine, &image).map(|(_, eval)| eval);
+        let mut too_small = deferred()?;
+        too_small.len -= 1;
+        assert!(too_small.load().is_err());
+        let mut too_large = deferred()?;
+        too_large.len += 1;
+        assert!(too_large.load().is_err());
+        let mut changed = deferred()?;
+        changed.digest[0] ^= 1;
+        assert!(changed.load().is_err());
         Ok(())
     }
 
@@ -295,7 +375,7 @@ mod tests {
         let metered = Engine::new(Config::new().consume_fuel(true)).map_err(error)?;
         let (runtime, eval) = fixed_modules(&engine)?;
         let key = PublicationKey::generate()?;
-        let mut image = key.seal_runtime(&runtime, Some(&eval))?;
+        let mut image = key.seal_runtime(&runtime, &eval)?;
         let rejected = |key: &PublicationKey, engine: &Engine, image: &[u8]| {
             let cause = key.open_runtime(engine, image).err().unwrap();
             assert_eq!(
@@ -306,7 +386,7 @@ mod tests {
         rejected(&PublicationKey::generate()?, &engine, &image);
         rejected(&key, &metered, &image);
         let foreign = Module::new(&metered, "(module)").map_err(error)?;
-        assert!(key.seal_runtime(&runtime, Some(&foreign)).is_err());
+        assert!(key.seal_runtime(&runtime, &foreign).is_err());
         assert!(key.open(&engine, &runtime.abi, &image).is_err());
         let app = key.seal(&runtime.module, &runtime.abi, "")?;
         assert!(key.open_runtime(&engine, &app).is_err());
@@ -328,12 +408,18 @@ mod tests {
         let engine = Engine::new(&Config::new()).map_err(error)?;
         let (runtime, eval) = fixed_modules(&engine)?;
         let key = PublicationKey::generate()?;
-        let mut image = key.seal_runtime(&runtime, Some(&eval))?;
+        let mut image = key.seal_runtime(&runtime, &eval)?;
         let invalid = |bytes: &[u8]| key.open_runtime(&engine, bytes).is_err();
         let compiler = runtime.module.serialize().map_err(error)?.len();
         let footer = image.len() - RUNTIME_OVERHEAD;
         let lengths = footer + RUNTIME_MAGIC.len();
         let abi = footer + RUNTIME_FOOTER;
+        let names = footer - runtime.names.len();
+        for omitted in [compiler..names, names..footer] {
+            let mut missing = image.clone();
+            missing.drain(omitted);
+            assert!(invalid(&missing));
+        }
         for n in [
             0,
             RUNTIME_OVERHEAD - 1,
@@ -350,6 +436,8 @@ mod tests {
             footer,
             lengths,
             lengths + 4,
+            lengths + 8,
+            lengths + 12,
             abi,
             image.len() - 1,
         ] {
@@ -357,7 +445,7 @@ mod tests {
             assert!(invalid(&image), "accepted edit at {pos}");
             image[pos] ^= 1;
         }
-        for pos in [lengths, lengths + 4] {
+        for pos in [lengths, lengths + 4, lengths + 8] {
             let old: [u8; 4] = image[pos..pos + 4].try_into()?;
             for n in [0, u32::MAX] {
                 image[pos..pos + 4].copy_from_slice(&n.to_le_bytes());

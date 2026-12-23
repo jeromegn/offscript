@@ -1,5 +1,7 @@
-//! Exercise the restricted Rust host with the repository's JS programs.
+//! Exercise the Rust sandbox APIs with the repository's JS programs.
 //! Run from the repository root. Optional arguments filter by filename.
+//! Use --published for precompiled apps, --tier0 for the restricted host.
+//! Override the SDK's eval policy with --allow-eval or --no-eval.
 //! This measures host compatibility, including scripts expecting capabilities
 //! this host deliberately omits. It does not replace the JS regression suite.
 use anyhow::{Context, Result, ensure};
@@ -24,12 +26,15 @@ enum Host {
     ),
 }
 
-fn check(host: &Host, path: &Path, eval: bool, default_limits: bool) -> Result<bool> {
+fn check(host: &Host, path: &Path, eval: Option<bool>, default_limits: bool) -> Result<bool> {
     let source = fs::read_to_string(path)?;
     match host {
         Host::Native(runtime) => {
             let program = runtime.compile(&source).context("compile")?;
-            let mut builder = program.sandbox().allow_eval(eval);
+            let mut builder = program.sandbox();
+            if let Some(allow) = eval {
+                builder = builder.allow_eval(allow);
+            }
             if !default_limits {
                 builder = builder
                     .console_limit(512 << 10)
@@ -44,7 +49,10 @@ fn check(host: &Host, path: &Path, eval: bool, default_limits: bool) -> Result<b
             let bytes = runtime.publish(&source, key).context("publish")?;
             let program = server.load(&bytes, key).context("load")?;
             drop(bytes);
-            let mut builder = program.sandbox().allow_eval(eval);
+            let mut builder = program.sandbox();
+            if let Some(allow) = eval {
+                builder = builder.allow_eval(allow);
+            }
             if !default_limits {
                 // Stress fixtures intentionally generate hundreds of distinct
                 // sources. Keep finite limits even in the larger profile.
@@ -102,13 +110,20 @@ fn compare(path: &Path, output: &[u8]) -> Result<bool> {
 fn main() -> Result<()> {
     offscript::with_guest_stack(|| {
         let mut filters = Vec::new();
-        let mut eval = false;
+        let mut eval = None;
         #[cfg(feature = "sandbox-tier0")]
         let (mut tier0, mut published) = (false, false);
         let mut default_limits = false;
         for arg in std::env::args().skip(1) {
             match arg.as_str() {
-                "--allow-eval" => eval = true,
+                "--allow-eval" | "--no-eval" => {
+                    let allow = arg == "--allow-eval";
+                    ensure!(
+                        eval.is_none_or(|value| value == allow),
+                        "choose either --allow-eval or --no-eval"
+                    );
+                    eval = Some(allow);
+                }
                 #[cfg(feature = "sandbox-tier0")]
                 "--tier0" => tier0 = true,
                 #[cfg(feature = "sandbox-tier0")]
@@ -135,15 +150,11 @@ fn main() -> Result<()> {
             ensure!(!tier0, "choose one sandbox mode");
             let runtime = published::Runtime::new()?;
             let key = published::PublicationKey::generate()?;
-            let image = if eval {
-                runtime.precompile_with_eval(&key)?
-            } else {
-                runtime.precompile(&key)?
-            };
+            let image = runtime.precompile(&key)?;
             let server = published::Server::from_precompiled(&image, &key)?;
             Host::Published(runtime, server, key)
         } else if tier0 {
-            ensure!(!eval, "the restricted SDK never enables eval");
+            ensure!(eval != Some(true), "the restricted SDK never enables eval");
             Host::Tier0(offscript::sandbox::restricted::Runtime::new()?)
         } else {
             Host::Native(Runtime::new()?)
@@ -174,10 +185,7 @@ fn main() -> Result<()> {
             failures,
             start.elapsed()
         );
-        ensure!(
-            failures == 0,
-            "some programs did not run under the restricted host"
-        );
+        ensure!(failures == 0, "some programs did not run in the sandbox");
         Ok(())
     })
 }

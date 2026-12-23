@@ -16,15 +16,19 @@ pub(crate) trait Host: crate::embedding::Host {
 }
 
 pub(crate) fn enable<T: Host>(store: &mut Store<T>, runtime: Instance) -> Result<()> {
-    let state = State::new(runtime, Variant::Script, crate::units::published::options());
-    store.data_mut().offscript_mut().dynamic = Some(Box::new(state));
-    set_global_i32(
-        store,
-        runtime,
-        RuntimeGlobal::Tier0PolicyThreshold,
-        u32::MAX,
-    )?;
-    let compiler = Func::wrap(&mut *store, compile_data::<T>);
+    // Keep dynamic units interpreted. Set this once without allocating the
+    // per-store dynamic state and global cache on the ordinary execution path.
+    runtime
+        .get_cached_global(&mut *store, RuntimeGlobal::Tier0PolicyThreshold.export())
+        .context("missing tier policy threshold")?
+        .set(&mut *store, Val::I32(u32::MAX as i32))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let compiler = Func::wrap(
+        &mut *store,
+        move |caller: Caller<'_, T>, flags: i32, at: i32, parameters: i32, body: i32| {
+            compile_data(caller, runtime, flags, at, parameters, body)
+        },
+    );
     runtime
         .get_cached_global(&mut *store, export_key!("global/fs_dynamic_compiler"))
         .context("missing dynamic compiler hook")?
@@ -57,13 +61,12 @@ fn report<T: Host>(
 
 fn compile_data<T: Host>(
     mut caller: Caller<'_, T>,
+    runtime: Instance,
     kind_and_flags: i32,
     at: i32,
     parameters: i32,
     body: i32,
 ) -> wasmtime::Result<Option<Func>> {
-    let state = caller.data().offscript().dynamic.as_ref().unwrap();
-    let runtime = state.runtime;
     let flags = kind_and_flags >> 8;
     let Some(
         kind @ (DynamicKind::Eval
@@ -107,9 +110,7 @@ fn compile_data<T: Host>(
         .offscript()
         .dynamic
         .as_ref()
-        .unwrap()
-        .linked
-        .get(&key)
+        .and_then(|state| state.linked.get(&key))
         .copied()
     {
         return root_entry(&mut caller, linked.root)
@@ -123,6 +124,17 @@ fn compile_data<T: Host>(
         return Err(LimitError::Source.into());
     }
 
+    caller
+        .data_mut()
+        .offscript_mut()
+        .dynamic
+        .get_or_insert_with(|| {
+            Box::new(State::new(
+                runtime,
+                Variant::Script,
+                crate::units::published::options(),
+            ))
+        });
     let name_bytes = charge_names(&mut caller, runtime, memory)?;
     let names = link_names(&mut caller, runtime, memory).map_err(trap)?;
     let table_length = runtime

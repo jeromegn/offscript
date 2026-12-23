@@ -7,7 +7,7 @@ Choose where compilation happens.
 
 | API | Application | Dynamic JavaScript |
 | --- | --- | --- |
-| [Published](#publish-once-and-run-in-private-stores) | Compile ahead of time in a trusted build service | Optional metered interpreter |
+| [Published](#publish-once-and-run-in-private-stores) | Compile ahead of time in a trusted build service | Metered interpreter, enabled by default |
 | [Restricted](#meter-compilation-and-execution) | Check, compile and interpret inside metered Wasm stores | Disabled |
 | [Native](#limits-for-the-native-sdk) | Compile directly in a trusted host | Optional native compilation |
 
@@ -118,7 +118,7 @@ fn main() -> anyhow::Result<()> {
 
         // Build service, once per build and target
         let publisher = Runtime::new()?;
-        let image = publisher.precompile_with_eval(&key)?;
+        let image = publisher.precompile(&key)?;
 
         // Once per app revision
         let package = publisher.publish(
@@ -131,7 +131,7 @@ fn main() -> anyhow::Result<()> {
         drop(image);
         let program = server.load(&package, &key)?;
         drop(package);
-        let mut cart = program.sandbox().allow_eval(true).build()?;
+        let mut cart = program.sandbox().build()?;
         let row = json!({"cost": 30, "rule": "cost + 12"});
         assert_eq!(cart.call("price", &row)?, 42);
         Ok(())
@@ -151,10 +151,12 @@ take a single classic script. The usual synchronous JSON bridge and
 
 ### Share the runtime
 
-Use `publisher.precompile(&key)` if no app needs dynamic code. This omits
-the eval compiler and its name table. An attempt to enable eval on this
-server fails when building the sandbox. With `precompile_with_eval`, both
-modules load at startup and each sandbox still defaults to eval disabled.
+`publisher.precompile(&key)` includes a compressed JavaScript compiler in
+every authenticated runtime image. The server keeps it compressed until
+an app first compiles dynamic code, even if that happens during initialization.
+All apps on the server share the loaded compiler. Loading or waiting for
+it counts toward the current turn's deadline. If deadlines are tight,
+call `server.prepare_eval()?` at startup.
 
 Call `Server::from_precompiled_with_capacity(&image, &key, capacity)` to set
 the [admission limits](#choose-a-policy). Clones share one set of limits
@@ -183,24 +185,28 @@ Each sandbox adds its own heap and execution state.
 
 ### Dynamic evaluation
 
-Evaluation is disabled by default. With `allow_eval(true)`, direct `eval`
-can read and update local variables. Indirect `eval` and `new Function` use
-the sandbox's own global scope. Only grant the option to apps that should
-be able to execute data as code. It grants no file, network, module loader
-or guest WebAssembly compiler access.
+Published sandboxes allow `eval` and function constructors by default.
+To prevent an instance from executing strings as code, use
+`program.sandbox().allow_eval(false).build()?`. This applies from the first
+line of the app and leaves other instances unchanged.
+
+Direct `eval` can read and update local variables. Indirect `eval` and
+`new Function` use the sandbox's own global scope. Evaluated code has the
+same restrictions on files, networks, imports and WebAssembly as the app.
 
 Each new expression gets a fresh metered Wasm store running a JavaScript-only
 compiler. The resulting Tier 0 bytecode runs in the caller's store.
-Repeated source in the same context
-can reuse the linked bytecode with fresh bindings. Generated code stays
-interpreted. Unsupported constructs fail without native fallback, including
+Repeated source in the same context can reuse the linked bytecode with
+fresh bindings. Generated code stays interpreted.
+Unsupported constructs fail without native fallback, including
 contextual `super()` and class private names that the interpreter cannot
 resolve. Source strings must also convert to UTF-8. A lone UTF-16 surrogate
 in the source is rejected. An ordinary syntax error can be caught in JavaScript.
 
 For local development, `Runtime::load` runs apps in the publisher process.
-Here `runtime.prepare_eval()?` prewarms the compiler, or the first enabled
-builder prepares it. A precompiled `Server` needs no such step.
+Call `runtime.prepare_eval()?` before running a local app with short deadlines.
+The publisher has to compile the built-in frontend once, which can take
+longer than the default turn deadline. A precompiled server skips this build.
 
 Use `eval_limits(EvalLimits { ... })` on the sandbox builder. These defaults
 apply in addition to the surrounding turn's deadline and host-work budget.
@@ -346,8 +352,9 @@ cargo run --release --example sandbox_corpus -- --default-limits
 cargo run --release --example sandbox_corpus
 cargo run --release --example sandbox_corpus -- --allow-eval
 cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --tier0
-cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published --allow-eval --default-limits
-cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published --allow-eval eval
+cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published --default-limits
+cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published eval
+cargo run --release --features sandbox-tier0 --example sandbox_corpus -- --published --no-eval eval
 ```
 
 The [fanout example](../examples/sandbox_fanout.rs) verifies balances across
@@ -356,13 +363,14 @@ processes separately. The [corpus tool](../examples/sandbox_corpus.rs) checks
 each script in `tests/js` and compares its console bytes with any stdout fixture.
 Use `--default-limits` to measure the SDK with its usual limits. Without this flag, the
 tool raises the heap to 128 MiB, the deadline to ten seconds and the console
-limit to 512 KiB to accommodate stress tests. Combine either configuration
-with `--allow-eval` or pass filename fragments to select a subset. It exits nonzero
-on differences, including scripts expecting capabilities omitted by this host.
-The opt-in run uses only the repository's trusted fixtures.
+limit to 512 KiB to accommodate stress tests. Pass filename fragments to
+select a subset. The tool exits nonzero on differences, including scripts
+expecting capabilities omitted by this host. The native SDK disables eval
+by default. Use `--allow-eval` only with trusted fixtures on that host.
 
 The `--published` run builds one runtime image, loads it into a separate
 `Server` in the same process, then publishes and verifies each fixture.
+Eval is enabled by default. Pass `--no-eval` to disable it.
 Without `--default-limits` it also raises fuel to one billion, host work to
 32 MiB, the memory limits to 128 MiB per memory and 256 MiB total, and
 dynamic compilation limits to 512 invocations and 16 MiB of cumulative data.

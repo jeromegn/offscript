@@ -12,9 +12,9 @@ fn main() -> Result<()> {
         let key = PublicationKey::generate()?;
         let start = Instant::now();
         let runtime = Runtime::new()?;
-        let image = runtime.precompile_with_eval(&key)?;
+        let image = runtime.precompile(&key)?;
         println!(
-            "Built shared runtime with eval ({} bytes) in {:.1?}",
+            "Built shared runtime ({} bytes) in {:.1?}",
             image.len(),
             start.elapsed()
         );
@@ -49,10 +49,11 @@ fn main() -> Result<()> {
         let program = server.load(&bytes, &key)?;
         drop(bytes);
         println!("App verified and loaded in {:.1?}", start.elapsed());
+        // Published sandboxes allow eval by default. Use .allow_eval(false)
+        // on a sandbox that should never execute strings as code.
         let build = || {
             program
                 .sandbox()
-                .allow_eval(true)
                 .eval_limits(EvalLimits {
                     per_turn: 2,
                     ..Default::default()
@@ -62,6 +63,8 @@ fn main() -> Result<()> {
         let mut alice = build()?;
         let mut bob = build()?;
         let row = json!({"cents": 100, "formula": "cents * 0.2"});
+        // The first formula loads the shared compiler. To pay that cost at
+        // startup instead, call server.prepare_eval() after loading the image.
         println!("{}", alice.call("post", &row)?);
         for account in [&mut alice, &mut bob] {
             println!("{}", account.call("post", &row)?);

@@ -8,15 +8,17 @@ use rand::{
     rngs::{OsRng, StdRng},
 };
 use std::sync::Arc;
-use wasmtime::{Caller, Engine, InstancePre, Linker, Module, ResourceLimiter, Store};
+#[cfg(test)]
+use wasmtime::Engine;
+use wasmtime::{Caller, InstancePre, Linker, Module, ResourceLimiter, Store};
 
 pub(in crate::sandbox) struct Compiler {
     pre: InstancePre<Io>,
 }
 
 impl Compiler {
-    pub(in crate::sandbox) fn new(engine: &Engine, module: Module) -> Result<Self> {
-        let mut linker = Linker::new(engine);
+    pub(in crate::sandbox) fn new(module: Module) -> Result<Self> {
+        let mut linker = Linker::new(module.engine());
         link(&mut linker).map_err(error)?;
         let pre = linker.instantiate_pre(&module).map_err(error)?;
         Ok(Self { pre })
@@ -315,7 +317,7 @@ fn compiler_io_rejects_invalid_guest_ranges() -> Result<()> {
                 (i32.load (i32.const 4)) (i32.load (i32.const 8)))))"#,
     )
     .map_err(error)?;
-    let compiler = Compiler::new(&engine, module)?;
+    let compiler = Compiler::new(module)?;
     let run = |words: [u32; 5]| {
         let bytes = words.into_iter().flat_map(u32::to_le_bytes).collect();
         compiler.prepare(&Arc::from([]), bytes, &CompileLimits::default(), 1)
@@ -350,7 +352,7 @@ fn compiler_deadline_interrupts_without_waiting_for_fuel_exhaustion() -> Result<
             (i32.const 0)))"#,
     )
     .map_err(error)?;
-    let compiler = Compiler::new(&engine, module)?;
+    let compiler = Compiler::new(module)?;
     let clock = crate::sandbox::Clock::new(&engine)?;
     let _turn = clock.enter();
     let result = compiler.prepare(&Arc::from([]), Vec::new(), &CompileLimits::default(), 2);

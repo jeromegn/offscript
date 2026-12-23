@@ -14,10 +14,12 @@ digest and intended package digest per app revision in trusted deployment
 metadata. Limit untrusted source compilation externally at publication time.
 
 The precompiled `Server` verifies images before native deserialization and
-rejects incompatible artifacts without recompilation. A runtime image can
-omit eval entirely. When present, the JavaScript frontend runs inside metered
-Wasm only for instances with explicit permission. It emits interpreter data
-only and shares no linked code across stores.
+rejects incompatible artifacts without recompilation. Published sandboxes
+allow `eval` and function constructors by default. Use `allow_eval(false)`
+before `build()` to disable dynamic code for an instance, including during
+initialization. The server loads the bundled compiler on demand. It runs
+in metered Wasm and emits bytecode that stays interpreted and private to
+the calling sandbox.
 
 The experimental [restricted Rust SDK](rust-sandboxes.md#meter-compilation-and-execution)
 runs the JavaScript and TypeScript frontend in Wasm and uses a separate
