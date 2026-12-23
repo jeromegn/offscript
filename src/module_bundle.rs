@@ -317,9 +317,18 @@ struct Needs {
     policy:crate::WebLinking,
 }
 
+// Only sources supplied directly by the built-in resolver are trusted.
+// A Graph can contain application code under an arbitrary key.
+enum Origin {
+    File,
+    Graph,
+    Builtin,
+}
+
 /// Parse and check one module, and record what it needs.
 /// `units`: the modules run as linked units, whose runtime compiles eval.
-fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs: &mut Needs) -> Result<Vec<Request>> {
+fn analyze(source: &str, name: &str, units: bool, origin: Origin, needs: &mut Needs) -> Result<Vec<Request>> {
+    let discover_requests = !matches!(origin, Origin::Graph);
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context::default();
     let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
@@ -335,7 +344,11 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
     if needs.whole_vm {
         check_static_vm_source(&parsed.program, checked.semantic.scoping())?;
     }
-    needs.compact.observe(&parsed.program, Some(checked.semantic.scoping()));
+    if matches!(origin, Origin::Builtin) {
+        needs.compact.observe_builtin(name, &parsed.program, !parsed.module_record.dynamic_imports.is_empty());
+    } else {
+        needs.compact.observe(&parsed.program, Some(checked.semantic.scoping()));
+    }
     crate::syntax_support::check_module_oxc(&parsed.program, units).with_context(|| name.to_owned())?;
     let mut requests = Vec::new();
     let mut seen_requests = std::collections::HashSet::new();
@@ -427,7 +440,8 @@ fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: O
             }
             Pending::Builtin(key, source) => (key.to_owned(), source.to_owned(), key.to_owned(), None),
         };
-        let requests = analyze(&source, &name, units, true, &mut needs)?;
+        let origin = if path.is_some() { Origin::File } else { Origin::Builtin };
+        let requests = analyze(&source, &name, units, origin, &mut needs)?;
         if kind == 0 {
             for Request { specifier, kind: request_kind, static_import } in requests {
                 // Built-ins win over packages of the same name, as in Node.js.
@@ -982,7 +996,7 @@ impl Graph {
         let mut modules = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (key, source) in self.modules {
-            analyze(&source, &key, units, false, &mut needs)?;
+            analyze(&source, &key, units, Origin::Graph, &mut needs)?;
             seen.insert(key.clone());
             modules.push(Module { key, source });
         }
@@ -1001,7 +1015,7 @@ impl Graph {
                 }
             }
             while let Some((key, source)) = queue.pop_front() {
-                let requests = analyze(source, key, units, true, &mut needs)?;
+                let requests = analyze(source, key, units, Origin::Builtin, &mut needs)?;
                 for Request { specifier, kind: request_kind, static_import } in requests {
                     if request_kind != 0 {
                         continue;
@@ -1062,6 +1076,10 @@ fn compile_whole(
 ) -> Result<crate::Artifact> {
     // An HTTP program has already refused async iteration.
     let asynchronous = needs.asynchronous && !http;
+    let mut options = options;
+    if !http {
+        needs.compact.configure_script(&mut options);
+    }
     // Imported bindings can move global aliases/callables between lexical
     // scopes; retain all rows until that cross-module flow is proven.
     let node_builtins = options.node_compat && modules.iter().any(|m| m.key.starts_with("node:"));
@@ -3059,7 +3077,7 @@ mod tests {
             async function iteration() { for await (const x of []) {} }
             const path = './computed.mjs'; import(path);
             import.meta.url;
-        "#, "requests.mjs", false, true, &mut needs).unwrap();
+        "#, "requests.mjs", false, Origin::File, &mut needs).unwrap();
         assert_eq!(requests, vec![
             Request { specifier: "./a.mjs".into(), kind: 0, static_import: true },
             Request { specifier: "./data.json".into(), kind: 1, static_import: true },
@@ -3068,20 +3086,20 @@ mod tests {
             Request { specifier: "./text.txt".into(), kind: 2, static_import: false },
         ]);
         assert!(needs.meta && needs.import && needs.namespace && needs.asynchronous);
-        assert!(analyze("import './a.mjs'; import('./b.mjs');", "memory.mjs", false, false, &mut Needs::default()).unwrap().is_empty());
+        assert!(analyze("import './a.mjs'; import('./b.mjs');", "memory.mjs", false, Origin::Graph, &mut Needs::default()).unwrap().is_empty());
         let mut linked = Needs::default();
-        analyze("RegExp; 'x'.normalize(); Temporal; Intl;", "linked.mjs", true, false, &mut linked).unwrap();
+        analyze("RegExp; 'x'.normalize(); Temporal; Intl;", "linked.mjs", true, Origin::Graph, &mut linked).unwrap();
         assert!(!linked.regexp && !linked.normalizer && !linked.temporal && !linked.intl);
         let mut nested = Needs::default();
-        analyze("async function f() { await 1; }", "nested.mjs", false, false, &mut nested).unwrap();
+        analyze("async function f() { await 1; }", "nested.mjs", false, Origin::Graph, &mut nested).unwrap();
         assert!(!nested.asynchronous);
-        analyze("await 1;", "top.mjs", false, false, &mut nested).unwrap();
+        analyze("await 1;", "top.mjs", false, Origin::Graph, &mut nested).unwrap();
         assert!(nested.asynchronous);
         for source in ["return 1;", "const a;", "export {missing};", "export default 1; export default 2;", "const re = /[/;"] {
-            assert!(analyze(source, "bad.mjs", false, true, &mut Needs::default()).is_err(), "{source}");
+            assert!(analyze(source, "bad.mjs", false, Origin::File, &mut Needs::default()).is_err(), "{source}");
         }
-        assert!(analyze("eval('1');", "eval.mjs", false, false, &mut Needs::default()).is_err());
-        assert!(analyze("eval('1');", "eval.mjs", true, false, &mut Needs::default()).is_ok());
+        assert!(analyze("eval('1');", "eval.mjs", false, Origin::Graph, &mut Needs::default()).is_err());
+        assert!(analyze("eval('1');", "eval.mjs", true, Origin::Graph, &mut Needs::default()).is_ok());
     }
 
     #[test]

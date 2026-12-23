@@ -109,8 +109,10 @@ fn accessors(engine: &Engine) -> Result<Module> {
     Ok(module)
 }
 
-/// The runtime's table of accessor blocks (jawsm `EXTERNAL_TABLE`).
-const TABLE: &str = "table/fs_external_table";
+#[path = "external_buffer_lookup.rs"]
+mod lookup;
+pub(crate) use lookup::backing_memory;
+use lookup::TABLE;
 
 /// One memory's accessors. A store keeps every instance until it is dropped,
 /// so make these once per memory and every buffer of that memory from them.
@@ -120,15 +122,6 @@ pub struct ExternalMemory {
     /// The first of the accessors' eight slots in `fs_external_table`.
     base: i32,
     resize: wasmtime::Func,
-}
-
-/// Resolve an external buffer's existing private accessor without keeping another
-/// directory of memories or converting its bytes to a guest staging array.
-pub(crate) fn backing_memory<T:'static>(store:&mut impl AsContextMut<Data=T>, runtime:Instance, slot:u32) -> Option<Memory> {
-    let table=runtime.get_cached_table(&mut *store,export_key!(TABLE))?;
-    let accessor=table.get(&mut *store,u64::from(slot))?;
-    let instance=accessor.as_func()??.offscript_defining_instance(&mut *store)?;
-    instance.get_cached_memory(store,export_key!("backing"))
 }
 
 impl ExternalMemory {

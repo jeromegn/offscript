@@ -45,5 +45,8 @@ const r = await fetch("http://127.0.0.1:8799/");
 if (r.status !== 200 || await r.text() !== "proxy-OK") throw Error("fetch failed");
 JS
 timeout 30 offscript run --node client.mjs || { cat server.log; exit 1; }
+# Compile on this machine, then run the executable away from the installer.
+offscript compile --node client.mjs -o ./tool
+timeout 30 ./tool || { cat server.log; exit 1; }
 CHECK
 done

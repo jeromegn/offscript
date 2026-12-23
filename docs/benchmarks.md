@@ -106,15 +106,17 @@ response. The harness also checks response bodies before and after load.
 
 We measured the complete file written by `offscript compile` on Linux
 x86-64, including native code, runtime and symbols. The two servers use
-`--runtime http`. Offscript selects the runtime automatically for each app.
+`--runtime http`. The command-line tool uses `--node` to read a path from
+`process.argv` and print its filename with `node:path`.
 
 | Program | Executable size |
 | --- | ---: |
 | TypeScript greeting | 6.2 MiB |
 | Plaintext and JSON server | 18.9 MiB |
 | Hono and Preact catalog | 22.5 MiB |
+| CLI with Node.js APIs | 27.6 MiB |
 
-We ran each executable and checked the greeting and both servers’ responses.
+We ran each executable and checked the scripts’ output and both servers’ responses.
 See [what ships in the executable](standalone-targets.md#what-goes-into-the-executable),
 [exact byte counts](../bench/results/2026-12-22/sizes.json) and
 [reproduction steps](../bench/ssr/README.md#executable-size).

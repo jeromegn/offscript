@@ -13,9 +13,11 @@ offscript compile app.ts -o ./app
 
 Offscript packages native code with the smallest available runtime that
 supports the program. The size printed by `offscript compile` includes both.
-Scripts with Node.js APIs, imported Wasm libraries or dynamic WebAssembly
-can need more runtime support. If Offscript cannot determine every
-requirement in advance, it includes the compiler.
+With `--node`, Offscript checks your code and its dependencies. A script
+that only logs a message can use the same runtime as plain JavaScript.
+A tool that reads `process.argv` or uses `node:fs` can ship with
+Node.js support and leave the compiler behind. Dynamic WebAssembly, imported
+Wasm libraries and code whose requirements are unclear keep the compiler.
 
 HTTP executables start with a 2 MiB heap per worker by default. Set the
 initial size at compile time so the native code matches the server settings.
@@ -25,7 +27,8 @@ offscript compile --runtime http --gc-heap-mib 8 server.ts -o ./server
 ./server
 ```
 
-Keep `offscript-runner-script` and `offscript-runner-http` beside the CLI
+Keep `offscript-runner-script`, `offscript-runner-http` and
+`offscript-runner-node` beside the CLI
 on the build machine. Offscript checks each runtime against the SHA-256
 digest embedded in the target CLI. Missing or mismatched files can increase
 the executable size. The destination needs only the resulting executable.

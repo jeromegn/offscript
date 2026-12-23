@@ -7,6 +7,7 @@
 //! our trusted module loader and runtime preludes.
 
 use super::WasmImports;
+use crate::web_platform::{self, Group, Mask, bit};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -17,7 +18,7 @@ pub(crate) enum Check {
     #[default]
     Off,
     Requested,
-    Eligible,
+    Eligible(Mask),
     Full,
 }
 
@@ -31,7 +32,16 @@ impl WasmImports {
 
     #[doc(hidden)]
     pub fn compact_eligible(&self) -> bool {
-        self.compact == Check::Eligible && self.files.is_empty()
+        matches!(self.compact, Check::Eligible(_)) && self.files.is_empty()
+    }
+
+    /// Retain the Web APIs reached by the closed script, including those
+    /// used by its Node.js compatibility layer.
+    #[doc(hidden)]
+    pub fn configure_compact_script(&self, options: &mut crate::JavascriptOptions) {
+        if self.files.is_empty() {
+            self.compact.configure_script(options);
+        }
     }
 
     /// Called on the emitted JavaScript, including any bundled dependencies.
@@ -63,9 +73,11 @@ impl Check {
     }
 
     pub(super) fn observe(&mut self, program: &Program<'_>, module: Option<&Scoping>) {
-        if !matches!(*self, Self::Requested | Self::Eligible) {
-            return;
-        }
+        let web = match *self {
+            Self::Requested => 0,
+            Self::Eligible(web) => web,
+            _ => return,
+        };
         // A write in *any* dependency can invalidate a feature test seen
         // earlier in this graph, irrespective of the module evaluation order.
         if let Some(scopes) = module
@@ -83,13 +95,52 @@ impl Check {
         let mut scan = Scan {
             module,
             full: false,
+            web,
         };
         scan.visit_program(program);
         *self = if scan.full {
             Self::Full
         } else {
-            Self::Eligible
+            Self::Eligible(scan.web)
         };
+    }
+
+    // The built-ins are part of the runtime. Their private __es bindings
+    // and SharedArrayBuffer brand checks do not expose the global object
+    // to application code. Account for their own web dependencies, such as
+    // node:fs using crypto and node:http using fetch. Keep the full host for
+    // module loading, workers, WASI and util's global property inspection.
+    pub(super) fn observe_builtin(&mut self, name: &str, program: &Program<'_>, dynamic: bool) {
+        let Self::Eligible(web) = self else { return };
+        *web |= web_platform::call_hint_names(program);
+        if matches!(
+            name,
+            "node:module" | "node:worker_threads" | "node:wasi" | "node:util"
+        ) || *web & bit(Group::Wasm) != 0
+            || dynamic
+        {
+            *self = Self::Full;
+        }
+    }
+
+    pub(super) fn configure_script(self, options: &mut crate::JavascriptOptions) {
+        let Self::Eligible(web) = self else { return };
+        if !options.node_compat || options.web_linking != crate::WebLinking::Names {
+            return;
+        }
+        // NodeCompat normally pulls in all these rows. Its global prelude
+        // only needs the other rows (including Blob/File for node:buffer).
+        // Only elide unused groups after the entire graph passed the check.
+        options.web_assembly = Some(false);
+        if web & bit(Group::Fetch) == 0 {
+            options.web_fetch = Some(false);
+        }
+        if web & bit(Group::Compression) == 0 {
+            options.web_compression = Some(false);
+        }
+        if web & bit(Group::Crypto) == 0 {
+            options.web_crypto = false;
+        }
     }
 
     pub(super) fn finish(&mut self, capture: Option<&mut WasmImports>) {
@@ -103,7 +154,7 @@ impl Check {
 
     #[cfg(feature = "http")]
     pub(super) fn configure_http(self, options: &mut crate::JavascriptOptions) {
-        if self == Self::Eligible {
+        if matches!(self, Self::Eligible(_)) {
             // The whole HTTP runtime otherwise imports offscript:engines/load
             // even for a constant response. Leave all other built-ins intact.
             options.web_assembly = Some(false);
@@ -122,10 +173,12 @@ fn intrinsic(name: &str) -> bool {
 struct Scan<'s> {
     module: Option<&'s Scoping>,
     full: bool,
+    web: Mask,
 }
 
 impl Scan<'_> {
     fn name(&mut self, name: &str) {
+        self.web |= web_platform::name_mask(name);
         // Treat aliases and computed access through global objects as escapes.
         // A same-named local can only make the decision more conservative.
         self.full |= matches!(
@@ -276,7 +329,10 @@ mod tests {
         let (_, _, needs, _) = graph
             .prepare(false, crate::WebLinking::Names, false, Some(&mut imports))
             .unwrap();
-        assert_eq!(needs.compact == Check::Eligible, imports.compact_eligible());
+        assert_eq!(
+            matches!(needs.compact, Check::Eligible(_)),
+            imports.compact_eligible()
+        );
         imports.compact_eligible()
     }
 
@@ -303,6 +359,91 @@ mod tests {
             imports.check_compact_script(source);
             assert!(!imports.compact_eligible(), "{source}");
         }
+    }
+
+    #[test]
+    fn only_closed_node_scripts_drop_unused_web_capabilities() {
+        let check = |source: &str, policy| {
+            let mut imports = WasmImports::default();
+            imports.request_compact();
+            imports.check_compact_script(source);
+            let mut options = crate::JavascriptOptions {
+                node_compat: true,
+                web_linking: policy,
+                ..Default::default()
+            };
+            imports.configure_compact_script(&mut options);
+            (imports.compact_eligible(), options)
+        };
+        let names = crate::WebLinking::Names;
+        let (eligible, opts) = check("console.log(process.argv, Buffer.alloc(2));", names);
+        assert!(eligible && opts.node_compat);
+        assert_eq!(opts.web_fetch, Some(false));
+        assert_eq!(opts.web_compression, Some(false));
+        assert!(!opts.web_crypto);
+        assert_eq!(opts.web_assembly, Some(false));
+        let (eligible, opts) = check(
+            "const f = fetch, c = crypto; f(process.argv[2]); new CompressionStream('gzip');",
+            names,
+        );
+        assert!(eligible && opts.web_crypto);
+        assert_ne!(opts.web_fetch, Some(false));
+        assert_ne!(opts.web_compression, Some(false));
+        for source in [
+            "globalThis[process.argv[2]]",
+            "const root = global; root.foo()",
+            "process.nextTick(function () { this[name]() })",
+            "Function('return this')()",
+            "import('node:path')",
+            "eval(process.argv[2])",
+        ] {
+            let (eligible, opts) = check(source, names);
+            assert!(!eligible, "{source}");
+            assert!(opts.web_crypto);
+            assert_ne!(opts.web_fetch, Some(false));
+        }
+        for policy in [crate::WebLinking::All, crate::WebLinking::Conservative] {
+            let (_, opts) = check("console.log(process.argv);", policy);
+            assert!(opts.web_crypto);
+            assert_ne!(opts.web_compression, Some(false));
+            assert_ne!(opts.web_fetch, Some(false));
+        }
+    }
+
+    #[test]
+    fn node_dependencies_are_scanned_by_origin_including_transitive_builtins() {
+        let check = |name: &str, supplied: Option<&str>| {
+            let mut modules = vec![("main.mjs".into(), format!("import '{name}';"))];
+            if let Some(source) = supplied {
+                modules.push((name.into(), source.into()));
+            }
+            let graph = Graph {
+                modules,
+                edges: [(("main.mjs".into(), name.into()), name.into())].into(),
+                base: None,
+            };
+            let mut imports = WasmImports::default();
+            imports.request_compact();
+            graph
+                .prepare(false, crate::WebLinking::Names, true, Some(&mut imports))
+                .unwrap();
+            let mut options = crate::JavascriptOptions {
+                node_compat: true,
+                ..Default::default()
+            };
+            imports.configure_compact_script(&mut options);
+            (imports.compact_eligible(), options)
+        };
+        let (eligible, path) = check("node:path", None);
+        assert!(eligible && !path.web_crypto);
+        let (eligible, fs) = check("node:fs/promises", None);
+        assert!(eligible && fs.web_crypto);
+        let (eligible, stream) = check("node:stream/web", None);
+        assert!(eligible);
+        assert_ne!(stream.web_compression, Some(false));
+        assert!(!check("node:worker_threads", None).0);
+        assert!(!check("node:path", Some("globalThis[process.argv[2]]()")).0);
+        assert!(!check("node:fs", Some("new SharedArrayBuffer(4)")).0);
     }
 
     #[test]

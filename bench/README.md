@@ -23,7 +23,7 @@ recorded samples and check how the report handles invalid results.
 | --- | --- | --- |
 | [Server-side rendering](ssr/README.md#server-side-rendering) | First response, first 250 ms and sustained throughput | [SSR](results/a67390f01/ssr.json) |
 | [Standalone HTTP](ssr/README.md#standalone-http) | Plaintext and JSON throughput, p99 and peak RSS | [Standalone](results/2026-12-22/standalone.json) |
-| [Executable size](ssr/README.md#executable-size) | Complete TypeScript, HTTP and SSR executables | [File lengths](results/2026-12-22/sizes.json) |
+| [Executable size](ssr/README.md#executable-size) | Complete TypeScript, Node.js API, HTTP and SSR executables | [File lengths](results/2026-12-22/sizes.json) |
 | [Hono HTTP](ssr/README.md#hono-http) | The same routes with routing, middleware and validation | [Hono in SSR launches](results/a67390f01/ssr.json) |
 | [Zoo / Octane](javascript.md#zoo-and-octane) | 15 programs, 17 scores, empty script cache | [Zoo](results/a67390f01/zoo.json) |
 | [Fixed work](javascript.md#fixed-work) | 52 workloads, 39 shared results across five engines | [Scoreboard](results/a67390f01/fixed.json) |

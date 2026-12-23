@@ -65,7 +65,7 @@ class ReportTests(unittest.TestCase):
         rows = re.findall(r'data-d="(.*?)"><span class="l">(.*?)</span>.*?--v:([\d.]+).*?class="v">(.*?)</span>', article)
         expected = []
         for key, label in [('hello', 'TypeScript greeting'), ('http', 'Plaintext and JSON server'),
-                           ('catalog', 'Hono and Preact catalog')]:
+                           ('catalog', 'Hono and Preact catalog'), ('node', 'CLI with Node.js APIs')]:
             mib = f'{sizes[key] / 2**20:.1f}'
             expected.append((f'{sizes[key]:,} bytes', label, mib, f'{mib} MiB'))
         self.assertEqual(rows, expected)

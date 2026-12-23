@@ -2305,7 +2305,7 @@ fn cli_node_flag_enables_real_fs_and_outbound_fetch() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
-        for _ in 0..2 {
+        for _ in 0..5 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             loop {
@@ -2363,7 +2363,26 @@ fn cli_node_flag_enables_real_fs_and_outbound_fetch() {
         .output()
         .unwrap();
     assert_eq!(success(bin_out), "200 pong-from-host!\n");
+
+    // Whole linking can retain offscript:fetch and eliminate offscript:node.
+    // No process or fs references should be needed to enable the transport.
+    fs::write(
+        dir.0.join("fetch-only.mjs"),
+        format!(
+            "try {{ const r = await fetch('http://{addr}/ping'); console.log(r.status, await r.text()); }}\n\
+             catch (e) {{ console.log(e.message); }}\n"
+        ),
+    ).unwrap();
+    let tool = Standalone { dir: &dir, cache };
+    let expected = "200 pong-from-host\n";
+    assert_eq!(success(dir.call(&["run", "--node", "--link", "whole", "fetch-only.mjs"])), expected);
+    success(tool.compile(&["--node", "fetch-only.mjs", "-o", "fetch-only"]));
+    assert_eq!(success(tool.run("fetch-only", &[], &[])), expected);
+    assert_eq!(success(tool.run("fetch-only", &[], &[("OFFSCRIPT_STANDALONE_FORCE_WASM", "1".as_ref())])), expected);
     server.join().unwrap();
+
+    success(tool.compile(&["fetch-only.mjs", "-o", "plain"]));
+    assert_eq!(success(tool.run("plain", &[], &[])), "no fetch handler is installed\n");
 }
 
 #[cfg(feature = "http")]

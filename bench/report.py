@@ -65,7 +65,7 @@ def standalone(rows):
 
 
 def executable_sizes(sizes):
-    for case in ('hello', 'http', 'catalog'):
+    for case in ('hello', 'http', 'catalog', 'node'):
         size = sizes.get(case)
         if type(size) is not int or size <= 0:
             raise ValueError(f'invalid executable byte count for {case}')

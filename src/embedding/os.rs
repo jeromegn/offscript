@@ -593,9 +593,10 @@ impl StdEnv {
     }
 }
 
-#[cfg(feature = "http")]
+#[cfg(any(feature = "http", offscript_compact))]
+#[path = "os/http_fetch.rs"]
 mod http_fetch;
-#[cfg(feature = "http")]
+#[cfg(any(feature = "http", offscript_compact))]
 pub use http_fetch::{HttpFetch, IpFilter};
 
 #[cfg(test)]

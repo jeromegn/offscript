@@ -95,8 +95,8 @@ fn compact_runners() {
     let Some(dir) = env::var_os("OFFSCRIPT_COMPACT_RUNNER_DIR") else { return };
     // One tagged constant lets a cross-compiler read the same pins from a
     // trusted target CLI without executing it or trusting a sidecar manifest.
-    let mut pins = format!("OFFSCRIPT_HOSTS_V1/{}/{}/", env!("CARGO_PKG_VERSION"), env::var("TARGET").unwrap());
-    for kind in ["script", "http"] {
+    let mut pins = format!("OFFSCRIPT_HOSTS_V2/{}/{}/", env!("CARGO_PKG_VERSION"), env::var("TARGET").unwrap());
+    for kind in ["script", "http", "node"] {
         let path = PathBuf::from(&dir).join(format!("offscript-runner-{kind}"));
         println!("cargo:rerun-if-changed={}", path.display());
         let mut file = std::fs::File::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -111,9 +111,8 @@ fn compact_runners() {
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(offscript_compact)");
     compact_runners();
-    // The private WAL manifest enables this feature. Keep its code checked
-    // for misspelled cfgs even in the public build, which omits the dependency.
-    println!("cargo:rustc-check-cfg=cfg(feature, values(\"unikernel-local-wal\"))");
+    // Shared sources also build in the standalone runner and private WAL manifests.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"node\", \"unikernel-local-wal\"))");
     println!(
         "cargo:rustc-env=OFFSCRIPT_HOST_TRIPLE={}",
         env::var("TARGET").unwrap()

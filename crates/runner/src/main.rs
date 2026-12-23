@@ -16,6 +16,34 @@ pub(crate) use host::{embedding, musl_math, musl_math_tables};
 #[cfg(feature = "http")]
 mod http;
 
+// The Node host reuses the CLI's native services, including the outbound
+// HTTP client. No server, module loader or source compiler is required.
+#[cfg(all(feature = "node", not(feature = "http")))]
+#[path = "../../../src/http/outbound.rs"]
+pub(crate) mod outbound;
+#[cfg(all(feature = "node", not(feature = "http")))]
+mod http {
+    pub(crate) use crate::outbound;
+}
+#[cfg(feature = "node")]
+#[path = "../../../src/external_buffer_lookup.rs"]
+mod external_buffers;
+#[cfg(feature = "node")]
+#[path = "../../../src/host_fetch.rs"]
+#[allow(dead_code, unused_imports)]
+mod host_fetch;
+#[cfg(feature = "node")]
+#[path = "../../../src/node_compat.rs"]
+#[allow(dead_code, unused_imports)]
+mod node_compat;
+#[cfg(feature = "node")]
+#[path = "../../../src/web_compression.rs"]
+#[allow(dead_code)]
+mod web_compression;
+#[cfg(feature = "node")]
+#[path = "../../../src/web_crypto_enable.rs"]
+mod web_crypto;
+
 // Share the file format, validated native loader, cache and HTTP CLI with
 // Offscript. Only the compiler uses the writing and fallback paths.
 #[path = "../../../src/cli/allocator.rs"]

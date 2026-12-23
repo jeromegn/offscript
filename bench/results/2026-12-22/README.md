@@ -30,8 +30,8 @@ verified responses before and after load on all 24 launches.
 [File lengths](sizes.json) use the subsequent build that omits portable
 Wasm from executables that only load native code. The recording gives
 the exact runtime build ID and CLI digest. The [size harness](../../ssr/README.md#executable-size)
-measured the same HTTP handler, the TypeScript greeting and the SSR
-catalog. It verified each executable’s output and symbol table.
+measured the same HTTP handler, the TypeScript greeting, the SSR
+catalog and a command-line tool using Node.js APIs. It verified each executable’s output and symbol table.
 
 Recompute the [published results](../../../docs/benchmarks.md#standalone-http) from the repository root.
 

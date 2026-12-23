@@ -29,7 +29,7 @@ miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-
 # (`units::option_bits`), so the seeded runtime only matches with them.
 offscript = { path = "../..", default-features = false, features = ["web-crypto", "web-compression"] }
 anyhow = "1"
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "cranelift", "all-arch", "gc", "gc-copying", "custom-virtual-memory"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["std", "cranelift", "all-arch", "gc", "gc-copying", "custom-virtual-memory"] }
 
 [features]
 # Compatibility no-op so scripts/agent-cargo.sh (--features test262-cache) works.

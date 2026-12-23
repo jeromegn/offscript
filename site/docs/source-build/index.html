@@ -99,10 +99,10 @@ cd offscript</code></pre>
 <p>Build a single-stage host binary directly with Cargo for quick local iteration. This binary compiles its shared runtimes on first use.</p>
 <pre data-label="Shell"><code>cargo build --locked --release --bin offscript
 ./target/release/offscript --version</code></pre>
-<p>Default features enable <code>http</code>, <code>jemalloc</code>, <code>web-crypto</code>, <code>web-compression</code>, and <code>node-sqlite</code>. Pass <code>--no-default-features</code> to omit optional features or drop <code>jemalloc</code>.</p>
+<p>Default builds include HTTP, jemalloc, Web Crypto, compression, SQLite and both release architectures. With <code>--no-default-features</code>, Cranelift keeps the host backend. Add <code>--features cranelift-arm64</code> on x86-64 or <code>--features cranelift-x86</code> on ARM64 to restore cross-compilation. See the <a href="https://github.com/jeromegn/offscript/blob/main/README.md#build-from-source">Cargo features</a> for other options.</p>
 
 <h2 id="packaged-two-stage-build">Packaged two-stage build<a class="hash" href="#packaged-two-stage-build" aria-label="Link to Packaged two-stage build">#</a></h2>
-<p>Run <a href="https://github.com/jeromegn/offscript/blob/main/scripts/build-release.sh"><code>scripts/build-release.sh</code></a> to embed precompiled script, Node compatibility, and HTTP runtimes in <code>target/release/offscript</code>. The script also builds <code>offscript-runner-script</code> and <code>offscript-runner-http</code>. Keep both files beside the CLI so it can select a runtime for each executable. Both stages execute locally, and Linux x86-64 and ARM64 default to static musl. Set <code>OFFSCRIPT_RELEASE_TARGET=host</code> to build for your local Rust host.</p>
+<p>Run <a href="https://github.com/jeromegn/offscript/blob/main/scripts/build-release.sh"><code>scripts/build-release.sh</code></a> to embed precompiled script, Node compatibility, and HTTP runtimes in <code>target/release/offscript</code>. Keep the three <code>offscript-runner-*</code> files beside the CLI. It selects a runtime for each executable from those local files. Both stages execute locally, and Linux x86-64 and ARM64 default to static musl. Set <code>OFFSCRIPT_RELEASE_TARGET=host</code> to build for your local Rust host.</p>
 <pre data-label="Shell"><code>./scripts/build-release.sh
 export PATH="$PWD/target/release:$PATH"
 offscript --version</code></pre>

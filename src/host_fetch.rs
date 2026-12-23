@@ -1,9 +1,14 @@
 //! The host owns network I/O. Guest object identity, streams and promises stay in Wasm.
+#[path = "host_fetch/blob.rs"]
 mod blob;
+#[cfg(not(offscript_compact))]
 mod guest;
+#[path = "host_fetch/integrity.rs"]
 mod integrity;
+#[path = "host_fetch/upload.rs"]
 mod upload;
 use crate::embedding::{Host, RealmId};
+#[cfg(not(offscript_compact))]
 pub(crate) use guest::configure;
 use serde::{Deserialize, Serialize};
 use std::{

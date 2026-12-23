@@ -61,7 +61,7 @@ fixture() { # target tag version [--version exit status] [reported target] [runn
     # shellcheck disable=SC2016
     printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 1' \
         "echo 'offscript $2 (revision test; ${4:-$fixture_target}; fixture)'" "exit ${3:-0}" > "$name/offscript"
-    kinds=${5-'script http'}
+    kinds=${5-'script http node'}
     set -- "$name/offscript"
     for kind in $kinds; do
         echo "$name-$kind" > "$name/offscript-runner-$kind"
@@ -76,7 +76,7 @@ fixture() { # target tag version [--version exit status] [reported target] [runn
 }
 
 check_runners() { # install dir
-    for kind in script http; do
+    for kind in script http node; do
         runner="offscript-runner-$kind"
         cmp "$name/$runner" "$1/$runner" || fail "incorrect $runner"
         [ ! -x "$1/$runner" ] || fail "$runner should be installed as data"
@@ -89,7 +89,7 @@ reject() {
     if sh "$installer" "$@" > "$log" 2>&1; then fail "expected failure: $reason"; fi
     check_log "$reason"
     cmp "$dest" original || fail "overwrote the previous installation"
-    for kind in script http; do
+    for kind in script http node; do
         cmp "$dest-runner-$kind" "original-$kind" || fail "overwrote the $kind runner"
     done
     [ -z "$(find "$TMPDIR" "$HOME" -name '.offscript.*' -print)" ] || fail "left a staged executable"
@@ -103,6 +103,7 @@ check_log 'export PATH='
 check_runners "$HOME/.local/bin"
 rm "$dest-runner-script"
 echo broken > "$dest-runner-http"
+rm "$dest-runner-node"
 PATH="$HOME/.local/bin:$PATH" use_api=1 sh "$installer" > "$log" 2>&1 || fail "API fallback"
 check_log 'already installed'
 check_runners "$HOME/.local/bin"
@@ -119,6 +120,7 @@ check_runners "$HOME/.local/bin"
 cp "$dest" original
 cp "$dest-runner-script" original-script
 cp "$dest-runner-http" original-http
+cp "$dest-runner-node" original-node
 
 # Linux ARM64 uses a static package too. Apple Silicon keeps its own target.
 fixture aarch64-unknown-linux-musl v1.2.3 1.2.3
@@ -141,6 +143,11 @@ check_runners "$custom"
 ( export arch=riscv64; reject 'unsupported platform' )
 ( export arch=arm64; reject 'aarch64-unknown-linux-musl' --from "$archive" )
 ( export system=Darwin arch=arm64; reject 'aarch64-apple-darwin' --from "$archive" )
+# Older archives shipped two runtime files.
+fixture "$target" dev-pair 0.1.0 0 '' 'script http'
+OFFSCRIPT_INSTALL_DIR="$root/pair" sh "$installer" --from "$archive" > "$log" 2>&1 || fail "two runtimes"
+[ -s "$root/pair/offscript-runner-script" ] && [ -s "$root/pair/offscript-runner-http" ]
+[ ! -e "$root/pair/offscript-runner-node" ]
 # A locally selected older GNU archive is allowed for the same CPU only.
 fixture x86_64-unknown-linux-gnu dev-legacy 0.1.0 0 '' ''
 OFFSCRIPT_INSTALL_DIR="$root/legacy" sh "$installer" --from "$archive" > "$log" 2>&1 || fail "legacy GNU"
@@ -152,8 +159,10 @@ reject 'Use the static x86_64-unknown-linux-musl archive' --from "$archive"
 [ ! -s requests ] || fail "unexpected download"
 
 # Every failure must leave the previous binary and its version intact.
-fixture "$target" v1.0.0 1.0.0 0 '' script
-reject 'incomplete runtime files' --from "$archive"
+for incomplete in script 'script node' 'http node'; do
+    fixture "$target" v1.0.0 1.0.0 0 '' "$incomplete"
+    reject 'incomplete runtime files' --from "$archive"
+done
 ( export use_api=unavailable; reject 'cannot find a stable release' )
 ( export OFFSCRIPT_VERSION=v4.0.0; reject 'cannot download checksum' )
 fixture "$target" v1.0.0 1.0.0 0 x86_64-unknown-linux-gnu

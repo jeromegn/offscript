@@ -303,6 +303,7 @@ pub(crate) fn is_source(source: &str) -> bool {
 }
 
 /// The layer is opt-in and belongs to Script runtimes (and whole programs).
+#[cfg(not(offscript_compact))]
 pub(crate) fn enabled(
     options: crate::JavascriptOptions,
     variant: Option<crate::units::Variant>,
@@ -316,6 +317,7 @@ const PREFIX: &str = "fs_node_";
 /// removes them with their imports and globals; enabled routes the drain's
 /// `fs_tick_poll` hook to the guest's registered nextTick drain and the job
 /// owner hooks to the AsyncLocalStorage frame.
+#[cfg(not(offscript_compact))]
 pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> anyhow::Result<()> {
     if !enabled {
         module.imports.retain(|(_, _, ty)| {
@@ -517,9 +519,13 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     Ok(())
 }
 
+#[path = "node_compat/crypto_host.rs"]
 mod crypto_host;
+#[path = "node_compat/io_host.rs"]
 mod io_host;
+#[path = "node_compat/sqlite_host.rs"]
 mod sqlite_host;
+#[path = "node_compat/zlib_host.rs"]
 mod zlib_host;
 
 pub use io_host::{

@@ -10,7 +10,6 @@ const PINS: Option<&str> = option_env!("OFFSCRIPT_HOST_PINS");
 
 pub(super) fn candidate(options: &Options) -> bool {
     options.standalone
-        && !options.node_compat
         && (PINS.is_some()
             || options.runner.is_some()
             || StandaloneTarget::parse(options.target.as_deref().unwrap_or("baseline"))
@@ -21,16 +20,23 @@ pub(super) fn candidate(options: &Options) -> bool {
 enum Companion {
     Script,
     Http,
+    Node,
+}
+
+pub(super) struct NativeRunner {
+    pub bytes: Vec<u8>,
+    pub node_compat: bool,
 }
 
 pub(super) fn load(
     runtime: Runtime,
+    node_compat: bool,
     wasm: &[u8],
     cli: &Path,
     target: &StandaloneTarget,
     local: bool,
-) -> Option<Vec<u8>> {
-    let host = select(runtime, wasm)?;
+) -> Option<NativeRunner> {
+    let host = select(runtime, node_compat, wasm)?;
     let record;
     let pins = if local {
         PINS?.rsplit_once('/')?.1
@@ -40,31 +46,51 @@ pub(super) fn load(
         record = target_pins(std::fs::File::open(cli).ok()?, target.triple())?;
         &record
     };
-    let (script, rest) = pins.split_once(';')?;
-    let (http, _) = rest.split_once(';')?;
-    if host == Companion::Script
-        && let Some(bytes) = read_verified(&cli.with_file_name("offscript-runner-script"), script)
-    {
-        return Some(bytes);
-    }
-    // The HTTP runtime can also run scripts if the smaller host is absent.
-    read_verified(&cli.with_file_name("offscript-runner-http"), http)
+    let mut pins = pins.split_terminator(';');
+    let script = pins.next()?;
+    let http = pins.next()?;
+    let load_http = || read_verified(&cli.with_file_name("offscript-runner-http"), http);
+    let bytes = match host {
+        // The HTTP runner also implements the script entry point.
+        Companion::Script => {
+            read_verified(&cli.with_file_name("offscript-runner-script"), script).or_else(load_http)
+        }
+        Companion::Http => load_http(),
+        Companion::Node => {
+            read_verified(&cli.with_file_name("offscript-runner-node"), pins.next()?)
+        }
+    }?;
+    Some(NativeRunner {
+        bytes,
+        node_compat: host == Companion::Node,
+    })
 }
 
 fn target_pins(mut file: impl Read, triple: &str) -> Option<String> {
-    let tag = format!("OFFSCRIPT_HOSTS_V1/{}/{triple}/", env!("CARGO_PKG_VERSION"));
-    let finder = memchr::memmem::Finder::new(tag.as_bytes());
+    const PREFIX: &[u8] = b"OFFSCRIPT_HOSTS_V";
+    let target = format!("/{}/{triple}/", env!("CARGO_PKG_VERSION"));
+    let finder = memchr::memmem::Finder::new(PREFIX);
     // Each pin is a decimal file length, a colon, 64 hex digits and a ';'.
     // Preserve one record across reads, including a split tag.
-    let overlap = tag.len() + 2 * (20 + 1 + 64 + 1);
+    let max_pins = 3 * (20 + 1 + 64 + 1);
+    let overlap = PREFIX.len() + 1 + target.len() + max_pins;
     let mut buf = vec![0; 128 * 1024];
     let mut kept = 0;
     loop {
         let n = file.read(&mut buf[kept..]).ok()?;
         let end = kept + n;
-        if let Some(at) = finder.find(&buf[..end]) {
-            let data = &buf[at + tag.len()..end];
-            if let Some(last) = memchr::memchr_iter(b';', data).nth(1) {
+        for at in finder.find_iter(&buf[..end]) {
+            let record = &buf[at + PREFIX.len()..end];
+            let count = match record.first() {
+                Some(b'1') => 2, // Older external runners have only script and HTTP.
+                Some(b'2') => 3,
+                _ => continue,
+            };
+            let Some(data) = record[1..].strip_prefix(target.as_bytes()) else {
+                continue;
+            };
+            let data = &data[..max_pins.min(data.len())];
+            if let Some(last) = memchr::memchr_iter(b';', data).nth(count - 1) {
                 return std::str::from_utf8(&data[..=last]).ok().map(str::to_owned);
             }
         }
@@ -98,9 +124,13 @@ fn read_verified(path: &Path, fingerprint: &str) -> Option<Vec<u8>> {
 
 // The source check covers capabilities hidden behind callbacks. Independently
 // check the final linked module so new imports default to the full host.
-fn select(runtime: Runtime, wasm: &[u8]) -> Option<Companion> {
+fn select(runtime: Runtime, node_compat: bool, wasm: &[u8]) -> Option<Companion> {
     use wasmparser::{Parser, Payload, TypeRef};
+    if node_compat && runtime != Runtime::Script {
+        return None;
+    }
     let mut http = false;
+    let mut needs_node = false;
     let mut run = false;
     let mut intl = false;
     for payload in Parser::new(0).parse_all(wasm) {
@@ -109,9 +139,12 @@ fn select(runtime: Runtime, wasm: &[u8]) -> Option<Companion> {
                 for import in section.into_imports() {
                     let import = import.ok()?;
                     intl |= import.module == "offscript:intl";
-                    if !matches!(import.ty, TypeRef::Func(_))
-                        || !supported_import(import.module, import.name)
-                    {
+                    if !matches!(import.ty, TypeRef::Func(_)) {
+                        return None;
+                    }
+                    if node_compat && node_import(import.module, import.name) {
+                        needs_node = true;
+                    } else if !supported_import(import.module, import.name) {
                         return None;
                     }
                 }
@@ -120,6 +153,7 @@ fn select(runtime: Runtime, wasm: &[u8]) -> Option<Companion> {
                 for export in section {
                     let export = export.ok()?;
                     match export.name {
+                        "offscript.crypto.host" if node_compat => needs_node = true,
                         "offscript.crypto.host" | "fs-engine:table" => return None,
                         "wasi:cli/run@0.2.1#run" => {
                             run = export.kind == wasmparser::ExternalKind::Func
@@ -145,7 +179,11 @@ fn select(runtime: Runtime, wasm: &[u8]) -> Option<Companion> {
                 {
                     return None;
                 }
-                return Some(if http || intl {
+                // --node can be a no-op after whole-program linking. Only
+                // require its larger host when a Node capability survived.
+                return Some(if needs_node {
+                    Companion::Node
+                } else if http || intl {
                     Companion::Http
                 } else {
                     Companion::Script
@@ -156,6 +194,46 @@ fn select(runtime: Runtime, wasm: &[u8]) -> Option<Companion> {
         }
     }
     None
+}
+
+fn node_import(module: &str, name: &str) -> bool {
+    match module {
+        "offscript:node" => matches!(
+            name,
+            "text"
+                | "take"
+                | "hrtime"
+                | "write_std"
+                | "zlib_oneshot"
+                | "zlib_create"
+                | "zlib_push"
+                | "zlib_close"
+                | "zlib_crc32"
+                | "zlib_bind"
+                | "crypto_bind"
+                | "crypto_call"
+                | "io_bind"
+                | "tcp_start"
+                | "tcp_ctl"
+                | "fs_call"
+        ),
+        "offscript:compression" => matches!(name, "create" | "process"),
+        "offscript:fetch" => matches!(
+            name,
+            "integrity"
+                | "start"
+                | "buffered"
+                | "event"
+                | "local"
+                | "limit"
+                | "snapshot"
+                | "base"
+                | "registry"
+                | "blob"
+                | "upload"
+        ),
+        _ => false,
+    }
 }
 
 fn supported_import(module: &str, name: &str) -> bool {
@@ -235,52 +313,92 @@ mod tests {
         )).unwrap()
         };
         let script = guest(r#"(import "offscript:weak" "collect" (func))"#);
-        assert_eq!(select(Runtime::Script, &script), Some(Companion::Script));
-        assert_eq!(select(Runtime::Http, &script), None);
+        assert_eq!(
+            select(Runtime::Script, false, &script),
+            Some(Companion::Script)
+        );
+        assert_eq!(
+            select(Runtime::Script, true, &script),
+            Some(Companion::Script)
+        );
+        assert_eq!(select(Runtime::Http, false, &script), None);
         let http = guest(r#"(func (export "offscript.http.dispatch"))"#);
-        assert_eq!(select(Runtime::Http, &http), Some(Companion::Http));
-        assert_eq!(select(Runtime::Script, &http), None);
+        assert_eq!(select(Runtime::Http, false, &http), Some(Companion::Http));
+        assert_eq!(select(Runtime::Http, true, &http), None);
+        assert_eq!(select(Runtime::Script, false, &http), None);
         let intl = guest(r#"(import "offscript:intl" "data_read" (func))"#);
         let extended = cfg!(any(
             feature = "intl-all-locales",
             feature = "intl-segmenter-dictionaries"
         ));
         assert_eq!(
-            select(Runtime::Script, &intl),
+            select(Runtime::Script, false, &intl),
             (!extended).then_some(Companion::Http)
         );
+        for items in [
+            r#"(import "offscript:node" "text" (func))"#,
+            r#"(import "offscript:node" "fs_call" (func))"#,
+            r#"(import "offscript:node" "crypto_call" (func))"#,
+            r#"(import "offscript:fetch" "start" (func))"#,
+            r#"(import "offscript:fetch" "upload" (func))"#,
+            r#"(import "offscript:fetch" "upload" (func)) (import "offscript:node" "text" (func))"#,
+            r#"(import "offscript:compression" "process" (func))"#,
+            r#"(func (export "offscript.crypto.host"))"#,
+        ] {
+            let wasm = guest(items);
+            assert_eq!(select(Runtime::Script, false, &wasm), None, "{items}");
+            assert_eq!(
+                select(Runtime::Script, true, &wasm),
+                Some(Companion::Node),
+                "{items}"
+            );
+        }
         for items in [
             r#"(import "offscript:intl" "unknown" (func))"#,
             r#"(import "offscript:js" "unknown" (func))"#,
             r#"(import "offscript:js" "random" (global i32))"#,
             r#"(import "offscript:engines" "load" (func))"#,
-            r#"(func (export "offscript.crypto.host"))"#,
+            r#"(import "offscript:node" "future" (func))"#,
+            r#"(import "offscript:fetch" "future" (func))"#,
+            r#"(import "offscript:node" "text" (global i32))"#,
+            r#"(import "offscript:node" "text" (func)) (import "offscript:fetch" "future" (func))"#,
             r#"(table (export "fs-engine:table") 1 funcref)"#,
         ] {
-            assert_eq!(select(Runtime::Script, &guest(items)), None, "{items}");
+            assert_eq!(
+                select(Runtime::Script, false, &guest(items)),
+                None,
+                "{items}"
+            );
+            assert_eq!(
+                select(Runtime::Script, true, &guest(items)),
+                None,
+                "{items}"
+            );
         }
         assert_eq!(
-            select(Runtime::Script, &wat::parse_str("(module)").unwrap()),
+            select(Runtime::Script, false, &wat::parse_str("(module)").unwrap()),
             None
         );
-        assert_eq!(select(Runtime::Script, b"bad header"), None);
+        assert_eq!(select(Runtime::Script, false, b"bad header"), None);
     }
 
     #[test]
     fn target_runtime_pins_are_bound_to_version_and_platform() {
-        let tag = format!(
-            "OFFSCRIPT_HOSTS_V1/{}/test-target/",
-            env!("CARGO_PKG_VERSION")
-        );
-        let mut cli = vec![0; 128 * 1024 - 3];
-        cli.extend_from_slice(tag.as_bytes());
-        cli.extend_from_slice(b"12:a;34:b;other data");
-        assert_eq!(
-            target_pins(&cli[..], "test-target").as_deref(),
-            Some("12:a;34:b;")
-        );
-        assert!(target_pins(&cli[..], "other-target").is_none());
-        assert!(target_pins(&cli[..cli.len() - 11], "test-target").is_none());
+        for (version, pins) in [(1, "12:a;34:b;"), (2, "12:a;34:b;56:c;")] {
+            let tag = format!(
+                "OFFSCRIPT_HOSTS_V{version}/{}/test-target/",
+                env!("CARGO_PKG_VERSION")
+            );
+            for split in [3, tag.len() + pins.len() - 1] {
+                let mut cli = vec![0; 128 * 1024 - split];
+                cli.extend_from_slice(tag.as_bytes());
+                cli.extend_from_slice(pins.as_bytes());
+                assert!(target_pins(&cli[..cli.len() - 1], "test-target").is_none());
+                cli.extend_from_slice(b"other data");
+                assert_eq!(target_pins(&cli[..], "test-target").as_deref(), Some(pins));
+                assert!(target_pins(&cli[..], "other-target").is_none());
+            }
+        }
     }
 
     #[test]
@@ -289,7 +407,7 @@ mod tests {
         assert!(candidate(
             &parse(&["--runner", "program", "app.ts"]).unwrap()
         ));
-        assert!(!candidate(
+        assert!(candidate(
             &parse(&["--node", "--runner", "program", "app.ts"]).unwrap()
         ));
         assert!(!candidate(&parse(&["--wasm", "app.ts"]).unwrap()));

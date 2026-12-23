@@ -1,6 +1,7 @@
 //! Compression Standard native shells and optional Rust host services.
 pub(crate) const SOURCE: &str = include_str!("web_compression.js");
 
+#[cfg(not(offscript_compact))]
 pub(crate) fn enabled(
     options: crate::JavascriptOptions,
     variant: Option<crate::units::Variant>,
@@ -13,6 +14,7 @@ pub(crate) fn enabled(
             .unwrap_or(variant != Some(crate::units::Variant::Browser))
 }
 
+#[cfg(not(offscript_compact))]
 pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) {
     use tarnik_ast::WatInstruction as W;
     const TEXTS: &[&str] = &[

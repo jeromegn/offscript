@@ -1004,14 +1004,15 @@ let (runtime, guest) = units::instantiate(
           <p>Linux x86-64 · static musl · symbols retained</p>
         </div>
         <div class="grp">
-          <div class="rows" style="--max:24">
-            <div class="r hl" data-d="6,549,000 bytes"><span class="l">TypeScript greeting</span><span class="t"><i class="b os" style="--v:6.2"></i><span class="v">6.2 MiB</span></span></div>
-            <div class="r hl" data-d="19,803,978 bytes"><span class="l">Plaintext and JSON server</span><span class="t"><i class="b os" style="--v:18.9"></i><span class="v">18.9 MiB</span></span></div>
-            <div class="r hl" data-d="23,614,486 bytes"><span class="l">Hono and Preact catalog</span><span class="t"><i class="b os" style="--v:22.5"></i><span class="v">22.5 MiB</span></span></div>
+          <div class="rows" style="--max:30">
+            <div class="r hl" data-d="6,549,776 bytes"><span class="l">TypeScript greeting</span><span class="t"><i class="b os" style="--v:6.2"></i><span class="v">6.2 MiB</span></span></div>
+            <div class="r hl" data-d="19,805,450 bytes"><span class="l">Plaintext and JSON server</span><span class="t"><i class="b os" style="--v:18.9"></i><span class="v">18.9 MiB</span></span></div>
+            <div class="r hl" data-d="23,615,958 bytes"><span class="l">Hono and Preact catalog</span><span class="t"><i class="b os" style="--v:22.5"></i><span class="v">22.5 MiB</span></span></div>
+            <div class="r hl" data-d="28,966,677 bytes"><span class="l">CLI with Node.js APIs</span><span class="t"><i class="b os" style="--v:27.6"></i><span class="v">27.6 MiB</span></span></div>
           </div>
         </div>
         <p class="chart-f"><span><span>Each bar shows the complete file you ship. <code>offscript compile</code> selects the smallest available runtime that supports the app and bundles it with the native code.</span>
-          <span>The greeting uses the script runtime. Both servers include HTTP support, and the catalog also bundles its npm dependencies.
+          <span>The catalog includes its npm dependencies. The command-line tool reads an argument with <code>process.argv</code> and prints the filename with <code>node:path</code>.
             <a class="text-link" href="docs/compile/">Build an executable</a>
             · <a class="text-link" href="https://github.com/jeromegn/offscript/blob/main/bench/ssr/README.md#executable-size" target="_blank" rel="noopener">Reproduce the sizes</a>
           </span></span></p>

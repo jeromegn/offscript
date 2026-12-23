@@ -26,7 +26,7 @@ export PATH="$OFFSCRIPT_INSTALL_DIR:$PATH" OFFSCRIPT_OFFLINE=1
 unset OFFSCRIPT_PRECOMPILED_DIR
 sh "$(dirname "$archive")/install.sh" --from "$archive"
 bin="$OFFSCRIPT_INSTALL_DIR/offscript"
-for runner in "${bin}-runner-script" "${bin}-runner-http"; do
+for runner in "${bin}-runner-script" "${bin}-runner-http" "${bin}-runner-node"; do
     [[ -s $runner && ! -x $runner ]] || { echo "Missing runner data: $runner" >&2; exit 1; }
 done
 version=$("$bin" --version)
@@ -58,6 +58,7 @@ if [[ $(uname -s) == Linux ]]; then
     check_static_linux "$bin"
     check_static_linux "${bin}-runner-script"
     check_static_linux "${bin}-runner-http"
+    check_static_linux "${bin}-runner-node"
     case $(uname -m) in
         x86_64) alias_target=linux-x64 ;;
         aarch64) alias_target=linux-arm64 ;;
@@ -72,6 +73,7 @@ fi
 # are small enough that each should fit below the next runtime's size.
 cli_bytes=$(wc -c < "$bin")
 http_bytes=$(wc -c < "${bin}-runner-http")
+node_bytes=$(wc -c < "${bin}-runner-node")
 compile_app() {
     local expected=$1 output=$2 bytes
     shift 2
@@ -80,6 +82,7 @@ compile_app() {
     case "$expected" in
         script) (( bytes < http_bytes )) ;;
         http) (( bytes >= http_bytes && bytes < cli_bytes )) ;;
+        node) (( bytes >= node_bytes && bytes < cli_bytes )) ;;
         compiler) (( bytes >= cli_bytes )) ;;
         *) return 1 ;;
     esac || { echo "Unexpected file size for $output ($bytes bytes)" >&2; exit 1; }
@@ -97,15 +100,21 @@ fi
 grep -q 'checksum mismatch' upgrade.log || { cat upgrade.log >&2; exit 1; }
 [[ $("$bin" --version) == "$version" ]]
 # A stale companion must never become the generated executable. Reinstall
-# the same version to restore both broken and missing runners.
+# the same version to restore broken and missing runtimes.
 echo 'console.log(42)' > fallback.js
+echo 'console.log(process.argv.slice(2).join(","));' > args.js
+compile_app script ./plain-node --node fallback.js
+[[ $(./plain-node) == 42 ]]
 # Change one byte without changing the file length, exercising the hash check.
 printf '\377' | dd of="${bin}-runner-script" bs=1 seek=8 conv=notrunc 2>/dev/null
+printf '\377' | dd of="${bin}-runner-node" bs=1 seek=8 conv=notrunc 2>/dev/null
+compile_app compiler ./node-fallback --node args.js
+[[ $(./node-fallback --help -h) == '--help,-h' ]]
 # When the script runtime fails verification, the HTTP runtime can
 # still run the same script. With both unavailable, the CLI works alone.
 compile_app http ./alternate fallback.js
 [[ $(./alternate) == 42 ]]
-rm "${bin}-runner-http"
+rm "${bin}-runner-http" "${bin}-runner-node"
 compile_app compiler ./fallback fallback.js
 [[ $(./fallback) == 42 ]]
 OFFSCRIPT_INSTALL_DIR="$smoke/not-in-use" "$bin" upgrade --from "$archive"
@@ -142,10 +151,31 @@ compgen -G "$OFFSCRIPT_CACHE_DIR/runtimes/runtime-embedded-index-*.json" >/dev/n
 )
 echo 'function add(a: number, b: number): number { return a + b; } console.log(add(40, 2));' > hello.ts
 [[ $("$bin" hello.ts) == 42 ]]
-echo 'console.log(process.argv.slice(2).join(","));' > args.js
 [[ $("$bin" run --node args.js -- --help -h) == '--help,-h' ]]
-"$bin" compile --node args.js -o ./args
+compile_app node ./args --node args.js
 [[ $(./args --help -h) == '--help,-h' ]]
+[[ $(./args 'space here' 'hé🙂' $'\xff') == 'space here,hé🙂,�' ]]
+# A mismatched runtime must fail closed even when explicitly supplied.
+"$bin" compile --runner "${bin}-runner-node" fallback.js -o ./mismatch
+if ./mismatch > mismatch.log 2>&1; then
+    echo 'A plain script ran with the Node.js runtime' >&2
+    exit 1
+fi
+grep -q 'runtime does not support this application' mismatch.log
+# Read a supplied CLI's runtime pins and run from a different executable name.
+cat > tool.mjs <<'JS'
+import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
+console.log(basename(process.argv[0]), process.argv[1], process.env.GREETING,
+            readFileSync(process.argv[2], 'utf8').trim());
+JS
+compile_app node ./renamed --runner "$bin" --node tool.mjs
+echo 'Offscript!' > 'input file'
+[[ $(GREETING=Hello ./renamed 'input file') == 'renamed tool.mjs Hello Offscript!' ]]
+# An actual use of the WebAssembly API still requires the compiler.
+echo 'console.log(WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0])), process.argv[2]);' > check.js
+compile_app compiler ./dynamic-node --node check.js
+[[ $(./dynamic-node ok) == 'true ok' ]]
 # Plain JavaScript can require shared memory support without any CLI flags.
 cat > shared.js <<'JS'
 const view = new Int32Array(new SharedArrayBuffer(4));
@@ -229,6 +259,13 @@ compile_app http ./heap --runtime http --gc-heap-mib 8 server.mjs
 ./heap --help | grep -q '8 MiB'
 start_server ./heap
 [[ $(curl --noproxy '*' -fsS --max-time 5 "$url/") == 1 ]]
+echo 'const response = await fetch(process.argv[2]); console.log(response.status, await response.text())' > client.mjs
+compile_app node ./client --node client.mjs
+[[ $(./client "$url/") == '200 2' ]]
+# No Node binding survives linking in a client using only global fetch.
+printf 'const r = await fetch("%s/"); console.log(r.status, await r.text());\n' "$url" > fetch-only.mjs
+compile_app node ./fetch-only --node fetch-only.mjs
+[[ $(./fetch-only) == '200 3' ]]
 kill "$server_pid"
 wait "$server_pid"
 server_pid=

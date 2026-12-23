@@ -61,8 +61,8 @@ tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "a204d545143adc344a03928b9e4d3143f8ecddc1" }
 # Keep the CLI, crypto host, VMM, guest and self-hosted compiler on one
 # revision. Native artifacts produced by the host must load in the guest.
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", optional = true }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat", "threads", "parallel-compilation"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", optional = true }
 rayon = "1.12"
 wat = { git = "https://github.com/jeromegn/wasm-tools.git", rev = "24a6d9632a474d60d5d8298a7255f86713ed1758" }
 # Wasm emitted from syntax trees rather than text (src/encode.rs); the
@@ -112,8 +112,8 @@ kvm-ioctls = { version = "0.19", optional = true }
 [dev-dependencies]
 log = "0.4"
 # The author-GC regression warms the compiler cache before checking layout isolation.
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["incremental-cache"] }
-wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb" }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["incremental-cache", "cranelift-x86", "cranelift-arm64"] }
+wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288" }
 wasmprinter = "=0.261.0"
 
 [features]
@@ -121,7 +121,15 @@ wasmprinter = "=0.261.0"
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
 compiler-timing = ["wasmtime/cranelift-timing"]
-default = ["jemalloc", "http", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations"]
+default = ["jemalloc", "http", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations", "cranelift-x86", "cranelift-arm64"]
+# Wasmtime always includes its host backend. Release CLIs can also target
+# every supported destination. Embedders may choose other backends individually.
+cranelift-x86 = ["wasmtime/cranelift-x86"]
+cranelift-arm64 = ["wasmtime/cranelift-arm64"]
+cranelift-riscv64 = ["wasmtime/cranelift-riscv64"]
+cranelift-s390x = ["wasmtime/cranelift-s390x"]
+pulley = ["wasmtime/pulley"]
+all-arch = ["wasmtime/all-arch"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
 # Two-stage single-file packaging; build.rs invokes OFFSCRIPT_PRECOMPILE_BIN.
 # (`dep:zstd` activates the optional build dependency; the library always has zstd.)

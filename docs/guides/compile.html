@@ -9,7 +9,7 @@ console.log(greet("Offscript"));</code></pre>
 <p>Type checking runs before compilation, and local imports and packages from <code>node_modules</code> are compiled together into the binary. Pass <code>--embed-source</code> if your code reads function text with <code>Function.prototype.toString</code>.</p>
 
 <h2>Distribute the executable</h2>
-<p>The build prints the size of the file you can ship. Programs using Node.js APIs or Wasm libraries can include extra runtime code. Check that the destination supports the <a href="../targets/">target CPU</a>. Keep the default <code>baseline</code> when distributing to machines with different CPU features.</p>
+<p>The build prints the size of the file you can ship. Offscript chooses a runtime from the files installed with the CLI. Even with <code>--node</code>, a program that uses no Node.js APIs can be as small as a plain script. Check that the destination supports the <a href="../targets/">target CPU</a>. Keep the default <code>baseline</code> when distributing to machines with different CPU features.</p>
 
 <h2>Compile with Node.js APIs</h2>
 <p>Add <code>--node</code> to bundle the experimental <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md">Node.js compatibility layer</a> into a script executable. Arguments passed to the binary appear in <code>process.argv</code> starting at index 2.</p>

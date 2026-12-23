@@ -313,6 +313,9 @@ runtimes on first use. See [release packaging](docs/releasing.md).
 | `web-crypto` | yes | Pure-Rust Web Crypto (`crypto.subtle`) host services |
 | `web-compression` | yes | Pure-Rust `CompressionStream` / `DecompressionStream` (gzip, deflate, deflate-raw, brotli) |
 | `node-sqlite` | yes | `node:sqlite` over an in-process VFS |
+| `cranelift-x86`, `cranelift-arm64` | yes | Compile for all three release platforms. The host backend is always included. |
+| `cranelift-riscv64`, `cranelift-s390x`, `pulley` | no | Enable extra Wasmtime backends for embedding. CLI targets are unchanged. |
+| `all-arch` | no | Enable all Wasmtime backends |
 | `intl-all-locales` | no | Full locale `Intl` data instead of the default set |
 | `intl-segmenter-dictionaries` | no | `Intl.Segmenter` word dictionaries and LSTM models (~4 MB) |
 

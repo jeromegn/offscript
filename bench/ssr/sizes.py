@@ -21,6 +21,14 @@ console.log(greet("Offscript"));
 '''
 
 
+# The --node example in the standalone compilation guide.
+NODE_CLI = '''import { basename } from "node:path";
+
+const target: string = process.argv[2] ?? "index.ts";
+console.log(basename(target));
+'''
+
+
 def verify_server(binary, env, catalog):
     with subprocess.Popen([binary, '--listen', '127.0.0.1:0', '--workers', '1'],
                           env=env, stderr=subprocess.PIPE, text=True) as server:
@@ -45,7 +53,9 @@ def measure(cli, directory, key, source):
     binary = directory / key
     env = dict(os.environ, OFFSCRIPT_CACHE_DIR=str(directory / 'cache'))
     cmd = [cli, 'compile']
-    if key != 'hello':
+    if key == 'node':
+        cmd += ['--node']
+    elif key != 'hello':
         cmd += ['--runtime', 'http']
     subprocess.run([*cmd, source, '-o', binary], env=env, check=True)
     sections = subprocess.check_output(['readelf', '-SW', binary])
@@ -54,6 +64,9 @@ def measure(cli, directory, key, source):
     if key == 'hello':
         if subprocess.check_output([binary], env=env, timeout=30) != b'Hello, Offscript!\n':
             raise ValueError('unexpected quickstart output')
+    elif key == 'node':
+        if subprocess.check_output([binary, 'docs/guide.md'], env=env, timeout=30) != b'guide.md\n':
+            raise ValueError('unexpected Node.js CLI output')
     else:
         verify_server(binary, env, catalog=key == 'catalog')
     return binary.stat().st_size
@@ -73,7 +86,9 @@ def main():
         directory = Path(temp)
         hello = directory / 'app.ts'
         hello.write_text(HELLO)
-        inputs = {'hello': hello, 'http': serve.TCP['APP'], 'catalog': serve.APP}
+        tool = directory / 'cli.ts'
+        tool.write_text(NODE_CLI)
+        inputs = {'hello': hello, 'http': serve.TCP['APP'], 'catalog': serve.APP, 'node': tool}
         sizes = {key: measure(cli, directory, key, source) for key, source in inputs.items()}
     print(json.dumps(dict(cli=subprocess.check_output([cli, '--version'], text=True).strip(),
                           cli_sha256=digest, executable_bytes=sizes), indent=2))

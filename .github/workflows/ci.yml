@@ -89,13 +89,14 @@ jobs:
           rustup default 1.100.0
           rustc -vV
       - uses: Swatinem/rust-cache@v2
-      # The standalone hosts are a separate workspace. Check both feature
+      # The standalone hosts are a separate workspace. Check all feature
       # sets here so a shared-source change cannot break only the release.
-      - name: Check compact script and HTTP runners
+      - name: Check standalone script, HTTP and Node.js runtimes
         shell: bash
         run: |
           cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target
           cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target --features http
+          cargo check --locked --manifest-path crates/runner/Cargo.toml --target-dir target --features node
       # The remaining steps share the CLI's default feature graph.
       - name: cargo check (bins, tests)
         shell: bash

@@ -87,9 +87,11 @@ python3 bench/report.py target/sizes.json
 
 [The script](sizes.py) builds the homepage TypeScript greeting, the
 [framework-free handler](../../examples/http/app.js) and the
-[Hono and Preact catalog](app.mjs). It runs `offscript compile` with
-`--runtime http` for the servers. It checks the ELF symbol table, the
-greeting and the exact HTTP responses from both servers.
+[Hono and Preact catalog](app.mjs). It also builds the
+[command-line tool](../../docs/guides/compile.html) that reads an argument
+and prints its filename with `node:path`. It runs `offscript compile`
+with `--runtime http` for the servers and `--node` for the tool. It checks
+the ELF symbol table, both scripts’ output and both servers’ HTTP responses.
 
 The [recording](../results/2026-12-22/sizes.json) stores the length of each
 executable in bytes, including the runtime and the application. Divide by

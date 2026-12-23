@@ -29,7 +29,7 @@ work=$(mktemp -d "$dist/.package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/$name"
 install -m 0755 "$binary" "$work/$name/offscript"
-for runner in offscript-runner-script offscript-runner-http; do
+for runner in offscript-runner-script offscript-runner-http offscript-runner-node; do
     install -m 0644 "target/release/$runner" "$work/$name/$runner"
 done
 cp README.md LICENSE-MIT LICENSE-APACHE LICENSE-musl NOTICE "$work/$name/"

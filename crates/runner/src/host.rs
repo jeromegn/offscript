@@ -3,6 +3,12 @@
 use std::sync::{Arc, OnceLock};
 use wasmtime::{Engine, Instance, Linker, Module, Result, Store, bail, ensure, error::Context};
 
+#[cfg(feature = "node")]
+#[path = "host/node.rs"]
+pub(crate) mod embedding;
+#[cfg(feature = "node")]
+#[path = "../../../src/host/fetch.rs"]
+mod fetch;
 #[cfg(feature = "intl")]
 #[path = "../../../src/intl/host.rs"]
 mod intl;
@@ -26,12 +32,14 @@ pub(crate) use weak::{Sentinel, WeakDeaths};
 /// Minimal interface used by the generic imports shared with the embedder.
 /// The runner has one store type and needs no compiler, module loader or
 /// dynamic realm state.
+pub(crate) trait Runtime: Send + 'static {
+    fn offscript(&self) -> &Host;
+    fn offscript_mut(&mut self) -> &mut Host;
+    fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
+}
+#[cfg(not(feature = "node"))]
 pub(crate) mod embedding {
-    pub(crate) trait Host: Send + 'static {
-        fn offscript(&self) -> &super::Host;
-        fn offscript_mut(&mut self) -> &mut super::Host;
-        fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
-    }
+    pub(crate) use super::Runtime as Host;
 }
 
 pub(crate) struct Host {
@@ -45,6 +53,16 @@ pub(crate) struct Host {
     zones: Option<Box<temporal::Zones>>,
     stacks: stack_traces::Frames,
     timers: timers::Timers,
+    #[cfg(feature = "node")]
+    node: Option<Box<crate::node_compat::NodeState>>,
+    #[cfg(feature = "node")]
+    argv: Vec<String>,
+    #[cfg(feature = "node")]
+    http: Option<Arc<embedding::os::HttpFetch>>,
+    #[cfg(feature = "node")]
+    pending: Option<Box<crate::host_fetch::Pending>>,
+    #[cfg(feature = "node")]
+    pub(crate) compression: Option<Arc<crate::web_compression::Quota>>,
 }
 
 impl Host {
@@ -57,7 +75,7 @@ impl Host {
     }
 }
 
-impl embedding::Host for Host {
+impl Runtime for Host {
     fn offscript(&self) -> &Host {
         self
     }
@@ -80,6 +98,12 @@ fn linker(engine: &Engine) -> Result<Linker<Host>> {
     temporal::link_host(&mut linker)?;
     #[cfg(feature = "intl")]
     intl::link_host(&mut linker)?;
+    #[cfg(feature = "node")]
+    {
+        crate::node_compat::link(&mut linker)?;
+        crate::web_compression::link(&mut linker)?;
+        crate::host_fetch::link(&mut linker)?;
+    }
     stack_traces::link(&mut linker)?;
     crate::script_sources::link(&mut linker)?;
     wasi::link(&mut linker, || true)?;
@@ -108,6 +132,16 @@ fn instantiate(
             zones: None,
             stacks: Default::default(),
             timers: Default::default(),
+            #[cfg(feature = "node")]
+            node: None,
+            #[cfg(feature = "node")]
+            argv: Vec::new(),
+            #[cfg(feature = "node")]
+            http: None,
+            #[cfg(feature = "node")]
+            pending: None,
+            #[cfg(feature = "node")]
+            compression: None,
         },
     );
     // Keep the same generational heap policy as the CLI.
@@ -141,16 +175,24 @@ pub(crate) fn initialize_with_deadline(
     Ok((store, instance))
 }
 
-pub(crate) fn run_script(module: &Module) -> anyhow::Result<()> {
-    execute(module).map_err(|error| anyhow::anyhow!("{error:#}"))
+pub(crate) fn run_script(module: &Module, program: String) -> anyhow::Result<()> {
+    execute(module, program).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
-fn execute(module: &Module) -> Result<()> {
+fn execute(module: &Module, program: String) -> Result<()> {
     ensure!(
         module.get_export("offscript.http.dispatch").is_none(),
         "HTTP programs must be run with `offscript serve`"
     );
     let (mut store, instance) = instantiate(module.engine(), module, true, 0)?;
+    #[cfg(feature = "node")]
+    {
+        store.data_mut().argv = crate::standalone::script_argv(program);
+        crate::web_crypto::enable(&mut store, instance)
+            .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    }
+    #[cfg(not(feature = "node"))]
+    drop(program);
     crate::load_timings::mark("instantiate");
     // As in the standalone CLI, a script runs its promise checkpoint
     // without the per-turn budget used by long-lived applications.
@@ -165,8 +207,13 @@ fn execute(module: &Module) -> Result<()> {
     }
     let result = instance
         .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?
-        .call(&mut store, ())
-        .context("guest execution");
+        .call(&mut store, ());
+    #[cfg(feature = "node")]
+    let result = result.and_then(|code| {
+        fetch::drive_host_fetches(&mut store, &instance)?;
+        Ok(code)
+    });
+    let result = result.context("guest execution");
     crate::load_timings::mark("top level");
     if !store.data().stdout.is_empty() {
         let text = String::from_utf8_lossy(&store.data().stdout);

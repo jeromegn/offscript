@@ -540,7 +540,7 @@ fn download_runner(triple: &str, directory: &Path) -> Result<PathBuf> {
 // Publish the CLI last. Older archives only contain the CLI, and a stale
 // runtime file cannot match a different build's pinned fingerprint.
 fn install_runner_files(source: &Path, directory: &Path) -> Result<PathBuf> {
-    for file in ["offscript-runner-script", "offscript-runner-http"] {
+    for file in ["offscript-runner-script", "offscript-runner-http", "offscript-runner-node"] {
         let path = source.join(file);
         if path.is_file() {
             std::fs::rename(&path, directory.join(file))?;
@@ -664,7 +664,7 @@ pub fn write_executable_with_imports(output: &Path, runner: Vec<u8>, program: &P
 /// Write a verified runtime that only loads precompiled images. Retain
 /// script names and requested source text even when omitting portable code.
 pub fn write_native_executable(output: &Path, runner: Vec<u8>, program: &Program<'_>, imports: &NativeImports) -> Result<Written> {
-    ensure!(!program.cwasm.is_empty() && !program.node_compat && imports.payload.is_empty(), "expected a standalone native image");
+    ensure!(!program.cwasm.is_empty() && imports.payload.is_empty(), "expected a standalone native image");
     write_bundle(output, runner, program, cfg!(target_os = "macos"), imports, false)
 }
 
@@ -893,6 +893,21 @@ enum Part {
     Imports,
 }
 
+/// Keep argv identical for all standalone scripts, including programs
+/// copied or renamed after compilation.
+#[cfg(any(not(offscript_compact), feature = "node"))]
+pub(crate) fn script_argv(program: String) -> Vec<String> {
+    fn text(value: std::ffi::OsString) -> String {
+        value.into_string().unwrap_or_else(|value| value.to_string_lossy().into_owned())
+    }
+    let args = std::env::args_os().skip(1);
+    let mut argv = Vec::with_capacity(args.len() + 2);
+    argv.push(std::env::current_exe().map_or_else(|_| program.clone(), |path| text(path.into_os_string())));
+    argv.push(program);
+    argv.extend(args.map(text));
+    argv
+}
+
 impl Bundle {
     fn new(file: File, meta: &[u8], trailer: &Trailer) -> Result<Self> {
         let metadata: Metadata = serde_json::from_slice(meta).context("standalone metadata")?;
@@ -1045,7 +1060,7 @@ impl Bundle {
     /// Run the bundled program with this process's arguments.
     pub fn run(self) -> Result<()> {
         #[cfg(offscript_compact)]
-        ensure!(!self.metadata.node_compat && self.metadata.imports.is_none(),
+        ensure!(self.metadata.node_compat == cfg!(feature = "node") && self.metadata.imports.is_none(),
             "runtime does not support this application. Rebuild it with offscript compile");
         match self.metadata.runtime {
             Runtime::Script => self.run_script(),
@@ -1061,23 +1076,21 @@ impl Bundle {
     }
 
     #[cfg(offscript_compact)]
-    fn run_script(self) -> Result<()> {
+    fn run_script(mut self) -> Result<()> {
         crate::intl_use_system_locale();
         self.load_sections()?;
         let module = self.require_native(&crate::engine(false, 16 << 20)?)?;
         crate::load_timings::mark("program native");
+        let program_name = std::mem::take(&mut self.metadata.program_name);
         drop(self);
-        crate::host::run_script(&module)
+        crate::host::run_script(&module, program_name)
     }
 
     #[cfg(not(offscript_compact))]
-    fn run_script(self) -> Result<()> {
+    fn run_script(mut self) -> Result<()> {
         crate::intl_use_system_locale();
         self.load_sections()?;
-        let program = self.metadata.program_name.clone();
-        let exe = std::env::current_exe().map_or_else(|_| program.clone(), |path| path.to_string_lossy().into_owned());
-        let mut argv = vec![exe, program];
-        argv.extend(std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()));
+        let node_compat = self.metadata.node_compat;
         let options = crate::RunOptions {
             initial_heap_bytes: Some(crate::precompiled::CLI_INITIAL_HEAP),
             fuel: None,
@@ -1085,19 +1098,22 @@ impl Bundle {
             // As `run`: no limit on a script's single checkpoint.
             microtask_budget: Some(0),
             max_call_depth: None,
-            argv: Some(argv),
+            argv: node_compat.then(|| script_argv(std::mem::take(&mut self.metadata.program_name))),
         };
         let engine = Engine::new(&runtime_config(Runtime::Script)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         crate::load_timings::mark("engine");
-        if let Some(module) = self.native_module(&engine) {
-            let _imports = self.install_imports(&engine)?;
-            crate::load_timings::mark("program native");
-            crate::host::run_precompiled_module(&engine, &module, options)?;
-            return Ok(());
-        }
-        drop(engine);
-        let wasm = self.decode(Part::Wasm)?;
-        crate::run_program(&wasm, options)?;
+        let (module, _imports) = if let Some(module) = self.native_module(&engine) {
+            (module, self.install_imports(&engine)?)
+        } else {
+            let wasm = self.decode(Part::Wasm)?;
+            let module = crate::units::cached_module_for(&engine, &wasm, None)
+                .context("Wasmtime validation/compilation")?;
+            (module, Vec::new())
+        };
+        drop(self);
+        crate::load_timings::mark("program native");
+        crate::host::run_module(&engine, &module, options, Some(node_compat))
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         Ok(())
     }
 
@@ -1709,11 +1725,11 @@ mod tests {
         let dir = Scratch::new("target-cache");
         let source = dir.0.join("unpacked");
         std::fs::create_dir(&source).unwrap();
-        for file in ["offscript", "offscript-runner-script", "offscript-runner-http"] {
+        for file in ["offscript", "offscript-runner-script", "offscript-runner-http", "offscript-runner-node"] {
             std::fs::write(source.join(file), file).unwrap();
         }
         let cli = install_runner_files(&source, &dir.0).unwrap();
-        for file in ["offscript", "offscript-runner-script", "offscript-runner-http"] {
+        for file in ["offscript", "offscript-runner-script", "offscript-runner-http", "offscript-runner-node"] {
             assert_eq!(std::fs::read_to_string(dir.0.join(file)).unwrap(), file);
         }
         // An older archive has no companion files.

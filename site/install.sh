@@ -133,19 +133,23 @@ install_offscript() {
     [ -n "$expected" ] && [ "$expected" = "${actual%% *}" ] \
         || fail "checksum mismatch for $name.tar.gz. Download the archive and matching .sha256 file again."
 
-    # Older releases contain only the CLI. Stage the complete set on the
+    # Older releases contain the CLI alone or with two runtimes. Stage the set on the
     # destination filesystem and check every file before replacing any of it.
     mkdir -p "$install_dir" || fail "cannot create $install_dir. Choose a writable OFFSCRIPT_INSTALL_DIR."
     staged=$(mktemp -d "$install_dir/.offscript.XXXXXXXX") || fail "cannot write to $install_dir"
     tar -tzf "$archive" > "$staged/members" || fail "cannot list $archive"
     set -- "$name/offscript"
-    for runner in offscript-runner-script offscript-runner-http; do
+    for runner in offscript-runner-script offscript-runner-http offscript-runner-node; do
         if grep -Fxq "$name/$runner" "$staged/members"; then
             [ ! -d "$install_dir/$runner" ] || fail "$install_dir/$runner is a directory"
             set -- "$@" "$name/$runner"
         fi
     done
-    [ "$#" -ne 2 ] || fail "incomplete runtime files in $archive"
+    case "$#" in
+        1|4) ;;
+        3) [ "$3" = "$name/offscript-runner-http" ] || fail "incomplete runtime files in $archive" ;;
+        *) fail "incomplete runtime files in $archive" ;;
+    esac
     # -o keeps the installing user's ownership even when installing as root.
     tar -xozf "$archive" -C "$staged" "$@" || fail "cannot extract $name"
     for member do

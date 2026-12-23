@@ -6,7 +6,7 @@
 #   2. The final CLI, whose build.rs pins the runtime files and runs the
 #      bootstrap's `precompile` command to embed the native runtime artifacts.
 #
-# The CLI works alone. Keep offscript-runner-{script,http} beside it for
+# The CLI works alone. Keep offscript-runner-{script,http,node} beside it for
 # smaller executables. Usage: scripts/build-release.sh
 #
 # On x86-64 and ARM64 Linux, install the matching Rust musl target and
@@ -148,6 +148,7 @@ build_runner() {
 mkdir -p "$root/target/release"
 build_runner script
 build_runner http --features http
+build_runner node --features node
 export OFFSCRIPT_COMPACT_RUNNER_DIR="$root/target/release"
 export OFFSCRIPT_PRECOMPILE_BIN="$bootstrap"
 export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli,http}"

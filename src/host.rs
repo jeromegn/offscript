@@ -277,23 +277,10 @@ impl Host {
     }
 }
 
-/// Deliver a `cli_io` run's outbound fetches as they complete, each followed
-/// by the guest's microtask checkpoint, until none is in flight.
 #[cfg(feature = "http")]
-fn drive_host_fetches(store: &mut Store<Host>, runtime: &Instance) -> Result<()> {
-    while let Some(http) = store.data().http.clone() {
-        if http.wait_and_drain(&mut *store, None).map_err(|e| wasmtime::format_err!("{e:#}"))? == 0 {
-            break;
-        }
-        if let Some(drain) = runtime
-            .get_cached_func(&mut *store, export_key!("offscript.promise_drain"))
-            .or_else(|| runtime.get_cached_func(&mut *store, export_key!("func/fs_promise_drain")))
-        {
-            drain.call(&mut *store, &[], &mut [])?;
-        }
-    }
-    Ok(())
-}
+mod fetch;
+#[cfg(feature = "http")]
+use fetch::drive_host_fetches;
 
 pub(crate) fn bounded_file_read(path: impl AsRef<std::path::Path>, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
@@ -422,7 +409,7 @@ fn run_native_program_with_link(source: &str, linked: Option<bool>, options: Run
         let (module, runtime) = crate::units::native_program_module(&engine, source, linked)
             .map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::load_timings::mark("program native");
-        run_module_preloaded(&engine, &module, options, None, runtime, false, None, None, None)
+        run_module_preloaded(&engine, &module, options, None, runtime, false, None, None, None, None)
     })().map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
@@ -434,13 +421,25 @@ pub fn run_program_for(
     sources: Option<(&[&str], crate::JavascriptOptions)>,
     options: RunOptions,
 ) -> anyhow::Result<String> {
+    run_cli_program(wasm, sources, options, None)
+}
+
+/// The CLI knows whether the source opted into Node I/O even when whole
+/// linking has removed the Node imports and there is no source cache key.
+#[doc(hidden)]
+pub fn run_cli_program(
+    wasm: &[u8],
+    sources: Option<(&[&str], crate::JavascriptOptions)>,
+    options: RunOptions,
+    node_compat: Option<bool>,
+) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let engine = run_engine(&options)?;
         let module = crate::units::cached_module_for(&engine, wasm, sources)
             .map_err(|error| wasmtime::format_err!("{error:#}"))
             .context("Wasmtime validation/compilation")?;
         crate::load_timings::mark("program native");
-        run_module(&engine, &module, options)
+        run_module(&engine, &module, options, node_compat)
     })()
     .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
@@ -459,7 +458,7 @@ pub fn run_cached_program(
             return Ok(None);
         };
         crate::load_timings::mark("program native");
-        run_module(&engine, &module, options).map(Some)
+        run_module(&engine, &module, options, Some(js.node_compat)).map(Some)
     })()
     .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
@@ -585,7 +584,7 @@ fn run_lazy_source_with_identity(
                 crate::units::tier0_program_script_fresh(&engine, &text, js, lazy).map_err(|error| wasmtime::format_err!("{error:#}"))
             };
             let output = run_module_preloaded(&engine, &shell, options, Some((unit, module)), None, true,
-                release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20), Some(&recompile), None);
+                release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20), Some(&recompile), None, None);
             if output.is_ok() { crate::units::store_tier0_bodies(); }
             return output;
         }
@@ -778,8 +777,8 @@ fn guest_print(store: &mut Store<Host>, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
-    run_module_with_script(engine, module, options, None, false, None)
+pub(crate) fn run_module(engine: &Engine, module: &Module, options: RunOptions, node_compat: Option<bool>) -> Result<String> {
+    run_module_preloaded(engine, module, options, None, None, false, None, None, None, node_compat)
 }
 
 /// Run a script program whose native code is already loaded (for instance a
@@ -788,7 +787,7 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
 /// must be configured as `options` would configure it (`runtime_config`
 /// with `initial_heap_bytes` and fuel) or the module would not have loaded.
 pub fn run_precompiled_module(engine: &Engine, module: &Module, options: RunOptions) -> anyhow::Result<String> {
-    run_module(engine, module, options).map_err(|e| anyhow::anyhow!("{e:#}"))
+    run_module(engine, module, options, None).map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
 fn run_module_with_script(
@@ -797,7 +796,7 @@ fn run_module_with_script(
     tiered: bool,
     reclaim: Option<fn() -> bool>,
 ) -> Result<String> {
-    run_module_preloaded(engine, module, options, script, None, tiered, reclaim, None, None)
+    run_module_preloaded(engine, module, options, script, None, tiered, reclaim, None, None, None)
 }
 
 /// Run a linked ES-module loader entry under the requested function policy.
@@ -810,7 +809,7 @@ pub fn run_module_graph(wasm: &[u8], options: RunOptions, lazy: crate::lazy::Laz
         crate::load_timings::mark("program native");
         let module_lazy = crate::dynamic::tiered_modules().then(|| std::sync::Arc::new(lazy));
         let tiered = module_lazy.as_ref().is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0));
-        run_module_preloaded(&engine, &module, options, None, None, tiered, None, None, module_lazy)
+        run_module_preloaded(&engine, &module, options, None, None, tiered, None, None, module_lazy, None)
     })().map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
@@ -912,6 +911,7 @@ fn run_module_preloaded(
     reclaim: Option<fn() -> bool>,
     recompile: Option<&dyn Fn(&crate::embedding::LazyScriptUnit) -> Result<(crate::embedding::LazyScriptUnit, Module)>>,
     module_lazy: Option<std::sync::Arc<crate::lazy::LazyOptions>>,
+    node_compat: Option<bool>,
 ) -> Result<String> {
     // This standalone preparation batch is complete. Keep worker scratch
     // between consecutive compiles, but release it before execution allocates.
@@ -959,9 +959,12 @@ fn run_module_preloaded(
             .filter(|&n| n >= 1)
             .unwrap_or(1);
         let linker = linker(&engine)?;
-        // The CLI host gives an opt-in Node.js runtime (one that imports
-        // offscript:node) the process's environment and working directory.
-        let node = runtime_module.as_ref().unwrap_or(&module).imports().any(|import| import.module() == "offscript:node");
+        // A fetch-only program can lose every offscript:node import. Use
+        // the explicit opt-in for I/O, preserving import-based detection
+        // for artifacts without metadata. Only Node bindings need process data.
+        let imports_node = runtime_module.as_ref().unwrap_or(&module).imports().any(|import| import.module() == "offscript:node");
+        let cli_io = node_compat.unwrap_or(imports_node);
+        let node = cli_io && imports_node;
         let node_env: Option<Vec<(String, String)>> = node.then(|| {
             std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect()
         });
@@ -977,7 +980,7 @@ fn run_module_preloaded(
                     node_env: node_env.clone(),
                     node_cwd: node_cwd.clone(),
                     node_argv: node_argv.clone(),
-                    cli_io: node,
+                    cli_io,
                     ..Host::default()
                 },
             );

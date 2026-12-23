@@ -19,15 +19,23 @@ test = false
 test262-cache = []
 intl = ["dep:offscript-intl-host"]
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
+outbound = ["dep:tokio", "dep:reqwest", "dep:openssl-probe", "dep:rustls", "dep:webpki-roots"]
+web-crypto = ["dep:offscript-crypto-host"]
+web-compression = ["dep:flate2", "dep:brotli"]
+node-sqlite = ["dep:libsqlite3-sys"]
+node = ["intl", "dep:bytes", "outbound", "web-crypto", "web-compression", "node-sqlite"]
 http = [
-    "intl", "jemalloc", "dep:bytes", "dep:hyper", "dep:tokio", "dep:http-body-util",
-    "dep:hyper-util", "dep:reqwest", "dep:openssl-probe", "dep:rustls",
-    "dep:webpki-roots",
+    "intl", "jemalloc", "outbound", "dep:bytes", "dep:hyper", "dep:http-body-util",
+    "dep:hyper-util",
 ]
 
 [dependencies]
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "abf85de3e5ec734c68bf5e2d367016f283679fbb", default-features = false, features = ["std", "runtime", "gc-copying", "threads", "stack-switching", "call-hook"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "8006f632d1590e602b849b2fda408e9ff04d1288", default-features = false, features = ["std", "runtime", "gc-copying", "threads", "stack-switching", "call-hook"] }
 offscript-intl-host = { path = "../intl-host", features = ["compressed-data"], optional = true }
+offscript-crypto-host = { path = "../crypto-host", optional = true }
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"], optional = true }
+brotli = { version = "9.1.1", default-features = false, features = ["std"], optional = true }
+libsqlite3-sys = { version = "0.39.1", optional = true, features = ["bundled", "column_metadata"] }
 anyhow = "1"
 bytes = { version = "1", optional = true }
 jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }

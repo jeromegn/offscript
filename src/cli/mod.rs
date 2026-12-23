@@ -656,19 +656,17 @@ impl Options {
             }
             return offscript::units::compile_script_with_hints(javascript, self.js_options(), &hints);
         }
+        let mut options = offscript::JavascriptOptions {
+            regexp_engine: self.regexp_engine.unwrap_or_default(),
+            normalizer: self.normalizer.unwrap_or_default(),
+            web_linking: self.web_linking.unwrap_or_default(),
+            ..self.js_options()
+        };
         if let Some(imports) = imports {
             imports.check_compact_script(javascript);
+            imports.configure_compact_script(&mut options);
         }
-        offscript::compile_javascript_with_hints(
-            javascript,
-            offscript::JavascriptOptions {
-                regexp_engine: self.regexp_engine.unwrap_or_default(),
-                normalizer: self.normalizer.unwrap_or_default(),
-                web_linking: self.web_linking.unwrap_or_default(),
-                ..self.js_options()
-            },
-            &hints,
-        )
+        offscript::compile_javascript_with_hints(javascript, options, &hints)
     }
     fn is_module(&self) -> bool {
         self.module
@@ -942,10 +940,11 @@ fn execute(command: &str, options: &Options) -> Result<()> {
             offscript::load_timings::mark("offscript");
             let keyed = source.as_deref().filter(|_| options.plain_script.get());
             let keyed_sources = keyed.map(|source| [source]);
-            offscript::run_program_for(
+            offscript::run_cli_program(
                 &wasm,
                 keyed_sources.as_ref().map(|sources| (&sources[..], options.js_options())),
                 run_options(),
+                (!options.is_wasm() || options.node_compat).then_some(options.node_compat),
             )?;
             Ok(())
         }
@@ -1021,7 +1020,7 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8], impor
     // The native TypeScript subset cannot access dynamic JavaScript globals.
     // Still check its final Wasm imports and exports like any other program.
     let native = if imports.compact_eligible() || options.mode == Some(Mode::Native) {
-        compact::load(options.runtime, wasm, &cli, &target, target.is_host() && options.runner.is_none())
+        compact::load(options.runtime, options.node_compat, wasm, &cli, &target, target.is_host() && options.runner.is_none())
     } else {
         None
     };
@@ -1030,15 +1029,15 @@ fn standalone(options: &Options, input: &Path, output: &Path, wasm: &[u8], impor
         runtime,
         target_triple: target.triple(),
         program_name: &program_name,
-        node_compat: options.node_compat,
+        node_compat: native.as_ref().map_or(options.node_compat, |host| host.node_compat),
         embed_source: options.embed_source,
         wasm,
         cwasm: &cwasm,
     };
     let written = offscript::timings::time("write executable", || {
         if let Some(runner) = native {
-            standalone::validate_runner(&target, &cli, &runner)?;
-            standalone::write_native_executable(output, runner, &program, &images)
+            standalone::validate_runner(&target, &cli, &runner.bytes)?;
+            standalone::write_native_executable(output, runner.bytes, &program, &images)
         } else {
             let runner = standalone::runner_bytes(&target, Some(&cli))?;
             standalone::write_executable_with_imports(output, runner, &program, &images)

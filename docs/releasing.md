@@ -33,7 +33,8 @@ On Apple Silicon, install the Xcode command line tools and use
 The release script builds `crates/runner` in separate Cargo invocations so the
 CLI's compiler dependencies stay out of the runners. On Linux, `objcopy`
 compresses debug information before the CLI records each runner's digest.
-Keep `offscript-runner-script` and `offscript-runner-http` beside
+Keep `offscript-runner-script`, `offscript-runner-http` and
+`offscript-runner-node` beside
 `target/release/offscript` when packaging. The CLI also works on its own, though
 standalone builds can be larger without these files.
 
@@ -67,7 +68,7 @@ keep all three files together and run this from the repository root.
 
 ## Install an archive offline
 
-The package includes the CLI, both runtime files, README, licenses and notice. Keep the matching
+The package includes the CLI, all three runtime files, README, licenses and notice. Keep the matching
 `install.sh` and `.sha256` file beside it. To install from this directory
 without a network connection, pass the archive to the installer.
 
