@@ -6964,6 +6964,14 @@ pub fn compile_script_with_hints(source: &str, options: crate::JavascriptOptions
     })
 }
 
+// Keep the user's directive prologue and type-hint offsets intact. A
+// restricted host cannot compile deferred functions during execution.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn compile_sandbox_script(source: &str, bridge: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {
+    let runtime = runtime_metadata(Variant::Script, Default::default())?;
+    compile_unit(&runtime, &[source, bridge], |_, _| {}, false, None, false, Some(hints))
+}
+
 pub(crate) fn compile_script_in_runtime(runtime: &Runtime, source: &str, hints: &crate::TypeHints) -> Result<crate::Artifact> {
     crate::timings::time("compile unit", || {
         if hints.is_empty() { return runtime.compile(&[source, "__fsDrain();"], |_, _| {}); }

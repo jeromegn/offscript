@@ -1086,6 +1086,22 @@ fn host<T: Host>(mut caller: Caller<'_, T>, op: i32, handle: Option<Rooted<AnyRe
     })())
 }
 
+/// Expose performance.now and console timers without attaching the allocation,
+/// wait or timer queue hooks to a synchronous store.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn enable_clock_only<T: Host>(store: &mut Store<T>, instance: &Instance) -> Result<()> {
+    let global = instance.get_cached_global(&mut *store, export_key!(HOST_EXPORT)).context("clock host global")?;
+    let clock = Func::wrap(&mut *store,
+        |caller: Caller<'_, T>, op: i32, handle: Option<Rooted<AnyRef>>, a: i64, b: i64, c: f64| {
+            match op {
+                HOST_CLOCK => host(caller, op, handle, a, b, c),
+                HOST_POLL => Ok(-1),
+                _ => wasmtime::bail!("shared memory and timers unavailable in synchronous sandbox"),
+            }
+        });
+    native(global.set(&mut *store, Val::FuncRef(Some(clock))))
+}
+
 /// Give an instantiated module's runtime the host's shared-memory functions.
 /// Modules without the globals (older output) are left alone; nothing is
 /// allocated until a program creates a SharedArrayBuffer.

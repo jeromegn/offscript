@@ -12,6 +12,7 @@
 
 ## Reference
 
+- [Stateful JavaScript and TypeScript plugins in Rust](rust-sandboxes.md) (experimental source API)
 - [CLI flags](https://offscript.run/docs/cli/), [environment variables](https://offscript.run/docs/environment/) and [troubleshooting](https://offscript.run/docs/troubleshoot/)
 - [Node.js compatibility](node-compat.md), [Web APIs](web-platform.md) and [native TypeScript](native-typescript.md)
 - [Security and permissions](security.md), [HTTP runtime](http-runtime.md) and [standalone targets](standalone-targets.md)
