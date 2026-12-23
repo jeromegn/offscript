@@ -63,7 +63,7 @@ and uploads nothing. To retest a transferred Linux archive on matching hardware,
 keep all three files together and run this from the repository root.
 
 ```sh
-./scripts/test-release.sh "target/dist/offscript-v0.1.0-$(uname -m)-unknown-linux-musl.tar.gz"
+./scripts/test-release.sh "target/dist/offscript-v0.1.1-$(uname -m)-unknown-linux-musl.tar.gz"
 ```
 
 ## Install an archive offline
