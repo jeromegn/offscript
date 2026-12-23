@@ -80,3 +80,19 @@ sh ./install.sh --from ./offscript-*.tar.gz
 The wildcard assumes a single archive. If you have several, use the exact
 filename for your platform. Run `offscript --version` to check the installed
 version, target and revision.
+
+## Publish the website
+
+Submit code and documentation together in a pull request. CI checks the
+generated pages, links and playground. Merge the version bump before pushing
+the matching release tag.
+
+After a successful release, Pages checks that the latest stable release
+has all three archives, checksums and installer. It checks out the commit
+listed in the SDK instructions and pins links to that revision. The homepage
+shows the installed version while individual benchmarks keep the versions
+they measured.
+
+A manual Pages run from main republishes the latest stable site. Changes to
+the Pages workflow do the same. Ordinary pushes to main leave the live
+site unchanged. Include site corrections in a patch release.

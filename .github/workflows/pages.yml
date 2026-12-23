@@ -1,13 +1,16 @@
 name: Pages
 
 on:
+  # Release publishes with GITHUB_TOKEN. Follow the workflow's completion
+  # so Pages also works when that token doesn't trigger a release event.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  # Apply deployment changes to the current release, including the initial
+  # switch from deploying main. Ordinary site changes go through PR checks.
   push:
     branches: [main]
-    paths:
-      - 'site/**'
-      - 'docs/guides/**'
-      - 'scripts/build-docs.py'
-      - '.github/workflows/pages.yml'
+    paths: ['.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -19,14 +22,65 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-24.04
     steps:
+      - name: Resolve the release served by the installer
+        id: stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
+          tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' "$RUNNER_TEMP/release.json")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
+            archive="offscript-$tag-$target.tar.gz"
+            for asset in "$archive" "$archive.sha256" install.sh; do
+              jq -e --arg name "$asset" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0)' "$RUNNER_TEMP/release.json" >/dev/null
+            done
+          done
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          # Release records the immutable SDK pin. Refuse a moved tag.
+          jq -e --arg pin "rev = \"$sha\"" '.body | contains($pin)' "$RUNNER_TEMP/release.json" >/dev/null
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.stable.outputs.sha }}
           persist-credentials: false
-      - name: Check generated pages and local links
-        run: python3 scripts/build-docs.py --check
+      - name: Check generated pages and pin links to the published revision
+        env:
+          TAG: ${{ steps.stable.outputs.tag }}
+          REVISION: ${{ steps.stable.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/build-docs.py --check
+          python3 - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          tag = os.environ['TAG']
+          version = tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
+          if tag != 'v' + version:
+              raise SystemExit('release tag and Cargo package version disagree')
+          for page in Path('site').rglob('*.html'):
+              source = page.read_text()
+              text = source
+              if page == Path('site/index.html'):
+                  # Preserve historical versions on the individual benchmarks.
+                  text, count = re.subn(r'<span>v\d+\.\d+\.\d+</span>', f'<span>{tag}</span>', text)
+                  if count != 1:
+                      raise SystemExit('expected one homepage release label')
+              for kind in ('blob', 'tree'):
+                  base = f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/{kind}/'
+                  text = text.replace(base + 'main/', base + os.environ['REVISION'] + '/')
+              if text != source:
+                  page.write_text(text)
+          PY
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
