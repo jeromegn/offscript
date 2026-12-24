@@ -11510,13 +11510,19 @@ pub fn generate_module() -> WatModule {
         // GetIteratorFromMethod retrieves next once; callability is checked
         // only when the iteration step calls the cached value.
         fn get_iterator_next_method(iterator: anyref) -> anyref {
-            // An Array iterator without own string-keyed properties, whose
-            // prototype is this realm's %ArrayIteratorPrototype%: while the
-            // protector holds, Get(iterator, "next") reads its pinned cell.
+            // A custom @@iterator may replace next before returning a native
+            // iterator. Check the live next cell even after GetIterator.
             if ref_test!(iterator, Object) {
                 let object: Object = iterator as Object;
                 if object.size == 0 && ref_test!(object.value, ArrayIteratorRecord) && ref_test!(object.own_prototype, Object) {
-                    if !ref_test!(global_array_iterator_prototype, null) {
+                    let pinned: Nullable<ArrayIterationPins> = fs_array_iteration_pins;
+                    if !ref_test!(pinned, null) {
+                        let pins: ArrayIterationPins = pinned as ArrayIterationPins;
+                        if (object.own_prototype as Object) == pins.iterator_prototype {
+                            if fs_array_next_intact(pins) { return pins.next; }
+                        }
+                    } else if !ref_test!(global_array_iterator_prototype, null) {
+                        // Not pinned yet, or turned off.
                         if (object.own_prototype as Object) == (global_array_iterator_prototype as Object) {
                             if fs_array_iteration_intact() { return global_array_iterator_next; }
                         }
@@ -11524,6 +11530,21 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return get_property_value(iterator, data!("next"));
+        }
+
+        // Once we have an iterator, reading next no longer depends on
+        // Array.prototype[@@iterator]. Reuse just this part of the guard.
+        fn fs_array_next_intact(pins: ArrayIterationPins) -> i32 {
+            let map: PropertyMap = pins.iterator_prototype;
+            if pins.next_index >= map.size || !ref_test!(map.shape, null) { return 0; }
+            let entries: PropertyEntriesArray = map.entries;
+            let entry: Nullable<Property> = entries[pins.next_index];
+            if ref_test!(entry, null) { return 0; }
+            let cell: Property = pins.next_cell;
+            if !((entry as Property) == cell) { return 0; }
+            let next: anyref = cell.value;
+            if !ref_test!(next, Function) { return 0; }
+            return (next as Function) == pins.next;
         }
 
         // Whether GetIterator(array) is CreateArrayIterator(array, values)
@@ -11569,20 +11590,7 @@ pub fn generate_module() -> WatModule {
                             let values: anyref = pinned_cell.value;
                             if ref_test!(values, Function) {
                                 if (values as Function) == pins.values {
-                                    let map: PropertyMap = pins.iterator_prototype;
-                                    if pins.next_index < map.size && ref_test!(map.shape, null) {
-                                        let entries: PropertyEntriesArray = map.entries;
-                                        let next_entry: Nullable<Property> = entries[pins.next_index];
-                                        if !ref_test!(next_entry, null) {
-                                            let next_cell: Property = pins.next_cell;
-                                            if (next_entry as Property) == next_cell {
-                                                let next: anyref = next_cell.value;
-                                                if ref_test!(next, Function) {
-                                                    if (next as Function) == pins.next { return 1; }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    if fs_array_next_intact(pins) { return 1; }
                                 }
                             }
                         }
@@ -49512,11 +49520,12 @@ pub fn generate_module() -> WatModule {
         // %Function.prototype%[@@hasInstance], without calling anything: the
         // prototype chain is plain Functions up to %Function.prototype%, whose
         // property is non-writable and non-configurable, and none of them on
-        // the way has a symbol key. A function's string keys cannot be the
-        // symbol, so no other property is read.
+        // the way has an own @@hasInstance. Other symbol keys, such as the
+        // @@species of Map, Promise or %TypedArray%, do not matter.
         fn fs_inherits_function_has_instance(function: Function) -> i32 {
             if ref_test!(global_function_prototype, null) { return 0; }
             let intrinsic: Function = global_function_prototype as Function;
+            let hook: Symbol = symbol_has_instance as Symbol;
             let current: Function = function;
             let depth: i32 = 0;
             while depth < 64 {
@@ -49524,10 +49533,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current.home_object, ProxyRecord) { return 0; }
                 let properties: anyref = current.properties;
                 if ref_test!(properties, PropertyMap) {
-                    let cold: Nullable<Interner> = fs_map_interner(properties as PropertyMap);
-                    if !ref_test!(cold, null) {
-                        if (cold as Interner).sym_size != 0 { return 0; }
-                    }
+                    if !ref_test!(propertymap_get_sym(properties as PropertyMap, hook), null) { return 0; }
                 }
                 let next: anyref = current.own_prototype;
                 if !ref_test!(next, Function) { return 0; }

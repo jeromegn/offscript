@@ -1,0 +1,13 @@
+plain: [[1,2],[3,4],[[0,"a"]],[0,1]]
+patched in @@iterator: [[1,2],3]
+restored: [[5],0]
+patched in the body: [[1,2,3],0]
+next loop: [[1],2]
+generator: [1,2,0,3,1,4,true,3]
+getter: [[1,2],1,true]
+getter replaced: [[6],1]
+one iterator: [[],[],[1,2],[1,2],["next"]]
+@@iterator patched: [[7,8],["replaced"],[9]]
+key added: [1]
+deleted: "TypeError"
+added back: [[1],[2]]
