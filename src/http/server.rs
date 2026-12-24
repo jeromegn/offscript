@@ -77,7 +77,8 @@ pub struct ServerConfig {
     pub gc_heap_initial_bytes: Option<u64>,
     /// Override the automatic growth target (50% below 8 MiB per Store, 65%
     /// above). Generational Node workers with at least 8 MiB in old space
-    /// and 32 MiB capacity after startup switch to 40% for request handling.
+    /// and 32 MiB capacity after startup switch to 32% and a larger nursery
+    /// for request handling, or to 40% if the heap is too small for that.
     /// Includes copying reserve. This is a heuristic, not a memory limit.
     pub gc_target_percent: Option<u8>,
     /// Collect and discard unused GC pages once after this idle period. None disables it.

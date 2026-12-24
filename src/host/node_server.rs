@@ -6,6 +6,64 @@ use std::path::Path;
 use std::sync::Arc;
 use wasmtime::{Engine, Instance, Linker, Module, Store};
 
+const MIB: u32 = 1 << 20;
+
+/// Collector settings for a worker whose module graph retains a large heap.
+///
+/// A full collection stops the worker for time proportional to everything it
+/// retains, so a server wants few of them. Between two of them the nursery's
+/// survivors fill old space. The collector also compacts after 64 minor
+/// collections if any host sentinel was promoted, or after only 16 once old
+/// space has less room than four nurseries. More bytes per minor collection
+/// and room for all 64 therefore both spread full collections out.
+#[derive(Debug, PartialEq, Eq)]
+struct RetainedHeapTuning {
+    utilization_percent: u8,
+    growth_percent: u8,
+    /// `None` keeps the collector's own size (4 MiB at these capacities).
+    nursery_bytes: Option<u32>,
+}
+
+impl RetainedHeapTuning {
+    const MIN_OLD: u32 = 8 * MIB;
+    const MIN_CAPACITY: u32 = 32 * MIB;
+    const NURSERY: u32 = 6 * MIB;
+    /// Growth aims at 3.7 times the live set. The heap grows again only above
+    /// 32%, so a live set that varies by a few percent does not ratchet it.
+    const GROWTH_PERCENT: u8 = 27;
+    const UTILIZATION_PERCENT: u8 = 32;
+
+    /// Small heaps keep the ordinary policy: they collect quickly.
+    fn applies(old: u32, capacity: u32) -> bool {
+        old >= Self::MIN_OLD && capacity >= Self::MIN_CAPACITY
+    }
+
+    /// `live` is what a full collection after startup kept, in a heap of
+    /// `capacity` bytes.
+    fn new(live: u32, capacity: u32) -> Option<Self> {
+        if !Self::applies(live, capacity) {
+            return None;
+        }
+        // The larger nursery must leave the collector's four nurseries of
+        // room, and two more for survivors. Without them it would compact
+        // after 16 minor collections, sooner than with the default nursery.
+        let expected = (u64::from(live) * 100 / u64::from(Self::GROWTH_PERCENT)).max(capacity.into());
+        let room = expected - u64::from(live) - u64::from(Self::NURSERY);
+        if room < 6 * u64::from(Self::NURSERY) {
+            return Some(Self {
+                utilization_percent: super::MARK_COMPACT_TARGET_UTILIZATION_PERCENT,
+                growth_percent: super::GC_HEAP_GROWTH_TARGET_PERCENT,
+                nursery_bytes: None,
+            });
+        }
+        Some(Self {
+            utilization_percent: Self::UTILIZATION_PERCENT,
+            growth_percent: Self::GROWTH_PERCENT,
+            nursery_bytes: Some(Self::NURSERY),
+        })
+    }
+}
+
 /// The entry, runtime and linker are shared across workers. Each worker
 /// evaluates the entry once in its own Store with a private module graph.
 #[doc(hidden)]
@@ -172,22 +230,61 @@ impl NodeServerProgram {
             .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?
             .call(&mut store, ())?;
         wasmtime::ensure!(code == 0, "Node entry returned exit code {code}");
-        // Check once after loading the module graph. A large old generation
-        // beside a busy nursery leaves too little room for promotion at 65%.
-        // Wasmtime then compacts every 16 minors to reclaim host sentinels.
-        // Restore the normal generational target for these workers so it can
-        // use its longer (at most 64 minors) interval when there's headroom.
-        // An oversized initial reservation alone says nothing about retention.
+        // Check once after loading the module graph. An oversized initial
+        // reservation alone says nothing about retention, and neither does old
+        // space: a growing heap extends its nursery over most of the graph.
+        // Collect now, before any request waits for it, to size the heap from
+        // what the application really keeps.
         if gc_target_percent.is_none()
             && store.engine().get_collector() == Some(wasmtime::Collector::Generational)
         {
             let (_, _, old, capacity, _, _) = store.gc_heap_quick_stats();
-            if capacity >= 32 << 20 && old >= 8 << 20 {
-                store.set_gc_heap_target_utilization(super::MARK_COMPACT_TARGET_UTILIZATION_PERCENT)?;
+            if RetainedHeapTuning::applies(old, capacity) {
+                store.gc(None)?;
+                let (_, _, live, capacity, _, _) = store.gc_heap_quick_stats();
+                if let Some(tuning) = RetainedHeapTuning::new(live, capacity) {
+                    store.set_gc_heap_target_utilization(tuning.utilization_percent)?;
+                    store.set_gc_heap_growth_target(Some(tuning.growth_percent))?;
+                    store.set_gc_nursery_size(tuning.nursery_bytes);
+                }
             }
         }
         crate::placed_data::runtime_intact(&mut store, &runtime)
             .map_err(|e| wasmtime::format_err!("{e:#}"))?;
         Ok((store, runtime))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIB, RetainedHeapTuning};
+
+    #[test]
+    fn retained_heap_tuning_leaves_room_for_its_nursery() {
+        // Small heaps, and a large reservation that retains little.
+        assert_eq!(RetainedHeapTuning::new(3 * MIB, 16 * MIB), None);
+        assert_eq!(RetainedHeapTuning::new(3 * MIB, 256 * MIB), None);
+        assert_eq!(RetainedHeapTuning::new(12 * MIB, 16 * MIB), None);
+
+        // Too little room for a larger nursery: the ordinary policy.
+        let modest = RetainedHeapTuning::new(8 * MIB, 32 * MIB).unwrap();
+        assert_eq!(modest.nursery_bytes, None);
+        assert_eq!(modest.utilization_percent, crate::host::MARK_COMPACT_TARGET_UTILIZATION_PERCENT);
+        assert_eq!(modest.growth_percent, crate::host::GC_HEAP_GROWTH_TARGET_PERCENT);
+
+        // A Next.js server's live set and heap after startup.
+        let large = RetainedHeapTuning::new(16_970_536, 37_158_912).unwrap();
+        assert_eq!(large.nursery_bytes, Some(RetainedHeapTuning::NURSERY));
+        assert!(large.growth_percent < large.utilization_percent, "growth must not retrigger itself");
+
+        // Wherever the larger nursery applies, the heap can grow enough to
+        // keep it, and no size overflows.
+        for live in (8..=4095).map(|n| n * MIB) {
+            let tuning = RetainedHeapTuning::new(live, live.max(32 * MIB)).unwrap();
+            if let Some(nursery) = tuning.nursery_bytes {
+                let grown = u64::from(live) * 100 / u64::from(tuning.growth_percent);
+                assert!(grown - u64::from(live) >= 7 * u64::from(nursery), "{live}");
+            }
+        }
     }
 }
