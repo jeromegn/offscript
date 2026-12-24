@@ -1741,7 +1741,7 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize, native_wasm: bool) -> Result<()> {
-    lower_tables_with_feedback(module, runtime, base, None, None, native_wasm, false).map(|_| ())
+    lower_tables_with_feedback(module, runtime, base, None, None, native_wasm, false, None).map(|_| ())
 }
 
 fn cleanup_unit(
@@ -1756,7 +1756,7 @@ fn cleanup_unit(
     crate::late_cleanup::run_unit(module, chars, script, array)
 }
 
-fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>, native_wasm: bool, whole_script: bool) -> Result<crate::call_protocol::Stats> {
+fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>, native_wasm: bool, whole_script: bool, specialization: Option<crate::speculative::Batch<'_>>) -> Result<crate::call_protocol::Stats> {
     let mut stats = crate::call_protocol::Stats::default();
     if script_record::recipe_only(module) { return Ok(stats); }
     use crate::timings::time;
@@ -1766,6 +1766,9 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         time("function tables", || crate::function_tables::lower(module, Some((runtime.code_entries()?, base))))?;
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
             time("scalar call arguments", || crate::call_arguments::lower(module, Some(base), None))?;
+            if let Some(batch) = specialization {
+                time("speculative tier", || batch.lower(module));
+            }
         }
         if let Some(feedback) = feedback.filter(|_| !whole_script) {
             crate::call_feedback::external_entries(module, feedback);
@@ -4837,7 +4840,7 @@ fn compile_dynamic_unit(
     if lazy.is_none() && (request.kind == DynamicKind::Script || !script_call_sites.is_empty()) {
         let feedback = crate::call_feedback::script::bodies(text.parsed, &script_call_sites, &translator.source_table);
         let stats = lower_tables_with_feedback(&mut module, runtime, request.table_length,
-            (!feedback.is_empty()).then_some(&feedback), None, false, true)?;
+            (!feedback.is_empty()).then_some(&feedback), None, false, true, None)?;
         if stats.script_code_bytes > crate::call_feedback::script::UNIT_CODE_BUDGET {
             return Err(crate::call_feedback::script::CodeBudgetExceeded.into());
         }
@@ -5080,14 +5083,13 @@ impl Runtime {
         self.compile_lazy_for_cache(request, false).map(|compiled| compiled.unit)
     }
 
-    pub(crate) fn compile_background_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<DynamicUnit> {
-        Ok(compile_lazy_unit(self, request, false, Some(ids), false)?.unit)
-    }
-
-    /// As `compile_background_tier_up`, also recording the canonical names
-    /// whose offsets the code embeds (for `tier_up_cache`).
-    pub(crate) fn compile_background_tier_up_tracked(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
-        let compiled = compile_lazy_unit(self, request, true, Some(ids), false)?;
+    /// Compile a bound, live batch. For cached batches also record the
+    /// canonical names whose offsets the code embeds.
+    pub(crate) fn compile_background_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32],
+        track: bool, plans: &crate::speculative::Plans,
+    ) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
+        let compiled = compile_lazy_bodies(self, request, track, Some(ids), LazyPlacement::Bound,
+            (!plans.is_empty()).then_some(plans), None, None)?;
         Ok((compiled.unit, compiled.dependencies))
     }
 
@@ -5236,11 +5238,12 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     if portable && portable_check::enabled() {
         return portable_check::compile(runtime, request, track, background_ids);
     }
-    compile_lazy_bodies(runtime, request, track, background_ids, placement, None, None)
+    compile_lazy_bodies(runtime, request, track, background_ids, placement, None, None, None)
 }
 
 fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool,
     background_ids: Option<&[u32]>, placement: LazyPlacement,
+    plans: Option<&crate::speculative::Plans>,
     policy: Option<&mut crate::lookups::CallerSizePolicy<'_>>,
     inspect: Option<&mut dyn FnMut(&WatModule) -> Result<()>>,
 ) -> Result<CompiledLazyUnit> {
@@ -5523,7 +5526,8 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
             jawsm::lazy::LazyKind::Declaration | jawsm::lazy::LazyKind::Expression | jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor)))
         .map(|(_, name)| name.clone()).collect());
     let stats = time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, table_length,
-        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false, false))?;
+        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false, false,
+        plans.map(|plans| crate::speculative::Batch { plans, bodies: &bodies, namespace })))?;
     if crate::call_feedback::stats() {
         stats.log_calls("batch", program.scripts.iter().map(|script| &*script.text));
     }

@@ -85,6 +85,7 @@ mod function_tables;
 mod gc_fast_paths_tests;
 mod host;
 mod source_identity;
+mod speculative;
 pub use source_identity::{SourceDigestAlgorithm, SourceIdentity};
 #[doc(hidden)]
 pub mod cli_process_exit;

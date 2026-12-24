@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
+mod deopt;
+
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
     // Projected returns count as entries and must poll a host-owned promotion
     // queue at the same interval as calls that initialize a frame.
@@ -1342,11 +1344,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     ]);
     handlers.push("local.get $scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
     // A non-self tail call branches directly to the ordinary call handler.
+    // A resumed native frame has a null identity and always takes that path.
     handlers.push(format!(
         "global.get $global_strict_mode if
         {} ref.test (ref $Function)
         if
-          {} ref.cast (ref $Function) local.get $function ref.cast (ref $Function) ref.eq
+          {} ref.cast (ref $Function) local.get $function ref.cast (ref null $Function) ref.eq
           if
           {{tail_site}} {copy_args}
           local.get $args global.set $fs_tier0_tail_args
@@ -3086,6 +3089,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     }
     super::expressions::install(module)?;
     super::suspension::install(module)?;
+    deopt::install(module);
     Ok(())
 }
 

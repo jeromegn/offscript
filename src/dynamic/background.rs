@@ -266,6 +266,7 @@ pub struct TierUpRequest {
     ticket: TierUpTicket,
     variant: Variant,
     options: crate::JavascriptOptions,
+    plans: crate::speculative::Plans,
     request: crate::lazy::LazyRequest,
     ids: Vec<u32>,
     batches: Vec<u32>,
@@ -356,10 +357,8 @@ impl TierUpRequest {
     fn frontend(&self, runtime: &crate::units::Runtime) -> Result<(crate::units::DynamicUnit, Vec<(u32, Vec<u8>)>)> {
         if self.portable {
             runtime.compile_visit_tier_up(&self.request, &self.ids)
-        } else if self.cache.is_some() {
-            runtime.compile_background_tier_up_tracked(&self.request, &self.ids)
         } else {
-            Ok((runtime.compile_background_tier_up(&self.request, &self.ids)?, Vec::new()))
+            runtime.compile_background_tier_up(&self.request, &self.ids, self.cache.is_some(), &self.plans)
         }
     }
 
@@ -374,7 +373,7 @@ impl TierUpRequest {
         )?;
         let module = self.is_module();
         if module {
-            cache.bind_module_batch(&self.request);
+            cache.bind_module_batch(&self.request, &self.plans);
             if let Some(groups) = &self.groups {
                 groups.get_or_init(|| cache.demand_groups(self.request.program.batches()));
             }
@@ -1007,7 +1006,15 @@ fn take_requests<T: crate::embedding::Host>(
                 .find(|entry| entry.ids == ids && entry.batches == pending.batches)
                 .and_then(|entry| entry.compatible_digest(&param_feedback)))
         } else { None };
+        // Only live demand batches with bound module namespaces. No visit,
+        // partial feedback replay, prewarm or history may invent a resume PC.
+        let plans = if module && pending.origin == Origin::Demand && queue.manual.is_none()
+            && index.is_none() && state.options.optimize_call_arguments
+        {
+            crate::speculative::snapshot(data, directory, pending.base, &ids, &call_feedback, &compiled_call_targets)
+        } else { Default::default() };
         requests.push(TierUpRequest {
+            plans,
             replay_digest,
             ticket: pending.ticket,
             opened_at: pending.opened_at,
@@ -1506,6 +1513,168 @@ mod tests {
             assert_eq!(store.data().stdout, b"6\n14\n");
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn speculative_module_cache_separates_live_resume_points() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled()
+            || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0") { return; }
+        let directory = cache_directory("speculative");
+        const SOURCES: &[(&str, &str)] = &[("math.mjs", "
+            export function plus(n) { return n + 1 + 2; }
+            globalThis.plus = plus;
+        ")];
+        for (specialized, cached) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut store = super::http::tests::modules(64, SOURCES, true);
+            let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+            turn(&mut store, "plus(1); plus(2);");
+            let mut request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            assert_eq!(request.plans.len(), 1);
+            if !specialized { request.plans.clear(); }
+            let engine = store.engine().clone();
+            let compiled = crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                request.prepare_worker_cache(&engine).unwrap();
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                result
+            }).unwrap();
+            assert_eq!(compiled.cached, cached);
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+            turn(&mut store, "print(plus('x'));");
+            let exits = runtime.get_global(&mut store, "global/fs_tier0_deopts").unwrap();
+            assert_eq!(exits.get(&mut store).i32(), Some(i32::from(specialized)));
+            assert_eq!(store.data().stdout, b"x12\n");
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn speculative_module_runs_side_exit_corpus_after_install() {
+        if !crate::dynamic::tiered_modules() || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0") { return; }
+        const SOURCES: &[(&str, &str)] = &[("exits.mjs", concat!(r#"
+            function prepareSideExits(run) {
+                globalThis.runCases = run;
+                globalThis.preheat = function () {
+                    const p = {x: 1, y: 2};
+                    scaled(p, 3);
+                    primitive({sideX: 1, sideY: 2}, 3);
+                    product(p, 2);
+                    sum(p);
+                    repeated(p, 2);
+                    leftFirst(p, p);
+                    inherited({count: 1, rate: 2}, 3);
+                    proxied({a: 1, b: 2}, 3);
+                    four(p, 2, p, 3);
+                    reentrant({x: 1, next: 1}, 2);
+                    ({child: {value: 7}, read: readChild}).read(0);
+                };
+            }
+        "#, include_str!("../../tests/js/optimized-side-exits.js")))];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+        let exits = runtime.get_global(&mut store, "global/fs_tier0_deopts").unwrap();
+        turn(&mut store, "preheat(); preheat();");
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert!(requests.iter().map(|r| r.plans.len()).sum::<usize>() >= 11);
+        for request in requests {
+            let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        turn(&mut store, "runCases();");
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout),
+            include_str!("../../tests/js/optimized-side-exits.stdout"));
+        assert!(exits.get(&mut store).i32().unwrap() >= 10);
+        assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn speculative_module_guards_inlined_callee() {
+        if !crate::dynamic::tiered_modules() || !crate::call_feedback::enabled()
+            || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0") { return; }
+        const SOURCES: &[(&str, &str)] = &[("math.mjs", "
+            export function scale(x) { return x * 2; }
+            export function apply(fn, x) { return fn(x + 1) + x; }
+            globalThis.scale = scale;
+            globalThis.apply = apply;
+        ")];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+        let exits = runtime.get_global(&mut store, "global/fs_tier0_deopts").unwrap();
+        for (inline, warmup) in [
+            (false, "scale(1); scale(2);"),
+            (true, "scale(3); apply(scale, 3); apply(scale, 4);"),
+        ] {
+            turn(&mut store, warmup);
+            let mut requests = take_tier_up_requests(&mut store).unwrap();
+            assert_eq!(requests.len(), 1);
+            let request = requests.pop().unwrap();
+            if inline {
+                assert_eq!(request.plans.len(), 1, "{:?}", request.request.call_feedback);
+                assert!(request.plans.values().next().unwrap().inline.is_some());
+            } else {
+                assert!(request.plans.is_empty(), "scale is too small to specialize alone");
+            }
+            let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        turn(&mut store, "print(apply(scale, 7));");
+        assert_eq!(exits.get(&mut store).i32(), Some(0));
+        turn(&mut store, r#"
+            print(apply(x => { print("other"); return x * 3; }, 7));
+            try { apply(null, 0); } catch (e) { print(e.name); }
+            print(apply(scale, 7));
+        "#);
+        assert_eq!(exits.get(&mut store).i32(), Some(2));
+        assert_eq!(store.data().stdout, b"23\nother\n31\nTypeError\n23\n");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn speculative_module_exits_resume_and_recover() {
+        if !crate::dynamic::tiered_modules() || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0") { return; }
+        const SOURCES: &[(&str, &str)] = &[("calc.mjs", "
+            export function calc(o, factor) { return (o.x + o.y) * factor; }
+            globalThis.calc = calc;
+            globalThis.point = {x: 4, y: 5};
+        ")];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+        let exits = runtime.get_global(&mut store, "global/fs_tier0_deopts").unwrap();
+        turn(&mut store, "calc(point, 1); calc(point, 2);");
+        let mut requests = take_tier_up_requests(&mut store).unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = requests.pop().unwrap();
+        assert_eq!(request.plans.len(), 1);
+        let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+        assert!(install_tier_up(&mut store, compiled).unwrap());
+        turn(&mut store, "print(calc(point, 3));");
+        assert_eq!(exits.get(&mut store).i32(), Some(0));
+        // Exit at the final multiply with a live unboxed sum. No extra JS
+        // conversions, including on exceptions and recursive resumption.
+        turn(&mut store, r#"
+            print(calc(point, { valueOf() { print("convert"); return 2; } }));
+            try { calc(point, Symbol()); } catch (e) { print(e.name); }
+            print(calc(point, { valueOf() { return calc(point, "2"); } }));
+            print(calc(point, -1));
+        "#);
+        assert_eq!(exits.get(&mut store).i32(), Some(4));
+        turn(&mut store, r#"
+            print(calc({ get x() { print("read"); return 1; }, y: 3 }, 5));
+            try { calc(null, 4); } catch (e) { print(e.name); }
+            print(calc(point, 3));
+        "#);
+        assert_eq!(exits.get(&mut store).i32(), Some(6));
+        // A lasting change of input types should stop allocating snapshots.
+        turn(&mut store, "for (let i = 0; i < 24; i++) calc(point, '2'); print(calc(point, '2'));");
+        assert_eq!(exits.get(&mut store).i32(), Some(14));
+        assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
+        assert_eq!(store.data().stdout, b"27\nconvert\n18\nTypeError\n162\n-9\nread\n20\nTypeError\n27\n18\n");
     }
 
     #[cfg(feature = "http")]

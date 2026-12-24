@@ -105,6 +105,26 @@ python3 bench/startup/zoo.py --candidate target/test262/offscript --reference /p
 
 Related Rust probes built with `./scripts/agent-cargo.sh build --example NAME` are [bench/probes/startup_identity.rs](probes/startup_identity.rs), [bench/probes/precompile_startup.rs](probes/precompile_startup.rs), and [bench/probes/link_globals_probe.rs](probes/link_globals_probe.rs).
 
+### Speculative module promotion
+
+[Run the comparison](tier0/speculative.py) on an otherwise idle machine. The
+[local server](tier0/speculative.js) exercises numeric arithmetic, a call
+through a function argument and several field reads from the same object.
+
+```sh
+./scripts/agent-cargo.sh build --bin offscript --features http
+python3 bench/tier0/speculative.py target/test262/offscript
+```
+
+The driver starts four one-worker servers in sequence with fresh caches. It
+toggles `OFFSCRIPT_SPECULATE` off, on, on and off, and uses a low promotion
+threshold in both modes. It warms the callee first, verifies the selected
+bodies in the compiler trace and checks each sum. The JSON contains nine
+samples per route per launch and the combined medians. Each sample times
+24 loopback requests with 20,000 iterations per request. The reported time
+per iteration includes the loop and its share of HTTP overhead. Use
+production framework traffic to measure application throughput and latency.
+
 ### Tier 0 interpreter, preparation, and page-load probes
 
 `bench/tier0/` holds 26 Python measurement and analysis scripts paired with `bench/probes/tier0_*.rs`, [bench/probes/visit_tiers.rs](probes/visit_tiers.rs), [bench/probes/page_tiers.rs](probes/page_tiers.rs), [scripts/tier0-profile.py](../scripts/tier0-profile.py) (DWARF `perf` sample attribution to Tier 0 JS), and two standalone reference crates (`bench/tier0/oxc/` for raw Oxc parsing and `bench/tier0/qjs-compile/` for QuickJS-NG compile-only timing). Text files `bench/tier0/*-test262-paths.txt` list historical Test262 path filters.

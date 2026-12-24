@@ -27,6 +27,7 @@ mod class_recipes;
 mod recipes;
 mod islands;
 mod runtime;
+pub(crate) mod speculation;
 mod leaf_reads;
 pub(crate) mod profiling;
 pub(crate) mod linked;

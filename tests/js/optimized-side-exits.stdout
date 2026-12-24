@@ -1,0 +1,71 @@
+nested fields warm: 21000
+nested getter: 11 [value]
+replaced child: 13
+receiver getter: 17 [child]
+scaled warm: 31500
+reordered: 7
+wider: 7
+missing y: NaN
+dictionary: 7
+string x: "16"
+string y: 7
+string factor: 7
+null and boolean: 3
+bigints: 7n
+mixed bigint: throws TypeError
+symbol y: throws TypeError
+coercion order: 7 [y factor x]
+missing factor: NaN
+extra argument: 7
+no arguments: throws TypeError
+null receiver: throws TypeError
+number receiver: NaN
+after exits: 7
+primitive warm: 31500
+primitive getter: 36 [number]
+product warm: 27000
+zero times negative: -0
+negative zero operand: -0
+int32 overflow: 4294967294
+inexact: 4611686014132420600
+infinity times zero: NaN
+fraction: 1.5
+sum warm: 16500
+negative zeros: -0
+mixed zeros: 0
+strings: "a0"
+repeated warm: 40500
+write during coercion: 110 [factor]
+type change during coercion: "10!" [factor]
+delete during coercion: NaN [factor]
+accessor during coercion: 17 [factor get]
+repeated getter: 12 [get get]
+leftFirst warm: 40500
+left value kept: 3 [y]
+getter changes other object: 101 [y]
+inherited warm: 31500
+holder write: 13
+shadowed: 16
+other prototype: 19
+holder getter: "22/1000" [rate:1]
+throwing getter: throws stop [rate]
+holder delete: NaN
+proxied warm: 45000
+proxy: 8 [a b a]
+proxy throws first: throws no a [a]
+proxy throws second: throws no b [a b]
+coercion throws: throws no factor [a b factor]
+after throws: 8
+reassigned warm: 43500
+exit after reassignment: "12!" [y]
+arity mismatch: NaN
+four warm: 36000
+caller locals: "1,32,10" [c c]
+four order: 14 [a b c d]
+reentrant warm: 19500
+recursive exits: 27 [3 2 1 0]
+closures warm: 967500
+first closure: 102 [x]
+second closure: 203 [nested 118]
+strictness after return: throws TypeError
+strictness after throw: throws TypeError [TypeError]

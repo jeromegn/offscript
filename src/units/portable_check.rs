@@ -51,6 +51,7 @@ pub(super) fn compile(
         track,
         ids,
         LazyPlacement::Visit,
+        None,
         Some(&mut |name, small| {
             sizes.insert(name.to_owned(), small);
             small
@@ -65,6 +66,7 @@ pub(super) fn compile(
         track,
         ids,
         LazyPlacement::FixedControl,
+        None,
         Some(&mut |name, small| {
             if sizes.get(name).is_some_and(|s| *s != small) {
                 changed.set(true);
@@ -84,6 +86,7 @@ pub(super) fn compile(
             track,
             ids,
             LazyPlacement::FixedControl,
+            None,
             Some(&mut |name, small| sizes.get(name).copied().unwrap_or(small)),
             Some(&mut |module| {
                 errors = bodies.compare(module, true, false)?;

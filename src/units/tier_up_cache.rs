@@ -190,7 +190,7 @@ impl Identity {
     /// resolved capture keys and fixed lazy-ID base. Also distinguish the
     /// call-site feedback used to generate direct calls and the two sets
     /// of scalar entry points proven available in the requesting Store.
-    pub(crate) fn bind_module_batch(&mut self, request: &crate::lazy::LazyRequest) {
+    pub(crate) fn bind_module_batch(&mut self, request: &crate::lazy::LazyRequest, plans: &crate::speculative::Plans) {
         let mut digest = Sha256::new();
         digest.update(b"offscript module tier-up v1\0");
         digest.update(crate::dynamic::script_compiler_policy());
@@ -207,6 +207,14 @@ impl Identity {
         for targets in [&request.compiled_call_targets, &request.compiled_construct_targets] {
             digest.update((targets.len() as u64).to_le_bytes());
             for target in targets { digest.update(target.to_le_bytes()); }
+        }
+        // A side exit resumes the current Store's live bytecode. Partition
+        // both disk lookup and in-flight sharing by the exact resume PCs,
+        // constants, register assignments and inlined plans. Hash once on
+        // the compiler worker. Mutable IC cells stay in the originating Store.
+        if !plans.is_empty() {
+            digest.update(b"offscript-resume-v1");
+            digest.update(postcard::to_allocvec(plans).expect("bounded plan"));
         }
         self.module_feedback = Some(digest.finalize().into());
         self.program = Some(request.program.clone());
