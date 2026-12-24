@@ -1,0 +1,391 @@
+//! HTTP/1 transport for trusted Node CLI scripts. Only the CLI installs this
+//! capability. Embedded hosts retain socketless Server.handleFetch semantics.
+use super::*;
+use crate::host::Host as Cli;
+#[cfg(offscript_compact)]
+use crate::host::Runtime;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Request, Response, body::Incoming, service::service_fn};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::{convert::Infallible, net::SocketAddr, time::Duration};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, oneshot, watch},
+    task::JoinSet,
+};
+use wasmtime::Store;
+
+const MAX_CONNECTIONS: usize = 64;
+const MAX_BODY: usize = 2 << 20;
+const TIMEOUT: Duration = Duration::from_secs(30);
+type Reply = Response<Full<Bytes>>;
+
+#[derive(Default)]
+pub(super) struct Servers {
+    listening: BTreeMap<u64, Listener>,
+    pending: BTreeMap<u32, oneshot::Sender<Reply>>,
+}
+struct Listener {
+    address: SocketAddr,
+    socket: Option<std::net::TcpListener>,
+    active: Option<TcpListener>,
+    referenced: bool,
+    shutdown: watch::Sender<()>,
+}
+
+pub(crate) fn enable(store: &mut Store<Cli>) {
+    store
+        .data_mut()
+        .offscript_mut()
+        .node_state_mut()
+        .io
+        .listeners = Some(Box::default());
+}
+fn servers(store: &mut Store<Cli>) -> &mut Servers {
+    store
+        .data_mut()
+        .offscript_mut()
+        .node_state_mut()
+        .io
+        .listeners
+        .as_deref_mut()
+        .unwrap()
+}
+pub(crate) fn active(store: &mut Store<Cli>) -> bool {
+    store
+        .data_mut()
+        .offscript_mut()
+        .node_state_opt_mut()
+        .and_then(|s| s.io.listeners.as_ref())
+        .is_some_and(|s| !s.listening.is_empty())
+}
+
+#[derive(serde::Deserialize)]
+struct Listen {
+    host: String,
+    port: u16,
+    encrypted: bool,
+}
+
+pub(super) fn listen<T: Host>(
+    caller: &mut Caller<'_, T>,
+    meta: &[u8],
+    callback: Rooted<AnyRef>,
+) -> wasmtime::Result<f64> {
+    let Some(servers) = caller
+        .data_mut()
+        .offscript_mut()
+        .node_state_mut()
+        .io
+        .listeners
+        .as_ref()
+    else {
+        return Ok(0.0);
+    };
+    let opts: Listen = serde_json::from_slice(meta)?;
+    if servers.listening.len() >= 16 {
+        store_error(caller, "EMFILE", "Too many HTTP listeners");
+        return Ok(-1.0);
+    }
+    if opts.encrypted {
+        store_error(caller, "ENOTSUP", "TLS listeners are not supported");
+        return Ok(-1.0);
+    }
+    let socket = match std::net::TcpListener::bind((opts.host.as_str(), opts.port)) {
+        Ok(socket) => socket,
+        Err(err) => {
+            let code = match err.kind() {
+                std::io::ErrorKind::AddrInUse => "EADDRINUSE",
+                std::io::ErrorKind::PermissionDenied => "EACCES",
+                std::io::ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
+                _ => "EINVAL",
+            };
+            store_error(caller, code, &err.to_string());
+            return Ok(-1.0);
+        }
+    };
+    socket.set_nonblocking(true)?;
+    let address = socket.local_addr()?;
+    let entry = TcpEntry {
+        bridge: tcp_bridge(caller)?,
+        realm: current_realm(caller),
+        callback: callback.to_owned_rooted(&mut *caller)?,
+    };
+    let id = next_tcp_id()?;
+    let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+    io.sockets.insert(id, entry);
+    io.listeners.as_mut().unwrap().listening.insert(
+        id.raw(),
+        Listener {
+            address,
+            socket: Some(socket),
+            active: None,
+            referenced: true,
+            shutdown: watch::channel(()).0,
+        },
+    );
+    Ok(id.raw() as f64)
+}
+
+pub(super) fn control<T: Host>(
+    caller: &mut Caller<'_, T>,
+    op: i32,
+    meta: &[u8],
+    data: Option<Rooted<AnyRef>>,
+    off: i32,
+    len: i32,
+) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+    let Some(servers) = io.listeners.as_mut() else {
+        return fail_i31(caller, "EACCES", "Listener unavailable");
+    };
+    match op {
+        30 => {
+            let id: u64 = serde_json::from_slice(meta)?;
+            let Some(server) = servers.listening.get(&id) else {
+                return fail_i31(caller, "EINVAL", "Unknown listener");
+            };
+            let addr = server.address;
+            let bytes = serde_json::to_vec(&(addr.ip(), addr.port()))?;
+            return alloc_guest_bytes(caller, &bytes);
+        }
+        31 => {
+            let (rid, status, headers): (u32, u16, Vec<(String, String)>) =
+                serde_json::from_slice(meta)?;
+            if let Some(tx) = servers.pending.remove(&rid) {
+                if !tx.is_closed()
+                    && (200..600).contains(&status)
+                    && len >= 0
+                    && len as usize <= MAX_IO_BYTES
+                {
+                    let mut builder = Response::builder().status(status);
+                    for (key, val) in headers {
+                        if !matches!(
+                            key.as_str(),
+                            "transfer-encoding"
+                                | "connection"
+                                | "keep-alive"
+                                | "upgrade"
+                                | "content-length"
+                                | "trailer"
+                        ) {
+                            builder = builder.header(key, val);
+                        }
+                    }
+                    let bytes = read_guest_bytes(caller, data, off, len, MAX_IO_BYTES)?;
+                    if let Ok(response) = builder.body(Full::new(Bytes::from(bytes))) {
+                        let _ = tx.send(response);
+                    }
+                }
+            }
+        }
+        32 => {
+            let id: u64 = serde_json::from_slice(meta)?;
+            if servers.listening.remove(&id).is_some() {
+                io.sockets.remove(&TcpId(id));
+            }
+        }
+        33 => {
+            let (id, referenced): (u64, bool) = serde_json::from_slice(meta)?;
+            if let Some(server) = servers.listening.get_mut(&id) {
+                server.referenced = referenced;
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(None)
+}
+struct Event {
+    listener: TcpId,
+    meta: Vec<u8>,
+    body: Bytes,
+    tx: oneshot::Sender<Reply>,
+}
+
+fn error(code: u16) -> Reply {
+    Response::builder()
+        .status(code)
+        .body(Full::default())
+        .unwrap()
+}
+
+async fn request(
+    id: TcpId,
+    peer: SocketAddr,
+    req: Request<Incoming>,
+    tx: mpsc::Sender<Event>,
+) -> Reply {
+    let (parts, body) = req.into_parts();
+    let mut headers = Vec::with_capacity(parts.headers.len());
+    for (k, v) in &parts.headers {
+        let Ok(value) = v.to_str() else {
+            return error(400);
+        };
+        headers.push((k.as_str(), value));
+    }
+    let authority = parts
+        .headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    if authority.contains('@') || authority.parse::<hyper::http::uri::Authority>().is_err() {
+        return error(400);
+    }
+    let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    let url = format!("http://{authority}{path}");
+    let Ok(meta) =
+        serde_json::to_vec(&(parts.method.as_str(), url, headers, peer.ip(), peer.port()))
+    else {
+        return error(400);
+    };
+    if meta.len() > MAX_META_BYTES {
+        return error(431);
+    }
+    let Ok(bytes) = Limited::new(body, MAX_BODY).collect().await else {
+        return error(413);
+    };
+    let (reply, rx) = oneshot::channel();
+    if tx
+        .try_send(Event {
+            listener: id,
+            meta,
+            body: bytes.to_bytes(),
+            tx: reply,
+        })
+        .is_err()
+    {
+        return error(503);
+    }
+    rx.await.unwrap_or_else(|_| error(500))
+}
+
+async fn connection(
+    socket: TcpStream,
+    peer: SocketAddr,
+    id: TcpId,
+    tx: mpsc::Sender<Event>,
+    mut closed: watch::Receiver<()>,
+) {
+    let _ = socket.set_nodelay(true);
+    let serve = service_fn(move |req| {
+        let tx = tx.clone();
+        async move {
+            let reply = tokio::time::timeout(TIMEOUT, request(id, peer, req, tx))
+                .await
+                .unwrap_or_else(|_| error(504));
+            Ok::<_, Infallible>(reply)
+        }
+    });
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(TIMEOUT)
+        .max_buf_size(MAX_META_BYTES);
+    let conn = builder.serve_connection(TokioIo::new(socket), serve);
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = &mut conn => {},
+        _ = closed.changed() => {
+            conn.as_mut().graceful_shutdown();
+            let _ = tokio::time::timeout(TIMEOUT, &mut conn).await;
+        }
+    }
+}
+
+type Accepted = (TcpStream, SocketAddr, TcpId, watch::Receiver<()>);
+async fn accept(servers: &mut Servers) -> std::io::Result<Accepted> {
+    std::future::poll_fn(|cx| {
+        for (&id, listener) in &mut servers.listening {
+            if let Some(socket) = listener.socket.take() {
+                listener.active = Some(TcpListener::from_std(socket)?);
+            }
+            if let std::task::Poll::Ready(pair) = listener.active.as_ref().unwrap().poll_accept(cx)
+            {
+                let (stream, peer) = pair?;
+                return std::task::Poll::Ready(Ok((
+                    stream,
+                    peer,
+                    TcpId(id),
+                    listener.shutdown.subscribe(),
+                )));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+/// Run the trusted CLI store on its original thread. Hyper polls I/O only
+/// between guest turns. The guest callback and microtask drain never overlap.
+pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Result<()> {
+    let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let (tx, mut rx) = mpsc::channel::<Event>(MAX_CONNECTIONS);
+        let mut connections = JoinSet::new();
+        let mut rid = 0u32;
+        loop {
+            // A handler may have installed the first outbound client since
+            // the previous turn. Never wait synchronously for its replies,
+            // as the request can target another listener in this same store.
+            let http = store.data().http.clone();
+            let mut fetching = None;
+            if let Some(http) = &http {
+                let ready = http.completion_signal();
+                if http.in_flight() != 0 {
+                    fetching = Some(ready);
+                }
+                if http
+                    .drain_into(&mut *store)
+                    .map_err(|e| wasmtime::format_err!("{e:#}"))?
+                    != 0
+                {
+                    drain.call(&mut *store, ())?;
+                    continue;
+                }
+            }
+
+            let state = servers(store);
+            state.pending.retain(|_, tx| !tx.is_closed());
+            if fetching.is_none()
+                && state.pending.is_empty()
+                && !state.listening.values().any(|l| l.referenced)
+            {
+                if state.listening.is_empty() {
+                    // Release queued senders, then let Hyper flush replies
+                    // already handed back by callbacks that called close().
+                    rx.close();
+                    while rx.try_recv().is_ok() {}
+                    while connections.join_next().await.is_some() {}
+                }
+                return Ok(());
+            }
+            tokio::select! {
+                accepted = accept(state), if connections.len() < MAX_CONNECTIONS => {
+                    let (socket, peer, id, closed) = accepted?;
+                    connections.spawn(connection(socket, peer, id, tx.clone(), closed));
+                }
+                Some(event) = rx.recv() => {
+                    if event.tx.is_closed() { continue; }
+                    loop {
+                        rid = if rid >= i32::MAX as u32 { 1 } else { rid + 1 };
+                        if !servers(store).pending.contains_key(&rid) { break; }
+                    }
+                    servers(store).pending.insert(rid, event.tx);
+                    if deliver_event(&mut *store, event.listener, rid as i32,
+                        Some(&event.meta), Some(&event.body), false)?
+                    {
+                        drain.call(&mut *store, ())?;
+                    } else {
+                        servers(store).pending.remove(&rid);
+                    }
+                }
+                _ = connections.join_next(), if !connections.is_empty() => {}
+                _ = async { fetching.unwrap().notified().await }, if fetching.is_some() => {}
+            }
+        }
+    })
+}

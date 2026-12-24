@@ -1,9 +1,39 @@
-//! UTF-8 conversion inside Wasm, without a JS call or number box per code unit.
+//! String conversion inside Wasm, without a JS call or number box per code unit.
 use super::guest::raw;
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule) {
     crate::text_codec::ensure_bridge_kernels(module);
+    // Fold ASCII header names without boxing code units. Reuse the input
+    // when it is already lower case.
+    raw(
+        module,
+        "fs_http_ascii_lower",
+        &[("$text", T::Anyref)],
+        Some(T::Anyref),
+        &[
+            ("$length", T::I32),
+            ("$i", T::I32),
+            ("$c", T::I32),
+            ("$out", T::ref_null("$I32Array")),
+        ],
+        r#"
+        local.get $text call $fs_http_string_length local.set $length
+        block $done loop $chars
+            local.get $i local.get $length i32.ge_u br_if $done
+            local.get $text local.get $i call $fs_http_string_code local.set $c
+            local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u if
+                local.get $out ref.is_null if
+                    local.get $text i32.const 0 local.get $length call $fs_http_string_copy local.set $out
+                end
+                local.get $out ref.as_non_null local.get $i local.get $c i32.const 32 i32.add array.set $I32Array
+            end
+            local.get $i i32.const 1 i32.add local.set $i br $chars
+        end end
+        local.get $out ref.is_null if local.get $text return end
+        local.get $out ref.as_non_null local.get $length call $fs_string_from_prefix
+        "#,
+    );
     // Only the HTTP and browser guests guarantee the bulk kernel is present.
     raw(
         module,

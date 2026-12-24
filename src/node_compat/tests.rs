@@ -275,13 +275,13 @@ fn node_runtime_globals_and_loader_routing() {
         // Dynamic imports resolve the same way, to the same instances.
         const dynamic = await import('node:buffer');
         check('dynamic identity', dynamic.Buffer === Buffer && (await import('path')).default === (await import('node:path')).default);
-        try { await import('node:inspector'); check('node:inspector', false); }
-        catch (error) { check('node:inspector goes to the host', String(error).includes('Cannot find module node:inspector'), String(error)); }
+        try { await import('node:unknown-builtin'); check('node:unknown-builtin', false); }
+        catch (error) { check('node:unknown-builtin goes to the host', String(error).includes('Cannot find module node:unknown-builtin'), String(error)); }
     "#, &[
         ("blobtree:kv", "export function get(key) { return 'kv:' + key; }"),
         ("local.js", "export const local = 'local';"),
     ], |_| {});
-    assert_eq!(page.requests(), ["./main.js", "./check.js", "blobtree:kv", "./local.js", "node:inspector"]);
+    assert_eq!(page.requests(), ["./main.js", "./check.js", "blobtree:kv", "./local.js", "node:unknown-builtin"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -635,7 +635,7 @@ const BUILTIN_NAMES: &[&str] = &[
     "stream", "stream/web", "stream/promises", "stream/consumers", "http", "https",
     "net", "tls", "dns", "dns/promises", "fs", "fs/promises",
     "os", "perf_hooks", "constants", "module", "tty", "console", "worker_threads",
-    "v8", "punycode", "child_process", "http2", "readline", "readline/promises", "sqlite", "wasi",
+    "inspector", "v8", "vm", "punycode", "child_process", "http2", "readline", "readline/promises", "sqlite", "wasi",
 ];
 
 #[test]
@@ -646,9 +646,9 @@ fn resolves_prefixed_and_bare_builtins() {
         assert_eq!(super::resolve_builtin(key), Some((key, source)));
         assert!(super::is_source(source));
     }
-    assert_eq!(BUILTIN_NAMES.len(), 46);
+    assert_eq!(BUILTIN_NAMES.len(), 48);
     for specifier in [
-        "inspector", "node:inspector", "cluster", "node:cluster", "dgram", "./path", "file:///path", "blobtree:x", "node:",
+        "unknown-builtin", "node:unknown-builtin", "cluster", "node:cluster", "dgram", "./path", "file:///path", "blobtree:x", "node:",
         "crypto/x", "node:util/", "stream/", "node:stream/x",
     ] {
         assert!(super::resolve_builtin(specifier).is_none(), "{specifier}");
@@ -1988,6 +1988,98 @@ fn virtual_dns_fs_and_tls_lifecycle() {
 }
 
 #[test]
+fn vm_compile_function_in_current_realm() {
+    pass("vm.compileFunction", r#"
+        import { createRequire } from 'node:module';
+        import { compileFunction } from 'node:vm';
+        check('same compiler', createRequire(import.meta.url)('vm').compileFunction === compileFunction);
+        globalThis.Function = () => { throw new Error('replaced constructor'); };
+        const manifest = {};
+        const fn = compileFunction('globalThis.answer = process.env.n; return 42;',
+            ['globalThis', 'process'], { filename: 'manifest.js' });
+        same('no eager execution', manifest, {});
+        same('call', fn(manifest, {env: {n: 7}}), 42);
+        same('parameters', [fn.length, fn.name, manifest.answer, globalThis.answer], [2, '', 7, undefined]);
+        check('current realm', compileFunction('return globalThis')() === globalThis);
+        for (const options of [{parsingContext: {}}, Object.create({contextExtensions: []}),
+            {cachedData: []}, {importModuleDynamically() {}}]) {
+          let code;
+          try { compileFunction('return 0', [], options); } catch (e) { code = e.code; }
+          same('unsupported options', code, 'ERR_NOT_IMPLEMENTED');
+        }
+        for (const params of [['x,y'], ['x = 1'], [0]]) {
+          let rejected = false;
+          try { compileFunction('', params); } catch (e) { rejected = e instanceof TypeError; }
+          check('parameter rejected', rejected);
+        }
+    "#);
+}
+
+#[test]
+fn vm_compile_function_respects_host_policy() {
+    pass_on(node(), "vm policy", r#"
+        import { compileFunction } from 'node:vm';
+        let denied = false;
+        try { compileFunction('return 42'); } catch { denied = true; }
+        check('compilation denied', denied);
+    "#, &[], |host| {
+        host.compilation_policy = Some(Box::new(|_, kind| {
+            !matches!(kind, Some(crate::units::DynamicKind::Function))
+        }));
+    });
+}
+
+#[test]
+fn inspector_reports_no_active_debugger() {
+    pass(
+        "inspector",
+        r#"
+        import inspector, { url } from 'node:inspector';
+        import { createRequire } from 'node:module';
+        same('builtin', createRequire(import.meta.url)('inspector'), inspector);
+        same('process builtin', process.getBuiltinModule('node:inspector'), inspector);
+        same('url', url(), undefined);
+        same('close', inspector.close(), undefined);
+        for (const call of [inspector.open, inspector.waitForDebugger, () => new inspector.Session()]) {
+          let code;
+          try { call(); } catch (error) { code = error.code; }
+          same('disabled', code, 'ERR_INSPECTOR_NOT_AVAILABLE');
+        }
+        "#,
+    );
+}
+
+#[test]
+fn performance_globals_share_the_perf_hooks_timeline() {
+    pass(
+        "global user timing",
+        r#"
+        // This is the first statement in some server entrypoints. No
+        // perf_hooks import should be needed to start recording marks.
+        const mark = performance.mark('boot', { startTime: 1 });
+        check('mark', mark instanceof PerformanceMark && mark instanceof PerformanceEntry);
+        check('performance', performance instanceof Performance && performance instanceof EventTarget);
+        const hooks = await import('node:perf_hooks');
+        same('identity', hooks.performance, performance);
+        same('observer identity', hooks.PerformanceObserver, PerformanceObserver);
+        same('constructor', hooks.Performance, Performance);
+        same('same entries', hooks.performance.getEntriesByName('boot')[0], mark);
+        const observer = new PerformanceObserver(() => {});
+        observer.observe({ type: 'measure' });
+        const span = hooks.performance.measure('startup', { start: 'boot', end: 11 });
+        same('duration', span.duration, 10);
+        same('observer', observer.takeRecords()[0], span);
+        observer.disconnect();
+        same('end and duration', performance.measure('startup', { end: 8, duration: 3 }).startTime, 5);
+        performance.clearMeasures('startup');
+        hooks.performance.clearMarks();
+        same('clear', performance.getEntries().length, 0);
+        check('clock intact', performance.now() >= 0 && performance.timeOrigin > 0);
+        "#,
+    );
+}
+
+#[test]
 fn os_perf_hooks_constants_and_module() {
     pass(
         "os+perf+constants+module",
@@ -2869,7 +2961,7 @@ fn worker_threads_prepare_stack_trace_and_http_fetch_body_headers() {
         // 2. node:module throws ERR_UNKNOWN_BUILTIN_MODULE for unknown node:* (undici probe!)
         const req = createRequire(import.meta.url);
         let unknownNodeCode = null;
-        try { req('node:inspector'); } catch (e) { unknownNodeCode = e.code; }
+        try { req('node:unknown-builtin'); } catch (e) { unknownNodeCode = e.code; }
         same('unknown node:* code', unknownNodeCode, 'ERR_UNKNOWN_BUILTIN_MODULE');
         let unknownBareCode = null;
         try { req('definitely-not-installed'); } catch (e) { unknownBareCode = e.code; }

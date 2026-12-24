@@ -6,7 +6,18 @@ use wasmtime::{AsContext, AsContextMut, Store, StoreContext, StoreContextMut};
 thread_local! {
     static EXITING: Cell<bool> = const { Cell::new(false) };
     static DIAGNOSTICS: Cell<bool> = const { Cell::new(false) };
+    #[cfg(feature = "http")]
+    static NODE_LISTENERS: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Only the CLI guest thread may grant the listener transport to a --node
+/// store. An embedder supplying process.argv never opts in implicitly.
+#[doc(hidden)]
+#[cfg(feature = "http")]
+pub fn enable_node_listeners() { NODE_LISTENERS.set(true); }
+
+#[cfg(feature = "http")]
+pub(crate) fn node_listeners() -> bool { NODE_LISTENERS.get() }
 
 /// Opt in only on the CLI guest thread. Both normal and fast process exit
 /// use the same diagnostics. Embedders keep their existing stream behavior.

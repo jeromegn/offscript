@@ -618,8 +618,7 @@
       "host": "ab",
       "hostname": "ab"
     },
-    "attribute": "host",
-    "offscriptUnsupported": "IDNA"
+    "attribute": "host"
   },
   {
     "href": "https://example.com/",
@@ -888,8 +887,7 @@
       "host": "ab",
       "hostname": "ab"
     },
-    "attribute": "hostname",
-    "offscriptUnsupported": "IDNA"
+    "attribute": "hostname"
   },
   {
     "href": "https://example.com/",

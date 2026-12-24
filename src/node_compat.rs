@@ -133,6 +133,82 @@ declare class Headers implements Iterable<[string, string]> {
   values(): IterableIterator<string>;
   [Symbol.iterator](): IterableIterator<[string, string]>;
 }
+declare class Blob {
+  constructor(
+    blobParts?: ReadonlyArray<string | ArrayBufferLike | ArrayBufferView | Blob>,
+    options?: { type?: string; endings?: "transparent" | "native" },
+  );
+  readonly size: number;
+  readonly type: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  bytes(): Promise<Uint8Array<ArrayBuffer>>;
+  text(): Promise<string>;
+  slice(start?: number, end?: number, contentType?: string): Blob;
+  stream(): unknown;
+}
+
+declare class File extends Blob {
+  constructor(
+    fileBits: ReadonlyArray<string | ArrayBufferLike | ArrayBufferView | Blob>,
+    fileName: string,
+    options?: { type?: string; endings?: "transparent" | "native"; lastModified?: number },
+  );
+  readonly name: string;
+  readonly lastModified: number;
+}
+
+declare class FormData implements Iterable<[string, string | File]> {
+  append(name: string, value: string | Blob, fileName?: string): void;
+  delete(name: string): void;
+  get(name: string): string | File | null;
+  getAll(name: string): Array<string | File>;
+  has(name: string): boolean;
+  set(name: string, value: string | Blob, fileName?: string): void;
+  forEach(callback: (value: string | File, key: string, parent: FormData) => void, thisArg?: unknown): void;
+  entries(): IterableIterator<[string, string | File]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string | File>;
+  [Symbol.iterator](): IterableIterator<[string, string | File]>;
+}
+
+declare class WritableStream<W = unknown> {
+  constructor(
+    underlyingSink?: {
+      start?: (controller: { error(e?: unknown): void; readonly signal: unknown }) => void | Promise<void>;
+      write?: (chunk: W, controller: { error(e?: unknown): void; readonly signal: unknown }) => void | Promise<void>;
+      close?: () => void | Promise<void>;
+      abort?: (reason?: unknown) => void | Promise<void>;
+    },
+    strategy?: { highWaterMark?: number; size?: (chunk: W) => number },
+  );
+  readonly locked: boolean;
+  abort(reason?: unknown): Promise<void>;
+  close(): Promise<void>;
+  getWriter(): {
+    readonly closed: Promise<void>;
+    readonly desiredSize: number | null;
+    readonly ready: Promise<void>;
+    abort(reason?: unknown): Promise<void>;
+    close(): Promise<void>;
+    releaseLock(): void;
+    write(chunk?: W): Promise<void>;
+  };
+}
+
+declare class TransformStream<I = unknown, O = unknown> {
+  constructor(
+    transformer?: {
+      start?: (controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
+      transform?: (chunk: I, controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
+      flush?: (controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
+    },
+    writableStrategy?: { highWaterMark?: number; size?: (chunk: I) => number },
+    readableStrategy?: { highWaterMark?: number; size?: (chunk: O) => number },
+  );
+  readonly readable: unknown;
+  readonly writable: WritableStream<I>;
+}
+
 declare class ReadableStream<R = Uint8Array<ArrayBuffer>> {
   constructor(
     source?: {
@@ -226,6 +302,8 @@ pub(crate) const PRELUDE_SOURCE: &str = concat!(
     include_str!("node_compat/prelude_timers.js"),
     "\n",
     include_str!("node_compat/prelude_process.js"),
+    "\n",
+    include_str!("node_compat/prelude_perf_hooks.js"),
 );
 
 /// Built-in modules: (bare name, canonical key, ES module source).
@@ -268,7 +346,9 @@ const BUILTINS: &[(&str, &str, &str)] = &[
     ("tty", "node:tty", include_str!("node_compat/mod_tty.js")),
     ("console", "node:console", include_str!("node_compat/mod_console.js")),
     ("worker_threads", "node:worker_threads", include_str!("node_compat/mod_worker_threads.js")),
+    ("inspector", "node:inspector", include_str!("node_compat/mod_inspector.js")),
     ("v8", "node:v8", include_str!("node_compat/mod_v8.js")),
+    ("vm", "node:vm", include_str!("node_compat/mod_vm.js")),
     ("punycode", "node:punycode", include_str!("node_compat/mod_punycode.js")),
     ("child_process", "node:child_process", include_str!("node_compat/mod_child_process.js")),
     ("http2", "node:http2", include_str!("node_compat/mod_http2.js")),
@@ -523,6 +603,8 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
 mod crypto_host;
 #[path = "node_compat/io_host.rs"]
 mod io_host;
+#[cfg(any(feature = "http", offscript_compact))]
+pub(crate) use io_host::http_server;
 #[path = "node_compat/sqlite_host.rs"]
 mod sqlite_host;
 #[path = "node_compat/zlib_host.rs"]

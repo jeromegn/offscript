@@ -35,3 +35,25 @@ for(const s of ['https://Bücher.example/','https://faß.de/','https://=\u0338.e
 let conversions=[];try{new URLSearchParams([[{toString(){conversions.push('a');return 'a'}},{toString(){conversions.push('b');return 'b'}},{toString(){conversions.push('c');return 'c'}}],[{toString(){conversions.push('d');return 'd'}}]])}catch(e){if(typeof process==='undefined'&&conversions.join(',')!=='a,b,c,d')throw Error('sequence conversions');console.log(e.name,'a,b,c,d');}
 const badKeys={};badKeys['\ud800x']='1';badKeys.xx='2';badKeys['\udfff x'.replace(' ','')]='3';console.log(String(new URLSearchParams(badKeys)));
 u=new URL('https://a.test/??a=b');console.log(String(u.searchParams));
+// Coercing either argument can replace the live list before the operation.
+{
+  const url = new URL('app:///list?first=0');
+  const params = url.searchParams;
+  const replace = { toString() { url.search = '?x=1'; return 'x'; } };
+  const keys = params.keys();
+  if (keys.next().value !== 'first' || !keys.next().done) throw Error('initial iteration');
+  params.append(replace, '2');
+  if (keys.next().value !== 'x' || params.getAll('x').join() !== '1,2') throw Error('live iteration');
+  // Deno's Web IDL coercion order also applies to has, getAll, set and
+  // delete. Node 24 still uses the stale list in those operations.
+  if (typeof process === 'undefined') {
+    url.search = '?first=0';
+    if (!params.has(replace, '1')) throw Error('live has');
+    url.search = '?first=0';
+    if (params.getAll(replace).join() !== '1') throw Error('live getAll');
+    params.set('x', {toString() { url.search = '?z=4'; return '3'; }});
+    if (url.search !== '?z=4&x=3') throw Error('live set');
+    params.delete(replace, '1');
+    if (url.search !== '') throw Error('live delete');
+  }
+}

@@ -24,8 +24,12 @@
 //!   - `op == 3`: `tcp_destroy` (removes root and calls `Host::tcp_destroy`, 1)
 //!   - `op == 4`: `start_tcp_upgrade_tls` (`data` = UTF-8 server name; 1 ok, 0 denied)
 //! - `fs_call(op, meta, meta_off, meta_len, data, data_off, data_len) -> anyref`:
-//!   virtual FS (`op 1..=9`) and DNS (`op 20`), returning `$ArrayBufferBytes`,
+//!   virtual FS (`op 1..=9`), DNS (`op 20`), and HTTP listener address, reply,
+//!   close and ref state (`op 30..=33`), returning `$ArrayBufferBytes`,
 //!   `i31(0)` on void success, or `i31(-1)` with `code\nmessage` in `last_error`.
+#[cfg(any(feature = "http", offscript_compact))]
+#[path = "http_server.rs"]
+pub(crate) mod http_server;
 use crate::embedding::{Host, RealmId};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -199,6 +203,8 @@ pub(crate) struct IoState {
     bytes: Option<ArrayRefPre>,
     bridge: Option<Arc<TcpBridge>>,
     sockets: BTreeMap<TcpId, TcpEntry>,
+    #[cfg(any(feature = "http", offscript_compact))]
+    listeners: Option<Box<http_server::Servers>>,
 }
 
 impl IoState {
@@ -405,6 +411,13 @@ fn tcp_start<T: Host>(
         return Ok(0.0);
     };
     let meta_bytes = read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
+    // Listening uses an object, distinct from the outbound connect tuple.
+    if meta_bytes.first() == Some(&b'{') {
+        #[cfg(any(feature = "http", offscript_compact))]
+        return http_server::listen(&mut caller, &meta_bytes, callback);
+        #[cfg(not(any(feature = "http", offscript_compact)))]
+        return Ok(0.0);
+    }
     let (host, port, tls_server_name): (String, u16, Option<String>) =
         match serde_json::from_slice(&meta_bytes) {
             Ok(parsed) => parsed,
@@ -541,6 +554,8 @@ fn fs_call<T: Host>(
     let meta_bytes = read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
     let realm = current_realm(&mut caller);
     match op {
+        #[cfg(any(feature = "http", offscript_compact))]
+        30..=33 => http_server::control(&mut caller, op, &meta_bytes, data, data_off, data_len),
         FS_OP_READ_FILE => {
             let Ok(raw_path) = std::str::from_utf8(&meta_bytes) else {
                 return fail_i31(&mut caller, "EINVAL", "Invalid UTF-8 path");

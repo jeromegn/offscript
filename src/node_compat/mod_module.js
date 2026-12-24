@@ -1,6 +1,5 @@
 // node:module — builtinModules, isBuiltin, and synchronous createRequire() for
-// Node built-ins (enables esbuild/Rollup/Vite ESM bundles of CJS npm packages
-// like pg, stripe, and pg-protocol using standard createRequire(import.meta.url)).
+// Node built-ins, JSON and host-resolved modules in a linked CLI runtime.
 // Zero RegExp literals (runtime source rule).
 import assertMod from 'node:assert';
 import assertStrictMod from 'node:assert/strict';
@@ -19,6 +18,7 @@ import fsPromisesMod from 'node:fs/promises';
 import httpMod from 'node:http';
 import http2Mod from 'node:http2';
 import httpsMod from 'node:https';
+import inspectorMod from 'node:inspector';
 import netMod from 'node:net';
 import osMod from 'node:os';
 import pathMod from 'node:path';
@@ -44,6 +44,7 @@ import urlMod from 'node:url';
 import utilMod from 'node:util';
 import utilTypesMod from 'node:util/types';
 import v8Mod from 'node:v8';
+import vmMod from 'node:vm';
 import wasiMod from 'node:wasi';
 import workerThreadsMod from 'node:worker_threads';
 import zlibMod from 'node:zlib';
@@ -66,6 +67,7 @@ const BUILTIN_MAP = new Map([
   ['http', httpMod],
   ['http2', http2Mod],
   ['https', httpsMod],
+  ['inspector', inspectorMod],
   ['net', netMod],
   ['os', osMod],
   ['path', pathMod],
@@ -91,6 +93,7 @@ const BUILTIN_MAP = new Map([
   ['util', utilMod],
   ['util/types', utilTypesMod],
   ['v8', v8Mod],
+  ['vm', vmMod],
   ['wasi', wasiMod],
   ['worker_threads', workerThreadsMod],
   ['zlib', zlibMod],
@@ -107,7 +110,7 @@ export function isBuiltin(moduleName) {
   return bare === 'module' || BUILTIN_MAP.has(bare);
 }
 
-function filenameToDir(filename) {
+function filenameToPath(filename) {
   if (filename === null || filename === undefined) return null;
   let pathStr = null;
   if (typeof filename === 'string') {
@@ -120,7 +123,7 @@ function filenameToDir(filename) {
     try { pathStr = urlMod.fileURLToPath(filename); } catch (_) { return null; }
   }
   if (!pathStr) return null;
-  return pathMod.posix.dirname(pathStr);
+  return pathStr;
 }
 
 function resolveJsonPath(baseDir, id) {
@@ -133,8 +136,26 @@ function resolveJsonPath(baseDir, id) {
 }
 
 export function createRequire(filename) {
-  const baseDir = filenameToDir(filename);
-  let jsonCacheCount = 0;
+  const referrer = filenameToPath(filename);
+  const baseDir = referrer === null ? null : pathMod.posix.dirname(referrer);
+  let paths;
+  let cacheCount = 0;
+  function resolveFile(id) {
+    if (paths && paths[id] !== undefined) return paths[id];
+    const jsonPath = resolveJsonPath(baseDir, id);
+    if (jsonPath !== null) return jsonPath;
+    if (referrer === null || typeof __es.module_host !== 'function') return null;
+    const path = __es.module_host(4, referrer, id);
+    if (typeof path !== 'string' || !path.startsWith('/')) return null;
+    return path;
+  }
+  function cache(id, path, record) {
+    if (cacheCount >= 1024) return;
+    if (!paths) paths = Object.create(null);
+    paths[id] = path;
+    requireFn.cache[path] = record;
+    cacheCount++;
+  }
   function requireFn(id) {
     if (typeof id !== 'string') {
       const err = new TypeError(`The "id" argument must be of type string. Received ${typeof id}`);
@@ -150,27 +171,32 @@ export function createRequire(filename) {
       err.code = 'ERR_UNKNOWN_BUILTIN_MODULE';
       throw err;
     }
-    const jsonPath = resolveJsonPath(baseDir, id);
-    if (jsonPath !== null) {
-      const cached = requireFn.cache[jsonPath];
+    const path = resolveFile(id);
+    if (path !== null) {
+      const cached = requireFn.cache[path];
       if (cached !== undefined) return cached.exports;
+      if (path.endsWith('.node')) {
+        const err = new Error('Native addons are not supported');
+        err.code = 'ERR_DLOPEN_FAILED';
+        throw err;
+      }
+      if (!path.endsWith('.json')) {
+        const ns = __es.module_host(5, path, referrer);
+        const record = typeof ns.__offscript_cjs === 'function'
+          ? ns.__offscript_cjs()
+          : { id: path, filename: path, loaded: true, exports: ns };
+        cache(id, path, record);
+        return record.exports;
+      }
       let text;
       try {
-        text = fsMod.readFileSync(jsonPath, 'utf8');
+        text = fsMod.readFileSync(path, 'utf8');
       } catch (_) {
         text = null;
       }
       if (text !== null) {
         const parsed = JSON.parse(text);
-        if (jsonCacheCount < 1024) {
-          requireFn.cache[jsonPath] = {
-            id: jsonPath,
-            filename: jsonPath,
-            loaded: true,
-            exports: parsed,
-          };
-          jsonCacheCount++;
-        }
+        cache(id, path, { id: path, filename: path, loaded: true, exports: parsed });
         return parsed;
       }
     }
@@ -181,10 +207,10 @@ export function createRequire(filename) {
   requireFn.resolve = function resolve(id) {
     if (isBuiltin(id)) return id;
     if (typeof id === 'string') {
-      const jsonPath = resolveJsonPath(baseDir, id);
-      if (jsonPath !== null) {
+      const path = resolveFile(id);
+      if (path !== null) {
         try {
-          if (fsMod.existsSync(jsonPath)) return jsonPath;
+          if (!path.endsWith('.json') || fsMod.existsSync(path)) return path;
         } catch (_) {}
       }
     }

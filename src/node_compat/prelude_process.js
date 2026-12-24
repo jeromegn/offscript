@@ -679,11 +679,11 @@
   const BUILTIN_NAMES = new Set([
     'assert', 'assert/strict', 'async_hooks', 'buffer', 'child_process', 'console', 'constants', 'crypto',
     'diagnostics_channel', 'dns', 'dns/promises', 'events', 'fs', 'fs/promises',
-    'http', 'http2', 'https', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32',
+    'http', 'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32',
     'perf_hooks', 'process', 'punycode', 'querystring', 'readline', 'readline/promises',
     'stream', 'stream/consumers',
     'stream/promises', 'stream/web', 'string_decoder', 'timers', 'timers/promises',
-    'tls', 'tty', 'url', 'util', 'util/types', 'v8', 'worker_threads', 'zlib',
+    'tls', 'tty', 'url', 'util', 'util/types', 'v8', 'vm', 'worker_threads', 'zlib',
   ]);
 
   function getBuiltinModule(id) {

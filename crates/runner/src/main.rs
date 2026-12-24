@@ -17,7 +17,7 @@ pub(crate) use host::{embedding, musl_math, musl_math_tables};
 mod http;
 
 // The Node host reuses the CLI's native services, including the outbound
-// HTTP client. No server, module loader or source compiler is required.
+// HTTP client and listener. No module loader or source compiler is required.
 #[cfg(all(feature = "node", not(feature = "http")))]
 #[path = "../../../src/http/outbound.rs"]
 pub(crate) mod outbound;

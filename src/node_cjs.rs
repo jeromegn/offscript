@@ -7,7 +7,8 @@
 //! it is actually called (optional dependencies stay optional). The body runs
 //! once in a `(exports, require, module, __filename, __dirname)` function;
 //! `module.exports` is the default export and statically visible
-//! `exports.name = ...` assignments are named exports, as Node.js does.
+//! `exports.name = ...` assignments and CommonJS reexports provide named
+//! snapshots of that object.
 //!
 //! Differences from Node.js: dependencies evaluate before the body (imports
 //! are hoisted), and the body runs as strict code inside a module.
@@ -15,8 +16,10 @@ use crate::modules::node_resolve::{Mode, Resolver};
 use anyhow::{Context as _, Result, bail};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::symbol::SymbolId;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The export through which wrappers find each other's `module.exports`
 /// (a function declaration, so it is usable inside an import cycle).
@@ -62,6 +65,9 @@ struct Scan<'s> {
     scoping: &'s oxc_semantic::Scoping,
     requires: Vec<String>,
     names: Vec<String>,
+    forwarded: HashSet<String>,
+    bindings: HashMap<SymbolId, String>,
+    keys: HashMap<SymbolId, SymbolId>,
 }
 
 impl Scan<'_> {
@@ -83,6 +89,36 @@ impl Scan<'_> {
             self.names.push(name.to_owned());
         }
     }
+    fn binding(&self, expr: &Expression<'_>) -> Option<SymbolId> {
+        let Expression::Identifier(id) = expr.without_parentheses() else { return None };
+        self.scoping.get_reference(id.reference_id.get()?).symbol_id()
+    }
+    fn required(&self, expr: &Expression<'_>) -> Option<String> {
+        match expr.without_parentheses() {
+            Expression::CallExpression(call) if self.is_global(&call.callee, "require") && call.arguments.len() == 1 =>
+                literal(&call.arguments[0]),
+            id => self.bindings.get(&self.binding(id)?).cloned(),
+        }
+    }
+    // Track the parameter of Object.keys(dep).forEach(k => ...). The
+    // assignment still has to copy the same key from that exact binding.
+    fn keys_callback(&self, call: &CallExpression<'_>) -> Option<(SymbolId, SymbolId)> {
+        let Expression::StaticMemberExpression(each) = &call.callee else { return None };
+        if each.property.name != "forEach" { return None; }
+        let Expression::CallExpression(keys) = &each.object else { return None };
+        let Expression::StaticMemberExpression(member) = &keys.callee else { return None };
+        if member.property.name != "keys" || !self.is_global(&member.object, "Object") { return None; }
+        let dep = self.binding(keys.arguments.first()?.as_expression()?)?;
+        if !self.bindings.contains_key(&dep) { return None; }
+        let params = match call.arguments.first()? {
+            Argument::FunctionExpression(f) => &f.params,
+            Argument::ArrowFunctionExpression(f) => &f.params,
+            _ => return None,
+        };
+        let BindingPattern::BindingIdentifier(key) = &params.items.first()?.pattern else { return None };
+        let key = key.symbol_id.get()?;
+        (!self.scoping.symbol_is_mutated(key)).then_some((key, dep))
+    }
 }
 
 fn literal(argument: &Argument<'_>) -> Option<String> {
@@ -96,7 +132,21 @@ fn literal(argument: &Argument<'_>) -> Option<String> {
 }
 
 impl<'a> Visit<'a> for Scan<'_> {
+    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &decl.id
+            && let Some(symbol) = id.symbol_id.get()
+            && !self.scoping.symbol_is_mutated(symbol)
+            && let Some(specifier) = decl.init.as_ref().and_then(|expr| self.required(expr))
+        {
+            self.bindings.insert(symbol, specifier);
+        }
+        walk::walk_variable_declarator(self, decl);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Some((key, dep)) = self.keys_callback(call) {
+            self.keys.insert(key, dep);
+        }
         if self.is_global(&call.callee, "require") && call.arguments.len() == 1
             && let Some(specifier) = literal(&call.arguments[0])
             && !self.requires.contains(&specifier)
@@ -118,6 +168,18 @@ impl<'a> Visit<'a> for Scan<'_> {
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
         match &assignment.left {
+            AssignmentTarget::ComputedMemberExpression(member) if self.is_exports(&member.object) => {
+                if let Expression::StringLiteral(s) = &member.expression {
+                    if let Some(name) = s.value.as_str() { self.name(name); }
+                } else if let Some(key) = self.binding(&member.expression)
+                    && let Some(dep) = self.keys.get(&key)
+                    && let Expression::ComputedMemberExpression(rhs) = &assignment.right
+                    && self.binding(&rhs.expression) == Some(key)
+                    && self.binding(&rhs.object) == Some(*dep)
+                {
+                    self.forwarded.insert(self.bindings[dep].clone());
+                }
+            }
             // exports.name = ... / module.exports.name = ...
             AssignmentTarget::StaticMemberExpression(member) if self.is_exports(&member.object) => {
                 self.name(&member.property.name);
@@ -126,7 +188,9 @@ impl<'a> Visit<'a> for Scan<'_> {
             AssignmentTarget::StaticMemberExpression(member)
                 if member.property.name == "exports" && self.is_global(&member.object, "module") =>
             {
-                if let Expression::ObjectExpression(object) = &assignment.right {
+                if let Some(specifier) = self.required(&assignment.right) {
+                    self.forwarded.insert(specifier);
+                } else if let Expression::ObjectExpression(object) = &assignment.right {
                     for property in &object.properties {
                         if let ObjectPropertyKind::ObjectProperty(p) = property && !p.computed {
                             match &p.key {
@@ -152,11 +216,59 @@ fn is_identifier_name(name: &str) -> bool {
         && chars.all(|c| c == '$' || c == '_' || c.is_ascii_alphanumeric())
 }
 
+struct Wrapper {
+    slot: usize,
+    names: Vec<String>,
+    forwarded: Vec<PathBuf>,
+}
+
+/// A bundled CommonJS entry often switches between different files with
+/// module.exports = require(...). Collect the statically known names from
+/// every branch, but read the values from the object actually exported.
+/// Only inspect files already loaded into this graph. No recursive loads,
+/// extra parsing or per-request work, even for cyclic dependencies.
+#[derive(Default)]
+pub(crate) struct Reexports(HashMap<PathBuf, Wrapper>);
+
+impl Reexports {
+    pub(crate) fn finish<T>(self, modules: &mut [T], source: impl Fn(&mut T) -> &mut String) -> Result<()> {
+        for (path, wrapper) in &self.0 {
+            if wrapper.forwarded.is_empty() { continue; }
+            let mut visited = HashSet::new();
+            let mut seen = HashSet::new();
+            let mut names = vec![];
+            let mut queue = vec![path];
+            while let Some(dep) = queue.pop() {
+                if visited.insert(dep) && let Some(child) = self.0.get(dep) {
+                    names.extend(child.names.iter().filter(|name| seen.insert(*name)));
+                    queue.extend(child.forwarded.iter().rev());
+                }
+            }
+            let prefix = format!("__cjs{:x}_", fnv1a(path.to_string_lossy().as_bytes()));
+            emit_names(source(&mut modules[wrapper.slot]), &prefix, &names)?;
+        }
+        Ok(())
+    }
+}
+
 /// The ES module that runs the CommonJS file at `path`. `builtins`: Node.js
 /// built-ins (`fs`, `node:fs`) are importable.
 pub(crate) fn wrap(source: &str, path: &Path, resolver: &Resolver, builtins: bool) -> Result<String> {
+    wrap_in(source, path, resolver, builtins, None)
+}
+
+fn body(source: &str) -> &str {
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let body = if body.starts_with("#!") { &body[body.find('\n').unwrap_or(body.len())..] } else { body };
+    if body.starts_with("#!") { &body[body.find('\n').unwrap_or(body.len())..] } else { body }
+}
+
+struct Analysis {
+    requires: Vec<String>,
+    names: Vec<String>,
+    forwarded: HashSet<String>,
+}
+
+fn analyze(body: &str, path: &Path) -> Result<Analysis> {
     let arena = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&arena, body, oxc_span::SourceType::cjs())
         .with_options(oxc_parser::ParseOptions { skip_trivia: true, ..Default::default() })
@@ -165,9 +277,59 @@ pub(crate) fn wrap(source: &str, path: &Path, resolver: &Resolver, builtins: boo
         bail!("{}: {}", path.display(), crate::early_errors::diagnostic(body, error));
     }
     let semantic = oxc_semantic::SemanticBuilder::new().with_build_nodes(false).build(&parsed.program);
-    let mut scan = Scan { scoping: semantic.semantic.scoping(), requires: Vec::new(), names: Vec::new() };
+    let mut scan = Scan {
+        scoping: semantic.semantic.scoping(),
+        requires: Vec::new(),
+        names: Vec::new(),
+        bindings: HashMap::new(),
+        keys: HashMap::new(),
+        forwarded: HashSet::new(),
+    };
     scan.visit_program(&parsed.program);
-    let (requires, names) = (scan.requires, scan.names);
+    scan.names.retain(|name| is_identifier_name(name));
+    Ok(Analysis { requires: scan.requires, names: scan.names, forwarded: scan.forwarded })
+}
+
+// The CLI's file loader has to return one module before its dependencies
+// load. Look ahead only along static reexports, never across a custom host
+// boundary. Bound the extra I/O per load and release each AST immediately.
+fn forwarded_names(path: &Path, resolver: &Resolver, builtins: bool,
+    mut pending: Vec<PathBuf>, names: &mut Vec<String>) -> Result<()> {
+    let mut remaining = 64 << 20;
+    pending.reverse();
+    let mut seen = HashSet::from([path.to_owned()]);
+    let mut exported: HashSet<_> = names.iter().cloned().collect();
+    while let Some(target) = pending.pop() {
+        if !seen.insert(target.clone()) || !target.extension().is_some_and(|e| e == "js" || e == "cjs") {
+            continue;
+        }
+        anyhow::ensure!(seen.len() <= 4096, "too many CommonJS reexports for {}", path.display());
+        let bytes = crate::host::bounded_file_read(&target, remaining + 1)?;
+        remaining = remaining.checked_sub(bytes.len() as u64)
+            .context("CommonJS reexport discovery exceeded 64 MiB")?;
+        let text = std::str::from_utf8(&bytes)?;
+        if !is_commonjs(resolver, &target, text) { continue; }
+        let analysis = analyze(body(text), &target)?;
+        for name in analysis.names {
+            if exported.insert(name.clone()) { names.push(name); }
+        }
+        for specifier in analysis.requires.into_iter().rev() {
+            if analysis.forwarded.contains(&specifier)
+                && !(builtins && crate::node_compat::resolve_builtin(&specifier).is_some())
+                && let Ok(Some(child)) = resolver.resolve(&target, &specifier, Mode::Require)
+            {
+                pending.push(child);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn wrap_in(source: &str, path: &Path, resolver: &Resolver, builtins: bool,
+    graph: Option<(&mut Reexports, usize)>) -> Result<String> {
+    let body = body(source);
+    let Analysis { requires, mut names, forwarded: reexports } = analyze(body, path)?;
+    let mut forwarded = Vec::new();
 
     let filename = path.to_string_lossy();
     let dirname = path.parent().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -186,6 +348,9 @@ pub(crate) fn wrap(source: &str, path: &Path, resolver: &Resolver, builtins: boo
             continue;
         }
         let Ok(Some(target)) = resolver.resolve(path, specifier, Mode::Require) else { continue };
+        // Native addons are binary files. An optional addon must only fail
+        // when the application requests it, so its JS fallback can run.
+        if target.extension().is_some_and(|e| e == "node") { continue; }
         if target.extension().is_some_and(|e| e == "json") {
             let size = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(u64::MAX);
             anyhow::ensure!(size <= MAX_JSON_BYTES, "{}: JSON too large", target.display());
@@ -203,6 +368,7 @@ pub(crate) fn wrap(source: &str, path: &Path, resolver: &Resolver, builtins: boo
         }
         writeln!(out, "import * as {p}dep_{index} from {};", quote(&target.to_string_lossy()))?;
         writeln!(table, "{}: function () {{ return {p}load({p}dep_{index}); }},", quote(specifier))?;
+        if reexports.contains(specifier) { forwarded.push(target); }
     }
     let file = quote(&filename);
     let dir = quote(&dirname);
@@ -235,7 +401,63 @@ function {p}require(id) {{
         out,
         "\n}}).call({p}module.exports, {p}module.exports, {p}require, {p}module, {file}, {dir});\n{p}module.loaded = true;\nexport default {p}module.exports;\n"
     )?;
-    let names: Vec<_> = names.iter().filter(|n| is_identifier_name(n)).collect();
+    if let Some((graph, slot)) = graph {
+        if forwarded.is_empty() { emit_names(&mut out, &p, &names)?; }
+        if !names.is_empty() || !forwarded.is_empty() {
+            graph.0.insert(path.to_owned(), Wrapper { slot, names, forwarded });
+        }
+    } else {
+        if !forwarded.is_empty() { forwarded_names(path, resolver, builtins, forwarded, &mut names)?; }
+        emit_names(&mut out, &p, &names)?;
+    }
+    Ok(out)
+}
+
+/// Files reached via createRequire may be local CommonJS files, not just
+/// packages. An explicit ES module and a file with ESM syntax stay modules.
+pub(crate) fn is_required_commonjs(path: &Path, source: &str) -> bool {
+    use crate::modules::node_resolve::Format;
+    match Resolver::new().format(path) {
+        Format::CommonJs => true,
+        Format::Detect => !has_module_syntax(source),
+        _ => false,
+    }
+}
+
+/// On a linked CLI host, keep require calls synchronous and on demand. A
+/// conditional dependency may have side effects, be platform-specific, or
+/// not be installed. Preserve the same record and namespace interface as
+/// a statically bundled CommonJS file, including partially initialized cycles.
+pub(crate) fn wrap_for_require(source: &str, path: &Path) -> Result<String> {
+    let body = body(source);
+    let Analysis { requires, mut names, forwarded } = analyze(body, path)?;
+    if !forwarded.is_empty() {
+        let resolver = Resolver::new();
+        let targets = requires.into_iter()
+            .filter(|s| forwarded.contains(s) && !crate::node_compat::is_builtin(s))
+            .filter_map(|s| resolver.resolve(path, &s, Mode::Require).ok().flatten())
+            .collect();
+        forwarded_names(path, &resolver, true, targets, &mut names)?;
+    }
+    let filename = path.to_string_lossy();
+    let p = format!("__cjs{:x}_", fnv1a(filename.as_bytes()));
+    let file = serde_json::to_string(&filename)?;
+    let dir = serde_json::to_string(&path.parent().unwrap_or(Path::new("/")).to_string_lossy())?;
+    let mut out = format!(r#"import {{ createRequire as {p}create }} from 'node:module';
+var {p}module = {{ id: {file}, filename: {file}, path: {dir}, exports: {{}}, loaded: false, children: [], paths: [] }};
+export function {MARKER}() {{ return {p}module; }}
+{p}module.require = {p}create({file});
+(function (exports, require, module, __filename, __dirname) {{
+{body}
+}}).call({p}module.exports, {p}module.exports, {p}module.require, {p}module, {file}, {dir});
+{p}module.loaded = true;
+export default {p}module.exports;
+"#);
+    emit_names(&mut out, &p, &names)?;
+    Ok(out)
+}
+
+fn emit_names(out: &mut String, p: &str, names: &[impl std::fmt::Display]) -> Result<()> {
     if !names.is_empty() {
         writeln!(out, "var {p}named = {p}module.exports;")?;
         for (index, name) in names.iter().enumerate() {
@@ -250,7 +472,7 @@ function {p}require(id) {{
         }
         out.push_str(" };\n");
     }
-    Ok(out)
+    Ok(())
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {

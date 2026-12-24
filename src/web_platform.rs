@@ -192,6 +192,15 @@ pub(crate) fn features(
     }
 }
 
+/// HTTP retains its own request and response implementation. Only link
+/// optional host capabilities and stream constructors the app can reach.
+pub(crate) fn select_http(options: &mut JavascriptOptions, mask: Mask, body_api: impl FnOnce() -> bool) {
+    options.web_crypto &= mask & bit(Group::Crypto) != 0;
+    options.web_streams &= mask & (
+        bit(Group::Streams) | bit(Group::TextStreams) | bit(Group::Blob) | bit(Group::FormData)
+    ) != 0 || body_api();
+}
+
 pub(crate) fn select(options: JavascriptOptions, mut mask: Mask) -> (JavascriptOptions, Mask) {
     // Dependency closure is bounded by the immutable row count, with no maps or
     // retained AST. Eligibility is evaluated against the original configuration.

@@ -172,7 +172,16 @@ function retireLazyStream(ss){
 function unusable(b){if(b===null)return false;if(b.stream!==undefined){const s=streamState(b.stream);return s.disturbed||s.reader!==undefined}return b.used}
 function used(b){return b!==null&&(b.stream!==undefined?streamState(b.stream).disturbed:b.used)}
 function body(source,stream,type){return {source:source,stream:stream,type:type,used:false,known:source!==undefined,length:undefined,fetchCell:undefined}}
-function bodyValue(v,limit=undefined){if(v===null||v===undefined||streamState(v)!==undefined)return v;return op(37,v,limit)}
+function bodyValue(v,limit=undefined){
+ if(v===null||v===undefined||streamState(v)!==undefined)return v;
+ // Node accepts async iterable request and response bodies. Preserve the
+ // standard BodyInit conversions in other realms and for non-iterables.
+ if(typeof v==='object'&&__es.node_core!==undefined){
+  const method=v[Symbol.asyncIterator];
+  if(typeof method==='function')return __es.node_core.iterableBody(call0(method,v));
+ }
+ return op(37,v,limit);
+}
 function extract(v,uploadLimit){
  if(v===null||v===undefined)return null;
  if(typeof v==='string')return body(v,undefined,'text/plain;charset=UTF-8');
@@ -410,7 +419,7 @@ class Response {
    if(value!==null&&value!==undefined&&streamState(value)===undefined){const n=op(95,undefined,undefined);if(n>=0)limit=n}
    value=bodyValue(value,limit);
   }else if(value!==null&&value!==undefined&&typeof value!=='string'){
-   if(streamState(value)===undefined)value=op(37,value,undefined);
+   value=bodyValue(value);
   }
   const s=responseRecord();
   applyResponseInit(s,init);

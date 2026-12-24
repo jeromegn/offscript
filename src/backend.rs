@@ -163,8 +163,6 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     #[cfg(feature = "http")]
     include_str!("http/web.js"),
     #[cfg(feature = "http")]
-    include_str!("http/url.js"),
-    #[cfg(feature = "http")]
     include_str!("http/timers.js"),
 ];
 
@@ -236,6 +234,15 @@ pub(crate) fn start_scripts(
         legacy_timers,
         |_, _| {},
     )
+}
+
+#[cfg(feature = "http")]
+pub(crate) fn start_http_scripts(
+    sources: &[&str],
+    options: crate::JavascriptOptions,
+) -> Result<WasmTranslator> {
+    let options = crate::JavascriptOptions { http_guest: true, ..options };
+    start_scripts_hinted(sources, true, true, false, false, None, None, |_, _| {}, None, Some(options))
 }
 
 pub(crate) fn start_scripts_with_hook(
@@ -358,13 +365,24 @@ fn start_scripts_options(
     let arena = oxc_allocator::Allocator::default();
     let scripts = frontend::scripts(&arena, &texts, runtime, web_options.map_or(crate::WebLinking::Conservative,|o|o.web_linking))?;
     let analysis = crate::timings::phase("feature analysis");
-    let select_web = web_options.is_some() && !runtime;
+    let select_http = web_options.is_some_and(|o| o.http_guest) && !runtime;
+    let select_web = web_options.is_some() && !runtime && !select_http;
     let (web_options, web_mask) = match web_options {
+        Some(mut options) if select_http => {
+            let mask = scripts.iter().fold(0, |m, s| m | s.web_features());
+            crate::web_platform::select_http(&mut options, mask, || scripts.iter().any(frontend::Script::uses_http_body_api));
+            (options, mask)
+        }
         Some(options) if !runtime => crate::web_platform::select(options, scripts.iter().fold(0, |m, s| m | s.web_features())),
         _ => (crate::JavascriptOptions::default(), crate::web_platform::ALL),
     };
     if std::env::var_os("OFFSCRIPT_WEB_REASONS").is_some(){eprintln!("web roots: {web_mask:x} {:?}",crate::web_platform::GROUPS.iter().filter(|r|web_mask & crate::web_platform::bit(r.id)!=0).map(|r|r.id).collect::<Vec<_>>());}
-    let mut web_preludes = if select_web {
+    let http_streams = select_http && web_options.web_streams;
+    let http_crypto = select_http && crate::web_crypto::enabled(web_options, None);
+    let mut web_preludes = if select_http {
+        [http_streams.then_some(crate::web_streams::CODEC_SOURCE), http_crypto.then_some(crate::web_crypto::SOURCE)]
+            .into_iter().flatten().map(|source| frontend::runtime(&arena, source)).collect::<Result<Vec<_>>>()?
+    } else if select_web {
         crate::web_platform::preludes(web_options, web_mask).map(|source| frontend::runtime(&arena, source)).collect::<Result<Vec<_>>>()?
     } else { Vec::new() };
     // The async generator driver is runtime code only scripts with async
@@ -446,7 +464,7 @@ fn start_scripts_options(
     if select_web {
         crate::web_platform::prune_kernels(&mut module,web_mask);
     } else {
-        if !sources.iter().any(|source| *source == crate::web_streams::SOURCE || *source == crate::web_streams::CODEC_SOURCE) {
+        if !http_streams && !sources.iter().any(|source| *source == crate::web_streams::SOURCE || *source == crate::web_streams::CODEC_SOURCE) {
             crate::web_streams::configure(&mut module, false, false);
         }
         if !sources.iter().any(|source|*source==crate::web_compression::SOURCE) {
@@ -457,7 +475,7 @@ fn start_scripts_options(
         }
         // Shared/raw runtimes choose preludes by options rather than standalone
         // names. Omit the unused bridge before __es publishes native aliases.
-        if !sources.iter().any(|source| *source == crate::web_crypto::SOURCE) {
+        if !http_crypto && !sources.iter().any(|source| *source == crate::web_crypto::SOURCE) {
             module.retain_functions(|f| !f.name.starts_with("fs_web_crypto_"));
             module.globals.retain(|name,_| !name.starts_with("$fs_web_crypto_"));
         }

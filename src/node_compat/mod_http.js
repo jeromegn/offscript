@@ -10,8 +10,7 @@
 // There is no real socket: req.socket is a small metadata object that owns the
 // idle timer ('timeout') and forwards destroy() to its request.
 //
-// Server: there is no TCP listener. listen() only marks the server listening
-// so frameworks initialise; an embedder passes each Web Request to
+// Server: CLI listeners and socketless embedders each pass Web Requests to
 // server.handleFetch(request), which emits 'request' with (req, res) and
 // resolves to a Web Response. A response ended without earlier writes gets a
 // single byte-array body; write() or flushHeaders() before end() resolves at
@@ -1544,6 +1543,38 @@ function requestHost(url) {
   return at === -1 ? auth : auth.slice(at + 1);
 }
 
+// Listener metadata travels separately from the raw request/response bytes.
+// The host issues per-store request tickets and owns HTTP/1 framing.
+const kListener = Symbol('kListener');
+const kRef = Symbol('kRef');
+const startListener = typeof __es.node_tcp_start === 'function' ? __es.node_tcp_start : null;
+const controlListener = typeof __es.node_fs_call === 'function' ? __es.node_fs_call : null;
+let listenEncoder, listenDecoder;
+function listenerCall(op, metadata, body) {
+  return controlListener(op, listenEncoder.encode(JSON.stringify(metadata)), body);
+}
+
+async function dispatchListener(server, ticket, meta, body) {
+  try {
+    const [method, url, headers, remoteAddress, remotePort] = JSON.parse(listenDecoder.decode(meta));
+    const init = { method, headers };
+    if (method !== 'GET' && method !== 'HEAD' && body.byteLength) init.body = body;
+    const response = await server.handleFetch(new globalThis.Request(url, init), {
+      remoteAddress, remotePort, remoteFamily: remoteAddress.includes(':') ? 'IPv6' : 'IPv4',
+    });
+    const fields = [];
+    response.headers.forEach((value, key) => {
+      if (key !== 'set-cookie') fields.push([key, value]);
+    });
+    for (const cookie of response.headers.getSetCookie()) fields.push(['set-cookie', cookie]);
+    const payload = response.body === null ? null : new U8(await response.arrayBuffer());
+    listenerCall(31, [ticket, response.status, fields], payload);
+  } catch (error) {
+    listenerCall(31, [ticket, 500, []], null);
+    console.error(error);
+  }
+}
+
 function closeServerNT(server, cb, notRunning) {
   server.emit('close');
   if (typeof cb === 'function') {
@@ -1583,20 +1614,46 @@ class Server extends EventEmitter {
   }
 
   listen(...args) {
-    let cb;
-    if (args.length && typeof args[args.length - 1] === 'function') cb = args.pop();
-    let port = 0;
-    let host;
+    if (this.listening) throw makeNodeError(Error, 'ERR_SERVER_ALREADY_LISTEN', 'Server is already listening');
+    const cb = typeof args[args.length - 1] === 'function' ? args.pop() : undefined;
     const first = args[0];
-    if (first !== null && typeof first === 'object') {
-      if (first.port !== undefined) port = +first.port || 0;
-      host = first.host;
-    } else if (first !== undefined && first !== null) {
-      port = +first || 0;
-      if (typeof args[1] === 'string') host = args[1];
+    const options = first && typeof first === 'object' ? first : null;
+    if ((options && (options.path || options.fd !== undefined)) || (typeof first === 'string' && Number.isNaN(+first))) {
+      throw makeNodeError(Error, 'ENOTSUP', 'Only TCP port listeners are supported');
     }
-    const v6 = typeof host === 'string' && host.indexOf(':') !== -1;
-    this[kAddress] = { address: host || '127.0.0.1', family: v6 ? 'IPv6' : 'IPv4', port };
+    let port = +(options ? options.port ?? 0 : first ?? 0);
+    if (!NumberIsInteger(port) || port < 0 || port > 65535) {
+      throw ERR_OUT_OF_RANGE('port', '>= 0 and <= 65535', port);
+    }
+    let host = (options ? options.host : typeof args[1] === 'string' ? args[1] : null) || '127.0.0.1';
+    if (typeof host !== 'string') throw ERR_INVALID_ARG_TYPE('host', 'string', host);
+    if (startListener && controlListener) {
+      if (!listenEncoder) {
+        __es.node_io_bind(new U8(0));
+        listenEncoder = new TextEncoder();
+        listenDecoder = new TextDecoder();
+      }
+      const meta = listenEncoder.encode(JSON.stringify({host, port, encrypted: !!this.encrypted}));
+      const ticket = startListener(meta, (rid, head, bytes) => dispatchListener(this, rid, head, bytes));
+      if (ticket < 0) {
+        const raw = __es.node_last_error() || 'EINVAL';
+        const code = raw.split('\n')[0];
+        const err = makeNodeError(Error, code, 'listen ' + code + ' ' + host + ':' + port);
+        err.address = host;
+        err.port = port;
+        err.syscall = 'listen';
+        nextTick(() => this.emit('error', err));
+        return this;
+      }
+      if (ticket > 0) {
+        this[kListener] = ticket;
+        const addr = JSON.parse(listenDecoder.decode(listenerCall(30, ticket, null)));
+        host = addr[0];
+        port = addr[1];
+        if (this[kRef] === false) this.unref();
+      }
+    }
+    this[kAddress] = { address: host, family: host.includes(':') ? 'IPv6' : 'IPv4', port };
     this.listening = true;
     if (cb) this.once('listening', cb);
     nextTick(emitListeningNT, this);
@@ -1610,6 +1667,10 @@ class Server extends EventEmitter {
 
   close(cb) {
     const notRunning = !this.listening;
+    if (this[kListener]) {
+      listenerCall(32, this[kListener], null);
+      this[kListener] = 0;
+    }
     this.listening = false;
     nextTick(closeServerNT, this, cb, notRunning);
     return this;
@@ -1623,8 +1684,16 @@ class Server extends EventEmitter {
 
   closeAllConnections() {}
   closeIdleConnections() {}
-  ref() { return this; }
-  unref() { return this; }
+  ref() {
+    this[kRef] = true;
+    if (this[kListener]) listenerCall(33, [this[kListener], true], null);
+    return this;
+  }
+  unref() {
+    this[kRef] = false;
+    if (this[kListener]) listenerCall(33, [this[kListener], false], null);
+    return this;
+  }
 
   // Dispatches a Web Request to the 'request' listeners and resolves to the
   // Web Response they produce. `info` may carry remoteAddress, remotePort and

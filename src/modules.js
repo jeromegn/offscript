@@ -110,7 +110,7 @@ function __fsModuleLoaded(result) {
   return m;
 }
 
-function __fsModuleLoad(m) {
+function __fsModuleLoad(m, compile) {
   if (m.loadFailed) throw m.error;
   // Reuse the existing DFS slot as an immediate active-load marker. Numeric
   // DFS indices are assigned at linking; no extra per-record field or catch
@@ -147,7 +147,7 @@ function __fsModuleLoad(m) {
       var entry = sources[j], flags = entry[1];
       if (flags === 3) throw new __fsModuleSyntaxError('Unsupported import attribute');
       if (flags === 4) throw new __fsModuleLoadError('Unsupported module type');
-      var source = __fsModuleLoaded(__fsModuleCompile(7 | ((flags | 16) << 8), m.key, entry[0]));
+      var source = __fsModuleLoaded(compile(7 | ((flags | 16) << 8), m.key, entry[0]));
       if (source.source === undefined) throw new __fsModuleSyntaxError('This module has no source phase');
       entry[3] = source.source;
     }
@@ -160,11 +160,11 @@ function __fsModuleLoad(m) {
     var flags = m.attributes === undefined ? 0 : m.attributes[i];
     if (flags === 3) throw new __fsModuleSyntaxError('Unsupported import attribute');
     if (flags === 4) throw new __fsModuleTypeError('Unsupported module type');
-    var loaded = __fsModuleLoaded(__fsModuleCompile(7 | (flags << 8), m.key, specifier));
+    var loaded = __fsModuleLoaded(compile(7 | (flags << 8), m.key, specifier));
     m.loaded[i] = loaded;
     if (loaded.status === 0) {
       loaded.status = 1;
-      __fsModuleLoad(loaded);
+      __fsModuleLoad(loaded, compile);
     }
   }
   m.dfsIndex = false;
@@ -285,7 +285,7 @@ function __fsModuleLinkInner(m, stack, index) {
   return index;
 }
 
-function __fsModuleLink(m, failure, loadFailed) {
+function __fsModuleLink(m, failure, loadFailed, compile) {
   if (loadFailed) {
     // Only the still-active DFS ancestry failed. Completed siblings remain
     // valid records that another entry can link and evaluate independently.
@@ -304,7 +304,7 @@ function __fsModuleLink(m, failure, loadFailed) {
   }
   var stack = [];
   try {
-    if (m.status === 0) { m.status = 1; __fsModuleLoad(m); }
+    if (m.status === 0) { m.status = 1; __fsModuleLoad(m, compile || __fsModuleCompile); }
     __fsModuleLinkInner(m, stack, 0);
   } catch (error) {
     if (m.dfsIndex === true) __fsModuleLink(m, error, true);
@@ -677,7 +677,7 @@ function __fsModuleImport(referrer, specifier, options, phase) {
     phase = phase === 16;
     if (!phase && m.status === 0) {
       m.status = 1;
-      __fsModuleLoad(m);
+      __fsModuleLoad(m, __fsModuleCompile);
     }
   } catch (error) {
     if (m !== undefined && m.dfsIndex === true) __fsModuleLink(m, error, true);
@@ -759,7 +759,7 @@ function __fsModuleRunEntry(specifier) {
 function __fsModuleEntrySettled(entry) {
   __fsModulePush(__fsModuleEntriesSettled, entry);
 }
-__es.module_host = function (operation, argument) {
+__es.module_host = function (operation, argument, specifier) {
   if (operation === 0) return __fsModuleRunEntry(argument);
   if (operation === 1) {
     if (__fsModuleEntriesSettled.length === 0) return undefined;
@@ -769,9 +769,40 @@ __es.module_host = function (operation, argument) {
     __fsModuleSettledResult = __fsModuleEntryResult(entry[1]);
     return entry[0];
   }
-  if (operation === 3) {
-    var m = __fsModuleLoaded(__fsModuleCompile(7, '', `${argument}`));
-    if (m.status <= 1) __fsModuleLink(m);
+  // createRequire in a linked CLI script resolves files outside the checked
+  // graph through the host's loader, including transitive package imports.
+  if (operation === 4) {
+    if (typeof __fsModuleHostCompile !== 'function') return '';
+    return __fsModuleHostCompile(7 | (32 << 8), argument, specifier);
+  }
+  if (operation === 3 || operation === 5) {
+    var compile = operation === 5 ? __fsModuleHostCompile : __fsModuleCompile;
+    var m = __fsModuleLoaded(compile(operation === 5 ? 7 | (64 << 8) : 7,
+      operation === 5 ? specifier : '', `${argument}`));
+    if (m.status <= 1) __fsModuleLink(m, undefined, false, compile);
+    if (operation === 5 && !m.syncChecked) {
+      // A synchronous require must reject an async graph before any of its
+      // bodies run, even if a prior import already evaluated it. After a
+      // successful walk the linked edges cannot change. Mark each record so
+      // shared dependencies are visited only once per realm.
+      var seen = __fsModuleObjectCreate(null), graph = [m];
+      seen[m.key] = true;
+      for (var j = 0; j < graph.length; j++) {
+        var record = graph[j];
+        if (record.tla) {
+          var error = new Error('Cannot require a module graph with top-level await');
+          error.code = 'ERR_REQUIRE_ASYNC_MODULE';
+          throw error;
+        }
+        for (var i = 0; i < record.requests.length; i++) {
+          var dependency = record.loaded[i];
+          if (dependency.syncChecked || seen[dependency.key]) continue;
+          seen[dependency.key] = true;
+          __fsModulePush(graph, dependency);
+        }
+      }
+      for (var j = 0; j < graph.length; j++) graph[j].syncChecked = true;
+    }
     var p = __fsModuleEvaluate(m);
     if (__es.promise_state(p) === 2) throw __es.promise_result(p);
     return __fsModuleNamespace(m);

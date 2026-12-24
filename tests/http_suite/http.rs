@@ -7,6 +7,53 @@ fn config(source: &str) -> ServerConfig {
         ..Default::default()
     }
 }
+
+#[cfg(feature = "web-crypto")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_crypto_uses_fresh_entropy_and_digest_settles_during_a_request() {
+    let source = r#"
+        const startup = crypto.randomUUID();
+        serve(async () => {
+            const nonce = new Uint8Array(18);
+            nonce[0] = nonce[17] = 99;
+            const view = nonce.subarray(1, 17);
+            if (crypto.getRandomValues(view) !== view || nonce[0] !== 99 || nonce[17] !== 99) {
+                throw new Error('wrong random view');
+            }
+            const bytes = new Uint8Array([97, 98, 99]);
+            const digest = crypto.subtle.digest('SHA-256', bytes);
+            bytes.fill(0);
+            const expected = new Uint8Array(await digest).join(',');
+            const encoded = new TextEncoder().encode('!abc!').slice(1, 4);
+            const check = await crypto.subtle.digest({ name: 'SHA-256' }, encoded);
+            if (new Uint8Array(check).join(',') !== expected) throw new Error('encoded digest');
+            return new Response([startup, crypto.randomUUID(), view.join(','), expected].join('|'));
+        });
+    "#;
+    let js = offscript::checked_javascript(source, true).unwrap();
+    let server = http::start(config(&js)).await.unwrap();
+    let mut rows = Vec::new();
+    let client = reqwest::Client::new();
+    for _ in 0..2 {
+        let body = client.get(format!("http://{}/", server.address)).send().await
+            .unwrap().error_for_status().unwrap().text().await.unwrap();
+        let fields: Vec<_> = body.split('|').map(str::to_owned).collect();
+        assert_eq!(fields.len(), 4, "{body}");
+        for id in &fields[..2] {
+            assert_eq!(id.len(), 36);
+            assert_eq!(id.as_bytes()[14], b'4');
+            assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        }
+        assert_eq!(fields[2].split(',').count(), 16);
+        assert_eq!(fields[3], "186,120,22,191,143,1,207,234,65,65,64,222,93,174,34,35,176,3,97,163,150,23,122,156,180,16,255,97,242,0,21,173");
+        rows.push(fields);
+    }
+    server.shutdown().await.unwrap();
+    assert_eq!(rows[0][0], rows[1][0]);
+    assert_ne!(rows[0][1], rows[1][1]);
+    assert_ne!(rows[0][2], rows[1][2]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prepared_module_serves_retained_state_and_preserves_deadlines() {
     let compiled = http::prepared::compile_application(
@@ -596,6 +643,85 @@ async fn utf8_encoding_matches_utf16_semantics_for_flat_and_rope_strings() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn form_data_files_and_web_streams_cross_the_http_transport() {
+    let server = http::start(config(r#"
+      serve(async function (request) {
+        const path = new URL(request.url).pathname;
+        if (path === '/stream') {
+          const pass = new TransformStream({ transform(chunk, controller) {
+            if (!(chunk instanceof Uint8Array)) throw Error('Expected a byte view');
+            controller.enqueue(chunk);
+          } });
+          return new Response(request.body.pipeThrough(pass, {signal: request.signal}));
+        }
+        if (path === '/abort') {
+          const controller = new AbortController();
+          let reason;
+          const pending = request.body.pipeTo(new WritableStream({
+            abort(value) { reason = value; }
+          }), {signal: controller.signal});
+          controller.abort('stopped');
+          try { await pending; } catch (error) { return Response.json([error, reason]); }
+          throw Error('Expected rejected pipe');
+        }
+        if (path === '/blob') {
+          const blob = await request.blob();
+          if (!request.bodyUsed || !(blob instanceof Blob)) throw Error('Expected a consumed Blob');
+          return new Response(blob);
+        }
+        if (path === '/iter') {
+          let length = 0;
+          for await (const chunk of request.body) length += chunk.byteLength;
+          return Response.json(length);
+        }
+        const form = await request.formData();
+        if (!request.bodyUsed) throw Error('Expected a consumed form');
+        let error;
+        try { await request.text(); } catch (e) { error = e.name; }
+        const fields = form.getAll('field');
+        const file = new File([new Uint8Array([0, 128, 255])], 'bytes.bin', {type: 'application/octet-stream'});
+        form.append('upload', file);
+        const response = new Response(form);
+        form.delete('upload');
+        const parsed = await response.formData();
+        const upload = parsed.get('upload');
+        return Response.json([fields, error, response.bodyUsed, parsed.getAll('field'),
+          upload instanceof File, upload.name, upload.type, Array.from(await upload.bytes())]);
+      });
+    "#)).await.unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("http://{}", server.address);
+    let aborted = client.post(format!("{base}/abort")).body("abc").send().await.unwrap();
+    assert_eq!(aborted.text().await.unwrap(), r#"["stopped","stopped"]"#);
+    let response = client.post(format!("{base}/form"))
+        .header("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
+        .body("field=a+b&field=%C3%A9").send().await.unwrap();
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(
+        response.text().await.unwrap(),
+        r#"[["a b","é"],"TypeError",true,["a b","é"],true,"bytes.bin","application/octet-stream",[0,128,255]]"#
+    );
+    let payload: Vec<_> = (0..180_003).map(|i| (i % 251) as u8).collect();
+    for path in ["stream", "blob", "iter"] {
+        let response = client.post(format!("{base}/{path}"))
+            .header("content-type", "application/octet-stream")
+            .body(payload.clone()).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        if path == "blob" {
+            assert_eq!(response.headers()["content-type"], "application/octet-stream");
+        }
+        if path == "iter" {
+            assert_eq!(response.text().await.unwrap(), payload.len().to_string());
+        } else {
+            let bytes = response.bytes().await.unwrap();
+            assert_eq!(bytes.len(), payload.len(), "{path}");
+            assert!(bytes.as_ref() == &payload[..], "{path}");
+        }
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guest_generated_stream_obeys_pulls_and_exposes_body_consumption() {
     let server = http::start(config(
         r#"
@@ -795,22 +921,71 @@ async fn repeated_immediate_fetch_failures_release_all_io_resources() {
     assert_eq!(metrics["streaming_responses"], 0);
     server.shutdown().await.unwrap();
 }
-#[test]
-fn unsupported_async_generators_are_rejected_before_execution() {
-    assert!(
-        http::compile_http("async function* values() { yield 1; }")
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("async generators")
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_iteration_closes_generators_and_recovers_from_rejection() {
+    let source = r#"
+        async function* values(log) {
+            try {
+                yield Promise.resolve('a');
+                await new Promise(resolve => setTimeout(resolve, 1));
+                yield 'b';
+            } finally {
+                log.push('closed');
+            }
+        }
+        serve(async function () {
+            const log = [];
+            for await (const item of values(log)) {
+                log.push(item);
+                if (item === 'b') break;
+            }
+            try {
+                for await (const item of [Promise.resolve('c'), Promise.reject('caught')]) {
+                    log.push(item);
+                }
+            } catch (e) {
+                log.push(e);
+            }
+            return new Response(log.join(','));
+        });
+    "#;
+    let server = http::start(config(source)).await.unwrap();
+    let client = reqwest::Client::new();
+    let get = || client.get(format!("http://{}/", server.address)).send();
+    let (first, second) = tokio::join!(get(), get());
+    for response in [first, second] {
+        let response = response.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "a,b,closed,c,caught");
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_module_async_generator_without_for_await_uses_the_iterator_driver() {
+    // The generator lives in an imported module, invisible to the loader's
+    // script scan. Calling .next() directly still needs the driver.
+    let artifact = offscript::module_bundle::compile_graph_http(offscript::module_bundle::Graph {
+        modules: vec![
+            ("entry.mjs".into(), r#"
+                import { values } from './values.mjs';
+                export default { async fetch() {
+                    return new Response((await values().next()).value);
+                } };
+            "#.into()),
+            ("values.mjs".into(), "export async function* values() { yield 'ok'; }".into()),
+        ],
+        edges: [(("entry.mjs".into(), "./values.mjs".into()), "values.mjs".into())].into(),
+        base: None,
+    }).unwrap();
+    let mut settings = config("");
+    settings.prepared_module = Some(
+        wasmtime::Module::new(&http::prepared::engine().unwrap(), &artifact.wasm).unwrap(),
     );
-    assert!(
-        http::compile_http("serve(async function () { for await (var x of []) {} });")
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("for-await-of")
-    );
+    let server = http::start(settings).await.unwrap();
+    let response = reqwest::get(format!("http://{}/", server.address)).await.unwrap();
+    assert_eq!(response.text().await.unwrap(), "ok");
+    server.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

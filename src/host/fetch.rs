@@ -4,6 +4,10 @@ use wasmtime::{Instance, Result, Store};
 /// Deliver a `cli_io` run's outbound fetches as they complete, each followed
 /// by the guest's microtask checkpoint, until none is in flight.
 pub(super) fn drive_host_fetches(store: &mut Store<Host>, runtime: &Instance) -> Result<()> {
+    use crate::node_compat::http_server;
+    if http_server::active(store) {
+        return http_server::drive(store, runtime);
+    }
     let Some(http) = store.data().http.clone() else {
         return Ok(());
     };
@@ -18,6 +22,9 @@ pub(super) fn drive_host_fetches(store: &mut Store<Host>, runtime: &Instance) ->
     {
         if let Some(drain) = drain {
             drain.call(&mut *store, &[], &mut [])?;
+            if http_server::active(store) {
+                return http_server::drive(store, runtime);
+            }
         }
     }
     Ok(())

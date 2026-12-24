@@ -583,82 +583,6 @@ declare class EventTarget {
   dispatchEvent(event: Event): boolean;
 }
 
-declare class Blob {
-  constructor(
-    blobParts?: ReadonlyArray<string | ArrayBufferLike | ArrayBufferView | Blob>,
-    options?: { type?: string; endings?: "transparent" | "native" },
-  );
-  readonly size: number;
-  readonly type: string;
-  arrayBuffer(): Promise<ArrayBuffer>;
-  bytes(): Promise<Uint8Array<ArrayBuffer>>;
-  text(): Promise<string>;
-  slice(start?: number, end?: number, contentType?: string): Blob;
-  stream(): unknown;
-}
-
-declare class File extends Blob {
-  constructor(
-    fileBits: ReadonlyArray<string | ArrayBufferLike | ArrayBufferView | Blob>,
-    fileName: string,
-    options?: { type?: string; endings?: "transparent" | "native"; lastModified?: number },
-  );
-  readonly name: string;
-  readonly lastModified: number;
-}
-
-declare class FormData implements Iterable<[string, string | File]> {
-  append(name: string, value: string | Blob, fileName?: string): void;
-  delete(name: string): void;
-  get(name: string): string | File | null;
-  getAll(name: string): Array<string | File>;
-  has(name: string): boolean;
-  set(name: string, value: string | Blob, fileName?: string): void;
-  forEach(callback: (value: string | File, key: string, parent: FormData) => void, thisArg?: unknown): void;
-  entries(): IterableIterator<[string, string | File]>;
-  keys(): IterableIterator<string>;
-  values(): IterableIterator<string | File>;
-  [Symbol.iterator](): IterableIterator<[string, string | File]>;
-}
-
-declare class WritableStream<W = unknown> {
-  constructor(
-    underlyingSink?: {
-      start?: (controller: { error(e?: unknown): void; readonly signal: unknown }) => void | Promise<void>;
-      write?: (chunk: W, controller: { error(e?: unknown): void; readonly signal: unknown }) => void | Promise<void>;
-      close?: () => void | Promise<void>;
-      abort?: (reason?: unknown) => void | Promise<void>;
-    },
-    strategy?: { highWaterMark?: number; size?: (chunk: W) => number },
-  );
-  readonly locked: boolean;
-  abort(reason?: unknown): Promise<void>;
-  close(): Promise<void>;
-  getWriter(): {
-    readonly closed: Promise<void>;
-    readonly desiredSize: number | null;
-    readonly ready: Promise<void>;
-    abort(reason?: unknown): Promise<void>;
-    close(): Promise<void>;
-    releaseLock(): void;
-    write(chunk?: W): Promise<void>;
-  };
-}
-
-declare class TransformStream<I = unknown, O = unknown> {
-  constructor(
-    transformer?: {
-      start?: (controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
-      transform?: (chunk: I, controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
-      flush?: (controller: { enqueue(chunk?: O): void; error(reason?: unknown): void; terminate(): void; readonly desiredSize: number | null }) => void | Promise<void>;
-    },
-    writableStrategy?: { highWaterMark?: number; size?: (chunk: I) => number },
-    readableStrategy?: { highWaterMark?: number; size?: (chunk: O) => number },
-  );
-  readonly readable: unknown;
-  readonly writable: WritableStream<I>;
-}
-
 declare class MessagePort extends EventTarget {
   onmessage: ((event: { data: unknown }) => void) | null;
   onmessageerror: ((event: Event) => void) | null;
@@ -681,22 +605,20 @@ declare class BroadcastChannel extends EventTarget {
   close(): void;
 }
 
-declare const performance: {
-  readonly timeOrigin: number;
-  now(): number;
-  mark(name: string, options?: { detail?: unknown; startTime?: number }): unknown;
-  measure(
-    name: string,
-    startOrOptions?: string | { detail?: unknown; start?: string | number; duration?: number; end?: string | number },
-    endMark?: string,
-  ): unknown;
-  clearMarks(name?: string): void;
-  clearMeasures(name?: string): void;
-  getEntries(): unknown[];
-  getEntriesByName(name: string, type?: string): unknown[];
-  getEntriesByType(type: string): unknown[];
-  toJSON(): Record<string, unknown>;
-};
+type Performance = import("node:perf_hooks").PerformanceLike & EventTarget;
+declare const Performance: Function & { readonly prototype: Performance };
+declare const performance: Performance;
+
+type PerformanceEntry = import("node:perf_hooks").PerformanceEntry;
+declare const PerformanceEntry: typeof import("node:perf_hooks").PerformanceEntry;
+type PerformanceMark = import("node:perf_hooks").PerformanceMark;
+declare const PerformanceMark: typeof import("node:perf_hooks").PerformanceMark;
+type PerformanceMeasure = import("node:perf_hooks").PerformanceMeasure;
+declare const PerformanceMeasure: typeof import("node:perf_hooks").PerformanceMeasure;
+type PerformanceObserver = import("node:perf_hooks").PerformanceObserver;
+declare const PerformanceObserver: typeof import("node:perf_hooks").PerformanceObserver;
+type PerformanceObserverEntryList = import("node:perf_hooks").PerformanceObserverEntryList;
+declare const PerformanceObserverEntryList: typeof import("node:perf_hooks").PerformanceObserverEntryList;
 
 declare const crypto: {
   getRandomValues<T extends ArrayBufferView>(array: T): T;
@@ -5764,7 +5686,8 @@ declare module "node:perf_hooks" {
     eventLoopUtilization(u1?: { idle: number; active: number; utilization: number }, u2?: { idle: number; active: number; utilization: number }): { idle: number; active: number; utilization: number };
     toJSON(): { timeOrigin: number };
   }
-  export const performance: PerformanceLike;
+  export const performance: Performance;
+  export const Performance: Function & { readonly prototype: Performance };
   export class PerformanceEntry {
     readonly name: string;
     readonly entryType: string;
@@ -5773,6 +5696,7 @@ declare module "node:perf_hooks" {
     toJSON(): Record<string, unknown>;
   }
   export class PerformanceMark extends PerformanceEntry {
+    constructor(name: string, options?: { detail?: unknown; startTime?: number });
     readonly detail: unknown;
   }
   export class PerformanceMeasure extends PerformanceEntry {
@@ -6256,6 +6180,31 @@ declare module "node:worker_threads" {
 declare module "worker_threads" {
   export * from "node:worker_threads";
   export { default } from "node:worker_threads";
+}
+
+declare module "node:inspector" {
+  export function url(): undefined;
+  export function close(): void;
+  export function open(port?: number, host?: string, wait?: boolean): never;
+  export function waitForDebugger(): never;
+  export class Session {}
+  const inspector: Omit<typeof import("node:inspector"), "default">;
+  export default inspector;
+}
+declare module "inspector" {
+  export * from "node:inspector";
+  export { default } from "node:inspector";
+}
+
+declare module "node:vm" {
+  /** Compile a function in the current realm. This does not isolate the code. */
+  export function compileFunction(code: string, params?: readonly string[], options?: { filename?: string }): Function;
+  const vm: Omit<typeof import("node:vm"), "default">;
+  export default vm;
+}
+declare module "vm" {
+  export * from "node:vm";
+  export { default } from "node:vm";
 }
 
 declare module "node:v8" {

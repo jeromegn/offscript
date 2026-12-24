@@ -56907,9 +56907,10 @@ pub fn generate_module() -> WatModule {
             if kind==80 {
                 if !ref_test!(this,Object)||!ref_test!((this as Object).value,AnyrefArray) { fs_web_url_fail(); }
                 let iterator: AnyrefArray=(this as Object).value as AnyrefArray; if len!(iterator)!=3 { fs_web_url_fail(); }
-                if ref_test!(iterator[0],null) { return fs_iterator_result(null,1); }
                 let state: AnyrefArray=fs_web_url_this(iterator[0],1); let list: Array=state[0] as Array; let index: i32=ToInt32(iterator[1]);
-                if index>=list.length { iterator[0]=null; return fs_iterator_result(null,1); } iterator[1]=new_number((index+2) as f64); let which: i32=ToInt32(iterator[2]);
+                // URLSearchParams iterators stay live when a later append
+                // makes the current index valid again.
+                if index>=list.length { return fs_iterator_result(null,1); } iterator[1]=new_number((index+2) as f64); let which: i32=ToInt32(iterator[2]);
                 if which==0 { return fs_iterator_result(get_array_element(list,index),0); } if which==1 { return fs_iterator_result(get_array_element(list,index+1),0); }
                 let pair: Array=create_array(2); fs_web_url_array_set(pair,0,get_array_element(list,index)); fs_web_url_array_set(pair,1,get_array_element(list,index+1)); return fs_iterator_result(pair,0);
             }
@@ -56922,6 +56923,9 @@ pub fn generate_module() -> WatModule {
             if len!(arguments)==0 { fs_web_url_fail(); } let name: String=fs_web_url_usv(arg); let selected_value: anyref=null; let match_value: i32=0;
             if kind==46||kind==51 { if len!(arguments)<2 { fs_web_url_fail(); } selected_value=fs_web_url_usv(second_argument_or_null(arguments)); }
             if (kind==47||kind==50)&&!ref_test!(second_argument_or_null(arguments),null) { selected_value=fs_web_url_usv(second_argument_or_null(arguments)); match_value=1; }
+            // USVString coercion can run user code which replaces the list
+            // through URL.href, URL.search or a compacting deletion.
+            list=state[0] as Array;
             if kind==46 { fs_web_url_array_set(list,list.length,name); fs_web_url_array_set(list,list.length,selected_value); fs_web_url_params_update(state); return null; }
             let result: anyref=null; if kind==49 { result=create_array(0); } let cells: AnyrefArray=fs_array_cells(list); let i: i32=0; let out: i32=0; let found: i32=0;
             while i<list.length { let key: anyref=cells[i]; let val: anyref=cells[i+1]; let matches: i32=fs_web_url_eq(key,name); if matches&&match_value { matches=fs_web_url_eq(val,selected_value); }

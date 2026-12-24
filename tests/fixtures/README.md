@@ -5,20 +5,14 @@
 Their pinned upstream commit, source paths, counts and SHA-256 hashes are recorded
 in `url-provenance.json`. The upstream BSD license is in `WPT-LICENSE.md`.
 
-Selection:
+The selection covers 381 successful constructions and mutations plus 201
+invalid inputs. It includes seven IDNA cases whose expected host is ASCII.
 
-- Constructor successes whose protocol is HTTP(S), whose base is absent or
-  HTTP(S), and whose expected hostname contains no `xn--` label: 236 cases.
-  Five require IDNA processing even though the resulting host is ASCII; these
-  carry `offscriptUnsupported: "IDNA"` and must be rejected explicitly.
-- Setters with an HTTP(S) starting URL and resulting URL, excluding expected
-  punycode hosts: 145 cases. Two IDNA cases are explicitly unsupported and must
-  leave the URL unchanged. The outer upstream object key becomes `attribute`.
-- Constructor failures with an HTTP(S) input or HTTP(S) base: 201 cases.
-
-Thus these fixtures test 374 supported successful constructions/mutations,
-201 invalid inputs, and seven explicit capability rejections. They do not
-represent the entire WPT suite or claim complete URL conformance.
+- 236 constructor successes use HTTP(S) with an HTTP(S) or absent base
+  and an expected hostname containing no `xn--` label.
+- 145 setters have an HTTP(S) starting URL and resulting URL, excluding expected
+  punycode hosts. The outer upstream object key becomes `attribute`.
+- 201 constructor failures have an HTTP(S) input or HTTP(S) base.
 
 `http-url-operations.js` and `collections.js` contain additional behavioral
 exercises. The checked-in expected JSON was generated using Deno 2.8.0 native
@@ -35,7 +29,7 @@ implementation; the frozen oracle does not substitute for executing Wasm.
 `http-url-allocation-paths.js` / `exerciseURLAllocationPaths` uses the same Deno
 2.8.0 oracle procedure for ASCII, Unicode, malformed percent sequences, query
 cache invalidation, live iterators and reentrant coercion. Two assertions in
-`tests/http_url.rs` use the URL standard directly: [path encoding of `^`](https://url.spec.whatwg.org/#path-percent-encode-set)
+`tests/http_suite/http_url.rs` check [path encoding of `^`](https://url.spec.whatwg.org/#path-percent-encode-set)
 and [internal query serialization](https://url.spec.whatwg.org/#concept-urlsearchparams-update).
 Deno 2.8.0 leaves `^` literal in paths and invokes a user-overridden
 `URLSearchParams.toString` during updates; these are excluded from its oracle.
@@ -56,8 +50,7 @@ to avoid depending on Offscript's existing large-number formatting bug.
 `http-url-host.js` / `exerciseURLHost` adds 193 Deno 2.8.0 cases for IPv4
 decimal/octal/hex forms, overflow, numeric/domain suffix classification,
 percent decoding, ports, userinfo, authority terminators and setters. The
-expected results are in `http-url-host.expected.json`; both the compiled Wasm
-path and the QuickJS adapter's JS fallback execute against the same oracle.
+compiled Wasm results are checked against `http-url-host.expected.json`.
 
 `binding-extensions.js` runs with binding optimization enabled and disabled,
 and was also checked with Deno 2.8.0. It covers observed/rebound `arguments`,
@@ -68,5 +61,5 @@ scope behavior; it does not fix JAWSM's known plain-block shadowing limitation.
 `http-url-collections.js` / `exerciseURLCollections` adds 279 Deno 2.8.0
 results covering path normalization, encoded dot segments, empty segments,
 backslashes, Unicode, malformed query escapes, duplicate keys and live query
-updates. `http-url-collections.expected.json` is the native oracle; compiled
-Wasm and the QuickJS adapter fallback are both checked against it.
+updates. The compiled Wasm results are checked against
+`http-url-collections.expected.json`.

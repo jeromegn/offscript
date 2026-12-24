@@ -770,9 +770,10 @@ pub fn checked_javascript_with_node_compat_and_hints(
                 let host;
                 let declarations = if http {
                     host = format!(
-                        "{}\n{}",
+                        "{}\n{}\n{}",
                         include_str!("script.d.ts"),
-                        include_str!("http/host.d.ts")
+                        include_str!("http/host.d.ts"),
+                        crate::web_crypto::http_declarations(node_compat)
                     );
                     host.as_str()
                 } else if node_compat {

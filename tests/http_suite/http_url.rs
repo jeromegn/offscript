@@ -69,9 +69,10 @@ async fn bulk_host_port_and_authority_match_native_oracle() {
             assert_eq!(a, e, "{engine:?} case {index}");
         }
         if matches!(engine, EngineKind::Wasm) {
-            // Each URL the fixture rejects throws a TypeError, and creating
-            // an error captures its stack through the host (docs/error-stack.md).
-            assert_eq!(metrics["application_host_calls"], 69, "{metrics}");
+            // Only throwing constructors capture a stack through the host.
+            // Invalid setter inputs leave the URL unchanged without throwing.
+            let rejected = expected.iter().filter(|case| case[1][0] == "error").count();
+            assert_eq!(metrics["application_host_calls"], rejected, "{metrics}");
         }
     }
 }
@@ -157,13 +158,6 @@ async fn http_url_wpt_constructor_fixtures() {
             .iter()
             .zip(actual.as_array().unwrap())
         {
-            if case.get("offscriptUnsupported").is_some() {
-                assert!(
-                    actual.get("error").is_some(),
-                    "unsupported IDNA accepted: {case}"
-                );
-                continue;
-            }
             let expected: serde_json::Map<String, serde_json::Value> = [
                 "href", "origin", "protocol", "username", "password", "host", "hostname", "port",
                 "pathname", "search", "hash",
@@ -211,9 +205,9 @@ async fn query_mutation_iterators_encoding_and_url_setters() {
         let metrics = server.shutdown().await.unwrap();
         assert_eq!(actual, expected, "{engine:?}");
         if matches!(engine, EngineKind::Wasm) {
-            // Each URL the fixture rejects throws a TypeError, and creating
-            // an error captures its stack through the host (docs/error-stack.md).
-            assert_eq!(metrics["application_host_calls"], 7, "{metrics}");
+            // Four explicit TypeErrors in exerciseURL. URL.parse, URL.canParse
+            // and the invalid port setter do not construct errors internally.
+            assert_eq!(metrics["application_host_calls"], 4, "{metrics}");
         }
     }
 }
@@ -263,11 +257,7 @@ async fn http_url_wpt_setter_fixtures() {
             .iter()
             .zip(actual.as_array().unwrap())
         {
-            if c.get("offscriptUnsupported").is_some() {
-                assert_eq!(a["href"], c["href"], "IDNA setter must leave URL unchanged");
-            } else {
-                assert_eq!(*a, c["expected"], "{engine:?}: {c}");
-            }
+            assert_eq!(*a, c["expected"], "{engine:?}: {c}");
         }
     }
 }
@@ -295,4 +285,48 @@ async fn malformed_http_urls_are_rejected() {
         server.shutdown().await.unwrap();
         assert_eq!(body, "[]", "{engine:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_schemes_resolve_paths_without_enabling_non_http_fetch() {
+    let server = http::start(ServerConfig {
+        source: r#"
+          serve(async function (request) {
+            const base = new URL('a://');
+            const child = new URL('../next?x=two%20words#bottom', new URL('/base/child/', base));
+            child.searchParams.set('z', '☂');
+            const opaque = new URL('mailto:user@example.test?subject=Hi');
+            const target = new URL('app://' + new URL(request.url).host + '/unsupported');
+            if (new URL(request.url).pathname === '/unsupported') return new Response('unexpected');
+            let blocked = false;
+            try { await fetch(target.href); } catch (error) { blocked = true; }
+            return Response.json([
+              base.href, base.pathname, base.origin, child.href,
+              new URL('app://CaseSensitive:443/x').host,
+              opaque.pathname, URL.canParse('../asset', opaque),
+              new URL('file:///opt/app/main.js').href,
+              new URL('ws://example.com:80/chat').href, blocked
+            ]);
+          });
+        "#.into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let body = reqwest::get(format!("http://{}/", server.address))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    server.shutdown().await.unwrap();
+    let result: serde_json::Value = serde_json::from_str(&body).expect(&body);
+    assert_eq!(
+        result,
+        serde_json::json!([
+            "a://", "", "null", "a:///base/next?x=two+words&z=%E2%98%82#bottom",
+            "CaseSensitive:443", "user@example.test", false,
+            "file:///opt/app/main.js", "ws://example.com/chat", true
+        ])
+    );
 }

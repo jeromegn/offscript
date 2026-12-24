@@ -58,7 +58,7 @@ pub(crate) struct Host {
     #[cfg(feature = "node")]
     argv: Vec<String>,
     #[cfg(feature = "node")]
-    http: Option<Arc<embedding::os::HttpFetch>>,
+    pub(crate) http: Option<Arc<embedding::os::HttpFetch>>,
     #[cfg(feature = "node")]
     pending: Option<Box<crate::host_fetch::Pending>>,
     #[cfg(feature = "node")]
@@ -188,6 +188,7 @@ fn execute(module: &Module, program: String) -> Result<()> {
     #[cfg(feature = "node")]
     {
         store.data_mut().argv = crate::standalone::script_argv(program);
+        crate::node_compat::http_server::enable(&mut store);
         crate::web_crypto::enable(&mut store, instance)
             .map_err(|e| wasmtime::format_err!("{e:#}"))?;
     }
@@ -210,7 +211,7 @@ fn execute(module: &Module, program: String) -> Result<()> {
         .call(&mut store, ());
     #[cfg(feature = "node")]
     let result = result.and_then(|code| {
-        fetch::drive_host_fetches(&mut store, &instance)?;
+        if code == 0 { fetch::drive_host_fetches(&mut store, &instance)?; }
         Ok(code)
     });
     let result = result.context("guest execution");

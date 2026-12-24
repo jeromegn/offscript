@@ -190,6 +190,27 @@ fn runtime_cycles_run_on_the_module_records_and_type_only_cycles_are_erased() {
 }
 
 #[test]
+fn type_queries_follow_checked_files_but_jsdoc_never_loads_modules() {
+    let p = Project::new(&[
+        ("main.js", "/** @type {typeof import('./not-shipped.js').handler} */\nexport const x = 42; console.log(x);"),
+        ("lib.ts", "console.log('must not run'); export type Item = { id: number }; export const value = 42;"),
+        ("main.ts", "export const x: import('./lib.ts').Item = { id: 42 };\nconst n: typeof import('./lib').value = 42; console.log(x.id, n);"),
+    ]);
+    assert_eq!(p.run("main.js"), "42\n");
+    assert_eq!(p.run("main.ts"), "42 42\n");
+    assert_eq!(p.native("main.ts").unwrap().unwrap().0.modules.len(), 1);
+    assert_eq!(p.bundle("main.ts").unwrap().runtime_modules, 1);
+    for source in [
+        "export const x: import('./lib').Item = { id: 'wrong' };",
+        "export const x: typeof import('./lib').value = 0;",
+        "export type X = import('./missing').Item;",
+    ] {
+        p.write("main.ts", source);
+        assert!(p.rejected("main.ts"), "{source}");
+    }
+}
+
+#[test]
 fn unsupported_module_forms_and_ambiguous_paths_are_diagnostics() {
     let p = Project::new(&[
         ("main.ts", ""),
@@ -1181,6 +1202,76 @@ fn packages(p: &Project) {
 }
 
 #[test]
+fn http_modules_select_web_packages_and_only_define_unbound_node_env_reads() {
+    let p = Project::new(&[
+        ("main.js", "import {mode, literal, local, inner} from 'pkg';\nexport function user() { return process.env.NODE_ENV; }\nconsole.log(mode, literal, local({env:{NODE_ENV:'local'}}), inner, typeof process);"),
+        ("node_modules/pkg/package.json", r#"{"type":"module","exports":{"node":"./node.js","worker":"./worker.js","default":"./other.js"}}"#),
+        ("node_modules/pkg/node.js", "export const mode = process.env.NODE_ENV, literal = '', inner = ''; export function local() {}"),
+        ("node_modules/pkg/worker.js", r#"
+            export { inner } from 'nested';
+            export const mode = process.env.NODE_ENV;
+            export const literal = 'process.env.NODE_ENV';
+            export function local(process) { return process.env.NODE_ENV; }
+            export function untouched() { process.env.NODE_ENV = 'new'; delete process.env.NODE_ENV; }
+        "#),
+        ("node_modules/nested/package.json", r#"{"exports":{"browser":"./browser.cjs","node":"./node.cjs"}}"#),
+        ("node_modules/nested/browser.cjs", "exports.inner = process.env.NODE_ENV;"),
+    ]);
+    let (graph, _) = offscript::modules::bundle_native_http(&p.0.join("main.js"), Language::JavaScript).unwrap().unwrap();
+    assert!(graph.modules[0].1.contains("process.env.NODE_ENV"));
+    let (_, worker) = graph.modules.iter().find(|(key, _)| key.ends_with("worker.js")).unwrap();
+    assert!(worker.contains("process.env.NODE_ENV = 'new'; delete process.env.NODE_ENV;"));
+    let artifact = offscript::module_bundle::compile_graph(graph, Default::default()).unwrap();
+    assert_eq!(offscript::execute_javascript(&artifact.wasm).unwrap(), "production process.env.NODE_ENV local production undefined\n");
+    let (script, _) = p.native("main.js").unwrap().unwrap();
+    assert!(script.modules.iter().any(|(key, src)| key.ends_with("node.js") && src.contains("process.env.NODE_ENV")));
+}
+
+#[test]
+fn commonjs_reexports_follow_conditional_entries_and_generated_barrels() {
+    let p = Project::new(&[
+        ("main.ts", r#"
+            import lib, { active, other, native } from 'branch';
+            import { answer, render } from 'facade';
+            import * as ns from 'facade';
+            console.log(active, other, native, answer, render(), 'ignored' in ns, 'default' in ns);
+            lib.active = 99;
+            console.log(active);
+        "#),
+        ("node_modules/branch/index.js", r#"
+            if (true) module.exports = require('./prod');
+            else module.exports = require('./dev');
+            try { module.exports.native = require('./addon.node') }
+            catch (e) { module.exports.native = e.code; }
+        "#),
+        ("node_modules/branch/prod.js", "exports.active = 42;"),
+        ("node_modules/branch/dev.js", "exports.active = -1; exports.other = 11;"),
+        ("node_modules/branch/addon.node", "invalid addon data"),
+        ("node_modules/facade/package.json", r#"{"main":"./index.mjs"}"#),
+        ("node_modules/facade/index.mjs", "export * from './index.js'"),
+        ("node_modules/facade/index.js", "module.exports = require('./barrel');"),
+        ("node_modules/facade/barrel.js", r#"
+            var api = require('./api');
+            exports.render = () => 'ok';
+            Object.keys(api).forEach(function (k) {
+                if (k !== 'default' && !Object.prototype.hasOwnProperty.call(exports, k)) exports[k] = api[k];
+            });
+            function unused(require) { module.exports = require('./ignored'); }
+        "#),
+        ("node_modules/facade/api.js", "exports['answer'] = 42; exports.render = () => 'shadowed';"),
+        ("node_modules/facade/ignored.js", "exports.ignored = true;"),
+    ]);
+    let expected = "42 undefined MODULE_NOT_FOUND 42 ok false false\n42\n";
+    assert_eq!(p.run("main.ts"), expected);
+    // The dynamic file loader must discover the same names before the
+    // dependencies have been loaded, including repeated forwarding.
+    fs::copy(p.0.join("main.ts"), p.0.join("main.mjs")).unwrap();
+    let entry = offscript::units::compile_module_entry(&p.0.join("main.mjs")).unwrap();
+    let options = offscript::RunOptions { stream_output: false, ..Default::default() };
+    assert_eq!(offscript::run_program(&entry.wasm, options).unwrap(), expected);
+}
+
+#[test]
 fn checked_typescript_imports_esm_and_commonjs_packages_from_node_modules() {
     let p = Project::new(&[
         ("util.ts", "export function label(s: string): string { return '[' + s + ']'; }"),
@@ -1286,6 +1377,41 @@ fn node_compat_runs_have_real_filesystem_access() {
         "hello world hello world deep promised 11 ENOENT false promised\n"
     );
     assert_eq!(fs::read_to_string(p.0.join("out.txt")).unwrap(), "hello world");
+}
+
+#[test]
+fn node_create_require_resolves_packages_and_preserves_sync_evaluation() {
+    let p = Project::new(&[]);
+    p.write("node_modules/pkg/package.json", r#"{"exports":{"import":"./esm.mjs","require":"./cjs.cjs"}}"#);
+    p.write("node_modules/pkg/esm.mjs", "export default 'wrong condition';");
+    p.write("node_modules/pkg/cjs.cjs", r#"
+        globalThis.count++;
+        exports.partial = 42;
+        if (globalThis.useOptional) require('./unused');
+        module.exports = { value: require('./dep') };
+    "#);
+    p.write("node_modules/pkg/dep.js", "module.exports = require('./cjs.cjs').partial;");
+    p.write("node_modules/pkg/unused.js", "throw new Error('unused dependency ran');");
+    p.write("async.mjs", "globalThis.asyncRan = true; await 0;");
+    p.write("async-parent.mjs", "import './async.mjs';");
+    p.write("main.mjs", r#"
+        import mod from 'node:module';
+        const require = mod.createRequire(import.meta.url);
+        globalThis.count = 0;
+        const path = require.resolve('pkg');
+        console.log(count, path.endsWith('/pkg/cjs.cjs'));
+        const pkg = require('pkg');
+        console.log(pkg.value, require('pkg') === pkg, require.cache[path].exports === pkg, count);
+        try { require('./async-parent.mjs'); } catch (e) { console.log(e.code, !!globalThis.asyncRan); }
+        try { require('missing-pkg'); } catch (e) { console.log(e.code); }
+    "#);
+    let options = offscript::JavascriptOptions { node_compat: true, ..Default::default() };
+    let entry = offscript::units::compile_module_entry_with_options(&p.0.join("main.mjs"), options).unwrap();
+    let run = offscript::RunOptions { stream_output: false, ..Default::default() };
+    assert_eq!(
+        offscript::run_program(&entry.wasm, run).unwrap(),
+        "0 true\n42 true true 1\nERR_REQUIRE_ASYNC_MODULE false\nMODULE_NOT_FOUND\n"
+    );
 }
 
 fn serde_json_string(text: &str) -> String {

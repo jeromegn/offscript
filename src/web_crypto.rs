@@ -1,6 +1,17 @@
 //! Optional Web Crypto membrane and Rust host capability.
 use anyhow::Result;
 pub(crate) const SOURCE: &str = include_str!("web_crypto.js");
+
+/// Only the native HTTP host with Web Crypto installs the secure callback.
+/// Node's declarations already include this global, while the browser
+/// playground uses the base HTTP types without access to the callback.
+pub(crate) fn http_declarations(node_compat: bool) -> &'static str {
+    if cfg!(feature = "web-crypto") && !node_compat {
+        include_str!("http/crypto.d.ts")
+    } else {
+        ""
+    }
+}
 #[cfg(all(feature = "web-crypto", test))]
 #[path = "web_crypto_host.rs"]
 mod host_tests;

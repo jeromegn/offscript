@@ -23,7 +23,7 @@ outbound = ["dep:tokio", "dep:reqwest", "dep:openssl-probe", "dep:rustls", "dep:
 web-crypto = ["dep:offscript-crypto-host"]
 web-compression = ["dep:flate2", "dep:brotli"]
 node-sqlite = ["dep:libsqlite3-sys"]
-node = ["intl", "dep:bytes", "outbound", "web-crypto", "web-compression", "node-sqlite"]
+node = ["intl", "dep:bytes", "dep:hyper", "dep:http-body-util", "dep:hyper-util", "outbound", "web-crypto", "web-compression", "node-sqlite"]
 http = [
     "intl", "jemalloc", "outbound", "dep:bytes", "dep:hyper", "dep:http-body-util",
     "dep:hyper-util",

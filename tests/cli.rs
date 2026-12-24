@@ -638,6 +638,32 @@ fn run_links_scripts_by_default_and_whole_on_request() {
     assert_eq!(success(run(&["run", "plain.wasm"], &cache)), "2,4,6\n");
 }
 
+#[cfg(feature = "http")]
+#[test]
+fn http_modules_allow_async_iteration_inside_request_handlers() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("values.ts"),
+        "export async function* values(n: number) { yield n; yield await Promise.resolve(n + 1); }",
+    ).unwrap();
+    fs::write(dir.0.join("app.ts"), r#"
+        import { values } from './values';
+        export default { async fetch(request: Request) {
+            let sum = 0;
+            for await (const n of values(Number(await request.text()))) sum += n;
+            return new Response(String(sum));
+        } };
+    "#).unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let requests = [("POST", "/", "20"), ("POST", "/", "2")];
+    for mode in ["runtime", "whole"] {
+        assert_eq!(
+            http_responses(&dir.0, cli, &["serve", "app.ts", "--link", mode], &requests),
+            ["HTTP/1.1 200 OK 41", "HTTP/1.1 200 OK 5"]
+        );
+    }
+}
+
 #[test]
 fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
     let dir = Directory::new();
@@ -665,8 +691,8 @@ fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
     assert_eq!(success(offscript(&["run", "main.ts", "--mode", "js", "--link", "whole"])), expected);
     success(offscript(&["compile", "main.ts", "--mode", "js", "-o", "main.wasm"]));
     assert_eq!(success(offscript(&["run", "main.wasm"])), expected);
-    // HTTP module graphs run on the module records too, but HTTP dispatch
-    // has no async iteration driver: top-level await is refused by name.
+    // HTTP startup needs a synchronously evaluated module graph. Await in
+    // handlers is supported, but top-level await is refused by name.
     #[cfg(feature = "http")]
     {
         let output = offscript(&["compile", "main.ts", "--mode", "js", "--runtime", "http", "-o", "server.wasm"]);
@@ -2813,4 +2839,73 @@ fn http_module_graphs_import_node_modules_packages() {
     let output = dir.call(&["compile", "--runtime", "http", "--wasm", "await.mjs", "-o", "await.wasm"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success() && stderr.contains("HTTP modules do not yet support top-level await"), "{stderr}");
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn node_http_listen_dispatches_over_loopback_and_releases_port() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::{Duration, Instant};
+
+    let dir = Directory::new();
+    fs::write(dir.0.join("listen.mjs"), r#"
+        import http from 'node:http';
+        const server = http.createServer(async (req, res) => {
+          if (req.url === '/close') {
+            server.close();
+            return res.end('bye');
+          }
+          if (req.url === '/proxy') {
+            const data = await fetch('http://127.0.0.1:' + server.address().port + '/inner');
+            return res.end('proxy ' + await data.text());
+          }
+          if (req.url === '/inner') return res.end('ok');
+          if (req.url === '/iter') {
+            const response = new Response((async function*() {
+              yield new TextEncoder().encode('hello ');
+              yield 'world';
+            })());
+            return res.end(await response.text());
+          }
+          let body = '';
+          req.setEncoding('utf8');
+          req.on('data', (data) => { body += data });
+          req.on('end', () => {
+            res.writeHead(201, {'Set-Cookie':['a=1', 'b=2']});
+            res.write('echo ');
+            setTimeout(() => res.end(body), 1);
+          });
+        });
+        server.listen({port: 0, host: '127.0.0.1', path: false}, () => {
+          const { address, port } = server.address();
+          const other = http.createServer();
+          other.on('error', err => console.log(address + ':' + port, err.code));
+          other.listen(port, address);
+        });
+    "#).unwrap();
+    let mut child = CliServer(Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .args(["run", "--node", "listen.mjs"])
+        .stdout(Stdio::piped())
+        .spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let address = line.trim().strip_suffix(" EADDRINUSE").expect(&line);
+    assert!(address.starts_with("127.0.0.1:"));
+    let mut socket = http_send(address, "POST", "/", "payload");
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 201 "), "{reply}");
+    assert_eq!(reply.to_lowercase().matches("set-cookie: ").count(), 2);
+    assert!(reply.ends_with("\r\n\r\necho payload"), "{reply}");
+    for (path, expected) in [("/proxy", "proxy ok"), ("/iter", "hello world"), ("/close", "bye")] {
+        assert_eq!(http_receive(http_send(address, "GET", path, "")), format!("HTTP/1.1 200 OK {expected}"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "server still running after close()");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(child.0.wait().unwrap().success());
 }

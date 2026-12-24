@@ -36,6 +36,9 @@ pub(super) fn runtime<'a>(arena: &'a Allocator, source: &'a str) -> Result<Scrip
 
 impl<'a> Script<'a> {
     pub(super) fn web_features(&self) -> u64 { self.0.web_features }
+    pub(super) fn uses_http_body_api(&self) -> bool {
+        self.0.features.is_some() && crate::module_bundle::uses_http_body_api(&self.0.program)
+    }
 
     pub(super) fn features(&self) -> [bool; 4] { self.0.features.unwrap_or([false; 4]) }
 

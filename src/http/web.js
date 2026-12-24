@@ -129,7 +129,24 @@ AbortSignal.prototype.addEventListener = function (type, fn, options) {
 AbortSignal.prototype.removeEventListener = function (type, fn) { if (type !== 'abort') return; var next = []; for (var i = 0; i < this._listeners.length; i++) if (this._listeners[i].callback !== fn) next.push(this._listeners[i]); this._listeners = next; };
 AbortSignal.prototype.throwIfAborted = function () { if (this.aborted) throw this.reason; };
 function AbortController() { this.signal = new AbortSignal(); }
+// The HTTP scheduler owns timeouts and request cancellation. Streams use
+// native abort records. Materialize one only when a pipe subscribes to an
+// HTTP signal, so repeated pipes share it and unsubscribe normally.
+var __fsStreamAbort = __es.streams_abort;
+if (__fsStreamAbort) {
+  __es.streams_abort = function (op, signal, argument) {
+    if (op >= 2 && op <= 4 && signal instanceof AbortSignal) {
+      if (!signal._streamSignal) {
+        signal._streamSignal = __fsStreamAbort(0);
+        if (signal.aborted) __fsStreamAbort(1, signal._streamSignal, signal.reason);
+      }
+      signal = signal._streamSignal;
+    }
+    return __fsStreamAbort(op, signal, argument);
+  };
+}
 function __fsAbortEvent(s) {
+  if (s._streamSignal) __fsStreamAbort(1, s._streamSignal, s.reason);
   var listeners = s._listeners.slice(), event = {type:'abort', target:s, currentTarget:s};
   for (var i = 0; i < listeners.length; i++) {
     var listener = listeners[i]; if (s._listeners.indexOf(listener) < 0) continue;
@@ -178,7 +195,7 @@ __fsBody.prototype._read = function () {
   if (self._waiting) return Promise.reject(new TypeError('Concurrent body read'));
   return new Promise(function (resolve, reject) {
     self._waiting = [resolve, reject];
-    if (self._source) __fsSourcePull(self); else __fsEmit(3, self._id, 0, null, null);
+    if (self._source) __fsPullStream(self); else __fsEmit(3, self._id, 0, null, null);
   });
 };
 function __fsBodyCleanup(body) { if (body._cleanup) { var cleanup = body._cleanup; body._cleanup = null; cleanup(); } }
@@ -187,47 +204,110 @@ __fsBody.prototype.cancel = function (reason) {
   if (this._waiting) { this._waiting[0]({ done: true }); this._waiting = null; }
   if (this._id) { __fsEmit(4, this._id, 0, null, null); delete __fsBodies[this._id]; }
   var source = this._source;
-  return Promise.resolve().then(function () { if (source && source.cancel) return source.cancel(reason); });
+  if (!source) return Promise.resolve();
+  this._source = null;
+  return source.cancel(reason);
 };
-function __fsSourceDeliver(body) {
-  var waiting = body._waiting;
-  if (!waiting) return;
-  if (body._errored) { body._waiting = null; waiting[1](body._error); }
-  else if (body._queue.length) { body._waiting = null; waiting[0]({ value: __fsTakeChunk(body), done: false }); }
-  else if (body._done) { body._waiting = null; waiting[0]({ done: true }); }
+// Keep packet-backed bodies on the single-pull transport path. Only a body
+// constructed from a Web Stream needs an upstream reader. Backpressure from
+// the host limits delivery to one pending read and one (possibly split) chunk.
+function __fsStreamBody(stream) {
+  var body = new __fsBody(0, null, false);
+  body._source = stream.getReader();
+  return body;
 }
-function __fsSourcePull(body) {
-  if (!body._started || body._done || body._errored || !body._waiting) return;
-  if (body._pulling) { body._pullAgain = true; return; }
-  if (!body._source.pull) return;
-  body._pulling = true;
-  Promise.resolve().then(function () { return body._source.pull(body._controller); }).then(function () {
-    body._pulling = false;
-    if (body._pullAgain) { body._pullAgain = false; __fsSourcePull(body); }
-  }, function (error) { body._pulling = false; body._controller.error(error); });
+function __fsPullStream(body) {
+  var reader = body._source;
+  // Consuming a body leaves its stream locked. Drop our reader reference,
+  // without releasing the lock and rejecting reader.closed with a TypeError.
+  function fail(error) {
+    if (!body._waiting) return;
+    body._errored = true; body._error = error;
+    var waiting = body._waiting; body._waiting = null;
+    body._source = null; waiting[1](error);
+  }
+  reader.read().then(function (chunk) {
+    if (!body._waiting) return;
+    var waiting = body._waiting;
+    if (chunk.done) {
+      body._done = true; body._waiting = null; body._source = null; waiting[0]({ done: true }); return;
+    }
+    var bytes = chunk.value;
+    try {
+      if (!(bytes instanceof ByteBuffer)) bytes = __fsFromBufferSource(bytes);
+      if (bytes === null) throw new TypeError('Body stream must supply bytes');
+      if (!bytes.byteLength) { __fsPullStream(body); return; }
+      if (bytes.byteLength > 65536) {
+        body._queue.push(bytes.slice(65536));
+        bytes = bytes.slice(0, 65536);
+      }
+      body._waiting = null; waiting[0]({ value: bytes, done: false });
+    } catch (error) {
+      reader.cancel(error).catch(function () {});
+      fail(error);
+    }
+  }, fail);
 }
-// Deliberately bounded byte-stream subset: one queued ByteBuffer, default reader,
-// start/pull/cancel, and controller enqueue/close/error. No BYOB or custom strategy.
-function ReadableStream(source, strategy) {
-  source = source || {};
-  if (strategy !== undefined || source.type !== undefined) throw new TypeError('Stream strategy/type unsupported');
-  __fsBody.call(this, 0, null, false); var self = this;
-  self._source = source; self._started = false; self._pulling = false; self._pullAgain = false;
-  var controller = {
-    enqueue: function (bytes) {
-      if (self._done || self._errored) throw new TypeError('Stream closed');
-      if (!(bytes instanceof ByteBuffer)) throw new TypeError('Stream chunks must be ByteBuffer');
-      if (self._queue.length) throw new RangeError('Stream producer exceeded backpressure');
-      self._queue.push(bytes); __fsSourceDeliver(self);
+// Piping and teeing use the same Web Streams machinery as scripts. Avoid
+// eager reads and do not materialize a stream just to read a buffered body.
+function __fsAsStream(body) {
+  var reader = body.getReader();
+  return new ReadableStream({
+    pull: function (controller) {
+      return reader.read().then(function (chunk) {
+        if (chunk.done) { reader.releaseLock(); controller.close(); return; }
+        var b = chunk.value;
+        controller.enqueue(new Uint8Array(__native.bytes_to_buffer(b._data, b._offset, b.byteLength)));
+      }, function (error) { reader.releaseLock(); throw error; });
     },
-    close: function () { if (self._done) throw new TypeError('Stream closed'); self._done = true; __fsSourceDeliver(self); },
-    error: function (error) { self._errored = true; self._error = error; self._queue = []; __fsSourceDeliver(self); }
-  };
-  Object.defineProperty(controller, 'desiredSize', { get: function () { return self._done ? 0 : 1 - self._queue.length; } });
-  self._controller = controller;
-  Promise.resolve(source.start ? source.start(controller) : undefined).then(function () { self._started = true; __fsSourcePull(self); }, controller.error);
+    cancel: function (reason) {
+      var cancelled = reader.cancel(reason);
+      reader.releaseLock();
+      return cancelled;
+    }
+  }, { highWaterMark: 0 });
 }
-ReadableStream.prototype = Object.create(__fsBody.prototype);
+__fsBody.prototype.pipeTo = function (destination, options) {
+  if (this.locked || destination.locked) return Promise.reject(new TypeError('Stream locked'));
+  return __fsAsStream(this).pipeTo(destination, options);
+};
+__fsBody.prototype.pipeThrough = function (transform, options) {
+  if (transform.writable.locked) throw new TypeError('Stream locked');
+  return __fsAsStream(this).pipeThrough(transform, options);
+};
+__fsBody.prototype.tee = function () { return __fsAsStream(this).tee(); };
+__fsBody.prototype.values = function (options) {
+  var reader = this.getReader(), preventCancel = !!(options && options.preventCancel), pending;
+  function release() { reader.releaseLock(); reader = null; }
+  // Serialize overlapping next/return calls just like ReadableStream.values().
+  // Drop the last settled promise so the iterator doesn't retain old bytes.
+  function enqueue(step) {
+    var result = pending ? pending.then(step, step) : step();
+    pending = result;
+    function clear() { if (pending === result) pending = undefined; }
+    result.then(clear, clear);
+    return result;
+  }
+  function next() {
+    if (!reader) return Promise.resolve({ done: true });
+    return reader.read().then(function (chunk) {
+      if (chunk.done) release();
+      return chunk;
+    }, function (error) { release(); throw error; });
+  }
+  return {
+    next: function () { return enqueue(next); },
+    return: function (value) {
+      return enqueue(function () {
+        var cancelled = reader && !preventCancel ? reader.cancel(value) : Promise.resolve();
+        if (reader) release();
+        return cancelled.then(function () { return { value: value, done: true }; });
+      });
+    },
+    [Symbol.asyncIterator]: function () { return this; }
+  };
+};
+__fsBody.prototype[Symbol.asyncIterator] = __fsBody.prototype.values;
 // The chunks of a body a reader would deliver in full right now, consumed
 // with the same final state (locked, disturbed, empty); undefined otherwise.
 function __fsTakeBuffered(object) {
@@ -247,7 +327,7 @@ function __fsConsume(object) {
 }
 function Request(url, init) {
   init = init || {}; this.url = '' + url; this.method = init.method || 'GET'; this.headers = new Headers(init.headers); this.signal = init.signal || new AbortSignal();
-  this.body = __fsMakeBody(init.body);
+  this.body = __fsMakeBody(init.body, this.headers);
 }
 // An incoming request normalizes its headers and creates its signal only when
 // first read; most handlers read neither. A cancellation before then is kept.
@@ -273,12 +353,26 @@ function __fsIncomingResponse(status, headers, body) {
   response.status = status; response.ok = status >= 200 && status < 300;
   response.headers = __fsIncomingHeaders(headers); response.body = body; return response;
 }
-function __fsMakeBody(value) {
+function __fsMakeBody(value, headers) {
   if (value instanceof __fsBody) return value;
   if (value === undefined || value === null) return new __fsBody(0, null, true);
   if (!(value instanceof ByteBuffer)) {
     var fromBuf = typeof __fsFromBufferSource === 'function' ? __fsFromBufferSource(value) : null;
-    value = fromBuf !== null ? fromBuf : __fsEncoder.encode('' + value);
+    if (fromBuf !== null) value = fromBuf;
+    else {
+      if (typeof value === 'object') {
+        if (typeof ReadableStream !== 'undefined' && value instanceof ReadableStream) return __fsStreamBody(value);
+        if (__native.form_encode && value instanceof FormData) value = __native.form_encode(value);
+        if (__native.form_encode && value instanceof Blob) {
+          if (value.type && !headers.has('content-type')) headers.set('content-type', value.type);
+          return __fsStreamBody(value.stream());
+        }
+        if (value instanceof URLSearchParams && !headers.has('content-type')) {
+          headers.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8');
+        }
+      }
+      value = __fsEncoder.encode('' + value);
+    }
   }
   return new __fsBody(0, value, true);
 }
@@ -307,6 +401,18 @@ function __fsJson() {
   if (queue === undefined) return this.text().then(function (text) { return JSON.parse(text); });
   try { return Promise.resolve(JSON.parse(__fsBufferedText(queue))); } catch (e) { return Promise.reject(e); }
 }
+function __fsBlob() {
+  var type = this.headers.get('content-type') || '';
+  return this.arrayBuffer().then(function (buffer) { return new Blob([buffer], { type: type }); });
+}
+function __fsFormData() {
+  var type = this.headers.get('content-type') || '';
+  return this.arrayBuffer().then(function (buffer) {
+    return __native.form_parse(new Uint8Array(buffer), type);
+  });
+}
+Request.prototype.blob = Response.prototype.blob = __fsBlob;
+Request.prototype.formData = Response.prototype.formData = __fsFormData;
 Request.prototype.bytes = __fsBytes;
 Request.prototype.arrayBuffer = __fsArrayBuffer;
 Request.prototype.text = __fsText;
@@ -316,7 +422,7 @@ function Response(body, init) {
   if (!init) init = __fsNoInit; this.status = init.status === undefined ? 200 : init.status;
   if (this.status < 200 || this.status > 599 || this.status !== Math.floor(this.status)) throw new RangeError('Response status');
   if ((this.status === 204 || this.status === 205 || this.status === 304) && body !== undefined && body !== null) throw new TypeError('Status forbids a response body');
-  this.headers = new Headers(init.headers); this.body = __fsMakeBody(body); this.ok = this.status >= 200 && this.status < 300;
+  this.headers = new Headers(init.headers); this.body = __fsMakeBody(body, this.headers); this.ok = this.status >= 200 && this.status < 300;
   if (typeof body === 'string') {
     // The name and value are known to be normalized: look up and append directly.
     var list = this.headers._list;
@@ -440,7 +546,7 @@ var __fsVmSendLocal = (function () {
     };
   };
 })();
-Response.json = function (value, init) { var text = JSON.stringify(value); if (text === undefined) throw new TypeError('Value is not JSON serializable'); var r = new Response(text, init); if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json'); return r; };
+Response.json = function (value, init) { var text = JSON.stringify(value); if (text === undefined) throw new TypeError('Value is not JSON serializable'); var r = new Response(__fsEncoder.encode(text), init); if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json'); return r; };
 function serve(handler) { if (typeof handler !== 'function' || __fsHandler !== null) throw new TypeError('One handler required'); __fsHandler = handler; }
 function __fsReady() { return typeof __fsHandler === 'function'; }
 // Service Worker style addEventListener('fetch', ...). Fetch listeners share

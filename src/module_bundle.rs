@@ -84,10 +84,41 @@ fn literal_type(options: &Expression<'_>) -> u8 {
     }
 }
 
-struct Imports { requests: Vec<Request>, discover_requests: bool, async_iteration: bool, async_generator: bool, unsupported_phase: bool }
+struct Imports { requests: Vec<Request>, discover_requests: bool, async_iteration: bool, http_body_api: bool, unsupported_phase: bool }
+// Requests expose these methods without an explicit reference to any of
+// the Web Stream or multipart constructors. Collect names in the existing
+// module walk, following the same static-name policy as global Web APIs.
+fn http_body_api(name: &str) -> bool {
+    matches!(name, "formData" | "blob" | "pipeTo" | "pipeThrough" | "tee")
+}
+
+pub(crate) fn uses_http_body_api(program: &Program<'_>) -> bool {
+    let mut imports = Imports {
+        requests: Vec::new(),
+        discover_requests: false,
+        async_iteration: false,
+        http_body_api: false,
+        unsupported_phase: false,
+    };
+    imports.visit_program(program);
+    imports.http_body_api
+}
 impl<'a> Visit<'a> for Imports {
+    fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
+        self.http_body_api |= http_body_api(id.name.as_str());
+    }
+    fn visit_string_literal(&mut self, value: &StringLiteral<'a>) {
+        self.http_body_api |= value.value.as_str().is_some_and(http_body_api);
+    }
+    fn visit_template_literal(&mut self, t: &TemplateLiteral<'a>) {
+        if t.expressions.is_empty() {
+            self.http_body_api |= t.quasis.first().and_then(|q| q.value.cooked.as_ref())
+                .and_then(|s| s.as_str()).is_some_and(http_body_api);
+        }
+        walk::walk_template_literal(self, t);
+    }
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-        self.async_generator |= function.r#async && function.generator;
+        self.async_iteration |= function.r#async && function.generator;
         walk::walk_function(self, function, flags);
     }
     fn visit_import_expression(&mut self, call: &ImportExpression<'a>) {
@@ -119,27 +150,83 @@ fn resolve(resolver: &node_resolve::Resolver, referrer: &Path, specifier: &str) 
 }
 
 fn file_source(kind: u8, path: &Path, resolver: &node_resolve::Resolver, node: bool,
-    checked: Option<wasm::Library>, capture: Option<&mut WasmImports>) -> Result<String> {
+    checked: Option<wasm::Library>, capture: Option<&mut WasmImports>,
+    cjs: (&mut node_cjs::Reexports, usize)) -> Result<String> {
     if kind == 0 && path.extension().is_some_and(|e| e == "wasm") {
         return wasm::source(path, checked, capture).with_context(|| format!("importing {}", path.display()));
     }
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    synthesized(kind, text, path, resolver, node)
-}
-
-/// The module sources a JSON or text import becomes, as in the host loader;
-/// a CommonJS file (src/node_cjs.rs) becomes its ES module wrapper.
-fn synthesized(kind: u8, text: String, path: &Path, resolver: &node_resolve::Resolver, node: bool) -> Result<String> {
-    Ok(match kind {
+    let source = match kind {
         1 => {
             serde_json::from_str::<serde_json::Value>(&text)
                 .with_context(|| format!("{}: not JSON", path.display()))?;
             format!("export default __es.module_parse({});", serde_json::Value::String(text))
         }
         2 => format!("export default {};", serde_json::Value::String(text)),
-        _ if node_cjs::is_commonjs(resolver, path, &text) => node_cjs::wrap(&text, path, resolver, node)?,
+        _ if node_cjs::is_commonjs(resolver, path, &text) => node_cjs::wrap_in(&text, path, resolver, node, Some(cjs))?,
         _ => text,
+    };
+    Ok(if kind == 0 && resolver.http && source.contains("NODE_ENV") && node_resolve::in_node_modules(path) {
+        package_environment(source)
+    } else {
+        source
     })
+}
+
+/// Web-targeted package distributions expect a bundler to supply this
+/// constant. Replace only unbound reads, never add a process global or
+/// expose host environment entries. Assignment targets bypass visit_expression.
+fn package_environment(source: String) -> String {
+    struct Reads<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        spans: Vec<oxc_span::Span>,
+    }
+    impl<'a> Visit<'a> for Reads<'_> {
+        fn visit_expression(&mut self, expr: &Expression<'a>) {
+            if let Expression::StaticMemberExpression(mode) = expr
+                && mode.property.name == "NODE_ENV"
+                && let Expression::StaticMemberExpression(env) = &mode.object
+                && env.property.name == "env"
+                && let Expression::Identifier(id) = &env.object
+                && id.name == "process"
+                && self.scoping.get_reference(id.reference_id()).symbol_id().is_none()
+            {
+                self.spans.push(mode.span);
+                return;
+            }
+            walk::walk_expression(self, expr);
+        }
+        fn visit_unary_expression(&mut self, expr: &UnaryExpression<'a>) {
+            if expr.operator != oxc_syntax::operator::UnaryOperator::Delete {
+                walk::walk_unary_expression(self, expr);
+            }
+        }
+    }
+    let spans = {
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, &source, oxc_span::SourceType::mjs())
+            .with_options(oxc_parser::ParseOptions { skip_trivia: true, ..Default::default() })
+            .parse();
+        if !parsed.diagnostics.is_empty() { return source; }
+        let semantic = oxc_semantic::SemanticBuilder::new().with_build_nodes(false).build(&parsed.program);
+        let mut reads = Reads { scoping: semantic.semantic.scoping(), spans: Vec::new() };
+        reads.visit_program(&parsed.program);
+        reads.spans
+    };
+    if spans.is_empty() { return source; }
+    let mut bytes = source.into_bytes();
+    for span in spans {
+        // Retain byte offsets for diagnostics and avoid repeatedly shifting
+        // the rest of a large distribution file.
+        let start = span.start as usize;
+        let end = span.end as usize;
+        const VALUE: &[u8] = b"\"production\"";
+        bytes[start..start + VALUE.len()].copy_from_slice(VALUE);
+        for byte in &mut bytes[start + VALUE.len()..end] {
+            if !matches!(*byte, b'\r' | b'\n') { *byte = b' '; }
+        }
+    }
+    String::from_utf8(bytes).expect("replaced complete member expressions with ASCII")
 }
 
 /// The static and literal dynamic requests of `source`, parsed only.
@@ -162,7 +249,7 @@ fn requests(source: &str, name: &str) -> Result<Vec<Request>> {
         let kind = crate::oxc_module::attributes(clause);
         requests.push(Request { specifier: specifier(source), kind: if kind > 2 { 0 } else { kind }, static_import: true });
     }
-    let mut imports = Imports { requests, discover_requests: true, async_iteration: false, async_generator: false, unsupported_phase: false };
+    let mut imports = Imports { requests, discover_requests: true, async_iteration: false, http_body_api: false, unsupported_phase: false };
     imports.visit_program(&parsed.program);
     Ok(imports.requests)
 }
@@ -175,11 +262,12 @@ fn requests(source: &str, name: &str) -> Result<Vec<Request>> {
 pub(crate) fn external_modules(
     base: &Path,
     entries: &[PathBuf],
+    resolver: &node_resolve::Resolver,
     node: bool,
     mut checked: std::collections::HashMap<PathBuf, wasm::Library>,
     mut capture: Option<&mut WasmImports>,
 ) -> Result<(Vec<(String, String)>, BTreeMap<(String, String), String>, Vec<PathBuf>)> {
-    let resolver = node_resolve::Resolver::new();
+    let mut reexports = node_cjs::Reexports::default();
     let mut modules = Vec::new();
     let mut table = BTreeMap::new();
     let mut paths = Vec::new();
@@ -201,7 +289,8 @@ pub(crate) fn external_modules(
                 .with_context(|| format!("{}: not JSON", path.display()))?;
             format!("export default JSON.parse({});", serde_json::Value::String(text))
         } else {
-            file_source(0, &path, &resolver, node, checked.remove(&path), capture.as_deref_mut())?
+            file_source(0, &path, resolver, node, checked.remove(&path), capture.as_deref_mut(),
+                (&mut reexports, modules.len()))?
         };
         let name = path.display().to_string();
         for Request { specifier, kind, static_import } in requests(&source, &name)? {
@@ -212,7 +301,7 @@ pub(crate) fn external_modules(
             let builtin = node.then(|| crate::node_compat::resolve_builtin(&specifier)).flatten();
             let target_key = match builtin {
                 Some((canonical, _)) => canonical.to_owned(),
-                None => match resolve(&resolver, &path, &specifier) {
+                None => match resolve(resolver, &path, &specifier) {
                     Ok(Some(target)) => {
                         let target_key = relative(base, &target);
                         if seen.insert(target.clone()) {
@@ -231,6 +320,7 @@ pub(crate) fn external_modules(
         paths.push(path);
     }
     ensure!(modules.len() <= u16::MAX as usize, "too many modules");
+    reexports.finish(&mut modules, |m| &mut m.1)?;
     Ok((modules, table, paths))
 }
 
@@ -299,13 +389,13 @@ pub(crate) fn check_static_vm_source(
 #[derive(Default)]
 struct Needs {
     compact: compact::Check,
+    http_packages: bool,
     whole_vm: bool,
-    /// Top-level await or async iteration: the async generator driver.
-    asynchronous: bool,
-    /// The first module with top-level await, for-await-of or an async
-    /// generator, and which: the HTTP runtime has no async iteration.
-    #[cfg_attr(not(feature = "http"), allow(dead_code))]
-    async_iteration_in: Option<(String, &'static str)>,
+    /// Only top-level await suspends module evaluation. Nested async
+    /// generators and for-await loops need the iterator driver independently.
+    top_level_await_in: Option<String>,
+    async_iteration: bool,
+    http_body_api: bool,
     meta: bool,
     import: bool,
     namespace: bool,
@@ -375,23 +465,14 @@ fn analyze(source: &str, name: &str, units: bool, origin: Origin, needs: &mut Ne
             }
         }
     }
-    let mut imports = Imports { requests, discover_requests, async_iteration: false, async_generator: false, unsupported_phase: false };
+    let mut imports = Imports { requests, discover_requests, async_iteration: false, http_body_api: false, unsupported_phase: false };
     imports.visit_program(&parsed.program);
     ensure!(!imports.unsupported_phase, "{name}: unsupported import phase");
-    let asynchronous = crate::oxc_module::has_top_level_await(&parsed.program);
-    needs.asynchronous |= asynchronous || imports.async_iteration;
-    if needs.async_iteration_in.is_none() {
-        let form = if asynchronous {
-            Some("top-level await")
-        } else if imports.async_iteration {
-            Some("for-await-of")
-        } else if imports.async_generator {
-            Some("async generators")
-        } else {
-            None
-        };
-        needs.async_iteration_in = form.map(|form| (name.to_owned(), form));
+    if needs.top_level_await_in.is_none() && crate::oxc_module::has_top_level_await(&parsed.program) {
+        needs.top_level_await_in = Some(name.to_owned());
     }
+    needs.async_iteration |= imports.async_iteration;
+    needs.http_body_api |= imports.http_body_api;
     needs.meta |= !parsed.module_record.import_metas.is_empty();
     let import = !parsed.module_record.dynamic_imports.is_empty();
     needs.import |= import;
@@ -430,12 +511,14 @@ fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: O
     let mut queue = VecDeque::from([(Pending::File(entry.clone()), 0u8)]);
     let entry_key = relative(&base, &entry);
     seen.insert(entry_key.clone());
-    let resolver = node_resolve::Resolver::new();
+    let resolver = node_resolve::Resolver::for_runtime(needs.http_packages || needs.whole_vm);
+    let mut reexports = node_cjs::Reexports::default();
     while let Some((pending, kind)) = queue.pop_front() {
         let (key, source, name, path) = match pending {
             Pending::File(path) => {
                 let key = typed_key(&relative(&base, &path), kind);
-                let source = file_source(kind, &path, &resolver, node, None, capture.as_deref_mut())?;
+                let source = file_source(kind, &path, &resolver, node, None, capture.as_deref_mut(),
+                    (&mut reexports, modules.len()))?;
                 (key, source, path.display().to_string(), Some(path))
             }
             Pending::Builtin(key, source) => (key.to_owned(), source.to_owned(), key.to_owned(), None),
@@ -477,6 +560,7 @@ fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: O
     }
     ensure!(modules.len() <= u16::MAX as usize, "too many modules");
     needs.compact.finish(capture);
+    reexports.finish(&mut modules, |m| &mut m.source)?;
     Ok((modules, table, needs, paths))
 }
 
@@ -718,7 +802,7 @@ pub fn compile_http(entry: &Path) -> Result<(crate::Artifact, Vec<PathBuf>)> {
 /// Compile an HTTP graph and optionally collect its native dependencies.
 #[cfg(feature = "http")]
 pub fn compile_http_with_imports(entry: &Path, capture: Option<&mut WasmImports>) -> Result<(crate::Artifact, Vec<PathBuf>)> {
-    let (modules, table, needs, paths) = graph(entry, false, Needs { policy: crate::WebLinking::Names, ..Default::default() }, false, capture)?;
+    let (modules, table, needs, paths) = graph(entry, false, Needs { http_packages: true, policy: crate::WebLinking::Names, ..Default::default() }, false, capture)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -804,7 +888,7 @@ pub(crate) fn try_compile_whole_http_vm(
 ) -> Result<Option<(crate::Artifact, Vec<PathBuf>)>> {
     let (mut modules, mut table, needs, paths) =
         graph(entry, false, Needs { whole_vm: true, policy: crate::WebLinking::Names, ..Default::default() }, false, None)?;
-    if needs.async_iteration_in.is_some() || modules.is_empty() {
+    if needs.top_level_await_in.is_some() || needs.async_iteration || modules.is_empty() {
         return Ok(None);
     }
     let is_node_module: Vec<bool> = paths
@@ -887,7 +971,7 @@ pub(crate) fn try_compile_whole_http_vm(
         table,
         needs,
         &base,
-        crate::JavascriptOptions::default(),
+        crate::JavascriptOptions { web_crypto: false, ..Default::default() },
         true,
         None,
     )?;
@@ -919,6 +1003,7 @@ fn compile_whole_http(
     prepare_http_entry(&mut modules, &mut table, &needs)?;
     let mut options = crate::JavascriptOptions::default();
     needs.compact.configure_http(&mut options);
+    crate::web_platform::select_http(&mut options, needs.web, || needs.http_body_api);
     compile_whole(modules, table, needs, base, options, true, None)
 }
 
@@ -928,13 +1013,8 @@ fn prepare_http_entry(
     table: &mut BTreeMap<String, String>,
     needs: &Needs,
 ) -> Result<()> {
-    // HTTP dispatch has no async iteration driver (src/http/guest.rs).
-    if let Some((name, form)) = &needs.async_iteration_in {
-        match *form {
-            "top-level await" => bail!("{name}: HTTP modules do not yet support top-level await; await inside the request handler or an async function"),
-            "for-await-of" => bail!("{name}: HTTP for-await-of is not yet supported; use a body reader with await reader.read()"),
-            _ => bail!("{name}: HTTP async generators are not yet supported"),
-        }
+    if let Some(name) = &needs.top_level_await_in {
+        bail!("{name}: HTTP modules do not yet support top-level await; await inside the request handler or an async function");
     }
     if exports_default(&modules[0].source) {
         let entry = modules[0].key.clone();
@@ -950,7 +1030,7 @@ impl crate::http::tiered_modules::Modules {
     /// Read and validate the same closed graph as the whole HTTP compiler.
     /// Keep its keys, source and edges for the runtime module loader.
     pub(crate) fn from_entry(entry: &Path) -> Result<Option<Self>> {
-        let (modules, table, needs, paths) = graph(entry, true, Needs::default(), false, None)?;
+        let (modules, table, needs, paths) = graph(entry, true, Needs { http_packages: true, ..Default::default() }, false, None)?;
         let base = paths.first().and_then(|path| path.parent()).map(|dir| format!("{}/", dir.display())).unwrap_or_default();
         Self::from_bundle(modules, table, needs, base)
     }
@@ -1074,8 +1154,8 @@ fn compile_whole(
     http: bool,
     vm_bridge: Option<(&str, &str)>,
 ) -> Result<crate::Artifact> {
-    // An HTTP program has already refused async iteration.
-    let asynchronous = needs.asynchronous && !http;
+    let asynchronous = needs.top_level_await_in.is_some();
+    let iterator_driver = asynchronous || needs.async_iteration;
     let mut options = options;
     if !http {
         needs.compact.configure_script(&mut options);
@@ -1121,6 +1201,12 @@ fn compile_whole(
                         include_str!("collections.js"),
                     ]
                 };
+                if http && options.web_streams {
+                    sources.push(crate::web_streams::CODEC_SOURCE);
+                }
+                if http && crate::web_crypto::enabled(options, None) {
+                    sources.push(crate::web_crypto::SOURCE);
+                }
                 sources.extend([prelude.as_str(), loader.as_str()]);
                 if !http {
                     let extra: Vec<_> = crate::web_platform::preludes(selected_web, web_mask).collect();
@@ -1139,7 +1225,7 @@ fn compile_whole(
                 // A graph without top-level await has evaluated or failed
                 // here: whether it evaluated, for `evaluated` before the
                 // jobs drain.
-                let drain = (!needs.asynchronous).then(|| {
+                let drain = (!asynchronous).then(|| {
                     sources.push(SETTLED);
                     sources.len() + 1
                 });
@@ -1156,7 +1242,7 @@ fn compile_whole(
                     options.optimize_call_arguments && options.optimize_function_tables,
                     // HTTP timers are the guest's (src/http/timers.js).
                     !http,
-                    asynchronous,
+                    iterator_driver,
                     Some(needs.temporal),
                     Some(needs.intl),
                     |translator, index| {
@@ -1202,14 +1288,8 @@ fn compile_whole(
                 if let Some(error) = failure {
                     return Err(error);
                 }
-                if asynchronous {
+                if iterator_driver {
                     translator.has_async_iteration = true;
-                }
-                if http {
-                    // As src/http/guest.rs: the async generator driver's own
-                    // async generator follows async iteration.
-                    ensure!(!translator.has_async_iteration, "HTTP for-await-of is not yet supported; use a body reader with await reader.read()");
-                    ensure!(translator.async_generator_functions.is_empty(), "HTTP async generators are not yet supported");
                 }
                 // The analysis of the program's scripts saw only the bundle's
                 // own support code; the modules decide.
@@ -3085,16 +3165,19 @@ mod tests {
             Request { specifier: "./c.mjs".into(), kind: 0, static_import: true },
             Request { specifier: "./text.txt".into(), kind: 2, static_import: false },
         ]);
-        assert!(needs.meta && needs.import && needs.namespace && needs.asynchronous);
+        assert!(needs.meta && needs.import && needs.namespace && needs.async_iteration);
+        assert!(needs.top_level_await_in.is_none());
         assert!(analyze("import './a.mjs'; import('./b.mjs');", "memory.mjs", false, Origin::Graph, &mut Needs::default()).unwrap().is_empty());
         let mut linked = Needs::default();
         analyze("RegExp; 'x'.normalize(); Temporal; Intl;", "linked.mjs", true, Origin::Graph, &mut linked).unwrap();
         assert!(!linked.regexp && !linked.normalizer && !linked.temporal && !linked.intl);
         let mut nested = Needs::default();
         analyze("async function f() { await 1; }", "nested.mjs", false, Origin::Graph, &mut nested).unwrap();
-        assert!(!nested.asynchronous);
+        assert!(nested.top_level_await_in.is_none() && !nested.async_iteration);
+        analyze("async function* gen() { yield 1; }", "gen.mjs", false, Origin::Graph, &mut nested).unwrap();
+        assert!(nested.top_level_await_in.is_none() && nested.async_iteration);
         analyze("await 1;", "top.mjs", false, Origin::Graph, &mut nested).unwrap();
-        assert!(nested.asynchronous);
+        assert_eq!(nested.top_level_await_in.as_deref(), Some("top.mjs"));
         for source in ["return 1;", "const a;", "export {missing};", "export default 1; export default 2;", "const re = /[/;"] {
             assert!(analyze(source, "bad.mjs", false, Origin::File, &mut Needs::default()).is_err(), "{source}");
         }

@@ -5,28 +5,27 @@ use tarnik_ast::{Global, WasmType as T, WatFunction, WatInstruction as W};
 pub use super::protocol::FRAME_CAPACITY;
 
 /// The runtime scripts every HTTP program starts with, in order; module
-/// graphs (src/module_bundle.rs) add theirs after these.
-pub(crate) const PRELUDES: [&str; 8] = [
+/// graphs (src/module_bundle.rs) add theirs after these. URL and URLSearchParams
+/// use the same guest-side Wasm built-ins as script mode.
+pub(crate) const PRELUDES: [&str; 7] = [
     include_str!("../javascript.js"),
     crate::ecmascript::SOURCE,
     include_str!("guest.js"),
     include_str!("web.js"),
     include_str!("../iterables.js"),
     include_str!("../collections.js"),
-    include_str!("url.js"),
     include_str!("timers.js"),
 ];
 
 /// Keep the whole-program guest’s native web globals. The HTTP preludes
-/// supply request-bound fetch and streams instead of the CLI's optional
+/// supply request-bound fetch and headers instead of the CLI's optional
 /// JS facades. Timers resolve the guest's bindings even after promotion.
 pub(crate) fn runtime_options() -> crate::JavascriptOptions {
     crate::JavascriptOptions {
         http_guest: true,
-        web_streams: false,
+        web_streams: true,
         web_headers: Some(false),
         web_fetch: Some(false),
-        web_crypto: false,
         web_compression: Some(false),
         ..Default::default()
     }
@@ -74,7 +73,10 @@ __fsVmEnableUint8Bytes();
 
 #[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64", feature = "unikernel-vm")), allow(dead_code))]
 pub(crate) fn compile_for_vm(source: &str) -> Result<crate::Artifact> {
-    compile_inner(&[VM_VARIANT_HTTP_PRELUDE, source], crate::JavascriptOptions::default())
+    compile_inner(&[VM_VARIANT_HTTP_PRELUDE, source], crate::JavascriptOptions {
+        web_crypto: false,
+        ..Default::default()
+    })
 }
 
 pub(crate) fn compile_inner(user_sources: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
@@ -91,15 +93,7 @@ pub(crate) fn compile_inner(user_sources: &[&str], options: crate::JavascriptOpt
                     .chain(user_sources.iter().copied())
                     .chain(["__fsDrain();"])
                     .collect();
-                let mut translator = crate::backend::start_scripts(&sources, true, true, false)?;
-                // Check for-await-of first: any script using async iteration also
-                // lowers the runtime's async_generators.js, which itself contains
-                // an async generator, so the generic check would misreport it.
-                anyhow::ensure!(!translator.has_async_iteration, "HTTP for-await-of is not yet supported; use a body reader with await reader.read()");
-                anyhow::ensure!(
-                    translator.async_generator_functions.is_empty(),
-                    "HTTP async generators are not yet supported"
-                );
+                let mut translator = crate::backend::start_http_scripts(&sources, options)?;
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, true)?;
                 install(&mut translator)?;
@@ -354,9 +348,6 @@ fn install_driver(translator: &mut WasmTranslator, linked: bool) -> Result<()> {
     super::byte_storage::install(m);
     super::bulk::install(m);
     super::codecs::install(m);
-    super::url_primitives::install(m);
-    super::url_host::install(m);
-    super::url_collections::install(m);
     super::packet::install(m);
     for (name, ty) in [
         ("fs_http_in", T::I32),
@@ -431,56 +422,10 @@ fn install_driver(translator: &mut WasmTranslator, linked: bool) -> Result<()> {
             vec![T::Anyref, T::Anyref],
             "local.get $a0 global.set $fs_packet_url local.get $a1 global.set $fs_packet_method ref.null any",
         ),
-        ("usv", vec![T::Anyref], "local.get $a0 call $fs_http_usv"),
-        (
-            "url_path",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_http_url_path",
-        ),
-        (
-            "url_query_parse",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_http_url_query_parse",
-        ),
-        (
-            "url_query_text",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_http_url_query_text",
-        ),
-        (
-            "url_host",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_http_url_host",
-        ),
-        (
-            "url_port",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_http_url_port f64.convert_i32_s call $new_number",
-        ),
-        (
-            "url_authority_end",
-            vec![T::Anyref, T::I32],
-            "local.get $a0 local.get $n1 call $fs_http_url_authority_end f64.convert_i32_u call $new_number",
-        ),
-        (
-            "url_last_at",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_http_url_last_at f64.convert_i32_s call $new_number",
-        ),
         (
             "ascii_lower",
             vec![T::Anyref],
             "local.get $a0 call $fs_http_ascii_lower",
-        ),
-        (
-            "url_encode",
-            vec![T::Anyref, T::I32],
-            "local.get $a0 local.get $n1 call $fs_http_url_encode",
-        ),
-        (
-            "url_decode",
-            vec![T::Anyref, T::I32],
-            "local.get $a0 local.get $n1 call $fs_http_url_decode",
         ),
         (
             "string_slice",
@@ -516,6 +461,16 @@ fn install_driver(translator: &mut WasmTranslator, linked: bool) -> Result<()> {
             "json_string",
             vec![T::Anyref, T::I32],
             "local.get $a0\nlocal.get $n1\ncall $fs_http_json_string\n",
+        ),
+        (
+            "form_encode",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_web_form_encode",
+        ),
+        (
+            "form_parse",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_web_form_parse",
         ),
         (
             "bytes_new",
@@ -598,6 +553,10 @@ fn install_driver(translator: &mut WasmTranslator, linked: bool) -> Result<()> {
             "local.get $n0\nlocal.get $n1\nlocal.get $n2\nlocal.get $a3\ncall $fs_http_bytes_read\nlocal.get $n4\nlocal.get $n5\nlocal.get $a6\ncall $fs_http_bytes_read\nlocal.get $n7\nlocal.get $n8\ncall $fs_http_emit\nref.null any\n",
         ),
     ] {
+        // Stream-free whole programs omit the Blob and FormData kernels.
+        if matches!(name, "form_encode" | "form_parse") && m.get_function("fs_web_streams_text").is_none() {
+            continue;
+        }
         let mut f = WatFunction::new(format!("fs_http_{name}_js"));
         for (n, t) in [
             ("$scope", scope.clone()),

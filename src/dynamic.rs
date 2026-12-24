@@ -2739,6 +2739,13 @@ fn compile<T: crate::embedding::Host>(
             (kind, key, body)
         }
         DynamicKind::ModuleLoad => {
+            // createRequire resolves against its filename with "require"
+            // export conditions. Resolution and loading share ModuleLoad
+            // permission, and neither grants an embedder filesystem access.
+            if flags == 32 && crate::node_compat::enabled(options, Some(variant)) {
+                let path = caller.data_mut().resolve_node_module(realm, &parameters, &body).unwrap_or_default();
+                return literal_entry(caller, runtime, Literal::String(path.encode_utf16().collect()));
+            }
             // Flag 8: the `import.meta.url` of the module keyed `parameters`,
             // from the host's answer ("" if it gave none; __fsModuleMeta).
             if flags == 8 {
@@ -2786,6 +2793,15 @@ fn compile<T: crate::embedding::Host>(
                         url: graph.url(key, source),
                         source: source.to_owned(),
                     }
+                }
+                None if flags == 64 && crate::node_compat::enabled(options, Some(variant)) => {
+                    // The path came from createRequire. Reuse previously
+                    // loaded modules without reopening their source files.
+                    if caller.data().offscript().dynamic.as_ref()
+                        .is_some_and(|state| state.modules.get(&module_realm).is_some_and(|keys| keys.contains(&body))) {
+                        return literal_entry(caller, runtime, Literal::String(body.encode_utf16().collect()));
+                    }
+                    caller.data_mut().load_node_module(realm, &parameters, &body)
                 }
                 None => caller.data_mut().load_module(realm, &parameters, &body, kind),
             };

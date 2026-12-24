@@ -105,10 +105,12 @@ pub(crate) enum Mode {
 }
 
 impl Mode {
-    fn conditions(self) -> &'static [&'static str] {
-        match self {
-            Mode::Import => &["import", "node", "module", "default"],
-            Mode::Require => &["require", "node", "default"],
+    fn conditions(self, http: bool) -> &'static [&'static str] {
+        match (self, http) {
+            (Mode::Import, false) => &["import", "node", "module", "default"],
+            (Mode::Require, false) => &["require", "node", "default"],
+            (Mode::Import, true) => &["import", "worker", "browser", "production", "module", "default"],
+            (Mode::Require, true) => &["require", "worker", "browser", "production", "default"],
         }
     }
 }
@@ -128,6 +130,8 @@ pub(crate) enum Format {
 #[derive(Default)]
 pub(crate) struct Resolver {
     packages: RefCell<HashMap<PathBuf, Option<Rc<Package>>>>,
+    /// The Fetch runtime selects Web-targeted package entry points.
+    pub http: bool,
     /// Probe TypeScript extensions too (`.js` → `.ts`, `./x` → `./x.ts`).
     pub typescript: bool,
 }
@@ -169,6 +173,10 @@ fn valid_segments(path: &str) -> bool {
 impl Resolver {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn for_runtime(http: bool) -> Self {
+        Self { http, ..Default::default() }
     }
 
     /// The `package.json` directly in `dir`, if any.
@@ -446,13 +454,24 @@ impl Resolver {
                 last
             }
             Json::Object(conditions) => {
+                let active = mode.conditions(self.http);
+                // Preserve package order among matching conditions. Packages
+                // with only a node entry used to work in the HTTP runtime too.
+                let mut node_only = None;
+                let mut matched = false;
                 for (condition, value) in conditions {
-                    if condition == "default" || mode.conditions().contains(&condition.as_str()) {
+                    if self.http && condition == "node" {
+                        node_only = Some(value);
+                    } else if active.contains(&condition.as_str()) {
+                        matched = true;
                         match self.target(package, value, capture, mode, imports)? {
                             Some(found) => return Ok(Some(found)),
                             None => continue,
                         }
                     }
+                }
+                if !matched && let Some(value) = node_only {
+                    return self.target(package, value, capture, mode, imports);
                 }
                 Ok(None)
             }

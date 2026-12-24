@@ -486,6 +486,17 @@ pub trait Host: 'static {
     fn load_module(&mut self, _realm: RealmId, _referrer: &str, _specifier: &str, _kind: ModuleKind) -> ModuleAnswer {
         ModuleAnswer::Failed("this host loads no modules".into())
     }
+    /// Resolve a node:module createRequire request under the host's module
+    /// policy. Return an absolute filename accepted by load_module. The CLI
+    /// opts in for trusted --node scripts. Embedders deny this by default.
+    fn resolve_node_module(&mut self, _realm: RealmId, _referrer: &str, _specifier: &str) -> Option<String> {
+        None
+    }
+    /// Load a file resolved by `resolve_node_module`. The CLI gives
+    /// CommonJS files a synchronous require function for nested requests.
+    fn load_node_module(&mut self, realm: RealmId, referrer: &str, filename: &str) -> ModuleAnswer {
+        self.load_module(realm, referrer, filename, ModuleKind::JavaScript)
+    }
     /// Expose the instance's WebAssembly.Global objects for this module,
     /// as a bundled library does. By default the Wasm ESM live bindings
     /// expose their values instead.

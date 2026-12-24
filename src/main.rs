@@ -21,6 +21,8 @@ fn main() -> std::process::ExitCode {
     let result = offscript::with_guest_stack(|| {
         offscript::load_timings::mark("guest entered");
         offscript::cli_process_exit::enable_diagnostics();
+        #[cfg(feature = "http")]
+        offscript::cli_process_exit::enable_node_listeners();
         // A standalone executable (`compile --standalone`) runs its bundled
         // program; an ordinary one only reads its own last 48 bytes here.
         if let Some(bundle) = offscript::standalone::detect_current_exe() {

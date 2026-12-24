@@ -2187,8 +2187,7 @@
     "port": "",
     "pathname": "/",
     "search": "",
-    "hash": "",
-    "offscriptUnsupported": "IDNA"
+    "hash": ""
   },
   {
     "input": "\u0000\u001b\u0004\u0012 http://example.com/\u001f \r ",
@@ -2218,8 +2217,7 @@
     "port": "",
     "pathname": "/",
     "search": "",
-    "hash": "",
-    "offscriptUnsupported": "IDNA"
+    "hash": ""
   },
   {
     "input": "https://x/\ufffd?\ufffd#\ufffd",
@@ -2249,8 +2247,7 @@
     "port": "",
     "pathname": "/",
     "search": "",
-    "hash": "",
-    "offscriptUnsupported": "IDNA"
+    "hash": ""
   },
   {
     "input": "http://%30%78%63%30%2e%30%32%35%30.01",
@@ -2295,8 +2292,7 @@
     "port": "",
     "pathname": "/",
     "search": "",
-    "hash": "",
-    "offscriptUnsupported": "IDNA"
+    "hash": ""
   },
   {
     "input": "http://./",
@@ -3404,8 +3400,7 @@
     "port": "",
     "protocol": "https:",
     "search": "",
-    "username": "",
-    "offscriptUnsupported": "IDNA"
+    "username": ""
   },
   {
     "input": "///test",

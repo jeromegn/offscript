@@ -6,6 +6,14 @@
 
   const ObjectDefineProperty = Object.defineProperty;
   const ReflectApply = Reflect.apply;
+  // Capture the realm's intrinsic before user code can replace Function.
+  // vm.compileFunction follows exactly the same dynamic compilation policy.
+  const FunctionConstructor = Function;
+  core.compileFunction = function (args) {
+    const fn = ReflectApply(FunctionConstructor, undefined, args);
+    ObjectDefineProperty(fn, 'name', { value: '' });
+    return fn;
+  };
   const ReflectOwnKeys = Reflect.ownKeys;
   const ArrayIsArray = Array.isArray;
   const NumberIsNaN = Number.isNaN;
@@ -952,6 +960,26 @@
   }
   EventEmitter.EventEmitterAsyncResource = EventEmitterAsyncResource;
 
+  // Pull one chunk at a time. A cancelled response must close the producer.
+  core.iterableBody = function(iter) {
+    let encoder;
+    return new ReadableStream({
+      async pull(controller) {
+        const item = await iter.next();
+        if (item.done) {
+          controller.close();
+        } else if (typeof item.value === 'string') {
+          if (!encoder) encoder = new TextEncoder();
+          controller.enqueue(encoder.encode(item.value));
+        } else {
+          controller.enqueue(item.value);
+        }
+      },
+      cancel(reason) {
+        if (typeof iter.return === 'function') return iter.return(reason);
+      },
+    });
+  };
   core.EventEmitter = EventEmitter;
   core.events = EventEmitter;
   core.eventsInternals = {

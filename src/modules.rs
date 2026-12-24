@@ -290,7 +290,7 @@ fn build_native(
     }
     if !externals.is_empty() {
         let (external_modules, external_table, external_paths) =
-            crate::module_bundle::external_modules(&base, &externals, node_compat, graph.wasm, capture)?;
+            crate::module_bundle::external_modules(&base, &externals, &graph.resolver, node_compat, graph.wasm, capture)?;
         modules.extend(external_modules);
         table.extend(external_table);
         sources.extend(external_paths);
@@ -557,9 +557,15 @@ impl Graph {
                 Kind::ExportAssignment if node.as_export_assignment().is_export_equals => {
                     bail!("export = is unsupported; use ES exports")
                 }
-                Kind::ImportType => bail!(
-                    "import() type queries are not yet supported; use import type declarations"
-                ),
+                // In JS, tsrs also exposes @type {typeof import('./runtime.js').handler}
+                // from JSDoc. Such comments can name files the build never shipped.
+                Kind::ImportType if language == Language::TypeScript => {
+                    // Resolve these exactly like import type declarations.
+                    // The emitter erases them before runtime edges are built.
+                    ensure!(node.as_import_type_node().attributes.is_none(), "import attributes are unsupported");
+                    specifiers.push(tsrs_ast::get_external_module_name(node)
+                        .context("type import must have a string literal specifier")?);
+                }
                 Kind::MetaProperty
                     if !native && node.as_meta_property().keyword_token == Kind::ImportKeyword =>
                 {
@@ -786,6 +792,7 @@ fn checked_emit(
     let mut graph = Graph {
         native: module == ModuleKind::ES_NEXT,
         node_compat,
+        resolver: node_resolve::Resolver::for_runtime(http),
         ..Default::default()
     };
     // Reuse exactly the entry that was parsed, including virtual -e inputs.
@@ -793,15 +800,17 @@ fn checked_emit(
     let host_types = if http && graph.native {
         // The module records give import.meta a file: URL.
         format!(
-            "{}\n{}\ninterface ImportMeta {{ url: string }}\n",
+            "{}\n{}\n{}\ninterface ImportMeta {{ url: string }}\n",
             include_str!("script.d.ts"),
-            include_str!("http/host.d.ts")
+            include_str!("http/host.d.ts"),
+            crate::web_crypto::http_declarations(node_compat)
         )
     } else if http {
         format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             include_str!("script.d.ts"),
-            include_str!("http/host.d.ts")
+            include_str!("http/host.d.ts"),
+            crate::web_crypto::http_declarations(node_compat)
         )
     } else if graph.native && node_compat {
         format!(

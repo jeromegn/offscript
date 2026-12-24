@@ -211,12 +211,29 @@ impl crate::embedding::Host for Host {
         self.module_loader.is_none() && key.ends_with(".wasm")
             && !matches!(declared_module_types(), Ok(Some(types)) if types.contains_key(key))
     }
+    fn resolve_node_module(&mut self, _: crate::embedding::RealmId, referrer: &str, specifier: &str) -> Option<String> {
+        use crate::modules::node_resolve::{Mode, Resolver};
+        if !self.cli_io || self.module_loader.is_some() || !referrer.starts_with('/') {
+            return None;
+        }
+        let path = Resolver::new().resolve(std::path::Path::new(referrer), specifier, Mode::Require).ok()??;
+        path.to_str().map(str::to_owned)
+    }
+    fn load_node_module(&mut self, realm: crate::embedding::RealmId, referrer: &str, filename: &str) -> crate::embedding::ModuleAnswer {
+        self.file_module(realm, referrer, filename, crate::embedding::ModuleKind::JavaScript, true)
+    }
+    fn load_module(&mut self, realm: crate::embedding::RealmId, referrer: &str, specifier: &str, kind: crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer {
+        self.file_module(realm, referrer, specifier, kind, false)
+    }
+}
+
+impl Host {
     /// Files: a relative or absolute path, or a `file:` URL, resolved
     /// against the referrer's directory, then as Node.js resolves (extensions,
     /// directories, `#imports`, packages in `node_modules`). JSON and text
     /// modules are keyed apart from a JavaScript module at the same path.
     /// `import.meta.url` stays the prelude's `file:` URL of the key.
-    fn load_module(&mut self, realm: crate::embedding::RealmId, referrer: &str, specifier: &str, kind: crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer {
+    fn file_module(&mut self, realm: crate::embedding::RealmId, referrer: &str, specifier: &str, kind: crate::embedding::ModuleKind, require: bool) -> crate::embedding::ModuleAnswer {
         use crate::embedding::{ModuleAnswer, ModuleKind};
         if let Some(loader) = &mut self.module_loader {
             return loader(realm, referrer, specifier, kind);
@@ -255,6 +272,12 @@ impl crate::embedding::Host for Host {
         match std::fs::read_to_string(&path) {
             // A CommonJS file (`.cjs`, or a package's `.js` without ES
             // module syntax) runs through its ES module wrapper.
+            Ok(source) if require && self.cli_io && crate::modules::node_cjs::is_required_commonjs(std::path::Path::new(&path), &source) => {
+                match crate::modules::node_cjs::wrap_for_require(&source, std::path::Path::new(&path)) {
+                    Ok(source) => ModuleAnswer::Ready { key, url: String::new(), source },
+                    Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error:#}")),
+                }
+            }
             Ok(source) if kind == ModuleKind::JavaScript
                 && crate::modules::node_cjs::is_commonjs(&crate::modules::node_resolve::Resolver::new(), std::path::Path::new(&path), &source) =>
             {
@@ -984,6 +1007,10 @@ fn run_module_preloaded(
                     ..Host::default()
                 },
             );
+            #[cfg(feature = "http")]
+            if node && node_compat == Some(true) && crate::cli_process_exit::node_listeners() {
+                crate::node_compat::http_server::enable(&mut store);
+            }
             if let Some(fuel) = options.fuel {
                 store.set_fuel(fuel)?;
             }
@@ -1058,7 +1085,7 @@ fn run_module_preloaded(
                         .call(&mut store, Some(entry))?;
                     let code = instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())?;
                     #[cfg(feature = "http")]
-                    if store.data().http.is_some() {
+                    if code == 0 && (store.data().http.is_some() || crate::node_compat::http_server::active(&mut store)) {
                         drive_host_fetches(&mut store, &runtime)?;
                     }
                     Ok(code)
@@ -1066,7 +1093,7 @@ fn run_module_preloaded(
                     let code = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
                         .context("expected an Offscript core Wasm artifact")?.call(&mut store, ())?;
                     #[cfg(feature = "http")]
-                    if store.data().http.is_some() {
+                    if code == 0 && (store.data().http.is_some() || crate::node_compat::http_server::active(&mut store)) {
                         drive_host_fetches(&mut store, &runtime)?;
                     }
                     Ok(code)

@@ -637,17 +637,6 @@ mod tests {
     #[test]
     fn runtime_preludes_never_name_the_regexp_entry_points() {
         for &source in crate::backend::RUNTIME_SOURCES.iter().chain(crate::web_platform::trusted_sources()) {
-            // URL.prototype.search declares a query-string accessor. Mask
-            // only that definition so a call to String#search in the same
-            // prelude still trips this audit.
-            #[cfg(feature = "http")]
-            let url = (source == include_str!("http/url.js")).then(|| source.replacen(
-                "Object.defineProperty(URL.prototype, 'search',",
-                "Object.defineProperty(URL.prototype, 'queryString',",
-                1,
-            ));
-            #[cfg(feature = "http")]
-            let source = url.as_deref().unwrap_or(source);
             let scripts = [source];
             let intl = source == crate::intl::SOURCE;
             let found: Vec<_> = analyze_sources(&scripts, Feature::RegExp).unwrap()

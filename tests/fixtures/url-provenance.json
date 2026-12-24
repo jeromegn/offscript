@@ -4,12 +4,12 @@
   "files": {
     "http-url-wpt.json": {
       "upstream": "url/resources/urltestdata.json",
-      "sha256": "06ab6762e1fd55678fdf0fe5576d92355b69a76d79459c0195c61d0e2970fccf",
+      "sha256": "21718223f5be060ec16db8396e90da020ba441ddb923b3f73d29e3dc91f0e3c3",
       "cases": 236
     },
     "http-url-setters-wpt.json": {
       "upstream": "url/resources/setters_tests.json",
-      "sha256": "c2e1a0f20320e2be5572b4de4bb75b61a9cd3c02d34bf211b2167f394d73edd9",
+      "sha256": "8fcba204f08d9ed85bd421b969bf273589abf5dd918f58cbe02d77b92612c27f",
       "cases": 145
     },
     "http-url-invalid-wpt.json": {

@@ -29,6 +29,8 @@ struct Shared {
     /// queue together mean nothing will arrive.
     pending: Mutex<HashMap<FetchId, tokio::task::AbortHandle>>,
     sender: Sender<(FetchId, Outcome)>,
+    // Only a CLI HTTP listener multiplexes this queue with incoming sockets.
+    ready: OnceLock<Box<tokio::sync::Notify>>,
 }
 
 /// A reusable outbound HTTP(S) executor for [`FetchRequest`]s.
@@ -109,7 +111,7 @@ impl HttpFetch {
     pub fn new() -> Self {
         let (sender, receiver) = channel();
         Self {
-            shared: Arc::new(Shared { pending: Mutex::new(HashMap::new()), sender }),
+            shared: Arc::new(Shared { pending: Mutex::new(HashMap::new()), sender, ready: OnceLock::new() }),
             receiver: Mutex::new(receiver),
             follow: OnceLock::new(),
             manual: OnceLock::new(),
@@ -213,6 +215,9 @@ impl HttpFetch {
             // Cancelled meanwhile: nobody waits for this answer.
             if pending.remove(&id).is_some() {
                 let _ = shared.sender.send((id, outcome));
+                if let Some(ready) = shared.ready.get() {
+                    ready.notify_one();
+                }
             }
         });
         pending.insert(id, task.abort_handle());
@@ -249,6 +254,12 @@ impl HttpFetch {
         // A ticket the guest already aborted or retired answers false.
         crate::embedding::deliver_fetch(store, id, reply).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         Ok(())
+    }
+
+    /// Register before checking in_flight and draining the queue. notify_one
+    /// retains a permit if a completion races the next call to notified().
+    pub(crate) fn completion_signal(&self) -> &tokio::sync::Notify {
+        self.shared.ready.get_or_init(Box::default)
     }
 
     /// Deliver every completion already queued; returns how many.

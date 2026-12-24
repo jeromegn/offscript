@@ -114,3 +114,35 @@ fn header_and_slice_primitives_preserve_utf16_validation_and_coercion() {
         "HTTP strings ok\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_text_encoder_exposes_utf8_bytes_to_views_and_responses() {
+    use offscript::http::{self, ServerConfig};
+
+    let server = http::start(ServerConfig {
+        source: r#"
+          serve(function () {
+            const encoder = new TextEncoder();
+            const bytes = encoder.encode('HTML ☂');
+            if (!(bytes instanceof Uint8Array)) throw new Error('expected typed bytes');
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            if (view.getUint32(0) !== 0x48544d4c || bytes[6] !== 0x98)
+              throw new Error('unexpected encoding');
+            const result = encoder.encodeInto('OK', bytes.subarray(0, 2));
+            if (result.read !== 2 || result.written !== 2) throw new Error('encodeInto');
+            return new Response(bytes);
+          });
+        "#.into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let body = reqwest::get(format!("http://{}/", server.address))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    server.shutdown().await.unwrap();
+    assert_eq!(body, "OKML ☂");
+}

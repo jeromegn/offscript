@@ -29,24 +29,15 @@ ByteBuffer.concat = function (parts) {
     var p = parts[i]; __native.bytes_copy(result._data, at, p._data, p._offset, p.byteLength); at += p.byteLength;
   } return result;
 };
-function TextEncoder() {}
-TextEncoder.prototype.encode = function (text) {
-  text = text === undefined ? '' : '' + text;
-  if (text.length > 5592405) throw new RangeError('Text encoding limit');
-  if (__native.utf8_encode) { var data = __native.utf8_encode(text); return __fsView(data, 0, __native.bytes_length(data)); }
-  var b = new ByteBuffer(text.length * 3), n = 0;
-  for (var i = 0; i < text.length; i++) {
-    var c = text.charCodeAt(i);
-    if (c >= 55296 && c <= 56319) {
-      var low = text.charCodeAt(i + 1);
-      if (low >= 56320 && low <= 57343) { c = 65536 + ((c - 55296) << 10) + low - 56320; i++; }
-      else c = 65533;
-    } else if (c >= 56320 && c <= 57343) c = 65533;
-    if (c < 128) b.set(n++, c);
-    else if (c < 2048) { b.set(n++, 192 | (c >> 6)); b.set(n++, 128 | (c & 63)); }
-    else if (c < 65536) { b.set(n++, 224 | (c >> 12)); b.set(n++, 128 | ((c >> 6) & 63)); b.set(n++, 128 | (c & 63)); }
-    else { b.set(n++, 240 | (c >> 18)); b.set(n++, 128 | ((c >> 12) & 63)); b.set(n++, 128 | ((c >> 6) & 63)); b.set(n++, 128 | (c & 63)); }
-  } return b.slice(0, n);
+// Keep packet encoding on the ByteBuffer path, without shadowing the
+// standard TextEncoder that produces a Uint8Array for application code.
+var __fsEncoder = {
+  encode: function (text) {
+    text = text === undefined ? '' : '' + text;
+    if (text.length > 5592405) throw new RangeError('Text encoding limit');
+    var data = __native.utf8_encode(text);
+    return __fsView(data, 0, __native.bytes_length(data));
+  }
 };
 function __fsFromBufferSource(value) {
   if (!__native.bytes_from_buffer || value === null || typeof value !== 'object') return null;
@@ -89,4 +80,4 @@ TextDecoder.prototype.decode = function (b) {
   }
   return result.join('');
 };
-var __fsEncoder = new TextEncoder(), __fsDecoder = new TextDecoder();
+var __fsDecoder = new TextDecoder();
