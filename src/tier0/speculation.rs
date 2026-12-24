@@ -1,4 +1,4 @@
-//! Bounded decoding of a live Tier 0 record into straight-line steps.
+//! Bounded decoding of a live Tier 0 record into bounded paths.
 //!
 //! The accumulator starts as undefined. `Get` replaces it with a property of
 //! itself; a binary step computes `register OP accumulator`, in that operand
@@ -8,13 +8,19 @@
 //! a consumer resumes at the failing step and never restarts the body.
 //!
 //! A plan holds no guest address. `Get` leaves its name at `record + pc + 1`
-//! and its mutable site at `record + pc + 5`, both read at run time.
+//! and its mutable site at `record + pc + 5`, both read at run time. A named
+//! `Captured` also reads its name there. Its position is part of the plan,
+//! so a cached site is only a prediction for the closure that runs.
 use super::Op;
+mod branches;
+pub(crate) use branches::Test;
 
 const HEADER: usize = 36;
 const MAX_REGISTERS: u32 = 16;
 const MAX_PARAMETERS: u32 = 4;
 const MAX_STEPS: usize = 64;
+/// Each environment between a closure and a binding costs one load.
+const MAX_HOPS: u16 = 8;
 
 /// Everything else means a Scope, `arguments`, a constructor, suspension, a
 /// lexical receiver, a deferred or forwarded header, or a module root.
@@ -37,7 +43,8 @@ pub(crate) struct Plan {
     pub steps: Vec<(u32, Step)>,
 }
 
-#[derive(Clone, Debug, serde::Serialize)]
+// Plans are part of a cache key by variant index: append new steps.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(crate) enum Step {
     Load(u16),
     Store(u16),
@@ -61,6 +68,20 @@ pub(crate) enum Step {
     Div(u16),
     Less(u16),
     Return,
+    /// Reads a binding `hops` environments above the closure's own, live. The
+    /// uninitialized marker is a miss. Placement proved the position of a
+    /// binding unless it is `named`: that came from a site's cache, and is
+    /// valid only while the slot's metadata has the name of the site.
+    Captured {
+        hops: u16,
+        slot: u16,
+        named: bool,
+    },
+    /// The binding which the `Captured` step at this index has already read.
+    /// No step of a plan can run code that assigns or initializes it.
+    Reuse(u16),
+    /// The taken arm is next. The index starts the other arm.
+    Branch(Test, u16),
 }
 
 fn word(data: &[u8], at: usize) -> Option<u32> {
@@ -129,7 +150,23 @@ fn read_plan(
     let mut profitable = false;
     let mut inline = None;
     for index in 0..MAX_STEPS {
-        let (step, length) = instruction(code.get(at..)?, registers)?;
+        let Some((mut step, length)) = instruction(code.get(at..)?, registers) else {
+            if installed || inline.is_some() {
+                return None;
+            }
+            return branches::decode(code, record, registers, parameters, &mut steps, index, at);
+        };
+        if let Step::Captured { hops, slot, .. } = step {
+            // Two names cannot share a slot, but a stale cache may say so.
+            let name = |pc: usize| word(code, pc + 1);
+            let first = steps[..index].iter().position(|&(pc, ref earlier)| {
+                matches!(earlier, Step::Captured { hops: h, slot: s, .. } if (*h, *s) == (hops, slot))
+                    && name(pc as usize - HEADER) == name(at)
+            });
+            if let Some(first) = first {
+                step = Step::Reuse(first as u16);
+            }
+        }
         if let Step::Call { count, .. } = step {
             if inline.is_some() {
                 return None;
@@ -145,6 +182,8 @@ fn read_plan(
             inline = Some(Box::new((id, inner)));
             profitable = true;
         }
+        // Reading a binding is worth removing a call, but not a plan alone.
+        profitable |= installed && matches!(step, Step::Captured { .. });
         profitable |= matches!(
             step,
             Step::Get | Step::Add(_) | Step::Sub(_) | Step::Mul(_) | Step::Div(_) | Step::Less(_)
@@ -164,8 +203,7 @@ fn read_plan(
     None
 }
 
-/// One instruction and its length. No supported instruction jumps, so the
-/// first `Return` ends the body and later bytes are never interpreted.
+/// One non-branch instruction and its length.
 fn instruction(code: &[u8], registers: u32) -> Option<(Step, usize)> {
     let register = || {
         let register = u16::from_le_bytes(code.get(1..3)?.try_into().ok()?);
@@ -202,6 +240,37 @@ fn instruction(code: &[u8], registers: u32) -> Option<(Step, usize)> {
         let length = 5 + crate::lookups::SITE_BYTES;
         code.get(..length)?;
         (Step::Get, length)
+    } else if is(Op::ReadSlot) {
+        let hops = u16::from_le_bytes(code.get(5..7)?.try_into().ok()?);
+        let slot = u16::from_le_bytes(code.get(7..9)?.try_into().ok()?);
+        // This also excludes 0xFFFF, the function's own Scope.
+        if hops > MAX_HOPS {
+            return None;
+        }
+        (
+            Step::Captured {
+                hops,
+                slot,
+                named: false,
+            },
+            9,
+        )
+    } else if is(Op::ReadCached) || is(Op::LeafBinding) {
+        // `(hops + 1) << 16 | slot`; 0 before the first read, negative for
+        // a global, whose lookup also depends on the global object.
+        let cache = word(code, 5)?;
+        let hops = ((cache >> 16) as u16).checked_sub(1)?;
+        if hops > MAX_HOPS {
+            return None;
+        }
+        (
+            Step::Captured {
+                hops,
+                slot: cache as u16,
+                named: true,
+            },
+            9,
+        )
     } else if is(Op::Call)
         || is(Op::TailCall)
         || opcode == super::FEEDBACK_CALL
@@ -226,7 +295,8 @@ fn instruction(code: &[u8], registers: u32) -> Option<(Step, usize)> {
             },
             12,
         )
-    } else if is(Op::PrimeCallee) {
+    } else if is(Op::PrimeCallee) || is(Op::ProbeCallee) {
+        // The probe may finish the following Call, whose pc stays an entry.
         (Step::Store(register()?), 3)
     } else if is(Op::ProbeLocal) {
         (Step::Load(register()?), 3)
@@ -300,19 +370,35 @@ mod tests {
         code
     }
 
+    fn slot(name: u32, hops: u16, slot: u16) -> Vec<u8> {
+        let mut code = vec![Op::ReadSlot.primary()];
+        code.extend(name.to_le_bytes());
+        code.extend(hops.to_le_bytes());
+        code.extend(slot.to_le_bytes());
+        code
+    }
+
+    fn cached(op: Op, name: u32, cache: u32) -> Vec<u8> {
+        let mut code = vec![op.primary()];
+        code.extend(name.to_le_bytes());
+        code.extend(cache.to_le_bytes());
+        code
+    }
+
     fn placed(source: &str, kind: LazyKind) -> Vec<u8> {
+        placed_with(source, kind, |_| None)
+    }
+
+    fn placed_with(
+        source: &str,
+        kind: LazyKind,
+        outer: impl Fn(u32) -> Option<crate::environments::OuterBinding>,
+    ) -> Vec<u8> {
         let body = deferred::emit(source, kind, false).unwrap();
         let mut header = [0; HEADER];
         header[12..16].copy_from_slice(&100u32.to_le_bytes());
-        let unit = deferred::place(
-            &body,
-            RECORD as u32,
-            &header,
-            &[],
-            |_| Ok(Some(200)),
-            |_| None,
-        )
-        .unwrap();
+        let unit =
+            deferred::place(&body, RECORD as u32, &header, &[], |_| Ok(Some(200)), outer).unwrap();
         let mut data = vec![0; RECORD];
         data.extend(unit.data);
         data
@@ -347,6 +433,39 @@ mod tests {
     }
 
     #[test]
+    fn forward_only_branches_share_the_region_budget() {
+        for source in [
+            "p => p.x || p.y",
+            "p => p?.x ?? p?.y",
+            "(p, k) => p.x < k ? p.y + k : p.z - k",
+            "p => (p.x || p.y) && p.z",
+        ] {
+            let data = placed(source, LazyKind::Arrow);
+            let plan = decode(&data, RECORD).unwrap_or_else(|| panic!("{source}"));
+            assert!(
+                plan.steps
+                    .iter()
+                    .any(|(_, op)| matches!(op, Step::Branch(..)))
+            );
+            assert!(plan.steps.len() <= MAX_STEPS);
+            for (pc, step) in &plan.steps {
+                if matches!(step, Step::Branch(..)) {
+                    let mut invalid = data.clone();
+                    let offset = RECORD + *pc as usize + 1;
+                    invalid[offset..offset + 4]
+                        .copy_from_slice(&(RECORD as u32 + *pc).to_le_bytes());
+                    assert!(decode(&invalid, RECORD).is_none());
+                }
+            }
+        }
+        let deep = placed(
+            "p => p.a || p.b || p.c || p.d || p.e || p.f",
+            LazyKind::Arrow,
+        );
+        assert!(decode(&deep, RECORD).is_none());
+    }
+
+    #[test]
     fn emitted_bodies_outside_the_subset_are_rejected() {
         for source in [
             "function f(a) { return a; }",
@@ -363,6 +482,123 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn placed_captures_decode_with_their_exact_position() {
+        use crate::environments::{Binding, OuterBinding};
+        let outer = |_| {
+            Some(OuterBinding::Slot {
+                depth: 1,
+                slot: 3,
+                binding: Binding {
+                    id: 0,
+                    flags: 2,
+                    tdz: true,
+                },
+                fixed: true,
+            })
+        };
+        let data = placed_with(
+            "function f(a) { return a.x + outer; }",
+            LazyKind::Declaration,
+            outer,
+        );
+        assert_eq!(
+            shown(&data),
+            "[(36, Load(0)), (39, Get), (76, Store(1)), \
+             (79, Captured { hops: 1, slot: 3, named: false }), (88, Add(1)), (91, Return)]"
+        );
+        assert_eq!(data[RECORD + 79], Op::ReadSlot.primary());
+    }
+
+    #[test]
+    fn cached_captures_need_a_nearby_resolved_binding() {
+        let plan = |op, cache| {
+            let mut code = cached(op, 200, cache);
+            code.extend(reg(Op::Add, 0));
+            code.push(Op::Return.primary());
+            decode(&record(1, 1, &code), RECORD)
+        };
+        for op in [Op::ReadCached, Op::LeafBinding] {
+            for (cache, hops, slot) in [
+                (1 << 16, 0, 0),
+                (3 << 16 | 7, 2, 7),
+                (9 << 16 | 65535, 8, 65535),
+            ] {
+                assert_eq!(
+                    format!("{:?}", plan(op, cache).unwrap().steps[0]),
+                    format!("(36, Captured {{ hops: {hops}, slot: {slot}, named: true }})")
+                );
+            }
+            // Not read yet, too deep, a global and a global's cache way.
+            for cache in [0, 7, 10 << 16, u32::MAX, -2i32 as u32, -300i32 as u32] {
+                assert!(plan(op, cache).is_none(), "{cache:#x}");
+            }
+        }
+        for hops in [9, u16::MAX] {
+            let mut code = slot(200, hops, 1);
+            code.extend(reg(Op::Add, 0));
+            code.push(Op::Return.primary());
+            assert!(decode(&record(1, 1, &code), RECORD).is_none(), "{hops}");
+        }
+        for op in [Op::Read, Op::ReadVarSlot, Op::ReadGlobalData] {
+            assert!(plan(op, 1 << 16).is_none(), "{op:?}");
+        }
+        let mut code = slot(200, 1, 1);
+        code.pop();
+        assert!(instruction(&code, 1).is_none());
+    }
+
+    #[test]
+    fn repeated_captures_share_the_first_read_of_the_same_name() {
+        let mut code = slot(200, 1, 3);
+        code.extend(reg(Op::Add, 0));
+        code.extend(slot(200, 1, 3));
+        code.extend(cached(Op::ReadCached, 200, 2 << 16 | 3));
+        code.extend(cached(Op::ReadCached, 204, 2 << 16 | 3));
+        code.extend(slot(200, 1, 4));
+        code.extend(slot(200, 0, 3));
+        code.push(Op::Return.primary());
+        assert_eq!(
+            shown(&record(1, 1, &code)),
+            "[(36, Captured { hops: 1, slot: 3, named: false }), (45, Add(0)), \
+             (48, Reuse(0)), (57, Reuse(0)), \
+             (66, Captured { hops: 1, slot: 3, named: true }), \
+             (75, Captured { hops: 1, slot: 4, named: false }), \
+             (84, Captured { hops: 0, slot: 3, named: false }), (93, Return)]"
+        );
+    }
+
+    #[test]
+    fn a_getter_only_qualifies_as_an_installed_callee() {
+        let mut getter = slot(200, 1, 3);
+        getter.push(Op::Return.primary());
+        let mut data = record(1, 0, &getter);
+        assert!(decode(&data, RECORD).is_none());
+        set(&mut data, 12, 0);
+        assert!(read_plan(&data, RECORD, true, None).is_some());
+
+        // The call reads the callee binding, then stores it while probing.
+        let at = data.len().next_multiple_of(4);
+        let mut code = slot(300, 0, 2);
+        code.extend(reg(Op::ProbeCallee, 0));
+        code.extend([Op::Call.primary(), 0, 0, 255, 255, 1, 0, 0, 0, 0, 0, 0]);
+        code.push(Op::Return.primary());
+        let mut caller = record(1, 0, &code);
+        let shift = (at - RECORD) as u32;
+        let end = word(&caller, RECORD + 24).unwrap() + shift;
+        set(&mut caller, 24, end);
+        data.resize(at, 0);
+        data.extend(&caller[RECORD..]);
+        let plan = candidate(&data, at, Some((7, RECORD))).unwrap();
+        assert_eq!(
+            format!("{:?}", plan.steps),
+            "[(36, Captured { hops: 0, slot: 2, named: false }), (45, Store(0)), \
+             (48, Call { callee: 0, first: 1, count: 0 }), (60, Return)]"
+        );
+        let (id, inner) = *plan.inline.unwrap();
+        assert_eq!((id, inner.steps.len()), (7, 2));
     }
 
     #[test]

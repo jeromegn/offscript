@@ -1517,6 +1517,109 @@ mod tests {
 
     #[cfg(feature = "http")]
     #[test]
+    fn speculative_module_captured_and_branch_exits() {
+        if !crate::dynamic::tiered_modules() || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0") { return; }
+        const SOURCES: &[(&str, &str)] = &[("captures.mjs", concat!(r#"
+            function prepareCaptured(cases) { globalThis.cases = cases; }
+            function choose(flag, p, n) { return flag ? p.x * n : p.y + n; }
+            function short(o) { return o?.left ?? o?.right; }
+            function test(x, p) { return x / 2 ? p.x * x : p.y + 1; }
+            function lesser(p, k) { return p.x < k ? p.y + k : p.z - k; }
+            globalThis.lesser = lesser;
+            globalThis.point = { x: 3, y: 4, z: 10 };
+            globalThis.choose = choose;
+            globalThis.short = short;
+            globalThis.test = test;
+        "#, include_str!("../../tests/js/spec-captured-bindings.js")))];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+        let exits = runtime.get_global(&mut store, "global/fs_tier0_deopts").unwrap();
+        turn(&mut store, r#"
+            cases.preheat();
+            choose(true, point, 2); choose(false, point, 2);
+            short({left: null, right: 2}); short({left: 3, right: 4});
+            test(1, point); test(0, point); lesser(point, 2); lesser(point, 5);
+        "#);
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        use crate::tier0::speculation::Step;
+        let plans = || requests.iter().flat_map(|r| r.plans.values());
+        assert!(plans().filter(|p| p.steps.iter().any(|(_, s)| matches!(s, Step::Captured { .. }))).count() >= 3);
+        assert_eq!(plans().filter(|p| p.steps.iter().any(|(_, s)| matches!(s, Step::Branch(..)))).count(), 4);
+        for request in requests {
+            let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        turn(&mut store, r#"
+            print(choose(true, point, 2)); print(choose(false, point, 3));
+            print(short(null)); print(short({left: 0, right: 1})); print(short({left: null, right: 5}));
+            print(test(-0, point)); print(test(NaN, point)); print(test(2, point));
+            print(lesser(point, 5)); print(lesser(point, 3));
+        "#);
+        assert_eq!(exits.get(&mut store).i32(), Some(0));
+        turn(&mut store, r#"
+            print(choose(0, {get x(){throw 0}, get y(){print('y');return 'b'}}, 1));
+            print(short({get left(){print('left');return false}, get right(){throw 0}}));
+            print(test(1, {get x(){print('x');return 9}}));
+            cases.run();
+        "#);
+        assert!(exits.get(&mut store).i32().unwrap() >= 6);
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout),
+            concat!("6\n7\nundefined\n0\n5\n5\n5\n6\n9\n7\ny\nb1\nleft\nfalse\nx\n9\n", include_str!("../../tests/js/spec-captured-bindings.stdout")));
+        // The true arm always hits. The other arm must still retire the
+        // region instead of resuming in the interpreter on every other call.
+        let mixed = r#"
+            for (let i = 0; i < 24; i++) {
+                if (choose(true, point, 2) !== 6 || choose(false, {y: 'b'}, 1) !== 'b1')
+                    throw new Error('wrong result after retirement');
+            }
+        "#;
+        let initial = exits.get(&mut store).i32().unwrap();
+        turn(&mut store, mixed);
+        let after = exits.get(&mut store).i32().unwrap();
+        assert!((1..=10).contains(&(after - initial)));
+        turn(&mut store, mixed);
+        assert_eq!(exits.get(&mut store).i32(), Some(after));
+        assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn speculative_module_reads_live_imports() {
+        if !crate::dynamic::tiered_modules() || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0") { return; }
+        const SOURCES: &[(&str, &str)] = &[
+            ("state.mjs", "export let scale = 2; globalThis.setScale = n => scale = n;"),
+            ("use.mjs", r#"
+                import {scale} from 'state.mjs';
+                function calc(n) { return n * scale + scale; }
+                function select(flag, p) { return flag ? scale * p.x + scale : p.y - scale; }
+                globalThis.calc = calc;
+                globalThis.selectScale = select;
+            "#)
+        ];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+        turn(&mut store, "calc(2); calc(2); selectScale(true, {x:1}); selectScale(false, {y:2});");
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert_eq!(requests.iter().map(|r| r.plans.len()).sum::<usize>(), 2);
+        for request in requests {
+            let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        turn(&mut store, "print(calc(1)); setScale(5); print(calc(2));");
+        let exits = runtime.get_global(&mut store, "global/fs_tier0_deopts").unwrap();
+        assert_eq!(exits.get(&mut store).i32(), Some(0));
+        // The multiplication uses the value read before the getter. The
+        // addition must see the updated import, without replaying the getter.
+        turn(&mut store, r#"
+            print(selectScale(true, {get x() {print('read'); setScale(7); return 2}}));
+            print(selectScale(false, {y: 10}));
+            setScale('3'); print(calc(2));
+        "#);
+        assert_eq!(store.data().stdout, b"4\n15\nread\n17\n3\n63\n");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
     fn speculative_module_cache_separates_live_resume_points() {
         use crate::units::tier_up_cache::TEST_STORE;
         if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
@@ -1669,6 +1772,10 @@ mod tests {
             try { calc(null, 4); } catch (e) { print(e.name); }
             print(calc(point, 3));
         "#);
+        assert_eq!(exits.get(&mut store).i32(), Some(6));
+        // A stable spell should repay the six prior exits, at eight hits
+        // per exit, and leave the full miss budget available again.
+        turn(&mut store, "for (let i = 0; i < 48; i++) calc(point, 2);");
         assert_eq!(exits.get(&mut store).i32(), Some(6));
         // A lasting change of input types should stop allocating snapshots.
         turn(&mut store, "for (let i = 0; i < 24; i++) calc(point, '2'); print(calc(point, '2'));");

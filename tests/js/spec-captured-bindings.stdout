@@ -1,0 +1,40 @@
+linear: 20
+assigned: 25
+shared binding: 18
+string binding: 30
+undefined binding: NaN
+null binding: 10
+boolean binding: 15
+bigint binding: throws TypeError
+symbol binding: throws TypeError [x]
+restored: 20
+assigned in conversion: 110 [x]
+assigned in getter: 14 [x]
+binding converts once: 40 [scale]
+both conversions: 18 [x scale y scale]
+object binding: 3
+replaced object: 24
+binding replaced by getter: "700 replaced" [x]
+null object: throws TypeError
+first closure: 18
+second closure: 30
+written through sibling: "42/30"
+written during read: 60 [x]
+other closure during read: 14 [100]
+iterations: "6,12,18"
+nested: "22/6"
+initialized: 16
+uninitialized: throws ReferenceError [x]
+uninitialized before conversion: throws ReferenceError
+uninitialized again: throws ReferenceError
+still initialized: 16
+helper: 12
+helper of another closure: 52
+different helper: 6 [called]
+helper converts: 12 [x]
+helper binding converts: 17 [k]
+no helper: throws TypeError
+getter: 21
+getter of another closure: 31
+uninitialized getter: throws ReferenceError
+getter restored: 21

@@ -5,9 +5,10 @@
 //! permanently for this activation. In particular there is no merge with
 //! arbitrary JS and no revalidation after a getter or conversion.
 
+mod captures;
 mod properties;
 
-use crate::tier0::speculation::{Plan, Step, candidate};
+use crate::tier0::speculation::{Plan, Step, Test, candidate};
 use std::collections::BTreeMap;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
@@ -52,7 +53,8 @@ pub(crate) fn snapshot(
         let Some(plan) = candidate(data, address, target) else {
             continue;
         };
-        let mut guards = 0;
+        // A binding is read once, so it saves nothing alone. Its exit counts.
+        let (mut guards, mut exits) = (0, 0);
         for (_, op) in &plan.steps {
             if matches!(
                 op,
@@ -66,19 +68,21 @@ pub(crate) fn snapshot(
             ) {
                 guards += 1;
             }
+            exits += usize::from(matches!(op, Step::Captured { .. }));
         }
+        exits += guards;
         // A single operation has no assumptions to reuse. Its body can
         // still be inlined into a larger region by the caller.
         if guards < 2 && plan.inline.is_none() {
             continue;
         }
-        // Cold snapshots cost at most O(guards * registers) instructions.
+        // Cold snapshots cost at most O(exits * registers) instructions.
         let size = plan.steps.len()
             + plan
                 .inline
                 .as_ref()
                 .map_or(0, |callee| callee.1.steps.len());
-        if guards * usize::from(plan.registers) > 96 || size > remaining {
+        if exits * usize::from(plan.registers) > 96 || size > remaining {
             continue;
         }
         remaining -= size;
@@ -102,6 +106,7 @@ impl Batch<'_> {
         // array. Leave protocol, sloppy-this conversion and budgeting to the
         // ordinary passes, which must see the potentially throwing cold call.
         let stats = std::env::var_os("OFFSCRIPT_SPEC_STATS").is_some();
+        let mut named = false;
         for (&id, plan) in self.plans {
             let Some(name) = self.bodies.get(&id) else {
                 continue;
@@ -133,6 +138,7 @@ impl Batch<'_> {
             }
             let misses = format!("$spec_misses_{identity}");
             emit(f, identity, plan, &misses);
+            named |= captures::named(plan);
             module.globals.insert(
                 misses.clone().into(),
                 tarnik_ast::Global {
@@ -164,7 +170,21 @@ impl Batch<'_> {
                 }
             }
         }
+        if named {
+            captures::install(module);
+        }
     }
+}
+
+/// Where a plan's own operands are: the caller's or its inlined callee's.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// The local holding the record's address.
+    record: &'static str,
+    /// The local holding the closure's scope, and a prefix for its parents.
+    scope: &'static str,
+    /// The value number of the plan's first step.
+    base: u16,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -239,6 +259,7 @@ impl Value {
 
 fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
     f.add_local_exact("$spec_record", T::I32);
+    f.add_local_exact("$spec_penalty", T::I32);
     f.add_local_exact("$spec_pc", T::I32);
     f.add_local_exact("$spec_regs", T::ref_null("$JSArgs"));
     f.add_local_exact("$spec_acc", T::Anyref);
@@ -246,7 +267,6 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
     for i in 0..plan.parameters {
         regs[i as usize] = Value::Argument(i);
     }
-    let mut acc = Value::Undefined;
     let mut fast = vec![
         W::global_get("$fs_tier0_directory"),
         W::i32_const((identity * 4) as i32),
@@ -254,59 +274,22 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
         W::I32Load(None),
         W::local_set("$spec_record"),
     ];
-    for (n, &(pc, ref op)) in plan.steps.iter().enumerate() {
-        let n = n as u16;
-        let before = acc;
-        let mut check = Vec::new();
-        if matches!(op, Step::Return) {
-            fast.extend([W::i32_const(0), W::global_set(misses)]);
-            acc.boxed(&mut fast);
-            fast.push(W::r#return());
-            break;
-        }
-        acc = operation(
-            f,
-            &mut check,
-            plan,
-            &mut regs,
-            acc,
-            n,
-            pc,
-            op,
-            "$spec_record",
-        );
-        if check.is_empty() {
-            continue;
-        }
-        check.push(W::br("$spec_ok"));
-        let mut exit = vec![W::block("$spec_deopt", Default::default(), check)];
-        before.boxed(&mut exit);
-        exit.push(W::local_set("$spec_acc"));
-        for value in &regs {
-            value.boxed(&mut exit);
-        }
-        exit.extend([
-            W::ArrayNewFixed("$JSArgs".into(), plan.registers),
-            W::local_set("$spec_regs"),
-            W::i32_const(pc as i32),
-            W::local_set("$spec_pc"),
-            W::br("$spec_resume"),
-        ]);
-        fast.push(W::block("$spec_ok", Default::default(), exit));
-    }
+    fast.extend(path(f, plan, misses, 0, regs, Value::Undefined));
     // The subset excludes arguments, rest parameters, suspension and eval.
     // Formal values, including any assignments, are in the register window.
-    // An input distribution can change permanently. Retire this region
-    // after eight consecutive misses; the next activation enters its normal
-    // native body from the top. Never retry the current activation there.
+    // Eight consecutive misses retire a region. One hit repays only 1/8
+    // of a miss, so a consistently failing arm interleaved with hits also
+    // retires. The next activation enters the ordinary native body from
+    // the top. Never retry the current activation there.
     let region = vec![
         W::global_get(misses),
-        W::i32_const(8),
+        W::local_tee("$spec_penalty"),
+        W::i32_const(64),
         W::I32GeU,
         W::br_if("$spec_generic"),
         W::block("$spec_resume", Default::default(), fast),
-        W::global_get(misses),
-        W::i32_const(1),
+        W::local_get("$spec_penalty"),
+        W::i32_const(8),
         W::I32Add,
         W::global_set(misses),
         W::local_get("$spec_record"),
@@ -333,9 +316,136 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
         .insert(0, W::block("$spec_generic", Default::default(), region));
 }
 
+impl Value {
+    fn condition(self, test: Test, out: &mut Vec<W>) {
+        match test {
+            Test::True | Test::False => {
+                match self {
+                    Self::Literal(x) => out.push(W::i32_const(i32::from(x != 0.0 && !x.is_nan()))),
+                    Self::Undefined => out.push(W::i32_const(0)),
+                    Self::Tag(tag) => out.push(W::i32_const(i32::from(tag == 1))),
+                    Self::Boolean(i) => out.extend([
+                        W::local_get(format!("$spec_v{i}")),
+                        W::ref_cast(T::I31Ref),
+                        W::I31GetU,
+                    ]),
+                    Self::Double(i) => {
+                        let x = format!("$spec_v{i}");
+                        // Both NaN and either signed zero are false.
+                        out.extend([
+                            W::local_get(x.clone()),
+                            W::f64_const(0.0),
+                            W::F64Ne,
+                            W::local_get(x.clone()),
+                            W::local_get(x),
+                            W::F64Eq,
+                            W::I32And,
+                        ]);
+                    }
+                    _ => {
+                        self.boxed(out);
+                        out.push(W::call("$cast_ref_to_i32_bool"));
+                    }
+                }
+                if matches!(test, Test::False) {
+                    out.push(W::I32Eqz);
+                }
+            }
+            Test::Nullish | Test::NotNullish => {
+                match self {
+                    Self::Undefined | Self::Tag(2) => out.push(W::i32_const(1)),
+                    Self::Boolean(_) | Self::Literal(_) | Self::Double(_) | Self::Tag(_) => {
+                        out.push(W::i32_const(0));
+                    }
+                    _ => {
+                        self.boxed(out);
+                        out.push(W::call("$is_null_or_undefined"));
+                    }
+                }
+                if !matches!(test, Test::Nullish) {
+                    out.push(W::I32Eqz);
+                }
+            }
+        }
+    }
+}
+
+fn path(
+    f: &mut WatFunction,
+    plan: &Plan,
+    misses: &str,
+    start: usize,
+    mut regs: Vec<Value>,
+    mut acc: Value,
+) -> Vec<W> {
+    let mut fast = Vec::new();
+    let frame = Frame {
+        record: "$spec_record",
+        scope: "$parentScope",
+        base: 0,
+    };
+    for (n, &(pc, ref op)) in plan.steps.iter().enumerate().skip(start) {
+        if let Step::Branch(test, other) = *op {
+            // Scope, shape and unboxing caches are keyed by emitted locals.
+            // Compile the jump in a fresh set so neither sibling can refer
+            // to a check that only ran in the other. Each arm terminates.
+            let mut jump = WatFunction::new("jump");
+            let taken = path(&mut jump, plan, misses, n + 1, regs.clone(), acc);
+            let fallthrough = path(f, plan, misses, other as usize, regs, acc);
+            f.locals.extend(jump.locals);
+            acc.condition(test, &mut fast);
+            fast.push(W::r#if(taken, Some(fallthrough)));
+            break;
+        }
+        let n = n as u16;
+        let before = acc;
+        let mut check = Vec::new();
+        if matches!(op, Step::Return) {
+            // The common all-hit path never writes the counter. A region
+            // has no reentrant calls before it exits.
+            fast.extend([
+                W::local_get("$spec_penalty"),
+                W::r#if(
+                    vec![
+                        W::local_get("$spec_penalty"),
+                        W::i32_const(1),
+                        W::I32Sub,
+                        W::global_set(misses),
+                    ],
+                    None,
+                ),
+            ]);
+            acc.boxed(&mut fast);
+            fast.push(W::r#return());
+            break;
+        }
+        acc = operation(f, &mut check, plan, &mut regs, acc, n, pc, op, frame);
+        if check.is_empty() {
+            continue;
+        }
+        check.push(W::br("$spec_ok"));
+        let mut exit = vec![W::block("$spec_deopt", Default::default(), check)];
+        before.boxed(&mut exit);
+        exit.push(W::local_set("$spec_acc"));
+        for value in &regs {
+            value.boxed(&mut exit);
+        }
+        exit.extend([
+            W::ArrayNewFixed("$JSArgs".into(), plan.registers),
+            W::local_set("$spec_regs"),
+            W::i32_const(pc as i32),
+            W::local_set("$spec_pc"),
+            W::br("$spec_resume"),
+        ]);
+        fast.push(W::block("$spec_ok", Default::default(), exit));
+    }
+    fast
+}
+
 // Each inner operation joins its caller's one guard region. A miss executes
-// the original Call with its saved operands. Only own data reads and numeric
-// operations can have completed, so no observable operation is replayed.
+// the original Call with its saved operands. Only own data reads, binding
+// reads and numeric operations can have completed, so no observable operation
+// is replayed.
 #[allow(clippy::too_many_arguments)]
 fn operation(
     f: &mut WatFunction,
@@ -346,7 +456,7 @@ fn operation(
     n: u16,
     pc: u32,
     op: &Step,
-    record: &str,
+    frame: Frame,
 ) -> Value {
     match *op {
         Step::Load(i) => acc = regs[i as usize],
@@ -361,12 +471,20 @@ fn operation(
         Step::Get => {
             acc.boxed(check);
             check.push(W::local_set("$spec_acc"));
-            check.extend(properties::get(f, pc, acc.receiver_id(), record));
+            check.extend(properties::get(f, pc, acc.receiver_id(), frame.record));
             let target = format!("$spec_v{n}");
             f.add_local_exact(target.clone(), T::Anyref);
             check.extend([W::local_get("$spec_acc"), W::local_set(target)]);
             acc = Value::Field(n);
         }
+        Step::Captured { hops, slot, named } => {
+            let target = format!("$spec_v{n}");
+            f.add_local_exact(target.clone(), T::Anyref);
+            check.extend(captures::read(f, frame, pc, hops, slot, named, &target));
+            acc = Value::Field(n);
+        }
+        // The first read dominates this one, or its miss left the region.
+        Step::Reuse(first) => acc = Value::Field(frame.base + first),
         Step::Add(i) | Step::Sub(i) | Step::Mul(i) | Step::Div(i) | Step::Less(i) => {
             regs[i as usize].numeric(f, check);
             acc.numeric(f, check);
@@ -399,6 +517,18 @@ fn operation(
             check.extend([
                 W::global_get(format!("$spec_code_{id}")),
                 W::call("$fs_direct_target"),
+            ]);
+            // The callee's bindings are those of the closure called now, not
+            // of the one that was observed or of the caller.
+            let captures = inner
+                .steps
+                .iter()
+                .any(|(_, op)| matches!(op, Step::Captured { .. }));
+            if captures {
+                f.add_local_exact("$spec_callee", T::ref_null("$Function"));
+                check.push(W::local_tee("$spec_callee"));
+            }
+            check.extend([
                 W::Identifier("ref.is_null\n".into()),
                 W::br_if("$spec_deopt"),
                 W::global_get("$fs_call_budget"),
@@ -406,7 +536,19 @@ fn operation(
                 W::I32LeS,
                 W::br_if("$spec_deopt"),
             ]);
-            if inner.steps.iter().any(|(_, op)| matches!(op, Step::Get)) {
+            if captures {
+                f.add_local_exact("$spec_callee_scope", T::ref_null("$Scope"));
+                check.extend([
+                    W::local_get("$spec_callee"),
+                    W::struct_get("$Function", "$scope"),
+                    W::local_set("$spec_callee_scope"),
+                ]);
+            }
+            if inner
+                .steps
+                .iter()
+                .any(|(_, op)| matches!(op, Step::Get | Step::Captured { named: true, .. }))
+            {
                 f.add_local_exact("$spec_inner", T::I32);
                 check.extend([
                     W::global_get("$fs_tier0_directory"),
@@ -420,25 +562,20 @@ fn operation(
             window[..count as usize]
                 .copy_from_slice(&regs[first as usize..(first + count) as usize]);
             acc = Value::Undefined;
+            let frame = Frame {
+                record: "$spec_inner",
+                scope: "$spec_callee_scope",
+                base: plan.steps.len() as u16,
+            };
             for (index, (at, step)) in inner.steps.iter().enumerate() {
                 if matches!(step, Step::Return) {
                     break;
                 }
-                let slot = (plan.steps.len() + index) as u16;
-                acc = operation(
-                    f,
-                    check,
-                    inner,
-                    &mut window,
-                    acc,
-                    slot,
-                    *at,
-                    step,
-                    "$spec_inner",
-                );
+                let slot = frame.base + index as u16;
+                acc = operation(f, check, inner, &mut window, acc, slot, *at, step, frame);
             }
         }
-        Step::Return => unreachable!(),
+        Step::Branch(..) | Step::Return => unreachable!(),
     }
     acc
 }
