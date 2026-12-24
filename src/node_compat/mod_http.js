@@ -1487,6 +1487,8 @@ class _ServerResponseMethods {
       });
     } catch (error) {
       sink.reject(error);
+      // A rejected streaming head has no consumer to cancel it or drain writes.
+      if (this[kStreaming]) nextTick(resFinishNT, this);
       return;
     }
     sink.resolve(response);
@@ -1500,7 +1502,15 @@ class _ServerResponseMethods {
     }
     closeBody(this, err || undefined);
     this[kChunks] = null;
+    // Keep the original handleFetch socket even if the handler detached
+    // or replaced res.socket. The host owns the underlying TCP connection.
+    const socket = this[kSocket];
+    if (socket) {
+      this[kSocket] = null;
+      socket[kOwner] = null;
+    }
     cb(err);
+    if (socket) socket._close(!!err);
   }
 }
 inheritMethods(ServerResponse, OutgoingMessage, _ServerResponseMethods);
@@ -1554,24 +1564,47 @@ function listenerCall(op, metadata, body) {
   return controlListener(op, listenEncoder.encode(JSON.stringify(metadata)), body);
 }
 
-async function dispatchListener(server, ticket, meta, body) {
+// The host sends -ticket when it stops waiting for a response. Remove the
+// registration before running user code, including any 'aborted' listeners.
+function cancelListenerRequest(pending, ticket) {
+  const info = pending.get(ticket);
+  if (!info) return;
+  pending.delete(ticket);
+  const abort = info[kAbort];
+  info[kAbort] = false;
+  if (abort) abort();
+}
+
+async function dispatchListener(server, pending, ticket, meta, body) {
+  let info;
   try {
     const [method, url, headers, remoteAddress, remotePort] = JSON.parse(listenDecoder.decode(meta));
     const init = { method, headers };
     if (method !== 'GET' && method !== 'HEAD' && body.byteLength) init.body = body;
-    const response = await server.handleFetch(new globalThis.Request(url, init), {
+    info = {
       remoteAddress, remotePort, remoteFamily: remoteAddress.includes(':') ? 'IPv6' : 'IPv4',
-    });
+      [kAbort]: null,
+    };
+    pending.set(ticket, info);
+    const response = await server.handleFetch(new globalThis.Request(url, init), info, kListener);
+    if (info[kAbort] === false) return;
     const fields = [];
     response.headers.forEach((value, key) => {
       if (key !== 'set-cookie') fields.push([key, value]);
     });
     for (const cookie of response.headers.getSetCookie()) fields.push(['set-cookie', cookie]);
     const payload = response.body === null ? null : new U8(await response.arrayBuffer());
+    if (info[kAbort] === false) return;
     listenerCall(31, [ticket, response.status, fields], payload);
   } catch (error) {
+    if (info && info[kAbort] === false) return;
     listenerCall(31, [ticket, 500, []], null);
     console.error(error);
+  } finally {
+    if (info && info[kAbort] !== false) {
+      pending.delete(ticket);
+      info[kAbort] = null;
+    }
   }
 }
 
@@ -1634,7 +1667,13 @@ class Server extends EventEmitter {
         listenDecoder = new TextDecoder();
       }
       const meta = listenEncoder.encode(JSON.stringify({host, port, encrypted: !!this.encrypted}));
-      const ticket = startListener(meta, (rid, head, bytes) => dispatchListener(this, rid, head, bytes));
+      // Bounded by the host's in-flight requests, including streaming bodies.
+      // Each listen has its own map so close and re-listen can overlap.
+      const pending = new Map();
+      const ticket = startListener(meta, (rid, head, bytes) => {
+        if (rid < 0) cancelListenerRequest(pending, -rid);
+        else dispatchListener(this, pending, rid, head, bytes);
+      });
       if (ticket < 0) {
         const raw = __es.node_last_error() || 'EINVAL';
         const code = raw.split('\n')[0];
@@ -1698,7 +1737,7 @@ class Server extends EventEmitter {
   // Dispatches a Web Request to the 'request' listeners and resolves to the
   // Web Response they produce. `info` may carry remoteAddress, remotePort and
   // encrypted.
-  handleFetch(request, info) {
+  handleFetch(request, info, source = undefined) {
     const server = this;
     return new Promise(function handleFetchExecutor(resolve, reject) {
       const url = String(request.url);
@@ -1732,18 +1771,24 @@ class Server extends EventEmitter {
       req._setWebBody(hasBody ? request.body : null);
       const res = new server[kServerResponse](req);
       res.socket = socket;
+      res[kSocket] = socket;
       res[kSink] = { resolve, reject };
       socket[kOwner] = res;
 
-      const signal = request.signal;
-      if (signal && typeof signal.addEventListener === 'function') {
+      // CLI dispatch owns its Request and can invoke onAbort directly.
+      // Embedders supply their own Request and control its AbortSignal.
+      const hosted = source === kListener;
+      const signal = hosted ? undefined : request.signal;
+      if (hosted || (signal && typeof signal.addEventListener === 'function')) {
         const onAbort = function onAbort() {
           if (res.writableFinished) return;
           if (!req.destroyed) req.destroy(connResetException('aborted'));
           if (!res.destroyed) res.destroy();
           socket._close(false);
         };
-        if (signal.aborted) {
+        if (hosted) {
+          info[kAbort] = onAbort;
+        } else if (signal.aborted) {
           nextTick(onAbort);
         } else {
           signal.addEventListener('abort', onAbort, { once: true });

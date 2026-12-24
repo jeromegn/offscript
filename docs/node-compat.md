@@ -105,6 +105,14 @@ applies a 30 second deadline while it can poll I/O. Synchronous JavaScript
 can block all connections. For streaming over the network, multiple workers
 or handler deadlines, use [the Fetch server](http-runtime.md).
 
+Each request gets a virtual `req.socket`, even when the client reuses a
+TCP connection. The server emits `connection` for each virtual socket.
+The socket emits `close` when the response finishes or is destroyed.
+If the client disconnects or the transport deadline expires while a handler
+is pending, the bridge destroys the unfinished response. Use
+`res.once("close", ...)` to release request resources and check
+`res.writableFinished` to distinguish a completed response from an interruption.
+
 ### Framework production builds
 
 Build with the framework's regular Node toolchain. Run the generated server

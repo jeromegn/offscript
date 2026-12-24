@@ -2915,6 +2915,118 @@ fn http_module_graphs_import_node_modules_packages() {
     assert!(!output.status.success() && stderr.contains("HTTP modules do not yet support top-level await"), "{stderr}");
 }
 
+#[test]
+fn node_http_handle_fetch_closes_each_virtual_socket_once() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("sockets.mjs"), r#"
+        import http from 'node:http';
+        const counts = new Map();
+        const controller = new AbortController();
+        const server = http.createServer((req, res) => {
+          if (req.url === '/throw') {
+            res.on('error', () => {});
+            throw new Error('handler failed');
+          }
+          if (req.url === '/abort') return controller.abort();
+          if (req.url === '/cancel') return res.write('partial');
+          if (req.url === '/invalid') return res.writeHead(600).write('invalid');
+          if (req.url === '/detach') res.detachSocket(req.socket);
+          if (req.url === '/stream') res.write('stream ');
+          res.end('ok');
+        });
+        server.on('connection', socket => {
+          counts.set(socket, 0);
+          socket.on('close', () => counts.set(socket, counts.get(socket) + 1));
+        });
+        for (const path of ['buffer', 'stream', 'detach', 'cancel', 'throw', 'abort', 'invalid']) {
+          const init = path === 'abort' ? {signal: controller.signal} : {};
+          try {
+            const response = await server.handleFetch(new Request('http://local/' + path, init));
+            if (path === 'cancel') await response.body.cancel();
+            else console.log(await response.text());
+          } catch (error) {
+            if (path !== 'throw' && path !== 'abort' && path !== 'invalid') throw error;
+            console.log(path);
+          }
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        console.log([...counts.values()].join(','));
+    "#).unwrap();
+    assert_eq!(
+        success(dir.call(&["run", "--node", "sockets.mjs"])),
+        "ok\nstream ok\nok\nthrow\nabort\ninvalid\n1,1,1,1,1,1,1\n"
+    );
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn node_http_disconnect_cancels_only_the_abandoned_request() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let dir = Directory::new();
+    fs::write(dir.0.join("cancel.mjs"), r#"
+        import http from 'node:http';
+        const live = new Set();
+        const aborted = [];
+        let closed = 0, hang, watch, release;
+        const hanging = new Promise(resolve => { hang = resolve });
+        const watching = new Promise(resolve => { watch = resolve });
+        const disconnected = new Promise(resolve => { release = resolve });
+        const server = http.createServer(async (req, res) => {
+          req.on('aborted', () => aborted.push(req.url));
+          if (req.url === '/hang') {
+            req.socket.on('close', release);
+            return hang();
+          }
+          if (req.url === '/watch') {
+            watch();
+            await disconnected;
+            return res.end('survived');
+          }
+          if (req.url === '/ready') {
+            await Promise.all([hanging, watching]);
+            return res.end('ready');
+          }
+          res.end([live.size, closed, aborted.join(',')].join(':'));
+        });
+        server.on('connection', socket => {
+          live.add(socket);
+          socket.on('close', () => { live.delete(socket); closed++; });
+        });
+        server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+    "#).unwrap();
+    let mut child = CliServer(Command::new(env!("CARGO_BIN_EXE_offscript"))
+        .current_dir(&dir.0)
+        .args(["run", "--node", "cancel.mjs"])
+        .stdout(Stdio::piped())
+        .spawn().unwrap());
+    let mut port = String::new();
+    BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    let address = format!("127.0.0.1:{}", port.trim());
+    let start = |path: &str| {
+        let mut socket = TcpStream::connect(&address).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(socket, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        socket
+    };
+    let abandoned = start("/hang");
+    let mut other = start("/watch");
+    // Pipeline a second request on the same TCP connection.
+    write!(other, "GET /stats HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+    // Wait for both handlers to be pending, then disconnect without sending
+    // more traffic. Cancellation must wake the other handler on its own.
+    assert_eq!(http_receive(http_send(&address, "GET", "/ready", "")), "HTTP/1.1 200 OK ready");
+    drop(abandoned);
+    let mut reply = String::new();
+    other.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    assert!(reply.contains("\r\n\r\nsurvivedHTTP/1.1 200 OK"), "{reply}");
+    // Only the stats request's virtual socket should still be live.
+    assert!(reply.ends_with("\r\n\r\n1:3:/hang"), "{reply}");
+}
+
 #[cfg(feature = "http")]
 #[test]
 fn node_http_listen_dispatches_over_loopback_and_releases_port() {

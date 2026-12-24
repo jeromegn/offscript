@@ -24,7 +24,18 @@ type Reply = Response<Full<Bytes>>;
 #[derive(Default)]
 pub(super) struct Servers {
     listening: BTreeMap<u64, Listener>,
-    pending: BTreeMap<u32, oneshot::Sender<Reply>>,
+    pending: BTreeMap<u32, Pending>,
+}
+struct Pending {
+    listener: TcpId,
+    tx: oneshot::Sender<Reply>,
+}
+impl Servers {
+    // close() stops accepts immediately. Keep the guest callback rooted while
+    // a request already dispatched to this listener can still be canceled.
+    fn can_release(&self, id: TcpId) -> bool {
+        !self.listening.contains_key(&id.raw()) && !self.pending.values().any(|p| p.listener == id)
+    }
 }
 struct Listener {
     address: SocketAddr,
@@ -153,7 +164,10 @@ pub(super) fn control<T: Host>(
         31 => {
             let (rid, status, headers): (u32, u16, Vec<(String, String)>) =
                 serde_json::from_slice(meta)?;
-            if let Some(tx) = servers.pending.remove(&rid) {
+            if let Some(Pending { listener, tx }) = servers.pending.remove(&rid) {
+                if servers.can_release(listener) {
+                    io.sockets.remove(&listener);
+                }
                 if !tx.is_closed()
                     && (200..600).contains(&status)
                     && len >= 0
@@ -182,7 +196,7 @@ pub(super) fn control<T: Host>(
         }
         32 => {
             let id: u64 = serde_json::from_slice(meta)?;
-            if servers.listening.remove(&id).is_some() {
+            if servers.listening.remove(&id).is_some() && servers.can_release(TcpId(id)) {
                 io.sockets.remove(&TcpId(id));
             }
         }
@@ -294,9 +308,9 @@ async fn connection(
 }
 
 type Accepted = (TcpStream, SocketAddr, TcpId, watch::Receiver<()>);
-async fn accept(servers: &mut Servers) -> std::io::Result<Accepted> {
+async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Accepted> {
     std::future::poll_fn(|cx| {
-        for (&id, listener) in &mut servers.listening {
+        for (&id, listener) in &mut *listening {
             if let Some(socket) = listener.socket.take() {
                 listener.active = Some(TcpListener::from_std(socket)?);
             }
@@ -309,6 +323,21 @@ async fn accept(servers: &mut Servers) -> std::io::Result<Accepted> {
                     TcpId(id),
                     listener.shutdown.subscribe(),
                 )));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+// A disconnect or timeout drops the receiver even if the handler never
+// responds. Register for wakeups on the existing, bounded set of replies so
+// an idle keep-alive connection needs no further traffic to trigger cleanup.
+async fn canceled(pending: &mut BTreeMap<u32, Pending>) -> (u32, TcpId) {
+    std::future::poll_fn(|cx| {
+        for (&rid, request) in &mut *pending {
+            if request.tx.poll_closed(cx).is_ready() {
+                return std::task::Poll::Ready((rid, request.listener));
             }
         }
         std::task::Poll::Pending
@@ -352,7 +381,6 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
             }
 
             let state = servers(store);
-            state.pending.retain(|_, tx| !tx.is_closed());
             if fetching.is_none()
                 && state.pending.is_empty()
                 && !state.listening.values().any(|l| l.referenced)
@@ -367,12 +395,23 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
                 return Ok(());
             }
             tokio::select! {
-                accepted = accept(state), if connections.len() < MAX_CONNECTIONS => {
+                (ticket, listener) = canceled(&mut state.pending), if !state.pending.is_empty() => {
+                    // Remove before re-entering the guest. A late response
+                    // cannot settle the canceled request a second time.
+                    state.pending.remove(&ticket);
+                    let retire = state.can_release(listener);
+                    if deliver_event(&mut *store, listener, -(ticket as i32), None, None, retire)? {
+                        drain.call(&mut *store, ())?;
+                    }
+                }
+                accepted = accept(&mut state.listening), if connections.len() < MAX_CONNECTIONS => {
                     let (socket, peer, id, closed) = accepted?;
                     connections.spawn(connection(socket, peer, id, tx.clone(), closed));
                 }
-                Some(event) = rx.recv() => {
-                    if event.tx.is_closed() { continue; }
+                Some(event) = rx.recv(), if state.pending.len() < MAX_CONNECTIONS => {
+                    if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
+                        continue;
+                    }
                     // Install any code completed while idle before starting
                     // the next guest turn. Never wait for a compiler worker.
                     #[cfg(not(offscript_compact))]
@@ -382,7 +421,10 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
                         rid = if rid >= i32::MAX as u32 { 1 } else { rid + 1 };
                         if !servers(store).pending.contains_key(&rid) { break; }
                     }
-                    servers(store).pending.insert(rid, event.tx);
+                    servers(store).pending.insert(rid, Pending {
+                        listener: event.listener,
+                        tx: event.tx,
+                    });
                     if deliver_event(&mut *store, event.listener, rid as i32,
                         Some(&event.meta), Some(&event.body), false)?
                     {
