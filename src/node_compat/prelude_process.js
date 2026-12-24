@@ -33,9 +33,13 @@
   EventEmitter.call(process);
 
   // ---------------------------------------------------------------------------
-  // nextTick: flat FIFO of (callback, args, frame) triples; capacity is released when drained.
-  let tickQueue = [];
-  let tickHead = 0;
+  // The stream finish and close ticks carry one or two arguments. Keep
+  // those inline, including explicit undefined, and only allocate an array
+  // for longer calls. Reuse up to four empty records per process. This
+  // covers a response, its socket and the request closing together.
+  let freeTicks = null, freeCount = 0;
+  let tickHead = null;
+  let tickTail = null;
   let draining = false;
   let microtaskDrainScheduled = false;
 
@@ -57,52 +61,89 @@
   function nextTick(callback) {
     V.validateFunction(callback, 'callback');
     if (process._exiting) return;
-    const n = arguments.length;
-    let args;
-    if (n > 1) {
-      args = new Array(n - 1);
-      for (let i = 1; i < n; i++) args[i - 1] = arguments[i];
+    const n = arguments.length - 1;
+    let a, b;
+    if (n === 1) {
+      a = arguments[1];
+    } else if (n === 2) {
+      a = arguments[1];
+      b = arguments[2];
+    } else if (n > 2) {
+      a = new Array(n);
+      for (let i = 1; i <= n; i++) a[i - 1] = arguments[i];
     }
-    if (!draining && tickHead === tickQueue.length) signalTickPending();
-    tickQueue.push(callback, args, getAsyncFrame !== null ? getAsyncFrame() : null);
+    const frame = getAsyncFrame !== null ? getAsyncFrame() : null;
+    // Bursts of argument-free ticks can share a frame and one queue
+    // record. Bound the array even if each callback enqueues another.
+    if (n === 0 && tickTail !== null && tickTail.n === 0 && tickTail.frame === frame &&
+        (!tickTail.a || tickTail.a.length < 64)) {
+      if (!tickTail.a) { tickTail.a = []; tickTail.b = 0; }
+      tickTail.a.push(callback);
+      return;
+    }
+    let tick = freeTicks;
+    if (tick === null) {
+      tick = { __proto__: null, callback, frame, n, a, b, next: null };
+    } else {
+      freeCount--;
+      freeTicks = tick.next;
+      tick.next = null;
+      tick.callback = callback;
+      tick.frame = frame;
+      tick.n = n;
+      tick.a = a;
+      tick.b = b;
+    }
+    if (tickTail === null) {
+      if (!draining) signalTickPending();
+      tickHead = tick;
+    } else {
+      tickTail.next = tick;
+    }
+    tickTail = tick;
   }
 
   // Runs every queued tick, including ticks queued meanwhile. If a callback throws,
   // the remaining ticks stay queued and pending.
   function drainTicks() {
-    if (tickHead === tickQueue.length) return false;
+    if (tickHead === null) return false;
     draining = true;
     // Each tick sets its own frame; the drain's frame returns at the end,
     // also when a callback throws.
     const prevFrame = getAsyncFrame !== null ? getAsyncFrame() : null;
     try {
       do {
-        const queue = tickQueue;
-        const head = tickHead;
-        const callback = queue[head];
-        const args = queue[head + 1];
-        const frame = queue[head + 2];
-        queue[head] = undefined;
-        queue[head + 1] = undefined;
-        queue[head + 2] = undefined;
-        const next = head + 3;
-        if (next === queue.length) {
-          tickQueue = [];
-          tickHead = 0;
-        } else if (next >= 3072 && next * 2 >= queue.length) {
-          queue.splice(0, next);
-          tickHead = 0;
-        } else {
-          tickHead = next;
+        const tick = tickHead;
+        const callback = tick.callback;
+        const n = tick.n;
+        if (setAsyncFrame !== null) setAsyncFrame(tick.frame);
+        const a = tick.a, b = tick.b;
+        if (n === 0 && a && b < a.length) {
+          tick.callback = a[b];
+          a[b] = undefined;
+          tick.b = b + 1;
+          callback();
+          continue;
         }
-        if (setAsyncFrame !== null) setAsyncFrame(frame);
-        if (args === undefined) callback();
-        else ReflectApply(callback, undefined, args);
-      } while (tickHead !== tickQueue.length);
+        tickHead = tick.next;
+        if (tickHead === null) tickTail = null;
+        // Unlink and clear the record before running user code. A nested
+        // nextTick can reuse it even when the current callback throws.
+        if (freeCount < 4) {
+          freeCount++;
+          tick.next = freeTicks;
+          tick.callback = tick.frame = tick.a = tick.b = null;
+          freeTicks = tick;
+        }
+        if (n === 1) callback(a);
+        else if (n === 2) callback(a, b);
+        else if (n === 0) callback();
+        else ReflectApply(callback, undefined, a);
+      } while (tickHead !== null);
     } finally {
       if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
       draining = false;
-      if (tickHead !== tickQueue.length) signalTickPending();
+      if (tickHead !== null) signalTickPending();
       else if (setTickPending !== null) setTickPending(0);
     }
     return true;

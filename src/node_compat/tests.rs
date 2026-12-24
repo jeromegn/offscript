@@ -414,6 +414,7 @@ fn next_tick_microtask_immediate_and_timer_order_in_a_script() {
 #[test]
 fn next_tick_order_inside_callbacks_in_a_module() {
     pass("module ticks", r#"
+        import { AsyncLocalStorage } from 'node:async_hooks';
         const log = [];
         await new Promise((resolve) => {
           Promise.resolve().then(() => {
@@ -448,6 +449,28 @@ fn next_tick_order_inside_callbacks_in_a_module() {
         // nextTick passes arguments; throwing callbacks are validated.
         const args = await new Promise((resolve) => process.nextTick((a, b) => resolve([a, b]), 1, 'two'));
         same('args', args, [1, 'two']);
+        // A nested tick may reuse a just-drained entry. Keep its exact
+        // arity, arguments and async frame independent from adjacent ticks.
+        const frames = new AsyncLocalStorage();
+        const seen = [];
+        const marker = {};
+        await new Promise((resolve) => {
+          function record(...values) {
+            seen.push([frames.getStore(), values.length, values[0] === undefined,
+                       values[1] === marker, values.slice(2)]);
+          }
+          frames.run('outer', () => process.nextTick(() => {
+            process.nextTick(record, undefined, marker);
+            process.nextTick(record, 'a', marker, 'b', 3);
+            process.nextTick(resolve);
+          }));
+          frames.run('inner', () => process.nextTick(record, undefined));
+          process.nextTick(record);
+        });
+        same('tick records', seen, [
+          ['inner', 1, true, false, []], [undefined, 0, true, false, []],
+          ['outer', 2, true, true, []], ['outer', 4, false, true, ['b', 3]],
+        ]);
         try { process.nextTick(1); check('validate', false); }
         catch (error) { same('validate', [error.name, error.code], ['TypeError', 'ERR_INVALID_ARG_TYPE']); }
         // Many ticks drain in one pass, in FIFO order, without leaking.
