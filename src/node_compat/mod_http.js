@@ -25,6 +25,7 @@ import { URL, urlToHttpOptions } from 'node:url';
 import process from 'node:process';
 
 const nextTick = process.nextTick;
+const { httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket } = __es.node_core.streams;
 const ArrayIsArray = Array.isArray;
 const ObjectKeys = Object.keys;
 const ObjectAssign = Object.assign;
@@ -266,20 +267,29 @@ function socketTimerFired(socket) {
 }
 
 class Socket extends EventEmitter {
-  constructor(info) {
+  constructor(info, packet = undefined, address = undefined) {
     super();
-    const encrypted = !!(info && info.encrypted);
-    this.remoteAddress = info && info.remoteAddress !== undefined ? info.remoteAddress : '127.0.0.1';
-    this.remotePort = info && info.remotePort !== undefined ? info.remotePort : 0;
-    this.remoteFamily = info && info.remoteFamily !== undefined ? info.remoteFamily : 'IPv4';
-    this.localAddress = info && info.localAddress !== undefined ? info.localAddress : '127.0.0.1';
-    this.localPort = info && info.localPort !== undefined ? info.localPort : 0;
-    if (encrypted) {
-      this.encrypted = true;
-      this.authorized = true;
-      this.authorizationError = null;
-      this.alpnProtocol = false;
-      this.servername = info.servername || false;
+    if (info === kListener) {
+      const remoteAddress = packet[3];
+      this.remoteAddress = remoteAddress;
+      this.remotePort = packet[4];
+      this.remoteFamily = remoteAddress.includes(':') ? 'IPv6' : 'IPv4';
+      this.localAddress = address.address;
+      this.localPort = address.port;
+    } else {
+      const encrypted = !!(info && info.encrypted);
+      this.remoteAddress = info && info.remoteAddress !== undefined ? info.remoteAddress : '127.0.0.1';
+      this.remotePort = info && info.remotePort !== undefined ? info.remotePort : 0;
+      this.remoteFamily = info && info.remoteFamily !== undefined ? info.remoteFamily : 'IPv4';
+      this.localAddress = info && info.localAddress !== undefined ? info.localAddress : '127.0.0.1';
+      this.localPort = info && info.localPort !== undefined ? info.localPort : 0;
+      if (encrypted) {
+        this.encrypted = true;
+        this.authorized = true;
+        this.authorizationError = null;
+        this.alpnProtocol = false;
+        this.servername = info.servername || false;
+      }
     }
     this.connecting = false;
     this.pending = false;
@@ -472,7 +482,10 @@ function isSingleValueHeader(lower) {
 }
 
 function addHeaderLine(field, value, dest, joinDuplicates) {
-  const lower = asciiLower(field);
+  addLowerHeaderLine(asciiLower(field), value, dest, joinDuplicates);
+}
+
+function addLowerHeaderLine(lower, value, dest, joinDuplicates) {
   const existing = dest[lower];
   if (lower === 'set-cookie') {
     if (existing === undefined) dest[lower] = [value];
@@ -530,15 +543,16 @@ function inheritMethods(Ctor, Super, MethodsClass) {
 
 // ES5-callable constructor so both `class X extends IncomingMessage` and
 // `util.inherits(X, IncomingMessage)` + `IncomingMessage.call(this, socket)` work.
-function IncomingMessage(socket) {
+const kListenerHeaders = Symbol('kListenerHeaders');
+function IncomingMessage(socket, source = undefined, rawHeaders = undefined) {
   if (!(this instanceof IncomingMessage)) return new IncomingMessage(socket);
-  Readable.call(this, { autoDestroy: true });
+  Readable.call(this, httpIncoming);
   this.socket = socket || null;
   this.httpVersionMajor = null;
   this.httpVersionMinor = null;
   this.httpVersion = null;
   this.complete = false;
-  this.rawHeaders = [];
+  this.rawHeaders = source === kListenerHeaders ? rawHeaders : [];
   this.rawTrailers = [];
   this.headers = {};
   this.trailers = {};
@@ -767,7 +781,7 @@ function closeBody(msg, error) {
 
 function OutgoingMessage() {
   if (!(this instanceof OutgoingMessage)) return new OutgoingMessage();
-  Writable.call(this, { autoDestroy: false, emitClose: true, decodeStrings: true });
+  Writable.call(this, httpOutgoing);
   this.sendDate = false;
   this.chunkedEncoding = false;
   this.shouldKeepAlive = true;
@@ -970,8 +984,11 @@ class _OutgoingMessageMethods {
     }
     if (!this._header && !this.destroyed) this._implicitHeader();
     this[kEnding] = true;
-    if (chunk !== null && chunk !== undefined) Writable.prototype.end.call(this, chunk, encoding || undefined, callback);
-    else Writable.prototype.end.call(this, callback);
+    if (chunk !== null && chunk !== undefined) {
+      if (typeof chunk === 'string' && encoding === undefined && this[kExchange] &&
+          endListenerString(this, chunk)) chunk = null;
+      Writable.prototype.end.call(this, chunk, encoding || undefined, callback);
+    } else Writable.prototype.end.call(this, callback);
     return this;
   }
 
@@ -1604,6 +1621,42 @@ class _ServerResponseMethods {
 }
 inheritMethods(ServerResponse, OutgoingMessage, _ServerResponseMethods);
 
+const writeResponse = ServerResponse.prototype._write;
+const bufferFrom = Buffer.from;
+const hasOwn = Object.hasOwn;
+const getPrototypeOf = Object.getPrototypeOf;
+const lookupGetter = Object.prototype.__lookupGetter__;
+const lookupSetter = Object.prototype.__lookupSetter__;
+
+function endListenerString(res, chunk) {
+  // At most three UTF-8 bytes per UTF-16 code unit. Larger strings go
+  // through _write so encoding is still paid only once, even at the limit.
+  if (chunk.length * 3 > listenerChunkSize || res[kStreaming]) return false;
+  const exchange = res[kExchange];
+  // A user-provided getter must run exactly once, with writableLength set.
+  // Keep the original prototype and check for accessors before reading it.
+  if (!exchange.initialWrite || Writable.prototype.end !== writableEnd ||
+      Buffer.from !== bufferFrom || hasOwn(res, '_write') ||
+      getPrototypeOf(res) !== ServerResponse.prototype ||
+      lookupGetter.call(ServerResponse.prototype, '_write') || res._write !== writeResponse) return false;
+  const state = res._writableState;
+  if (state.onwrite !== exchange.initialWrite || !canEndInOnePacket(state)) return false;
+
+  // Skip the temporary Buffer view and the synchronous _write -> onwrite
+  // round trip. Leave _final, prefinish, callbacks and finish to Writable.
+  if (chunk.length && res._hasBody) {
+    const socket = res[kSocket];
+    if (!socket || socket.destroyed || lookupGetter.call(res, 'socket') || socket !== res.socket ||
+        lookupGetter.call(socket, 'bytesWritten') || lookupSetter.call(socket, 'bytesWritten')) return false;
+    const bytes = listenEncoder.encode(chunk);
+    socket.bytesWritten += bytes.byteLength;
+    exchange.output = bytes;
+  }
+  state.writecb = null;
+  state.sync = false;
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Server.
 const kAddress = Symbol('kAddress');
@@ -1903,19 +1956,33 @@ function cancelListenerRequest(pending, ticket) {
 }
 
 function listenerRequest(server, socket, parsed) {
-  const req = new server[kIncomingMessage](socket);
+  // Hyper supplies lowercase header names. The origin-form packet carries
+  // the exact rawHeaders array, while older hosts send absolute URLs and
+  // nested pairs. A custom constructor still receives only its socket.
+  const flat = parsed[1].charCodeAt(0) === 47;
+  const headers = parsed[2];
+  const Incoming = server[kIncomingMessage];
+  const adopt = flat && Incoming === IncomingMessage;
+  const req = adopt ? new IncomingMessage(socket, kListenerHeaders, headers) : new Incoming(socket);
   setHttp11(req);
   req.method = parsed[0];
-  req.url = requestTarget(parsed[1]);
+  req.url = flat ? parsed[1] : requestTarget(parsed[1]);
   req.joinDuplicateHeaders = server.joinDuplicateHeaders;
-  const headers = parsed[2];
-  for (let i = 0; i < headers.length; i++) {
-    const pair = headers[i];
-    req.rawHeaders.push(pair[0], pair[1]);
-    addHeaderLine(pair[0], pair[1], req.headers, req.joinDuplicateHeaders);
+  if (flat) {
+    for (let i = 0; i < headers.length; i += 2) {
+      const key = headers[i], value = headers[i + 1];
+      if (!adopt) req.rawHeaders.push(key, value);
+      addLowerHeaderLine(key, value, req.headers, req.joinDuplicateHeaders);
+    }
+  } else {
+    for (let i = 0; i < headers.length; i++) {
+      const pair = headers[i];
+      req.rawHeaders.push(pair[0], pair[1]);
+      addHeaderLine(pair[0], pair[1], req.headers, req.joinDuplicateHeaders);
+    }
   }
   if (req.headers.host === undefined) {
-    req.headers.host = requestHost(parsed[1]);
+    req.headers.host = flat ? 'localhost' : requestHost(parsed[1]);
     req.rawHeaders.push('host', req.headers.host);
   }
   return req;
@@ -1956,12 +2023,7 @@ function dispatchListener(server, pending, ticket, meta, body) {
       dispatchUpgrade(server, pending, ticket, packet, body);
       return;
     }
-    const remoteAddress = packet[3];
-    const socket = new Socket({
-      remoteAddress, remotePort: packet[4],
-      remoteFamily: remoteAddress.includes(':') ? 'IPv6' : 'IPv4',
-      localAddress: server[kAddress].address, localPort: server[kAddress].port,
-    });
+    const socket = new Socket(kListener, packet, server[kAddress]);
     if (packet[7]) setInboundTls(socket, packet[7]);
     const req = listenerRequest(server, socket, packet);
     const res = new server[kServerResponse](req);
@@ -1971,6 +2033,7 @@ function dispatchListener(server, pending, ticket, meta, body) {
     exchange = {
       __proto__: null, req, res, pending, ticket, streamingInput: packet[5],
       first: body && body.byteLength ? body : null, output: null, onwrite: null,
+      initialWrite: server[kServerResponse] === ServerResponse ? res._writableState.onwrite : null,
     };
     req[kExchange] = res[kExchange] = exchange;
     pending.set(ticket, exchange);
@@ -2052,7 +2115,7 @@ class Server extends EventEmitter {
         listenEncoder = new TextEncoder();
         listenDecoder = new TextDecoder();
       }
-      const settings = { host, port, encrypted: !!this.encrypted };
+      const settings = { host, port, encrypted: !!this.encrypted, flat_headers: true };
       if (settings.encrypted && this._tlsOptions) {
         const tls = this._tlsOptions;
         if (tls.requestCert) throw makeNodeError(Error, 'ENOTSUP', 'TLS client authentication is not supported');

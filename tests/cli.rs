@@ -2969,6 +2969,47 @@ fn serve_node_captures_listen_and_isolates_workers() {
 
 #[cfg(feature = "http")]
 #[test]
+fn serve_node_preserves_raw_headers_and_stream_setup() {
+    use std::io::Read;
+    let dir = Directory::new();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    for (options, argc) in [("{}", 0), ("{IncomingMessage: Custom}", 1)] {
+        fs::write(dir.0.join("server.mjs"), r#"
+            import http from 'node:http';
+            import { setDefaultHighWaterMark } from 'node:stream';
+            setDefaultHighWaterMark(false, 9876);
+            class Custom extends http.IncomingMessage {
+              constructor(...args) { super(...args); this.argc = args.length; }
+            }
+            let last;
+            http.createServer(OPTIONS, (req, res) => {
+              const raw = req.rawHeaders, rs = req._readableState, ws = res._writableState;
+              const fresh = !last || (last[0] !== raw && last[1] !== req.socket &&
+                last[2] !== rs.buffer && last[3] !== ws.onwrite);
+              last = [raw, req.socket, rs.buffer, ws.onwrite];
+              const i = raw.indexOf('x-pair');
+              res.end([req.url, req.headers.host, req.headers['x-pair'], req.headers.cookie,
+                raw.slice(i, i + 4).join('/'), req.headersDistinct['x-pair'].join('/'),
+                req.readableHighWaterMark, res.writableHighWaterMark, rs.autoDestroy,
+                ws.autoDestroy, ws.decodeStrings, ws.emitClose, fresh, req.argc || 0].join('|'));
+            }).listen(0);
+        "#.replace("OPTIONS", options)).unwrap();
+        let (_server, address) = start_http(&dir.0, cli, &["serve", "server.mjs"], 1);
+        for _ in 0..2 {
+            let mut socket = std::net::TcpStream::connect(&address).unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            socket.write_all(b"GET /some%20path?url=https://x/a HTTP/1.1\r\nHost: localhost\r\n\
+                X-Pair: a\r\nx-pair: b\r\nCookie: a=1\r\nCookie: b=2\r\nConnection: close\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            socket.read_to_string(&mut reply).unwrap();
+            assert!(reply.ends_with(&format!("\r\n\r\n/some%20path?url=https://x/a|localhost|a, b|a=1; b=2|\
+                x-pair/a/x-pair/b|a/b|9876|9876|true|false|true|true|true|{argc}")), "{reply}");
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+#[test]
 fn serve_node_automatic_access_is_read_only_and_project_local() {
     let dir = Directory::new();
     let app = dir.0.join("app");

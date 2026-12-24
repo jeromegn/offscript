@@ -162,6 +162,10 @@ const kClosed = 1 << 5;
 const kCloseEmitted = 1 << 6;
 const kErrored = 1 << 7;
 const kConstructed = 1 << 8;
+// Private HTTP presets. Skip the general options walk while keeping the
+// mutable stream state, buffers and callbacks private to each message.
+const httpIncoming = Symbol('httpIncoming');
+const httpOutgoing = Symbol('httpOutgoing');
 
 function isReadableNodeStream(obj, strict = false) {
   return !!(
@@ -765,6 +769,16 @@ function makeErroredDescriptor() {
 }
 
 function ReadableState(options, stream, isDuplex) {
+  if (options === httpIncoming) {
+    this[kState] = kEmitClose | kAutoDestroy | kConstructed | kSync | kDefaultUTF8Encoding;
+    this.highWaterMark = defaultHighWaterMarkBytes;
+    this.buffer = [];
+    this.bufferIndex = 0;
+    this.length = 0;
+    this.pipes = [];
+    this.awaitDrainWriters = null;
+    return;
+  }
   this[kState] = kEmitClose | kAutoDestroy | kConstructed | kSync;
   if (options && options.objectMode) this[kState] |= kObjectMode;
   if (isDuplex && options && options.readableObjectMode) this[kState] |= kObjectMode;
@@ -897,7 +911,10 @@ function Readable(options) {
   // the ReadableState constructor, at least with V8 6.5.
   if (!(this instanceof Readable)) return new Readable(options);
   this._readableState = new ReadableState(options, this, false);
-  if (options) {
+  if (options === httpIncoming) {
+    // EventEmitter.init is public and may observe or retain these options.
+    options = { autoDestroy: true };
+  } else if (options) {
     if (typeof options.read === 'function') this._read = options.read;
     if (typeof options.destroy === 'function') this._destroy = options.destroy;
     if (typeof options.construct === 'function') this._construct = options.construct;
@@ -2335,8 +2352,22 @@ const W_AFTER_WRITE_TICK_INFO = 1 << 27;
 const W_AFTER_WRITE_PENDING = 1 << 28;
 const W_BUFFERED = 1 << 29;
 const W_ENDED = 1 << 30;
+const W_HTTP_INITIAL = W_SYNC | kConstructed | kEmitClose | W_DECODE_STRINGS |
+  W_DEFAULT_UTF8_ENCODING | W_ALL_BUFFERS | W_ALL_NOOP;
 
 function WritableState(options, stream, isDuplex) {
+  if (options === httpOutgoing) {
+    this[kState] = W_HTTP_INITIAL;
+    this.highWaterMark = defaultHighWaterMarkBytes;
+    this.length = 0;
+    this.corked = 0;
+    this.onwrite = (er) => onwrite(stream, er);
+    this.writelen = 0;
+    this[kBufferedValue] = null;
+    this.bufferedIndex = 0;
+    this.pendingcb = 0;
+    return;
+  }
   this[kState] = W_SYNC | kConstructed | kEmitClose | kAutoDestroy;
 
   // Object stream flag to indicate whether or not this stream
@@ -2511,7 +2542,9 @@ function Writable(options) {
 
   this._writableState = new WritableState(options, this, false);
 
-  if (options) {
+  if (options === httpOutgoing) {
+    options = { autoDestroy: false, emitClose: true, decodeStrings: true };
+  } else if (options) {
     if (typeof options.write === 'function') this._write = options.write;
     if (typeof options.writev === 'function') this._writev = options.writev;
     if (typeof options.destroy === 'function') this._destroy = options.destroy;
@@ -2859,6 +2892,13 @@ Writable.prototype._write = function (chunk, encoding, cb) {
 };
 
 Writable.prototype._writev = null;
+
+// For a listener's one-packet response, the host accepts the entire write
+// synchronously. Only a pristine byte stream using the default UTF-8 codec
+// can skip the write queue. W_SYNC is cleared after the very first write.
+function canEndInOnePacket(state) {
+  return state[kState] === W_HTTP_INITIAL && state.length === 0 && state.pendingcb === 0;
+}
 
 Writable.prototype.end = function (chunk, encoding, cb) {
   const state = this._writableState;
@@ -5795,7 +5835,9 @@ ObjectDefineProperty(Stream, 'consumers', {
 
 // Internals for other node_compat modules (http, net, fs streams).
 core.streams = {
+  httpIncoming, httpOutgoing,
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
+  writableEnd: Writable.prototype.end, canEndInOnePacket,
   eos, destroyer, errorOrDestroy, addAbortSignal, pipelineImpl,
   isReadable, isWritable, isDestroyed, isNodeStream, isReadableNodeStream, isWritableNodeStream,
   isReadableEnded, isWritableEnded, isReadableFinished, isWritableFinished, isDisturbed, isErrored,

@@ -166,3 +166,109 @@ fn run_node_streams_both_directions() {
 fn serve_node_streams_both_directions() {
     exercise(&["serve", "--node", "--listen", "127.0.0.1:0"]);
 }
+
+#[test]
+fn serve_node_single_write_completion() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.mjs"),
+        r#"
+        import { createServer } from 'node:http';
+        const events = [];
+        let closed;
+        const done = new Promise(resolve => { closed = resolve });
+        createServer(async (req, res) => {
+          if (req.url === '/events') {
+            await done;
+            return res.end(events.splice(0).join(' '));
+          }
+          if (req.url === '/override') {
+            const write = res._write;
+            Object.defineProperty(res, '_write', { get() {
+              events.push('get', res.writableLength);
+              return function(bytes, enc, cb) {
+                write.call(this, Buffer.from('custom:' + bytes), enc, cb);
+              };
+            }});
+            return res.end('body');
+          }
+          if (req.url === '/prototype') {
+            const proto = Object.getPrototypeOf(res);
+            const descriptor = Object.getOwnPropertyDescriptor(proto, '_write');
+            Object.defineProperty(proto, '_write', { configurable: true, get() {
+              events.push('prototype', this.writableLength);
+              return descriptor.value;
+            }});
+            try { return res.end('abc'); }
+            finally { Object.defineProperty(proto, '_write', descriptor); }
+          }
+          if (req.url === '/counter') {
+            let count = 0;
+            Object.defineProperty(res.socket, 'bytesWritten', {
+              get() { return count; },
+              set(value) { events.push('counter', res.writableLength); count = value; }
+            });
+            return res.end('é');
+          }
+          if (req.url === '/cork') {
+            const uncork = res.uncork;
+            res.cork();
+            res.uncork = function() {
+              events.push('uncork', this.writableLength);
+              uncork.call(this);
+            };
+            return res.end('abc');
+          }
+          if (req.url === '/onwrite') {
+            const state = res._writableState;
+            const onwrite = state.onwrite;
+            state.onwrite = err => {
+              events.push('onwrite', state.length, state.pendingcb);
+              onwrite(err);
+            };
+            return res.end('é');
+          }
+          if (req.url === '/encoded') {
+            res.setDefaultEncoding('hex');
+            return res.end('616263');
+          }
+          if (req.url === '/large') return res.end('€'.repeat(22000));
+          if (req.url === '/empty') return res.end('');
+          if (req.method === 'HEAD') return res.end('omitted');
+          res.once('prefinish', () => events.push('pre', res.writableLength, res.socket.bytesWritten));
+          res.once('close', () => { events.push('close'); closed(); });
+          res.end('é🍎', () => events.push('callback'));
+          events.push(res.headersSent, res.writableEnded, res.writableFinished);
+          res.once('finish', () => events.push('late', res.writableFinished));
+        }).listen(0);
+        "#,
+    )
+    .unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_server, address) = super::start_http(&dir.0, cli, &["serve", "app.mjs"], 1);
+    let get = |path| http_receive(http_send(&address, "GET", path, ""));
+    assert_eq!(get("/"), "HTTP/1.1 200 OK é🍎");
+    assert_eq!(
+        get("/events"),
+        "HTTP/1.1 200 OK pre 0 6 true true false callback late true close"
+    );
+    assert_eq!(get("/override"), "HTTP/1.1 200 OK custom:body");
+    assert_eq!(get("/prototype"), "HTTP/1.1 200 OK abc");
+    assert_eq!(get("/counter"), "HTTP/1.1 200 OK é");
+    assert_eq!(get("/cork"), "HTTP/1.1 200 OK abc");
+    assert_eq!(get("/onwrite"), "HTTP/1.1 200 OK é");
+    assert_eq!(
+        get("/events"),
+        "HTTP/1.1 200 OK get 4 prototype 3 counter 2 uncork 3 onwrite 2 1"
+    );
+    assert_eq!(get("/encoded"), "HTTP/1.1 200 OK abc");
+    assert_eq!(get("/empty"), "HTTP/1.1 200 OK ");
+    assert_eq!(
+        http_receive(http_send(&address, "HEAD", "/", "")),
+        "HTTP/1.1 200 OK "
+    );
+    let mut reader = response(http_send(&address, "GET", "/large", ""));
+    let mut body = Vec::new();
+    while read_chunk(&mut reader, &mut body) {}
+    assert_eq!(body, "€".repeat(22000).as_bytes());
+}

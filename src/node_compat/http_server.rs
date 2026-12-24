@@ -195,6 +195,7 @@ impl Servers {
 }
 struct Listener {
     address: SocketAddr,
+    flat_headers: bool,
     tls: Option<ServerTls>,
     socket: Option<std::net::TcpListener>,
     active: Option<TcpListener>,
@@ -249,6 +250,8 @@ struct Listen {
     encrypted: bool,
     cert: Option<String>,
     key: Option<String>,
+    #[serde(default)]
+    flat_headers: bool,
 }
 
 pub(super) fn listen<T: Host>(
@@ -334,6 +337,7 @@ pub(super) fn listen<T: Host>(
         id.raw(),
         Listener {
             address,
+            flat_headers: opts.flat_headers,
             tls,
             socket,
             active: None,
@@ -509,8 +513,39 @@ fn error(code: u16) -> Reply {
         .unwrap()
 }
 
-async fn request(
+// A previously compiled Node guest still expects an absolute URL and
+// nested header pairs. New listeners opt into the rawHeaders layout.
+#[derive(Clone, Copy)]
+struct RequestTarget {
     id: TcpId,
+    flat_headers: bool,
+}
+
+struct RequestHeaders<'a> {
+    fields: &'a hyper::HeaderMap,
+    flat: bool,
+}
+
+impl serde::Serialize for RequestHeaders<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let count = self.fields.len() * if self.flat { 2 } else { 1 };
+        let mut seq = serializer.serialize_seq(Some(count))?;
+        for (key, value) in self.fields {
+            let value = value.to_str().map_err(serde::ser::Error::custom)?;
+            if self.flat {
+                seq.serialize_element(key.as_str())?;
+                seq.serialize_element(value)?;
+            } else {
+                seq.serialize_element(&(key.as_str(), value))?;
+            }
+        }
+        seq.end()
+    }
+}
+
+async fn request(
+    target: RequestTarget,
     peer: SocketAddr,
     mut req: Request<Incoming>,
     tx: &mpsc::Sender<Event>,
@@ -519,13 +554,6 @@ async fn request(
 ) -> Reply {
     let upgrade = upgrade::prepare(&mut req);
     let (parts, mut body) = req.into_parts();
-    let mut headers = Vec::with_capacity(parts.headers.len());
-    for (k, v) in &parts.headers {
-        let Ok(value) = v.to_str() else {
-            return error(400);
-        };
-        headers.push((k.as_str(), value));
-    }
     let authority = parts
         .headers
         .get("host")
@@ -535,8 +563,18 @@ async fn request(
         return error(400);
     }
     let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-    let scheme = if tls.is_some() { "https" } else { "http" };
-    let url = format!("{scheme}://{authority}{path}");
+    // Only origin-form paths can be used directly by IncomingMessage.
+    // Preserve the existing conversion for other targets such as OPTIONS *.
+    let flat = target.flat_headers && path.starts_with('/');
+    let absolute;
+    let url = if flat {
+        path
+    } else {
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        absolute = format!("{scheme}://{authority}{path}");
+        &absolute
+    };
+    let headers = RequestHeaders { fields: &parts.headers, flat };
     // Fold a ready first frame into the request event, but never wait for
     // the peer's upload before letting JS see the headers.
     let mut first = Bytes::new();
@@ -582,7 +620,7 @@ async fn request(
     let (reply, rx) = oneshot::channel();
     if tx
         .try_send(Event {
-            listener: id,
+            listener: target.id,
             meta,
             body: first,
             input,
@@ -600,7 +638,7 @@ async fn request(
 async fn connection(
     socket: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     peer: SocketAddr,
-    id: TcpId,
+    target: RequestTarget,
     tx: mpsc::Sender<Event>,
     mut closed: watch::Receiver<()>,
     tls: Option<Arc<PeerTls>>,
@@ -611,7 +649,7 @@ async fn connection(
         async move {
             let reply = tokio::time::timeout(
                 TIMEOUT,
-                request(id, peer, req, &tx, TIMEOUT, tls.as_deref()),
+                request(target, peer, req, &tx, TIMEOUT, tls.as_deref()),
             )
             .await
             .unwrap_or_else(|_| error(504));
@@ -639,7 +677,7 @@ async fn connection(
 type Accepted = (
     TcpStream,
     SocketAddr,
-    TcpId,
+    RequestTarget,
     watch::Receiver<()>,
     Option<ServerTls>,
 );
@@ -655,7 +693,7 @@ async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Acce
                 return std::task::Poll::Ready(Ok((
                     stream,
                     peer,
-                    TcpId(id),
+                    RequestTarget { id: TcpId(id), flat_headers: listener.flat_headers },
                     listener.shutdown.subscribe(),
                     listener.tls.clone(),
                 )));
@@ -749,7 +787,7 @@ async fn progress(pending: &mut BTreeMap<u32, Pending>, after: u32) -> (u32, Tcp
 #[cfg(not(offscript_compact))]
 #[derive(Clone)]
 pub(crate) struct Client {
-    listener: TcpId,
+    listener: RequestTarget,
     tx: mpsc::Sender<Event>,
 }
 
@@ -790,7 +828,8 @@ pub(crate) fn captured(
         matches!(state.transport, Transport::Captured) && state.listening.len() == 1,
         "Node HTTP application must call server.listen() during startup"
     );
-    let listener = TcpId(*state.listening.first_key_value().unwrap().0);
+    let (&id, listener) = state.listening.first_key_value().unwrap();
+    let listener = RequestTarget { id: TcpId(id), flat_headers: listener.flat_headers };
     let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
     // Tokio allocates queue storage in blocks as requests arrive. Admission
     // on the outer HTTP server bounds the queued and pending total.
