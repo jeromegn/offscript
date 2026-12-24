@@ -57,3 +57,21 @@ u=new URL('https://a.test/??a=b');console.log(String(u.searchParams));
     if (url.search !== '') throw Error('live delete');
   }
 }
+
+// Canonical IPv4 addresses and numeric hosts that require normalization.
+{
+  for (const [input, host] of [
+    ['0.0.0.0', '0.0.0.0'], ['255.255.255.255', '255.255.255.255'],
+    ['192.0.2.135', '192.0.2.135'], ['127.1', '127.0.0.1'],
+    ['010.0.1.001', '8.0.1.1'], ['0xC0.0.2.1', '192.0.2.1'],
+    ['192.0.2.1.', '192.0.2.1'], ['host.1a', 'host.1a'],
+  ]) {
+    const base = ('prefixhttp://' + input + ':8080/dir/').slice(6);
+    const url = new URL('page?item=3#top', base);
+    if (url.hostname !== host || url.href !== 'http://' + host + ':8080/dir/page?item=3#top')
+      throw Error(input + ' => ' + url.href);
+  }
+  for (const host of ['256.0.0.1', '1.2.3.256', '1.2.3.4.5', '1.2..3.4', '09.0.0.1', 'name.0.2.3']) {
+    if (URL.canParse('http://' + host + '/')) throw Error('accepted ' + host);
+  }
+}

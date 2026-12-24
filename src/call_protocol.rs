@@ -55,7 +55,8 @@ pub(crate) const AGNOSTIC: i32 = 64;
 /// bits 0..7) and stored in `Function.builtin` bit 28 (`LEAF_BUILTIN`) so
 /// `Function.strict` bits 0..7 and realm bits 8..31 stay untouched.
 /// JS callers already count their own frames; runtime re-entries
-/// (`call_function`, `fs_call_explicit`, `fs_lazy_enter`, `construct_protocol`)
+/// (`call_function`, `fs_call_reenter*`, `fs_call_explicit`, `fs_lazy_enter`,
+/// `construct_protocol`)
 /// count `LEAF` callees so getter/setter/`valueOf`/Proxy recursion still
 /// throws `RangeError` at the configured depth.
 pub(crate) const LEAF: i32 = 512;
@@ -96,6 +97,13 @@ const DISPATCHERS: [&str; 11] = [
     "fs_call_scalar_this",
     "fs_call_scalar_flip",
 ];
+
+/// Whether `name` (without `$`) is one of the `DISPATCHERS`, or a runtime
+/// re-entry frontend (`call_arguments::reentry_calls`), which gives every
+/// unmarked callee the protocol in the same way.
+fn is_dispatcher(name: &str) -> bool {
+    DISPATCHERS.contains(&name) || name.starts_with(crate::call_arguments::REENTRY)
+}
 
 /// Runtime helpers that perform `Set(O, P, V, true)`: the specification
 /// throws on a failed write whatever the running code's strictness. Their
@@ -289,7 +297,7 @@ impl Graph {
         }
         for (i, function) in functions.iter().enumerate() {
             let own = &facts[i];
-            if !own.sets_strictness && !DISPATCHERS.contains(&function.name.as_str()) {
+            if !own.sets_strictness && !is_dispatcher(function.name.as_str()) {
                 let throwing = THROWING_SETS.contains(&function.name.as_str());
                 strictness[i] = own.reads_strictness && !throwing;
                 for &callee in &own.callees {
@@ -315,7 +323,7 @@ impl Graph {
         let mut context = strictness.clone();
         for (i, function) in functions.iter().enumerate() {
             context[i] |= facts[i].dispatches
-                || DISPATCHERS.contains(&function.name.as_str())
+                || is_dispatcher(function.name.as_str())
                 || function.name.as_str() == crate::numeric_returns::CALL.trim_start_matches('$');
         }
         pending.extend((0..functions.len()).filter(|&i| context[i]));
@@ -335,7 +343,7 @@ impl Graph {
             if own.sets {
                 continue;
             }
-            observer[i] = own.observes && !DISPATCHERS.contains(&function.name.as_str());
+            observer[i] = own.observes && !is_dispatcher(function.name.as_str());
             for &callee in &own.callees {
                 callers[callee].push(i);
             }
@@ -480,7 +488,7 @@ fn is_non_throwing_helper(name: &str) -> bool {
 /// Whether a direct Wasm `call` target can invoke JavaScript (or a host bridge
 /// that may re-enter JS) without going through `call_function`/`fs_call_explicit`.
 fn is_js_call(name: &str) -> bool {
-    DISPATCHERS.contains(&name.trim_start_matches('$'))
+    is_dispatcher(name.trim_start_matches('$'))
         || name.starts_with("$fs_call_")
         || name.starts_with("$call_")
         || name.starts_with("$construct")

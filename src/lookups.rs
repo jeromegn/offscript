@@ -2779,6 +2779,8 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
     // plain Object: its own data slot through the key filter, then the
     // inherited lookup; other receivers and keys take the original, kept as
     // fs_get_property_or_array_value_slow.
+    // An absent name (a sparse table, an optional field) leaves on the shape's
+    // filter, already loaded here, before the slot hint and key array loads.
     if module.get_function("fs_get_property_or_array_value_slow").is_none()
         && let Some(orig) = module.get_function("fs_get_property_or_array_value_general").cloned()
     {
@@ -2829,29 +2831,29 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
                if
                  (block $dict
                    local.get $object struct.get $PropertyMap $shape br_on_null $dict local.set $shape
-                   global.get $fs_lookup_cache_enabled
-                   if
-                     global.get $fs_property_slots_offset
-                     local.get $key_offset local.get $key_offset i32.const 12 i32.shr_s i32.xor
-                     local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
-                     i32.const 4095 i32.and i32.const 2 i32.shl i32.add
-                     i32.load local.tee $slot
-                     local.get $object struct.get $PropertyMap $size i32.lt_u
-                     if
-                       local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-                       local.get $key_offset i32.eq
-                       if
-                         local.get $shape struct.get $PropertyShape $attributes ref.is_null
-                         if
-                           local.get $object struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return
-                         end
-                         local.get $object local.get $slot local.get $target return_call $fs_compact_value
-                       end
-                     end
-                   end
                    local.get $shape struct.get $PropertyShape $filter
                    {key_bit_offset} i64.and i64.const 0 i64.ne
                    if
+                     global.get $fs_lookup_cache_enabled
+                     if
+                       global.get $fs_property_slots_offset
+                       local.get $key_offset local.get $key_offset i32.const 12 i32.shr_s i32.xor
+                       local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+                       i32.const 4095 i32.and i32.const 2 i32.shl i32.add
+                       i32.load local.tee $slot
+                       local.get $object struct.get $PropertyMap $size i32.lt_u
+                       if
+                         local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                         local.get $key_offset i32.eq
+                         if
+                           local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                           if
+                             local.get $object struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return
+                           end
+                           local.get $object local.get $slot local.get $target return_call $fs_compact_value
+                         end
+                       end
+                     end
                      local.get $shape local.get $object struct.get $PropertyMap $size
                      local.get $key_offset call $fs_compact_slot_search local.tee $slot
                      i32.const 0 i32.ge_s

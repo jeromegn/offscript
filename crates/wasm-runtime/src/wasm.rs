@@ -41696,6 +41696,26 @@ pub fn generate_module() -> WatModule {
             let property: Property;
             let global_this: GlobalThis;
 
+            // Plain Objects and Arrays, as in fs_read_symbol_chain; the first
+            // other holder takes the general lookup below.
+            while !ref_test!(target, null) {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if !ref_test!(object.value, null) { break; }
+                    let held: Nullable<Property> = propertymap_get_sym(object, key);
+                    if !ref_test!(held, null) { return held; }
+                    target = object.own_prototype;
+                } else if ref_test!(target, Array) {
+                    let array: Array = target as Array;
+                    if !ref_test!(array.properties, null) {
+                        let element: Nullable<Property> = propertymap_get_sym(array.properties as PropertyMap, key);
+                        if !ref_test!(element, null) { return element; }
+                    }
+                    target = array.own_prototype;
+                } else { break; }
+            }
+            if ref_test!(target, null) { return null as Nullable<Property>; }
+
             let properties: Nullable<PropertyMap> = get_propertymap(target);
             let own_prototype: anyref = get_own_prototype(target);
             if !ref_test!(properties, null) {
@@ -42102,7 +42122,10 @@ pub fn generate_module() -> WatModule {
                     if !((shared as Number) == fs_inherited_miss) { return shared; }
                 }
             } else {
-                let slot: i32 = fs_compact_slot(map, name);
+                // Usually an inherited name: the filter proves the receiver
+                // lacks it without reading the slot hint or the key array.
+                let slot: i32 = -1;
+                if (shape.filter & fs_property_key_bit(name)) != (0 as i64) { slot = fs_compact_slot(map, name); }
                 if slot >= 0 {
                     memory::<i32>[site] = slot;
                     if ref_test!(shape.attributes, null) {
@@ -43392,6 +43415,11 @@ pub fn generate_module() -> WatModule {
         // receiver; convert the integer key only on that uncommon path.
         // Start at the receiver, or at its prototype after a proven own miss.
         fn fs_get_property_value_walk(target: anyref, name: i32, current: anyref, first: i32) -> anyref {
+            // Most levels lack the name. Their filters prove that from the
+            // map or shape already loaded here, before a lookup touches the
+            // shared slot hints, the key array or a dictionary entry.
+            let shape_bit: i64 = fs_property_key_bit(name);
+            let entry_bit: i32 = fs_map_key_bit(name);
             while !ref_test!(current, null) {
                 let check_proxy: i32 = !first;
                 first = 0;
@@ -43424,7 +43452,7 @@ pub fn generate_module() -> WatModule {
                     let map: PropertyMap = object;
                     if !ref_test!(map.shape, null) {
                         // A compact shape can contain only positive name offsets.
-                        if name == 0 {
+                        if name == 0 || ((map.shape as PropertyShape).filter & shape_bit) == (0 as i64) {
                             current = object.own_prototype;
                             continue;
                         }
@@ -43442,6 +43470,15 @@ pub fn generate_module() -> WatModule {
                     // checked above), and its prototype is the stored one. So
                     // are a typed array's for a name that cannot be an index.
                     if fs_plain_object_value(inner) || (ref_test!(inner, Uint8ArrayRecord) && !fs_typedarray_name_may_be_index(name)) {
+                        // A nonnegative filter holds no local spelling, so a
+                        // clear bit is a complete proof (fs_dictionary_may_hold).
+                        if fs_lookup_cache_enabled && name > 0 {
+                            let filter: i32 = map.key_filter;
+                            if filter >= 0 && (filter & entry_bit) == 0 {
+                                current = object.own_prototype;
+                                continue;
+                            }
+                        }
                         // Compact maps were read above, so this one has
                         // entries: propertymap_get reads them in place.
                         let own: Nullable<Property> = propertymap_get(map, name);
@@ -43464,8 +43501,10 @@ pub fn generate_module() -> WatModule {
                             || name == data!("caller") || name == data!("arguments") {
                             let map: PropertyMap = fs_function_properties(function);
                             if name > 0 && !ref_test!(map.shape, null) {
-                                let slot: i32 = fs_compact_slot(map, name);
-                                if slot >= 0 { return fs_compact_value(map, slot, target); }
+                                if ((map.shape as PropertyShape).filter & shape_bit) != (0 as i64) {
+                                    let slot: i32 = fs_compact_slot(map, name);
+                                    if slot >= 0 { return fs_compact_value(map, slot, target); }
+                                }
                             } else {
                                 let own_function_property: Nullable<Property> = propertymap_get(map, name);
                                 if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
@@ -44695,6 +44734,25 @@ pub fn generate_module() -> WatModule {
 
         fn fs_read_symbol_chain(holder: anyref, key: Symbol, receiver: anyref) -> anyref {
             while !ref_test!(holder, null) {
+                // Plain Objects and Arrays are not Proxies: their symbols
+                // are their map's and their prototype is the stored one.
+                if ref_test!(holder, Object) {
+                    let object: Object = holder as Object;
+                    if ref_test!(object.value, null) {
+                        let held: Nullable<Property> = propertymap_get_sym(object, key);
+                        if !ref_test!(held, null) { return get_value_of_property(held, receiver); }
+                        holder = object.own_prototype;
+                        continue;
+                    }
+                } else if ref_test!(holder, Array) {
+                    let array: Array = holder as Array;
+                    if !ref_test!(array.properties, null) {
+                        let element: Nullable<Property> = propertymap_get_sym(array.properties as PropertyMap, key);
+                        if !ref_test!(element, null) { return get_value_of_property(element, receiver); }
+                    }
+                    holder = array.own_prototype;
+                    continue;
+                }
                 if !ref_test!(fs_proxy_record(holder), null) { return fs_proxy_get(holder, key, receiver); }
                 let own: Nullable<Property> = get_own_property_sym(holder, key);
                 if !ref_test!(own, null) { return get_value_of_property(own, receiver); }
@@ -56735,6 +56793,30 @@ pub fn generate_module() -> WatModule {
             if n==capacity { return fs_string_wrap(out,n,1); }
             let exact: StringBytes=[0;n]; array_copy(StringBytes,StringBytes,exact,0,out,0,n); return fs_string_wrap(exact,n,1);
         }
+        // Only dotted decimal with four canonical octets needs no IPv4
+        // conversion. Short, octal, hexadecimal and invalid hosts go through
+        // the full host parser. This also applies when resolving a relative URL.
+        fn fs_web_url_canonical_ipv4(bytes: StringBytes, start: i32, end: i32) -> i32 {
+            if end-start<7 || end-start>15 { return 0; }
+            let at: i32=start; let parts: i32=0;
+            while at<end {
+                let first: i32=at; let part: i32=0;
+                while at<end {
+                    let digit: i32=bytes[at]-48;
+                    if digit<0 || digit>9 { break; }
+                    if at>first && part==0 { return 0; }
+                    part=part*10+digit;
+                    if part>255 { return 0; }
+                    at+=1;
+                }
+                if at==first { return 0; }
+                parts+=1;
+                if at==end { return parts==4; }
+                if bytes[at]!=46 || parts==4 { return 0; }
+                at+=1;
+            }
+            return 0;
+        }
         // Canonical special URLs: scan immutable one-byte storage directly.
         // No component strings, conversion calls or per-character helper calls.
         // Anything requiring normalization resumes in the general parser.
@@ -56752,10 +56834,11 @@ pub fn generate_module() -> WatModule {
                 let c: i32=bytes[from+at]; if c==47||c==63||c==35||c==58 { break; }
                 if !((c>=97&&c<=122)||(c>=48&&c<=57)||c==45||c==46||c==95) { return null; }
                 if c==46 { last_dot=at+1; }
-                                at+=1;
+                at+=1;
             }
             if at==host_start||last_dot==at { return null; }
-            let c: i32=bytes[from+last_dot]; if c>=48&&c<=57 { return null; }
+            let c: i32=bytes[from+last_dot];
+            if c>=48&&c<=57 && !fs_web_url_canonical_ipv4(bytes,from+host_start,from+at) { return null; }
             let host_end: i32=at; let port_start: i32=at; let port_end: i32=at;
             if at<n&&bytes[from+at]==58 { at+=1; port_start=at; if at==n||bytes[from+at]==48 { return null; } let port: i32=0;
                 while at<n { let d: i32=bytes[from+at]; if d<48||d>57 { break; } port=port*10+d-48; if port>65535 { return null; } at+=1; }

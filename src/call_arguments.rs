@@ -2084,11 +2084,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         W::local_get("$fs_scalar_buffer"),
         W::ref_cast(T::r#ref("$JSArgs")),
         W::local_get("$meta"),
-        W::global_get(CODE),
-        W::CallIndirect {
-            table: "$fs_js_code_table".into(),
-            signature: "$JSFunc".into(),
-        },
+        // Nothing is left to do after the callee: keep no frame under it.
+        // One text, so that `call_adapters` sees the index already published.
+        W::Identifier(crate::allocator::flat_body(&format!(
+            "global.get {CODE} return_call_indirect $fs_js_code_table (type $JSFunc)"
+        ))),
     ]);
     fallback.set_body(body);
     module.add_function(fallback);
@@ -2216,6 +2216,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     scalar_apply_calls(module);
     crate::wide_calls::lower(module, base, program)?;
     specialize_variadic_js(module, base, program, &mut stats);
+    reentry_calls(module, program);
     Ok(stats)
 }
 
@@ -2421,6 +2422,175 @@ fn scalar_apply_calls(module: &mut WatModule) {
     }
     body.push_str("end ");
     function.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(&body)));
+}
+
+/// Prefix of the frontends for the runtime's own calls of known arity.
+pub(crate) const REENTRY: &str = "fs_call_reenter";
+const REENTRY_COLD: &str = "fs_call_reenter_cold";
+/// The runtime's shared empty argument lists (wasm.rs, `empty_arguments`).
+const EMPTY_LISTS: [&str; 2] = ["$fs_empty_js_args", "$fs_empty_arguments"];
+
+fn reentry_name(arity: usize, missing: bool) -> String {
+    format!("{REENTRY}{}{arity}", if missing { "" } else { "_this" })
+}
+
+/// Getters, setters, Proxy traps, iterator steps and callbacks: the runtime
+/// calls them with an argument list it has just made (`create_arguments_N`)
+/// and `call_function` or `fs_call_explicit`. A scalar callee's vector entry
+/// only reads that list back and dispatches a second time, from an adapter
+/// shared by all callees of its shape (`call_adapters`). Pass the operands in
+/// the scalar slots instead: one dispatch, and no list unless the callee
+/// needs one (`FALLBACK`). The operands stay on the stack in their order.
+///
+/// Only the frontends that a site uses are added, at most two per arity.
+fn reentry_calls(module: &mut WatModule, program: Option<&std::collections::BTreeSet<String>>) {
+    let mut used = std::collections::BTreeSet::new();
+    for function in module.functions() {
+        if program.is_none_or(|program| !program.contains(function.name.as_str())) {
+            reentry_sites(&mut function.body.borrow_mut(), &mut used);
+        }
+    }
+    if used.is_empty() {
+        return;
+    }
+    for (arity, missing) in used {
+        module.add_function(reentry(arity, missing));
+    }
+    module.add_function(reentry_cold());
+}
+
+fn reentry_sites(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<(usize, bool)>) {
+    let mut at = 0;
+    while at < list.len() {
+        match &list[at] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                reentry_sites(&mut instructions.borrow_mut(), used);
+            }
+            W::If { then, r#else } => {
+                reentry_sites(&mut then.borrow_mut(), used);
+                if let Some(body) = r#else {
+                    reentry_sites(&mut body.borrow_mut(), used);
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                reentry_sites(&mut try_block.borrow_mut(), used);
+                for (_, body) in catches {
+                    reentry_sites(&mut body.borrow_mut(), used);
+                }
+                if let Some(body) = catch_all {
+                    reentry_sites(&mut body.borrow_mut(), used);
+                }
+            }
+            W::Call(name) | W::ReturnCall(name) if at >= 2 && matches!(list[at - 1], W::RefNull(_)) => {
+                let missing = match name.as_str() {
+                    "$call_function" => Some(true),
+                    "$fs_call_explicit" => Some(false),
+                    _ => None,
+                };
+                let arity = match &list[at - 2] {
+                    W::Call(create) => create
+                        .strip_prefix("$create_arguments_")
+                        .and_then(|arity| arity.parse::<usize>().ok()),
+                    W::ArrayNewFixed(ty, count) if ty == "$JSArgs" => Some(usize::from(*count)),
+                    W::GlobalGet(name) if EMPTY_LISTS.contains(&name.as_str()) => Some(0),
+                    _ => None,
+                }
+                .filter(|arity| *arity <= WIDTH);
+                if let (Some(missing), Some(arity)) = (missing, arity) {
+                    let target = format!("${}", reentry_name(arity, missing));
+                    let call = if matches!(list[at], W::Call(_)) { W::call(target) } else { W::return_call(target) };
+                    list.splice(at - 2..=at, [call]);
+                    used.insert((arity, missing));
+                    at -= 2;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+/// `call_function` (`missing`) or `fs_call_explicit` for a runtime call of
+/// `arity` arguments and no metadata. Unlike the frontends of JS call sites,
+/// it counts a leaf callee's level: a getter that reads itself makes no JS
+/// call of its own, and must still reach the configured depth
+/// (`call_protocol::LEAF`).
+fn reentry(arity: usize, missing: bool) -> WatFunction {
+    let mut function = WatFunction::new(reentry_name(arity, missing));
+    function.add_param("$func", &T::Anyref);
+    function.add_param("$this", &T::Anyref);
+    let mut slots = String::new();
+    for i in 0..arity {
+        function.add_param(arg(i), &T::Anyref);
+        slots.push_str(&format!("local.get {} ", arg(i)));
+    }
+    slots.push_str(&"ref.null any ".repeat(WIDTH - arity));
+    slots.push_str(&format!("i32.const {arity} "));
+    function.add_result(T::Anyref);
+    function.add_local_exact("$function", T::r#ref("$Function"));
+    function.add_local_exact("$builtin_flags", T::I32);
+    function.add_local_exact("$mismatch", T::I32);
+    function.add_local_exact("$code", T::I32);
+    function.add_local_exact("$previous_budget", T::I32);
+    let missing = if missing { "local.get $this ref.is_null" } else { "i32.const 0" };
+    let enter = format!(
+        "local.get $function struct.get $Function $scope local.get $this {slots} ref.null any
+         local.get $function struct.get $Function $func local.tee $code global.set {CODE} local.get $code"
+    );
+    function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "block $not_function (result anyref)
+           local.get $func br_on_cast_fail $not_function anyref (ref $Function)
+           local.tee $function struct.get $Function $builtin local.set $builtin_flags
+           {missing} local.get $builtin_flags i32.const 0 i32.lt_s i32.or
+           if local.get $function struct.get $Function $this local.set $this end
+
+           local.get $function struct.get $Function $strict
+           global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
+           i32.xor local.tee $mismatch i32.const -256 i32.and
+           if
+             local.get $function local.get $this {slots} return_call ${REENTRY_COLD}
+           end
+           local.get $mismatch i32.const {PLAIN} i32.and
+           local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq i32.or
+           if
+             local.get $function local.get $this {slots} ref.null any return_call $fs_call_scalar_explicit
+           end
+           local.get $builtin_flags i32.const {LEAF_BUILTIN} i32.and
+           if
+             global.get $fs_call_budget local.tee $previous_budget i32.const 0 i32.le_s
+             if return_call $fs_call_depth_exceeded end
+             local.get $previous_budget i32.const 1 i32.sub global.set $fs_call_budget
+             {enter} call_indirect {TABLE} (type {SIGNATURE})
+             local.get $previous_budget global.set $fs_call_budget return
+           end
+           {enter} return_call_indirect {TABLE} (type {SIGNATURE})
+         end
+         drop global.get {THROW} return_call_ref {THROW_TYPE}",
+        flip_bits = 1 | AGNOSTIC,
+    )))]);
+    function
+}
+
+/// A callee whose realm tag is not the running one. The vector protocol
+/// enters its realm and counts leaf callees there too; the scalar one
+/// (`fs_call_scalar_in_function_realm`) does not count them.
+fn reentry_cold() -> WatFunction {
+    let mut function = WatFunction::new(REENTRY_COLD);
+    function.add_param("$function", &T::r#ref("$Function"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_result(T::Anyref);
+    let mut body = buffer(&mut function);
+    body.extend([
+        W::local_get("$function"),
+        W::local_get("$this"),
+        W::local_get("$fs_scalar_buffer"),
+        W::ref_cast(T::r#ref("$JSArgs")),
+        W::ref_null_any(),
+        W::return_call("$fs_call_explicit"),
+    ]);
+    function.set_body(body);
+    function
 }
 
 /// The scalar call frontend: `call_function` for four argument slots. A
@@ -2989,6 +3159,42 @@ pub(crate) fn detach(body: &[W]) -> Vec<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reentry_sites_take_known_short_lists_only() {
+        let site = |list: W, meta: W, target: &str| vec![W::local_get("$f"), W::local_get("$r"), list, meta, W::call(target)];
+        let mut used = Default::default();
+        let mut rewritten = |mut code: Vec<W>| {
+            reentry_sites(&mut code, &mut used);
+            code
+        };
+        let null = W::ref_null_any;
+        for (list, target, expected) in [
+            (W::call("$create_arguments_2"), "$call_function", "$fs_call_reenter2"),
+            (W::call("$create_arguments_1"), "$fs_call_explicit", "$fs_call_reenter_this1"),
+            (W::ArrayNewFixed("$JSArgs".into(), 4), "$call_function", "$fs_call_reenter4"),
+            (W::global_get("$fs_empty_js_args"), "$call_function", "$fs_call_reenter0"),
+        ] {
+            assert_eq!(rewritten(site(list, null(), target)), [W::local_get("$f"), W::local_get("$r"), W::call(expected)]);
+        }
+        // Metadata, a wider list, a list from elsewhere and another callee.
+        for code in [
+            site(W::call("$create_arguments_1"), W::local_get("$meta"), "$call_function"),
+            site(W::ArrayNewFixed("$JSArgs".into(), 5), null(), "$call_function"),
+            site(W::local_get("$arguments"), null(), "$call_function"),
+            site(W::call("$create_arguments_1"), null(), "$fs_apply_dispatch"),
+        ] {
+            assert_eq!(rewritten(code.clone()), code);
+        }
+        // Nested lists, and operands that are themselves rewritten calls.
+        let mut nested = site(W::call("$create_arguments_0"), null(), "$call_function");
+        nested.extend([W::call("$create_arguments_1"), null(), W::call("$call_function")]);
+        let nested = rewritten(vec![W::r#if(nested, None)]);
+        let W::If { then, .. } = &nested[0] else { panic!("if") };
+        assert_eq!(*then.borrow(), [
+            W::local_get("$f"), W::local_get("$r"), W::call("$fs_call_reenter0"), W::call("$fs_call_reenter1"),
+        ]);
+    }
 
     #[test]
     fn argument_escape_proof_rejects_aliases_writes_raw_code_and_unknown_uses() {
