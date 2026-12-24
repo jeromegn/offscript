@@ -166,6 +166,7 @@ const kConstructed = 1 << 8;
 // mutable stream state, buffers and callbacks private to each message.
 const httpIncoming = Symbol('httpIncoming');
 const httpOutgoing = Symbol('httpOutgoing');
+const { initHttpEvents, setPrototypeOf, ReflectApply } = core.eventsInternals;
 
 function isReadableNodeStream(obj, strict = false) {
   return !!(
@@ -768,9 +769,11 @@ function makeErroredDescriptor() {
   };
 }
 
+const R_HTTP_INITIAL = kEmitClose | kAutoDestroy | kConstructed | kSync | kDefaultUTF8Encoding;
+
 function ReadableState(options, stream, isDuplex) {
   if (options === httpIncoming) {
-    this[kState] = kEmitClose | kAutoDestroy | kConstructed | kSync | kDefaultUTF8Encoding;
+    this[kState] = R_HTTP_INITIAL;
     this.highWaterMark = defaultHighWaterMarkBytes;
     this.buffer = [];
     this.bufferIndex = 0;
@@ -2355,6 +2358,35 @@ const W_ENDED = 1 << 30;
 const W_HTTP_INITIAL = W_SYNC | kConstructed | kEmitClose | W_DECODE_STRINGS |
   W_DEFAULT_UTF8_ENCODING | W_ALL_BUFFERS | W_ALL_NOOP;
 
+// node:http validates all the constructors and prototypes before entering
+// these initializers. Build the ordinary stream states in their final shapes,
+// skipping option bags, subclass checks and listener registration. Their
+// own data properties are observable, even for an unread request or a
+// one-packet reply. Never share a buffer, pipe list or callback across calls.
+function initHttpReadable(stream) {
+  const state = {
+    highWaterMark: defaultHighWaterMarkBytes, buffer: [], bufferIndex: 0,
+    length: 0, pipes: [], awaitDrainWriters: null,
+  };
+  setPrototypeOf(state, ReadableState.prototype);
+  state[kState] = R_HTTP_INITIAL;
+  stream._readableState = state;
+  initHttpEvents(stream);
+}
+
+function initHttpWritable(stream, finish) {
+  const state = {
+    highWaterMark: defaultHighWaterMarkBytes, length: 0, corked: 0,
+    onwrite: undefined, writelen: 0, bufferedIndex: 0, pendingcb: 0,
+  };
+  setPrototypeOf(state, WritableState.prototype);
+  state[kState] = W_HTTP_INITIAL;
+  state.onwrite = (er) => onwrite(stream, er);
+  state[kBufferedValue] = null;
+  stream._writableState = state;
+  initHttpEvents(stream, finish);
+}
+
 function WritableState(options, stream, isDuplex) {
   if (options === httpOutgoing) {
     this[kState] = W_HTTP_INITIAL;
@@ -2994,15 +3026,38 @@ function onFinish(stream, state, err) {
   }
 }
 
+let httpFinal, sendHttpResponse;
+function registerHttpFinal(final, send) {
+  httpFinal = final;
+  sendHttpResponse = send;
+}
+
+function finalCallback(stream, state) {
+  return (err) => onFinish(stream, state, err);
+}
+
 function prefinish(stream, state) {
   if ((state[kState] & (W_PREFINISHED | W_FINAL_CALLED)) !== 0) return;
 
-  if (typeof stream._final === 'function' && (state[kState] & kDestroyed) === 0) {
+  const final = stream._final;
+  if (typeof final === 'function' && (state[kState] & kDestroyed) === 0) {
     state[kState] |= W_FINAL_CALLED | W_SYNC;
     state.pendingcb++;
 
     try {
-      stream._final((err) => onFinish(stream, state, err));
+      if (final === httpFinal) {
+        // Preserve both observable lookups. An accessor can return a
+        // different method once pendingcb and sync have been updated.
+        const method = stream._final;
+        if (method === final) {
+          sendHttpResponse(stream);
+          onFinish(stream, state);
+        } else {
+          ReflectApply(method, stream, [finalCallback(stream, state)]);
+        }
+      } else {
+        stream._final(finalCallback(stream, state));
+      }
     } catch (err) {
       onFinish(stream, state, err);
     }
@@ -5835,8 +5890,9 @@ ObjectDefineProperty(Stream, 'consumers', {
 
 // Internals for other node_compat modules (http, net, fs streams).
 core.streams = {
-  httpGuard: __es.node_guard && __es.node_guard([Stream.prototype, Readable.prototype, Writable.prototype,
-    ReadableState.prototype, WritableState.prototype]),
+  httpGuard: __es.node_guard && __es.node_guard([Stream, Readable, Writable, ReadableState, WritableState,
+    Stream.prototype, Readable.prototype, Writable.prototype, ReadableState.prototype, WritableState.prototype]),
+  initHttpReadable, initHttpWritable, initHttpSocket: initHttpEvents, setPrototypeOf, registerHttpFinal,
   httpIncoming, httpOutgoing,
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
   writableEnd: Writable.prototype.end, canEndInOnePacket,

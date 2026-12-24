@@ -168,6 +168,88 @@ fn serve_node_streams_both_directions() {
 }
 
 #[test]
+fn serve_node_async_request_objects() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.mjs"),
+        r#"
+        import http from 'node:http';
+        import { EventEmitter } from 'node:events';
+        import { Readable, Writable } from 'node:stream';
+        let peer, prior, closed;
+        const done = new Promise(resolve => { closed = resolve; });
+        const server = http.createServer(async (req, res) => {
+          const socket = req.socket;
+          await Promise.resolve();
+          if (peer !== socket || socket !== res.connection || socket !== req.client ||
+              socket !== req.connection || res.req !== req) return res.end('identity');
+          if (!(req instanceof http.IncomingMessage && req instanceof Readable &&
+                res instanceof http.ServerResponse && res instanceof Writable &&
+                socket instanceof EventEmitter)) return res.end('prototype');
+          if (Object.hasOwn(req, 'headers') || Object.hasOwn(req, 'trailers') ||
+              res.listenerCount('finish') !== 1) return res.end('layout');
+          if (req.url === '/first') {
+            prior = [req, res, socket];
+            socket.once('close', () => closed(socket.destroyed && !socket.writable));
+            const raw = req.rawHeaders;
+            const i = raw.indexOf('x-tag');
+            raw[i] = 'X-TAG';
+            raw[i + 1] = 'edited';
+            raw.push('extra', 'ignored');
+            const headers = req.headers;
+            raw[i + 1] = 'later';
+            const distinct = req.headersDistinct;
+            if (headers !== req.headers || distinct !== req.headersDistinct ||
+                headers.extra || distinct.extra) return res.end('cache');
+            req.headers = { local: 'assigned' };
+            req.trailers.local = 'trailer';
+            return res.end([headers['x-tag'], distinct['x-tag'].join('/'),
+              req.headers.local, req.trailers.local, socket.remoteFamily].join('|'));
+          }
+          if (req.url === '/second') {
+            if (!await done) return res.end('close');
+            if (req._events === prior[0]._events || res._events === prior[1]._events ||
+                socket._events === prior[2]._events || req.trailers.local || req.headers.local)
+              return res.end('leak');
+            // Replacing a constructor hook after a request must take effect
+            // before the next connection is emitted.
+            const init = EventEmitter.init;
+            EventEmitter.init = function(opts) {
+              this.seen = opts ? opts.autoDestroy : 'socket';
+              return init.call(this, opts);
+            };
+            return res.end(req.headers.host);
+          }
+          res.end([socket.seen, req.seen, res.seen].join('|'));
+        });
+        server.on('connection', socket => { peer = socket; });
+        server.listen(0);
+        "#,
+    )
+    .unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_server, address) = super::start_http(&dir.0, cli, &["serve", "app.mjs"], 1);
+    assert_eq!(
+        http_receive(post(
+            &address,
+            "/first",
+            "Content-Length: 0\r\nX-Tag: a\r\nx-tag: b\r\nConnection: close"
+        )),
+        "HTTP/1.1 200 OK edited, b|later/b|assigned|trailer|IPv4"
+    );
+    let mut socket = TcpStream::connect(&address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    socket.write_all(b"GET /second HTTP/1.0\r\n\r\n").unwrap();
+    assert_eq!(http_receive(socket), "HTTP/1.0 200 OK localhost");
+    assert_eq!(
+        http_receive(http_send(&address, "GET", "/hooks", "")),
+        "HTTP/1.1 200 OK socket|true|false"
+    );
+}
+
+#[test]
 fn serve_node_simple_listener_values() {
     use std::io::Read;
 

@@ -502,6 +502,16 @@ const kOnReadError = Symbol('kOnReadError');
 const kNoBody = Symbol('kNoBody');
 const kQuiet = Symbol('kQuiet');
 const kExchange = Symbol('kExchange');
+const kHeaders = Symbol('kHeaders');
+const kHeadersCount = Symbol('kHeadersCount');
+const kHeadersDistinct = Symbol('kHeadersDistinct');
+const kTrailers = Symbol('kTrailers');
+const kTrailersCount = Symbol('kTrailersCount');
+const kTrailersDistinct = Symbol('kTrailersDistinct');
+
+function collectHeaders(msg, raw, count, dest) {
+  for (let i = 0; i + 1 < count; i += 2) msg._addHeaderLine(raw[i], raw[i + 1], dest);
+}
 
 // Duplicates of these are dropped (lib/_http_incoming.js matchKnownFields).
 function isSingleValueHeader(lower) {
@@ -576,6 +586,19 @@ function inheritMethods(Ctor, Super, MethodsClass) {
   Object.defineProperties(Ctor.prototype, descs);
 }
 
+function initIncoming(msg, count) {
+  msg[kHeaders] = null;
+  msg[kHeadersCount] = count;
+  msg[kTrailers] = null;
+  msg[kTrailersCount] = 0;
+  msg[kReader] = undefined;
+  msg[kPulling] = false;
+  msg[kNoBody] = false;
+  msg[kQuiet] = false;
+  msg[kOnRead] = undefined;
+  msg[kOnReadError] = undefined;
+}
+
 // ES5-callable constructor so both `class X extends IncomingMessage` and
 // `util.inherits(X, IncomingMessage)` + `IncomingMessage.call(this, socket)` work.
 const kListenerHeaders = Symbol('kListenerHeaders');
@@ -589,8 +612,7 @@ function IncomingMessage(socket, source = undefined, rawHeaders = undefined) {
   this.complete = false;
   this.rawHeaders = source === kListenerHeaders ? rawHeaders : [];
   this.rawTrailers = [];
-  this.headers = {};
-  this.trailers = {};
+  initIncoming(this, 0);
   this.joinDuplicateHeaders = false;
   this.aborted = false;
   this.upgrade = false;
@@ -601,39 +623,60 @@ function IncomingMessage(socket, source = undefined, rawHeaders = undefined) {
   this.client = this.socket;
   this._consuming = false;
   this._dumped = false;
-  this[kReader] = undefined;
-  this[kPulling] = false;
-  this[kNoBody] = false;
-  this[kQuiet] = false;
-  this[kOnRead] = undefined;
-  this[kOnReadError] = undefined;
 }
 
 class _IncomingMessageMethods {
   get connection() { return this.socket; }
   set connection(value) { this.socket = value; }
 
-  get headersDistinct() {
-    const out = { __proto__: null };
-    const raw = this.rawHeaders;
-    for (let i = 0; i + 1 < raw.length; i += 2) {
-      const lower = asciiLower(raw[i]);
-      const list = out[lower];
-      if (list === undefined) out[lower] = [raw[i + 1]];
-      else list.push(raw[i + 1]);
+  // Node exposes these as non-enumerable accessors. Keep the raw packet
+  // authoritative until first access, including changes to its values.
+  // Pushing more pairs afterwards cannot add fields to the wire message.
+  get headers() {
+    let headers = this[kHeaders];
+    if (!headers) {
+      this[kHeaders] = headers = {};
+      const count = this[kHeadersCount];
+      if (count) collectHeaders(this, this.rawHeaders, count, headers);
     }
-    return out;
+    return this[kHeaders];
   }
-  get trailersDistinct() {
-    const out = { __proto__: null };
-    const raw = this.rawTrailers;
-    for (let i = 0; i + 1 < raw.length; i += 2) {
-      const lower = asciiLower(raw[i]);
-      const list = out[lower];
-      if (list === undefined) out[lower] = [raw[i + 1]];
-      else list.push(raw[i + 1]);
+  set headers(value) { this[kHeaders] = value; }
+  get trailers() {
+    let trailers = this[kTrailers];
+    if (!trailers) {
+      this[kTrailers] = trailers = {};
+      const count = this[kTrailersCount];
+      if (count) collectHeaders(this, this.rawTrailers, count, trailers);
     }
-    return out;
+    return this[kTrailers];
+  }
+  set trailers(value) { this[kTrailers] = value; }
+
+  get headersDistinct() {
+    if (this[kHeadersDistinct]) return this[kHeadersDistinct];
+    const dest = this[kHeadersDistinct] = { __proto__: null };
+    const raw = this.rawHeaders;
+    for (let i = 0; i < this[kHeadersCount]; i += 2)
+      this._addHeaderLineDistinct(raw[i], raw[i + 1], dest);
+    return this[kHeadersDistinct];
+  }
+  set headersDistinct(value) { this[kHeadersDistinct] = value; }
+  get trailersDistinct() {
+    if (this[kTrailersDistinct]) return this[kTrailersDistinct];
+    const dest = this[kTrailersDistinct] = { __proto__: null };
+    const raw = this.rawTrailers;
+    for (let i = 0; i < this[kTrailersCount]; i += 2)
+      this._addHeaderLineDistinct(raw[i], raw[i + 1], dest);
+    return this[kTrailersDistinct];
+  }
+  set trailersDistinct(value) { this[kTrailersDistinct] = value; }
+
+  _addHeaderLineDistinct(field, value, dest) {
+    const lower = field.toLowerCase();
+    const list = dest[lower];
+    if (list) list.push(value);
+    else dest[lower] = [value];
   }
 
   setTimeout(msecs, callback) {
@@ -644,13 +687,24 @@ class _IncomingMessageMethods {
 
   _addHeaderLines(headers, n) {
     if (headers && headers.length) {
-      const dest = this.complete ? this.trailers : this.headers;
-      const join = this.joinDuplicateHeaders;
-      for (let i = 0; i + 1 < n; i += 2) addHeaderLine(headers[i], headers[i + 1], dest, join);
+      let dest;
+      if (this.complete) {
+        this.rawTrailers = headers;
+        this[kTrailersCount] = n;
+        dest = this[kTrailers];
+      } else {
+        this.rawHeaders = headers;
+        this[kHeadersCount] = n;
+        dest = this[kHeaders];
+      }
+      if (dest) collectHeaders(this, headers, n, dest);
     }
   }
   _addHeaderLine(field, value, dest) {
-    addHeaderLine(field, value, dest, this.joinDuplicateHeaders);
+    // Hyper has already folded the name. The native token check also
+    // handles applications changing its case through rawHeaders.
+    const name = headerName && typeof field === 'string' ? headerName(field) : undefined;
+    addLowerHeaderLine(name === undefined ? asciiLower(field) : name, value, dest, this.joinDuplicateHeaders);
   }
 
   // Headers of a Web Headers object; Set-Cookie lines stay separate.
@@ -671,6 +725,7 @@ class _IncomingMessageMethods {
         addHeaderLine('set-cookie', cookies[i], dest, join);
       }
     }
+    this[kHeadersCount] = raw.length;
   }
 
   // Body from a WHATWG ReadableStream (or none for null).
@@ -753,6 +808,10 @@ class _IncomingMessageMethods {
   }
 }
 inheritMethods(IncomingMessage, Readable, _IncomingMessageMethods);
+for (const key of ['headers', 'headersDistinct', 'trailers', 'trailersDistinct']) {
+  Object.defineProperty(IncomingMessage.prototype, key, { configurable: false });
+}
+const getIncomingHeaders = lookupGetter.call(IncomingMessage.prototype, 'headers');
 
 // ---------------------------------------------------------------------------
 // OutgoingMessage: a case-insensitive header map with original names.
@@ -814,6 +873,16 @@ function closeBody(msg, error) {
   if (cb !== null) { msg[kPendingCb] = null; cb(); }
 }
 
+function initOutgoing(msg) {
+  msg[kOutHeaders] = null;
+  msg[kChunks] = null;
+  msg[kChunkBytes] = 0;
+  msg[kCtl] = null;
+  msg[kPendingCb] = null;
+  msg[kStreaming] = false;
+  msg[kEnding] = false;
+}
+
 function OutgoingMessage() {
   if (!(this instanceof OutgoingMessage)) return new OutgoingMessage();
   Writable.call(this, httpOutgoing);
@@ -829,13 +898,7 @@ function OutgoingMessage() {
   this._hasBody = true;
   this._trailer = '';
   this.socket = null;
-  this[kOutHeaders] = null;
-  this[kChunks] = null;
-  this[kChunkBytes] = 0;
-  this[kCtl] = null;
-  this[kPendingCb] = null;
-  this[kStreaming] = false;
-  this[kEnding] = false;
+  initOutgoing(this);
 }
 
 class _OutgoingMessageMethods {
@@ -1475,6 +1538,18 @@ function ServerResponse(req) {
   this.on('finish', resOnFinish);
 }
 
+// The listener accepts its final packet synchronously. Writable can call
+// this step directly when the response still uses the built-in _final.
+function sendResponse(res) {
+  const exchange = res[kExchange];
+  if (exchange) {
+    if (res[kStreaming]) listenerOp(37, exchange, null);
+    else listenerCall(31, [exchange.ticket, res.statusCode, res._webHeaderList(false)], exchange.output);
+    releaseExchange(exchange);
+  } else if (res[kStreaming]) closeBody(res);
+  else res._settle(res._hasBody ? res._takeBody() : null);
+}
+
 class _ServerResponseMethods {
 
   writeHead(statusCode, reason, obj) {
@@ -1585,16 +1660,7 @@ class _ServerResponseMethods {
   }
 
   _final(cb) {
-    const exchange = this[kExchange];
-    if (exchange) {
-      if (this[kStreaming]) listenerOp(37, exchange, null);
-      else listenerCall(31, [exchange.ticket, this.statusCode, this._webHeaderList(false)], exchange.output);
-      releaseExchange(exchange);
-      cb();
-      return;
-    }
-    if (this[kStreaming]) closeBody(this);
-    else this._settle(this._hasBody ? this._takeBody() : null);
+    sendResponse(this);
     cb();
   }
 
@@ -1652,6 +1718,7 @@ class _ServerResponseMethods {
     if (socket) socket._close(!!err);
   }
 }
+__es.node_core.streams.registerHttpFinal(_ServerResponseMethods.prototype._final, sendResponse);
 inheritMethods(ServerResponse, OutgoingMessage, _ServerResponseMethods);
 
 const writeResponse = ServerResponse.prototype._write;
@@ -2001,6 +2068,13 @@ function listenerRequest(server, socket, parsed) {
   req.url = flat ? parsed[1] : requestTarget(parsed[1]);
   req.joinDuplicateHeaders = server.joinDuplicateHeaders;
   if (flat) {
+    // Preserve eager population for an already-observed or replaced map
+    // (e.g. a subclass that initialized its own headers). The normal
+    // constructor can keep the original raw array even on hook fallback.
+    if (adopt && req[kHeaders] === null && lookupGetter.call(req, 'headers') === getIncomingHeaders) {
+      req[kHeadersCount] = headers.length;
+      return req;
+    }
     for (let i = 0; i < headers.length; i += 2) {
       const key = headers[i], value = headers[i + 1];
       if (!adopt) req.rawHeaders.push(key, value);
@@ -2017,6 +2091,7 @@ function listenerRequest(server, socket, parsed) {
     req.headers.host = flat ? 'localhost' : requestHost(parsed[1]);
     req.rawHeaders.push('host', req.headers.host);
   }
+  req[kHeadersCount] = req.rawHeaders.length;
   return req;
 }
 
@@ -2182,10 +2257,71 @@ function listenerSocket(server, packet) {
   return socket;
 }
 
+// The event, stream and HTTP constructors are all public hooks. Only
+// initialize their standard layouts directly when none can observe the
+// intermediate writes. Recheck on every request, including after await.
+function standardListener(server, address, packet) {
+  return matches(server, kAddress, address.value) &&
+    matches(server, kIncomingMessage, IncomingMessage) &&
+    matches(server, kServerResponse, ServerResponse) &&
+    matches(server, 'joinDuplicateHeaders', undefined) &&
+    matches(coreEvents.global, 'Object', coreEvents.originalObject) &&
+    simpleHooks() && intact(coreEvents.stringGuard) && packet[1].charCodeAt(0) === 47;
+}
+
+// These are ordinary, independent instances. Keep the string keys in
+// constructor order and the symbol fields outside the literals so the
+// compiler can reuse one compact shape for each. Install even the unused
+// private slots so preventExtensions() doesn't break later stream teardown.
+function standardExchange(server, pending, ticket, packet, body, address) {
+  const remoteAddress = packet[3];
+  const socket = {
+    _events: undefined, _eventsCount: 0, _maxListeners: undefined,
+    remoteAddress, remotePort: packet[4], remoteFamily: remoteAddress.includes(':') ? 'IPv6' : 'IPv4',
+    localAddress: address.address, localPort: address.port,
+    connecting: false, pending: false, readable: true, writable: true, destroyed: false,
+    bytesRead: 0, bytesWritten: 0, timeout: 0,
+  };
+  originalStreams.setPrototypeOf(socket, Socket.prototype);
+  originalStreams.initHttpSocket(socket);
+  socket[kOwner] = null;
+  socket[kTimer] = null;
+  if (packet[7]) setInboundTls(socket, packet[7]);
+
+  const req = {
+    _readableState: undefined, _events: undefined, _eventsCount: 0, _maxListeners: undefined,
+    socket, httpVersionMajor: 1, httpVersionMinor: 1, httpVersion: '1.1', complete: false,
+    rawHeaders: packet[2], rawTrailers: [], joinDuplicateHeaders: undefined,
+    aborted: false, upgrade: false, url: packet[1], method: packet[0],
+    statusCode: null, statusMessage: null, client: socket, _consuming: false, _dumped: false,
+  };
+  originalStreams.setPrototypeOf(req, IncomingMessage.prototype);
+  originalStreams.initHttpReadable(req);
+  initIncoming(req, packet[2].length);
+
+  const res = {
+    _writableState: undefined, _events: undefined, _eventsCount: 1, _maxListeners: undefined,
+    sendDate: true, chunkedEncoding: false, shouldKeepAlive: true,
+    useChunkedEncodingByDefault: true, strictContentLength: false,
+    maxRequestsOnConnectionReached: false, _last: false, _header: null, _headerSent: false,
+    _hasBody: req.method !== 'HEAD', _trailer: '', socket, req,
+    statusCode: 200, statusMessage: undefined, _sent100: false, _expect_continue: false,
+  };
+  originalStreams.setPrototypeOf(res, ServerResponse.prototype);
+  originalStreams.initHttpWritable(res, resOnFinish);
+  initOutgoing(res);
+  res[kSink] = null;
+  return registerExchange(server, pending, ticket, packet, body, socket, req, res);
+}
+
 function openExchange(server, pending, ticket, packet, body, socket) {
   const req = listenerRequest(server, socket, packet);
   const res = new server[kServerResponse](req);
   res.socket = socket;
+  return registerExchange(server, pending, ticket, packet, body, socket, req, res);
+}
+
+function registerExchange(server, pending, ticket, packet, body, socket, req, res) {
   res[kSocket] = socket;
   socket[kOwner] = res;
   const exchange = {
@@ -2198,9 +2334,12 @@ function openExchange(server, pending, ticket, packet, body, socket) {
   return exchange;
 }
 
-function dispatchListener(server, pending, ticket, meta, body) {
+function dispatchListener(server, pending, ticket, meta, body, address) {
   let exchange = pending.get(ticket);
   try {
+    const nativePacket = !exchange && address && intact(address.token) &&
+      matches(coreEvents.global, 'JSON', coreEvents.originalJSON) &&
+      matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse);
     const packet = JSON.parse(listenDecoder.decode(meta));
     if (exchange) {
       if (exchange.upgrade) dispatchUpgradeEvent(exchange, packet, body);
@@ -2213,8 +2352,14 @@ function dispatchListener(server, pending, ticket, meta, body) {
       dispatchUpgrade(server, pending, ticket, packet, body);
       return;
     }
-    const socket = listenerSocket(server, packet);
-    exchange = openExchange(server, pending, ticket, packet, body, socket);
+    let socket;
+    if (nativePacket && !packet[6] && standardListener(server, address, packet)) {
+      exchange = standardExchange(server, pending, ticket, packet, body, address.value);
+      socket = exchange.req.socket;
+    } else {
+      socket = listenerSocket(server, packet);
+      exchange = openExchange(server, pending, ticket, packet, body, socket);
+    }
     server.emit('connection', socket);
     server.emit('request', exchange.req, exchange.res);
   } catch (error) {
@@ -2287,7 +2432,7 @@ class Server extends EventEmitter {
     }
     let host = (options ? options.host : typeof args[1] === 'string' ? args[1] : null) || '127.0.0.1';
     if (typeof host !== 'string') throw ERR_INVALID_ARG_TYPE('host', 'string', host);
-    let plan = null;
+    let plan = null, address;
     if (startListener && controlListener) {
       if (!listenEncoder) {
         __es.node_io_bind(new U8(0));
@@ -2318,7 +2463,7 @@ class Server extends EventEmitter {
             plan = null;
             dispatchListener(this, pending, rid, listenerCall(45, rid, null), null);
           }
-        } else dispatchListener(this, pending, rid, head, bytes);
+        } else dispatchListener(this, pending, rid, head, bytes, address);
       });
       if (ticket < 0) {
         const raw = __es.node_last_error() || 'EINVAL';
@@ -2338,7 +2483,15 @@ class Server extends EventEmitter {
         if (this[kRef] === false) this.unref();
       }
     }
-    this[kAddress] = { address: host, family: host.includes(':') ? 'IPv6' : 'IPv4', port };
+    const bound = { address: host, family: host.includes(':') ? 'IPv6' : 'IPv4', port };
+    this[kAddress] = bound;
+    const Decoder = coreEvents.originalDecoder;
+    if (guard && listenDecoder && Decoder && matches(Decoder.prototype, 'decode', coreEvents.originalDecode)) {
+      const token = guard([bound, listenDecoder, Decoder.prototype]);
+      if (token && !hasOwn(listenDecoder, 'decode') && getPrototypeOf(listenDecoder) === Decoder.prototype) {
+        address = { value: bound, token };
+      }
+    }
     this.listening = true;
     if (cb) this.once('listening', cb);
     nextTick(emitListeningNT, this);
@@ -2414,6 +2567,7 @@ class Server extends EventEmitter {
         req.headers['transfer-encoding'] = 'chunked';
         req.rawHeaders.push('transfer-encoding', 'chunked');
       }
+      req[kHeadersCount] = req.rawHeaders.length;
       req._setWebBody(hasBody ? request.body : null);
       const res = new server[kServerResponse](req);
       res.socket = socket;

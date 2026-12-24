@@ -623,12 +623,17 @@ struct RequestTarget {
 struct RequestHeaders<'a> {
     fields: &'a hyper::HeaderMap,
     flat: bool,
+    append_host: bool,
 }
 
 impl serde::Serialize for RequestHeaders<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
-        let count = self.fields.len() * if self.flat { 2 } else { 1 };
+        let count = if self.flat {
+            2 * (self.fields.len() + usize::from(self.append_host))
+        } else {
+            self.fields.len()
+        };
         let mut seq = serializer.serialize_seq(Some(count))?;
         for (key, value) in self.fields {
             let value = value.to_str().map_err(serde::ser::Error::custom)?;
@@ -638,6 +643,10 @@ impl serde::Serialize for RequestHeaders<'_> {
             } else {
                 seq.serialize_element(&(key.as_str(), value))?;
             }
+        }
+        if self.append_host {
+            seq.serialize_element("host")?;
+            seq.serialize_element("localhost")?;
         }
         seq.end()
     }
@@ -653,11 +662,8 @@ async fn request(
 ) -> Reply {
     let upgrade = upgrade::prepare(&mut req);
     let (parts, mut body) = req.into_parts();
-    let authority = parts
-        .headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("localhost");
+    let host = parts.headers.get(hyper::header::HOST);
+    let authority = host.and_then(|v| v.to_str().ok()).unwrap_or("localhost");
     if authority.contains('@') || authority.parse::<hyper::http::uri::Authority>().is_err() {
         return error(400);
     }
@@ -665,6 +671,7 @@ async fn request(
     // Only origin-form paths can be used directly by IncomingMessage.
     // Preserve the existing conversion for other targets such as OPTIONS *.
     let flat = target.flat_headers && path.starts_with('/');
+    let add_host = flat && host.is_none();
     let absolute;
     let url = if flat {
         path
@@ -673,9 +680,18 @@ async fn request(
         absolute = format!("{scheme}://{authority}{path}");
         &absolute
     };
+    // The flat packet doubles as rawHeaders. Supply the existing fallback
+    // here so a listener needn't decode all headers just to find Host.
+    // Don't charge this synthetic pair against the client's metadata limit.
+    let extra = if add_host {
+        r#""host","localhost""#.len() + usize::from(!parts.headers.is_empty())
+    } else {
+        0
+    };
     let headers = RequestHeaders {
         fields: &parts.headers,
         flat,
+        append_host: add_host,
     };
     // Fold a ready first frame into the request event, but never wait for
     // the peer's upload before letting JS see the headers.
@@ -716,7 +732,7 @@ async fn request(
     )) else {
         return error(400);
     };
-    if meta.len() > MAX_META_BYTES {
+    if meta.len() > MAX_META_BYTES + extra {
         return error(431);
     }
     // Keep all header validation and the metadata limit identical. Only

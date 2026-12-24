@@ -366,6 +366,14 @@
     }
   };
 
+  // For pristine HTTP literals only. Their _eventsCount and _maxListeners
+  // slots are already initialized. Keep the usual mutable null-prototype
+  // table, including the real, removable internal finish listener.
+  function initHttpEvents(target, finish) {
+    target._events = finish === undefined ? { __proto__: null } : { __proto__: null, finish };
+    target[kCapture] = false;
+  }
+
   function isEventTarget(obj) {
     return obj != null && typeof obj.addEventListener === 'function' && typeof obj.on !== 'function';
   }
@@ -461,6 +469,17 @@
       }
     } else {
       const len = handler.length;
+      // Servers often have two request handlers (framework + lifecycle),
+      // and responses two finish listeners. Snapshot both before either
+      // runs, so adding/removing listeners during emit still affects only
+      // the next dispatch. Keep promise rejection handling on the full path.
+      if (len === 2 && !capture && argc <= 2) {
+        const first = handler[0], second = handler[1];
+        if (argc <= 0) { first.call(this); second.call(this); }
+        else if (argc === 1) { first.call(this, a1); second.call(this, a1); }
+        else { first.call(this, a1, a2); second.call(this, a1, a2); }
+        return true;
+      }
       const listeners = arrayClone(handler);
       if (argc > 3 && args === undefined) args = Array.prototype.slice.call(arguments, 1);
       for (let i = 0; i < len; ++i) {
@@ -992,8 +1011,11 @@
       return d && d.value;
     },
     global: globalThis, originalDate: Date, originalUTC: Date.prototype.toUTCString,
+    initHttpEvents, originalObject: Object, setPrototypeOf: Object.setPrototypeOf, ReflectApply,
+    originalJSON: JSON, originalJSONParse: JSON.parse,
+    originalDecoder: globalThis.TextDecoder, originalDecode: globalThis.TextDecoder?.prototype?.decode,
     stringGuard: __es.node_guard && __es.node_guard([String.prototype]),
-    httpGuard: __es.node_guard && __es.node_guard([EventEmitter, EventEmitter.prototype,
-      Function.prototype, Object.prototype]),
+    httpGuard: __es.node_guard && __es.node_guard([EventEmitter, EventEmitter.init, EventEmitter.prototype,
+      Function.prototype, Function.prototype[Symbol.hasInstance], Object, Object.prototype]),
   };
 })();

@@ -222,6 +222,34 @@ golden_tests! {
     golden_net_ip => "net_ip",
 }
 
+#[test]
+fn paired_event_listeners_snapshot_before_dispatch() {
+    pass("paired listeners", r#"
+        import { EventEmitter } from 'node:events';
+        const events = new EventEmitter();
+        for (const args of [[], ['socket'], ['req', 'res'], [1, 2, 3]]) {
+          const log = [];
+          function second(...received) { log.push(['second', this === events, received]); }
+          function first(...received) {
+            log.push(['first', this === events, received]);
+            this.off('run', second);
+            this.once('run', () => log.push('later'));
+          }
+          events.once('run', first);
+          events.on('run', second);
+          events.emit('run', ...args);
+          events.emit('run');
+          same('listener snapshot', log, [['first', true, args], ['second', true, args], 'later']);
+        }
+        const capture = new EventEmitter({ captureRejections: true });
+        const failure = new Promise(resolve => capture.on('error', err => resolve(err.message)));
+        capture.on('finish', () => {});
+        capture.on('finish', async () => { throw new Error('rejection'); });
+        capture.emit('finish');
+        same('captured second listener', await failure, 'rejection');
+    "#);
+}
+
 // ---------------------------------------------------------------------------
 // Gating and isolation.
 
@@ -1139,6 +1167,75 @@ fn http_server_handle_fetch() {
           ['GET', '/empty', undefined, '1.1', false], ['POST', '/echo', undefined, '1.1', false],
         ]);
         server.close();
+    "#, &[], |_| {});
+}
+
+#[test]
+fn http_lazy_incoming_header_maps() {
+    pass_on(http_options(), "lazy header maps", r#"
+        import http from 'node:http';
+        const msg = new http.IncomingMessage(null);
+        msg.rawHeaders.push('local', 'extra');
+        same('no parsed fields', [msg.headers, msg.headersDistinct], [{}, {}]);
+        const pairs = ['X-Data', 'one', 'x-data', 'two'];
+        const expected = { 'x-data': ['one', 'two'] };
+        const req = new http.IncomingMessage(null);
+        req._addHeaderLines(pairs, pairs.length);
+        pairs.push('extra', 'unparsed');
+        let calls = 0;
+        const add = req._addHeaderLineDistinct;
+        req._addHeaderLineDistinct = function(field, value, dest) {
+          calls++;
+          if (dest !== this.headersDistinct) throw Error('distinct map replaced');
+          add.call(this, field, value, dest);
+        };
+        same('distinct', req.headersDistinct, expected);
+        same('cached', [calls, req.headersDistinct, calls], [2, expected, 2]);
+        delete req._addHeaderLineDistinct;
+        req.complete = true;
+        const trailers = req.trailers;
+        req._addHeaderLines(['X-End', 'a', 'x-end', 'b'], 4);
+        same('observed trailers', [trailers === req.trailers, trailers, req.trailersDistinct],
+          [true, { 'x-end': 'a, b' }, { 'x-end': ['a', 'b'] }]);
+        same('headers still separate', req.headers, { 'x-data': 'one, two' });
+    "#, &[], |_| {});
+}
+
+#[test]
+fn http_response_final_callback_and_listener_order() {
+    pass_on(http_options(), "response final", r#"
+        import http from 'node:http';
+        const log = [];
+        let closed;
+        const server = http.createServer((req, res) => {
+          if (req.url === '/custom') {
+            const original = res._final;
+            let first = true;
+            Object.defineProperty(res, '_final', { get() {
+              log.push(['get', this._writableState.pendingcb]);
+              if (first) { first = false; return original; }
+              return function(cb) {
+                log.push(['custom', this === res]);
+                process.nextTick(() => original.call(this, cb));
+              };
+            }});
+          }
+          res.once('prefinish', () => log.push('prefinish'));
+          res.once('finish', () => log.push('finish'));
+          res.once('close', () => { log.push('close'); closed(); });
+          res.end(() => log.push('callback'));
+          log.push('returned');
+        });
+        for (const path of ['/ordinary', '/custom']) {
+          const done = new Promise(resolve => { closed = resolve; });
+          await server.handleFetch(new Request('http://local.test' + path));
+          await done;
+        }
+        same('completion order', log, [
+          'prefinish', 'returned', 'callback', 'finish', 'close',
+          ['get', 0], ['get', 1], ['custom', true], 'returned',
+          'prefinish', 'callback', 'finish', 'close'
+        ]);
     "#, &[], |_| {});
 }
 
