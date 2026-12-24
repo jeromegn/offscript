@@ -2211,6 +2211,8 @@ dependencies = [
  "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "tokio",
+ "tokio-rustls",
+ "tokio-util",
  "tsrs_ast",
  "tsrs_binder",
  "tsrs_checker",

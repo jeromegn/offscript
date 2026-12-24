@@ -22,8 +22,12 @@ mod http;
 #[path = "../../../src/http/outbound.rs"]
 pub(crate) mod outbound;
 #[cfg(all(feature = "node", not(feature = "http")))]
+#[path = "../../../src/http/server_tls.rs"]
+#[allow(dead_code)]
+pub(crate) mod server_tls;
+#[cfg(all(feature = "node", not(feature = "http")))]
 mod http {
-    pub(crate) use crate::outbound;
+    pub(crate) use crate::{outbound, server_tls};
 }
 #[cfg(feature = "node")]
 #[path = "../../../src/external_buffer_lookup.rs"]

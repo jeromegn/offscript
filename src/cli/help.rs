@@ -103,16 +103,18 @@ in the interpreter and compiles in the background as requests arrive.
   offscript serve server.js --listen 127.0.0.1:8080
   offscript serve .next/standalone/server.js --workers 2
 
-Node HTTP servers are detected from source and run with trusted Node access
-to files, environment and network. The CLI owns the port in both modes.
+Detected Node servers get read-only app files and a limited environment.
+All handlers can make outbound requests. Serve only trusted applications.
 
-  --node                  Capture one Node HTTP listener per worker.
+  --node                  Capture a Node listener with full file and env access.
   --fetch                 Require a Fetch handler and disable Node detection.
 
   --link runtime          Require interpreter-first startup for Fetch.
                           Compile loaded Node modules eagerly in Node mode.
   --link whole            Compile the program together before listening.
   --listen IP:PORT        Address to listen on (default 127.0.0.1:8000).
+  --tls-cert FILE         Enable HTTPS with a PEM certificate chain, leaf first.
+  --tls-key FILE          Matching unencrypted PEM private key. Supply both files.
   --workers N             Worker threads (default 1).
   --timeout-ms N          Per-request time limit (default 30000).
   --max-requests N        Requests in flight (default 256).

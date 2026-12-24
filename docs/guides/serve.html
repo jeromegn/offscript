@@ -1,6 +1,6 @@
 <p>Offscript serves TypeScript HTTP handlers directly from source. Export an object with a <code>fetch</code> method, and Offscript checks the types at startup before opening the socket. Install the CLI from the <a href="../install/">install guide</a> if you have not set it up yet.</p>
 
-<p>Already have a <a href="../node/#start-a-node-http-server">Node HTTP server</a>? Supply its entry file directly. Automatic Node detection enables filesystem, environment and network access. Use <code>--fetch</code> to require a Fetch handler.</p>
+<p>Already have a <a href="../node/#start-a-node-http-server">Node HTTP server</a>? Supply its entry file directly. Detected servers get read-only project files and a limited environment. All handlers can make outbound requests. Use <code>--fetch</code> to require a Fetch handler.</p>
 
 <h2>Write a typed server</h2>
 
@@ -15,7 +15,7 @@
 
 <h2>Launch and test</h2>
 
-<p>Start the server with <code>offscript serve</code>. It listens on <code>127.0.0.1:8000</code> by default and prints the bound address.</p>
+<p>Start the server with <code>offscript serve</code>. It listens on <code>127.0.0.1:8000</code> by default and prints the bound address. For HTTPS, add <code>--tls-cert chain.pem --tls-key key.pem</code> with a PEM certificate chain and its unencrypted private key.</p>
 
 <pre data-label="Shell"><code>offscript serve server.ts</code></pre>
 

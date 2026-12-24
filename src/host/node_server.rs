@@ -2,6 +2,8 @@
 use super::{CliRunPolicy, Host};
 use anyhow::{Context, Result};
 use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
 use wasmtime::{Engine, Instance, Linker, Module, Store};
 
 /// The entry, runtime and linker are shared across workers. Each worker
@@ -14,6 +16,7 @@ pub struct NodeServerProgram {
     linker: Linker<Host>,
     policy: CliRunPolicy,
     argv: Vec<String>,
+    files: Option<Arc<super::ServerFiles>>,
 }
 
 impl NodeServerProgram {
@@ -62,7 +65,37 @@ impl NodeServerProgram {
             linker,
             policy: CliRunPolicy::new(Some(true), lazy),
             argv,
+            files: None,
         })
+    }
+
+    /// Auto-detection selects the loader, not unrestricted Node capabilities.
+    /// Restrict runtime reads to the project, including framework assets in
+    /// sibling directories, and keep the listener's private key out of it.
+    pub fn restrict_to_app(&mut self, input: &Path, key: Option<&Path>) -> Result<()> {
+        let entry = input.canonicalize()?;
+        let cwd = std::env::current_dir()?.canonicalize()?;
+        let root = if entry.starts_with(&cwd)
+            && cwd.parent().is_some()
+            && std::env::home_dir().as_ref() != Some(&cwd)
+        {
+            cwd
+        } else {
+            entry
+                .parent()
+                .context("missing application directory")?
+                .to_owned()
+        };
+        anyhow::ensure!(
+            root.parent().is_some() && std::env::home_dir().as_ref() != Some(&root),
+            "serve a Node app from a project directory or use --node for trusted host access"
+        );
+        let private_key = key
+            .map(Path::canonicalize)
+            .transpose()
+            .context("resolving TLS private key")?;
+        self.files = Some(Arc::new(super::ServerFiles { root, private_key }));
+        Ok(())
     }
 
     pub(crate) fn engine(&self) -> &Engine {
@@ -73,8 +106,9 @@ impl NodeServerProgram {
         &self,
         address: SocketAddr,
         gc_target_percent: Option<u8>,
+        encrypted: bool,
     ) -> Result<(Store<Host>, Instance)> {
-        self.start(address, gc_target_percent)
+        self.start(address, gc_target_percent, encrypted)
             .map_err(|e| anyhow::anyhow!("{e:#}"))
             .context("starting Node HTTP worker")
     }
@@ -83,11 +117,17 @@ impl NodeServerProgram {
         &self,
         address: SocketAddr,
         gc_target_percent: Option<u8>,
+        encrypted: bool,
     ) -> wasmtime::Result<(Store<Host>, Instance)> {
         // Frameworks also use these values to construct public URLs and
         // self-requests. Never change the native process's environment.
-        let mut env = super::node_environment();
-        env.retain(|(key, _)| !matches!(key.as_str(), "HOST" | "HOSTNAME" | "PORT"));
+        let mut env = if self.files.is_some() {
+            vec![("NODE_ENV".into(), "production".into())]
+        } else {
+            let mut env = super::node_environment();
+            env.retain(|(key, _)| !matches!(key.as_str(), "HOST" | "HOSTNAME" | "PORT"));
+            env
+        };
         let host = address.ip().to_string();
         env.push(("HOST".into(), host.clone()));
         env.push(("HOSTNAME".into(), host));
@@ -97,6 +137,7 @@ impl NodeServerProgram {
             Host {
                 stream_output: true,
                 cli_io: true,
+                server_files: self.files.clone(),
                 module_lazy: self.policy.module_lazy.clone(),
                 node_env: Some(env),
                 node_cwd: std::env::current_dir()
@@ -114,7 +155,7 @@ impl NodeServerProgram {
         // Allow cold module graphs time to load. The driver resets the
         // deadline for each request using the server's 10 ms epoch clock.
         store.set_epoch_deadline(30_000);
-        crate::node_compat::http_server::capture(&mut store, address);
+        crate::node_compat::http_server::capture(&mut store, address, encrypted);
         let (runtime, entry) = super::instantiate_script(
             &mut store,
             &self.linker,

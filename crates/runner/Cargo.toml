@@ -23,9 +23,9 @@ outbound = ["dep:tokio", "dep:reqwest", "dep:openssl-probe", "dep:rustls", "dep:
 web-crypto = ["dep:offscript-crypto-host"]
 web-compression = ["dep:flate2", "dep:brotli"]
 node-sqlite = ["dep:libsqlite3-sys"]
-node = ["intl", "dep:bytes", "dep:hyper", "dep:http-body-util", "dep:hyper-util", "outbound", "web-crypto", "web-compression", "node-sqlite"]
+node = ["intl", "dep:tokio-rustls", "dep:bytes", "dep:hyper", "dep:http-body-util", "dep:hyper-util", "outbound", "web-crypto", "web-compression", "node-sqlite"]
 http = [
-    "intl", "jemalloc", "outbound", "dep:bytes", "dep:hyper", "dep:http-body-util",
+    "intl", "dep:tokio-rustls", "dep:tokio-util", "jemalloc", "outbound", "dep:bytes", "dep:hyper", "dep:http-body-util",
     "dep:hyper-util",
 ]
 
@@ -51,6 +51,8 @@ hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "io-util"], optional = true }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"], optional = true }
+tokio-util = { version = "0.7.20", default-features = false, optional = true }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream", "http2"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

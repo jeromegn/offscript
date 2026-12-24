@@ -4096,6 +4096,12 @@ declare module "node:http" {
 
   /** The connection under a request (a net.Socket in Node.js). */
   interface Socket extends Duplex {
+    readonly encrypted?: boolean;
+    readonly authorized?: boolean;
+    readonly alpnProtocol?: string | false;
+    readonly servername?: string | false;
+    getProtocol(): string | null;
+    getCipher(): { name: string; standardName: string; version: string } | null;
     readonly remoteAddress?: string | undefined;
     readonly remoteFamily?: string | undefined;
     readonly remotePort?: number | undefined;

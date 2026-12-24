@@ -63,6 +63,9 @@ struct Options {
     web_linking: Option<offscript::WebLinking>,
     /// Use the Node.js compatibility layer (`JavascriptOptions::node_compat`).
     node_compat: bool,
+    /// Detection may select the Node loader, never full CLI privileges.
+    #[cfg(feature = "http")]
+    node_detected: bool,
     /// Never auto-select Node access for this HTTP application.
     fetch_only: bool,
     /// Carry the scripts' text in the output for Function.prototype.toString.
@@ -94,6 +97,8 @@ struct Options {
     microtask_budget: u32,
     max_call_depth: Option<u32>,
     listen: std::net::SocketAddr,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
     workers: usize,
     timeout_ms: u64,
     max_requests: usize,
@@ -127,6 +132,8 @@ impl Options {
             normalizer: None,
             web_linking: None,
             node_compat: false,
+            #[cfg(feature = "http")]
+            node_detected: false,
             fetch_only: false,
             embed_source: false,
             type_hints: true,
@@ -158,6 +165,8 @@ impl Options {
             microtask_budget: 0,
             max_call_depth: None,
             listen: ([127, 0, 0, 1], 8000).into(),
+            tls_cert: None,
+            tls_key: None,
             workers: 1,
             timeout_ms: 30_000,
             max_requests: 256,
@@ -266,6 +275,8 @@ impl Options {
                     );
                 }
                 "--listen" if command == "serve" => result.listen = value()?.parse()?,
+                "--tls-cert" if command == "serve" => result.tls_cert = Some(value()?.into()),
+                "--tls-key" if command == "serve" => result.tls_key = Some(value()?.into()),
                 "--workers" if command == "serve" => {
                     result.workers = value()?.parse()?;
                     ensure!(result.workers > 0, "--workers must be positive");
@@ -403,7 +414,8 @@ impl Options {
             let path = self.input.as_deref().context("missing HTTP input")?;
             self.node_compat = node_entry::detect(path, self.language()? == Language::Ts);
             if self.node_compat {
-                eprintln!("offscript: detected Node HTTP server, enabling filesystem, environment and network access");
+                self.node_detected = true;
+                eprintln!("offscript: detected Node HTTP server (read-only app files, limited environment)");
             }
         }
         if self.node_compat {
@@ -1125,6 +1137,10 @@ fn serve(_: &Options) -> Result<()> {
 
 #[cfg(feature = "http")]
 fn serve(options: &Options) -> Result<()> {
+    let tls = offscript::http::ServerTls::from_options(
+        options.tls_cert.as_deref(), options.tls_key.as_deref(),
+    )?;
+    let scheme = if tls.is_some() { "https" } else { "http" };
     // A fallback is safe only during preparation. Once worker startup
     // begins, rerunning a top-level initializer could repeat side effects.
     let node = if options.node_compat {
@@ -1136,7 +1152,11 @@ fn serve(options: &Options) -> Result<()> {
         } else {
             options.wasm()?
         };
-        Some(offscript::NodeServerProgram::new(&wasm, options.node_argv(), lazy, options.heap)?)
+        let mut program = offscript::NodeServerProgram::new(&wasm, options.node_argv(), lazy, options.heap)?;
+        if options.node_detected {
+            program.restrict_to_app(input, options.tls_key.as_deref())?;
+        }
+        Some(program)
     } else {
         None
     };
@@ -1187,6 +1207,7 @@ fn serve(options: &Options) -> Result<()> {
     };
     let config = offscript::http::ServerConfig {
         listen: options.listen,
+        tls,
         workers: options.workers,
         max_requests: options.max_requests,
         timeout: std::time::Duration::from_millis(options.timeout_ms),
@@ -1216,7 +1237,7 @@ fn serve(options: &Options) -> Result<()> {
                 offscript::http::start(config).await?
             };
             eprintln!(
-                "Listening on http://{} ({} worker(s))",
+                "Listening on {scheme}://{} ({} worker(s))",
                 server.address, options.workers
             );
             let stop = async {

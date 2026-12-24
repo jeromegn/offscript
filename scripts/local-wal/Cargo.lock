@@ -3842,6 +3842,8 @@ dependencies = [
  "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "tokio",
+ "tokio-rustls",
+ "tokio-util",
  "tracing",
  "tsrs_ast",
  "tsrs_binder",

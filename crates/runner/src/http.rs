@@ -16,6 +16,9 @@ mod protocol;
 mod read_window;
 #[path = "../../../src/http/server.rs"]
 mod server;
+#[path = "../../../src/http/server_tls.rs"]
+pub(crate) mod server_tls;
+pub use server_tls::ServerTls;
 #[path = "../../../src/http/session.rs"]
 mod session;
 #[path = "../../../src/embedding/trim.rs"]

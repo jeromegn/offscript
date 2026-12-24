@@ -52,7 +52,7 @@ pub(crate) struct Host {
     intl_payload: Option<offscript_intl_host::Payload>,
     zones: Option<Box<temporal::Zones>>,
     stacks: stack_traces::Frames,
-    timers: timers::Timers,
+    pub(crate) timers: timers::Timers,
     #[cfg(feature = "node")]
     node: Option<Box<crate::node_compat::NodeState>>,
     #[cfg(feature = "node")]

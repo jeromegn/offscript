@@ -1945,6 +1945,8 @@ dependencies = [
  "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "tokio",
+ "tokio-rustls",
+ "tokio-util",
  "wasmtime",
  "webpki-roots",
  "zstd",

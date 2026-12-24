@@ -10,18 +10,17 @@
 // There is no real socket: req.socket is a small metadata object that owns the
 // idle timer ('timeout') and forwards destroy() to its request.
 //
-// Server: CLI listeners and socketless embedders each pass Web Requests to
-// server.handleFetch(request), which emits 'request' with (req, res) and
-// resolves to a Web Response. A response ended without earlier writes gets a
-// single byte-array body; write() or flushHeaders() before end() resolves at
-// once with a streaming body.
+// Server: CLI listeners use demand-driven reads and acknowledged writes over
+// the host's HTTP transport. Socketless embedders pass Web Requests to
+// server.handleFetch(request), which resolves to a Web Response. Both paths
+// expose Node streams to the request handler.
 //
 // Header name/value validation follows Node.js lib/_http_common.js (MIT
 // License, Copyright Joyent, Inc. and other Node contributors) with char-code
 // loops: runtime sources must not use RegExp.
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
-import { Readable, Writable } from 'node:stream';
+import { Readable, Writable, Duplex } from 'node:stream';
 import { URL, urlToHttpOptions } from 'node:url';
 import process from 'node:process';
 
@@ -251,6 +250,15 @@ function asBuffer(u8) {
 // Socket: metadata and the idle timer of one request/response exchange.
 const kOwner = Symbol('kOwner');
 const kTimer = Symbol('kTimer');
+const kInboundTls = Symbol('kInboundTls');
+
+function setInboundTls(socket, info) {
+  socket[kInboundTls] = info;
+  socket.encrypted = true;
+  socket.authorized = false;
+  socket.alpnProtocol = info.alpn ? 'http/1.1' : false;
+  socket.servername = info.servername || false;
+}
 
 function socketTimerFired(socket) {
   socket[kTimer] = null;
@@ -359,8 +367,16 @@ class Socket extends EventEmitter {
   pause() { return this; }
   resume() { return this; }
   getPeerCertificate() { return this.encrypted ? {} : null; }
-  getProtocol() { return this.encrypted ? 'TLSv1.3' : null; }
-  getCipher() { return this.encrypted ? { name: 'TLS_AES_128_GCM_SHA256', standardName: 'TLS_AES_128_GCM_SHA256', version: 'TLSv1.3' } : null; }
+  getProtocol() {
+    const tls = this[kInboundTls];
+    return tls ? tls.protocol : this.encrypted ? 'TLSv1.3' : null;
+  }
+  getCipher() {
+    if (!this.encrypted) return null;
+    const tls = this[kInboundTls];
+    const name = tls ? tls.cipher : 'TLS_AES_128_GCM_SHA256';
+    return name ? { name, standardName: name, version: this.getProtocol() } : null;
+  }
 }
 function emitSocketClose(socket, hadError) { socket.emit('close', hadError); }
 
@@ -440,6 +456,7 @@ const kOnRead = Symbol('kOnRead');
 const kOnReadError = Symbol('kOnReadError');
 const kNoBody = Symbol('kNoBody');
 const kQuiet = Symbol('kQuiet');
+const kExchange = Symbol('kExchange');
 
 // Duplicates of these are dropped (lib/_http_incoming.js matchKnownFields).
 function isSingleValueHeader(lower) {
@@ -621,6 +638,23 @@ class _IncomingMessageMethods {
 
   _read() {
     if (this[kPulling]) return;
+    const exchange = this[kExchange];
+    if (exchange) {
+      if (this.destroyed || this.complete) return;
+      this._consuming = true;
+      const first = exchange.first;
+      if (first !== null) {
+        exchange.first = null;
+        listenerData(this, first);
+      } else if (exchange.streamingInput) {
+        this[kPulling] = true;
+        if (listenerOp(34, exchange, null) === -1) exchange.res.destroy();
+      } else {
+        this.complete = true;
+        this.push(null);
+      }
+      return;
+    }
     const reader = this[kReader];
     if (reader === undefined) {
       if (this[kNoBody] && !this.complete) {
@@ -642,6 +676,11 @@ class _IncomingMessageMethods {
   }
 
   _destroy(err, cb) {
+    const exchange = this[kExchange];
+    if (exchange) {
+      exchange.first = null;
+      this[kExchange] = null;
+    }
     const reader = this[kReader];
     if (reader !== undefined) {
       this[kReader] = undefined;
@@ -1440,15 +1479,25 @@ class _ServerResponseMethods {
   }
 
   write(chunk, encoding, callback) {
-    if (!this[kStreaming] && !this[kEnding] && this[kSink] !== null && !this.destroyed) {
+    if (!this[kStreaming] && !this[kEnding] && (this[kSink] !== null || this[kExchange]) && !this.destroyed) {
       if (!this._header) this._implicitHeader();
       this._startBodyStream();
     }
     return OutgoingMessage.prototype.write.call(this, chunk, encoding, callback);
   }
 
-  // Resolves the pending handleFetch() with a streaming body.
+  // Commit headers before waiting for the first write, including for SSE.
   _startBodyStream() {
+    const exchange = this[kExchange];
+    if (exchange) {
+      if (!this[kStreaming] && !this.destroyed && this._hasBody) {
+        this[kStreaming] = true;
+        if (listenerCall(35, [exchange.ticket, this.statusCode, this._webHeaderList(false)], null) === -1) {
+          this.destroy();
+        }
+      }
+      return;
+    }
     const sink = this[kSink];
     if (sink === null || this[kStreaming] || this.destroyed) return;
     if (!this._hasBody || typeof globalThis.ReadableStream !== 'function') return;
@@ -1463,7 +1512,37 @@ class _ServerResponseMethods {
     if (!this.writableFinished && !this.destroyed) this.destroy();
   }
 
+  _write(chunk, encoding, cb) {
+    const exchange = this[kExchange];
+    if (!exchange) return OutgoingMessage.prototype._write.call(this, chunk, encoding, cb);
+    const bytes = toBytes(chunk, encoding);
+    if (bytes.byteLength === 0 || !this._hasBody) { cb(); return; }
+    if (this.socket) this.socket.bytesWritten += bytes.byteLength;
+    // A single end(data) fits in the completion packet in the common case.
+    if (!this[kStreaming] && this[kEnding] && bytes.byteLength <= listenerChunkSize) {
+      exchange.output = bytes;
+      cb();
+      return;
+    }
+    if (!this[kStreaming]) {
+      this._startBodyStream();
+      if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
+    }
+    exchange.onwrite = cb;
+    exchange.output = bytes;
+    exchange.offset = 0;
+    writeListenerChunk(exchange);
+  }
+
   _final(cb) {
+    const exchange = this[kExchange];
+    if (exchange) {
+      if (this[kStreaming]) listenerOp(37, exchange, null);
+      else listenerCall(31, [exchange.ticket, this.statusCode, this._webHeaderList(false)], exchange.output);
+      releaseExchange(exchange);
+      cb();
+      return;
+    }
     if (this[kStreaming]) closeBody(this);
     else this._settle(this._hasBody ? this._takeBody() : null);
     cb();
@@ -1495,6 +1574,16 @@ class _ServerResponseMethods {
   }
 
   _destroy(err, cb) {
+    const exchange = this[kExchange];
+    if (exchange) {
+      if (releaseExchange(exchange)) {
+        if (this[kStreaming]) listenerOp(38, exchange, null);
+        else listenerCall(31, [exchange.ticket, 500, []], null);
+      }
+      const failure = err || connResetException('aborted');
+      if (!exchange.req.destroyed) exchange.req.destroy(failure);
+      if (exchange.onwrite) exchange.onwrite(failure);
+    }
     const sink = this[kSink];
     if (sink !== null) {
       this[kSink] = null;
@@ -1520,6 +1609,202 @@ inheritMethods(ServerResponse, OutgoingMessage, _ServerResponseMethods);
 const kAddress = Symbol('kAddress');
 const kIncomingMessage = Symbol('kIncomingMessage');
 const kServerResponse = Symbol('kServerResponse');
+
+// Node upgrade handlers (including ws) write their own switching-protocols
+// response to the socket, sometimes split across writes or followed by a
+// frame in the same write. Hyper needs just the HTTP head to transfer the
+// connection. After that, only opaque bytes cross this bridge.
+const kUpgrade = Symbol('kUpgrade');
+
+function upgradeHead(state, chunk) {
+  const prev = state.head.length;
+  const text = state.head + chunk.toString('latin1', 0, maxHeaderSize - prev);
+  const end = text.indexOf('\r\n\r\n', Math.max(0, prev - 3));
+  if (end < 0) {
+    if (text.length >= maxHeaderSize) {
+      throw makeNodeError(Error, 'HPE_HEADER_OVERFLOW', 'Upgrade response headers too large');
+    }
+    state.head = text;
+    return chunk.length;
+  }
+  const lines = text.slice(0, end).split('\r\n');
+  const statusLine = lines[0];
+  const status = Number(statusLine.slice(9, 12));
+  if ((!statusLine.startsWith('HTTP/1.1 ') && !statusLine.startsWith('HTTP/1.0 ')) ||
+      !NumberIsInteger(status) || (status !== 101 && (status < 200 || status > 599)) ||
+      (statusLine.length > 12 && statusLine[12] !== ' ')) {
+    throw makeNodeError(Error, 'HPE_INVALID_STATUS', 'Invalid upgrade response status');
+  }
+  const fields = [];
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    const sep = line.indexOf(':');
+    if (sep <= 0) throw ERR_INVALID_HTTP_TOKEN('Header name', line);
+    const name = asciiLower(line.slice(0, sep));
+    const value = line.slice(sep + 1).trim();
+    validateHeaderName(name);
+    validateHeaderValue(name, value);
+    fields.push([name, value]);
+  }
+  // Non-101 responses (e.g. authentication failures) keep normal HTTP
+  // framing, including support for separate writes of the error body.
+  if (listenerCall(status === 101 ? 40 : 35, [state.ticket, status, fields], null) === -1) {
+    throw connResetException('Upgrade response rejected');
+  }
+  state.head = null;
+  state.accepted = status === 101;
+  if (state.accepted) state.socket._read();
+  return end + 4 - prev;
+}
+
+function upgradeWrite(state) {
+  const chunk = state.chunk;
+  if (chunk) {
+    const start = state.offset;
+    const end = Math.min(start + listenerChunkSize, chunk.length);
+    const part = start === 0 && end === chunk.length ? chunk : chunk.subarray(start, end);
+    state.offset = end;
+    if (end === chunk.length) state.chunk = null;
+    if (listenerOp(state.accepted ? 41 : 36, state, part) !== -1) return;
+  }
+  const done = state.done;
+  state.done = null;
+  state.chunk = null;
+  done(chunk ? connResetException('Upgrade socket write failed') : null);
+}
+
+class UpgradeSocket extends Duplex {
+  constructor(server, pending, ticket, parsed) {
+    super({ allowHalfOpen: false });
+    this.server = server;
+    this.connecting = false;
+    this.pending = false;
+    this.remoteAddress = parsed[3];
+    this.remotePort = parsed[4];
+    this.remoteFamily = this.remoteAddress.includes(':') ? 'IPv6' : 'IPv4';
+    this.localAddress = server[kAddress].address;
+    this.localPort = server[kAddress].port;
+    if (parsed[7]) setInboundTls(this, parsed[7]);
+    this.bytesRead = 0;
+    this.bytesWritten = 0;
+    this.timeout = 0;
+    this[kTimer] = null;
+    const state = {
+      upgrade: true, socket: this, pending, ticket,
+      head: '', accepted: false, reading: false, ended: false, chunk: null, offset: 0, done: null,
+    };
+    this[kUpgrade] = state;
+    pending.set(ticket, state);
+  }
+  get bufferSize() { return this.writableLength; }
+  get readyState() {
+    if (!this.readable) return this.writable ? 'writeOnly' : 'closed';
+    return this.writable ? 'open' : 'readOnly';
+  }
+  address() {
+    return { address: this.localAddress, family: this.localAddress.includes(':') ? 'IPv6' : 'IPv4', port: this.localPort };
+  }
+  _read() {
+    const state = this[kUpgrade];
+    if (!state || !state.accepted || state.reading || state.ended) return;
+    state.reading = true;
+    if (listenerOp(42, state, null) === -1) this.destroy();
+  }
+  _write(chunk, encoding, done) {
+    const state = this[kUpgrade];
+    const bytes = asBuffer(toBytes(chunk, encoding));
+    this.bytesWritten += bytes.length;
+    this._touch();
+    let offset = 0;
+    if (state.head !== null) {
+      try { offset = upgradeHead(state, bytes); }
+      catch (error) { done(error); return; }
+    }
+    if (offset === bytes.length || this.destroyed) { done(); return; }
+    // Keep one write outstanding. Writable manages corking, high-water
+    // marks and drain. Each acknowledgement releases up to 64 KiB.
+    state.offset = offset;
+    state.chunk = bytes;
+    state.done = done;
+    upgradeWrite(state);
+  }
+  _final(done) {
+    const state = this[kUpgrade];
+    // A handler may reject the upgrade simply by closing the connection.
+    if (state.head === '') {
+      done();
+      this.destroy();
+      return;
+    }
+    if (state.head !== null) {
+      done(makeNodeError(Error, 'HPE_INVALID_EOF_STATE', 'Incomplete upgrade response'));
+      return;
+    }
+    state.ended = true;
+    if (listenerOp(state.accepted ? 43 : 37, state, null) === -1) {
+      done(connResetException('Upgrade socket closed'));
+      return;
+    }
+    done();
+    if (!state.accepted) this.destroy();
+  }
+  _destroy(err, cb) {
+    const state = this[kUpgrade];
+    this[kUpgrade] = null;
+    this._clearTimer();
+    if (state.pending.delete(state.ticket) && !state.ended) {
+      listenerOp(state.head === null && !state.accepted ? 38 : 44, state, null);
+    }
+    if (state.done) state.done(err || connResetException('Upgrade socket closed'));
+    cb(err);
+  }
+}
+for (const name of ['setTimeout', '_arm', '_touch', '_clearTimer', 'setKeepAlive', 'setNoDelay', 'ref', 'unref', 'getProtocol', 'getCipher', 'getPeerCertificate']) {
+  UpgradeSocket.prototype[name] = Socket.prototype[name];
+}
+
+function dispatchUpgrade(server, pending, ticket, parsed, body) {
+  if (server.listenerCount('upgrade') === 0) {
+    listenerCall(31, [ticket, 400, []], null);
+    return;
+  }
+  const socket = new UpgradeSocket(server, pending, ticket, parsed);
+  try {
+    const req = listenerRequest(server, socket, parsed);
+    req.upgrade = true;
+    req.complete = true;
+    req.push(null);
+    server.emit('connection', socket);
+    // Hyper delivers read-ahead bytes with the first socket read.
+    if (!socket.destroyed) server.emit('upgrade', req, socket, body ? asBuffer(body) : Buffer.alloc(0));
+  } catch (error) {
+    socket.destroy();
+    console.error(error);
+  }
+}
+
+function cancelUpgrade(state) {
+  const socket = state.socket;
+  socket.destroy(socket.listenerCount('error') ? connResetException('Upgrade canceled') : null);
+}
+
+function dispatchUpgradeEvent(state, event, body) {
+  const socket = state.socket;
+  socket._touch();
+  if (event === 'upgrade-data') {
+    state.reading = false;
+    socket.bytesRead += body.byteLength;
+    socket.push(asBuffer(body));
+  } else if (event === 'upgrade-drain' || event === 'drain') {
+    if (state.done) upgradeWrite(state);
+  } else if (event === 'upgrade-end') {
+    socket.push(null);
+    if (!socket.writableEnded && !socket.destroyed) socket.end();
+  } else if (event === 'upgrade-close') {
+    state.pending.delete(state.ticket);
+    socket.destroy();
+  }
+}
 
 // pathname + search of an absolute URL string, without parsing it.
 function requestTarget(url) {
@@ -1564,48 +1849,149 @@ function listenerCall(op, metadata, body) {
   return controlListener(op, listenEncoder.encode(JSON.stringify(metadata)), body);
 }
 
+// Keep at most one host frame in flight in each direction. The Writable
+// queue owns later writes and applies its usual highWaterMark/drain rules.
+const listenerChunkSize = 64 * 1024;
+function listenerOp(op, exchange, bytes) {
+  let meta = exchange.idBytes;
+  if (!meta) meta = exchange.idBytes = listenEncoder.encode(String(exchange.ticket));
+  return controlListener(op, meta, bytes);
+}
+
+function listenerData(req, bytes) {
+  req[kPulling] = false;
+  if (req.destroyed) return;
+  if (req.socket) {
+    req.socket.bytesRead += bytes.byteLength;
+    req.socket._touch();
+  }
+  // Readable will call _read again when it has room, including after pause().
+  req.push(asBuffer(bytes));
+}
+
+function writeListenerChunk(exchange) {
+  const bytes = exchange.output;
+  const start = exchange.offset;
+  const size = Math.min(bytes.byteLength - start, listenerChunkSize);
+  const chunk = size === bytes.byteLength ? bytes :
+    new U8(bytes.buffer, bytes.byteOffset + start, size);
+  if (listenerOp(36, exchange, chunk) === -1) {
+    exchange.res.destroy();
+    return;
+  }
+  exchange.offset += size;
+  // The host has copied this slice. Do not pin its entire backing buffer
+  // while waiting for the last acknowledgment from a slow client.
+  if (exchange.offset === bytes.byteLength) exchange.output = null;
+}
+
+function releaseExchange(exchange) {
+  exchange.req[kExchange] = null;
+  exchange.res[kExchange] = null;
+  exchange.first = exchange.output = null;
+  return exchange.pending.delete(exchange.ticket);
+}
+
 // The host sends -ticket when it stops waiting for a response. Remove the
 // registration before running user code, including any 'aborted' listeners.
 function cancelListenerRequest(pending, ticket) {
-  const info = pending.get(ticket);
-  if (!info) return;
+  const exchange = pending.get(ticket);
+  if (!exchange) return;
   pending.delete(ticket);
-  const abort = info[kAbort];
-  info[kAbort] = false;
-  if (abort) abort();
+  if (exchange.upgrade) cancelUpgrade(exchange);
+  else exchange.res.destroy();
 }
 
-async function dispatchListener(server, pending, ticket, meta, body) {
-  let info;
-  try {
-    const [method, url, headers, remoteAddress, remotePort] = JSON.parse(listenDecoder.decode(meta));
-    const init = { method, headers };
-    if (method !== 'GET' && method !== 'HEAD' && body.byteLength) init.body = body;
-    info = {
-      remoteAddress, remotePort, remoteFamily: remoteAddress.includes(':') ? 'IPv6' : 'IPv4',
-      [kAbort]: null,
-    };
-    pending.set(ticket, info);
-    const response = await server.handleFetch(new globalThis.Request(url, init), info, kListener);
-    if (info[kAbort] === false) return;
-    const fields = [];
-    response.headers.forEach((value, key) => {
-      if (key !== 'set-cookie') fields.push([key, value]);
-    });
-    for (const cookie of response.headers.getSetCookie()) fields.push(['set-cookie', cookie]);
-    const payload = response.body === null ? null : new U8(await response.arrayBuffer());
-    if (info[kAbort] === false) return;
-    listenerCall(31, [ticket, response.status, fields], payload);
-  } catch (error) {
-    if (info && info[kAbort] === false) return;
-    listenerCall(31, [ticket, 500, []], null);
-    console.error(error);
-  } finally {
-    if (info && info[kAbort] !== false) {
-      pending.delete(ticket);
-      info[kAbort] = null;
-    }
+function listenerRequest(server, socket, parsed) {
+  const req = new server[kIncomingMessage](socket);
+  setHttp11(req);
+  req.method = parsed[0];
+  req.url = requestTarget(parsed[1]);
+  req.joinDuplicateHeaders = server.joinDuplicateHeaders;
+  const headers = parsed[2];
+  for (let i = 0; i < headers.length; i++) {
+    const pair = headers[i];
+    req.rawHeaders.push(pair[0], pair[1]);
+    addHeaderLine(pair[0], pair[1], req.headers, req.joinDuplicateHeaders);
   }
+  if (req.headers.host === undefined) {
+    req.headers.host = requestHost(parsed[1]);
+    req.rawHeaders.push('host', req.headers.host);
+  }
+  return req;
+}
+
+function listenerEvent(exchange, event, bytes) {
+  if (event === 'drain') {
+    if (exchange.req.socket) exchange.req.socket._touch();
+    if (exchange.output !== null) {
+      writeListenerChunk(exchange);
+    } else {
+      const cb = exchange.onwrite;
+      exchange.onwrite = null;
+      if (cb) cb();
+    }
+  } else if (event === 'data') {
+    listenerData(exchange.req, bytes);
+  } else if (event === 'end' && !exchange.req.destroyed) {
+    const req = exchange.req;
+    req[kPulling] = false;
+    req.complete = true;
+    req.push(null);
+  }
+}
+
+function dispatchListener(server, pending, ticket, meta, body) {
+  let exchange = pending.get(ticket);
+  try {
+    const packet = JSON.parse(listenDecoder.decode(meta));
+    if (exchange) {
+      if (exchange.upgrade) dispatchUpgradeEvent(exchange, packet, body);
+      else listenerEvent(exchange, packet, body);
+      return;
+    }
+    // A late notification can follow an early response.
+    if (!ArrayIsArray(packet)) return;
+    if (packet[6] && (server.listenerCount('upgrade') || !server.listenerCount('request'))) {
+      dispatchUpgrade(server, pending, ticket, packet, body);
+      return;
+    }
+    const remoteAddress = packet[3];
+    const socket = new Socket({
+      remoteAddress, remotePort: packet[4],
+      remoteFamily: remoteAddress.includes(':') ? 'IPv6' : 'IPv4',
+      localAddress: server[kAddress].address, localPort: server[kAddress].port,
+    });
+    if (packet[7]) setInboundTls(socket, packet[7]);
+    const req = listenerRequest(server, socket, packet);
+    const res = new server[kServerResponse](req);
+    res.socket = socket;
+    res[kSocket] = socket;
+    socket[kOwner] = res;
+    exchange = {
+      __proto__: null, req, res, pending, ticket, streamingInput: packet[5],
+      first: body && body.byteLength ? body : null, output: null, onwrite: null,
+    };
+    req[kExchange] = res[kExchange] = exchange;
+    pending.set(ticket, exchange);
+    server.emit('connection', socket);
+    server.emit('request', req, res);
+  } catch (error) {
+    if (exchange) {
+      if (exchange.upgrade) exchange.socket.destroy();
+      else exchange.res.destroy();
+    } else {
+      listenerCall(31, [ticket, 500, []], null);
+    }
+    console.error(error);
+  }
+}
+
+function listenerPem(value, name) {
+  if (value == null) return undefined;
+  if (typeof value === 'string') return value || undefined;
+  if (value instanceof U8) return value.byteLength ? listenDecoder.decode(value) : undefined;
+  throw makeNodeError(TypeError, 'ERR_INVALID_ARG_TYPE', 'TLS ' + name + ' must be a PEM string or Buffer');
 }
 
 function closeServerNT(server, cb, notRunning) {
@@ -1666,7 +2052,14 @@ class Server extends EventEmitter {
         listenEncoder = new TextEncoder();
         listenDecoder = new TextDecoder();
       }
-      const meta = listenEncoder.encode(JSON.stringify({host, port, encrypted: !!this.encrypted}));
+      const settings = { host, port, encrypted: !!this.encrypted };
+      if (settings.encrypted && this._tlsOptions) {
+        const tls = this._tlsOptions;
+        if (tls.requestCert) throw makeNodeError(Error, 'ENOTSUP', 'TLS client authentication is not supported');
+        settings.cert = listenerPem(tls.cert, 'cert');
+        settings.key = listenerPem(tls.key, 'key');
+      }
+      const meta = listenEncoder.encode(JSON.stringify(settings));
       // Bounded by the host's in-flight requests, including streaming bodies.
       // Each listen has its own map so close and re-listen can overlap.
       const pending = new Map();
@@ -1737,7 +2130,7 @@ class Server extends EventEmitter {
   // Dispatches a Web Request to the 'request' listeners and resolves to the
   // Web Response they produce. `info` may carry remoteAddress, remotePort and
   // encrypted.
-  handleFetch(request, info, source = undefined) {
+  handleFetch(request, info) {
     const server = this;
     return new Promise(function handleFetchExecutor(resolve, reject) {
       const url = String(request.url);
@@ -1775,20 +2168,15 @@ class Server extends EventEmitter {
       res[kSink] = { resolve, reject };
       socket[kOwner] = res;
 
-      // CLI dispatch owns its Request and can invoke onAbort directly.
-      // Embedders supply their own Request and control its AbortSignal.
-      const hosted = source === kListener;
-      const signal = hosted ? undefined : request.signal;
-      if (hosted || (signal && typeof signal.addEventListener === 'function')) {
+      const signal = request.signal;
+      if (signal && typeof signal.addEventListener === 'function') {
         const onAbort = function onAbort() {
           if (res.writableFinished) return;
           if (!req.destroyed) req.destroy(connResetException('aborted'));
           if (!res.destroyed) res.destroy();
           socket._close(false);
         };
-        if (hosted) {
-          info[kAbort] = onAbort;
-        } else if (signal.aborted) {
+        if (signal.aborted) {
           nextTick(onAbort);
         } else {
           signal.addEventListener('abort', onAbort, { once: true });

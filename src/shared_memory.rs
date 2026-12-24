@@ -1037,6 +1037,12 @@ fn host<T: Host>(mut caller: Caller<'_, T>, op: i32, handle: Option<Rooted<AnyRe
     if op == HOST_POLL {
         let mut step=wasm(caller.data_mut().shared_memory_state().poll_step())?;
         if let Poll::Ready(code)=step {return Ok(code);}
+        // HTTP drivers select between the next guest deadline and socket
+        // progress. They run the same checkpoint again when either wakes.
+        #[cfg(feature = "http")]
+        if crate::node_compat::http_server::in_event_loop(caller.data_mut()) {
+            return Ok(-1);
+        }
         let mut last=Instant::now();
         loop {
             poll_budget(&mut caller,&mut last)?;

@@ -110,13 +110,18 @@ console.log(file, digest, hex);</code></pre>
 
 <p>Pass your production entry to <code>offscript serve</code>. For a standalone Next.js build, run the following from the project root. Keep your <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md#framework-production-builds">static assets</a> with the build.</p>
 <pre data-label="Shell"><code>offscript serve .next/standalone/server.js --workers 2</code></pre>
-<p>Offscript detects Node startup code and captures one <code>listen()</code> per worker. Both workers use the CLI address, by default <code>127.0.0.1:8000</code>. Pass <code>--node</code> for a hidden listener or <code>--fetch</code> to disable detection. Automatically detected servers have the same file, environment and network access as <code>--node</code>.</p>
-<p>Use <code>offscript run --node server.mjs</code> when the application should bind its own ports. The <a href="../playground/">playground</a> keeps requests inside the browser. For network streaming, use a <a href="../serve/">Fetch handler</a>.</p>
+<p>Offscript detects Node startup code and captures one <code>listen()</code> per worker. Both workers use the CLI address, by default <code>127.0.0.1:8000</code>. Pass <code>--node</code> for a hidden listener or <code>--fetch</code> to disable detection. Detected servers get read-only project files and a limited environment. Explicit <code>--node</code> grants full file and environment access.</p>
+<p>Use <code>offscript run --node server.mjs</code> when the application should bind its own ports. The <a href="../playground/">playground</a> keeps requests inside the browser.</p>
+
+<h2 id="stream-data-and-upgrade-connections">Stream data and upgrade connections<a class="hash" href="#stream-data-and-upgrade-connections" aria-label="Link to Stream data and upgrade connections">#</a></h2>
+
+<p>Read <code>req</code> in chunks. If <code>res.write()</code> returns false, wait for <code>drain</code> before sending more. A WebSocket library such as <code>ws</code> can attach to the server’s <code>upgrade</code> event.</p>
+<p>For HTTPS or WSS with <a href="../serve/"><code>serve</code></a>, pass <code>--tls-cert chain.pem --tls-key key.pem</code>. With <code>run --node</code>, pass the PEM certificate and key to <code>https.createServer({ cert, key }, handler)</code>.</p>
 
 <h2 id="where-compatibility-ends">Where compatibility ends<a class="hash" href="#where-compatibility-ends" aria-label="Link to Where compatibility ends">#</a></h2>
 
 <ul>
-  <li>Node HTTP servers buffer requests up to 2 MiB and responses up to 64 MiB. Use a reverse proxy for TLS. WebSocket upgrades are unsupported.</li>
+  <li>Listeners support HTTP/1.1. HTTP/2 and client certificate authentication are unsupported.</li>
   <li>The initial script or module loader compiles up front. Eligible functions in loaded modules start in the interpreter. <a href="../tiering/">Frequently called functions compile in the background</a>. Pass <code>--link runtime</code> for eager compilation.</li>
   <li><code>node:child_process</code> throws <code>EACCES</code>, <code>node:worker_threads</code> <code>Worker</code> throws <code>ERR_NOT_IMPLEMENTED</code>, and raw <code>node:net</code> or <code>node:tls</code> sockets are denied on the CLI host.</li>
   <li>CLI runs with <code>--node</code> access your files, environment, and network. Review the <a href="../security/">security guide</a> before running untrusted code.</li>
@@ -126,7 +131,7 @@ console.log(file, digest, hex);</code></pre>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>
-    <a href="#enabling-node-js-compatibility">Enabling Node.js compatibility</a><a href="#choosing-node">Choosing --node</a><a href="#start-a-node-http-server">Start a Node HTTP server</a><a href="#where-compatibility-ends">Where compatibility ends</a>
+    <a href="#enabling-node-js-compatibility">Enabling Node.js compatibility</a><a href="#choosing-node">Choosing --node</a><a href="#start-a-node-http-server">Start a Node HTTP server</a><a href="#stream-data-and-upgrade-connections">Stream data and upgrade connections</a><a href="#where-compatibility-ends">Where compatibility ends</a>
   </nav>
 </div>
 </main>

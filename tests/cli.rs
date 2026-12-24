@@ -2,6 +2,15 @@
 mod diagnostics;
 #[path = "cli/upgrade.rs"]
 mod upgrade;
+#[cfg(feature = "http")]
+#[path = "cli/inbound_tls.rs"]
+mod inbound_tls;
+#[cfg(feature = "http")]
+#[path = "cli/node_stream.rs"]
+mod node_stream;
+#[cfg(feature = "http")]
+#[path = "cli/upgrades.rs"]
+mod upgrades;
 
 use std::{
     fs,
@@ -2960,6 +2969,45 @@ fn serve_node_captures_listen_and_isolates_workers() {
 
 #[cfg(feature = "http")]
 #[test]
+fn serve_node_automatic_access_is_read_only_and_project_local() {
+    let dir = Directory::new();
+    let app = dir.0.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(dir.0.join("outside"), "private").unwrap();
+    fs::write(app.join("asset"), "public").unwrap();
+    fs::write(app.join(".env.local"), "private").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../outside", app.join("link")).unwrap();
+    #[cfg(not(unix))]
+    fs::write(app.join("link"), "private").unwrap();
+    fs::write(app.join("app.mjs"), r#"
+        import http from 'node:http';
+        import fs from 'node:fs';
+        const read = path => {
+          try { return fs.readFileSync(path, 'utf8'); } catch (e) { return e.code; }
+        };
+        http.createServer((req, res) => {
+          let write = 'ok';
+          try { fs.writeFileSync('marker', 'x'); } catch (e) { write = e.code; }
+          res.end([read('asset'), read('.env.local'), read('../outside'), read('link'),
+                   write, Boolean(process.env.PATH)].join(' '));
+        }).listen(3000);
+    "#).unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_auto, address) = start_http(&app, cli, &["serve", "app.mjs"], 1);
+    let auto = http_receive(http_send(&address, "GET", "/", ""));
+    assert!(auto.starts_with("HTTP/1.1 200 OK public EACCES EACCES "), "{auto}");
+    #[cfg(unix)]
+    assert!(auto.ends_with("EACCES EACCES false"), "{auto}");
+    assert!(!app.join("marker").exists());
+    let (_trusted, address) = start_http(&app, cli, &["serve", "--node", "app.mjs"], 1);
+    let trusted = http_receive(http_send(&address, "GET", "/", ""));
+    assert_eq!(trusted, "HTTP/1.1 200 OK public private private private ok true");
+    assert!(app.join("marker").exists());
+}
+
+#[cfg(feature = "http")]
+#[test]
 fn serve_node_cancels_timed_out_handlers_and_requires_a_listener() {
     use std::time::{Duration, Instant};
     let dir = Directory::new();
@@ -3225,7 +3273,12 @@ fn node_http_listen_dispatches_over_loopback_and_releases_port() {
     socket.read_to_string(&mut reply).unwrap();
     assert!(reply.starts_with("HTTP/1.1 201 "), "{reply}");
     assert_eq!(reply.to_lowercase().matches("set-cookie: ").count(), 2);
-    assert!(reply.ends_with("\r\n\r\necho payload"), "{reply}");
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        assert_eq!(node_stream::decode_chunked(body.as_bytes()), b"echo payload");
+    } else {
+        assert_eq!(body, "echo payload");
+    }
     for (path, expected) in [("/proxy", "proxy ok"), ("/iter", "hello world"), ("/close", "bye")] {
         assert_eq!(http_receive(http_send(address, "GET", path, "")), format!("HTTP/1.1 200 OK {expected}"));
     }

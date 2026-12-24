@@ -65,8 +65,9 @@ Offscript checks the types and prints `Hello, Offscript!`. You can also use
 `offscript run app.ts`. For JavaScript, pass a `.js` script or a `.mjs` module.
 
 Run only code you trust. The CLI can load local files. HTTP handlers can
-make outbound requests. Node mode, including servers detected automatically,
-grants access to the filesystem and environment. See the [trust model](docs/security.md).
+make outbound requests. Detected Node servers get read-only project files
+and a limited environment. Explicit `--node` grants the user's file access
+and full environment. See the [trust model](docs/security.md).
 
 ### Serve HTTP
 
@@ -95,7 +96,9 @@ For example, after a standalone Next.js build, run
 `offscript serve .next/standalone/server.js --workers 2`. Offscript captures
 the app's `listen()` call and serves all workers on one port. Use
 `--node` if detection misses the listener or `--fetch` to require a Fetch
-handler. See [framework builds and static assets](docs/node-compat.md#framework-production-builds).
+handler. Node servers support streaming and WebSocket upgrades. For HTTPS,
+add `--tls-cert chain.pem --tls-key key.pem`.
+See [framework builds and static assets](docs/node-compat.md#framework-production-builds).
 
 ### Use npm packages
 

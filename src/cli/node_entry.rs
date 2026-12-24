@@ -122,7 +122,7 @@ impl Startup {
         let Some(name) = source.value.as_str() else {
             return;
         };
-        self.http |= matches!(name, "node:http" | "http");
+        self.http |= matches!(name, "node:http" | "http" | "node:https" | "https");
         self.package |= !name.starts_with(['.', '/', '#'])
             && !name.starts_with("node:")
             && !offscript::node_compat::is_builtin(name);
@@ -163,6 +163,7 @@ mod tests {
     fn detects_server_bootstrap_calls() {
         for source in [
             "import {createServer} from 'node:http'; createServer(handle).listen(80)",
+            "import https from 'node:https'; https.createServer(handle).listen(443)",
             "const http = require('http'); const s = http.createServer(); s.listen(0)",
             "import make from 'web-app'; const app = make(); await app.listen({port: 80})",
             "const {startServer} = require('my-server'); startServer({port: +process.env.PORT}).catch(fail)",

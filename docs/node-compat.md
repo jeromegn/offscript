@@ -16,7 +16,7 @@ Use `offscript run --node --link runtime server.js` for eager compilation.
 
 ## CLI and library access
 
-| | CLI in Node mode and `offscript compile --node` executables | Rust library (`offscript::embedding::Host`) |
+| | CLI with explicit `--node` and `offscript compile --node` executables | Rust library (`offscript::embedding::Host`) |
 | --- | --- | --- |
 | `node_modules/` packages | Resolved natively in Rust (`package.json` `exports`/`imports`/`main`, ESM and static CJS) | `Host::load_module` (denied by default) |
 | `node:fs` | Real host filesystem (`StdFs`) | `EACCES` until the embedder grants it |
@@ -110,9 +110,24 @@ host is loopback. A listener keeps the program alive until `close()` or
 `unref()`. The transport applies a 30 second deadline while it can poll I/O.
 Synchronous JavaScript can block all connections.
 
-Both paths buffer HTTP/1 bodies with a 2 MiB request limit and a 64 MiB
-response limit. Use a reverse proxy for TLS. For streaming over the network,
-use [a Fetch handler](http-runtime.md).
+### Streaming and upgrades
+
+Both CLI paths stream HTTP/1 bodies. Read `req` incrementally and respect
+`res.write()` backpressure. When it returns false, wait for `drain` before
+sending more. Use `res.flushHeaders()` to send headers before the first
+chunk. The bridge transfers up to 64 KiB at a time. Set application limits
+for uploads and avoid collecting an entire request in memory.
+
+To attach a WebSocket server, pass your HTTP server to a package such as
+`ws`. The package handles the protocol using the server's `upgrade` event
+and duplex socket. Bytes read ahead arrive on the socket's first `data`
+event. The callback's `head` buffer is empty.
+
+For HTTPS or WSS with `serve`, pass [both TLS options](http-runtime.md#serve-over-https).
+The CLI owns the certificate even if the application uses `node:https`.
+With `run --node`, use `https.createServer({ cert, key }, handler)` with
+PEM strings or buffers. Use an unencrypted key. Client certificate
+authentication and HTTP/2 are unsupported.
 
 Each request gets a virtual `req.socket`, even when the client reuses a
 TCP connection. The server emits `connection` for each virtual socket.
@@ -137,8 +152,9 @@ from your app's root. Keep its assets and dependencies alongside it.
 Offscript looks for startup calls such as `listen()` in the entry or a
 single local re-export. This check reads at most 1 MiB per file and never
 executes a trial run. Use `--node` for larger bundles or a listener hidden
-behind an import. Use `--fetch` to disable detection. **Automatic Node mode
-grants the same host access as `--node`.** Only serve trusted applications.
+behind an import. Use `--fetch` to disable detection. Detected apps get read-only
+project files and a limited environment. Explicit `--node` gives full host
+file and environment access. Only serve [trusted applications](security.md).
 
 For Next.js, serve `.next/static` and any `public` directory separately or
 copy them to `.next/standalone/.next/static` and `.next/standalone/public`.
@@ -146,8 +162,8 @@ When measuring startup, time the first rendered page. Next.js can load
 more modules after it starts listening.
 
 These are experimental paths tested on small SSR and JSON routes. Check
-your own plugins, data sources and client assets. Native addons, WebSocket
-upgrades, Unix sockets and inbound TLS are outside this bridge.
+your own plugins, data sources and client assets. Native addons and Unix
+sockets remain unsupported.
 
 Embedders and the browser playground retain in-process dispatch. Calling
 `listen()` there never opens a host port.

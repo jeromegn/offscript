@@ -1,8 +1,7 @@
 //! A captured Node listener uses the same acceptor, worker assignment, request
 //! budget and epoch clock as Fetch. Its script Store stays on the worker thread.
 use super::*;
-use crate::node_compat::http_server::{self, Client};
-use http_body_util::Full;
+use crate::node_compat::http_server::{self, Client, PeerTls, ReplyBody};
 use tokio::{sync::watch, task::JoinSet};
 
 struct Worker {
@@ -22,13 +21,14 @@ impl Worker {
         self: Rc<Self>,
         peer: SocketAddr,
         req: Request<Incoming>,
+        tls: Option<Arc<PeerTls>>,
     ) -> Result<Response<NodeBody>, Infallible> {
         let hub = &self.hub;
         if hub.metrics && req.uri().path() == "/__offscript/metrics" {
             return Ok(Response::builder()
                 .header("content-type", "application/json")
                 .body(NodeBody {
-                    body: Full::new(serde_json::to_vec(&hub.snapshot()).unwrap().into()),
+                    body: ReplyBody::full(serde_json::to_vec(&hub.snapshot()).unwrap().into()),
                     _permit: None,
                 })
                 .unwrap());
@@ -41,12 +41,16 @@ impl Worker {
         let permit = Permit(self.clone());
         self.shard().active.fetch_add(1, Ordering::Relaxed);
         self.shard().stats.requests.fetch_add(1, Ordering::Relaxed);
-        let response = match tokio::time::timeout(hub.timeout, self.client.request(peer, req)).await
+        let response = match tokio::time::timeout(
+            hub.timeout,
+            self.client.request(peer, req, hub.timeout, tls.as_deref()),
+        )
+        .await
         {
             Ok(response) => response,
             Err(_) => Response::builder()
                 .status(504)
-                .body(Full::new(Bytes::from_static(b"Handler timeout")))
+                .body(ReplyBody::full(Bytes::from_static(b"Handler timeout")))
                 .unwrap(),
         };
         if response.status().is_server_error() {
@@ -70,18 +74,18 @@ impl Drop for Permit {
     }
 }
 
-// Retain admission until Hyper consumes or discards the buffered reply.
+// Retain admission until Hyper consumes or discards the entire reply.
 struct NodeBody {
-    body: Full<Bytes>,
+    body: ReplyBody,
     _permit: Option<Permit>,
 }
 impl Body for NodeBody {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = std::io::Error;
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut TaskContext<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
         Pin::new(&mut self.body).poll_frame(cx)
     }
     fn is_end_stream(&self) -> bool {
@@ -95,7 +99,7 @@ fn plain(status: u16, data: impl Into<Bytes>) -> Response<NodeBody> {
     Response::builder()
         .status(status)
         .body(NodeBody {
-            body: Full::new(data.into()),
+            body: ReplyBody::full(data.into()),
             _permit: None,
         })
         .unwrap()
@@ -104,20 +108,27 @@ fn plain(status: u16, data: impl Into<Bytes>) -> Response<NodeBody> {
 async fn connection(
     worker: Rc<Worker>,
     stream: std::net::TcpStream,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
     mut shutdown: watch::Receiver<()>,
 ) {
     let Ok(peer) = stream.peer_addr() else { return };
-    let Ok(stream) = tokio::net::TcpStream::from_std(stream) else {
+    let Some(stream) = worker.hub.socket(stream, slot).await else {
         return;
+    };
+    let tls = match &stream.stream {
+        Either::Left(_) => None,
+        Either::Right(stream) => Some(PeerTls::negotiated(stream)),
     };
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(Duration::from_secs(30));
-    let conn = builder.serve_connection(
-        TokioIo::new(super::super::read_window::ReadWindow(stream)),
-        service_fn(move |req| worker.clone().handle(peer, req)),
-    );
+    let conn = builder
+        .serve_connection(
+            TokioIo::new(stream),
+            service_fn(move |req| worker.clone().handle(peer, req, tls.clone())),
+        )
+        .with_upgrades();
     tokio::pin!(conn);
     tokio::select! {
         _ = &mut conn => {}
@@ -141,7 +152,7 @@ pub(super) async fn run(
 ) -> Result<()> {
     let init = || {
         program
-            .instantiate(address, gc_target_percent)
+            .instantiate(address, gc_target_percent, hub.tls.is_some())
             .and_then(|(mut store, runtime)| {
                 let (client, driver) =
                     http_server::captured(&mut store, runtime, epoch_ticks, hub.max_requests)
@@ -226,8 +237,7 @@ async fn serve(
                     let worker = worker.clone();
                     let closed = shutdown.subscribe();
                     connections.spawn_local(async move {
-                        let _slot = slot;
-                        connection(worker, stream, closed).await;
+                        connection(worker, stream, slot, closed).await;
                     });
                 }
                 Some(WorkerMessage::IdleMaintenance(barrier)) => {

@@ -16,7 +16,7 @@ const CLOCK: i32 = 9;
 const MAX_TIMERS: usize = 4096;
 
 #[derive(Default)]
-pub(super) struct Timers {
+pub(crate) struct Timers {
     // Keep no capacity for completed bursts. Equal deadlines fire in
     // registration order even when guest slots are reused.
     order: u64,
@@ -25,6 +25,11 @@ pub(super) struct Timers {
 }
 
 impl Timers {
+    #[cfg(feature = "node")]
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        self.ready.first_key_value().map(|(&(deadline, _), _)| deadline)
+    }
+
     fn cancel(&mut self, id: u32) {
         if let Some(key) = self.by_id.remove(&id) {
             self.ready.remove(&key);
@@ -97,6 +102,10 @@ pub(super) fn enable(store: &mut Store<Host>, instance: &Instance) -> Result<()>
                         let now = Instant::now();
                         if now >= deadline {
                             break;
+                        }
+                        #[cfg(feature = "node")]
+                        if crate::node_compat::http_server::in_event_loop(caller.data_mut()) {
+                            return Ok(-1);
                         }
                         // Preserve interruption during a long park.
                         caller.as_context_mut().offscript_poll_wait_budget(0)?;

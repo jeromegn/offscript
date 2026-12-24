@@ -38,6 +38,8 @@ pub(crate) struct Host {
     /// the `http` feature) outbound `fetch()`. Off for every other host use,
     /// which keeps `embedding::Host`'s deny-by-default answers.
     pub cli_io: bool,
+    /// Automatically selected Node servers get a read-only project view.
+    pub(crate) server_files: Option<std::sync::Arc<ServerFiles>>,
     /// Outbound fetches of a `cli_io` run, created by its first fetch.
     #[cfg(feature = "http")]
     pub http: Option<std::sync::Arc<crate::embedding::HttpFetch>>,
@@ -138,13 +140,13 @@ impl crate::embedding::Host for Host {
     #[cfg(test)]
     fn allow_local_fetch(&self,realm:u64,_:&str)->bool {self.fetch_probe.as_ref().is_none_or(|p|p.deny_local!=Some(realm))}
     fn dns_lookup(&mut self, _: crate::embedding::RealmId, hostname: &str, family: u8) -> Result<Vec<crate::embedding::DnsRecord>, (String, String)> {
-        if !self.cli_io {
+        if !self.cli_io || self.server_files.is_some() {
             return Err(("ENOTFOUND".into(), format!("getaddrinfo ENOTFOUND {hostname}")));
         }
         crate::embedding::StdDns::lookup(hostname, family)
     }
     fn fs_read_file(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<Vec<u8>, crate::embedding::FsError> {
-        self.os_fs(path)?.read_file(path)
+        self.read_fs(path)?.read_file(path)
     }
     fn fs_write_file(&mut self, _: crate::embedding::RealmId, path: &str, data: &[u8], append: bool) -> Result<(), crate::embedding::FsError> {
         self.os_fs(path)?.write_file(path, data, append)
@@ -153,10 +155,10 @@ impl crate::embedding::Host for Host {
         self.os_fs(path)?.mkdir(path, recursive)
     }
     fn fs_readdir(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<Vec<crate::embedding::FsDirEntry>, crate::embedding::FsError> {
-        self.os_fs(path)?.readdir(path)
+        self.read_fs(path)?.readdir(path)
     }
     fn fs_stat(&mut self, _: crate::embedding::RealmId, path: &str, follow: bool) -> Result<crate::embedding::FsMetadata, crate::embedding::FsError> {
-        self.os_fs(path)?.stat(path, follow)
+        self.read_fs(path)?.stat(path, follow)
     }
     fn fs_unlink(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<(), crate::embedding::FsError> {
         self.os_fs(path)?.unlink(path)
@@ -168,6 +170,9 @@ impl crate::embedding::Host for Host {
         self.os_fs(from)?.rename(from, to)
     }
     fn fs_realpath(&mut self, _: crate::embedding::RealmId, path: &str) -> Result<String, crate::embedding::FsError> {
+        if let Some(files) = &self.server_files {
+            return files.checked_realpath(&crate::embedding::StdFs::unrestricted(), path);
+        }
         self.os_fs(path)?.realpath(path)
     }
     // The CLI's answer is its switch, OFFSCRIPT_MODULE_CACHE.
@@ -217,6 +222,9 @@ impl crate::embedding::Host for Host {
             return None;
         }
         let path = Resolver::new().resolve(std::path::Path::new(referrer), specifier, Mode::Require).ok()??;
+        if self.server_files.as_ref().is_some_and(|files| !files.allows(&path)) {
+            return None;
+        }
         path.to_str().map(str::to_owned)
     }
     fn load_node_module(&mut self, realm: crate::embedding::RealmId, referrer: &str, filename: &str) -> crate::embedding::ModuleAnswer {
@@ -241,6 +249,11 @@ impl Host {
         let Some(path) = crate::dynamic::resolve_module(referrer, specifier) else {
             return ModuleAnswer::Failed(format!("Cannot find module {specifier}"));
         };
+        // Both resolvers return canonical paths. Apply the same policy to
+        // text, JSON, Wasm and JS, before reading or caching a module.
+        if self.server_files.as_ref().is_some_and(|files| !files.allows(path.as_ref())) {
+            return ModuleAnswer::Failed(format!("Cannot load module {specifier}: EACCES"));
+        }
         let key = match kind {
             ModuleKind::Json => format!("json:{path}"),
             ModuleKind::Text => format!("text:{path}"),
@@ -293,10 +306,48 @@ impl Host {
     }
 }
 
+/// Limits incidental access when the CLI detects Node syntax. Like StdFs,
+/// this assumes a trusted project tree without concurrent hostile writers.
+pub(crate) struct ServerFiles {
+    root: std::path::PathBuf,
+    private_key: Option<std::path::PathBuf>,
+}
+
+impl ServerFiles {
+    fn checked_realpath(&self, fs: &crate::embedding::StdFs, path: &str) -> Result<String, crate::embedding::FsError> {
+        let requested = std::path::Path::new(path);
+        if !requested.starts_with(&self.root) {
+            return Err(crate::embedding::FsError::eacces(path));
+        }
+        // Preserve ENOENT when frameworks probe for absent configuration.
+        let resolved = fs.realpath(path)?;
+        if !self.allows(requested) || (resolved != path && !self.allows(resolved.as_ref())) {
+            return Err(crate::embedding::FsError::eacces(path));
+        }
+        Ok(resolved)
+    }
+
+    fn allows(&self, path: &std::path::Path) -> bool {
+        let Ok(relative) = path.strip_prefix(&self.root) else { return false };
+        self.private_key.as_deref() != Some(path) && relative.iter().all(|part| {
+            part.to_str().is_some_and(|s| {
+                !matches!(s, ".git" | ".ssh" | ".env" | ".npmrc") && !s.starts_with(".env.")
+            })
+        })
+    }
+}
+
 impl Host {
-    /// The host filesystem for a `cli_io` run; `EACCES` otherwise.
+    fn read_fs(&self, path: &str) -> Result<crate::embedding::StdFs, crate::embedding::FsError> {
+        let Some(files) = &self.server_files else { return self.os_fs(path) };
+        let fs = crate::embedding::StdFs::unrestricted();
+        files.checked_realpath(&fs, path)?;
+        Ok(fs)
+    }
+
+    /// Writes require an explicitly trusted CLI invocation.
     fn os_fs(&self, path: &str) -> Result<crate::embedding::StdFs, crate::embedding::FsError> {
-        if self.cli_io { Ok(crate::embedding::StdFs::unrestricted()) } else { Err(crate::embedding::FsError::eacces(path)) }
+        if self.cli_io && self.server_files.is_none() { Ok(crate::embedding::StdFs::unrestricted()) } else { Err(crate::embedding::FsError::eacces(path)) }
     }
 }
 

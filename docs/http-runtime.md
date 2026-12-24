@@ -12,11 +12,25 @@ run the framework's usual output directly, for example
 worker registers one HTTP listener during startup. Offscript owns the
 socket and sets the worker's address from `--listen`.
 
-Use `--node` if the startup call is hard to detect. Detected and explicit
-Node apps both get access to the host filesystem, environment and network.
-Use `--fetch` to require the Fetch runtime. Only serve [trusted code](security.md).
-Node servers use the [script loader and its linking rules](node-compat.md).
-The startup and streaming sections below describe Fetch handlers.
+Automatic Node detection gives the app read-only project files and a limited
+environment. Use `--node` if the startup call is hidden or the app needs
+host file and environment access. Use `--fetch` to require a Fetch handler.
+All modes allow outbound requests. Only serve [trusted code](security.md).
+
+## Serve over HTTPS
+
+```sh
+offscript serve server.ts --listen 127.0.0.1:8443 --tls-cert chain.pem --tls-key key.pem
+```
+
+Both options are required for HTTPS. Supply a PEM certificate chain with
+the leaf first and a matching unencrypted PEM key. The CLI reads them once
+at startup and shares the TLS configuration across workers. Restart to
+rotate certificates. Standalone HTTP executables accept the same options.
+The listener speaks HTTP/1.1 and does not request client certificates.
+
+See [Node streaming and WebSocket upgrades](node-compat.md#streaming-and-upgrades)
+for Node servers. The startup and streaming sections below describe Fetch handlers.
 
 ## Startup and promotion
 
@@ -121,7 +135,10 @@ See [worker settings](https://offscript.run/docs/workers/) and
 ### Request failures
 
 For Node servers, a pending asynchronous request that exceeds `--timeout-ms`
-receives a 504 and its response emits `close`. A synchronous interruption
+receives a 504 if the headers are still pending. Once a stream starts, an
+idle timeout closes the stream and the unfinished response emits `close`.
+An upgraded socket can stay idle. Stalled writes still time out.
+A synchronous interruption
 can skip JavaScript cleanup. Offscript discards the affected worker's
 heap, closes its connections and initializes a fresh worker on the same
 listener. Other requests on that worker can fail. No request is replayed.

@@ -60,11 +60,21 @@ shorthand and `-e` follow the same permissions as `offscript run`.
 Hosts embedding the runtime should also review the [hooks enabled by
 default](#2-host-surface-offscriptembeddinghost).
 
-**Node mode can be automatic.** When `offscript serve` recognizes a Node
-HTTP server, it grants the same host capabilities as `--node` below. The
-CLI reports this choice before executing the app. Use `serve --fetch` to
-disable Node detection. Both modes allow outbound HTTP and require trusted
-code. Separate worker heaps share the same host permissions.
+**Serve trusted applications only.** When `offscript serve` recognizes a
+Node listener, it reports the choice before running the app. Detected apps
+get `NODE_ENV=production`, `HOST`, `HOSTNAME` and `PORT`. Runtime file reads
+and dynamic module loads are limited to the project. The root is the working
+directory when it contains the entry, otherwise the entry's directory.
+The CLI avoids using your home or filesystem root as a project root.
+Keep credentials outside the project. The file view blocks reads of
+`.env`, `.env.*`, `.git`, `.ssh`, `.npmrc` and the configured TLS key.
+Writes and direct DNS lookups are disabled.
+
+These defaults limit accidental access. The compiler can still load local
+dependencies, paths assume a trusted project tree, and outbound HTTP can
+reach private services. Separate workers share host permissions.
+Use `--fetch` to disable Node detection. Explicit `--node` grants the
+full host permissions listed below.
 
 | Capability | `embedding::Host` default (library) | CLI (`run`, `serve`, `compile` executables) |
 |---|---|---|

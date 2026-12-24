@@ -14,7 +14,9 @@ npm start
 The start script runs `offscript serve .output/server/index.mjs`.
 Offscript detects Nitro's Node server and captures its `listen()` call.
 Use `npm start -- --workers 2` to run two workers on the same port.
-Only serve trusted apps. Node mode can access your files and environment.
+Only serve trusted apps. Automatic detection allows read-only project files,
+a limited environment and outbound HTTP. Use `npm start -- --node` if the
+app requires host environment variables or writes to disk.
 
 Open [the greeting page](http://127.0.0.1:8000/?name=Alice). The HTML contains
 “Hello Alice”. Click **Call API** after hydration to see “Hello Browser”.

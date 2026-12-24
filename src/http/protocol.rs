@@ -203,11 +203,15 @@ impl Packet {
 
 /// The incoming request an HTTP/1 connection decoded, before it is framed.
 pub(crate) struct RequestHead<'a> {
+    pub encrypted: bool,
     pub method: &'a str,
     pub uri: &'a hyper::Uri,
     pub headers: &'a hyper::HeaderMap,
 }
 impl RequestHead<'_> {
+    fn prefix(&self) -> &'static str {
+        if self.encrypted { "https://" } else { "http://" }
+    }
     fn host(&self) -> &str {
         self.headers
             .get(hyper::header::HOST)
@@ -223,7 +227,7 @@ impl RequestHead<'_> {
             .map(|(k, v)| (k.as_str(), latin1_text(v.as_bytes())))
             .collect();
         let meta = serde_json::json!({"method":self.method,
-            "url":format!("http://{}{}", self.host(), self.uri),"headers":headers});
+            "url":format!("{}{}{}", self.prefix(), self.host(), self.uri),"headers":headers});
         Packet::from_bytes(1, id, u32::from(complete), meta, body)
     }
     /// Frame exactly what `packet(..).encode_compact_header_into` would, straight
@@ -249,7 +253,7 @@ impl RequestHead<'_> {
         out.clear();
         out.resize(HEADER_SIZE + 4, 0);
         text(out, |out| {
-            out.extend_from_slice(b"http://");
+            out.extend_from_slice(self.prefix().as_bytes());
             out.extend_from_slice(self.host().as_bytes());
             let _ = write!(out, "{}", self.uri);
         })?;
@@ -468,13 +472,14 @@ mod tests {
         headers.append("x-a", "1".parse().unwrap());
         headers.append("x-a", hyper::header::HeaderValue::from_bytes(b"\xe9t\xff").unwrap());
         headers.insert("x-empty", "".parse().unwrap());
-        for (uri, headers) in [
-            ("/p/a?q=%20&x", headers.clone()),
-            ("http://other.test/abs", headers.clone()),
-            ("*", hyper::HeaderMap::new()),
+        for (encrypted, uri, headers) in [
+            (false, "/p/a?q=%20&x", headers.clone()),
+            (true, "/p/a?q=%20&x", headers.clone()),
+            (false, "http://other.test/abs", headers.clone()),
+            (false, "*", hyper::HeaderMap::new()),
         ] {
             let uri: hyper::Uri = uri.parse().unwrap();
-            let head = RequestHead { method: "PATCH", uri: &uri, headers: &headers };
+            let head = RequestHead { encrypted, method: "PATCH", uri: &uri, headers: &headers };
             for (complete, body) in [(true, &b"body"[..]), (false, &b""[..])] {
                 let mut expected = Vec::new();
                 head.packet(6, complete, Bytes::copy_from_slice(body))
@@ -491,13 +496,13 @@ mod tests {
         }
         let uri: hyper::Uri = "/".parse().unwrap();
         let mut out = Vec::new();
-        let error = RequestHead { method: "GET", uri: &uri, headers: &many }
+        let error = RequestHead { encrypted: false, method: "GET", uri: &uri, headers: &many }
             .encode_compact_header_into(&mut out, 2, true, 0)
             .unwrap_err();
         assert_eq!(error.to_string(), "HTTP header count limit");
         // The URL is checked first, as the JSON framing does.
         many.insert("host", "h".repeat(MAX_METADATA).parse().unwrap());
-        let error = RequestHead { method: "GET", uri: &uri, headers: &many }
+        let error = RequestHead { encrypted: false, method: "GET", uri: &uri, headers: &many }
             .encode_compact_header_into(&mut out, 2, true, 0)
             .unwrap_err();
         assert_eq!(error.to_string(), "HTTP metadata limit");

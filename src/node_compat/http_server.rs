@@ -4,29 +4,162 @@ use super::*;
 use crate::host::Host as Cli;
 #[cfg(offscript_compact)]
 use crate::host::Runtime;
+use crate::http::server_tls::ServerTls;
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{Request, Response, body::Incoming, service::service_fn};
+use http_body_util::Full;
+use hyper::{
+    Request, Response,
+    body::{Body, Frame, Incoming, SizeHint},
+    service::service_fn,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::{convert::Infallible, net::SocketAddr, time::Duration};
+use std::{
+    convert::Infallible,
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot, watch},
     task::JoinSet,
+    time::{Instant, Sleep},
 };
 use wasmtime::Store;
 
+#[path = "http_server/upgrade.rs"]
+mod upgrade;
+
 const MAX_CONNECTIONS: usize = 64;
-const MAX_BODY: usize = 2 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
-pub(crate) type Reply = Response<Full<Bytes>>;
+type Reply = Response<ReplyBody>;
+
+// Take this snapshot once per TLS connection. Forwarded headers can never
+// confer TLS status, and a client certificate was never requested.
+#[derive(serde::Serialize)]
+pub(crate) struct PeerTls {
+    protocol: &'static str,
+    cipher: Option<String>,
+    servername: Option<String>,
+    alpn: bool,
+}
+impl PeerTls {
+    pub(crate) fn negotiated(socket: &tokio_rustls::server::TlsStream<TcpStream>) -> Arc<Self> {
+        use tokio_rustls::rustls::ProtocolVersion;
+        let connection = socket.get_ref().1;
+        Arc::new(Self {
+            protocol: match connection.protocol_version() {
+                Some(ProtocolVersion::TLSv1_3) => "TLSv1.3",
+                Some(ProtocolVersion::TLSv1_2) => "TLSv1.2",
+                _ => "unknown",
+            },
+            cipher: connection
+                .negotiated_cipher_suite()
+                .and_then(|suite| suite.suite().as_str())
+                .map(|name| name.replacen("TLS13_", "TLS_", 1)),
+            servername: connection.server_name().map(str::to_owned),
+            alpn: connection.alpn_protocol() == Some(b"http/1.1"),
+        })
+    }
+}
+
+// Ordinary end(bytes) replies use Full without allocating a channel. A stream
+// has a single outstanding data frame and room for a terminal marker. Hyper
+// returns one credit when it takes the frame, so a slow peer stalls JS writes.
+pub(crate) enum ReplyBody {
+    Full(Full<Bytes>),
+    Stream {
+        frames: mpsc::Receiver<Option<Bytes>>,
+        ready: mpsc::Sender<()>,
+    },
+}
+impl ReplyBody {
+    pub(crate) fn full(bytes: Bytes) -> Self {
+        Self::Full(Full::new(bytes))
+    }
+    fn empty() -> Self {
+        Self::full(Bytes::new())
+    }
+}
+impl Body for ReplyBody {
+    type Data = Bytes;
+    type Error = io::Error;
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        match self.get_mut() {
+            Self::Full(full) => Pin::new(full)
+                .poll_frame(cx)
+                .map(|f| f.map(|r| r.map_err(|e| match e {}))),
+            Self::Stream { frames, ready } => match std::task::ready!(frames.poll_recv(cx)) {
+                Some(Some(bytes)) => {
+                    let _ = ready.try_send(());
+                    Poll::Ready(Some(Ok(Frame::data(bytes))))
+                }
+                Some(None) => Poll::Ready(None),
+                None => Poll::Ready(Some(Err(io::ErrorKind::ConnectionAborted.into()))),
+            },
+        }
+    }
+    fn is_end_stream(&self) -> bool {
+        matches!(self, Self::Full(full) if full.is_end_stream())
+    }
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Full(full) => full.size_hint(),
+            Self::Stream { .. } => SizeHint::default(),
+        }
+    }
+}
+
+enum Output {
+    Head(oneshot::Sender<Reply>),
+    Stream(Box<Stream>),
+    Upgraded,
+}
+struct Stream {
+    frames: mpsc::Sender<Option<Bytes>>,
+    ready: mpsc::Receiver<()>,
+    credit: bool,
+    idle: Pin<Box<Sleep>>,
+}
+impl Stream {
+    fn open(timeout: Duration) -> (Box<Self>, ReplyBody) {
+        let (frames, incoming) = mpsc::channel(2);
+        let (ack, ready) = mpsc::channel(1);
+        (
+            Box::new(Self {
+                frames,
+                ready,
+                credit: true,
+                idle: Box::pin(tokio::time::sleep(timeout)),
+            }),
+            ReplyBody::Stream {
+                frames: incoming,
+                ready: ack,
+            },
+        )
+    }
+}
+
+// Only incomplete bodies allocate this state. Reading a frame requires a
+// guest pull. Retain at most the unconsumed tail of one Hyper data frame.
+struct Input {
+    body: Incoming,
+    tail: Bytes,
+    pull: bool,
+}
 
 #[derive(Default)]
 enum Transport {
     #[default]
     Bind,
     #[cfg(not(offscript_compact))]
-    Capture(SocketAddr),
+    Capture(SocketAddr, bool),
     #[cfg(not(offscript_compact))]
     Captured,
 }
@@ -36,12 +169,24 @@ pub(super) struct Servers {
     transport: Transport,
     listening: BTreeMap<u64, Listener>,
     pending: BTreeMap<u32, Pending>,
+    upgraded: usize,
 }
 struct Pending {
     listener: TcpId,
-    tx: oneshot::Sender<Reply>,
+    reply: Output,
+    input: Option<Box<Input>>,
+    upgrade: Option<Box<upgrade::State>>,
+    timeout: Duration,
 }
 impl Servers {
+    fn retire(&mut self, rid: u32) -> Option<Pending> {
+        let request = self.pending.remove(&rid)?;
+        if matches!(request.reply, Output::Upgraded) {
+            self.upgraded -= 1;
+        }
+        Some(request)
+    }
+
     // close() stops accepts immediately. Keep the guest callback rooted while
     // a request already dispatched to this listener can still be canceled.
     fn can_release(&self, id: TcpId) -> bool {
@@ -50,6 +195,7 @@ impl Servers {
 }
 struct Listener {
     address: SocketAddr,
+    tls: Option<ServerTls>,
     socket: Option<std::net::TcpListener>,
     active: Option<TcpListener>,
     referenced: bool,
@@ -68,9 +214,9 @@ pub(crate) fn enable(store: &mut Store<Cli>) {
 /// The native HTTP server owns the only listening socket. Register the
 /// script's callback in this Store without binding or resolving its host.
 #[cfg(not(offscript_compact))]
-pub(crate) fn capture(store: &mut Store<Cli>, address: SocketAddr) {
+pub(crate) fn capture(store: &mut Store<Cli>, address: SocketAddr, encrypted: bool) {
     enable(store);
-    servers(store).transport = Transport::Capture(address);
+    servers(store).transport = Transport::Capture(address, encrypted);
 }
 
 fn servers(store: &mut Store<Cli>) -> &mut Servers {
@@ -84,12 +230,16 @@ fn servers(store: &mut Store<Cli>) -> &mut Servers {
         .unwrap()
 }
 pub(crate) fn active(store: &mut Store<Cli>) -> bool {
-    store
-        .data_mut()
-        .offscript_mut()
+    in_event_loop(store.data_mut())
+}
+
+/// A guest checkpoint must yield to socket I/O instead of parking this
+/// thread until a future timer (for example a WebSocket close timeout).
+pub(crate) fn in_event_loop<T: Host>(host: &mut T) -> bool {
+    host.offscript_mut()
         .node_state_opt_mut()
         .and_then(|s| s.io.listeners.as_ref())
-        .is_some_and(|s| !s.listening.is_empty())
+        .is_some_and(|s| !s.listening.is_empty() || !s.pending.is_empty())
 }
 
 #[derive(serde::Deserialize)]
@@ -97,6 +247,8 @@ struct Listen {
     host: String,
     port: u16,
     encrypted: bool,
+    cert: Option<String>,
+    key: Option<String>,
 }
 
 pub(super) fn listen<T: Host>(
@@ -119,13 +271,14 @@ pub(super) fn listen<T: Host>(
         store_error(caller, "EMFILE", "Too many HTTP listeners");
         return Ok(-1.0);
     }
-    if opts.encrypted {
-        store_error(caller, "ENOTSUP", "TLS listeners are not supported");
-        return Ok(-1.0);
-    }
+    let mut tls = None;
     let (socket, address) = match servers.transport {
         #[cfg(not(offscript_compact))]
-        Transport::Capture(address) => {
+        Transport::Capture(address, encrypted) => {
+            wasmtime::ensure!(
+                !opts.encrypted || encrypted,
+                "offscript serve requires --tls-cert and --tls-key for HTTPS"
+            );
             servers.transport = Transport::Captured;
             (None, address)
         }
@@ -134,6 +287,23 @@ pub(super) fn listen<T: Host>(
             wasmtime::bail!("offscript serve supports only one Node HTTP listener per worker")
         }
         Transport::Bind => {
+            if opts.encrypted {
+                let (Some(cert), Some(key)) = (opts.cert, opts.key) else {
+                    store_error(
+                        caller,
+                        "EINVAL",
+                        "HTTPS requires a PEM certificate and private key",
+                    );
+                    return Ok(-1.0);
+                };
+                tls = match ServerTls::from_pem(cert.as_bytes(), key.as_bytes()) {
+                    Ok(config) => Some(config),
+                    Err(err) => {
+                        store_error(caller, "EINVAL", &err.to_string());
+                        return Ok(-1.0);
+                    }
+                };
+            }
             let socket = match std::net::TcpListener::bind((opts.host.as_str(), opts.port)) {
                 Ok(socket) => socket,
                 Err(err) => {
@@ -164,6 +334,7 @@ pub(super) fn listen<T: Host>(
         id.raw(),
         Listener {
             address,
+            tls,
             socket,
             active: None,
             referenced: true,
@@ -181,6 +352,30 @@ pub(super) fn control<T: Host>(
     off: i32,
     len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    if (40..=44).contains(&op) {
+        return upgrade::control(caller, op, meta, data, off, len);
+    }
+    if op == 36 {
+        let rid: u32 = serde_json::from_slice(meta)?;
+        let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+        let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+        if let Some(Pending {
+            reply: Output::Stream(stream),
+            ..
+        }) = io.listeners.as_mut().and_then(|s| s.pending.get_mut(&rid))
+        {
+            if !stream.credit {
+                return fail_i31(caller, "EAGAIN", "Wait for HTTP drain before writing");
+            }
+            stream.credit = false;
+            // A closed receiver also closes the credit channel, waking the
+            // driver to notify JS. Never block the Store on network progress.
+            if stream.frames.try_send(Some(Bytes::from(bytes))).is_ok() {
+                return Ok(None);
+            }
+        }
+        return fail_i31(caller, "EPIPE", "HTTP response closed");
+    }
     let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
     let Some(servers) = io.listeners.as_mut() else {
         return fail_i31(caller, "EACCES", "Listener unavailable");
@@ -195,36 +390,68 @@ pub(super) fn control<T: Host>(
             let bytes = serde_json::to_vec(&(addr.ip(), addr.port()))?;
             return alloc_guest_bytes(caller, &bytes);
         }
-        31 => {
+        31 | 35 => {
             let (rid, status, headers): (u32, u16, Vec<(String, String)>) =
                 serde_json::from_slice(meta)?;
-            if let Some(Pending { listener, tx }) = servers.pending.remove(&rid) {
+            let Some(request) = servers.pending.get_mut(&rid) else {
+                return fail_i31(caller, "EPIPE", "HTTP response closed");
+            };
+            if !matches!(request.reply, Output::Head(_)) {
+                return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
+            }
+            let mut builder = Response::builder().status(status);
+            // After rejecting an upgrade the peer may already have sent
+            // protocol bytes. Never parse those bytes as another request.
+            if request.upgrade.is_some() {
+                builder = builder.header("connection", "close");
+            }
+            for (key, val) in headers {
+                if ![
+                    "transfer-encoding",
+                    "connection",
+                    "keep-alive",
+                    "upgrade",
+                    "content-length",
+                    "trailer",
+                ]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
+                {
+                    builder = builder.header(key, val);
+                }
+            }
+            if op == 35 && (200..600).contains(&status) && builder.headers_ref().is_some() {
+                let (stream, body) = Stream::open(request.timeout);
+                let Output::Head(tx) =
+                    std::mem::replace(&mut request.reply, Output::Stream(stream))
+                else {
+                    unreachable!()
+                };
+                request.upgrade = None;
+                if tx.send(builder.body(body)?).is_err() {
+                    return fail_i31(caller, "EPIPE", "HTTP response closed");
+                }
+            } else {
+                let Pending {
+                    listener,
+                    reply: Output::Head(tx),
+                    ..
+                } = servers.retire(rid).unwrap()
+                else {
+                    unreachable!()
+                };
                 if servers.can_release(listener) {
                     io.sockets.remove(&listener);
                 }
+                if op == 35 {
+                    return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
+                }
                 if !tx.is_closed()
                     && (200..600).contains(&status)
-                    && len >= 0
-                    && len as usize <= MAX_IO_BYTES
+                    && builder.headers_ref().is_some()
                 {
-                    let mut builder = Response::builder().status(status);
-                    for (key, val) in headers {
-                        if !matches!(
-                            key.as_str(),
-                            "transfer-encoding"
-                                | "connection"
-                                | "keep-alive"
-                                | "upgrade"
-                                | "content-length"
-                                | "trailer"
-                        ) {
-                            builder = builder.header(key, val);
-                        }
-                    }
-                    let bytes = read_guest_bytes(caller, data, off, len, MAX_IO_BYTES)?;
-                    if let Ok(response) = builder.body(Full::new(Bytes::from(bytes))) {
-                        let _ = tx.send(response);
-                    }
+                    let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+                    let _ = tx.send(builder.body(ReplyBody::full(Bytes::from(bytes)))?);
                 }
             }
         }
@@ -240,6 +467,27 @@ pub(super) fn control<T: Host>(
                 server.referenced = referenced;
             }
         }
+        34 => {
+            let rid: u32 = serde_json::from_slice(meta)?;
+            if let Some(input) = servers.pending.get_mut(&rid).and_then(|p| p.input.as_mut()) {
+                input.pull = true;
+            } else {
+                return fail_i31(caller, "EPIPE", "HTTP request closed");
+            }
+        }
+        37 | 38 => {
+            let rid: u32 = serde_json::from_slice(meta)?;
+            if let Some(request) = servers.retire(rid) {
+                if servers.can_release(request.listener) {
+                    io.sockets.remove(&request.listener);
+                }
+                if op == 37
+                    && let Output::Stream(stream) = request.reply
+                {
+                    let _ = stream.frames.try_send(None);
+                }
+            }
+        }
         _ => unreachable!(),
     }
     Ok(None)
@@ -248,23 +496,29 @@ struct Event {
     listener: TcpId,
     meta: Vec<u8>,
     body: Bytes,
+    input: Option<Box<Input>>,
+    upgrade: Option<Box<upgrade::State>>,
+    timeout: Duration,
     tx: oneshot::Sender<Reply>,
 }
 
 fn error(code: u16) -> Reply {
     Response::builder()
         .status(code)
-        .body(Full::default())
+        .body(ReplyBody::empty())
         .unwrap()
 }
 
 async fn request(
     id: TcpId,
     peer: SocketAddr,
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     tx: &mpsc::Sender<Event>,
+    timeout: Duration,
+    tls: Option<&PeerTls>,
 ) -> Reply {
-    let (parts, body) = req.into_parts();
+    let upgrade = upgrade::prepare(&mut req);
+    let (parts, mut body) = req.into_parts();
     let mut headers = Vec::with_capacity(parts.headers.len());
     for (k, v) in &parts.headers {
         let Ok(value) = v.to_str() else {
@@ -281,24 +535,59 @@ async fn request(
         return error(400);
     }
     let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-    let url = format!("http://{authority}{path}");
-    let Ok(meta) =
-        serde_json::to_vec(&(parts.method.as_str(), url, headers, peer.ip(), peer.port()))
-    else {
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let url = format!("{scheme}://{authority}{path}");
+    // Fold a ready first frame into the request event, but never wait for
+    // the peer's upload before letting JS see the headers.
+    let mut first = Bytes::new();
+    let mut more = !body.is_end_stream();
+    if more {
+        match std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut body).poll_frame(cx))).await {
+            Poll::Ready(Some(Ok(frame))) => {
+                first = frame.into_data().unwrap_or_default();
+                more = !body.is_end_stream();
+            }
+            Poll::Ready(Some(Err(_))) => return error(400),
+            Poll::Ready(None) => more = false,
+            Poll::Pending => {}
+        }
+    }
+    let tail = if first.len() > MAX_DELIVER_CHUNK {
+        first.split_off(MAX_DELIVER_CHUNK)
+    } else {
+        Bytes::new()
+    };
+    let input = (more || !tail.is_empty()).then(|| {
+        Box::new(Input {
+            body,
+            tail,
+            pull: false,
+        })
+    });
+    let Ok(meta) = serde_json::to_vec(&(
+        parts.method.as_str(),
+        url,
+        headers,
+        peer.ip(),
+        peer.port(),
+        input.is_some(),
+        upgrade.is_some(),
+        tls,
+    )) else {
         return error(400);
     };
     if meta.len() > MAX_META_BYTES {
         return error(431);
     }
-    let Ok(bytes) = Limited::new(body, MAX_BODY).collect().await else {
-        return error(413);
-    };
     let (reply, rx) = oneshot::channel();
     if tx
         .try_send(Event {
             listener: id,
             meta,
-            body: bytes.to_bytes(),
+            body: first,
+            input,
+            upgrade,
+            timeout,
             tx: reply,
         })
         .is_err()
@@ -309,19 +598,23 @@ async fn request(
 }
 
 async fn connection(
-    socket: TcpStream,
+    socket: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     peer: SocketAddr,
     id: TcpId,
     tx: mpsc::Sender<Event>,
     mut closed: watch::Receiver<()>,
+    tls: Option<Arc<PeerTls>>,
 ) {
-    let _ = socket.set_nodelay(true);
     let serve = service_fn(move |req| {
         let tx = tx.clone();
+        let tls = tls.clone();
         async move {
-            let reply = tokio::time::timeout(TIMEOUT, request(id, peer, req, &tx))
-                .await
-                .unwrap_or_else(|_| error(504));
+            let reply = tokio::time::timeout(
+                TIMEOUT,
+                request(id, peer, req, &tx, TIMEOUT, tls.as_deref()),
+            )
+            .await
+            .unwrap_or_else(|_| error(504));
             Ok::<_, Infallible>(reply)
         }
     });
@@ -330,7 +623,9 @@ async fn connection(
         .timer(TokioTimer::new())
         .header_read_timeout(TIMEOUT)
         .max_buf_size(MAX_META_BYTES);
-    let conn = builder.serve_connection(TokioIo::new(socket), serve);
+    let conn = builder
+        .serve_connection(TokioIo::new(socket), serve)
+        .with_upgrades();
     tokio::pin!(conn);
     tokio::select! {
         _ = &mut conn => {},
@@ -341,7 +636,13 @@ async fn connection(
     }
 }
 
-type Accepted = (TcpStream, SocketAddr, TcpId, watch::Receiver<()>);
+type Accepted = (
+    TcpStream,
+    SocketAddr,
+    TcpId,
+    watch::Receiver<()>,
+    Option<ServerTls>,
+);
 async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Accepted> {
     std::future::poll_fn(|cx| {
         for (&id, listener) in &mut *listening {
@@ -356,6 +657,7 @@ async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Acce
                     peer,
                     TcpId(id),
                     listener.shutdown.subscribe(),
+                    listener.tls.clone(),
                 )));
             }
         }
@@ -364,17 +666,80 @@ async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Acce
     .await
 }
 
-// A disconnect or timeout drops the receiver even if the handler never
-// responds. Register for wakeups on the existing, bounded set of replies so
-// an idle keep-alive connection needs no further traffic to trigger cleanup.
-async fn canceled(pending: &mut BTreeMap<u32, Pending>) -> (u32, TcpId) {
-    std::future::poll_fn(|cx| {
-        for (&rid, request) in &mut *pending {
-            if request.tx.poll_closed(cx).is_ready() {
-                return std::task::Poll::Ready((rid, request.listener));
+enum Progress {
+    // None avoids allocating a guest ArrayBuffer + Uint8Array for each ACK.
+    Notify(&'static [u8], Option<Bytes>),
+    Upgrade(upgrade::Event),
+    Canceled,
+}
+impl Pending {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Progress> {
+        match &mut self.reply {
+            Output::Head(tx) => {
+                if tx.poll_closed(cx).is_ready() {
+                    return Poll::Ready(Progress::Canceled);
+                }
+            }
+            Output::Stream(stream) => {
+                // A dropped Hyper body closes the credit channel even when
+                // no writes are outstanding and the user paused the upload.
+                match stream.ready.poll_recv(cx) {
+                    Poll::Ready(None) => return Poll::Ready(Progress::Canceled),
+                    Poll::Ready(Some(())) => {
+                        stream.credit = true;
+                        stream.idle.as_mut().reset(Instant::now() + self.timeout);
+                        return Poll::Ready(Progress::Notify(br#""drain""#, None));
+                    }
+                    Poll::Pending => {}
+                }
+                if stream.idle.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Progress::Canceled);
+                }
+            }
+            Output::Upgraded => {
+                return upgrade::poll(cx, self.upgrade.as_deref_mut().unwrap())
+                    .map(Progress::Upgrade);
             }
         }
-        std::task::Poll::Pending
+        let Some(input) = self.input.as_mut().filter(|input| input.pull) else {
+            return Poll::Pending;
+        };
+        if input.tail.is_empty() {
+            match std::task::ready!(Pin::new(&mut input.body).poll_frame(cx)) {
+                Some(Ok(frame)) if frame.is_data() => input.tail = frame.into_data().unwrap(),
+                Some(Err(_)) => return Poll::Ready(Progress::Canceled),
+                // HTTP trailers are terminal for the byte stream.
+                _ => {
+                    self.input = None;
+                    return Poll::Ready(Progress::Notify(br#""end""#, None));
+                }
+            }
+        }
+        if let Output::Stream(stream) = &mut self.reply {
+            stream.idle.as_mut().reset(Instant::now() + self.timeout);
+        }
+        input.pull = false;
+        let bytes = input.tail.split_to(input.tail.len().min(MAX_DELIVER_CHUNK));
+        Poll::Ready(Progress::Notify(br#""data""#, Some(bytes)))
+    }
+}
+
+// Register for wakeups directly on the existing pending exchanges. A cursor
+// keeps a continuously ready request or upgraded socket from starving peers.
+async fn progress(pending: &mut BTreeMap<u32, Pending>, after: u32) -> (u32, TcpId, Progress) {
+    use std::ops::Bound::{Excluded, Unbounded};
+    std::future::poll_fn(|cx| {
+        for range in [
+            (Excluded(after), Unbounded),
+            (Unbounded, std::ops::Bound::Included(after)),
+        ] {
+            for (&rid, request) in pending.range_mut(range) {
+                if let Poll::Ready(event) = request.poll(cx) {
+                    return Poll::Ready((rid, request.listener, event));
+                }
+            }
+        }
+        Poll::Pending
     })
     .await
 }
@@ -390,8 +755,14 @@ pub(crate) struct Client {
 
 #[cfg(not(offscript_compact))]
 impl Client {
-    pub(crate) async fn request(&self, peer: SocketAddr, req: Request<Incoming>) -> Reply {
-        request(self.listener, peer, req, &self.tx).await
+    pub(crate) async fn request(
+        &self,
+        peer: SocketAddr,
+        req: Request<Incoming>,
+        timeout: Duration,
+        tls: Option<&PeerTls>,
+    ) -> Reply {
+        request(self.listener, peer, req, &self.tx, timeout, tls).await
     }
 }
 
@@ -399,6 +770,7 @@ pub(crate) struct Driver {
     drain: TypedFunc<(), ()>,
     rx: mpsc::Receiver<Event>,
     rid: u32,
+    cursor: u32,
     // Only `run --node` accepts connections directly.
     accept_tx: Option<mpsc::Sender<Event>>,
     connections: JoinSet<()>,
@@ -433,6 +805,7 @@ pub(crate) fn captured(
             drain,
             rx,
             rid: 0,
+            cursor: 0,
             accept_tx: None,
             connections: JoinSet::new(),
             max_requests,
@@ -451,6 +824,7 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
         drain,
         rx,
         rid: 0,
+        cursor: 0,
         accept_tx: Some(tx),
         connections: JoinSet::new(),
         max_requests: MAX_CONNECTIONS,
@@ -469,6 +843,7 @@ impl Driver {
             drain,
             rx,
             rid,
+            cursor,
             accept_tx,
             connections,
             max_requests,
@@ -504,6 +879,12 @@ impl Driver {
                 }
             }
 
+            // Re-arm after every guest turn, since the timer may have been
+            // canceled or replaced. No per-timer Tokio tasks or idle polling.
+            #[cfg(not(offscript_compact))]
+            let deadline = store.data().shared.next_wait_deadline();
+            #[cfg(offscript_compact)]
+            let deadline = store.data().timers.next_deadline();
             let state = servers(store);
             // In serve mode the native listener keeps the worker alive, so
             // unref() alone cannot cause a worker to vanish.
@@ -523,23 +904,59 @@ impl Driver {
                 return Ok(());
             }
             tokio::select! {
-                (ticket, listener) = canceled(&mut state.pending), if !state.pending.is_empty() => {
+                _ = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => {
+                    begin_turn(store);
+                    drain.call(&mut *store, ())?;
+                }
+                (ticket, listener, event) = progress(&mut state.pending, *cursor), if !state.pending.is_empty() => {
+                    *cursor = ticket;
+                    let (code, meta, body, finish) = match event {
+                        Progress::Notify(meta, bytes) => (ticket as i32, Some(meta), bytes, false),
+                        Progress::Upgrade(ev) => (ticket as i32, Some(ev.meta), (!ev.body.is_empty()).then_some(ev.body), ev.retire),
+                        Progress::Canceled => (-(ticket as i32), None, None, true),
+                    };
                     // Remove before re-entering the guest. A late response
                     // cannot settle the canceled request a second time.
-                    state.pending.remove(&ticket);
-                    let retire = state.can_release(listener);
+                    if finish { state.retire(ticket); }
+                    let retire = finish && state.can_release(listener);
                     begin_turn(store);
-                    if deliver_event(&mut *store, listener, -(ticket as i32), None, None, retire)? {
+                    if deliver_event(&mut *store, listener, code, meta, body.as_deref(), retire)? {
                         drain.call(&mut *store, ())?;
+                    } else {
+                        servers(store).retire(ticket);
                     }
                 }
                 accepted = accept(&mut state.listening), if accept_tx.is_some() && connections.len() < MAX_CONNECTIONS => {
-                    let (socket, peer, id, closed) = accepted?;
-                    connections.spawn(connection(socket, peer, id, accept_tx.as_ref().unwrap().clone(), closed));
+                    let (socket, peer, id, mut closed, tls) = accepted?;
+                    let _ = socket.set_nodelay(true);
+                    let tx = accept_tx.as_ref().unwrap().clone();
+                    if let Some(tls) = tls {
+                        connections.spawn(async move {
+                            let socket = tokio::select! {
+                                result = tls.accept(socket) => match result {
+                                    Ok(stream) => stream,
+                                    Err(_) => return,
+                                },
+                                _ = closed.changed() => return,
+                            };
+                            let session = PeerTls::negotiated(&socket);
+                            connection(socket, peer, id, tx, closed, Some(session)).await
+                        });
+                    } else {
+                        connections.spawn(connection(socket, peer, id, tx, closed, None));
+                    }
                 }
-                event = rx.recv(), if state.pending.len() < *max_requests => {
+                event = rx.recv() => {
                     let Some(event) = event else { return Ok(()); };
                     if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
+                        continue;
+                    }
+                    // A captured socket keeps its own admission permit after
+                    // 101. Direct listeners have no such permit, so count the
+                    // upgraded socket against their own limit until it closes.
+                    let exempt = if accept_tx.is_none() { state.upgraded } else { 0 };
+                    if state.pending.len() - exempt >= *max_requests {
+                        let _ = event.tx.send(error(503));
                         continue;
                     }
                     // Install any code completed while idle before starting
@@ -554,14 +971,18 @@ impl Driver {
                     }
                     servers(store).pending.insert(*rid, Pending {
                         listener: event.listener,
-                        tx: event.tx,
+                        reply: Output::Head(event.tx),
+                        input: event.input,
+                        upgrade: event.upgrade,
+                        timeout: event.timeout,
                     });
+                    let first = (!event.body.is_empty()).then_some(event.body.as_ref());
                     if deliver_event(&mut *store, event.listener, *rid as i32,
-                        Some(&event.meta), Some(&event.body), false)?
+                        Some(&event.meta), first, false)?
                     {
                         drain.call(&mut *store, ())?;
                     } else {
-                        servers(store).pending.remove(rid);
+                        servers(store).retire(*rid);
                     }
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}

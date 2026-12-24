@@ -1145,6 +1145,10 @@ impl Bundle {
             print!("{}", http_help(&self.metadata.program_name, heap));
             return Ok(());
         };
+        let tls = crate::http::ServerTls::from_options(
+            options.tls_cert.as_deref(), options.tls_key.as_deref(),
+        )?;
+        let scheme = if tls.is_some() { "https" } else { "http" };
         self.load_sections()?;
         crate::intl_use_system_locale();
         #[cfg(not(offscript_compact))]
@@ -1164,6 +1168,7 @@ impl Bundle {
         let workers = options.workers;
         let config = crate::http::ServerConfig {
             listen: options.listen,
+            tls,
             workers,
             max_requests: options.max_requests,
             timeout: std::time::Duration::from_millis(options.timeout_ms),
@@ -1182,7 +1187,7 @@ impl Bundle {
             .build()?
             .block_on(async {
                 let server = crate::http::start(config).await?;
-                eprintln!("Listening on http://{} ({workers} worker(s))", server.address);
+                eprintln!("Listening on {scheme}://{} ({workers} worker(s))", server.address);
                 #[cfg(unix)]
                 {
                     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -1208,6 +1213,7 @@ fn http_help(program: &str, heap: u64) -> String {
         "{program} (an Offscript HTTP application)
 
 Usage: [--listen IP:PORT] [--workers N] [--timeout-ms N] [--max-requests N]
+       [--tls-cert FILE --tls-key FILE]
        {heap_option}[--gc-target-percent N] [--gc-idle-ms N]
        [--native-heap-idle-ms N] [--memory-details]
 
@@ -1220,6 +1226,8 @@ Initial GC heap per worker: {mib} MiB. {heap_note}
 #[cfg(feature = "http")]
 struct HttpOptions {
     listen: std::net::SocketAddr,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
     workers: usize,
     timeout_ms: u64,
     max_requests: usize,
@@ -1236,6 +1244,8 @@ impl HttpOptions {
     fn parse(args: impl Iterator<Item = String>, heap: u64) -> Result<Option<Self>> {
         let mut options = Self {
             listen: ([127, 0, 0, 1], 8000).into(),
+            tls_cert: None,
+            tls_key: None,
             workers: 1,
             timeout_ms: 30_000,
             max_requests: 256,
@@ -1251,6 +1261,8 @@ impl HttpOptions {
             match arg.as_str() {
                 "--help" | "-h" => return Ok(None),
                 "--listen" => options.listen = value()?.parse()?,
+                "--tls-cert" => options.tls_cert = Some(value()?.into()),
+                "--tls-key" => options.tls_key = Some(value()?.into()),
                 "--workers" => {
                     options.workers = value()?.parse()?;
                     ensure!(options.workers > 0, "--workers must be positive");

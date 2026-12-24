@@ -21,6 +21,8 @@ pub use session::{Session, SessionMetrics};
 
 mod reference;
 mod server;
+pub(crate) mod server_tls;
+pub use server_tls::ServerTls;
 #[cfg(not(offscript_compact))]
 #[doc(hidden)]
 pub use server::start_node;

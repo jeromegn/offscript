@@ -39,6 +39,7 @@ use tokio::{
     sync::{Notify, Semaphore, mpsc, oneshot},
     task::JoinHandle,
 };
+use tokio_util::either::Either;
 
 #[cfg(not(offscript_compact))]
 mod node;
@@ -54,6 +55,8 @@ pub enum EngineKind {
 #[derive(Clone)]
 pub struct ServerConfig {
     pub listen: SocketAddr,
+    /// TLS termination shared by all workers on this listener.
+    pub tls: Option<super::ServerTls>,
     pub workers: usize,
     pub engine: EngineKind,
     #[cfg(not(offscript_compact))]
@@ -85,6 +88,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             listen: ([127, 0, 0, 1], 0).into(),
+            tls: None,
             workers: 1,
             engine: EngineKind::Wasm,
             #[cfg(not(offscript_compact))]
@@ -371,6 +375,7 @@ async fn run_native_heap_maintenance(hub: Arc<Hub>, delay: Duration) {
 
 struct Hub {
     shards: Vec<Shard>,
+    tls: Option<super::ServerTls>,
     timers_started: AtomicU64,
     timers_fired: AtomicU64,
     native_idle_trims: AtomicU64,
@@ -394,7 +399,31 @@ impl Drop for AdmissionGuard<'_> {
         self.0.in_flight.fetch_sub(self.1, Ordering::Release);
     }
 }
+
+type Socket = Either<
+    tokio::net::TcpStream,
+    Box<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>,
+>;
+
 impl Hub {
+    async fn socket(
+        &self,
+        stream: std::net::TcpStream,
+        slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Option<super::read_window::ReadWindow<Socket>> {
+        let stream = tokio::net::TcpStream::from_std(stream).ok()?;
+        let socket = match &self.tls {
+            // Keep the TLS session and large handshake state out of the
+            // ordinary HTTP connection future.
+            Some(tls) => {
+                let stream = Box::pin(tls.accept(stream)).await.ok()?;
+                Either::Right(Box::new(stream))
+            }
+            None => Either::Left(stream),
+        };
+        Some(super::read_window::ReadWindow::new(socket, slot))
+    }
+
     fn try_admit(&self, permits: usize) -> bool {
         let mut current = self.in_flight.load(Ordering::Relaxed);
         loop {
@@ -1563,6 +1592,7 @@ async fn handle(
         })
     } else {
         let head = RequestHead {
+            encrypted: hub.tls.is_some(),
             method: parts.method.as_str(),
             uri: &parts.uri,
             headers: &parts.headers,
@@ -1591,6 +1621,7 @@ async fn run_jobs(local: Rc<Local>) {
 impl Local {
     fn run_job(self: &Rc<Self>, job: Job) {
         let head = RequestHead {
+            encrypted: self.hub.tls.is_some(),
             method: job.parts.method.as_str(),
             uri: &job.parts.uri,
             headers: &job.parts.headers,
@@ -1682,15 +1713,21 @@ async fn run_worker(
         }
         match message {
             WorkerMessage::Stop => break,
-            WorkerMessage::Connection(stream, _) => {
+            WorkerMessage::Connection(stream, slot) => {
                 let local = local.clone();
                 tokio::task::spawn_local(async move {
-                    let Ok(stream) = tokio::net::TcpStream::from_std(stream) else {
+                    let Some(stream) = local.hub.socket(stream, slot).await else {
                         return;
                     };
-                    let _ = hyper::server::conn::http1::Builder::new()
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    if local.hub.tls.is_some() {
+                        builder
+                            .timer(hyper_util::rt::TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(30));
+                    }
+                    let _ = builder
                         .serve_connection(
-                            TokioIo::new(super::read_window::ReadWindow(stream)),
+                            TokioIo::new(stream),
                             service_fn(move |request| handle(request, local.clone())),
                         )
                         .await;
@@ -1987,6 +2024,7 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
     }
     let hub = Arc::new(Hub {
         shards,
+        tls: config.tls,
         timers_started: AtomicU64::new(0),
         timers_fired: AtomicU64::new(0),
         native_idle_trims: AtomicU64::new(0),
@@ -2166,10 +2204,9 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
     }
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let task_hub = hub.clone();
-    // Bound queued and idle connections as well as admitted Node requests.
-    let sockets = is_node.then(|| Arc::new(Semaphore::new(
-        config.max_requests.clamp(256, 65_536)
-    )));
+    // Bound queued and idle connections as well as admitted requests.
+    let sockets = (is_node || hub.tls.is_some())
+        .then(|| Arc::new(Semaphore::new(config.max_requests.clamp(256, 65_536))));
     // Connections are assigned round-robin and stay on their worker, whose
     // thread parses, dispatches and writes every request they carry.
     let task = tokio::spawn(async move {

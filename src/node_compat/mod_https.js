@@ -1,6 +1,6 @@
 // node:https — node:http with HTTPS defaults. Requests go through the
 // runtime's fetch(), so TLS (certificates, ciphers, SNI) belongs to the host
-// transport; TLS options are accepted and only take part in Agent#getName.
+// transport. Server credentials are passed to the native listener on listen().
 import {
   Agent as HttpAgent, ClientRequest, Server as HttpServer,
 } from 'node:http';
@@ -76,6 +76,7 @@ class Server extends EventEmitter {
     }
     const self = Reflect.construct(HttpServer, [options, requestListener], new.target);
     self.encrypted = true;
+    Object.defineProperty(self, '_tlsOptions', { value: options || {}, configurable: true });
     return self;
   }
 
