@@ -76,7 +76,8 @@ fn function_at_body(module: &WatModule) -> Option<Vec<W>> {
     let expected = ["scope", "func", "this", "home_object", "properties", "own_prototype", "builtin", "strict", "source"];
     if fields.iter().map(|field| field.name.as_deref()).ne(expected.map(Some)) { return None; }
     Some(vec![W::Identifier(crate::allocator::flat_body(
-        "local.get $strict i32.const 512 i32.and i32.const 19 i32.shl i32.const 32 i32.or local.set $builtin
+        "local.get $strict i32.const 512 i32.and i32.const 19 i32.shl i32.const 32 i32.or
+         local.get $strict i32.const 4 i32.shr_u i32.const 268435392 i32.and i32.or local.set $builtin
          local.get $strict i32.const 255 i32.and i32.const 16 i32.or local.set $strict
          global.get $fs_realm_count
          if

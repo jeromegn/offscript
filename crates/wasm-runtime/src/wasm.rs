@@ -36783,11 +36783,14 @@ pub fn generate_module() -> WatModule {
             } else {
                 function.strict = flags | 16;
             }
-            if (strict & 512) != 0 {
-                function.builtin = function.builtin | 32 | (1 << 28);
-            } else {
-                function.builtin = function.builtin | 32;
-            }
+            // The descriptor holds the arity, so bits 6..27 are free: they
+            // take the captured-binding proof in bits 10..31 of the constant
+            // (call_protocol::BINDING_BITS). An arity packed there before the
+            // function had a descriptor must not be read as a proof.
+            // -268435393 is every bit but 6..27, and 268435392 those bits.
+            let bits: i32 = (function.builtin & -268435393) | 32 | ((strict >> 4) & 268435392);
+            if (strict & 512) != 0 { bits = bits | (1 << 28); }
+            function.builtin = bits;
             function.source = site;
             return function;
         }
@@ -36801,7 +36804,9 @@ pub fn generate_module() -> WatModule {
         // bit 5 clear to disambiguate the encoding.
         fn fs_function_with_length(function: Function, length: i32) -> Function {
             if length <= 4194303 {
-                function.builtin = function.builtin | 32 | (length << 6);
+                // A function that gives up its descriptor (Intl's built-ins)
+                // may hold a captured-binding proof in the arity's bits.
+                function.builtin = (function.builtin & -268435393) | 32 | (length << 6);
             } else {
                 let properties: PropertyMap = create_propertymap();
                 fs_materialize_propertymap(properties);
@@ -43708,7 +43713,35 @@ pub fn generate_module() -> WatModule {
         // Call a getter with `receiver`. The intrinsic typed-array length and
         // Map and Set size getters have no effects on a receiver of their
         // own kind: their result is read without the call.
+        // Nor has a getter that only returns a captured binding, such as a
+        // bundler's `() => exported` (call_protocol::captured_binding proves
+        // it from the compiled body): bits 7..12 of `builtin` hold how many
+        // environments out from the closure's scope the binding is, and bits
+        // 13..26 its slot. The binding is live, so it is read each time, from
+        // the entries its environment has now. The call remains for a
+        // binding in its TDZ, which throws, and for an exhausted call budget.
+        // The receiver, realm and strictness cannot matter to such a body.
         fn fs_call_getter(getter: Function, receiver: anyref) -> anyref {
+            let binding: i32 = getter.builtin;
+            if (binding & 96) == 96 {
+                // Without a source descriptor these bits are an arity.
+                if (getter.strict & 16) != 0 {
+                    if fs_call_budget > 0 {
+                        let environment: Scope = getter.scope;
+                        let depth: i32 = (binding >> 7) & 63;
+                        while depth != 0 {
+                            environment = environment.parent as Scope;
+                            depth = depth - 1;
+                        }
+                        let bindings: EntriesArray = environment.entries;
+                        let bound: anyref = bindings[((binding >> 12) & 32766) + 1];
+                        if ref_test!(bound, null) { return bound; }
+                        if !ref_test!(bound, i31ref) { return bound; }
+                        // The private uninitialized marker, as fs_lexical_read.
+                        if !((bound as i31ref) == (4 as i31ref)) { return bound; }
+                    }
+                }
+            }
             if ref_test!(receiver, Symbol) && !ref_test!(fs_symbol_description_getter, null) {
                 if getter == (fs_symbol_description_getter as Function) { return (receiver as Symbol).description; }
             }

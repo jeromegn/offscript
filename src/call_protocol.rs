@@ -61,6 +61,19 @@ pub(crate) const AGNOSTIC: i32 = 64;
 /// throws `RangeError` at the configured depth.
 pub(crate) const LEAF: i32 = 512;
 pub(crate) const LEAF_BUILTIN: i32 = 1 << 28;
+/// With `PLAIN`, marks a function that only returns a captured binding
+/// (`captured_binding`): `fs_call_getter` reads the binding itself instead of
+/// calling. Bits 11..16 of the creation constant hold the environments
+/// between the closure's scope and the binding's, bits 17..30 its slot (bit
+/// 31 stays clear). `fs_function_with_site` moves them to bits 6..27 of
+/// `Function.builtin`, where only a function without a source descriptor
+/// keeps its arity; every other creation function drops them.
+const BINDING: i32 = 1 << 10;
+const BINDING_DEPTHS: usize = 1 << 6;
+const BINDING_SLOTS: usize = 1 << 14;
+/// Every creation-constant bit of the proof, and where the closure has them.
+pub(crate) const BINDING_BITS: i32 = !1023;
+pub(crate) const BINDING_BUILTIN: i32 = 0x0fff_ffc0;
 
 pub(crate) fn leaf_budget_elision() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -762,6 +775,109 @@ fn executed(graph: &Graph, name: &str) -> Option<String> {
     }
 }
 
+/// The `BINDING` bits of a function whose whole effect is to return one
+/// binding of an enclosing environment (`() => exported`), else 0. The body
+/// is followed instruction by instruction, whatever locals earlier passes
+/// chose, and anything unknown ends the proof. The only effect allowed is the
+/// uninitialized-marker check of the returned value itself, which
+/// `fs_call_getter` repeats before it skips the call. A binding reached by
+/// name (direct eval, `with`, globals) is a runtime call here: no proof.
+fn captured_binding(function: &tarnik_ast::WatFunction) -> i32 {
+    use tarnik_ast::WasmType as T;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Value {
+        /// The environment this many parents above the closure's scope.
+        Scope(usize),
+        /// Its nullable parent, before the cast.
+        Parent(usize),
+        Entries(usize),
+        Binding(usize, usize),
+        Int(i32),
+    }
+    /// `environments::check` after its `ref.test`: throw if the local holds
+    /// the marker (i31 4). Returns the local.
+    fn marker_check(then: &[W]) -> Option<&Name> {
+        let [W::LocalGet(value), W::RefCast(cast), W::I31GetU, W::I32Const(4), W::I32Eq, W::If { then, r#else: None }] = then else {
+            return None;
+        };
+        let throws = matches!(then.borrow().as_slice(), [W::LocalGet(checked), name, W::Call(read), W::Drop]
+            if checked == value && address(name) && read == "$fs_lexical_read");
+        (*cast == T::r#ref("i31") && throws).then_some(value)
+    }
+    fn follow(function: &tarnik_ast::WatFunction) -> Option<(usize, usize)> {
+        if function.results.as_slice() != [T::Anyref] {
+            return None;
+        }
+        let scope = function.params.first()?.0.as_ref()?;
+        let body = function.body.borrow();
+        // Bound the proof's local history and skip allocating it for ordinary
+        // functions. Only a direct load from the environment can qualify.
+        if body.len() > 256 || !body.iter().any(|op| matches!(op, W::ArrayGet(ty) if ty == "$EntriesArray")) {
+            return None;
+        }
+        let mut locals: Vec<(&Name, Value)> = vec![(scope, Value::Scope(0))];
+        let mut stack = Vec::new();
+        let mut checks = Vec::new();
+        let mut at = 0;
+        while let Some(instruction) = body.get(at) {
+            at += 1;
+            match instruction {
+                W::Nop => {}
+                // An empty marker, which late_cleanup removes.
+                W::Call(name) if name == "$arguments_declared" => {}
+                W::LocalGet(name) => stack.push(locals.iter().rev().find(|(local, _)| *local == name)?.1),
+                // The latest assignment is found first.
+                W::LocalSet(name) => locals.push((name, stack.pop()?)),
+                W::LocalTee(name) => locals.push((name, *stack.last()?)),
+                W::I32Const(value) => stack.push(Value::Int(*value)),
+                W::Drop => { stack.pop()?; }
+                W::StructGet(ty, field) if ty == "$Scope" => {
+                    let Value::Scope(depth) = stack.pop()? else { return None; };
+                    stack.push(match field.as_str() {
+                        "$parent" => Value::Parent(depth + 1),
+                        "$entries" => Value::Entries(depth),
+                        _ => return None,
+                    });
+                }
+                W::RefCast(ty) if *ty == T::r#ref("$Scope") => {
+                    let (Value::Parent(depth) | Value::Scope(depth)) = stack.pop()? else { return None; };
+                    stack.push(Value::Scope(depth));
+                }
+                W::ArrayGet(ty) if ty == "$EntriesArray" => {
+                    let (Value::Int(index), Value::Entries(depth)) = (stack.pop()?, stack.pop()?) else { return None; };
+                    // Even entries are the bindings' metadata.
+                    let index = usize::try_from(index).ok().filter(|index| index % 2 == 1)?;
+                    stack.push(Value::Binding(depth, index / 2));
+                }
+                W::RefTest(ty) if *ty == T::r#ref("i31") => {
+                    let tested = stack.pop()?;
+                    let W::If { then, r#else: None } = body.get(at)? else { return None; };
+                    at += 1;
+                    let then = then.borrow();
+                    let checked = marker_check(&then)?;
+                    let value = locals.iter().rev().find(|(local, _)| *local == checked)?.1;
+                    if value != tested {
+                        return None;
+                    }
+                    checks.push(value);
+                }
+                W::Return => break,
+                _ => return None,
+            }
+        }
+        // No instruction accepted above writes a binding, so every read of a
+        // slot is the same value. Another binding's check could still throw.
+        let result = stack.pop()?;
+        let Value::Binding(depth, slot) = result else { return None; };
+        checks.iter().all(|checked| *checked == result).then_some((depth, slot))
+    }
+    match follow(function) {
+        Some((depth, slot)) if depth < BINDING_DEPTHS && slot < BINDING_SLOTS =>
+            BINDING | (depth as i32) << 11 | (slot as i32) << 17,
+        _ => 0,
+    }
+}
+
 /// Mark the creation sites of functions that cannot observe the protocol.
 /// Runs after `function_tables` (creation sites hold code indices) and
 /// `call_arguments`. For a unit, `base` is the code table's runtime length,
@@ -965,6 +1081,7 @@ fn mark_inner(
             leaf_codes.insert(*code);
         }
         let mut bits = if reads_strictness || amortize_context { PLAIN } else { PLAIN | AGNOSTIC };
+        bits |= module.get_function(&body).map_or(0, captured_binding);
         // A body without the budget is small enough for Cranelift to inline
         // into its callers, which removes its frame from `Error.stack` and
         // moves the caller's position. Only a leaf that can neither throw nor
@@ -4204,6 +4321,56 @@ fn children(w: &W, mut f: impl FnMut(&tarnik_ast::InstructionsListWrapped)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_binding_proofs_accept_only_a_returned_entry() {
+        use tarnik_ast::{WasmType as T, WatFunction};
+        let scope = || vec![W::local_get("$parentScope"), W::local_set("$scope")];
+        let entries = |depth: usize| {
+            let mut code = vec![W::local_get("$parentScope")];
+            for _ in 0..depth { code.extend([W::struct_get("$Scope", "$parent"), W::ref_cast(T::r#ref("$Scope"))]); }
+            code.extend([W::struct_get("$Scope", "$entries"), W::local_set("$entries")]);
+            code
+        };
+        let read = |index: i32| vec![W::local_get("$entries"), W::i32_const(index), W::ArrayGet("$EntriesArray".into())];
+        let bits = |parts: Vec<Vec<W>>| {
+            let mut function = WatFunction::new("getter");
+            function.add_param("$parentScope", &T::r#ref("$Scope"));
+            function.add_param("$this", &T::Anyref);
+            function.add_result(T::Anyref);
+            function.set_body(parts.concat());
+            captured_binding(&function)
+        };
+        let proof = |depth: i32, slot: i32| BINDING | depth << 11 | slot << 17;
+        let check = || crate::environments::check(&W::i32_const(88));
+        let tail = || vec![W::Return, W::ref_null_any(), W::Return];
+        assert_eq!(bits(vec![scope(), entries(0), read(9), tail()]), proof(0, 4));
+        let declared = || vec![W::call("$arguments_declared")];
+        assert_eq!(bits(vec![scope(), entries(3), declared(), read(1), check(), tail()]), proof(3, 0));
+        assert_eq!(bits(vec![entries(63), read(32767), tail()]), proof(63, 16383));
+        assert!(proof(63, 16383) > 0, "the creation constant stays nonnegative");
+        // The runtime decodes the bits moved to Function.builtin.
+        let builtin = (proof(5, 300) >> 4) & BINDING_BUILTIN;
+        assert_eq!((builtin & 64, (builtin >> 7) & 63, ((builtin >> 12) & 32766) + 1), (64, 5, 601));
+        assert_eq!(BINDING_BUILTIN, 268435392);
+        assert_eq!(!BINDING_BUILTIN, -268435393);
+        for (label, parts) in [
+            ("too deep", vec![entries(64), read(1), tail()]),
+            ("slot too large", vec![entries(0), read(32769), tail()]),
+            ("metadata", vec![entries(0), read(2), tail()]),
+            ("no value", vec![entries(0), vec![W::ref_null_any(), W::Return]]),
+            ("receiver", vec![vec![W::local_get("$this"), W::Return]]),
+            ("property", vec![entries(0), read(1), vec![W::i32_const(8), W::call("$get_property_value")], tail()]),
+            ("write", vec![entries(0), vec![W::local_get("$entries")], vec![W::i32_const(1), W::ref_null_any(), W::ArraySet("$EntriesArray".into())], read(1), tail()]),
+            ("async", vec![entries(0), vec![W::call("$async_function_start")], read(1), tail()]),
+            ("effect", vec![vec![W::call("$anything")], entries(0), read(1), tail()]),
+            ("raw text", vec![vec![W::Identifier("nop".into())], entries(0), read(1), tail()]),
+            // Another binding's check could throw where the read would not.
+            ("another binding's check", vec![entries(0), read(3), check(), vec![W::Drop], read(1), tail()]),
+        ] {
+            assert_eq!(bits(parts), 0, "{label}");
+        }
+    }
 
     #[test]
     fn constructor_adapters_share_one_function_type() {

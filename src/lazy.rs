@@ -1504,7 +1504,7 @@ const SCALAR_ENTRY: i32 = 128;
 pub(crate) fn compact_body_installs(module: &mut WatModule, expected: usize, feedback: bool, table_base: usize) -> Result<()> {
     // Preserve the native-only installer exactly. Tier-up direct guards can
     // use the existing strictness-agnostic proof as well as PLAIN.
-    let marks = crate::call_protocol::PLAIN | crate::call_protocol::LEAF | if feedback { crate::call_protocol::AGNOSTIC } else { 0 };
+    let marks = crate::call_protocol::PLAIN | crate::call_protocol::LEAF | crate::call_protocol::BINDING_BITS | if feedback { crate::call_protocol::AGNOSTIC } else { 0 };
     // Packed-record metadata only: never copied to a Function's flags.
     let scalar_codes: std::collections::BTreeSet<usize> = if feedback { module.function_tables.get(tarnik_ast::NameText::new("$fs_scalar_code_table"))
         .into_iter().flat_map(|table| table.functions.iter().enumerate())
@@ -1686,7 +1686,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  local.get $code i64.extend_i32_u
                  local.get $plain i32.const {plain} i32.and i64.extend_i32_u i64.const 32 i64.shl i64.or
                  i64.const 1 i64.add array.set $fs_LazyBodies",
-                plain = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | crate::call_protocol::LEAF | SCALAR_ENTRY,
+                plain = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | crate::call_protocol::LEAF | crate::call_protocol::BINDING_BITS | SCALAR_ENTRY,
             ),
         );
         crate::ecmascript::raw(module,"fs_lazy_clear_range",&[("$base",T::I32),("$count",T::I32)],None,
@@ -1733,6 +1733,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         // Creation sequences must remain ordinary until call_protocol::mark
         // classifies each body. Preserve their three-argument ABI through
         // earlier typed passes; the final lowering calls install_code directly.
+        // Drop the realm tag: the record's bits from 8 up are marks.
         crate::ecmascript::raw(
             module,
             "fs_lazy_install",
@@ -1742,6 +1743,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             "local.get $id
              local.get $body ref.cast (ref $Function) struct.get $Function $func
              local.get $body ref.cast (ref $Function) struct.get $Function $strict
+             i32.const 255 i32.and
              local.get $count call $fs_lazy_install_code",
         );
     } else {
@@ -1914,12 +1916,22 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                      i32.const {leaf_builtin} i32.or
                      struct.set $Function $builtin
                    end
+                   local.get $closure struct.get $Function $strict i32.const 16 i32.and
+                   if
+                     local.get $closure
+                     local.get $closure struct.get $Function $builtin
+                     i32.const {arity} i32.and
+                     {body_flags} i32.const 4 i32.shr_u i32.const {binding} i32.and i32.or
+                     struct.set $Function $builtin
+                   end
                  end
                end
              end",
             plain = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC,
             leaf = crate::call_protocol::LEAF,
             leaf_builtin = crate::call_protocol::LEAF_BUILTIN,
+            arity = !crate::call_protocol::BINDING_BUILTIN,
+            binding = crate::call_protocol::BINDING_BUILTIN,
         )
     } else {
         String::new()
@@ -2061,7 +2073,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                    local.get $closure local.get $body i32.wrap_i64 struct.set $Function $func
                    local.get $strict local.get $body i64.const 32 i64.shr_u i32.wrap_i64
                    i32.const {plain} i32.and i32.or local.set $strict
-                 end", plain = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | crate::call_protocol::LEAF)),
+                 end", plain = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | crate::call_protocol::LEAF | crate::call_protocol::BINDING_BITS)),
             W::local_get("$closure"), W::local_get("$strict"), W::local_get("$site"), W::return_call("$fs_function_with_site")]);
         module.add_function(factory);
     } else {
@@ -2809,7 +2821,8 @@ mod tests {
     #[test]
     fn compact_lazy_installs_mark_only_published_scalar_entries() {
         use tarnik_ast::{StaticFunctionTable, WatFunction, WatInstruction as W, WatModule};
-        let marks = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | crate::call_protocol::LEAF;
+        let binding = crate::call_protocol::BINDING_BITS;
+        let marks = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | crate::call_protocol::LEAF | binding;
         for feedback in [false, true] {
             let mut module = WatModule::new();
             module.function_tables.insert("$fs_scalar_code_table".into(), StaticFunctionTable {
@@ -2835,7 +2848,7 @@ mod tests {
             assert_eq!(body.len(), codes.len() * 5);
             for (id, install) in body.chunks_exact(5).enumerate() {
                 let flags = if feedback { marks | if id < 2 { super::SCALAR_ENTRY } else { 0 } }
-                    else { crate::call_protocol::PLAIN | crate::call_protocol::LEAF };
+                    else { crate::call_protocol::PLAIN | crate::call_protocol::LEAF | binding };
                 assert_eq!(install, &[W::i32_const(id as i32), codes[id].clone(), W::i32_const(flags),
                     W::i32_const(codes.len() as i32), W::call("$fs_lazy_install_code")],
                     "feedback={feedback}, id={id}: incoming Function flags cannot claim a scalar entry");
@@ -2873,7 +2886,7 @@ mod tests {
         let marks = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | crate::call_protocol::LEAF;
         // This low-level installer accepts packed-record flags, not Function.strict:
         // -1 deliberately supplies every supported bit, including scalar availability.
-        assert_eq!(body.call(&mut store, count - 1).unwrap(), (i64::from(marks | super::SCALAR_ENTRY) << 32) | 17);
+        assert_eq!(body.call(&mut store, count - 1).unwrap(), (i64::from(marks | crate::call_protocol::BINDING_BITS | super::SCALAR_ENTRY) << 32) | 17);
         assert_eq!(scalar.call(&mut store, count - 1).unwrap(), 17);
         for flags in [0, crate::call_protocol::PLAIN, crate::call_protocol::AGNOSTIC, marks] {
             for entry in [0, super::SCALAR_ENTRY] {
@@ -2926,7 +2939,11 @@ mod tests {
             let closure = factory.call(&mut *store, (scope, strict, site)).unwrap();
             assert_eq!(store.gc_heap_allocated_bytes() - before, 48, "only the ordinary Function allocation");
             let closure = closure.as_struct(&*store).unwrap().unwrap();
-            assert_eq!(closure.field(&mut *store, 6).unwrap().unwrap_i32() & !crate::call_protocol::LEAF_BUILTIN, 32);
+            let builtin = closure.field(&mut *store, 6).unwrap().unwrap_i32();
+            assert_eq!(builtin & !(crate::call_protocol::LEAF_BUILTIN | crate::call_protocol::BINDING_BUILTIN), 32);
+            let binding = builtin & crate::call_protocol::BINDING_BUILTIN;
+            // The one record installed with every bit is the only proof.
+            assert!(binding == 0 || binding == crate::call_protocol::BINDING_BUILTIN && builtin & crate::call_protocol::LEAF_BUILTIN != 0);
             assert_eq!(closure.field(&mut *store, 8).unwrap().unwrap_i32(), site);
             (closure.field(&mut *store, 1).unwrap().unwrap_i32(), closure.field(&mut *store, 7).unwrap().unwrap_i32())
         };
@@ -2961,6 +2978,9 @@ mod tests {
         assert_eq!(healed.field(&mut store, 1).unwrap().unwrap_i32(), code);
         assert_eq!(healed.field(&mut store, 7).unwrap().unwrap_i32(), 1 | 16 | marks,
             "healing copies protocol marks but never packed-record scalar metadata");
+        assert_eq!(healed.field(&mut store, 6).unwrap().unwrap_i32(),
+            32 | crate::call_protocol::LEAF_BUILTIN | crate::call_protocol::BINDING_BUILTIN,
+            "healing copies the captured-binding proof");
     }
 
     #[test]
