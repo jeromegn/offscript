@@ -8,6 +8,15 @@ use tarnik_ast::{
     IndexMap, Nullable, StructField, WasmType as T, WatFunction, WatInstruction as W, WatModule,
 };
 
+const FRAME_PREFIX: &str = "$fs_async_frame_";
+
+/// A block keeps the enclosing function's source offsets. Its last parameter
+/// is the typed frame, even when an awaited value precedes it on the stack.
+pub(crate) fn continuation_owner(function: &WatFunction) -> Option<&str> {
+    let (_, T::Ref(frame, _)) = function.params.last()? else { return None };
+    frame.strip_prefix(FRAME_PREFIX)
+}
+
 pub(crate) fn install(module: &mut WatModule, http: bool) {
     // Start creates the result promise of a call; its presence also selects
     // this lowering. Awaits and settlement call the native promise core.
@@ -76,14 +85,18 @@ pub(crate) fn install(module: &mut WatModule, http: bool) {
     module.add_export("offscript.http.ready", "func", "$fs_http_ready");
 }
 
-pub(crate) fn lower(module: &mut WatModule, names: &[String]) -> Result<()> {
+/// The translated function becomes a promise wrapper. Return the blocks that
+/// now own its property operations so the lookup pass can assign each one a
+/// private, guarded feedback cell, shared across invocations and resumptions.
+pub(crate) fn lower(module: &mut WatModule, names: &[String]) -> Result<Vec<String>> {
+    let mut site_functions = Vec::new();
     for name in names {
         let original = module.get_function(name).context("async function")?.clone();
         Compiler::new(module, original)
-            .compile()
+            .compile(&mut site_functions)
             .with_context(|| format!("async function {name}"))?;
     }
-    Ok(())
+    Ok(site_functions)
 }
 
 #[derive(Clone)]
@@ -157,7 +170,7 @@ impl<'a> Compiler<'a> {
             ])
             .collect();
         Self {
-            frame: format!("$fs_async_frame_{}", original.name),
+            frame: format!("{FRAME_PREFIX}{}", original.name),
             module,
             original,
             fields,
@@ -192,7 +205,7 @@ impl<'a> Compiler<'a> {
             })
             .collect()
     }
-    fn compile(mut self) -> Result<()> {
+    fn compile(mut self, site_functions: &mut Vec<String>) -> Result<()> {
         // `$async_function_start` is a compile-time boundary used by the
         // legacy async transformer. Offscript's async lowerer consumes the whole
         // body, so strip the marker before compiling continuations.
@@ -246,6 +259,11 @@ impl<'a> Compiler<'a> {
         );
         self.module.add_function(self.settle_function());
         for id in 0..self.nodes.len() {
+            // Skip the many control-flow-only blocks. The frame plumbing
+            // added by emit_node cannot contain a property operation.
+            if crate::lookups::count_sites(&self.nodes[id].code) != 0 {
+                site_functions.push(self.node_name(id));
+            }
             self.emit_node(id)?;
         }
         let mut wrapper = self.original.clone();

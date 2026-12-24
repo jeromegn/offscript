@@ -1666,6 +1666,7 @@ fn unit_passes(
     if shared_runtime_bodies { detach_runtime_bodies(&mut module); }
     let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, translator).transform();
+    let mut continuation_sites = Vec::new();
     if native_async {
         // Prove numeric locals before the coroutine split, so they become
         // f64 frame fields and continuations compute without boxing.
@@ -1680,7 +1681,7 @@ fn unit_passes(
                 Some(arities),
             )?;
         }
-        crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
+        continuation_sites = crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
         translator.async_functions.clear();
     }
     AsyncFunctionsTransformer::new(&mut module, translator).transform();
@@ -1715,6 +1716,7 @@ fn unit_passes(
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
         time("local numeric helpers", || crate::numeric_locals::localize(&mut module, options.optimize_strings));
     }
+    site_functions.extend(continuation_sites);
 
     time("function local pipeline", || crate::function_pipeline::run(
         &mut module, options.optimize_empty_arguments, options.optimize_bindings))?;
@@ -9255,7 +9257,15 @@ print(eval("var local = read(10); local * 2"));"#;
             rec[fresh] = 2;
             check(get(rec, fresh) + get(Object.create(rec), key), 3, 'run-time name store');
             check(rec.hasOwnProperty(fresh) && !rec.hasOwnProperty('zqKeyThree'), true, 'run-time name own');
-            print('ok');
+            // The imports below must also cover property sites moved into
+            // the generated blocks on both sides of a suspension.
+            async function resume(o) {
+                const message = o.before;
+                await null;
+                o.after = message;
+                o.show();
+            }
+            resume({before: 'ok', show() { print(this.after); }});
         "#;
         let units = testing::units(Variant::Script, Default::default(), &[script]);
         let imports: Vec<String> = wasmparser::Parser::new(0)

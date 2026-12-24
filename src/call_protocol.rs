@@ -2196,15 +2196,34 @@ fn direct_calls(
     let mut inline_guards = 96;
     let expand_static = base == 0 && calls.is_some() && module.unit_table_base.is_none()
         && !crate::tier2::enabled();
+    // A lazy async function's call-site offsets belong to its source body.
+    // Share the pair budget and scan for Wasm targets once across its blocks.
+    // Whole-script feedback has separate per-caller loop reservations.
+    let mut async_budgets = HashMap::new();
     for name in names {
-        let body = module.get_function(&name).unwrap().body.clone();
+        let function = module.get_function(&name).unwrap();
+        let body = function.body.clone();
         let mut caller_insns = crate::global_records::instruction_count(&body.borrow());
         let caller_start = caller_insns;
         let expand_static = expand_static && caller_start >= 320;
         let mut inlined_locals = crate::spec_inline::ScratchLocals::default();
         let mut inlined_sites = 0usize;
         let mut script_guards = 0;
-        let function_feedback = feedback.and_then(|table| table.get(name.trim_start_matches("fs_scalar_body_")));
+        let continuation = feedback.filter(|_| !whole_script).and_then(|table| {
+            let owner = crate::ecmascript::async_lower::continuation_owner(function)?;
+            table.get_key_value(owner)
+        });
+        let has_wasm = |sites: &BTreeMap<u32, crate::call_feedback::Target>| {
+            sites.values().any(|target| target.body.starts_with("fs_wasm_source_"))
+        };
+        let (function_feedback, poly_limit, wasm_feedback) = if let Some((owner, sites)) = continuation {
+            let &(remaining, wasm) = &*async_budgets.entry(owner)
+                .or_insert_with(|| (POLY_SITES_PER_FUNCTION, has_wasm(sites)));
+            (Some(sites), remaining, wasm)
+        } else {
+            let sites = feedback.and_then(|table| table.get(name.trim_start_matches("fs_scalar_body_")));
+            (sites, POLY_SITES_PER_FUNCTION, sites.is_some_and(has_wasm))
+        };
         let (mut positions, mut loop_sites) = script_positions.remove(&name).unwrap_or_else(|| {
             let mut positions = std::collections::VecDeque::new();
             if function_feedback.is_some() {
@@ -2215,8 +2234,8 @@ fn direct_calls(
         // Entries slots the bindings pass resolved to a function's name.
         let slots = slot_names.get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_"))).map_or(&[][..], Vec::as_slice);
         let mut callees: HashMap<String, CalleeHint> = HashMap::new();
-        let i32_locals=if native_wasm || function_feedback.is_some_and(|f|f.values().any(|t|t.body.starts_with("fs_wasm_source_"))) {
-            wasm_i32_locals(module.get_function(&name).unwrap())
+        let i32_locals=if native_wasm || wasm_feedback {
+            wasm_i32_locals(function)
         } else {BTreeSet::new()};
         let mut sites = 0;
         let mut poly_sites = 0usize;
@@ -2496,7 +2515,7 @@ fn direct_calls(
                         && scalar != name.as_str()
                         && rewriter.module().get_function(scalar).and_then(|callee| crate::spec_inline::try_inline(
                             rewriter.module(), callee, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites)).is_some();
-                    if eligible && poly_sites < POLY_SITES_PER_FUNCTION && collection_intrinsic(call).is_none()
+                    if eligible && poly_sites < poly_limit && collection_intrinsic(call).is_none()
                         && let Some(pair) = &feedback_pair
                         && (!in_loop || split || pair.iter().all(|(target, _)| inlined_in_place(target)))
                     {
@@ -2829,7 +2848,7 @@ fn direct_calls(
                         rewriter.replace_tail(operands, code_list);
                         sites += 1;
                         return None;
-                    } else if eligible && in_loop && poly_sites < POLY_SITES_PER_FUNCTION
+                    } else if eligible && in_loop && poly_sites < poly_limit
                         && let Some(local) = orig_func_local
                         && let Some((pair, method, receiver_guard)) = callees.get(local).and_then(|hint| match hint {
                             CalleeHint::Pair(pair, method) if *method || arguments[1] == [W::ref_null_any()] => {
@@ -2901,6 +2920,9 @@ fn direct_calls(
             function.add_local_exact(DIRECT_NUMBER, tarnik_ast::WasmType::F64);
             if poly_sites != 0 {
                 function.add_local_exact(POLY_CODE, tarnik_ast::WasmType::I32);
+                if let Some((owner, _)) = continuation {
+                    async_budgets.insert(owner, (poly_limit - poly_sites, wasm_feedback));
+                }
             }
             function.add_local_exact("$fs_direct_wasm_frame",tarnik_ast::WasmType::I32);
             function.add_local_exact("$fs_direct_wasm_value",tarnik_ast::WasmType::Anyref);

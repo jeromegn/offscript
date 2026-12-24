@@ -431,7 +431,7 @@ pub(crate) fn place_read_sites_placed(
     Ok((next, blocks))
 }
 
-fn count_sites(list: &[W]) -> usize {
+pub(crate) fn count_sites(list: &[W]) -> usize {
     list.iter()
         .map(|instruction| {
             let own = usize::from(matches!(instruction, W::Call(name)

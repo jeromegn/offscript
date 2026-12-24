@@ -833,6 +833,7 @@ fn finish_partition(
     drop(binding_phase);
     let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
+    let mut continuation_sites = Vec::new();
     if module.get_function("fs_http_async_start").is_some() {
         // Prove numeric locals before the coroutine split, so they become
         // f64 frame fields and continuations compute without boxing.
@@ -847,7 +848,7 @@ fn finish_partition(
                 None,
             )?;
         }
-        crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
+        continuation_sites = crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
         translator.async_functions.clear();
     }
     AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
@@ -899,11 +900,12 @@ fn finish_partition(
     if options.optimize_lookups {
         // Typed functions (docs/typescript-hints.md) are translated code too.
         let typed = typed_entries.iter().flatten();
-        if typed.clone().next().is_none() {
+        if continuation_sites.is_empty() && typed.clone().next().is_none() {
             crate::lookups::read_sites(&mut module, &translator.translated_functions)?;
         } else {
             let mut functions = translator.translated_functions.clone();
             functions.extend(typed.map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
+            functions.extend(continuation_sites);
             crate::lookups::read_sites(&mut module, &functions)?;
         }
         // A whole module graph's variable sites (module_bundle::compile_whole).

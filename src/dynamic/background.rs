@@ -2114,6 +2114,43 @@ mod tests {
     }
 
     #[test]
+    fn async_blocks_use_their_source_functions_call_feedback() {
+        let (mut store, _) = setup(Default::default(), 64);
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(4), batch_bytes: 4096, ..Default::default() };
+        let source = r#"
+            function observed(x) { return x + 1; }
+            async function relay_block(f, x) { return await f(x); }
+            for (var i = 0; i < 30; i++) relay_block(observed, i);
+        "#;
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        let mut guarded = false;
+        for request in take_tier_up_requests(&mut store).unwrap() {
+            let compiled = request.compile(testing::engine(), |engine, wasm, full| {
+                let wat = wasmprinter::print_bytes(wasm)?;
+                guarded |= wat.split("\n  (func ").any(|body|
+                    body.lines().next().is_some_and(|name| name.contains("fs_async_relay_block"))
+                        && (body.contains("call $fs_local_direct_target")
+                            || body.contains("call $fs_local_direct_agnostic_target")
+                            // An inlined guard calls the observed body on
+                            // a speculative arithmetic bailout.
+                            || body.contains("call $fs_scalar_body_observed")));
+                crate::units::script_module(engine, wasm, full)
+            }).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        assert!(guarded, "a call in a continuation should use the original site's observed target");
+        turn(&mut store, r#"
+            relay_block(observed, 5).then(x => print(x));
+            relay_block(x => x - 1, 5).then(x => print(x));
+            __fsDrain();
+        "#);
+        assert_eq!(store.data().stdout, b"6\n4\n");
+    }
+
+    #[test]
     fn call_feedback_uses_source_sites_and_emits_a_guard_without_roots() {
         let (mut store, _) = setup(Default::default(), 64);
         let source = "function feedbackTarget(x) { return x + 1; }
