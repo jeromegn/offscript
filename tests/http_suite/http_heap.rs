@@ -270,7 +270,11 @@ async fn memory_details_are_read_only_and_follow_growth_during_async_requests() 
                 <= before["gc_occupied_bytes"].as_u64().unwrap()
         );
     }
-    assert_eq!(after_gc["workers"], read(&client, &url).await["workers"]);
+    // A completed snapshot must make the slot available immediately, even
+    // when the last worker to reply is on a different thread.
+    for _ in 0..32 {
+        assert_eq!(after_gc["workers"], read(&client, &url).await["workers"]);
+    }
     server.shutdown().await.unwrap();
     let disabled = http::start(ServerConfig {
         prepared_module: Some(module),

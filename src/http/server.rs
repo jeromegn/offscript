@@ -1735,13 +1735,14 @@ async fn run_worker(
             }
             WorkerMessage::Event(packet) => local.event(packet),
             WorkerMessage::IdleMaintenance(reply) => local.idle_maintenance(reply, gc_idle_after),
-            WorkerMessage::TrimMemory(level, reply, _permit) => {
+            WorkerMessage::TrimMemory(level, reply, permit) => {
                 if !reply.is_closed() {
                     let mut guest = local.guest.borrow_mut();
                     let result = guest.session_mut()
                         .context("memory trim requires the Wasm engine")
                         .and_then(|session| session.trim_memory(level));
                     local.shard().memory.update(&guest);
+                    drop(permit);
                     let _ = reply.send(result);
                 }
             }
@@ -1753,11 +1754,15 @@ async fn run_worker(
                 local.shard().memory.update(&guest);
                 let _ = reply.send(result);
             }
-            WorkerMessage::MemoryDetails(reply, _permit) => {
+            WorkerMessage::MemoryDetails(reply, permit) => {
                 if !reply.is_closed() {
                     let result = local.guest.borrow().session()
                         .context("memory details require a guest engine")
                         .map(Session::memory_details);
+                    // Sending can wake the coordinator on another thread.
+                    // Release this worker's share first, so the next request
+                    // cannot see an already completed snapshot as pending.
+                    drop(permit);
                     let _ = reply.send(result);
                 }
                 // Sampling is not application activity: leave the
