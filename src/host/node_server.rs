@@ -172,6 +172,20 @@ impl NodeServerProgram {
             .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?
             .call(&mut store, ())?;
         wasmtime::ensure!(code == 0, "Node entry returned exit code {code}");
+        // Check once after loading the module graph. A large old generation
+        // beside a busy nursery leaves too little room for promotion at 65%.
+        // Wasmtime then compacts every 16 minors to reclaim host sentinels.
+        // Restore the normal generational target for these workers so it can
+        // use its longer (at most 64 minors) interval when there's headroom.
+        // An oversized initial reservation alone says nothing about retention.
+        if gc_target_percent.is_none()
+            && store.engine().get_collector() == Some(wasmtime::Collector::Generational)
+        {
+            let (_, _, old, capacity, _, _) = store.gc_heap_quick_stats();
+            if capacity >= 32 << 20 && old >= 8 << 20 {
+                store.set_gc_heap_target_utilization(super::MARK_COMPACT_TARGET_UTILIZATION_PERCENT)?;
+            }
+        }
         crate::placed_data::runtime_intact(&mut store, &runtime)
             .map_err(|e| wasmtime::format_err!("{e:#}"))?;
         Ok((store, runtime))
