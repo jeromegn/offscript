@@ -686,7 +686,9 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
             if index != Index::Signed { element_reads::index_adapter(module, index, split); }
         }
     }
-    if local_entry { module.add_function(local_read_entry(false, !local_splits)); }
+    if local_entry {
+        module.add_function(if local_splits { local_read_entry() } else { compact_read_entry() });
+    }
     if local_method {
         module.add_function(method_sites::unit_method_entry("fs_unit_method_at", "$fs_read_method_at"));
     }
@@ -1159,15 +1161,61 @@ fn local_store_other_shape() -> tarnik_ast::WatFunction {
     f
 }
 
-/// The unit's own read entry: the own hit, a dictionary's own data property
-/// at the cell's entry hint (gbemu's large objects), as the runtime's entry,
-/// and the runtime's entry otherwise (tail call). No `;;` comments in the
-/// raw text: `flat_body` joins its lines. Small enough (under Wasmtime's 250-byte callee
-/// ceiling) to be inlined into the unit's small functions, where a call of
-/// the imported entry costs about 45 instructions per hit.
-fn local_read_entry(method: bool, typed_miss: bool) -> tarnik_ast::WatFunction {
-    let name = if method {LOCAL_METHOD}else{LOCAL_READ};
-    let mut f = tarnik_ast::WatFunction::new(name.trim_start_matches('$'));
+/// The read entry of a tier-up unit: only the own data hit, for Wasmtime to
+/// inline into the unit's functions. Its ceiling counts CLIF values, not
+/// bytes: a callee over 250 is never inlined, and one below it only while
+/// the caller and its inlined callees stay under 2,000. This body is under
+/// 150. A dictionary arm (75) and the watched-absence arm (80) in it made
+/// every hit a call and gave each unit a 610-byte copy.
+///
+/// Another layout keeps its decoded object and shape: fs_read_compact_miss
+/// has the other recorded shapes, the watched absence and the inherited
+/// holders. A dictionary and any other receiver take the runtime's entry,
+/// which reads a dictionary's own data at the cell's hint. Do not add arms
+/// here (see `tier_read_leaf_stays_inlinable`).
+fn compact_read_entry() -> tarnik_ast::WatFunction {
+    let mut f = tarnik_ast::WatFunction::new(LOCAL_READ.trim_start_matches('$'));
+    f.add_param("$target", &WasmType::Anyref);
+    f.add_param("$name", &WasmType::I32);
+    f.add_param("$site", &WasmType::I32);
+    f.add_result(WasmType::Anyref);
+    f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
+    f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::False));
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(COMPACT_READ)));
+    // As tree instructions: import selection sees the call.
+    for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call("$fs_read_named_property_at")] {
+        f.add_instruction(instruction);
+    }
+    f
+}
+
+const COMPACT_READ: &str = "(block $miss
+   (block $object_case (result (ref $Object))
+     local.get $target
+     br_on_cast $object_case anyref (ref $Object)
+     drop br $miss)
+   local.tee $object struct.get $Object $value
+   (block $ordinary (param anyref)
+     br_on_null $ordinary
+     ref.test (ref $RegExpRecord) i32.eqz br_if $miss)
+   local.get $object struct.get $PropertyMap $shape br_on_null $miss
+   local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add
+   local.get $site i32.load offset=24 i32.ne
+   if
+     local.get $object local.get $shape local.get $name local.get $site
+     return_call $fs_read_compact_miss
+   end
+   local.get $object struct.get $PropertyMap $values
+   local.get $site i32.load offset=28 array.get $PropertyValuesArray return)";
+
+/// The read entry of an eager unit: the own hit, a dictionary's own data
+/// property at the cell's entry hint (gbemu's large objects), a watched
+/// absence, and the runtime's entry otherwise (tail call). No `;;` comments
+/// in the raw text: `flat_body` joins its lines. About 300 CLIF values, over
+/// Wasmtime's inlining ceiling: a direct call. `compact_read_entry` is the
+/// inlinable one.
+fn local_read_entry() -> tarnik_ast::WatFunction {
+    let mut f = tarnik_ast::WatFunction::new(LOCAL_READ.trim_start_matches('$'));
     f.add_param("$target", &WasmType::Anyref);
     f.add_param("$name", &WasmType::I32);
     f.add_param("$site", &WasmType::I32);
@@ -1177,25 +1225,7 @@ fn local_read_entry(method: bool, typed_miss: bool) -> tarnik_ast::WatFunction {
     f.add_local_exact("$slot", WasmType::I32);
     f.add_local_exact("$hint", WasmType::I32);
     f.add_local_exact("$property", WasmType::Ref("$Property".into(), tarnik_ast::Nullable::True));
-    let neg = if method {
-        String::new()
-    } else {
-        method_sites::compact_negative_absence("$object", "$shape", "$slot", "$name", "$site", "$hint", "ref.null any return")
-    };
-    let miss = if typed_miss {
-        format!("if
-             {neg}
-             local.get $object local.get $shape local.get $name local.get $site
-             return_call $fs_read_compact_miss
-           end")
-    } else if !method {
-        format!("if
-             {neg}
-             br $miss
-           end")
-    } else {
-        "br_if $miss".to_string()
-    };
+    let neg = method_sites::compact_negative_absence("$object", "$shape", "$slot", "$name", "$site", "$hint", "ref.null any return");
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $miss
            (block $object_case (result (ref $Object))
@@ -1217,12 +1247,16 @@ fn local_read_entry(method: bool, typed_miss: bool) -> tarnik_ast::WatFunction {
              local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
              local.get $property struct.get $Property $value return)
            local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add local.tee $slot
-           local.get $site i32.load offset=24 i32.ne {miss}
+           local.get $site i32.load offset=24 i32.ne
+           if
+             {neg}
+             br $miss
+           end
            local.get $object struct.get $PropertyMap $values
            local.get $site i32.load offset=28 array.get $PropertyValuesArray return)",
     ))));
     // As tree instructions: import selection sees the call.
-    for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call(if method {"$fs_read_method_at"}else{"$fs_read_named_property_at"})] {
+    for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call("$fs_read_named_property_at")] {
         f.add_instruction(instruction);
     }
     f
@@ -1315,7 +1349,7 @@ pub(crate) fn tier2_local_read_entry(method: bool, typed_miss: bool) -> tarnik_a
     if method {
         return method_sites::unit_method_entry("fs_unit_method_at", "$fs_read_method_at");
     }
-    local_read_entry(false, typed_miss)
+    if typed_miss { compact_read_entry() } else { local_read_entry() }
 }
 
 pub(crate) fn tier2_local_array_method_entry() -> tarnik_ast::WatFunction {
@@ -3385,6 +3419,25 @@ pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Wasmtime never inlines a callee over 250 CLIF values, and nothing else
+    /// reports one that grows past it. Weigh the leaf's operations by what
+    /// they translate to (a cast about 20 values, a checked array read 17, a
+    /// field or cell load 5).
+    #[test]
+    fn tier_read_leaf_stays_inlinable() {
+        let weight = |body: &str| body.split([' ', '(', ')', '\n']).map(|op| match op {
+            "br_on_cast" | "ref.test" => 20,
+            "array.get" => 17,
+            "call" | "return_call" | "struct.get" | "i32.load" | "global.get" => 5,
+            "br_on_null" | "br_on_non_null" => 2,
+            op if op.starts_with("i32.") || op.starts_with("i64.") => 1,
+            _ => 0,
+        }).sum::<usize>();
+        let leaf = weight(super::COMPACT_READ);
+        assert!((60..=130).contains(&leaf), "read leaf weighs {leaf}");
+        assert!(!super::COMPACT_READ.contains(";;"), "flat_body joins lines");
+    }
+
     #[test]
     fn loop_property_sites_preserve_statement_splitting() {
         use super::{W, inline_loop_list};
