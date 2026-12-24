@@ -2475,10 +2475,11 @@ fn cli_node_flag_enables_real_fs_and_outbound_fetch() {
 
     // Whole linking can retain offscript:fetch and eliminate offscript:node.
     // No process or fs references should be needed to enable the transport.
+    // An unknown integrity token is ignored even when its text is two-byte.
     fs::write(
         dir.0.join("fetch-only.mjs"),
         format!(
-            "try {{ const r = await fetch('http://{addr}/ping'); console.log(r.status, await r.text()); }}\n\
+            "try {{ const r = await fetch('http://{addr}/ping', {{integrity:'unknown-☀'}}); console.log(r.status, await r.text()); }}\n\
              catch (e) {{ console.log(e.message); }}\n"
         ),
     ).unwrap();

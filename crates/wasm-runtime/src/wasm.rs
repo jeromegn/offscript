@@ -28636,6 +28636,9 @@ pub fn generate_module() -> WatModule {
 
         // The first malformed UTF-16 code unit, or length when all are paired.
         fn fs_first_unpaired_surrogate(text: anyref, length: i32) -> i32 {
+            // A one-byte string cannot contain a surrogate. This also keeps
+            // narrow ropes intact instead of flattening them to scan a unit.
+            if ref_test!(text, String) && fs_text_kind(text) < 2 { return length; }
             let i: i32 = 0;
             while i < length {
                 let code: i32 = fs_regex_string_code(text, i);
@@ -62955,7 +62958,11 @@ pub fn generate_module() -> WatModule {
                 let value: anyref=null;
                 if i<10 { value=get_array_element(fields,i); } else { value=get_array_element(headers,i-10); }
                 let text: String=ToString(value); texts[i]=text;
-                if i==8&&!ref_test!(text.data,StringBytes) { if fs_first_unpaired_surrogate(text,text.length)>=0 { fs_web_fetch_fail(); } }
+                // Integrity metadata must round-trip through the UTF-8 wire
+                // format. A well-formed string returns its full length.
+                if i==8&&!ref_test!(text.data,StringBytes) {
+                    if fs_first_unpaired_surrogate(text,text.length)!=text.length { fs_web_fetch_fail(); }
+                }
                 total+=(fs_codec_encoded_length(text) as i64)+(4 as i64); i+=1;
             }
             if total>(2147483647 as i64) { fs_web_fetch_fail(); }

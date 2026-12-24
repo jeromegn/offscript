@@ -52,6 +52,18 @@ var lone = 'a'.repeat(70) + '\ud800';
 eq(lone.charCodeAt(70), 0xd800, 'lone surrogate kept');
 eq(lone.isWellFormed(), false, 'lone surrogate detected');
 
+var narrow = latin + 'hello'.repeat(40) + latin;
+eq(narrow.isWellFormed(), true, 'Latin-1 rope is well formed');
+eq(narrow.toWellFormed(), narrow, 'Latin-1 rope needs no repair');
+eq(narrow.slice(20, 260).isWellFormed(), true, 'narrow slice');
+var high = narrow + '\ud83c';
+var low = '\udf19' + narrow;
+eq((high + low).isWellFormed(), true, 'pair across rope leaves');
+eq((high + narrow).toWellFormed(), narrow + '\ufffd' + narrow, 'repair high before narrow leaf');
+eq(low.isWellFormed(), false, 'low before narrow leaf');
+eq(low.toWellFormed(), '\ufffd' + narrow, 'repair low before narrow leaf');
+eq((narrow + '\ud800').slice(-1).isWellFormed(), false, 'unpaired slice');
+
 // Ropes as property keys, in comparisons and in templates.
 var key = 'prop'.repeat(20);
 var o = {};
