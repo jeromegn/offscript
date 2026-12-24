@@ -23,6 +23,18 @@ for (const value of ['text/plain', 'tab\tok', 'latin1 é', 'line\nbreak', 'nul\0
 }
 p('validateHeaderValue undefined', err(() => validateHeaderValue('x-test', undefined)));
 p('validateHeaderName number', err(() => validateHeaderName(5)));
+{
+  const valid = [];
+  for (const c of [0, 8, 9, 10, 13, 31, 32, 33, 126, 127, 128, 255, 256, 0xd800]) {
+    const value = 'prefix' + String.fromCharCode(c) + 'suffix';
+    if (err(() => validateHeaderValue('x-test', value)) === 'no throw') valid.push(c);
+  }
+  p('header value boundaries', valid);
+  const out = new OutgoingMessage();
+  const name = 'prefix-X-aZ.09-suffix'.slice(7, -7);
+  out.setHeader(name, '  spaced\t').appendHeader('x-Az.09', 'two');
+  p('normalized names', out.getHeaderNames(), out.getRawHeaderNames(), out.getHeader('X-AZ.09'));
+}
 
 // Agents.
 {

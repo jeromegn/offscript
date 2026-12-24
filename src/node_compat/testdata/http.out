@@ -19,6 +19,8 @@ validateHeaderValue 42 no throw
 validateHeaderValue ["a","b"] no throw
 validateHeaderValue undefined ["TypeError","ERR_HTTP_INVALID_HEADER_VALUE","Invalid value \"undefined\" for header \"x-test\""]
 validateHeaderName number ["TypeError","ERR_INVALID_HTTP_TOKEN","Header name must be a valid HTTP token [\"5\"]"]
+header value boundaries [9,32,33,126,128,255]
+normalized names ["x-az.09"] ["X-aZ.09"] ["  spaced\t","two"]
 agent defaults 80 http: false 1000 null 256 null lifo 0 [] [] []
 agent options true 4 1000 fifo null true
 getName localhost:: example.com:8080:10.0.0.1 h:::6

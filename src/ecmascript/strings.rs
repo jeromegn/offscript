@@ -470,21 +470,22 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$i", T::I32),
             ("$c", T::I32),
             ("$lower", T::I32),
-            ("$out", T::ref_null("$I32Array")),
+            ("$uppercase", T::I32),
+            ("$out", T::r#ref("$StringBytes")),
         ],
         r#"
+        local.get $text ref.test (ref $StaticString)
+        local.get $text ref.test (ref $String) i32.or i32.eqz
+        if ref.null any return end
         local.get $text call $fs_http_string_length local.set $length
         block $done loop $chars
             local.get $i local.get $length i32.ge_u br_if $done
             local.get $text local.get $i call $fs_http_string_code local.set $c
             local.get $c local.set $lower
-            local.get $c i32.const 65 i32.ge_u local.get $c i32.const 90 i32.le_u i32.and
+            local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u
             if
                 local.get $c i32.const 32 i32.add local.set $lower
-                local.get $out ref.is_null if
-                    local.get $text i32.const 0 local.get $length call $fs_http_string_copy local.set $out
-                end
-                local.get $out ref.as_non_null local.get $i local.get $lower array.set $I32Array
+                i32.const 1 local.set $uppercase
             end
             block $valid
                 local.get $lower i32.const 97 i32.ge_u local.get $lower i32.const 122 i32.le_u i32.and br_if $valid
@@ -502,10 +503,47 @@ pub(crate) fn install(module: &mut WatModule) {
             end
             local.get $i i32.const 1 i32.add local.set $i br $chars
         end end
-        local.get $out ref.is_null if local.get $text return end
-        local.get $out ref.as_non_null local.get $length call $fs_string_from_prefix
+        local.get $uppercase i32.eqz if local.get $text return end
+        local.get $length array.new_default $StringBytes local.set $out
+        i32.const 0 local.set $i
+        loop $copy
+            local.get $text local.get $i call $fs_http_string_code local.set $c
+            local.get $out local.get $i
+            local.get $c i32.const 32 i32.add local.get $c
+            local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u select
+            array.set $StringBytes
+            local.get $i i32.const 1 i32.add local.tee $i local.get $length i32.lt_u br_if $copy
+        end
+        local.get $out local.get $length i32.const 1 call $fs_string_wrap
     "#,
     );
+    // Node accepts HTAB, visible ASCII and obs-text. Fetch allows additional
+    // control characters and trims whitespace, so keep its value path separate.
+    if module.get_function("fs_node_text").is_some() {
+        raw(
+            module,
+            "fs_node_invalid_header_char",
+            &[("$text", T::Anyref)],
+            Some(T::I32),
+            &[("$length", T::I32), ("$i", T::I32), ("$c", T::I32)],
+            r#"
+            local.get $text ref.test (ref $StaticString)
+            local.get $text ref.test (ref $String) i32.or i32.eqz
+            if i32.const 1 return end
+            local.get $text call $fs_http_string_length local.set $length
+            block $done loop $chars
+                local.get $i local.get $length i32.ge_u br_if $done
+                local.get $text local.get $i call $fs_http_string_code local.set $c
+                local.get $c i32.const 32 i32.sub i32.const 224 i32.ge_u
+                local.get $c i32.const 9 i32.ne i32.and
+                local.get $c i32.const 127 i32.eq i32.or
+                if i32.const 1 return end
+                local.get $i i32.const 1 i32.add local.set $i br $chars
+            end end
+            i32.const 0
+        "#,
+        );
+    }
     raw(
         module,
         "fs_http_header_value",

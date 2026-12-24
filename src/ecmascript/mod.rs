@@ -427,6 +427,8 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 call $fs_node_crypto_call",
         ),
         ("node_io_bind", vec![T::Anyref], "local.get $a0 call $fs_node_io_bind"),
+        ("node_header_name", vec![T::Anyref], "local.get $a0 call $fs_http_header_name"),
+        ("node_invalid_header_char", vec![T::Anyref], "local.get $a0 call $fs_node_invalid_header_char call $new_boolean"),
         ("node_tcp_start", vec![T::Anyref, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_tcp_start"),
         ("node_tcp_ctl", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_tcp_ctl"),
         ("node_fs_call", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_fs_call"),

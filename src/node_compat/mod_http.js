@@ -16,8 +16,8 @@
 // expose Node streams to the request handler.
 //
 // Header name/value validation follows Node.js lib/_http_common.js (MIT
-// License, Copyright Joyent, Inc. and other Node contributors) with char-code
-// loops: runtime sources must not use RegExp.
+// License, Copyright Joyent, Inc. and other Node contributors). Use the same
+// Wasm token validator as Fetch and retain JS coercion and error handling.
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
 import { Readable, Writable, Duplex } from 'node:stream';
@@ -125,6 +125,12 @@ export const maxHeaderSize = 16384;
 // Validation (RFC 9110 token and field-value).
 // tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." / "^" / "_"
 //       / "`" / "|" / "~" / DIGIT / ALPHA
+const headerName = __es.node_header_name;
+const invalidHeaderChar = __es.node_invalid_header_char;
+const stringPrototype = String.prototype;
+const charCodeAt = stringPrototype.charCodeAt;
+const toLowerCase = stringPrototype.toLowerCase;
+const lookupGetter = Object.prototype.__lookupGetter__;
 const tokenTable = new U8(128);
 for (let c = 48; c <= 57; c++) tokenTable[c] = 1;
 for (let c = 65; c <= 90; c++) tokenTable[c] = 1;
@@ -144,9 +150,17 @@ function checkIsHttpToken(value) {
   return true;
 }
 
+// Inspect the descriptor before reading a possibly user-defined getter.
+function nativeHeaderChars() {
+  return !lookupGetter.call(stringPrototype, 'charCodeAt') && stringPrototype.charCodeAt === charCodeAt;
+}
+
 // True when `value` has a character outside HTAB / SP..~ / obs-text (0x80-0xff).
 function checkInvalidHeaderChar(value) {
   const s = typeof value === 'string' ? value : String(value);
+  if (invalidHeaderChar && typeof s === 'string' && nativeHeaderChars()) {
+    return invalidHeaderChar(s);
+  }
   for (let i = 0, n = s.length; i < n; i++) {
     const c = s.charCodeAt(i);
     if (c < 32 ? c !== 9 : c === 127 || c > 255) return true;
@@ -155,9 +169,30 @@ function checkInvalidHeaderChar(value) {
 }
 
 function validateHeaderName(name, label) {
-  if (typeof name !== 'string' || !checkIsHttpToken(name)) {
-    throw ERR_INVALID_HTTP_TOKEN(label || 'Header name', name);
+  if (typeof name === 'string' && name.length !== 0) {
+    if (headerName && nativeHeaderChars()) {
+      const key = headerName(name);
+      if (key !== undefined) return key;
+    } else if (checkIsHttpToken(name)) {
+      return undefined;
+    }
   }
+  throw ERR_INVALID_HTTP_TOKEN(label || 'Header name', name);
+}
+
+// With two primitive strings no user code runs between validation and folding.
+// A value coercion can change the string methods, so fold after it as usual.
+function validateOutgoingHeader(name, value) {
+  const key = validateHeaderName(name);
+  if (key !== undefined && invalidHeaderChar && typeof value === 'string') {
+    if (invalidHeaderChar(value)) throw ERR_INVALID_CHAR('header content', name);
+  } else {
+    validateHeaderValue(name, value);
+    if (key === undefined || !nativeHeaderChars()) return undefined;
+  }
+  if (key !== name && (lookupGetter.call(stringPrototype, 'toLowerCase') ||
+      stringPrototype.toLowerCase !== toLowerCase)) return undefined;
+  return key;
 }
 
 function validateHeaderValue(name, value) {
@@ -818,9 +853,8 @@ class _OutgoingMessageMethods {
 
   setHeader(name, value) {
     if (this._header) throw ERR_HTTP_HEADERS_SENT('set');
-    validateHeaderName(name);
-    validateHeaderValue(name, value);
-    headerEntries(this)[asciiLower(name)] = [name, value];
+    const key = validateOutgoingHeader(name, value);
+    headerEntries(this)[key === undefined ? asciiLower(name) : key] = [name, value];
     return this;
   }
 
@@ -845,10 +879,9 @@ class _OutgoingMessageMethods {
 
   appendHeader(name, value) {
     if (this._header) throw ERR_HTTP_HEADERS_SENT('append');
-    validateHeaderName(name);
-    validateHeaderValue(name, value);
+    const lower = validateOutgoingHeader(name, value);
     const headers = headerEntries(this);
-    const key = asciiLower(name);
+    const key = lower === undefined ? asciiLower(name) : lower;
     const existing = headers[key];
     if (existing === undefined) {
       headers[key] = [name, value];
@@ -1625,7 +1658,6 @@ const writeResponse = ServerResponse.prototype._write;
 const bufferFrom = Buffer.from;
 const hasOwn = Object.hasOwn;
 const getPrototypeOf = Object.getPrototypeOf;
-const lookupGetter = Object.prototype.__lookupGetter__;
 const lookupSetter = Object.prototype.__lookupSetter__;
 
 function endListenerString(res, chunk) {
