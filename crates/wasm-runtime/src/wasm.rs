@@ -27474,11 +27474,72 @@ pub fn generate_module() -> WatModule {
             let index: i32 = start;
             let last: i32 = text_length - search_length;
             let first: i32 = fs_regex_string_code(search, 0);
+            if search_length == 1 { return fs_text_scan(text, first, start, last); }
+            let second: i32 = fs_regex_string_code(search, 1);
             while index <= last {
-                index = fs_text_scan(text, first, index, last);
+                index = fs_text_scan_pair(text, first, second, index, last);
                 if index < 0 { return -1; }
-                if fs_string_contains_at(text, search, index, search_length, 1) { return index; }
+                if fs_string_contains_at(text, search, index, search_length, 2) { return index; }
                 index += 1;
+            }
+            return -1;
+        }
+
+        // As fs_text_scan, for two adjacent units; `last + 1` is within the
+        // text. A long range skips to the next `first` with the bulk search.
+        // The 16 units from there are then read here, so a frequent first
+        // unit does not restart the search at each of its occurrences.
+        fn fs_text_scan_pair(text: anyref, first: i32, second: i32, start: i32, last: i32) -> i32 {
+            if ref_test!(text, StaticString) {
+                let offset: i32 = (text as StaticString).offset;
+                let pair: i32 = first | (second << 16);
+                let i: i32 = start;
+                while i <= last {
+                    if memory::<i32>[offset + i * 2] == pair { return i; }
+                    i += 1;
+                }
+                return -1;
+            }
+            let string: String = text as String;
+            let data: anyref = fs_string_flat(string);
+            let from: i32 = string.info & 536870911;
+            // Absolute indices into the units.
+            let at: i32 = from + start;
+            let end: i32 = from + last + 1;
+            let stop: i32 = 0;
+            if ref_test!(data, StringBytes) {
+                if (first | second) >= 256 { return -1; }
+                let bytes: StringBytes = data as StringBytes;
+                while at < end {
+                    if end - at > 16 {
+                        at = fs_units_index_of_u8(bytes, first, at, end);
+                        if at < 0 { return -1; }
+                    }
+                    stop = at + 16;
+                    if stop > end { stop = end; }
+                    while at < stop {
+                        if bytes[at] == first {
+                            if bytes[at + 1] == second { return at - from; }
+                        }
+                        at += 1;
+                    }
+                }
+                return -1;
+            }
+            let chars: StringChars = data as StringChars;
+            while at < end {
+                if end - at > 16 {
+                    at = fs_units_index_of_u16(chars, first, at, end);
+                    if at < 0 { return -1; }
+                }
+                stop = at + 16;
+                if stop > end { stop = end; }
+                while at < stop {
+                    if chars[at] == first {
+                        if chars[at + 1] == second { return at - from; }
+                    }
+                    at += 1;
+                }
             }
             return -1;
         }

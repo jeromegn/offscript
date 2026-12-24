@@ -200,38 +200,16 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     // is classified once: numbers compare by value (any NaN equals any NaN,
     // +0 equals -0), strings by their code units, BigInts by digits, and
     // everything else by identity. Deleted entries hold 3i31, which matches
-    // no key. Tables of up to 7 entries have no index and are scanned.
-    let matches = r#"
-          local.get $candidate ref.cast (ref null eq) local.get $same ref.eq if local.get $i return end
-          i32.const 0 local.set $m
-          local.get $class if
-            local.get $class i32.const 1 i32.eq if
-              local.get $candidate ref.test (ref $Number) if
-                local.get $candidate ref.cast (ref $Number) struct.get $Number $value local.tee $value
-                local.get $number f64.eq
-                local.get $nan local.get $value local.get $value f64.ne i32.and i32.or local.set $m
-              end
-            else
-              local.get $class i32.const 2 i32.eq if
-                local.get $candidate ref.test (ref $String) local.get $key ref.test (ref $String) i32.and if
-                  local.get $candidate ref.cast (ref $String) local.get $key ref.cast (ref $String) call $fs_string_equals local.set $m
-                else
-                  local.get $candidate ref.test (ref $StaticString) local.get $candidate ref.test (ref $String) i32.or if
-                    local.get $candidate local.get $key call $strict_equal i31.get_s local.set $m
-                  end
-                end
-              else
-                local.get $candidate ref.test (ref $BigInt) if
-                  local.get $candidate local.get $key call $fs_collection_equal local.set $m
-                end
-              end
-            end
-          end
-          local.get $m if local.get $i return end
-    "#;
+    // no key. Tables of up to 7 entries have no index: the same loops then
+    // visit the positions in order ($buckets is 0).
     let candidate = "local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate";
-    let advance = "local.get $index local.get $buckets local.get $i i32.add array.get $I32Array local.tee $i
-                   i32.const 0 i32.lt_s br_if $absent";
+    let advance = "local.get $buckets if (result i32)
+                     local.get $index local.get $buckets local.get $i i32.add array.get $I32Array
+                   else
+                     i32.const -1 local.get $i i32.const 1 i32.add local.tee $i
+                     local.get $i local.get $used i32.ge_u select
+                   end
+                   local.tee $i i32.const 0 i32.lt_s br_if $absent";
     let probe = |compare: &str| {
         format!(
             "block $absent loop $chain
@@ -253,20 +231,35 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
          end end
          i32.const -1 return"
     );
+    let numbers = probe(
+        "block $next
+           block $other_number (result (ref $Number))
+             local.get $candidate br_on_cast $other_number anyref (ref $Number) drop br $next
+           end
+           struct.get $Number $value local.tee $value local.get $number f64.eq
+           if local.get $i return end
+           local.get $nan local.get $value local.get $value f64.ne i32.and
+           if local.get $i return end
+         end",
+    );
+    // Lengths decide most string mismatches without a call.
     let strings = probe(
         "local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
          if local.get $i return end
          block $next
            block $literal (result anyref)
              local.get $candidate br_on_cast_fail $literal anyref (ref $String)
-             local.get $key_string call $fs_string_equals if local.get $i return end
+             local.tee $other_string struct.get $String $length local.get $length i32.ne br_if $next
+             local.get $other_string local.get $key_string call $fs_string_equals
+             if local.get $i return end
              br $next
            end
            block $static (param anyref) (result (ref $StaticString))
              br_on_cast $static anyref (ref $StaticString) drop br $next
            end
-           local.set $other_literal
-           local.get $key_string local.get $other_literal call $compare_string_and_static_string
+           local.tee $other_literal struct.get $StaticString $length local.get $length i32.ne br_if $next
+           local.get $key_string local.get $other_literal struct.get $StaticString $offset
+           local.get $length call $fs_string_units_equal_memory
            if local.get $i return end
          end",
     );
@@ -276,18 +269,19 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
          block $next
            block $dynamic (result anyref)
              local.get $candidate br_on_cast_fail $dynamic anyref (ref $StaticString)
-             local.tee $other_literal struct.get $StaticString $length
-             local.get $key_literal struct.get $StaticString $length i32.ne br_if $next
-             local.get $other_literal struct.get $StaticString $offset
-             local.get $key_literal struct.get $StaticString $offset
-             local.get $key_literal struct.get $StaticString $length call $fs_memory_equals
+             local.tee $other_literal struct.get $StaticString $length local.get $length i32.ne br_if $next
+             local.get $other_literal struct.get $StaticString $offset local.get $offset i32.eq
+             if local.get $i return end
+             local.get $other_literal struct.get $StaticString $offset local.get $offset
+             local.get $length call $fs_memory_equals
              if local.get $i return end
              br $next
            end
            block $string (param anyref) (result (ref $String))
              br_on_cast $string anyref (ref $String) drop br $next
            end
-           local.get $key_literal call $compare_string_and_static_string
+           local.tee $other_string struct.get $String $length local.get $length i32.ne br_if $next
+           local.get $other_string local.get $offset local.get $length call $fs_string_units_equal_memory
            if local.get $i return end
          end",
     );
@@ -310,14 +304,15 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             ("$entries", T::r#ref("$AnyrefArray")),
             ("$index", T::r#ref("$I32Array")),
             ("$stride", T::I32),
-            ("$class", T::I32),
             ("$i", T::I32),
-            ("$n", T::I32),
-            ("$m", T::I32),
+            ("$used", T::I32),
+            ("$length", T::I32),
+            ("$offset", T::I32),
             ("$nan", T::I32),
             ("$buckets", T::I32),
             ("$candidate", T::Anyref),
             ("$key_string", T::r#ref("$String")),
+            ("$other_string", T::r#ref("$String")),
             ("$key_literal", T::r#ref("$StaticString")),
             ("$other_literal", T::r#ref("$StaticString")),
             ("$same", T::Ref("eq".into(), Nullable::True)),
@@ -330,64 +325,38 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
       local.get $table struct.get $CollectionTable $index local.set $index
       i32.const 2 local.get $table struct.get $CollectionTable $flags i32.const 1 i32.and i32.sub local.set $stride
       local.get $key ref.cast (ref null eq) local.set $same
-      local.get $key ref.test (ref $Number) if
-        i32.const 1 local.set $class
-        local.get $key ref.cast (ref $Number) struct.get $Number $value local.tee $number
-        local.get $number f64.ne local.set $nan
-        local.get $index array.len if
-          local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
-          local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.set $i
-          block $absent loop $numbers
-            local.get $i i32.const 0 i32.lt_s br_if $absent
-            block $next
-              block $nkey (result (ref $Number))
-                local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray
-                br_on_cast $nkey anyref (ref $Number) drop br $next end
-              struct.get $Number $value local.tee $value local.get $number f64.eq
-              if local.get $i return end
-              local.get $nan local.get $value local.get $value f64.ne i32.and
-              if local.get $i return end
-            end
-            local.get $index local.get $buckets local.get $i i32.add array.get $I32Array local.set $i br $numbers
-          end end i32.const -1 return
-        end
+      local.get $table struct.get $CollectionTable $used local.set $used
+      local.get $index array.len if
+        local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
+        local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.set $i
       else
-        local.get $index array.len if
-          local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
-          local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.tee $i
-          i32.const 0 i32.lt_s if i32.const -1 return end
-          {candidate}
-          local.get $candidate ref.cast (ref null eq) local.get $same ref.eq if local.get $i return end
-          block $identity
-            local.get $key ref.test (ref $Object) br_if $identity
-            block $not_string (result anyref)
-              local.get $key br_on_cast_fail $not_string anyref (ref $String) local.set $key_string
-              {strings}
-            end drop
-            block $not_literal (result anyref)
-              local.get $key br_on_cast_fail $not_literal anyref (ref $StaticString) local.set $key_literal
-              {literals}
-            end drop
-            local.get $key ref.test (ref $BigInt) if {bigints} end
-          end
-          {identity}
-        end
-        local.get $key ref.test (ref $String) local.get $key ref.test (ref $StaticString) i32.or if
-          i32.const 2 local.set $class
-        else
-          local.get $key ref.test (ref $BigInt) if
-            i32.const 3 local.set $class
-          end
-        end
+        local.get $used i32.eqz if i32.const -1 return end
       end
-      local.get $table struct.get $CollectionTable $used local.set $n
-      block $scan_end loop $scan
-        local.get $i local.get $n i32.ge_u br_if $scan_end
-        {candidate}
-        {matches}
-        local.get $i i32.const 1 i32.add local.set $i br $scan
-      end end
-      i32.const -1
+      local.get $i i32.const 0 i32.lt_s if i32.const -1 return end
+      {candidate}
+      block $not_number (result anyref)
+        local.get $key br_on_cast_fail $not_number anyref (ref $Number)
+        struct.get $Number $value local.tee $number
+        local.get $number f64.ne local.set $nan
+        {numbers}
+      end drop
+      local.get $candidate ref.cast (ref null eq) local.get $same ref.eq if local.get $i return end
+      block $identity
+        local.get $key ref.test (ref $Object) br_if $identity
+        block $not_string (result anyref)
+          local.get $key br_on_cast_fail $not_string anyref (ref $String)
+          local.tee $key_string struct.get $String $length local.set $length
+          {strings}
+        end drop
+        block $not_literal (result anyref)
+          local.get $key br_on_cast_fail $not_literal anyref (ref $StaticString)
+          local.tee $key_literal struct.get $StaticString $length local.set $length
+          local.get $key_literal struct.get $StaticString $offset local.set $offset
+          {literals}
+        end drop
+        local.get $key ref.test (ref $BigInt) if {bigints} end
+      end
+      {identity}
     "#
         ),
     );
