@@ -50,3 +50,21 @@ console.log("abcäß".replace(/[a-z]/g, x => x.toUpperCase()));
 console.log(/[AB]/i.test("a"), /[^ab]/.test("c"), /[\x61b]/.test("a"));
 console.log("abc".replace(/(?<a>a)/g, "$<a>$<a>"));
 console.log("abc".replace(/[ab]/g, "$<a>"));
+
+// A global replacement can keep its input on a miss. It still resets the
+// last index and respects sticky matches, captures and the end of a batch.
+for (const input of ["alpha", "漢💬".repeat(30), "x".repeat(600).slice(7)]) {
+    const miss = /(absent)/g;
+    miss.lastIndex = 2;
+    if (input.replace(miss, "$1,$&") !== input || miss.lastIndex !== 0)
+        throw new Error("global miss");
+}
+for (const count of [255, 256, 257, 512]) {
+    const input = "az".repeat(count);
+    if (input.replace(/(a)z/g, "$1!") !== "a!".repeat(count))
+        throw new Error("match batch");
+    if (input.replace(/(a)/gy, "b") !== "bz" + input.slice(2))
+        throw new Error("sticky end");
+    if (input.replace(/(?=a)/gu, "_") !== "_az".repeat(count))
+        throw new Error("zero width");
+}

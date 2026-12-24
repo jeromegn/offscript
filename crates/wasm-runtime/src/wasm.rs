@@ -25019,16 +25019,17 @@ pub fn generate_module() -> WatModule {
         // whose exec is the builtin, and a string replacement. No guest code
         // can run, so the matches are substituted as they are found;
         // lastIndex starts and ends at 0, as the caller sets it. `unicode`
-        // is fullUnicode from the observable flags string.
-        fn fs_regexp_replace_global(record: RegExpRecord, text: anyref, template: anyref, unicode: i32) -> String {
+        // is fullUnicode from the observable flags string. Without a match
+        // the input itself is the result.
+        fn fs_regexp_replace_global(record: RegExpRecord, text: anyref, template: anyref, unicode: i32) -> anyref {
             let size: i32 = fs_regex_string_length(text);
             let sticky: i32 = (record.bits & 128) != 0;
-            let builder: RegexBuilder = fs_regex_builder(size + 16);
             let last_index: i32 = 0;
             let next_source: i32 = 0;
-            let more: i32 = 1;
-            while more != 0 {
-                let count: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
+            let count: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), 0);
+            if count == 0 { return text; }
+            let builder: RegexBuilder = fs_regex_builder(size + 16);
+            while count != 0 {
                 let i: i32 = 0;
                 while i < count {
                     fs_regex_select_match(record, i);
@@ -25041,7 +25042,8 @@ pub fn generate_module() -> WatModule {
                     else { last_index = end; }
                     i += 1;
                 }
-                more = count == FS_REGEX_BATCH && last_index <= size;
+                if count != FS_REGEX_BATCH || last_index > size { break; }
+                count = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
             }
             fs_regex_builder_append(builder, text, next_source, size);
             return fs_regex_builder_string(builder);
@@ -26350,7 +26352,7 @@ pub fn generate_module() -> WatModule {
                                 return fs_regexp_replace_ascii(record, text, words, replace_value, 0, 1);
                             }
                         }
-                        let replaced: String = fs_regexp_replace_global(record, text, replace_value, unicode);
+                        let replaced: anyref = fs_regexp_replace_global(record, text, replace_value, unicode);
                         if bits < 0 { fs_regexp_set_last_index(this, 0.0); }
                         return replaced;
                     }
