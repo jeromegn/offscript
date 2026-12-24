@@ -54,6 +54,8 @@ pub(crate) struct Identity {
     files: Option<FileStore>,
     history: Option<TierUpHistory>,
     module_feedback: Option<[u8; 32]>,
+    /// A linked module's program, to size the units it records (`groups`).
+    program: Option<Arc<crate::lazy::Program>>,
 }
 
 /// A batch the index lists: its function ids (sorted), program batches, and
@@ -181,7 +183,7 @@ impl Identity {
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.
         let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest));
-        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None })
+        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None, program: None })
     }
 
     /// The module namespace already binds the exact source, descriptors,
@@ -207,6 +209,7 @@ impl Identity {
             for target in targets { digest.update(target.to_le_bytes()); }
         }
         self.module_feedback = Some(digest.finalize().into());
+        self.program = Some(request.program.clone());
     }
 
     pub(crate) fn record_name(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> String {

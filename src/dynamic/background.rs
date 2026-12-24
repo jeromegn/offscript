@@ -152,12 +152,27 @@ impl Window {
                 || queue.node_turns.wrapping_sub(pending.opened_turn) >= 768
                 || queue.node_idle_turns >= 128;
         }
-        age >= self.crossings(queue) || queue.node_demand && queue.node_idle_turns >= 2
+        // A module that keeps opening units is fragmenting: let each later one
+        // gather more functions. Requests also bound the wait while other
+        // modules keep resetting the idle count.
+        let shift = queue.units.get(&pending.base).map_or(0, |&units| unit_wait_shift(units));
+        age >= self.crossings(queue) << shift || queue.node_demand
+            && (queue.node_idle_turns >= 2 << shift
+                || shift != 0 && queue.node_turns.wrapping_sub(pending.opened_turn) >= 256)
     }
+}
+
+/// Doublings of the coalescing window after `units` earlier units of one
+/// linked Node module. The first few keep the ordinary latency; the longest
+/// wait is 128 idle requests or 128 crossings with the default window.
+fn unit_wait_shift(units: u8) -> u32 {
+    u32::from(units.saturating_sub(3).min(6))
 }
 
 type ModuleGroups = Arc<OnceLock<DemandGroups>>;
 const GROUP_NAMESPACES: usize = 128;
+/// Namespaces whose units are counted; further ones keep the short window.
+const COUNTED_NAMESPACES: usize = 1024;
 
 pub(super) struct Queue {
     manual: Option<Box<visit::Manual>>,
@@ -186,6 +201,8 @@ pub(super) struct Queue {
     /// dispatch. No disk access or lock acquisition on a hot Node entry.
     groups: std::collections::HashMap<u32, ModuleGroups>,
     group_prefetches: usize,
+    /// Demand units dispatched per linked Node module (`unit_wait_shift`).
+    units: std::collections::HashMap<u32, u8>,
     /// The canonical names linked before the first tier-up installation, and
     /// the names generation then. Later requests compile against these alone:
     /// names that earlier tier-up units registered get offsets that depend on
@@ -500,6 +517,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         caches: Default::default(),
         groups: Default::default(),
         group_prefetches: 0,
+        units: Default::default(),
         stable_names: None,
         acknowledge,
         pending: Vec::new(),
@@ -793,7 +811,11 @@ pub fn take_tier_up_requests_limited<T: crate::embedding::Host>(store: &mut impl
 /// all of them when `finish`, otherwise those whose window has closed.
 fn dispatchable(queue: &Queue, finish: bool) -> impl Fn(&Pending) -> bool + '_ {
     let window = Window::get();
-    move |pending: &Pending| !pending.dispatched && (finish || window.ready(pending, queue))
+    // A full queue admits no more siblings: waiting for them only keeps every
+    // other hot function interpreted.
+    let full = queue.node_demand
+        && queue.pending.iter().map(|p| p.batches.len()).sum::<usize>() >= queue.limit;
+    move |pending: &Pending| !pending.dispatched && (finish || full || window.ready(pending, queue))
 }
 
 fn take_requests<T: crate::embedding::Host>(
@@ -1014,6 +1036,12 @@ fn take_requests<T: crate::embedding::Host>(
             },
         });
         pending.dispatched = true;
+        if queue.node_demand && module && pending.origin == Origin::Demand
+            && (queue.units.len() < COUNTED_NAMESPACES || queue.units.contains_key(&pending.base))
+        {
+            let units = queue.units.entry(pending.base).or_default();
+            *units = units.saturating_add(1);
+        }
     }
     // The memory/Host borrows above end before these Store-thread queries.
     // Resolve the already-published scalar proof once per distinct installed
@@ -1162,6 +1190,7 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
     if let Some(queue)=store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().and_then(|s|s.background.as_mut()) {
         queue.caches.retain(|base,_|!dead.contains(base));
         queue.groups.retain(|base,_|!dead.contains(base));
+        queue.units.retain(|base,_|!dead.contains(base));
     }
 }
 
@@ -1546,6 +1575,12 @@ mod tests {
             assert!(!request.worker_cache && request.cache.is_none());
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn fragmenting_modules_wait_longer_within_a_bound() {
+        assert_eq!([0, 3, 4, 5, 9, u8::MAX].map(unit_wait_shift), [0, 0, 1, 2, 6, 6]);
+        assert_eq!(2u8 << unit_wait_shift(u8::MAX), 128, "reachable by the idle request count");
     }
 
     #[cfg(feature = "http")]
