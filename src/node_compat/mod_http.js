@@ -30,6 +30,7 @@ const ArrayIsArray = Array.isArray;
 const ObjectKeys = Object.keys;
 const ObjectAssign = Object.assign;
 const NumberIsInteger = Number.isInteger;
+const ReflectApply = Reflect.apply;
 const U8 = Uint8Array;
 const timerSet = globalThis.setTimeout;
 const timerClear = globalThis.clearTimeout;
@@ -226,6 +227,13 @@ function asciiLower(s) {
     if (c >= 65 && c <= 90) return s.toLowerCase();
   }
   return s;
+}
+
+// Header lookup accepts arbitrary strings, including non-token names.
+// Always index by the folded name and only perform a single property read.
+function headerKey(name) {
+  const folded = headerName ? headerName(name) : undefined;
+  return folded === undefined ? asciiLower(name) : folded;
 }
 
 function startsWithAsciiCI(s, prefix) {
@@ -510,7 +518,19 @@ const kTrailersCount = Symbol('kTrailersCount');
 const kTrailersDistinct = Symbol('kTrailersDistinct');
 
 function collectHeaders(msg, raw, count, dest) {
-  for (let i = 0; i + 1 < count; i += 2) msg._addHeaderLine(raw[i], raw[i + 1], dest);
+  for (let i = 0; i + 1 < count; i += 2) {
+    const add = msg._addHeaderLine;
+    const field = raw[i], value = raw[i + 1];
+    if (add === addIncomingHeader) addIncomingLine(msg, field, value, dest);
+    else ReflectApply(add, msg, [field, value, dest]);
+  }
+}
+
+function addIncomingLine(msg, field, value, dest) {
+  // Hyper has already folded the name. The native token check also
+  // handles applications changing its case through rawHeaders.
+  const name = headerName && typeof field === 'string' ? headerName(field) : undefined;
+  addLowerHeaderLine(name === undefined ? asciiLower(field) : name, value, dest, msg.joinDuplicateHeaders);
 }
 
 // Duplicates of these are dropped (lib/_http_incoming.js matchKnownFields).
@@ -700,12 +720,7 @@ class _IncomingMessageMethods {
       if (dest) collectHeaders(this, headers, n, dest);
     }
   }
-  _addHeaderLine(field, value, dest) {
-    // Hyper has already folded the name. The native token check also
-    // handles applications changing its case through rawHeaders.
-    const name = headerName && typeof field === 'string' ? headerName(field) : undefined;
-    addLowerHeaderLine(name === undefined ? asciiLower(field) : name, value, dest, this.joinDuplicateHeaders);
-  }
+  _addHeaderLine(field, value, dest) { addIncomingLine(this, field, value, dest); }
 
   // Headers of a Web Headers object; Set-Cookie lines stay separate.
   _setWebHeaders(webHeaders) {
@@ -812,6 +827,7 @@ for (const key of ['headers', 'headersDistinct', 'trailers', 'trailersDistinct']
   Object.defineProperty(IncomingMessage.prototype, key, { configurable: false });
 }
 const getIncomingHeaders = lookupGetter.call(IncomingMessage.prototype, 'headers');
+const addIncomingHeader = IncomingMessage.prototype._addHeaderLine;
 
 // ---------------------------------------------------------------------------
 // OutgoingMessage: a case-insensitive header map with original names.
@@ -962,7 +978,7 @@ class _OutgoingMessageMethods {
     if (typeof name !== 'string') throw ERR_INVALID_ARG_TYPE('name', 'of type string', name);
     const headers = this[kOutHeaders];
     if (headers === null) return undefined;
-    const entry = headers[asciiLower(name)];
+    const entry = headers[headerKey(name)];
     return entry && entry[1];
   }
 
@@ -991,14 +1007,14 @@ class _OutgoingMessageMethods {
   hasHeader(name) {
     if (typeof name !== 'string') throw ERR_INVALID_ARG_TYPE('name', 'of type string', name);
     const headers = this[kOutHeaders];
-    return headers !== null && headers[asciiLower(name)] !== undefined;
+    return headers !== null && headers[headerKey(name)] !== undefined;
   }
 
   removeHeader(name) {
     if (typeof name !== 'string') throw ERR_INVALID_ARG_TYPE('name', 'of type string', name);
     if (this._header) throw ERR_HTTP_HEADERS_SENT('remove');
     const headers = this[kOutHeaders];
-    if (headers !== null) delete headers[asciiLower(name)];
+    if (headers !== null) delete headers[headerKey(name)];
   }
 
   addTrailers(headers) {
@@ -1519,6 +1535,35 @@ function resFinishNT(res) {
 }
 function resOnFinish() { nextTick(resFinishNT, this); }
 
+// Consecutive responses share the text of the current second, as in Node.js.
+// A replaced Date is still constructed for every response.
+let dateSecond = -1, dateText = '';
+function utcDate() {
+  const now = coreEvents.originalNow();
+  const second = (now - now % 1000) / 1000;
+  if (second !== dateSecond) {
+    dateText = new Date(now).toUTCString();
+    dateSecond = second;
+  }
+  return dateText;
+}
+
+function setDateHeader(res) {
+  const has = res.hasHeader;
+  if (has === originalHas) {
+    const headers = res[kOutHeaders];
+    if (headers !== null && headers.date !== undefined) return;
+  } else if (ReflectApply(has, res, ['date'])) return;
+  const set = res.setHeader;
+  // A user-supplied date must still go through normal header validation.
+  if (!matches || !matches(coreEvents.global, 'Date', originalDate) ||
+      !matches(originalDate.prototype, 'toUTCString', coreEvents.originalUTC)) {
+    ReflectApply(set, res, ['Date', new Date().toUTCString()]);
+  } else if (set === originalSet && !res._header) {
+    headerEntries(res).date = ['Date', utcDate()];
+  } else ReflectApply(set, res, ['Date', utcDate()]);
+}
+
 function isNullBodyStatus(status) {
   return status === 101 || status === 103 || status === 204 || status === 205 || status === 304;
 }
@@ -1585,7 +1630,7 @@ class _ServerResponseMethods {
       }
     }
     if (isNullBodyStatus(statusCode) || (statusCode >= 100 && statusCode < 200)) this._hasBody = false;
-    if (this.sendDate && !this.hasHeader('date')) this.setHeader('Date', new Date().toUTCString());
+    if (this.sendDate) setDateHeader(this);
     this._header = this._renderHeaders('HTTP/1.1 ' + statusCode + ' ' + this.statusMessage);
     return this;
   }
@@ -2127,13 +2172,14 @@ const sendSimple = __es.node_http_reply;
 const coreEvents = __es.node_core.eventsInternals;
 const originalEnd = OutgoingMessage.prototype.end;
 const originalSet = OutgoingMessage.prototype.setHeader;
+const originalHas = OutgoingMessage.prototype.hasHeader;
 const originalDate = coreEvents.originalDate;
 const statusOK = STATUS_CODES[200];
 const originalStreams = __es.node_core.streams;
 const apply = Reflect.apply;
 
 function simplePlan(server, verified) {
-  if (!checkListener || !simpleHooks() || !guard([server]) ||
+  if (!checkListener || !(simpleHooks() || renewHttpHooks()) || !guard([server]) ||
       getPrototypeOf(server) !== Server.prototype ||
       !matches(server, kIncomingMessage, IncomingMessage) ||
       !matches(server, kServerResponse, ServerResponse) ||
@@ -2151,7 +2197,28 @@ function simplePlan(server, verified) {
 }
 
 function simpleHooks() {
-  return intact(httpGuard) && intact(coreEvents.httpGuard) && intact(originalStreams.httpGuard);
+  return intact(httpHooks.token) && intact(coreEvents.httpHooks.token) && intact(originalStreams.httpHooks.token);
+}
+
+// Loading an application can invalidate a guard without changing a hook.
+// Try to renew them after 1, 2, 4, ... failed requests, so that a real and
+// permanent change costs next to nothing.
+let hookMisses = 0, hookRetry = 1;
+function renewHttpHooks() {
+  if (++hookMisses < hookRetry) return false;
+  hookMisses = 0;
+  if (hookRetry < 0x40000000) hookRetry *= 2;
+  const renew = coreEvents.renewHooks;
+  // Object.prototype comes first, before any other descriptor is read.
+  const renewed = renew(coreEvents.httpHooks) && renew(httpHooks) && renew(originalStreams.httpHooks) &&
+    renew(coreEvents.stringHooks) && renew(coreEvents.httpInitHooks) && renew(originalStreams.httpInitHooks);
+  if (renewed) hookRetry = 1;
+  return renewed;
+}
+
+function standardHooks() {
+  return simpleHooks() && intact(coreEvents.httpInitHooks.token) &&
+    intact(originalStreams.httpInitHooks.token) && intact(coreEvents.stringHooks.token);
 }
 
 // Preserve method lookup order. A helper called inside the listener can
@@ -2192,7 +2259,7 @@ const directMethods = {
   __proto__: null,
   setHeader(name, value) {
     if (typeof name === 'string' && name.length && typeof value === 'string' &&
-        intact(coreEvents.stringGuard)) {
+        intact(coreEvents.stringHooks.token)) {
       const key = headerName(name);
       if (key !== undefined && !invalidHeaderChar(value)) {
         this.key = key;
@@ -2268,8 +2335,7 @@ function standardListener(server, address, packet) {
     matches(coreEvents.global, 'Object', coreEvents.originalObject) &&
     // Only this path installs stream state directly. Keep the additional
     // constructor checks off the private, non-escaping response path.
-    simpleHooks() && intact(coreEvents.httpInitGuard) && intact(originalStreams.httpInitGuard) &&
-    intact(coreEvents.stringGuard) && packet[1].charCodeAt(0) === 47;
+    (standardHooks() || renewHttpHooks()) && packet[1].charCodeAt(0) === 47;
 }
 
 // These are ordinary, independent instances. Keep the string keys in
@@ -2340,6 +2406,14 @@ function registerExchange(server, pending, ticket, packet, body, socket, req, re
 function dispatchListener(server, pending, ticket, meta, body, address) {
   let exchange = pending.get(ticket);
   try {
+    // "drain", "data" or "end", with quotes. Only upgrades have other events.
+    if (exchange && !exchange.upgrade && meta[0] === 34 &&
+        address && intact(address.token) && matches(coreEvents.global, 'JSON', coreEvents.originalJSON) &&
+        matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse)) {
+      const size = meta.byteLength;
+      listenerEvent(exchange, size === 7 ? 'drain' : size === 6 ? 'data' : 'end', body);
+      return;
+    }
     const nativePacket = !exchange && address && intact(address.token) &&
       matches(coreEvents.global, 'JSON', coreEvents.originalJSON) &&
       matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse);
@@ -2605,7 +2679,7 @@ class Server extends EventEmitter {
   }
 }
 
-const httpGuard = guard && guard([Server.prototype, IncomingMessage, IncomingMessage.prototype,
+const httpHooks = coreEvents.hookGuard([Server.prototype, IncomingMessage, IncomingMessage.prototype,
   Socket.prototype, ServerResponse, ServerResponse.prototype, OutgoingMessage, OutgoingMessage.prototype]);
 
 function createServer(opts, requestListener) {

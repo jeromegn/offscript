@@ -3190,6 +3190,17 @@ fn node_http_handle_fetch_closes_each_virtual_socket_once() {
 
 #[cfg(feature = "http")]
 #[test]
+fn node_http_response_framing_and_callbacks() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("responses.js"), include_str!("js/node-http-fast-responses.js")).unwrap();
+    assert_eq!(
+        success(dir.call(&["run", "--node", "responses.js"])),
+        include_str!("js/node-http-fast-responses.stdout")
+    );
+}
+
+#[cfg(feature = "http")]
+#[test]
 fn node_http_disconnect_cancels_only_the_abandoned_request() {
     use std::io::{BufRead, BufReader, Read};
     use std::net::TcpStream;

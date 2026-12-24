@@ -1004,6 +1004,73 @@
   // Capture the initial hooks before an application can patch node:events,
   // even if it imports node:http much later.
   const descriptor = Object.getOwnPropertyDescriptor;
+  const ObjectGetPrototypeOf = Object.getPrototypeOf;
+  const ObjectHasOwn = Object.hasOwn;
+  const guard = __es.node_guard;
+  const intact = __es.node_intact;
+
+  // A native guard token pins the representation of its objects as well as
+  // their properties. An engine-internal change (for example a compact object
+  // becoming a dictionary) or a property that was added and removed again
+  // invalidates it for good, though every hook is back to its original value.
+  // Keep the original properties in flat records so such a guard can be
+  // renewed. Only a comparison of every property can renew it.
+  function saveHooks(objects) {
+    const saved = [];
+    for (let i = 0; i < objects.length; i++) {
+      const object = objects[i];
+      const keys = ReflectOwnKeys(object);
+      const values = [];
+      for (let j = 0; j < keys.length; j++) {
+        const d = descriptor(object, keys[j]);
+        const data = ObjectHasOwn(d, 'value');
+        const flags = (d.enumerable ? 1 : 0) | (d.configurable ? 2 : 0) | (data ? (d.writable ? 12 : 4) : 0);
+        values.push(flags, data ? d.value : d.get, data ? undefined : d.set);
+      }
+      saved.push(ObjectGetPrototypeOf(object), keys, values);
+    }
+    return saved;
+  }
+
+  function sameHook(a, b) {
+    return a === b || (a !== a && b !== b);
+  }
+
+  function hooksUnchanged(objects, saved) {
+    // Compare all the names first. A descriptor inherits from
+    // Object.prototype, so an added name there must be seen before one is read.
+    for (let i = 0; i < objects.length; i++) {
+      if (ObjectGetPrototypeOf(objects[i]) !== saved[i * 3] ||
+          ReflectOwnKeys(objects[i]).length !== saved[i * 3 + 1].length) return false;
+    }
+    for (let i = 0; i < objects.length; i++) {
+      const keys = saved[i * 3 + 1];
+      const values = saved[i * 3 + 2];
+      for (let j = 0; j < keys.length; j++) {
+        const d = descriptor(objects[i], keys[j]);
+        if (d === undefined) return false;
+        const data = ObjectHasOwn(d, 'value');
+        const flags = (d.enumerable ? 1 : 0) | (d.configurable ? 2 : 0) | (data ? (d.writable ? 12 : 4) : 0);
+        if (flags !== values[j * 3] || !sameHook(data ? d.value : d.get, values[j * 3 + 1]) ||
+            !sameHook(data ? undefined : d.set, values[j * 3 + 2])) return false;
+      }
+    }
+    return true;
+  }
+
+  function hookGuard(objects) {
+    const token = guard ? guard(objects) : null;
+    return { __proto__: null, token, objects, saved: token ? saveHooks(objects) : null };
+  }
+
+  function renewHooks(hooks) {
+    if (hooks.saved === null) return false;
+    if (intact(hooks.token)) return true;
+    if (!hooksUnchanged(hooks.objects, hooks.saved)) return false;
+    hooks.token = guard(hooks.objects);
+    return !!hooks.token;
+  }
+
   core.eventsInternals = {
     kCapture, kFirstEventParam, eventTargetAgnosticAddListener, eventTargetAgnosticRemoveListener,
     ownValue(object, key) {
@@ -1011,12 +1078,12 @@
       return d && d.value;
     },
     global: globalThis, originalDate: Date, originalUTC: Date.prototype.toUTCString,
+    originalNow: Date.now, hookGuard, renewHooks,
     initHttpEvents, originalObject: Object, setPrototypeOf: Object.setPrototypeOf, ReflectApply,
     originalJSON: JSON, originalJSONParse: JSON.parse,
     originalDecoder: globalThis.TextDecoder, originalDecode: globalThis.TextDecoder?.prototype?.decode,
-    stringGuard: __es.node_guard && __es.node_guard([String.prototype]),
-    httpGuard: __es.node_guard && __es.node_guard([EventEmitter, EventEmitter.prototype,
-      Function.prototype, Object.prototype]),
-    httpInitGuard: __es.node_guard && __es.node_guard([EventEmitter.init, Function.prototype[Symbol.hasInstance], Object]),
+    stringHooks: hookGuard([String.prototype]),
+    httpHooks: hookGuard([Object.prototype, Function.prototype, EventEmitter, EventEmitter.prototype]),
+    httpInitHooks: hookGuard([EventEmitter.init, Function.prototype[Symbol.hasInstance], Object]),
   };
 })();
