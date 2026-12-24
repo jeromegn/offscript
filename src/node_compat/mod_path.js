@@ -1231,6 +1231,15 @@ const win32 = {
   posix: null,
 };
 
+// Use the runtime's bulk string searches for ordinary paths. A dot inside
+// a name (including a hidden directory) doesn't require segment rewriting.
+function isNormalizedPosix(path) {
+  if (path.charCodeAt(0) === CHAR_DOT || path.includes('//')) return false;
+  if (!path.includes('/.')) return true;
+  return !path.includes('/./') && !path.includes('/../') &&
+    !path.endsWith('/.') && !path.endsWith('/..');
+}
+
 const posix = {
   /**
    * path.resolve([from ...], to)
@@ -1270,7 +1279,10 @@ const posix = {
     // At this point the path should be resolved to a full absolute path, but
     // handle relative paths to be safe (might happen when process.cwd() fails)
 
-    // Normalize the path
+    // The loop appends one separator. An existing trailing slash produces
+    // a double separator, which normalizeString handles below.
+    if (resolvedAbsolute && isNormalizedPosix(resolvedPath))
+      return resolvedPath.slice(0, -1);
     resolvedPath = normalizeString(resolvedPath, !resolvedAbsolute, '/',
                                    isPosixPathSeparator);
 
@@ -1290,6 +1302,7 @@ const posix = {
     if (path.length === 0)
       return '.';
 
+    if (isNormalizedPosix(path)) return path;
     const isAbsolute = path[0] === '/';
     const trailingSeparator = path[path.length - 1] === '/';
 

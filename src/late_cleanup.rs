@@ -14,8 +14,8 @@
 //!   call metadata (`fs_call_scalar`); most pass fewer arguments and no
 //!   metadata, padding with constants that each cost a move or a stack
 //!   store at every site. `fs_call_scalarN` takes the function, the receiver
-//!   and N arguments and tail-calls `fs_call_scalar`; Wasmtime inlines it in
-//!   a whole module, so only the constants move.
+//!   and N arguments. The runtime dispatches from that same entry, adding
+//!   padding only when entering the callee.
 //! - Creating a function is `new_function` with a null receiver followed by
 //!   `fs_function_with_site` with two constants; `fs_new_function_at` does
 //!   both (one call into the runtime per function created, 15,700 sites in
@@ -247,10 +247,19 @@ fn install_scalar_call_entries(module: &mut WatModule) -> (bool, bool) {
     let split = module.get_function(crate::numeric_returns::CALL.trim_start_matches('$'))
         .is_some_and(|call| call.params.iter().map(|(_, ty)| ty).eq(expected.iter())
             && call.results == [WasmType::F64, WasmType::Anyref]);
+    // Units see a frozen scalar stub without the runtime's dispatch tables.
+    // They must regenerate the identical body for the manifest hash before
+    // importing it. Only a standalone intermediate stub needs forwarding.
+    let dispatch = module.is_frozen("fs_call_scalar")
+        || module.globals.contains_key("$fs_call_scalar_flip_ref");
     for split_entry in [false, true] {
         if split_entry && !split { continue; }
         for arity in SCALAR_ARITIES {
-            if module.get_function(&scalar_call_name(arity, split_entry)).is_none() {
+            let name = scalar_call_name(arity, split_entry);
+            if module.get_function(&name).is_some() { continue; }
+            if dispatch && !split_entry {
+                module.add_function(crate::call_arguments::fixed_frontend(&name, arity as usize));
+            } else {
                 module.add_function(scalar_call_entry(arity, split_entry, module.globals.contains_key("$fs_web_lazy_configured")));
             }
         }

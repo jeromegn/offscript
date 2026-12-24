@@ -64,3 +64,6 @@ true true true true "/" ":" "\\" ";"
 true true
 "TypeError" "ERR_INVALID_ARG_TYPE" "The \"path\" argument must be of type string. Received type number (1)"
 "ERR_INVALID_ARG_TYPE"
+"/tree/.cache/leaf" "dir/.hidden/file.." "/a/.../雪/"
+"/tree/.cache/🌲.js" "/a/b" "/child"
+"/a/c" "ab/.dot" "ab"

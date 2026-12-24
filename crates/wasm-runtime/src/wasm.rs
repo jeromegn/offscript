@@ -41547,15 +41547,26 @@ pub fn generate_module() -> WatModule {
                                 let keys: I32Array = (shape as PropertyShape).keys;
                                 if keys[slot] == name {
                                     let values: PropertyValuesArray = map.values;
-                                    if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
+                                    if ref_test!((shape as PropertyShape).attributes, null) { return values[slot]; }
                                     return fs_compact_value(map, slot, target);
                                 }
                             }
+                            return fs_read_compact_after_probe(object, shape as PropertyShape, name);
                         }
                     }
                 }
             }
             return fs_read_named_property_slow(target, name);
+        }
+
+        // The shared slot hint missed. Search only the current shape, then
+        // resume at the prototype with the original receiver for [[Get]].
+        fn fs_read_compact_after_probe(object: Object, shape: PropertyShape, name: i32) -> anyref {
+            if name > 0 && (shape.filter & fs_property_key_bit(name)) != (0 as i64) {
+                let slot: i32 = fs_compact_slot_search(shape, object.size, name);
+                if slot >= 0 { return fs_compact_value(object, slot, object); }
+            }
+            return fs_get_property_value_walk(object, name, object.own_prototype, 0);
         }
 
         // A named read with its own slot hint at `site`, a linear-memory cell
@@ -43044,12 +43055,16 @@ pub fn generate_module() -> WatModule {
                 let object: Object = target as Object;
                 if ref_test!(object.value, null) {
                     let map: PropertyMap = object;
+                    if ref_test!(map.shape, null) {
+                        return fs_get_property_value_walk(target, offset, target, 1);
+                    }
                     let slot: i32 = fs_compact_slot(map, offset);
                     if slot >= 0 {
                         let values: PropertyValuesArray = map.values;
                         if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
-                                    return fs_compact_value(map, slot, target);
+                        return fs_compact_value(map, slot, target);
                     }
+                    return fs_get_property_value_walk(target, offset, object.own_prototype, 0);
                 }
             }
             if !ref_test!(fs_proxy_record(target), null) {
@@ -43133,46 +43148,32 @@ pub fn generate_module() -> WatModule {
         // receiver; convert the integer key only on that uncommon path.
         // Start at the receiver, or at its prototype after a proven own miss.
         fn fs_get_property_value_walk(target: anyref, name: i32, current: anyref, first: i32) -> anyref {
-            let key: anyref = null;
-            let key_ready: i32 = 0;
             while !ref_test!(current, null) {
-                let proxy: Nullable<ProxyRecord> = null;
-                if !first {
-                    // An Object is a Proxy only through its internal value.
-                    if ref_test!(current, Object) {
-                        let internal: anyref = (current as Object).value;
-                        if ref_test!(internal, ProxyRecord) { proxy = internal as ProxyRecord; }
-                    } else {
-                        proxy = fs_proxy_record(current);
-                    }
-                }
+                let check_proxy: i32 = !first;
                 first = 0;
-                if !ref_test!(proxy, null) {
-                    if !key_ready {
-                        if name == 0 { key = current_string_lookup; }
-                        else { key = offset_to_string(name); }
-                        key_ready = 1;
-                    }
-                    return fs_proxy_get(current, key, target);
-                }
                 if ref_test!(current, Object) {
                     let object: Object = current as Object;
                     let inner: anyref = object.value;
-                    if ref_test!(inner, String) || ref_test!(inner, StaticString) {
-                        let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
-                        if !ref_test!(intrinsic, null) { return get_value_of_property(intrinsic, target); }
-                    }
-                    // A canonical numeric name ends the walk at a typed array
-                    // ([[Get]], 10.4.5.4): its element, or undefined if invalid.
-                    if ref_test!(inner, Uint8ArrayRecord) && fs_typedarray_name_may_be_index(name) {
-                        if (inner as Uint8ArrayRecord).length_tracking & 8 == 0 {
-                            let typed_text: Nullable<String> = null;
-                            if name == 0 { typed_text = current_string_lookup; }
-                            else { typed_text = offset_to_string(name); }
-                            if !ref_test!(typed_text, null) {
-                                let typed_index: i64 = fs_uint8array_index_key(typed_text as String);
-                                if typed_index >= (0 as i64) { return fs_uint8array_get_index(inner as Uint8ArrayRecord, typed_index as f64); }
-                                if typed_index == (-2 as i64) { return null; }
+                    // Plain objects have no internal payload. Only exceptional
+                    // receivers need brand checks before consulting the map.
+                    if !ref_test!(inner, null) {
+                        if check_proxy && ref_test!(inner, ProxyRecord) {
+                            return fs_proxy_get(current, fs_name_text(name), target);
+                        }
+                        if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                            let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
+                            if !ref_test!(intrinsic, null) { return get_value_of_property(intrinsic, target); }
+                        }
+                        // Canonical indices end the walk at a typed array
+                        // ([[Get]], 10.4.5.4), including invalid indices.
+                        if ref_test!(inner, Uint8ArrayRecord) && fs_typedarray_name_may_be_index(name) {
+                            if (inner as Uint8ArrayRecord).length_tracking & 8 == 0 {
+                                let typed_text: Nullable<String> = fs_name_text(name);
+                                if !ref_test!(typed_text, null) {
+                                    let typed_index: i64 = fs_uint8array_index_key(typed_text as String);
+                                    if typed_index >= (0 as i64) { return fs_uint8array_get_index(inner as Uint8ArrayRecord, typed_index as f64); }
+                                    if typed_index == (-2 as i64) { return null; }
+                                }
                             }
                         }
                     }
@@ -43204,6 +43205,8 @@ pub fn generate_module() -> WatModule {
                         current = object.own_prototype;
                         continue;
                     }
+                } else if check_proxy && !ref_test!(fs_proxy_record(current), null) {
+                    return fs_proxy_get(current, fs_name_text(name), target);
                 } else if ref_test!(current, Function) && name != data!("name") {
                     // An unmaterialized function has only the lazy metadata
                     // keys. Reading an inherited name such as call/apply must
@@ -45973,40 +45976,46 @@ pub fn generate_module() -> WatModule {
             return fs_property_slots_offset + ((key ^ (key >> 12) ^ (shape_id * 131)) & 4095) * 4;
         }
 
-        // Compact maps contain only ordinary writable/enumerable/configurable
-        // properties with module-known names. Their key layouts are immutable.
-        // Descriptor operations transition the same map permanently to entries.
+        // Compact maps have immutable layouts of positive module name offsets.
+        // Keep the hit and filter-negative paths free of index construction.
         fn fs_compact_slot(map: PropertyMap, key: i32) -> i32 {
             if key <= 0 || ref_test!(map.shape, null) { return -1; }
-            let keys: I32Array = (map.shape as PropertyShape).keys;
-            let slot: i32 = 0;
-            let address: i32 = fs_compact_slot_address((map.shape as PropertyShape).id, key);
+            let shape: PropertyShape = map.shape as PropertyShape;
             if fs_lookup_cache_enabled {
-                slot = memory::<i32>[address];
+                let slot: i32 = memory::<i32>[fs_compact_slot_address(shape.id, key)];
                 if slot < map.size {
+                    let keys: I32Array = shape.keys;
                     if keys[slot] == key { return slot; }
                 }
             }
-            let possible_key: i64 = (map.shape as PropertyShape).filter & fs_property_key_bit(key);
-            if possible_key == (0 as i64) { return -1; }
-            if map.size > FS_SHAPE_INDEX_MIN {
+            if (shape.filter & fs_property_key_bit(key)) == (0 as i64) { return -1; }
+            return fs_compact_slot_search(shape, map.size, key);
+        }
+
+        // Called after a failed hint and a positive filter test. Child
+        // shapes can share the keys array, so always respect the live size.
+        fn fs_compact_slot_search(shape: PropertyShape, size: i32, key: i32) -> i32 {
+            let slot: i32 = 0;
+            if size > FS_SHAPE_INDEX_MIN {
                 // A shape this large sets most of its filter's 64 bits, so
                 // whether a missing name passes the filter depends on the
                 // name's id; look it up in the shape's index instead of
                 // scanning every key.
-                slot = fs_shape_index_slot(map.shape as PropertyShape, map.size, key);
-                if slot >= 0 && fs_lookup_cache_enabled { memory::<i32>[address] = slot; }
-                return slot;
-            }
-            slot = 0;
-            while slot < map.size {
-                if keys[slot] == key {
-                    if fs_lookup_cache_enabled { memory::<i32>[address] = slot; }
-                    return slot;
+                slot = fs_shape_index_slot(shape, size, key);
+                if slot < 0 { return -1; }
+            } else {
+                let keys: I32Array = shape.keys;
+                while slot < size {
+                    if keys[slot] == key { break; }
+                    slot += 1;
                 }
-                slot += 1;
+                if slot == size { return -1; }
             }
-            return -1;
+            if fs_lookup_cache_enabled {
+                let address: i32 = fs_compact_slot_address(shape.id, key);
+                memory::<i32>[address] = slot;
+            }
+            return slot;
         }
 
         // The slot of `key` among a shape's first `count` keys, or -1, through

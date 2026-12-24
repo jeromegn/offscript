@@ -2440,13 +2440,35 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
     function.add_param("$this", &T::Anyref);
     scalar_params(&mut function);
     function.add_param("$meta", &T::Anyref);
+    let arguments = "local.get $fs_scalar_arg0 local.get $fs_scalar_arg1 \
+                     local.get $fs_scalar_arg2 local.get $fs_scalar_arg3 \
+                     local.get $fs_scalar_count local.get $meta";
+    frontend_body(function, missing, arguments)
+}
+
+/// An arity entry used to tail-call the general frontend with padded slots.
+/// Even inlined, that call kept a second epoch poll and live GC slots for
+/// the padding. Supply those constants only at the final dispatch instead.
+pub(crate) fn fixed_frontend(name: &str, arity: usize) -> WatFunction {
+    debug_assert!(arity <= WIDTH);
+    let mut function = WatFunction::new(name);
+    function.add_param("$func", &T::Anyref);
+    function.add_param("$this", &T::Anyref);
+    let mut arguments = String::new();
+    for i in 0..arity {
+        function.add_param(format!("$a{i}"), &T::Anyref);
+        arguments.push_str(&format!("local.get $a{i} "));
+    }
+    arguments.push_str(&"ref.null any ".repeat(WIDTH - arity));
+    arguments.push_str(&format!("i32.const {arity} ref.null any"));
+    frontend_body(function, true, &arguments)
+}
+
+fn frontend_body(mut function: WatFunction, missing: bool, arguments: &str) -> WatFunction {
     function.add_result(T::Anyref);
     function.add_local_exact("$function", T::r#ref("$Function"));
     function.add_local_exact("$strict", T::I32);
     function.add_local_exact("$code", T::I32);
-    let arguments = "local.get $fs_scalar_arg0 local.get $fs_scalar_arg1 \
-                     local.get $fs_scalar_arg2 local.get $fs_scalar_arg3 \
-                     local.get $fs_scalar_count local.get $meta";
     let missing = if missing {
         "local.get $this\n           ref.is_null"
     } else {

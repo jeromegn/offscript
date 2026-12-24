@@ -83,9 +83,14 @@ const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
 
 /// Dispatchers whose indirect calls reach only marked callees (others go
 /// through `fs_call_explicit`, which sets the globals).
-const DISPATCHERS: [&str; 6] = [
+const DISPATCHERS: [&str; 11] = [
     "call_function",
     "fs_call_scalar",
+    "fs_call_scalar0",
+    "fs_call_scalar1",
+    "fs_call_scalar2",
+    "fs_call_scalar3",
+    "fs_call_scalar4",
     "fs_call_wide",
     "fs_call_wide8",
     "fs_call_scalar_this",

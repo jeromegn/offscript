@@ -2852,7 +2852,8 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
                    local.get $shape struct.get $PropertyShape $filter
                    {key_bit_offset} i64.and i64.const 0 i64.ne
                    if
-                     local.get $object local.get $key_offset call $fs_compact_slot local.tee $slot
+                     local.get $shape local.get $object struct.get $PropertyMap $size
+                     local.get $key_offset call $fs_compact_slot_search local.tee $slot
                      i32.const 0 i32.ge_s
                      if
                        local.get $shape struct.get $PropertyShape $attributes ref.is_null

@@ -14,4 +14,7 @@ for (const m of [posix, win32]) {
 p(path.resolve('sub/file.txt') === path.join(process.cwd(), 'sub/file.txt'), path.resolve() === process.cwd());
 try { path.join(1); } catch (e) { p(e.name, e.code, e.message); }
 try { path.basename('a', 5); } catch (e) { p(e.code); }
+p(posix.normalize('/tree/.cache/🌲/../leaf'), posix.normalize('dir/.hidden/file..'), posix.normalize('/a/.../雪/'));
+p(posix.resolve('/tree/.cache', '🌲.js'), posix.resolve('/a/b/'), posix.resolve('/', 'child'));
+p(posix.join('/a/.b', '..', 'c'), posix.normalize('ab/.dot/.'), posix.normalize('ab/.dot/..'));
 console.log(out.join('\n'));
