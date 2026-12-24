@@ -59,6 +59,8 @@ pub(super) fn report(error: anyhow::Error, options: &Options) -> anyhow::Error {
         let reason = text
             .rsplit_once(": wasm trap: ")
             .map(|(_, reason)| reason)
+            .or_else(|| text.rsplit_once(": ").map(|(_, reason)| reason)
+                .filter(|reason| reason.starts_with("offscript serve ")))
             .or_else(|| {
                 text.ends_with("thrown Wasm exception")
                     .then_some("uncaught exception")

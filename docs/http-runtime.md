@@ -3,6 +3,21 @@
 Start with [your first HTTP handler](https://offscript.run/docs/serve/).
 This guide covers startup, workers and request failures.
 
+## Choose an entry point
+
+`offscript serve` accepts a Fetch handler or a Node HTTP server.
+For a [production Node build](node-compat.md#framework-production-builds),
+run the framework's usual output directly, for example
+`offscript serve .output/server/index.mjs --workers 2` for Nuxt. Each
+worker registers one HTTP listener during startup. Offscript owns the
+socket and sets the worker's address from `--listen`.
+
+Use `--node` if the startup call is hard to detect. Detected and explicit
+Node apps both get access to the host filesystem, environment and network.
+Use `--fetch` to require the Fetch runtime. Only serve [trusted code](security.md).
+Node servers use the [script loader and its linking rules](node-compat.md).
+The startup and streaming sections below describe Fetch handlers.
+
 ## Startup and promotion
 
 Run source directly with `offscript serve app.mjs`. The CLI prepares a shared
@@ -105,7 +120,14 @@ See [worker settings](https://offscript.run/docs/workers/) and
 
 ### Request failures
 
-If a Wasm trap interrupts dispatch before a response begins, the client
+For Node servers, a pending asynchronous request that exceeds `--timeout-ms`
+receives a 504 and its response emits `close`. A synchronous interruption
+can skip JavaScript cleanup. Offscript discards the affected worker's
+heap, closes its connections and initializes a fresh worker on the same
+listener. Other requests on that worker can fail. No request is replayed.
+The other workers keep their state.
+
+For Fetch handlers, if a Wasm trap interrupts dispatch before a response begins, the client
 gets a plain `500 Internal Server Error`. Each worker logs at most one
 dispatch failure per second to stderr. Set `OFFSCRIPT_WASM_BACKTRACE=1` to
 include engine details in those logs. Application exceptions and explicit

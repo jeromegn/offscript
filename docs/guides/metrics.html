@@ -47,6 +47,8 @@ curl -fsS http://127.0.0.1:8000/__offscript/metrics</code></pre>
 
 <h2>Host serve and VM metrics</h2>
 
+<p><a href="../node/">Node servers</a> report requests, failures and heap capacities. The Fetch runtime’s session counters and <code>--memory-details</code> diagnostics are unavailable in Node mode.</p>
+
 <p>Host <code>offscript serve</code> requires <code>OFFSCRIPT_METRICS=1</code> and sums per-worker shards for Wasm sessions, host tables, and memory capacities. The development binary <code>offscript-http</code> enables <code>/__offscript/metrics</code> by default.</p>
 
 <p><code>offscript vm serve</code> exposes <code>/__offscript/metrics</code> directly and reports KVM microVM counters (<code>requests</code>, <code>errors</code>, <code>total_kvm_run_us</code>, <code>total_exits</code>, <code>resets</code>, <code>batches</code>, <code>batched_requests</code>, <code>gc_minors</code>, <code>gc_fulls</code>) plus the process-wide <code>tier2</code> object.</p>

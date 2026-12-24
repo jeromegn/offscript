@@ -42,4 +42,4 @@ Handler timeout</code></pre>
 
 <h2>Shared state and timeouts</h2>
 
-<p>Storing sessions or rate limits in module globals breaks once <code>--workers</code> exceeds <code>1</code>. Put shared state in an external store. A long synchronous loop stalls every connection pinned to that worker until the deadline trips with <code>500 Internal Server Error</code>. Monitor capacity with <a href="../metrics/">metrics</a> and check <a href="../troubleshoot/">troubleshooting</a>.</p>
+<p>Storing sessions or rate limits in module globals breaks once <code>--workers</code> exceeds <code>1</code>. Put shared state in an external store. A long synchronous loop stalls every connection pinned to that worker until the deadline trips with <code>500 Internal Server Error</code>. After a synchronous timeout in <a href="../node/">Node mode</a>, the affected worker starts fresh. Its globals and pending requests are lost. Monitor capacity with <a href="../metrics/">metrics</a> and check <a href="../troubleshoot/">troubleshooting</a>.</p>

@@ -1,9 +1,9 @@
 # Node.js Compatibility (`--node`)
 
 The experimental `--node` flag adds Node.js globals and built-ins to
-JavaScript and TypeScript scripts. It works with `offscript run` and
-`offscript compile` for the script runtime. For HTTP handlers, use
-[Web APIs](web-platform.md) and [`offscript serve`](http-runtime.md).
+JavaScript and TypeScript scripts. It works with `offscript run`,
+`offscript compile` for scripts and [`offscript serve`](http-runtime.md)
+for Node HTTP servers.
 See the [trust model](security.md) and [measurements](benchmarks.md).
 `--node-compat` is accepted as an alias of `--node`.
 
@@ -16,13 +16,13 @@ Use `offscript run --node --link runtime server.js` for eager compilation.
 
 ## CLI and library access
 
-| | CLI (`offscript run --node`, `offscript compile --node` executables) | Rust library (`offscript::embedding::Host`) |
+| | CLI in Node mode and `offscript compile --node` executables | Rust library (`offscript::embedding::Host`) |
 | --- | --- | --- |
 | `node_modules/` packages | Resolved natively in Rust (`package.json` `exports`/`imports`/`main`, ESM and static CJS) | `Host::load_module` (denied by default) |
 | `node:fs` | Real host filesystem (`StdFs`) | `EACCES` until the embedder grants it |
 | `node:dns` | Real resolver (`StdDns`) | `ENOTFOUND` until granted |
 | `fetch` / `node:http` client | Real outbound HTTP (`HttpFetch`) | Rejected until granted |
-| `node:http` server | `listen()` binds a TCP port | `handleFetch()` dispatches a Web Request in process |
+| `node:http` server | `serve` owns one port. With `run --node` the app binds the port. | `handleFetch()` dispatches a Web Request in process |
 | `process.env` / `cwd()` / `argv` | The process's own (`StdEnv`) | `[]` / `"/"` / `["node"]` |
 
 Use the CLI for trusted programs. Library embedders can opt into, wrap or
@@ -81,8 +81,10 @@ console.log(res.status, await res.text());
 
 ## Serve an existing Node HTTP app
 
-Run this file with `offscript run --node server.mjs`. Visit the address
-printed by the listening callback. Port zero asks the OS for a free port.
+Save this as `server.mjs` and run `offscript serve server.mjs --workers 2`.
+Visit <http://127.0.0.1:8000/>. Each worker calls `listen()` once during
+startup. Offscript registers the callback and gives it the address of the
+shared HTTP/1 listener.
 
 ```js
 import { createServer } from "node:http";
@@ -96,14 +98,21 @@ app.listen(0, "127.0.0.1", () => {
 });
 ```
 
-The CLI uses loopback when the hostname is omitted. A listener keeps the
-program alive until `close()` or `unref()`. Use a reverse proxy for TLS.
-The listener supports HTTP/1 over TCP and buffers request and response
-bodies. Each process supports 16 listeners and 64 simultaneous connections.
-Request bodies are limited to 2 MiB and responses to 64 MiB. The transport
-applies a 30 second deadline while it can poll I/O. Synchronous JavaScript
-can block all connections. For streaming over the network, multiple workers
-or handler deadlines, use [the Fetch server](http-runtime.md).
+`--listen IP:PORT` overrides the address in the app. Port zero asks the OS
+for a free port. Each worker sees the actual address through `server.address()`
+and its own `HOST`, `HOSTNAME` and `PORT` environment values. Calling
+`server.close()` shuts down the server. Offscript keeps unreferenced listeners
+alive in this mode.
+
+Use `offscript run --node server.mjs` when the app chooses the ports.
+This path supports 16 listeners and 64 simultaneous connections. The default
+host is loopback. A listener keeps the program alive until `close()` or
+`unref()`. The transport applies a 30 second deadline while it can poll I/O.
+Synchronous JavaScript can block all connections.
+
+Both paths buffer HTTP/1 bodies with a 2 MiB request limit and a 64 MiB
+response limit. Use a reverse proxy for TLS. For streaming over the network,
+use [a Fetch handler](http-runtime.md).
 
 Each request gets a virtual `req.socket`, even when the client reuses a
 TCP connection. The server emits `connection` for each virtual socket.
@@ -120,10 +129,16 @@ from your app's root. Keep its assets and dependencies alongside it.
 
 | Framework and build | Start the server |
 | --- | --- |
-| [Nuxt](../examples/nuxt/) with Nitro's Node preset | `HOST=127.0.0.1 offscript run --node .output/server/index.mjs` |
-| SvelteKit with adapter-node | `HOST=127.0.0.1 offscript run --node build/index.js` |
-| Astro with the standalone Node adapter | `HOST=127.0.0.1 offscript run --node dist/server/entry.mjs` |
-| Next.js with `output: "standalone"` | `HOSTNAME=127.0.0.1 offscript run --node .next/standalone/server.js` |
+| [Nuxt](../examples/nuxt/) with Nitro's Node preset | `offscript serve .output/server/index.mjs` |
+| SvelteKit with adapter-node | `offscript serve build/index.js` |
+| Astro with the standalone Node adapter | `offscript serve dist/server/entry.mjs` |
+| Next.js with `output: "standalone"` | `offscript serve .next/standalone/server.js` |
+
+Offscript looks for startup calls such as `listen()` in the entry or a
+single local re-export. This check reads at most 1 MiB per file and never
+executes a trial run. Use `--node` for larger bundles or a listener hidden
+behind an import. Use `--fetch` to disable detection. **Automatic Node mode
+grants the same host access as `--node`.** Only serve trusted applications.
 
 For Next.js, serve `.next/static` and any `public` directory separately or
 copy them to `.next/standalone/.next/static` and `.next/standalone/public`.

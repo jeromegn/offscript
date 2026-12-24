@@ -21,4 +21,7 @@ pub use session::{Session, SessionMetrics};
 
 mod reference;
 mod server;
+#[cfg(not(offscript_compact))]
+#[doc(hidden)]
+pub use server::start_node;
 pub use server::{EngineKind, Server, ServerConfig, start, start_tiered};

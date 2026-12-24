@@ -65,8 +65,8 @@ Offscript checks the types and prints `Hello, Offscript!`. You can also use
 `offscript run app.ts`. For JavaScript, pass a `.js` script or a `.mjs` module.
 
 Run only code you trust. The CLI can load local files. HTTP handlers can
-make outbound requests, and `--node` grants access to the filesystem and
-environment. See the [trust model](docs/security.md).
+make outbound requests. Node mode, including servers detected automatically,
+grants access to the filesystem and environment. See the [trust model](docs/security.md).
 
 ### Serve HTTP
 
@@ -90,6 +90,13 @@ another terminal. Stop the server with Ctrl+C. To change the address or
 use multiple workers, run `offscript serve server.mjs --listen 127.0.0.1:8080 --workers 4`.
 Each worker has its own JavaScript state.
 
+Already have a Node HTTP server? Use its production entry directly.
+For example, after a standalone Next.js build, run
+`offscript serve .next/standalone/server.js --workers 2`. Offscript captures
+the app's `listen()` call and serves all workers on one port. Use
+`--node` if detection misses the listener or `--fetch` to require a Fetch
+handler. See [framework builds and static assets](docs/node-compat.md#framework-production-builds).
+
 ### Use npm packages
 
 Offscript resolves packages already installed in `node_modules`. Use your
@@ -109,9 +116,8 @@ Run `offscript serve api.mjs` and open <http://127.0.0.1:8000/> to get
 that it's installed in the project containing the entry file.
 
 For scripts that use Node.js globals or built-ins such as `process` or
-`node:fs`, use `offscript run --node`. The experimental `--node` flag
-applies to scripts run or compiled with Offscript. HTTP handlers use Web
-APIs. See the [Node.js quickstart](docs/node-compat.md#enable--quickstart)
+`node:fs`, use `offscript run --node`. See the
+[Node.js quickstart](docs/node-compat.md#enable--quickstart)
 for an example that reads command-line arguments.
 
 ### Updating the CLI

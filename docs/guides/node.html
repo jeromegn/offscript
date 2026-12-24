@@ -1,4 +1,4 @@
-<p>The experimental <code>--node</code> flag (also accepted as <code>--node-compat</code>) adds Node.js globals and 48 built-in modules to JavaScript and TypeScript scripts. It applies to <a href="../run/"><code>offscript run</code></a> and <a href="../compile/"><code>offscript compile</code></a> for the script runtime.</p>
+<p>The experimental <code>--node</code> flag (also accepted as <code>--node-compat</code>) adds Node.js globals and 48 built-in modules to JavaScript and TypeScript scripts. It applies to <a href="../run/"><code>offscript run</code></a>, <a href="../compile/"><code>offscript compile</code></a> for scripts and <a href="../serve/"><code>offscript serve</code></a> for Node HTTP servers.</p>
 
 <h2>Enabling Node.js compatibility</h2>
 
@@ -22,12 +22,15 @@ console.log(file, digest, hex);</code></pre>
 
 <h2>Start a Node HTTP server</h2>
 
-<p>Run an existing server with <code>offscript run --node server.mjs</code>. Calling <code>listen()</code> on a <code>node:http</code> server opens a real HTTP/1 listener in the CLI. The default host is loopback. The <a href="../playground/">playground</a> keeps requests inside the browser. For network streaming, use a <a href="../serve/">Fetch handler</a>.</p>
+<p>Pass your production entry to <code>offscript serve</code>. For a standalone Next.js build, run the following from the project root. Keep your <a href="https://github.com/jeromegn/offscript/blob/main/docs/node-compat.md#framework-production-builds">static assets</a> with the build.</p>
+<pre data-label="Shell"><code>offscript serve .next/standalone/server.js --workers 2</code></pre>
+<p>Offscript detects Node startup code and captures one <code>listen()</code> per worker. Both workers use the CLI address, by default <code>127.0.0.1:8000</code>. Pass <code>--node</code> for a hidden listener or <code>--fetch</code> to disable detection. Automatically detected servers have the same file, environment and network access as <code>--node</code>.</p>
+<p>Use <code>offscript run --node server.mjs</code> when the application should bind its own ports. The <a href="../playground/">playground</a> keeps requests inside the browser. For network streaming, use a <a href="../serve/">Fetch handler</a>.</p>
 
 <h2>Where compatibility ends</h2>
 
 <ul>
-  <li><code>offscript serve</code> rejects <code>--node</code> because HTTP handlers run on the Web API runtime.</li>
+  <li>Node HTTP servers buffer requests up to 2 MiB and responses up to 64 MiB. Use a reverse proxy for TLS. WebSocket upgrades are unsupported.</li>
   <li>The initial script or module loader compiles up front. Eligible functions in loaded modules start in the interpreter. <a href="../tiering/">Frequently called functions compile in the background</a>. Pass <code>--link runtime</code> for eager compilation.</li>
   <li><code>node:child_process</code> throws <code>EACCES</code>, <code>node:worker_threads</code> <code>Worker</code> throws <code>ERR_NOT_IMPLEMENTED</code>, and raw <code>node:net</code> or <code>node:tls</code> sockets are denied on the CLI host.</li>
   <li>CLI runs with <code>--node</code> access your files, environment, and network. Review the <a href="../security/">security guide</a> before running untrusted code.</li>

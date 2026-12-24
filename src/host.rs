@@ -305,6 +305,11 @@ mod fetch;
 #[cfg(feature = "http")]
 use fetch::drive_host_fetches;
 
+#[cfg(all(feature = "http", not(offscript_compact)))]
+mod node_server;
+#[cfg(all(feature = "http", not(offscript_compact)))]
+pub use node_server::NodeServerProgram;
+
 pub(crate) fn bounded_file_read(path: impl AsRef<std::path::Path>, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -509,13 +514,16 @@ impl CliRunPolicy {
         })().map_err(|e| anyhow::anyhow!("{e:#}"))
     }
 
+    fn tiered(&self) -> bool {
+        self.module_lazy.as_ref()
+            .is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0))
+    }
+
     fn execute(&self, engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
         crate::load_timings::mark("program native");
         // Start the worker before the loader runs. Its first module has
         // not yet registered any tiered functions in the dynamic state.
-        let tiered = self.module_lazy.as_ref()
-            .is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0));
-        run_module_preloaded(engine, module, options, None, None, tiered, None, None,
+        run_module_preloaded(engine, module, options, None, None, self.tiered(), None, None,
             self.module_lazy.clone(), self.node_compat)
     }
 }
@@ -951,6 +959,48 @@ pub(crate) fn initialize_tiered_http(
 mod wasi;
 use wasi::UNCAUGHT_FD;
 
+// Both CLI scripts and Node HTTP workers must link dynamic code against
+// the exact runtime that supplied the entry's built-ins.
+fn instantiate_script(
+    store: &mut Store<Host>, linker: &Linker<Host>, module: &Module,
+    runtime: Option<&Module>, options: crate::JavascriptOptions,
+) -> Result<(Instance, Instance)> {
+    let (runtime, instance) = match runtime {
+        Some(runtime) => crate::units::instantiate(store, linker, runtime, module)?,
+        None => {
+            let instance = linker.instantiate(&mut *store, module)?;
+            crate::web_crypto::enable(store, instance).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            crate::shared_memory::enable(store, &instance).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            return Ok((instance, instance));
+        }
+    };
+    crate::shared_memory::enable(store, &runtime).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    crate::dynamic::enable(store, runtime, crate::units::Variant::Script, options)
+        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    Ok((runtime, instance))
+}
+
+fn enable_script_tiering(
+    store: &mut Store<Host>, tiered: bool, node: bool, reclaim: Option<fn() -> bool>,
+) -> Result<()> {
+    if let Some(state) = &store.data().embedded.dynamic
+        && (tiered || state.is_tiered())
+        && std::env::var("OFFSCRIPT_TIER_ASYNC").as_deref() != Ok("0")
+    {
+        crate::dynamic::enable_from_env(store, reclaim).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+        if tiered && node && store.data().module_lazy.is_some() {
+            crate::dynamic::configure_node_tiering(store);
+        }
+    }
+    Ok(())
+}
+
+fn node_environment() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
 fn run_module_preloaded(
     engine: &Engine, module: &Module, options: RunOptions,
     mut script: Option<(crate::embedding::LazyScriptUnit, Module)>,
@@ -1013,9 +1063,7 @@ fn run_module_preloaded(
         let imports_node = runtime_module.as_ref().unwrap_or(&module).imports().any(|import| import.module() == "offscript:node");
         let cli_io = node_compat.unwrap_or(imports_node);
         let node = cli_io && imports_node;
-        let node_env: Option<Vec<(String, String)>> = node.then(|| {
-            std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect()
-        });
+        let node_env = node.then(node_environment);
         let node_cwd = node.then(|| std::env::current_dir().ok()?.into_os_string().into_string().ok()).flatten();
         let node_argv = if node { options.argv } else { None };
         let mut stores = Vec::with_capacity(pages);
@@ -1048,42 +1096,15 @@ fn run_module_preloaded(
                     store.set_gc_trace_context(Some((0, 0)));
                 }
             }
-            let (runtime, instance) = match &runtime_module {
-                Some(runtime) => {
-                    let (runtime, unit) =
-                        crate::units::instantiate(&mut store, &linker, runtime, &module)?;
-                    crate::shared_memory::enable(&mut store, &runtime)
-                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                    crate::dynamic::enable(
-                        &mut store,
-                        runtime,
-                        crate::units::Variant::Script,
-                        runtime_options,
-                    )
-                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                    (runtime, unit)
-                }
-                None => {
-                    let instance = linker.instantiate(&mut store, &module)?;
-                    crate::web_crypto::enable(&mut store, instance).map_err(|e|wasmtime::format_err!("{e:#}"))?;
-                    crate::shared_memory::enable(&mut store, &instance)
-                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                    (instance, instance)
-                }
-            };
+            let (runtime, instance) = instantiate_script(
+                &mut store, &linker, &module, runtime_module.as_ref(), runtime_options,
+            )?;
             if page == 0 {
                 crate::load_timings::mark("instantiate");
                 instantiating.take();
             }
             let instantiated = (page == 0).then(|| crate::timings::phase("run"));
-            if (tiered || store.data().embedded.dynamic.as_ref().is_some_and(|state| state.is_tiered()))
-                && store.data().embedded.dynamic.is_some()
-                && std::env::var("OFFSCRIPT_TIER_ASYNC").as_deref() != Ok("0") {
-                crate::dynamic::enable_from_env(&mut store, reclaim).map_err(|e| wasmtime::format_err!("{e:#}"))?;
-                if tiered && module_lazy.is_some() && node_compat == Some(true) {
-                    crate::dynamic::configure_node_tiering(&mut store);
-                }
-            }
+            enable_script_tiering(&mut store, tiered, node_compat == Some(true), reclaim)?;
             if let Some(budget) = options.microtask_budget {
                 set_microtask_budget(&mut store, &runtime, budget)?;
             }

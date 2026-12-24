@@ -90,6 +90,11 @@
   </thead>
   <tbody>
     <tr>
+      <td><code>--node</code> or <code>--fetch</code></td>
+      <td>Detect from source</td>
+      <td>Capture one <a href="../node/">Node HTTP listener</a> per worker with host access, or require a Fetch handler</td>
+    </tr>
+    <tr>
       <td><code>--listen IP:PORT</code></td>
       <td><code>127.0.0.1:8000</code></td>
       <td>Address and port to bind</td>
@@ -112,7 +117,7 @@
     <tr>
       <td><code>--link runtime|whole</code></td>
       <td>Tiering with fallback</td>
-      <td>Require tiered startup (<code>runtime</code>) or compile whole before listening (<code>whole</code>)</td>
+      <td>Use the shared runtime or compile the whole program before listening. See <a href="../linking/">link modes</a>.</td>
     </tr>
     <tr>
       <td><code>--gc-heap-mib N</code></td>

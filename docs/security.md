@@ -60,7 +60,13 @@ shorthand and `-e` follow the same permissions as `offscript run`.
 Hosts embedding the runtime should also review the [hooks enabled by
 default](#2-host-surface-offscriptembeddinghost).
 
-| Capability | `embedding::Host` default (library) | CLI (`offscript run`, `offscript compile` executables) |
+**Node mode can be automatic.** When `offscript serve` recognizes a Node
+HTTP server, it grants the same host capabilities as `--node` below. The
+CLI reports this choice before executing the app. Use `serve --fetch` to
+disable Node detection. Both modes allow outbound HTTP and require trusted
+code. Separate worker heaps share the same host permissions.
+
+| Capability | `embedding::Host` default (library) | CLI (`run`, `serve`, `compile` executables) |
 |---|---|---|
 | Module loading | none (`load_module` → `Failed`) | **reads any user-readable file** (relative/absolute/`file:` URL, `node_modules/` packages resolved in Rust), incl. `with { type: "text" }` / `"json"` |
 | `process.env` | `[]` | **entire process environment** with `--node` (`StdEnv`) |
@@ -70,7 +76,7 @@ default](#2-host-surface-offscriptembeddinghost).
 | `node:fs` | `EACCES` | **real host filesystem** with `--node` (`StdFs`), with the user's permissions |
 | `node:dns` | `ENOTFOUND` | **system resolver** with `--node` (`StdDns`) |
 | `fetch`, `node:http` client | rejected | **unfiltered outbound HTTP(S)** with `--node` and `serve` (`HttpFetch`) |
-| `node:http` server | in-process dispatch only | `--node` can bind HTTP listeners on any address allowed to the process. The default is loopback. |
+| `node:http` server | in-process dispatch only | `run --node` can bind listeners on any address allowed to the process. `serve` captures one listener per worker on the CLI address. Both default to loopback. |
 | `node:net`, `node:tls`, `child_process` | denied | denied (`child_process` always throws `EACCES`) |
 | Microtask budget | 100,000 | **unlimited** unless `--microtask-budget N` |
 | Disk cache | on | on (see [cache defaults](#4-precompiled-native-code-cwasm-and-filestore-trust-checks)) |
@@ -164,7 +170,7 @@ Granting one never grants another: a host that uses `StdFs::rooted` alone still 
 | **GC heap size** | `Config::gc_heap_initial_size` | Library and `offscript-http` 8 MiB, `run` 16 MiB, `repl` 4 MiB, `serve` 16 MiB per worker | Pages commit on first use. The heap can grow beyond the initial size. |
 | **Hard memory caps** | `Store::limiter(...)` (`StoreLimits`); `configure_gc_heap_policy(store, GcHeapPolicy { max_capacity_bytes: Some(n), .. })` | uncapped | without either, only the OS limits a sandbox; `--gc-target-percent` is a growth heuristic, not a cap |
 | **`trim_memory(store, runtime, level)`** | between turns only (errors if re-entrant) | — | `Light`: discards unused GC/linear pages + evicts caches (no GC/guest code). `Full`: adds blocking full GC. `TrimReport.duration_micros` measures cost; doesn't purge allocator |
-| **`serve` workers** | `--workers N` (1–256), `--max-requests N`, `--gc-idle-ms N` | 1, 256, 1000 | 1 thread + 1 `Store`/worker; **app globals persist across requests**. `--max-requests` caps concurrent in-flight requests (semaphore) and does *not* recycle workers; trap/timeout returns 500 on the same `Store` |
+| **`serve` workers** | `--workers N` (1–256), `--max-requests N`, `--gc-idle-ms N` | 1, 256, 1000 | 1 thread and 1 `Store` per worker. **App globals persist across requests**. A synchronous timeout [restarts the affected Node worker](http-runtime.md#request-failures). |
 | **Shared memory blocking** | `set_shared_memory_can_block(store, bool)` | `false` for custom hosts | keep `false` on async/Tokio executors so `Atomics.wait` can't block; `true` only on dedicated worker threads |
 
 ### Built-in hard limits (non-configurable)

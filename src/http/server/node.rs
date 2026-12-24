@@ -1,0 +1,256 @@
+//! A captured Node listener uses the same acceptor, worker assignment, request
+//! budget and epoch clock as Fetch. Its script Store stays on the worker thread.
+use super::*;
+use crate::node_compat::http_server::{self, Client};
+use http_body_util::Full;
+use tokio::{sync::watch, task::JoinSet};
+
+struct Worker {
+    index: usize,
+    hub: Arc<Hub>,
+    client: Client,
+    last_activity: Cell<Instant>,
+    reclaimed: Cell<bool>,
+}
+
+impl Worker {
+    fn shard(&self) -> &Shard {
+        &self.hub.shards[self.index]
+    }
+
+    async fn handle(
+        self: Rc<Self>,
+        peer: SocketAddr,
+        req: Request<Incoming>,
+    ) -> Result<Response<NodeBody>, Infallible> {
+        let hub = &self.hub;
+        if hub.metrics && req.uri().path() == "/__offscript/metrics" {
+            return Ok(Response::builder()
+                .header("content-type", "application/json")
+                .body(NodeBody {
+                    body: Full::new(serde_json::to_vec(&hub.snapshot()).unwrap().into()),
+                    _permit: None,
+                })
+                .unwrap());
+        }
+        if hub.stopping.load(Ordering::Relaxed) || !hub.try_admit(1) {
+            return Ok(plain(503, b"Busy".as_slice()));
+        }
+        // Dropping the request future on disconnect or timeout also drops its
+        // reply receiver. The driver wakes and aborts exactly that ticket.
+        let permit = Permit(self.clone());
+        self.shard().active.fetch_add(1, Ordering::Relaxed);
+        self.shard().stats.requests.fetch_add(1, Ordering::Relaxed);
+        let response = match tokio::time::timeout(hub.timeout, self.client.request(peer, req)).await
+        {
+            Ok(response) => response,
+            Err(_) => Response::builder()
+                .status(504)
+                .body(Full::new(Bytes::from_static(b"Handler timeout")))
+                .unwrap(),
+        };
+        if response.status().is_server_error() {
+            self.shard().stats.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        self.shard().stats.completed.fetch_add(1, Ordering::Relaxed);
+        Ok(response.map(|body| NodeBody {
+            body,
+            _permit: Some(permit),
+        }))
+    }
+}
+
+struct Permit(Rc<Worker>);
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.shard().active.fetch_sub(1, Ordering::Relaxed);
+        self.0.hub.in_flight.fetch_sub(1, Ordering::Release);
+        self.0.last_activity.set(Instant::now());
+        self.0.reclaimed.set(false);
+    }
+}
+
+// Retain admission until Hyper consumes or discards the buffered reply.
+struct NodeBody {
+    body: Full<Bytes>,
+    _permit: Option<Permit>,
+}
+impl Body for NodeBody {
+    type Data = Bytes;
+    type Error = Infallible;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+fn plain(status: u16, data: impl Into<Bytes>) -> Response<NodeBody> {
+    Response::builder()
+        .status(status)
+        .body(NodeBody {
+            body: Full::new(data.into()),
+            _permit: None,
+        })
+        .unwrap()
+}
+
+async fn connection(
+    worker: Rc<Worker>,
+    stream: std::net::TcpStream,
+    mut shutdown: watch::Receiver<()>,
+) {
+    let Ok(peer) = stream.peer_addr() else { return };
+    let Ok(stream) = tokio::net::TcpStream::from_std(stream) else {
+        return;
+    };
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(30));
+    let conn = builder.serve_connection(
+        TokioIo::new(super::super::read_window::ReadWindow(stream)),
+        service_fn(move |req| worker.clone().handle(peer, req)),
+    );
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = &mut conn => {}
+        _ = shutdown.changed() => {
+            conn.as_mut().graceful_shutdown();
+            let _ = conn.await;
+        }
+    }
+}
+
+pub(super) async fn run(
+    program: Arc<crate::NodeServerProgram>,
+    hub: Arc<Hub>,
+    index: usize,
+    mut receiver: mpsc::UnboundedReceiver<WorkerMessage>,
+    address: SocketAddr,
+    gc_target_percent: Option<u8>,
+    gc_idle_after: Option<Duration>,
+    epoch_ticks: u64,
+    ready: oneshot::Sender<Result<()>>,
+) -> Result<()> {
+    let init = || {
+        program
+            .instantiate(address, gc_target_percent)
+            .and_then(|(mut store, runtime)| {
+                let (client, driver) =
+                    http_server::captured(&mut store, runtime, epoch_ticks, hub.max_requests)
+                        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                let linear = runtime.get_memory(&mut store, "memory");
+                Ok((store, client, driver, linear))
+            })
+    };
+    let mut state = match init() {
+        Ok(state) => state,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return Ok(());
+        }
+    };
+    let _ = ready.send(Ok(()));
+    loop {
+        let (store, client, driver, linear) = state;
+        let worker = Rc::new(Worker {
+            index,
+            hub: hub.clone(),
+            client,
+            last_activity: Cell::new(Instant::now()),
+            reclaimed: Cell::new(false),
+        });
+        let error = match serve(worker, store, driver, linear, &mut receiver, gc_idle_after).await {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if hub.stopping.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if !matches!(
+            error.downcast_ref::<wasmtime::Trap>(),
+            Some(wasmtime::Trap::Interrupt)
+        ) {
+            return Err(anyhow::anyhow!("Node HTTP worker {index}: {error:#}"));
+        }
+        // Epoch interruption skips JS cleanup and invalidates the listener
+        // callback. Retire the entire Store. Never replay interrupted requests
+        // or retry a failed initializer. Other workers keep their state.
+        eprintln!("offscript: restarting Node HTTP worker {index} after a synchronous timeout");
+        state = init()?;
+    }
+}
+
+async fn serve(
+    worker: Rc<Worker>,
+    mut store: wasmtime::Store<crate::host::Host>,
+    mut driver: http_server::Driver,
+    linear: Option<wasmtime::Memory>,
+    receiver: &mut mpsc::UnboundedReceiver<WorkerMessage>,
+    gc_idle_after: Option<Duration>,
+) -> wasmtime::Result<()> {
+    let shard = worker.shard();
+    let memory = &shard.memory;
+    let mut connections = JoinSet::new();
+    let (shutdown, _) = watch::channel(());
+    loop {
+        memory
+            .gc_heap
+            .store(store.gc_heap_capacity() as u64, Ordering::Relaxed);
+        if let Some(linear) = linear {
+            memory
+                .linear
+                .store(linear.data_size(&store) as u64, Ordering::Relaxed);
+        }
+        tokio::select! {
+            result = driver.run(&mut store) => {
+                // A handler may call server.close() before Hyper has polled
+                // its final reply. Flush that reply without waiting on idle peers.
+                drop(shutdown);
+                drop(driver);
+                drop(store);
+                let flush = worker.hub.timeout.min(Duration::from_secs(1));
+                let _ = tokio::time::timeout(flush, connections.join_all()).await;
+                return result;
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            msg = receiver.recv() => match msg {
+                Some(WorkerMessage::Connection(stream, slot)) => {
+                    let worker = worker.clone();
+                    let closed = shutdown.subscribe();
+                    connections.spawn_local(async move {
+                        let _slot = slot;
+                        connection(worker, stream, closed).await;
+                    });
+                }
+                Some(WorkerMessage::IdleMaintenance(barrier)) => {
+                    memory.idle_check_pending.store(false, Ordering::Relaxed);
+                    let idle = shard.active.load(Ordering::Relaxed) == 0 &&
+                        store.data().http.as_ref().is_none_or(|http| http.in_flight() == 0);
+                    let elapsed = worker.last_activity.get().elapsed();
+                    if idle && !worker.reclaimed.get() && gc_idle_after.is_some_and(|d| elapsed >= d) {
+                        let start = Instant::now();
+                        if let Ok(discarded) = trim::reclaim_gc_memory(&mut store, trim::TrimLevel::Full, 64 * 1024) {
+                            memory.idle_reclaims.fetch_add(1, Ordering::Relaxed);
+                            memory.idle_discard_bytes.fetch_add(discarded as u64, Ordering::Relaxed);
+                            memory.idle_gc_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            worker.reclaimed.set(true);
+                        }
+                    }
+                    if let Some((delay, reply)) = barrier {
+                        let _ = reply.send(idle && elapsed >= delay);
+                    }
+                }
+                Some(WorkerMessage::Stop) | None => return Ok(()),
+                Some(_) => unreachable!("Fetch-only HTTP event"),
+            }
+        }
+    }
+}

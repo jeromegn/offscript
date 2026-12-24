@@ -3,6 +3,8 @@ mod comparison;
 mod compact;
 mod diagnostics;
 mod help;
+#[cfg(feature = "http")]
+mod node_entry;
 mod precompile;
 mod repl;
 mod upgrade;
@@ -51,7 +53,7 @@ struct Options {
     /// --link was given; otherwise `run` links JavaScript-mode scripts and
     /// modules against the cached runtime, and `compile` emits whole modules.
     link_explicit: bool,
-    /// The command is `run`.
+    /// Use the script loader and its link defaults for `run` or a Node server.
     run: bool,
     /// Set by `compile` when it compiled the input file's own text as a
     /// script unit, which the private cache may then keep by that text.
@@ -59,8 +61,10 @@ struct Options {
     regexp_engine: Option<offscript::RegExpEngine>,
     normalizer: Option<offscript::Normalizer>,
     web_linking: Option<offscript::WebLinking>,
-    /// The opt-in Node.js compatibility layer (`JavascriptOptions::node_compat`).
+    /// Use the Node.js compatibility layer (`JavascriptOptions::node_compat`).
     node_compat: bool,
+    /// Never auto-select Node access for this HTTP application.
+    fetch_only: bool,
     /// Carry the scripts' text in the output for Function.prototype.toString.
     embed_source: bool,
     /// Use TypeScript types as guarded hints in --mode js (on by default).
@@ -123,6 +127,7 @@ impl Options {
             normalizer: None,
             web_linking: None,
             node_compat: false,
+            fetch_only: false,
             embed_source: false,
             type_hints: true,
             standalone: false,
@@ -232,7 +237,8 @@ impl Options {
                 "--runner" if command == "compile" => result.runner = Some(value()?.into()),
                 "-y" | "--yes" if command == "compile" => result.approve_download = true,
                 // --node-compat is the earlier spelling.
-                "--node" | "--node-compat" if command == "compile" || command == "run" => result.node_compat = true,
+                "--node" | "--node-compat" if matches!(command, "compile" | "run" | "serve") => result.node_compat = true,
+                "--fetch" if command == "serve" => result.fetch_only = true,
                 "--no-type-hints" if command == "compile" || command == "run" => {
                     result.type_hints = false
                 }
@@ -381,8 +387,33 @@ impl Options {
                 "--mode, --lang, --regexp-engine and --normalizer apply only to source files"
             );
         }
+        if command == "serve" && result.node_compat {
+            ensure!(!result.fetch_only, "choose either --node or --fetch");
+            ensure!(!result.is_wasm(), "--node requires a source entry point");
+            ensure!(result.mode != Some(Mode::Native), "--node does not support --mode native");
+        }
         Ok(result)
     }
+
+    // Decide before compilation. Never retry a failed initializer with more
+    // capabilities, or run top-level code twice to determine its protocol.
+    #[cfg(feature = "http")]
+    fn select_server(mut self) -> Result<Self> {
+        if !self.fetch_only && !self.node_compat && !self.is_wasm() && self.mode != Some(Mode::Native) {
+            let path = self.input.as_deref().context("missing HTTP input")?;
+            self.node_compat = node_entry::detect(path, self.language()? == Language::Ts);
+            if self.node_compat {
+                eprintln!("offscript: detected Node HTTP server, enabling filesystem, environment and network access");
+            }
+        }
+        if self.node_compat {
+            self.runtime = Runtime::Script;
+            self.run = true;
+            self.module = self.language()? == Language::Js;
+        }
+        Ok(self)
+    }
+
     fn source(&self) -> Result<Cow<'_, str>> {
         if let Some(source) = &self.eval {
             return Ok(Cow::Borrowed(source));
@@ -422,6 +453,14 @@ impl Options {
             lazy.batch_bytes = 1;
         }
         Ok(lazy)
+    }
+
+    fn node_argv(&self) -> Vec<String> {
+        let exe = std::env::current_exe().map_or_else(|_| "offscript".into(), |path| path.to_string_lossy().into_owned());
+        let script = self.input.as_ref().map(|input| {
+            std::path::absolute(input).unwrap_or_else(|_| input.clone()).to_string_lossy().into_owned()
+        });
+        std::iter::once(exe).chain(script).chain(self.script_args.iter().cloned()).collect::<Vec<_>>()
     }
 
     /// Default options with this command's opt-in layers.
@@ -803,7 +842,9 @@ fn dispatch(command: &str, args: impl Iterator<Item = String>) -> Result<()> {
     if options.help {
         return help::show(Some(command));
     }
-    if matches!(command, "compile" | "run") {
+    #[cfg(feature = "http")]
+    let options = if command == "serve" { options.select_server()? } else { options };
+    if matches!(command, "compile" | "run") || options.node_compat {
         offscript::set_wat_text(false);
     }
     execute(command, &options)
@@ -826,11 +867,7 @@ fn execute(command: &str, options: &Options) -> Result<()> {
             // process.argv starts with the executable. Like Node, -e omits
             // the script path so the first argument after -- is argv[1].
             let argv = (options.node_compat || options.is_wasm()).then(|| {
-                let exe = std::env::current_exe().map_or_else(|_| "offscript".into(), |path| path.to_string_lossy().into_owned());
-                let script = options.input.as_ref().map(|input| {
-                    std::path::absolute(input).unwrap_or_else(|_| input.clone()).to_string_lossy().into_owned()
-                });
-                std::iter::once(exe).chain(script).chain(options.script_args.iter().cloned()).collect::<Vec<_>>()
+                options.node_argv()
             });
             let run_options = || offscript::RunOptions {
                 initial_heap_bytes: Some(options.heap),
@@ -1090,7 +1127,22 @@ fn serve(_: &Options) -> Result<()> {
 fn serve(options: &Options) -> Result<()> {
     // A fallback is safe only during preparation. Once worker startup
     // begins, rerunning a top-level initializer could repeat side effects.
-    let tiered = if options.is_wasm() || options.mode == Some(Mode::Native)
+    let node = if options.node_compat {
+        let input = options.input.as_deref().context("missing Node HTTP entry")?;
+        offscript::script_sources::name_file(input);
+        let lazy = options.auto_tier().then(|| options.lazy_options()).transpose()?;
+        let wasm = if options.is_module() && (!options.link_explicit || options.link_runtime) {
+            offscript::NodeServerProgram::linked_javascript(input, options.js_options())?
+        } else {
+            options.wasm()?
+        };
+        Some(offscript::NodeServerProgram::new(&wasm, options.node_argv(), lazy, options.heap)?)
+    } else {
+        None
+    };
+    let tiered = if node.is_some() {
+        None
+    } else if options.is_wasm() || options.mode == Some(Mode::Native)
         || (options.link_explicit && !options.link_runtime)
     {
         ensure!(!options.link_runtime, "--link runtime requires a source HTTP application");
@@ -1118,7 +1170,7 @@ fn serve(options: &Options) -> Result<()> {
             }
         }
     };
-    let prepared_module = if tiered.is_some() {
+    let prepared_module = if node.is_some() || tiered.is_some() {
         None
     } else {
         let wasm = {
@@ -1156,24 +1208,33 @@ fn serve(options: &Options) -> Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let server = match tiered {
-                Some(application) => offscript::http::start_tiered(config, application).await?,
-                None => offscript::http::start(config).await?,
+            let mut server = if let Some(program) = node {
+                offscript::http::start_node(config, program).await?
+            } else if let Some(application) = tiered {
+                offscript::http::start_tiered(config, application).await?
+            } else {
+                offscript::http::start(config).await?
             };
             eprintln!(
                 "Listening on http://{} ({} worker(s))",
                 server.address, options.workers
             );
-            #[cfg(unix)]
-            {
-                let mut term =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-                tokio::select! {result=tokio::signal::ctrl_c()=>{result?;},_=term.recv()=>{}}
-            }
-            #[cfg(not(unix))]
-            tokio::signal::ctrl_c().await?;
+            let stop = async {
+                #[cfg(unix)]
+                {
+                    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+                    tokio::select! { result = tokio::signal::ctrl_c() => result?, _ = term.recv() => {} }
+                }
+                #[cfg(not(unix))]
+                tokio::signal::ctrl_c().await?;
+                Ok(())
+            };
+            let result = tokio::select! {
+                result = stop => result,
+                result = server.node_worker_exit() => result,
+            };
             server.shutdown().await?;
-            Ok(())
+            result
         })
 }
 

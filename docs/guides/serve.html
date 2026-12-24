@@ -1,5 +1,7 @@
 <p>Offscript serves TypeScript HTTP handlers directly from source. Export an object with a <code>fetch</code> method, and Offscript checks the types at startup before opening the socket. Install the CLI from the <a href="../install/">install guide</a> if you have not set it up yet.</p>
 
+<p>Already have a <a href="../node/#start-a-node-http-server">Node HTTP server</a>? Supply its entry file directly. Automatic Node detection enables filesystem, environment and network access. Use <code>--fetch</code> to require a Fetch handler.</p>
+
 <h2>Write a typed server</h2>
 
 <p>Save this module as <code>server.ts</code>. The <code>Request</code>, <code>Response</code>, and <code>URL</code> types are built into the HTTP runtime. Try <strong>Run</strong> to send a virtual <code>GET /status</code> in this tab. Choose <strong>Edit</strong> to change the request in the playground.</p>

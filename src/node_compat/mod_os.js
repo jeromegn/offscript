@@ -30,7 +30,16 @@ export function cpus() {
     times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 },
   }];
 }
-export function networkInterfaces() { return {}; }
+// Present the virtual machine's loopback without exposing host interfaces.
+// Servers use it to construct their local URL after listen().
+export function networkInterfaces() {
+  return { lo: [
+    { address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4',
+      mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' },
+    { address: '::1', netmask: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', family: 'IPv6',
+      mac: '00:00:00:00:00:00', internal: true, cidr: '::1/128', scopeid: 0 },
+  ] };
+}
 export function userInfo(options) {
   const enc = options && typeof options === 'object' ? options.encoding : undefined;
   const username = proc.env.USER || proc.env.USERNAME || 'user';

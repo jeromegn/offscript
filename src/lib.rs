@@ -220,6 +220,9 @@ pub use benchmark::profile_workload;
 pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
 #[doc(hidden)]
 pub use deno::{DenoBenchmark, benchmark_deno};
+#[cfg(all(feature = "http", not(offscript_compact)))]
+#[doc(hidden)]
+pub use host::NodeServerProgram;
 #[doc(hidden)]
 pub use host::{CliRunPolicy, run_cli_program};
 pub use host::{

@@ -2511,16 +2511,15 @@ fn http_receive(mut socket: std::net::TcpStream) -> String {
     format!("{status} {body}")
 }
 
-/// Starts `program args` as an HTTP server on a free port and returns each
-/// request's response (status line and body), then stops it.
 #[cfg(feature = "http")]
-fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str], requests: &[(&str, &str, &str)]) -> Vec<String> {
+fn start_http(dir: &std::path::Path, program: &std::path::Path, args: &[&str], workers: usize) -> (CliServer, String) {
     use std::io::{BufRead, BufReader};
     let mut server = CliServer(
         Command::new(program)
             .current_dir(dir)
             .args(args)
-            .args(["--listen", "127.0.0.1:0", "--workers", "1"])
+            .args(["--listen", "127.0.0.1:0", "--workers"])
+            .arg(workers.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -2528,7 +2527,7 @@ fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str
     );
     let mut errors = String::new();
     let mut address = None;
-    for line in BufReader::new(server.0.stderr.take().unwrap()).lines() {
+    for line in BufReader::new(server.0.stderr.as_mut().unwrap()).lines() {
         let line = line.unwrap();
         if let Some(rest) = line.strip_prefix("Listening on http://") {
             address = rest.split_whitespace().next().map(str::to_owned);
@@ -2537,6 +2536,14 @@ fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str
         errors.push_str(&line);
     }
     let address = address.unwrap_or_else(|| panic!("{program:?} {args:?} did not start: {errors}"));
+    (server, address)
+}
+
+/// Starts `program args` as an HTTP server on a free port and returns each
+/// request's response (status line and body), then stops it.
+#[cfg(feature = "http")]
+fn http_responses(dir: &std::path::Path, program: &std::path::Path, args: &[&str], requests: &[(&str, &str, &str)]) -> Vec<String> {
+    let (_server, address) = start_http(dir, program, args, 1);
     requests.iter().map(|(method, path, body)| {
         http_receive(http_send(&address, method, path, body))
     }).collect()
@@ -2913,6 +2920,140 @@ fn http_module_graphs_import_node_modules_packages() {
     let output = dir.call(&["compile", "--runtime", "http", "--wasm", "await.mjs", "-o", "await.wasm"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success() && stderr.contains("HTTP modules do not yet support top-level await"), "{stderr}");
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_node_captures_listen_and_isolates_workers() {
+    use std::io::Read;
+    let dir = Directory::new();
+    // The application's requested port must never be bound, even transiently.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(dir.0.join("app.mjs"), r#"
+        import http from 'node:http';
+        let count = 0, address;
+        const server = http.createServer((req, res) => {
+          let body = '';
+          req.setEncoding('utf8');
+          req.on('data', chunk => { body += chunk });
+          req.on('end', () => {
+            res.writeHead(201, {'X-Method': req.method});
+            res.end([address, ++count, req.headers.host, req.url, body].join(' '));
+          });
+        });
+        server.listen(PORT, '127.0.0.1', () => {
+          const bound = server.address();
+          address = bound.address + ':' + bound.port;
+        });
+    "#.replace("PORT", &occupied.local_addr().unwrap().port().to_string())).unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_server, address) = start_http(&dir.0, cli, &["serve", "app.mjs"], 2);
+    // New connections alternate between two independently initialized stores.
+    for count in [1, 1, 2, 2] {
+        let mut reply = String::new();
+        http_send(&address, "POST", "/echo?q=one", "payload").read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 201 "), "{reply}");
+        assert!(reply.to_ascii_lowercase().contains("\r\nx-method: post\r\n"), "{reply}");
+        assert!(reply.ends_with(&format!("\r\n\r\n{address} {count} localhost /echo?q=one payload")), "{reply}");
+    }
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_node_cancels_timed_out_handlers_and_requires_a_listener() {
+    use std::time::{Duration, Instant};
+    let dir = Directory::new();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    fs::write(dir.0.join("entry.mjs"), "import './listener.mjs';").unwrap();
+    fs::write(dir.0.join("listener.mjs"), r#"
+        import { createServer } from 'node:http';
+        import { writeFileSync } from 'node:fs';
+        let closed = 0;
+        createServer((req, res) => {
+          if (req.url === '/wait') {
+            res.once('close', () => { closed++ });
+            writeFileSync('waiting', 'yes');
+            return;
+          }
+          if (req.url === '/spin') { while (true) {} }
+          res.end(String(closed));
+        }).listen(0);
+    "#).unwrap();
+    // --node opts in when the actual listener is hidden behind an import.
+    let (_server, address) = start_http(&dir.0, cli,
+        &["serve", "--node", "--timeout-ms", "500", "--max-requests", "1", "entry.mjs"], 1);
+    let request = |path| http_receive(http_send(&address, "GET", path, ""));
+    let waiting = http_send(&address, "GET", "/wait", "");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dir.0.join("waiting").exists() {
+        assert!(Instant::now() < deadline, "handler never started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(request("/status").starts_with("HTTP/1.1 503 "));
+    let reply = http_receive(waiting);
+    assert!(reply.starts_with("HTTP/1.1 504 "), "{reply}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let reply = request("/status");
+        if reply == "HTTP/1.1 200 OK 1" { break; }
+        assert!(Instant::now() < deadline, "request still pending after timeout: {reply}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // A synchronous interruption must retire just this worker's Store.
+    let reply = request("/spin");
+    assert!(reply.starts_with("HTTP/1.1 500 ") || reply.starts_with("HTTP/1.1 504 "), "{reply}");
+    assert_eq!(request("/status"), "HTTP/1.1 200 OK 0");
+
+    fs::write(dir.0.join("empty.mjs"), "import http from 'node:http'; http.createServer();").unwrap();
+    let error = failure(dir.call(&["serve", "--node", "--listen", "127.0.0.1:0", "empty.mjs"]));
+    assert!(error.contains("listen"), "{error}");
+    fs::write(dir.0.join("two.mjs"), "import http from 'node:http'; http.createServer().listen(0); http.createServer().listen(0);").unwrap();
+    let error = failure(dir.call(&["serve", "--listen", "127.0.0.1:0", "two.mjs"]));
+    assert!(error.contains("only one Node HTTP listener"), "{error}");
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_node_commonjs_can_fetch_itself_and_close() {
+    use std::time::{Duration, Instant};
+    let dir = Directory::new();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    fs::write(dir.0.join("app.cjs"), r#"
+        const http = require('node:http');
+        const os = require('node:os');
+        const server = http.createServer(async (req, res) => {
+          if (req.url === '/port') return res.end(String(server.address().port));
+          const host = Object.values(os.networkInterfaces()).flat().find(a => a.internal && a.family === 'IPv4');
+          const response = await fetch('http://' + host.address + ':' + process.env.PORT + '/port');
+          res.end(process.env.HOST + ':' + await response.text());
+          server.close();
+        });
+        server.listen(0);
+    "#).unwrap();
+    let (mut server, address) = start_http(&dir.0, cli, &["serve", "app.cjs"], 1);
+    let reply = http_receive(http_send(&address, "GET", "/", ""));
+    assert_eq!(reply, format!("HTTP/1.1 200 OK {address}"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "server.close() failed to stop the CLI");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(server.0.wait().unwrap().success());
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_node_local_js_require_survives_whole_linking() {
+    let dir = Directory::new();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    fs::write(dir.0.join("server.js"), r#"
+        const {createServer} = require('node:http');
+        createServer((req, res) => res.end('hello')).listen(3000);
+    "#).unwrap();
+    assert_eq!(
+        http_responses(&dir.0, cli, &["serve", "server.js", "--link", "whole"], &[("GET", "/", "")]),
+        ["HTTP/1.1 200 OK hello"]
+    );
 }
 
 #[test]

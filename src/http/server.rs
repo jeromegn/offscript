@@ -40,6 +40,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[cfg(not(offscript_compact))]
+mod node;
+
 type Key = (usize, u32);
 type ResponseSender = oneshot::Sender<(u16, Vec<(String, String)>, Option<Bytes>)>;
 #[derive(Clone, Copy, Debug)]
@@ -143,7 +146,7 @@ const SESSION_NAMES: [&str; 11] = [
 ];
 enum WorkerMessage {
     Event(Packet),
-    Connection(std::net::TcpStream),
+    Connection(std::net::TcpStream, Option<tokio::sync::OwnedSemaphorePermit>),
     IdleMaintenance(Option<(Duration, oneshot::Sender<bool>)>),
     CollectMemory(oneshot::Sender<Result<Value>>),
     TrimMemory(
@@ -240,8 +243,8 @@ impl Tables {
 struct Shard {
     sender: mpsc::UnboundedSender<WorkerMessage>,
     tables: Mutex<Tables>,
-    // `tables.active.len()`, stored under the lock by the owning thread (the
-    // only writer), so that thread can read it without the lock.
+    // Fetch mirrors tables.active.len() under the lock. Node counts requests
+    // until Hyper takes or drops each buffered response.
     active: AtomicUsize,
     stats: Counters,
     memory: WorkerMemory,
@@ -501,7 +504,8 @@ impl Hub {
                 .collect::<Vec<_>>()
         );
         result["active_inputs"] = json!(self.sum_tables(|t| t.inputs.len()));
-        result["active_requests"] = json!(self.sum_tables(|t| t.active.len()));
+        result["active_requests"] = json!(self.shards.iter()
+            .map(|shard| shard.active.load(Ordering::Relaxed)).sum::<usize>());
         result["active_fetches"] = json!(self.sum_tables(|t| t.owners.len()));
         result["active_io_tasks"] = json!(self.sum_tables(|t| t.aborts.len()));
         result["active_timers"] = json!(
@@ -1678,7 +1682,7 @@ async fn run_worker(
         }
         match message {
             WorkerMessage::Stop => break,
-            WorkerMessage::Connection(stream) => {
+            WorkerMessage::Connection(stream, _) => {
                 let local = local.clone();
                 tokio::task::spawn_local(async move {
                     let Ok(stream) = tokio::net::TcpStream::from_std(stream) else {
@@ -1737,8 +1741,19 @@ pub struct Server {
     ticker: Option<JoinHandle<()>>,
     timer_tasks: Vec<JoinHandle<()>>,
     interrupt: Option<(wasmtime::Engine, u64)>,
+    #[cfg(not(offscript_compact))]
+    node_exit: Option<mpsc::Receiver<Result<()>>>,
 }
 impl Server {
+    /// A captured server can close itself, or lose its worker to a guest trap.
+    #[cfg(not(offscript_compact))]
+    #[doc(hidden)]
+    pub async fn node_worker_exit(&mut self) -> Result<()> {
+        match &mut self.node_exit {
+            Some(rx) => rx.recv().await.context("Node HTTP workers stopped")?,
+            None => std::future::pending().await,
+        }
+    }
     fn stop_workers(&self) {
         self.hub.stopping.store(true, Ordering::Relaxed);
         for shard in &self.hub.shards {
@@ -1818,8 +1833,25 @@ impl Drop for Server {
         }
     }
 }
+#[derive(Clone)]
+enum Startup {
+    Fetch(Option<Arc<super::TieredApplication>>),
+    #[cfg(not(offscript_compact))]
+    Node(Arc<crate::NodeServerProgram>),
+}
+
 pub async fn start(config: ServerConfig) -> Result<Server> {
-    start_inner(config, None).await
+    start_inner(config, Startup::Fetch(None)).await
+}
+
+/// Start a trusted Node program on the same HTTP listener and worker pool.
+#[cfg(not(offscript_compact))]
+pub async fn start_node(config: ServerConfig, program: crate::NodeServerProgram) -> Result<Server> {
+    ensure!(matches!(config.engine, EngineKind::Wasm) && config.prepared_module.is_none()
+        && config.gc_heap_initial_bytes.is_none(), "Node programs supply their own engine");
+    ensure!(!config.memory_details && !config.memory_diagnostics && !config.count_allocations,
+        "HTTP memory diagnostics require a Fetch application");
+    start_inner(config, Startup::Node(Arc::new(program))).await
 }
 
 /// Start a source application against the shared HTTP runtime. Keep the
@@ -1832,13 +1864,11 @@ pub async fn start_tiered(
     ensure!(config.prepared_module.is_none() && !config.count_allocations,
         "a tiered application supplies its own uninstrumented module");
     config.prepared_module = Some(application.shell.clone());
-    start_inner(config, Some(Arc::new(application))).await
+    start_inner(config, Startup::Fetch(Some(Arc::new(application)))).await
 }
 
-async fn start_inner(
-    config: ServerConfig,
-    application: Option<Arc<super::TieredApplication>>,
-) -> Result<Server> {
+async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
+    let is_node = !matches!(startup, Startup::Fetch(_));
     ensure!(
         config
             .native_heap_idle_after
@@ -1899,7 +1929,7 @@ async fn start_inner(
     #[cfg(offscript_compact)]
     let module = Some(config.prepared_module.context("compact HTTP requires a precompiled application")?);
     #[cfg(not(offscript_compact))]
-    let module = if matches!(config.engine, EngineKind::Wasm) {
+    let module = if !is_node && matches!(config.engine, EngineKind::Wasm) {
         if let Some(module) = config.prepared_module.clone() {
             Some(module)
         } else {
@@ -1919,15 +1949,16 @@ async fn start_inner(
     } else {
         None
     };
-    let interrupt = module.as_ref().map(|m| {
-        (
-            m.engine().clone(),
-            (config.timeout.as_millis() / 10).max(1) as u64,
-        )
-    });
+    let engine = match &startup {
+        Startup::Fetch(_) => module.as_ref().map(wasmtime::Module::engine),
+        #[cfg(not(offscript_compact))]
+        Startup::Node(program) => Some(program.engine()),
+    };
+    let epoch_ticks = (config.timeout.as_millis() / 10).max(1) as u64;
+    let interrupt = engine.map(|e| (e.clone(), epoch_ticks));
     // Runs on the caller's runtime, never on a worker thread a guest can occupy.
-    let ticker = module.as_ref().map(|module| {
-        let engine = module.engine().clone();
+    let ticker = engine.map(|engine| {
+        let engine = engine.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(10));
             loop {
@@ -1977,10 +2008,14 @@ async fn start_inner(
         || config.memory_details
         || config.count_allocations;
     let mut threads = Vec::new();
+    #[cfg(not(offscript_compact))]
+    let (exit_tx, node_exit) = is_node.then(|| mpsc::channel(1)).unzip();
     for (index, receiver) in receivers.into_iter().enumerate() {
         let thread_hub = hub.clone();
         let module = module.clone();
-        let application = application.clone();
+        let startup = startup.clone();
+        #[cfg(not(offscript_compact))]
+        let exit_tx = exit_tx.clone();
         let kind = config.engine;
         let timeout = config.timeout;
         let gc_target_percent = config.gc_target_percent;
@@ -1999,6 +2034,19 @@ async fn start_inner(
                     Ok(runtime) => runtime,
                     Err(error) => {
                         let _ = ready_tx.send(Err(error.into()));
+                        return;
+                    }
+                };
+                let application = match startup {
+                    Startup::Fetch(application) => application,
+                    #[cfg(not(offscript_compact))]
+                    Startup::Node(program) => {
+                        let tasks = tokio::task::LocalSet::new();
+                        let outcome = tasks.block_on(&runtime, node::run(
+                            program, hub, index, receiver, address, gc_target_percent,
+                            gc_idle_after, epoch_ticks, ready_tx,
+                        ));
+                        let _ = exit_tx.expect("Node worker exit channel").try_send(outcome);
                         return;
                     }
                 };
@@ -2079,7 +2127,8 @@ async fn start_inner(
             return Err(error);
         }
     }
-    let mut timer_tasks: Vec<_> = (0..config.workers)
+    let timer_workers = if is_node { 0 } else { config.workers };
+    let mut timer_tasks: Vec<_> = (0..timer_workers)
         .map(|worker| tokio::spawn(run_timers(hub.clone(), worker)))
         .collect();
     if let Some(delay) = config
@@ -2117,6 +2166,10 @@ async fn start_inner(
     }
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let task_hub = hub.clone();
+    // Bound queued and idle connections as well as admitted Node requests.
+    let sockets = is_node.then(|| Arc::new(Semaphore::new(
+        config.max_requests.clamp(256, 65_536)
+    )));
     // Connections are assigned round-robin and stay on their worker, whose
     // thread parses, dispatches and writes every request they carry.
     let task = tokio::spawn(async move {
@@ -2126,11 +2179,17 @@ async fn start_inner(
                 _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { break; };
+                    let slot = if let Some(slots) = &sockets {
+                        let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
+                        Some(slot)
+                    } else {
+                        None
+                    };
                     let _ = stream.set_nodelay(true);
                     let Ok(stream) = stream.into_std() else { continue; };
                     let shard = &task_hub.shards[next % task_hub.shards.len()];
                     next = next.wrapping_add(1);
-                    let _ = shard.sender.send(WorkerMessage::Connection(stream));
+                    let _ = shard.sender.send(WorkerMessage::Connection(stream, slot));
                 }
             }
         }
@@ -2146,6 +2205,8 @@ async fn start_inner(
         ticker,
         timer_tasks,
         interrupt,
+        #[cfg(not(offscript_compact))]
+        node_exit,
     })
 }
 enum Worker {

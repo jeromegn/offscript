@@ -128,7 +128,7 @@ Handler timeout</code></pre>
 
 <h2 id="shared-state-and-timeouts">Shared state and timeouts<a class="hash" href="#shared-state-and-timeouts" aria-label="Link to Shared state and timeouts">#</a></h2>
 
-<p>Storing sessions or rate limits in module globals breaks once <code>--workers</code> exceeds <code>1</code>. Put shared state in an external store. A long synchronous loop stalls every connection pinned to that worker until the deadline trips with <code>500 Internal Server Error</code>. Monitor capacity with <a href="../metrics/">metrics</a> and check <a href="../troubleshoot/">troubleshooting</a>.</p>
+<p>Storing sessions or rate limits in module globals breaks once <code>--workers</code> exceeds <code>1</code>. Put shared state in an external store. A long synchronous loop stalls every connection pinned to that worker until the deadline trips with <code>500 Internal Server Error</code>. After a synchronous timeout in <a href="../node/">Node mode</a>, the affected worker starts fresh. Its globals and pending requests are lost. Monitor capacity with <a href="../metrics/">metrics</a> and check <a href="../troubleshoot/">troubleshooting</a>.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../http-streams/" rel="prev"><span class="label">← Previous</span><strong>Stream a response</strong></a><a href="../compile/" rel="next"><span class="label">Next →</span><strong>Build a standalone executable</strong></a></nav>
   </article>

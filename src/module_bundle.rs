@@ -149,7 +149,7 @@ fn resolve(resolver: &node_resolve::Resolver, referrer: &Path, specifier: &str) 
         .map_err(|error| anyhow::anyhow!("{}: {error}", referrer.display()))
 }
 
-fn file_source(kind: u8, path: &Path, resolver: &node_resolve::Resolver, node: bool,
+fn file_source(kind: u8, path: &Path, resolver: &node_resolve::Resolver, node: bool, entry: bool,
     checked: Option<wasm::Library>, capture: Option<&mut WasmImports>,
     cjs: (&mut node_cjs::Reexports, usize)) -> Result<String> {
     if kind == 0 && path.extension().is_some_and(|e| e == "wasm") {
@@ -163,7 +163,12 @@ fn file_source(kind: u8, path: &Path, resolver: &node_resolve::Resolver, node: b
             format!("export default __es.module_parse({});", serde_json::Value::String(text))
         }
         2 => format!("export default {};", serde_json::Value::String(text)),
-        _ if node_cjs::is_commonjs(resolver, path, &text) => node_cjs::wrap_in(&text, path, resolver, node, Some(cjs))?,
+        // A Node server entry may itself be a local CommonJS .js file.
+        // Give it the same require bindings as the linked script loader.
+        _ if node_cjs::is_commonjs(resolver, path, &text)
+            || (node && entry && path.extension().is_some_and(|e| e == "js")
+                && node_cjs::is_required_commonjs(path, &text)) =>
+            node_cjs::wrap_in(&text, path, resolver, node, Some(cjs))?,
         _ => text,
     };
     Ok(if kind == 0 && resolver.http && source.contains("NODE_ENV") && node_resolve::in_node_modules(path) {
@@ -289,7 +294,7 @@ pub(crate) fn external_modules(
                 .with_context(|| format!("{}: not JSON", path.display()))?;
             format!("export default JSON.parse({});", serde_json::Value::String(text))
         } else {
-            file_source(0, &path, resolver, node, checked.remove(&path), capture.as_deref_mut(),
+            file_source(0, &path, resolver, node, false, checked.remove(&path), capture.as_deref_mut(),
                 (&mut reexports, modules.len()))?
         };
         let name = path.display().to_string();
@@ -517,7 +522,7 @@ fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: O
         let (key, source, name, path) = match pending {
             Pending::File(path) => {
                 let key = typed_key(&relative(&base, &path), kind);
-                let source = file_source(kind, &path, &resolver, node, None, capture.as_deref_mut(),
+                let source = file_source(kind, &path, &resolver, node, path == entry, None, capture.as_deref_mut(),
                     (&mut reexports, modules.len()))?;
                 (key, source, path.display().to_string(), Some(path))
             }

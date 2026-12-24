@@ -111,12 +111,12 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
       <td>Hot functions compile in the background, including <code>eval</code> and <code>Function</code>. At exit, the CLI waits up to 50 ms so in-flight compiles can land in the <a href="../cache/">private cache</a>.</td>
     </tr>
     <tr>
-      <td><code>offscript run --node</code></td>
+      <td><code>offscript run --node</code> and <a href="../node/">Node HTTP servers</a></td>
       <td>Check TypeScript and compile the initial script or module loader up front. Start eligible functions in loaded modules in Tier 0.</td>
       <td>Hot functions compile in the background. Large functions may need more calls to qualify. A running HTTP server can install completed work between requests.</td>
     </tr>
     <tr>
-      <td><code>offscript serve</code></td>
+      <td><code>offscript serve</code> with a Fetch handler</td>
       <td>Tier 0 for classic scripts and eligible ES modules after TypeScript checking, call threshold 64</td>
       <td>Workers compare call counts after initialization and the first successful request, group active functions with eligible siblings inside each module (up to 64 speculative functions and 32 KiB of spans), and link completed batches between guest calls.</td>
     </tr>

@@ -19,10 +19,21 @@ use wasmtime::Store;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_BODY: usize = 2 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
-type Reply = Response<Full<Bytes>>;
+pub(crate) type Reply = Response<Full<Bytes>>;
+
+#[derive(Default)]
+enum Transport {
+    #[default]
+    Bind,
+    #[cfg(not(offscript_compact))]
+    Capture(SocketAddr),
+    #[cfg(not(offscript_compact))]
+    Captured,
+}
 
 #[derive(Default)]
 pub(super) struct Servers {
+    transport: Transport,
     listening: BTreeMap<u64, Listener>,
     pending: BTreeMap<u32, Pending>,
 }
@@ -53,6 +64,15 @@ pub(crate) fn enable(store: &mut Store<Cli>) {
         .io
         .listeners = Some(Box::default());
 }
+
+/// The native HTTP server owns the only listening socket. Register the
+/// script's callback in this Store without binding or resolving its host.
+#[cfg(not(offscript_compact))]
+pub(crate) fn capture(store: &mut Store<Cli>, address: SocketAddr) {
+    enable(store);
+    servers(store).transport = Transport::Capture(address);
+}
+
 fn servers(store: &mut Store<Cli>) -> &mut Servers {
     store
         .data_mut()
@@ -90,7 +110,7 @@ pub(super) fn listen<T: Host>(
         .node_state_mut()
         .io
         .listeners
-        .as_ref()
+        .as_mut()
     else {
         return Ok(0.0);
     };
@@ -103,21 +123,35 @@ pub(super) fn listen<T: Host>(
         store_error(caller, "ENOTSUP", "TLS listeners are not supported");
         return Ok(-1.0);
     }
-    let socket = match std::net::TcpListener::bind((opts.host.as_str(), opts.port)) {
-        Ok(socket) => socket,
-        Err(err) => {
-            let code = match err.kind() {
-                std::io::ErrorKind::AddrInUse => "EADDRINUSE",
-                std::io::ErrorKind::PermissionDenied => "EACCES",
-                std::io::ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
-                _ => "EINVAL",
+    let (socket, address) = match servers.transport {
+        #[cfg(not(offscript_compact))]
+        Transport::Capture(address) => {
+            servers.transport = Transport::Captured;
+            (None, address)
+        }
+        #[cfg(not(offscript_compact))]
+        Transport::Captured => {
+            wasmtime::bail!("offscript serve supports only one Node HTTP listener per worker")
+        }
+        Transport::Bind => {
+            let socket = match std::net::TcpListener::bind((opts.host.as_str(), opts.port)) {
+                Ok(socket) => socket,
+                Err(err) => {
+                    let code = match err.kind() {
+                        std::io::ErrorKind::AddrInUse => "EADDRINUSE",
+                        std::io::ErrorKind::PermissionDenied => "EACCES",
+                        std::io::ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
+                        _ => "EINVAL",
+                    };
+                    store_error(caller, code, &err.to_string());
+                    return Ok(-1.0);
+                }
             };
-            store_error(caller, code, &err.to_string());
-            return Ok(-1.0);
+            socket.set_nonblocking(true)?;
+            let address = socket.local_addr()?;
+            (Some(socket), address)
         }
     };
-    socket.set_nonblocking(true)?;
-    let address = socket.local_addr()?;
     let entry = TcpEntry {
         bridge: tcp_bridge(caller)?,
         realm: current_realm(caller),
@@ -130,7 +164,7 @@ pub(super) fn listen<T: Host>(
         id.raw(),
         Listener {
             address,
-            socket: Some(socket),
+            socket,
             active: None,
             referenced: true,
             shutdown: watch::channel(()).0,
@@ -228,7 +262,7 @@ async fn request(
     id: TcpId,
     peer: SocketAddr,
     req: Request<Incoming>,
-    tx: mpsc::Sender<Event>,
+    tx: &mpsc::Sender<Event>,
 ) -> Reply {
     let (parts, body) = req.into_parts();
     let mut headers = Vec::with_capacity(parts.headers.len());
@@ -285,7 +319,7 @@ async fn connection(
     let serve = service_fn(move |req| {
         let tx = tx.clone();
         async move {
-            let reply = tokio::time::timeout(TIMEOUT, request(id, peer, req, tx))
+            let reply = tokio::time::timeout(TIMEOUT, request(id, peer, req, &tx))
                 .await
                 .unwrap_or_else(|_| error(504));
             Ok::<_, Infallible>(reply)
@@ -345,17 +379,106 @@ async fn canceled(pending: &mut BTreeMap<u32, Pending>) -> (u32, TcpId) {
     .await
 }
 
-/// Run the trusted CLI store on its original thread. Hyper polls I/O only
-/// between guest turns. The guest callback and microtask drain never overlap.
+/// Handle for the native worker's connection tasks. Dropping the request
+/// future closes its reply channel and wakes the cancellation arm below.
+#[cfg(not(offscript_compact))]
+#[derive(Clone)]
+pub(crate) struct Client {
+    listener: TcpId,
+    tx: mpsc::Sender<Event>,
+}
+
+#[cfg(not(offscript_compact))]
+impl Client {
+    pub(crate) async fn request(&self, peer: SocketAddr, req: Request<Incoming>) -> Reply {
+        request(self.listener, peer, req, &self.tx).await
+    }
+}
+
+pub(crate) struct Driver {
+    drain: TypedFunc<(), ()>,
+    rx: mpsc::Receiver<Event>,
+    rid: u32,
+    // Only `run --node` accepts connections directly.
+    accept_tx: Option<mpsc::Sender<Event>>,
+    connections: JoinSet<()>,
+    max_requests: usize,
+    epoch_ticks: Option<u64>,
+}
+
+#[cfg(not(offscript_compact))]
+pub(crate) fn captured(
+    store: &mut Store<Cli>,
+    runtime: Instance,
+    epoch_ticks: u64,
+    max_requests: usize,
+) -> wasmtime::Result<(Client, Driver)> {
+    let state = servers(store);
+    wasmtime::ensure!(
+        matches!(state.transport, Transport::Captured) && state.listening.len() == 1,
+        "Node HTTP application must call server.listen() during startup"
+    );
+    let listener = TcpId(*state.listening.first_key_value().unwrap().0);
+    let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
+    // Tokio allocates queue storage in blocks as requests arrive. Admission
+    // on the outer HTTP server bounds the queued and pending total.
+    wasmtime::ensure!(
+        (1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&max_requests),
+        "Invalid Node HTTP concurrency limit"
+    );
+    let (tx, rx) = mpsc::channel(max_requests);
+    Ok((
+        Client { listener, tx },
+        Driver {
+            drain,
+            rx,
+            rid: 0,
+            accept_tx: None,
+            connections: JoinSet::new(),
+            max_requests,
+            epoch_ticks: Some(epoch_ticks),
+        },
+    ))
+}
+
 pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Result<()> {
     let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    rt.block_on(async {
-        let (tx, mut rx) = mpsc::channel::<Event>(MAX_CONNECTIONS);
-        let mut connections = JoinSet::new();
-        let mut rid = 0u32;
+    let (tx, rx) = mpsc::channel(MAX_CONNECTIONS);
+    let mut driver = Driver {
+        drain,
+        rx,
+        rid: 0,
+        accept_tx: Some(tx),
+        connections: JoinSet::new(),
+        max_requests: MAX_CONNECTIONS,
+        epoch_ticks: None,
+    };
+    rt.block_on(driver.run(store))
+}
+
+impl Driver {
+    /// Only this task enters the Store. Guest callbacks and their microtask
+    /// checkpoints never overlap, even when multiple connections are active.
+    /// Capture mode may pause at the select to handle a worker message. All
+    /// outstanding tickets and queued requests survive in the Store and Driver.
+    pub(crate) async fn run(&mut self, store: &mut Store<Cli>) -> wasmtime::Result<()> {
+        let Self {
+            drain,
+            rx,
+            rid,
+            accept_tx,
+            connections,
+            max_requests,
+            epoch_ticks,
+        } = self;
+        let begin_turn = |store: &mut Store<Cli>| {
+            if let Some(ticks) = *epoch_ticks {
+                store.set_epoch_deadline(ticks);
+            }
+        };
         loop {
             // A handler may have installed the first outbound client since
             // the previous turn. Never wait synchronously for its replies,
@@ -367,6 +490,7 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
                 if http.in_flight() != 0 {
                     fetching = Some(ready);
                 }
+                begin_turn(store);
                 if http
                     .drain_into(&mut *store)
                     .map_err(|e| wasmtime::format_err!("{e:#}"))?
@@ -381,10 +505,14 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
             }
 
             let state = servers(store);
-            if fetching.is_none()
-                && state.pending.is_empty()
-                && !state.listening.values().any(|l| l.referenced)
-            {
+            // In serve mode the native listener keeps the worker alive, so
+            // unref() alone cannot cause a worker to vanish.
+            let done = if accept_tx.is_some() {
+                fetching.is_none() && !state.listening.values().any(|l| l.referenced)
+            } else {
+                state.listening.is_empty()
+            };
+            if state.pending.is_empty() && done {
                 if state.listening.is_empty() {
                     // Release queued senders, then let Hyper flush replies
                     // already handed back by callbacks that called close().
@@ -400,42 +528,45 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
                     // cannot settle the canceled request a second time.
                     state.pending.remove(&ticket);
                     let retire = state.can_release(listener);
+                    begin_turn(store);
                     if deliver_event(&mut *store, listener, -(ticket as i32), None, None, retire)? {
                         drain.call(&mut *store, ())?;
                     }
                 }
-                accepted = accept(&mut state.listening), if connections.len() < MAX_CONNECTIONS => {
+                accepted = accept(&mut state.listening), if accept_tx.is_some() && connections.len() < MAX_CONNECTIONS => {
                     let (socket, peer, id, closed) = accepted?;
-                    connections.spawn(connection(socket, peer, id, tx.clone(), closed));
+                    connections.spawn(connection(socket, peer, id, accept_tx.as_ref().unwrap().clone(), closed));
                 }
-                Some(event) = rx.recv(), if state.pending.len() < MAX_CONNECTIONS => {
+                event = rx.recv(), if state.pending.len() < *max_requests => {
+                    let Some(event) = event else { return Ok(()); };
                     if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
                         continue;
                     }
                     // Install any code completed while idle before starting
                     // the next guest turn. Never wait for a compiler worker.
+                    begin_turn(store);
                     #[cfg(not(offscript_compact))]
                     crate::dynamic::poll_node_tier_up(&mut *store)
                         .map_err(|e| wasmtime::format_err!("{e:#}"))?;
                     loop {
-                        rid = if rid >= i32::MAX as u32 { 1 } else { rid + 1 };
-                        if !servers(store).pending.contains_key(&rid) { break; }
+                        *rid = if *rid >= i32::MAX as u32 { 1 } else { *rid + 1 };
+                        if !servers(store).pending.contains_key(rid) { break; }
                     }
-                    servers(store).pending.insert(rid, Pending {
+                    servers(store).pending.insert(*rid, Pending {
                         listener: event.listener,
                         tx: event.tx,
                     });
-                    if deliver_event(&mut *store, event.listener, rid as i32,
+                    if deliver_event(&mut *store, event.listener, *rid as i32,
                         Some(&event.meta), Some(&event.body), false)?
                     {
                         drain.call(&mut *store, ())?;
                     } else {
-                        servers(store).pending.remove(&rid);
+                        servers(store).pending.remove(rid);
                     }
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
                 _ = async { fetching.unwrap().notified().await }, if fetching.is_some() => {}
             }
         }
-    })
+    }
 }
