@@ -59561,6 +59561,8 @@ pub fn generate_module() -> WatModule {
         // Weak dependent edges refer to cells, not to signal objects. Only
         // observed dependent/timeout cells hold an owner. The signal alone owns
         // its death sentinel, so unobserved signals can die through these edges.
+        // `id` is positive while the registry holds the cell, and negative for a
+        // root with a provisional watch (see fs_web_abort_follow).
         struct FsWebAbortCell {
             flags: mut i32, reason: mut anyref, id: mut i64, owner: mut anyref,
             source_head: mut anyref, source_tail: mut anyref,
@@ -59626,7 +59628,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_abort_watch(signal: anyref, record: FsWebAbortRecord) {
             let cell: FsWebAbortCell = record.cell;
-            if cell.id != (0 as i64) { return; }
+            if cell.id > (0 as i64) { return; }
             if fs_web_abort_serial >= fs_web_abort_id_limit() {
                 throw!(JSException, create_error(data!("RangeError"), create_empty_string()));
             }
@@ -59641,13 +59643,14 @@ pub fn generate_module() -> WatModule {
             fs_collection_put(registry, registry.value as CollectionTable, new_number(cell.id as f64), cell);
         }
         fn fs_web_abort_unwatch(cell: FsWebAbortCell) {
-            if cell.id == (0 as i64) { return; }
+            if cell.id <= (0 as i64) { cell.id = 0 as i64; return; }
             let key: Number = new_number(cell.id as f64);
             cell.id = 0 as i64;
             if ref_test!(fs_web_abort_registry, null) { return; }
             let registry: Object = fs_web_abort_registry as Object;
             fs_collection_remove(registry, registry.value as CollectionTable, key);
-            if (registry.value as CollectionTable).size == 0 { fs_web_abort_registry = null; }
+            // Provisional watches of other cells live on the registry object.
+            if (registry.value as CollectionTable).size == 0 && ref_test!(fs_weak_table_of(registry), null) { fs_web_abort_registry = null; }
         }
         fn fs_web_abort_unwatch_unused(cell: FsWebAbortCell) {
             // Unaborted root watches are reused for the source object's
@@ -59713,6 +59716,66 @@ pub fn generate_module() -> WatModule {
             dependent.source_tail = link;
             source.dependent_count = source.dependent_count + 1;
             dependent.source_count = dependent.source_count + 1;
+        }
+        // Link a new signal to the only root it follows. A root's first follower,
+        // as for a Request made with a fresh controller's signal, needs no death
+        // sentinels, which cost host calls and force full collections:
+        // - if the follower dies first, the root keeps that one small cell;
+        // - if the root dies first, nothing roots the pair, so it is collected.
+        // Later dependents may reach the root only through its cell, and must
+        // watch it. Until then the cell finds its signal through a weak entry
+        // (token, signal) on the registry object. Only the signal's record
+        // refers to the token, so the entry keeps neither of them alive.
+        fn fs_web_abort_follow(source_object: anyref, source_record: FsWebAbortRecord, result: anyref, record: FsWebAbortRecord) {
+            let source: FsWebAbortCell = source_record.cell;
+            if source.flags == 0 && source.id == (0 as i64) && source.dependent_count == 0 {
+                if ref_test!(fs_web_abort_registry, null) { fs_web_abort_registry = fs_new_object(null, fs_collection_table(0)); }
+                let token: WeakCollection = WeakCollection { slot: -1, kind: 0 };
+                fs_weak_bind(token);
+                fs_weak_put(fs_weak_table_for(fs_web_abort_registry), token, source_object);
+                source_record.sentinel = token;
+                source.id = (-1 - token.slot) as i64;
+            } else {
+                fs_web_abort_watch(result, record);
+                fs_web_abort_watch(source_object, source_record);
+            }
+            fs_web_abort_link(source, record.cell);
+        }
+        // Turn a root's provisional watch into a real one before it gets another
+        // dependent. Returns 0, with the root's links removed as fs_web_abort_poll
+        // does, if its signal was collected: it can never abort.
+        fn fs_web_abort_settle(cell: FsWebAbortCell) -> i32 {
+            if cell.id >= (0 as i64) { return 1; }
+            let slots: WeakSlots = fs_weak_table_for(fs_web_abort_registry).slots;
+            let capacity: i32 = len!(slots) / 2;
+            if capacity > 0 {
+                let mask: i32 = capacity - 1;
+                let index: i32 = fs_weak_hash(-1 - (cell.id as i32)) & mask;
+                while !ref_test!(slots[index * 2], null) {
+                    // Token numbers may repeat; the cell is the identity.
+                    let signal: anyref = slots[index * 2 + 1];
+                    let record: FsWebAbortRecord = fs_web_abort_record(signal);
+                    if record.cell == cell { fs_web_abort_watch(signal, record); return 1; }
+                    index = (index + 1) & mask;
+                }
+            }
+            cell.flags = cell.flags | 8;
+            while !ref_test!(cell.dependent_head, null) { fs_web_abort_unlink(cell.dependent_head as FsWebAbortLink); }
+            return 0;
+        }
+        // Follow every live root of a dependent signal, in order.
+        fn fs_web_abort_follow_roots(source: FsWebAbortCell, result: anyref, record: FsWebAbortRecord) {
+            let current: anyref = source.source_head;
+            while !ref_test!(current, null) {
+                let link: FsWebAbortLink = current as FsWebAbortLink;
+                let root: FsWebAbortCell = link.source as FsWebAbortCell;
+                // Settling a dead root unlinks it from `source`.
+                current = link.dependent_next;
+                if fs_web_abort_settle(root) {
+                    fs_web_abort_watch(result, record);
+                    fs_web_abort_link(root, record.cell);
+                }
+            }
         }
         fn fs_web_abort_poll() {
             if fs_web_abort_pending_watchers == 0 { return; }
@@ -59863,15 +59926,7 @@ pub fn generate_module() -> WatModule {
                     fs_web_abort_watch(result, record);
                     fs_web_abort_watch(source_object, source_record);
                     fs_web_abort_link(source, record.cell);
-                } else {
-                    let current: anyref = source.source_head;
-                    while !ref_test!(current, null) {
-                        fs_web_abort_watch(result, record);
-                        let link: FsWebAbortLink = current as FsWebAbortLink;
-                        fs_web_abort_link(link.source as FsWebAbortCell, record.cell);
-                        current = link.dependent_next;
-                    }
-                }
+                } else { fs_web_abort_follow_roots(source, result, record); }
                 i += 1;
             }
             return result;
@@ -62741,8 +62796,8 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(value) { return fs_web_abort_new(0,null); }
             let source_record: FsWebAbortRecord=fs_web_abort_record(value); let source: FsWebAbortCell=source_record.cell; let result: Object=fs_web_abort_new(2,null); let record: FsWebAbortRecord=fs_web_abort_record(result);
             if source.flags&1 { record.cell.flags=3; record.cell.reason=source.reason; return result; }
-            if source.flags&2==0 { fs_web_abort_watch(result,record); fs_web_abort_watch(value,source_record); fs_web_abort_link(source,record.cell); }
-            else { let current: anyref=source.source_head; while !ref_test!(current,null) { fs_web_abort_watch(result,record); let link: FsWebAbortLink=current as FsWebAbortLink; fs_web_abort_link(link.source as FsWebAbortCell,record.cell); current=link.dependent_next; } }
+            if source.flags&2==0 { fs_web_abort_follow(value,source_record,result,record); }
+            else { fs_web_abort_follow_roots(source,result,record); }
             return result;
         }
         fn fs_web_fetch_mime_parse(value: anyref) -> anyref {
