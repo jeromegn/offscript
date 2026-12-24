@@ -1394,6 +1394,16 @@ fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (
     let (mut reads, mut stores) = (0, 0);
     let mut out: Vec<W> = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
+        // The translator marked this statement as part of an oversized
+        // body. Inlining here adds raw Wasm with references to caller
+        // locals, so the later splitter would have to keep the entire
+        // statement inline. A bundle with many for-of loops can then
+        // leave megabytes of native code in one function. Keep the same
+        // cached property operations out of line across this boundary.
+        if matches!(&instruction, W::Block { label, .. } if label == jawsm::SPLIT_BLOCK_LABEL) {
+            out.push(instruction);
+            continue;
+        }
         let address = in_loop
             && out.last().and_then(W::data_identity).is_some();
         match &instruction {
@@ -3375,6 +3385,30 @@ pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn loop_property_sites_preserve_statement_splitting() {
+        use super::{W, inline_loop_list};
+        use tarnik_ast::{WatFunction, WatModule};
+
+        let body = || W::r#loop("$loop", vec![
+            W::ref_null_any(), W::i32_const(16), W::i32_const(32),
+            W::call("$fs_read_named_property_at"), W::drop(),
+            W::ref_null_any(), W::i32_const(16), W::ref_null_any(), W::i32_const(48),
+            W::call("$set_property_value_at"),
+        ]);
+        let mut ordinary = vec![body()];
+        assert_eq!(inline_loop_list(&mut ordinary, false), (1, 1));
+
+        let mut marked = vec![W::block(jawsm::SPLIT_BLOCK_LABEL, Default::default(), vec![body()])];
+        assert_eq!(inline_loop_list(&mut marked, false), (0, 0));
+        let mut function = WatFunction::new("large");
+        function.set_body(marked);
+        let mut module = WatModule::new();
+        module.add_function(function);
+        let stats = crate::function_splitting::split(&mut module).unwrap();
+        assert_eq!((stats.chunks, stats.kept_inline), (1, 0));
+    }
+
     /// Resolve all symbolic calls (including raw WAT) in both encoders.
     /// A custom target can lower checked TS itself or translate its emitted JS.
     #[test]
