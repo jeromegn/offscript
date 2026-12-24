@@ -1231,13 +1231,14 @@ const win32 = {
   posix: null,
 };
 
-// Use the runtime's bulk string searches for ordinary paths. A dot inside
-// a name (including a hidden directory) doesn't require segment rewriting.
+// Whether normalizeString would leave `path` alone, apart from a trailing
+// slash. Every `.` or `..` segment either precedes a slash or ends the path.
+// Searching for `./` visits only the dots, where `/.` would compare again at
+// every separator. A name ending in a dot also matches; it takes the general
+// path, which keeps it. Hidden names such as `.cache` don't match.
 function isNormalizedPosix(path) {
-  if (path.charCodeAt(0) === CHAR_DOT || path.includes('//')) return false;
-  if (!path.includes('/.')) return true;
-  return !path.includes('/./') && !path.includes('/../') &&
-    !path.endsWith('/.') && !path.endsWith('/..');
+  return path.charCodeAt(path.length - 1) !== CHAR_DOT &&
+    !path.includes('./') && !path.includes('//');
 }
 
 const posix = {
@@ -1258,20 +1259,22 @@ const posix = {
 
     for (let i = args.length - 1; i >= 0 && !resolvedAbsolute; i--) {
       const path = args[i];
-      validateString(path, `paths[${i}]`);
+      // Only build the argument's name for an error.
+      if (typeof path !== 'string')
+        validateString(path, `paths[${i}]`);
 
       // Skip empty entries
       if (path.length === 0) {
         continue;
       }
 
-      resolvedPath = `${path}/${resolvedPath}`;
-      resolvedAbsolute = path[0] === '/';
+      resolvedPath = resolvedPath.length === 0 ? path : `${path}/${resolvedPath}`;
+      resolvedAbsolute = path.charCodeAt(0) === CHAR_FORWARD_SLASH;
     }
 
     if (!resolvedAbsolute) {
       const cwd = process.cwd();
-      resolvedPath = `${cwd}/${resolvedPath}`;
+      resolvedPath = resolvedPath.length === 0 ? cwd : `${cwd}/${resolvedPath}`;
       resolvedAbsolute =
         cwd.charCodeAt(0) === CHAR_FORWARD_SLASH;
     }
@@ -1279,10 +1282,12 @@ const posix = {
     // At this point the path should be resolved to a full absolute path, but
     // handle relative paths to be safe (might happen when process.cwd() fails)
 
-    // The loop appends one separator. An existing trailing slash produces
-    // a double separator, which normalizeString handles below.
-    if (resolvedAbsolute && isNormalizedPosix(resolvedPath))
-      return resolvedPath.slice(0, -1);
+    // An already resolved argument is returned as is, without a copy.
+    if (resolvedAbsolute && isNormalizedPosix(resolvedPath)) {
+      const last = resolvedPath.length - 1;
+      return last > 0 && resolvedPath.charCodeAt(last) === CHAR_FORWARD_SLASH ?
+        resolvedPath.slice(0, last) : resolvedPath;
+    }
     resolvedPath = normalizeString(resolvedPath, !resolvedAbsolute, '/',
                                    isPosixPathSeparator);
 
@@ -1338,19 +1343,23 @@ const posix = {
     if (args.length === 0)
       return '.';
 
-    const path = [];
+    // The rest array is ours, so shift nonempty parts over any empty ones
+    // and join in place.
+    let count = 0;
     for (let i = 0; i < args.length; ++i) {
       const arg = args[i];
       validateString(arg, 'path');
       if (arg.length > 0) {
-        path.push(arg);
+        if (count !== i) args[count] = arg;
+        ++count;
       }
     }
 
-    if (path.length === 0)
+    if (count === 0)
       return '.';
+    if (count !== args.length) args.length = count;
 
-    return posix.normalize(path.join('/'));
+    return posix.normalize(count === 1 ? args[0] : args.join('/'));
   },
 
   /**
@@ -1365,9 +1374,29 @@ const posix = {
     if (from === to)
       return '';
 
-    // Trim leading forward slashes.
-    from = posix.resolve(from);
-    to = posix.resolve(to);
+    // resolve('') and resolve('.') may return a user-supplied cwd verbatim.
+    const resolveFrom = posix.resolve;
+    const normalized = resolveFrom === posixResolve && from !== '' && from !== '.';
+    from = resolveFrom === posixResolve ? posixResolve(from) : applyResolve(resolveFrom, posix, [from]);
+
+    // When `to` spells out the resolved `from` and then a normalized rest,
+    // that rest is the answer: only it needs checking. Anything else,
+    // including a replaced `resolve`, takes the general path below.
+    const resolveTo = posix.resolve;
+    if (normalized && resolveTo === posixResolve && typeof from === 'string') {
+      const base = from.length;
+      if (to.charCodeAt(base) === CHAR_FORWARD_SLASH &&
+          from.charCodeAt(0) === CHAR_FORWARD_SLASH && to.slice(0, base) === from) {
+        const rest = to.slice(base + 1);
+        if (rest.length > 0 && rest.charCodeAt(0) !== CHAR_FORWARD_SLASH &&
+            rest.charCodeAt(rest.length - 1) !== CHAR_FORWARD_SLASH &&
+            isNormalizedPosix(rest))
+          return rest;
+      }
+      to = posixResolve(to);
+    } else {
+      to = applyResolve(resolveTo, posix, [to]);
+    }
 
     if (from === to)
       return '';
@@ -1707,6 +1736,8 @@ const posix = {
   win32: null,
   posix: null,
 };
+const posixResolve = posix.resolve;
+const applyResolve = Reflect.apply;
 
 posix.win32 = win32.win32 = win32;
 posix.posix = win32.posix = posix;

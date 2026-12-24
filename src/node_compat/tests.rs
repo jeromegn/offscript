@@ -189,6 +189,15 @@ macro_rules! golden_tests {
     )*};
 }
 
+#[test]
+fn posix_path_operations_match_segment_model() {
+    golden(
+        "node-path-fast",
+        include_str!("../../tests/js/node-path-fast.js"),
+        include_str!("../../tests/js/node-path-fast.stdout"),
+    );
+}
+
 // Every Milestone 1 built-in, through both `node:<name>` and `<name>`.
 golden_tests! {
     golden_buffer => "buffer",
