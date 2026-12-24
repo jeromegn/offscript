@@ -165,10 +165,13 @@ and compiles hot functions in the background through Wasm GC and Cranelift.
 Later calls can use the native code in the same process. Dynamic code from
 `eval` and `Function` can also tier up.
 
-Some constructs require native code up front. A `.js` entry with static
-imports or exports uses the checked graph loader. `run` checks TypeScript
-and compiles it before execution. Scripts with `--node` also use eager
-compilation.
+`offscript run --node` compiles the initial script or module loader up front.
+Eligible functions in loaded modules start in the interpreter and compile as calls accumulate.
+This lets a server start without compiling every function in its dependencies.
+Use `--link runtime` to compile loaded modules eagerly.
+
+`run` checks TypeScript before execution. Without `--node`, TypeScript
+and `.js` entries with static imports or exports compile eagerly.
 
 `offscript serve` starts eligible code in the interpreter after loading
 modules and checking any TypeScript. Workers optimize groups of functions
@@ -178,7 +181,7 @@ requires whole-program compilation. See [HTTP startup and promotion](docs/http-r
 
 | Option | `offscript run` | `offscript serve` |
 | --- | --- | --- |
-| Default | Tier eligible JavaScript | Tier eligible source, with whole-program fallback before initialization |
+| Default | Tier eligible JavaScript and modules loaded with `--node` | Tier eligible source, with whole-program fallback before initialization |
 | `--link runtime` | Compile eagerly against the shared runtime | Require the tiered startup path for source |
 | `--link whole` | Compile the program together before running | Compile the program together before listening |
 

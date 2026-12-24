@@ -114,7 +114,7 @@ console.log(file, digest, hex);</code></pre>
 
 <ul>
   <li><code>offscript serve</code> rejects <code>--node</code> because HTTP handlers run on the Web API runtime.</li>
-  <li>Scripts run with <code>--node</code> compile eagerly and skip interpreter-first startup.</li>
+  <li>The initial script or module loader compiles up front. Eligible functions in loaded modules start in the interpreter. <a href="../tiering/">Frequently called functions compile in the background</a>. Pass <code>--link runtime</code> for eager compilation.</li>
   <li><code>node:child_process</code> throws <code>EACCES</code>, <code>node:worker_threads</code> <code>Worker</code> throws <code>ERR_NOT_IMPLEMENTED</code>, and raw <code>node:net</code> or <code>node:tls</code> sockets are denied on the CLI host.</li>
   <li>CLI runs with <code>--node</code> access your files, environment, and network. Review the <a href="../security/">security guide</a> before running untrusted code.</li>
 </ul>

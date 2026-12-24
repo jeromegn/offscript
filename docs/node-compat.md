@@ -7,6 +7,13 @@ JavaScript and TypeScript scripts. It works with `offscript run` and
 See the [trust model](security.md) and [measurements](benchmarks.md).
 `--node-compat` is accepted as an alias of `--node`.
 
+`offscript run --node` checks TypeScript and compiles the initial script
+or module loader up front. Eligible functions in loaded modules start in the
+interpreter. Frequently called functions compile in the background, and
+the HTTP listener can pick up the results between requests. Restarts can
+reuse matching modules in the [private cache](../README.md#how-it-works).
+Use `offscript run --node --link runtime server.js` for eager compilation.
+
 ## CLI and library access
 
 | | CLI (`offscript run --node`, `offscript compile --node` executables) | Rust library (`offscript::embedding::Host`) |
@@ -112,7 +119,8 @@ from your app's root. Keep its assets and dependencies alongside it.
 
 For Next.js, serve `.next/static` and any `public` directory separately or
 copy them to `.next/standalone/.next/static` and `.next/standalone/public`.
-Allow time for the first page to compile after the server starts listening.
+When measuring startup, time the first rendered page. Next.js can load
+more modules after it starts listening.
 
 These are experimental paths tested on small SSR and JSON routes. Check
 your own plugins, data sources and client assets. Native addons, WebSocket

@@ -25,6 +25,11 @@
       <td>Hot functions compile in the background, including <code>eval</code> and <code>Function</code>. At exit, the CLI waits up to 50 ms so in-flight compiles can land in the <a href="../cache/">private cache</a>.</td>
     </tr>
     <tr>
+      <td><code>offscript run --node</code></td>
+      <td>Check TypeScript and compile the initial script or module loader up front. Start eligible functions in loaded modules in Tier 0.</td>
+      <td>Hot functions compile in the background. Large functions may need more calls to qualify. A running HTTP server can install completed work between requests.</td>
+    </tr>
+    <tr>
       <td><code>offscript serve</code></td>
       <td>Tier 0 for classic scripts and eligible ES modules after TypeScript checking, call threshold 64</td>
       <td>Workers compare call counts after initialization and the first successful request, group active functions with eligible siblings inside each module (up to 64 speculative functions and 32 KiB of spans), and link completed batches between guest calls.</td>
@@ -37,8 +42,7 @@
 <h2>Cases that compile eagerly</h2>
 
 <ul>
-  <li>TypeScript passed to <code>offscript run</code> checks with TypeScript 7 and compiles eagerly.</li>
-  <li>Scripts with <a href="../node/"><code>--node</code></a> and <code>.js</code> entries with static <code>import</code> or <code>export</code> syntax in <code>run</code> compile eagerly.</li>
+  <li>Without <a href="../node/"><code>--node</code></a>, <code>run</code> compiles TypeScript and <code>.js</code> entries with static <code>import</code> or <code>export</code> syntax eagerly.</li>
   <li>Explicit <a href="../linking/"><code>--link</code></a> flags in <code>run</code>, and <code>--link whole</code> or <code>.wasm</code> inputs in <code>serve</code>, skip Tier 0.</li>
   <li>In <code>serve</code>, modules writing to imported bindings keep the native entry path, and typed JSON or text import graphs compile whole. Cross-module inlining requires <code>--link whole</code>.</li>
 </ul>
