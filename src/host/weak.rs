@@ -1,5 +1,5 @@
-/// Which sentinels the collector has swept, for weak collections and
-/// FinalizationRegistry cells (docs/weak-references.md).
+/// Death notices for FinalizationRegistry cells, abort signals, and other
+/// guest objects that need the host to report collection.
 ///
 /// The guest hangs a sentinel `externref` on something only the object it
 /// watches can reach. Wasmtime drops an `externref`'s host data inside the
@@ -21,18 +21,13 @@ pub(crate) struct WeakDeaths {
 }
 
 impl WeakDeaths {
-    /// Inspect a weak collection death without polling or consuming its notice.
-    #[cfg(not(offscript_compact))]
-    pub(crate) fn diagnostic_dead_slot(&self, slot: u32) -> bool {
-        self.slots.lock().unwrap_or_else(|e| e.into_inner()).contains(&slot)
-    }
-
     pub(crate) fn reserve(&self, limit: usize) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         self.retained.try_update(Relaxed, Relaxed, |n| (n < limit).then(|| n + 1)).is_ok()
     }
 
-    /// A queued weak collection slot, if any. The count makes the usual
+    /// A queued kind 0 id, if any. Only modules built before weak collections
+    /// stopped using sentinels create that kind. The count makes the usual
     /// empty answer a single atomic load.
     pub(crate) fn pop_slot(&self) -> Option<u32> {
         use std::sync::atomic::Ordering::Relaxed;

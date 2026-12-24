@@ -95,8 +95,6 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_web_fetch_watch_brand",
     "$fs_web_fetch_watch_map",
     "$fs_web_fetch_watch_serial",
-    "$fs_weak_generations",
-    "$fs_weak_free",
     "$fs_test_thrown",
     "$fs_benchmark_state",
     // Registers of dynamic code and modules (src/dynamic.rs) that hand a
@@ -1048,8 +1046,6 @@ mod tests {
             "$thenables",
             "$current_function",
             "$fs_realm",
-            "$fs_weak_generations",
-            "$fs_weak_free",
             "$fs_field_caches",
             "$fs_define_key_static",
             "$fs_define_key_text",
@@ -3571,7 +3567,6 @@ mod tests {
             ("$fs_field_caches", "$fs_field_cache_count"),
             ("$fs_script_timer_turn", "$fs_script_in_turn"),
             ("$fs_jobs", "$fs_jobs_head"), ("$fs_jobs", "$fs_jobs_count"), ("$fs_jobs", "$fs_jobs_mask"),
-            ("$fs_weak_generations", "$fs_weak_slot_count"), ("$fs_weak_free", "$fs_weak_free_count"),
             ("$fs_property_shape_hints", "$fs_property_shape_count"),
             ("$fs_property_shape_hints", "$fs_shape_names_budget"),
             ("$fs_array_return_checked", "$fs_array_return_epoch"),
@@ -5770,7 +5765,7 @@ mod tests {
             assert!(
                 path.contains(holder)
                     && path.contains("frameHandler")
-                    && path.contains("current generation, value"),
+                    && path.contains("weak collection value (slot "),
                 "{path}"
             );
             eprintln!("live collection, host closure={host_closure}: {path}");
@@ -6051,7 +6046,7 @@ mod tests {
                 "property" => "property [\"heldHandler\"]",
                 "host" => "test frame root",
                 "symbol" => "Symbol(\"listener\")",
-                "weak" => "current generation, value",
+                "weak" => "weak collection value (slot 0)",
                 "local key" => "property [\"local-name\"]",
                 "collection" => "Map entry 0 value",
                 _ => "job queue",
@@ -6073,7 +6068,7 @@ mod tests {
                         .unwrap();
                 assert!(
                     maps.iter()
-                        .any(|p| p.contains("editorMap") && p.contains("WeakMap slot 0, generation 0")),
+                        .any(|p| p.contains("editorMap") && p.contains("WeakMap slot 0")),
                     "{maps:?}"
                 );
                 assert!(maps.iter().any(|p| p.contains("fs_web_url_brand") && p.contains("engine weak table")), "{maps:?}");

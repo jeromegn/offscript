@@ -1,13 +1,13 @@
 // A WeakMap or WeakSet that dies before its keys must not leave entries behind,
-// and its slot can be reused by a new collection without that collection ever
-// seeing the old entries. JAWSM.collectGarbage forces a collection.
+// and a new collection must never see the old entries. JAWSM.collectGarbage
+// forces a collection.
 function check(value, label) { if (!value) throw new Error(label); }
 function same(actual, expected, label) {
   if (actual !== expected) throw new Error(label + ': ' + String(actual) + ' !== ' + String(expected));
 }
 var collect = JAWSM.collectGarbage;
 
-// A dead collection's entries are not inherited by a collection that reuses its slot.
+// A dead collection's entries are not inherited by a later one.
 var key = {}, other = {};
 (function () { var dead = new WeakSet(); dead.add(key); dead.add(other); })();
 collect();

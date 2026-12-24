@@ -23,19 +23,16 @@ pub fn generate_module() -> WatModule {
         #[import("wasi:clocks/monotonic-clock@0.2.1", "subscribe-duration")]
         fn subscribe_duration(a: i64) -> i32;
 
-        // Sentinels for weak collections (kind 0, id a slot) and
-        // FinalizationRegistry cells (kind 1 plus the registering realm, id a
-        // cell, order its registration count). The host drops the
-        // sentinel's data when the collector sweeps it and queues the id; pop
-        // returns a queued id or -1. collect runs a collection.
+        // Death notices, such as for FinalizationRegistry cells (kind 1 plus
+        // the registering realm, id a cell, order its registration count).
+        // The host drops the sentinel's data when the collector sweeps it and
+        // queues the id; pop returns a queued id or -1. collect runs a
+        // collection.
         #[import("offscript:weak", "sentinel")]
         fn fs_weak_sentinel(kind: i32, id: f64, order: f64) -> anyref;
 
         #[import("offscript:weak", "publish")]
         fn fs_weak_publish(table: anyref, slots: anyref, collection: anyref, empty: anyref);
-
-        #[import("offscript:weak", "pop_slot")]
-        fn fs_weak_pop_slot() -> i32;
 
         #[import("offscript:weak", "pop_cell")]
         fn fs_weak_pop_cell(kind: i32) -> f64;
@@ -286,15 +283,13 @@ pub fn generate_module() -> WatModule {
 
         // The identity of a WeakMap (kind 3) or WeakSet (kind 4). It references no
         // key or value: every entry lives on its key, in the key's WeakTable,
-        // under this collection's (slot, generation). `slot` is -1 until the first
-        // entry is stored; then `sentinel` is an externref that nothing else
-        // references, so the host learns of the collection's death (see
-        // fs_weak_poll). Only the collection's own object refers to this record.
+        // under this record. `slot` is the record's hash, -1 until the first
+        // entry is stored. The collector reads it to rebuild a table, so it
+        // stays the first field. Only the collection's own object, and weakly
+        // its entries, refer to this record.
         struct WeakCollection {
             slot: mut i32,
-            generation: mut i32,
             kind: i32,
-            sentinel: mut anyref,
         }
         // One key's open-addressed (collection, value) pairs. The collector
         // treats references in a published backing as conditional. It keeps a
@@ -1039,13 +1034,8 @@ pub fn generate_module() -> WatModule {
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
         static mut fs_array_indexed_prototype_clean: i32 = 1;
-        // Weak collection slots: each live collection with entries owns a slot,
-        // whose generation changes when the collection dies. Dead slots wait on
-        // a stack of free slots.
-        static mut fs_weak_generations: I32Array = [];
-        static mut fs_weak_free: I32Array = [];
+        // The next weak collection's hash (see fs_weak_bind).
         static mut fs_weak_slot_count: i32 = 0;
-        static mut fs_weak_free_count: i32 = 0;
         static fs_lookup_cache_enabled: i32 = 0;
         static fs_string_index_offset: i32 = 0;
         static fs_string_index_size: i32 = 0;
@@ -39053,74 +39043,25 @@ pub fn generate_module() -> WatModule {
         // closure (docs/weak-references.md). Nothing is allocated until a key is
         // first inserted, and lookups of other values never materialize a map.
         //
-        // The collector resolves dead owners before it returns. A sentinel
-        // separately recycles the scalar slot used as the collection's hash.
+        // The collector resolves dead owners before it returns.
         fn fs_weak_hash(slot: i32) -> i32 {
             return slot ^ (slot >> 5) ^ (slot >> 11);
         }
 
-        fn fs_weak_acquire() -> i32 {
-            if fs_weak_free_count > 0 {
-                fs_weak_free_count = fs_weak_free_count - 1;
-                let free: I32Array = fs_weak_free;
-                return free[fs_weak_free_count];
-            }
-            let generations: I32Array = fs_weak_generations;
-            let slot: i32 = fs_weak_slot_count;
-            if slot >= len!(generations) {
-                let mut capacity: i32 = len!(generations) * 2;
-                if capacity == 0 { capacity = 16; }
-                let grown: I32Array = [0; capacity];
-                array_copy(I32Array, I32Array, grown, 0, generations, 0, slot);
-                fs_weak_generations = grown;
-            }
-            fs_weak_slot_count = slot + 1;
-            return slot;
-        }
-
-        // A dead collection's slot gets a new generation, so its old pairs no
-        // longer match, and is reused unless its generations are used up (they
-        // must fit an i31, so a slot is retired rather than ever wrapping).
-        fn fs_weak_release(slot: i32) {
-            let generations: I32Array = fs_weak_generations;
-            let generation: i32 = generations[slot] + 1;
-            generations[slot] = generation;
-            if generation > 1073741823 { return; }
-            let mut free: I32Array = fs_weak_free;
-            if fs_weak_free_count >= len!(free) {
-                let mut capacity: i32 = len!(free) * 2;
-                if capacity == 0 { capacity = 16; }
-                let grown: I32Array = [0; capacity];
-                array_copy(I32Array, I32Array, grown, 0, free, 0, fs_weak_free_count);
-                fs_weak_free = grown;
-                free = grown;
-            }
-            free[fs_weak_free_count] = slot;
-            fs_weak_free_count = fs_weak_free_count + 1;
-        }
-
-        // Collect the collections the collector found dead since the last poll.
-        fn fs_weak_poll() {
-            let mut slot: i32 = fs_weak_pop_slot();
-            while slot >= 0 {
-                fs_weak_release(slot);
-                slot = fs_weak_pop_slot();
-            }
-        }
-
-        // Give a collection its slot and sentinel when its first entry is stored.
+        // Number a collection when its first entry is stored. The number only
+        // spreads pairs over buckets: fs_weak_find compares owners, so numbers
+        // may repeat after wrapping. Nothing has to learn of the collection's
+        // death, so a short-lived one costs no host call or externref. (Every
+        // young externref is promoted, and any promoted one makes the
+        // generational collector schedule a full collection.)
         fn fs_weak_bind(collection: WeakCollection) {
             if collection.slot >= 0 { return; }
-            fs_weak_poll();
-            let slot: i32 = fs_weak_acquire();
-            let generations: I32Array = fs_weak_generations;
-            collection.generation = generations[slot];
-            collection.slot = slot;
-            collection.sentinel = fs_weak_sentinel(0, slot as f64, 0.0);
+            collection.slot = fs_weak_slot_count;
+            fs_weak_slot_count = (fs_weak_slot_count + 1) & 1073741823;
         }
 
-        // Hash by the assigned slot, then compare the actual owner. Recycling
-        // a slot never aliases a previous collection.
+        // Hash by the assigned slot, then compare the actual owner. A repeated
+        // slot never aliases another collection.
         fn fs_weak_find(table: WeakTable, collection: WeakCollection) -> i32 {
             let slots: WeakSlots = table.slots;
             let capacity: i32 = len!(slots) / 2;
@@ -39348,7 +39289,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_weak_new(this: anyref, kind: i32) -> anyref {
             let object: Object = this as Object;
-            object.value = WeakCollection { slot: -1, generation: 0, kind: kind, sentinel: null };
+            object.value = WeakCollection { slot: -1, kind: kind };
             return this;
         }
 
@@ -57293,8 +57234,8 @@ pub fn generate_module() -> WatModule {
             if params { if !ref_test!(fs_web_url_params_ctor,null) { return; } } else { if !ref_test!(fs_web_url_ctor,null) { return; } }
             let kind: i32=90; if params { kind=93; } let ctor: Function=fs_web_url_function(kind,params,1); if params { fs_named_builtin(ctor,fs_web_url_text(1),0); }
             ctor.builtin=ctor.builtin&-3; ctor.strict=ctor.strict|140; let proto: Object=create_object();
-            if params { fs_web_url_params_ctor=ctor; fs_web_url_params_proto=proto; if ref_test!(fs_web_url_params_brand,null) { fs_web_url_params_brand=WeakCollection {slot:-1,generation:0,kind:0,sentinel:null}; } }
-            else { fs_web_url_ctor=ctor; fs_web_url_proto=proto; if ref_test!(fs_web_url_brand,null) { fs_web_url_brand=WeakCollection {slot:-1,generation:0,kind:0,sentinel:null}; } }
+            if params { fs_web_url_params_ctor=ctor; fs_web_url_params_proto=proto; if ref_test!(fs_web_url_params_brand,null) { fs_web_url_params_brand=WeakCollection {slot:-1,kind:0}; } }
+            else { fs_web_url_ctor=ctor; fs_web_url_proto=proto; if ref_test!(fs_web_url_brand,null) { fs_web_url_brand=WeakCollection {slot:-1,kind:0}; } }
             set_property(ctor,data!("prototype"),create_bare_property(proto)); set_property(proto,data!("constructor"),Property {value:ctor,flags:PROPERTY_WRITABLE|PROPERTY_CONFIGURABLE,key:0});
             set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:fs_web_url_string(params),flags:PROPERTY_CONFIGURABLE,key:0});
             if !params {
@@ -57772,7 +57713,7 @@ pub fn generate_module() -> WatModule {
         fn fs_web_pat_ensure() {
             if !ref_test!(fs_web_pat_ctor,null) { return; } let ctor: Function=fs_web_pat_function(90,0,0); ctor.builtin=ctor.builtin&-3; ctor.strict=ctor.strict|140;
             let proto: Object=create_object(); fs_web_pat_ctor=ctor; fs_web_pat_proto=proto;
-            if ref_test!(fs_web_pat_brand,null) { fs_web_pat_brand=WeakCollection {slot:-1,generation:0,kind:0,sentinel:null}; }
+            if ref_test!(fs_web_pat_brand,null) { fs_web_pat_brand=WeakCollection {slot:-1,kind:0}; }
             set_property(ctor,data!("prototype"),create_bare_property(proto)); set_property(proto,data!("constructor"),Property {value:ctor,flags:PROPERTY_WRITABLE|PROPERTY_CONFIGURABLE,key:0});
             set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:fs_web_pat_string(0),flags:PROPERTY_CONFIGURABLE,key:0});
             let i: i32=0; while i<9 { set_property(proto,fs_web_pat_text(3+i),Property {value:AccessorMethod {get:fs_web_pat_function(i,12+i,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0}); i+=1; }
@@ -57855,7 +57796,7 @@ pub fn generate_module() -> WatModule {
             let prototype: Object = fs_new_object(fs_error_prototype, null);
             fs_web_exc_constructor_value = constructor;
             fs_web_exc_prototype = prototype;
-            if ref_test!(fs_web_exc_brand, null) { fs_web_exc_brand = WeakCollection { slot: -1, generation: 0, kind: 0, sentinel: null }; }
+            if ref_test!(fs_web_exc_brand, null) { fs_web_exc_brand = WeakCollection { slot: -1, kind: 0 }; }
             set_property(constructor, data!("prototype"), create_bare_property(prototype));
             set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: fs_web_exc_string(0), flags: PROPERTY_CONFIGURABLE, key: 0 });
@@ -58686,7 +58627,7 @@ pub fn generate_module() -> WatModule {
         // notification, even after the queue has moved into a notification task.
         // The outstanding set is an ephemeron collection with scalar values.
         fn fs_web_error_rejected(promise: Object) {
-            if ref_test!(fs_web_error_tracker, null) { fs_web_error_tracker = WeakCollection { slot: -1, generation: 0, kind: 0, sentinel: null }; }
+            if ref_test!(fs_web_error_tracker, null) { fs_web_error_tracker = WeakCollection { slot: -1, kind: 0 }; }
             let tracker: WeakCollection = fs_web_error_tracker as WeakCollection;
             fs_weak_bind(tracker);
             if ref_test!(fs_web_error_pending, null) {
@@ -59209,7 +59150,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_msg_new_port() -> Object {
             fs_web_msg_ensure();
-            if ref_test!(fs_web_msg_brand, null) { fs_web_msg_brand = WeakCollection { slot: -1, generation: 0, kind: 0, sentinel: null }; }
+            if ref_test!(fs_web_msg_brand, null) { fs_web_msg_brand = WeakCollection { slot: -1, kind: 0 }; }
             let port: Object = fs_new_object(fs_web_msg_port_proto, fs_web_evt_new_target());
             // [peer state, queue head, queue tail, owner, flags, onmessage,
             // onmessageerror, task scheduled, cached delivery callback].
@@ -60293,7 +60234,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_hdr_ensure() {
             if !ref_test!(fs_web_hdr_ctor,null) { return; }
-            if ref_test!(fs_web_hdr_brand,null) { fs_web_hdr_brand=WeakCollection {slot:-1,generation:0,kind:0,sentinel:null}; }
+            if ref_test!(fs_web_hdr_brand,null) { fs_web_hdr_brand=WeakCollection {slot:-1,kind:0}; }
             let ctor: Function=fs_web_hdr_function(0,0,0); ctor.builtin=ctor.builtin&-3; ctor.strict=ctor.strict|140;
             let proto: Object=create_object(); fs_web_hdr_ctor=ctor; fs_web_hdr_proto=proto;
             set_property(ctor,data!("prototype"),create_bare_property(proto)); set_property(proto,data!("constructor"),Property {value:ctor,flags:5,key:0});
@@ -60512,7 +60453,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_blob_ensure(file: i32) {
             if file { if !ref_test!(fs_web_blob_file_ctor,null) { return; } fs_web_blob_ensure(0); } else if !ref_test!(fs_web_blob_ctor,null) { return; }
-            if ref_test!(fs_web_blob_brand,null) { fs_web_blob_brand=WeakCollection {slot:-1,generation:0,kind:0,sentinel:null}; }
+            if ref_test!(fs_web_blob_brand,null) { fs_web_blob_brand=WeakCollection {slot:-1,kind:0}; }
             let ctor: Function=fs_web_blob_function(file,file,0); if file { fs_named_builtin(ctor,fs_web_blob_text(1),2); ctor.own_prototype=fs_web_blob_ctor; } ctor.builtin=ctor.builtin&-3; ctor.strict=ctor.strict|140;
             let proto: Object=create_object(); if file { proto.own_prototype=fs_web_blob_proto; fs_web_blob_file_ctor=ctor; fs_web_blob_file_proto=proto; } else { fs_web_blob_ctor=ctor; fs_web_blob_proto=proto; }
             set_property(ctor,data!("prototype"),create_bare_property(proto)); set_property(proto,data!("constructor"),Property {value:ctor,flags:5,key:0}); set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:fs_web_blob_string(file),flags:4,key:0});
@@ -60636,7 +60577,7 @@ pub fn generate_module() -> WatModule {
             if kind==6 { return out; } if kind==7 { return new_boolean(0); } return fs_web_evt_null();
         }
         fn fs_web_form_ensure() {
-            if !ref_test!(fs_web_form_ctor,null) { return; } if ref_test!(fs_web_form_brand,null) { fs_web_form_brand=WeakCollection {slot:-1,generation:0,kind:0,sentinel:null}; }
+            if !ref_test!(fs_web_form_ctor,null) { return; } if ref_test!(fs_web_form_brand,null) { fs_web_form_brand=WeakCollection {slot:-1,kind:0}; }
             let ctor: Function=fs_web_form_function(0,0,0); ctor.builtin=ctor.builtin&-3; ctor.strict=ctor.strict|140; let proto: Object=create_object(); fs_web_form_ctor=ctor; fs_web_form_proto=proto;
             set_property(ctor,data!("prototype"),create_bare_property(proto)); set_property(proto,data!("constructor"),Property {value:ctor,flags:5,key:0}); set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:fs_web_form_string(0),flags:4,key:0});
             let i: i32=3; while i<=12 { let arity: i32=1; if i==3||i==8 { arity=2; } if i>=10 { arity=0; } set_property(proto,fs_web_form_text(i),Property {value:fs_web_form_function(i,i,arity),flags:7,key:0}); i+=1; }
@@ -62673,7 +62614,7 @@ pub fn generate_module() -> WatModule {
             fs_web_fetch_watch_serial+=1.0; let id: Number=new_number(fs_web_fetch_watch_serial);
             if ref_test!(fs_web_fetch_watch_map,null) { fs_web_fetch_watch_map=fs_new_object(fs_web_evt_null(),fs_collection_table(0)); }
             let map: Object=fs_web_fetch_watch_map as Object; let watch: AnyrefArray=[cell,fs_web_fetch_cleanup]; fs_collection_put(map,map.value as CollectionTable,id,watch);
-            if ref_test!(fs_web_fetch_watch_brand,null) { let brand: WeakCollection=WeakCollection {slot:-1,generation:0,kind:3,sentinel:null}; fs_weak_bind(brand); fs_web_fetch_watch_brand=brand; }
+            if ref_test!(fs_web_fetch_watch_brand,null) { let brand: WeakCollection=WeakCollection {slot:-1,kind:3}; fs_weak_bind(brand); fs_web_fetch_watch_brand=brand; }
             fs_weak_put(fs_weak_table_for(target),fs_web_fetch_watch_brand as WeakCollection,fs_weak_sentinel(-3,id.value,id.value));
             return id;
         }

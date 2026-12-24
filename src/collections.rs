@@ -611,7 +611,7 @@ mod weak_layout_report {
         let maps = live_bytes(&collections("var m = new WeakMap(); m.set(k, i); held.push(m);"));
         let per = |bytes: usize, base: usize| (bytes as f64 - base as f64) / N as f64;
         println!("new WeakSet() with no entry: {:.1} bytes", per(empty_sets, plain));
-        println!("WeakSet holding one live key (set, entry, sentinel, key's table): {:.1} bytes", per(sets, plain));
+        println!("WeakSet holding one live key (set, entry, key's table): {:.1} bytes", per(sets, plain));
         println!("WeakMap holding one live key and a number: {:.1} bytes", per(maps, plain));
         let registry = |body: &str| format!(
             "var keys = [], r = new FinalizationRegistry(function () {{}}); \
@@ -646,7 +646,7 @@ mod weak_layout_report {
     }
 
     /// Nanoseconds a full collection takes with 100,000 live WeakSets, with
-    /// and without an entry (and so a sentinel `externref` and a key table).
+    /// and without an entry (and so a key table).
     #[test]
     #[ignore]
     fn sentinel_collection_cost() {
@@ -669,7 +669,7 @@ mod weak_layout_report {
         let plain = per_collection("held.push(new WeakSet());");
         let keyed = per_collection("var s = new WeakSet(); s.add(k); held.push(s);");
         println!(
-            "collection with {K} live WeakSets: {:.2} ms; with an entry each (sentinel, key table): {:.2} ms; {:.0} ns per entry",
+            "collection with {K} live WeakSets: {:.2} ms; with an entry each (key table): {:.2} ms; {:.0} ns per entry",
             plain / 1e6,
             keyed / 1e6,
             (keyed - plain) / K as f64
@@ -763,7 +763,7 @@ mod weak_entry_collection {
         (store.gc_heap_allocated_bytes(), capacity, output)
     }
 
-    // The pattern that leaked before sentinels: a collection created per call
+    // The pattern that leaked before entries lived on keys: a collection created per call
     // over keys that outlive the call.
     const WALK: &str = r#"
         function Node(i) { this.i = i; this.next = null; this.other = null; }
@@ -796,6 +796,23 @@ mod weak_entry_collection {
         assert!(capacity <= 16 * 1024 * 1024, "the GC heap grew to {capacity} bytes");
     }
 
+    /// Any promoted `externref` makes the generational collector schedule a
+    /// full collection, so weak collections must not create them. A sentinel
+    /// holds its reservation until the guest drains its death.
+    #[test]
+    fn weak_collections_create_no_host_sentinels() {
+        let unit = crate::units::testing::unit(
+            "var key = {}, held = [], weak = new WeakMap([[key, 1]]);
+             for (var i = 0; i < 2000; i++) { new WeakSet([key]); if (i % 20 === 0) held.push(new WeakMap([[key, i]])); }
+             JAWSM.collectGarbage();
+             if (weak.get(key) !== 1 || held[99].get(key) !== 1980) throw new Error('lost a live entry');",
+        );
+        let (store, _, result) = crate::units::testing::start(Default::default(), &unit, false);
+        assert!(result.is_ok_and(|code| code == 0), "{}", String::from_utf8_lossy(&store.data().stdout));
+        // The limit admits a record only while none is retained.
+        assert!(store.data().embedded.weak().reserve(1), "weak collections retained host records");
+    }
+
     #[test]
     fn dead_collections_leave_nothing_on_a_live_key() {
         let program = |count: usize| format!(
@@ -804,8 +821,7 @@ mod weak_entry_collection {
         let (base, _, _) = run("var key = {}; JAWSM.collectGarbage();");
         let (some, _, _) = run(&program(20_000));
         let (more, _, _) = run(&program(40_000));
-        // What remains is the slot table, sized by the collections that were
-        // unreachable between two collections; it does not grow with the count.
+        // Entries of dead collections are gone, and nothing counts collections.
         eprintln!("left by 20,000 / 40,000 dead collections: {} / {} bytes", some as i64 - base as i64, more as i64 - base as i64);
         assert!(more <= some + 2048, "{some} then {more}");
         assert!(some <= base + 256 * 1024, "{some} {base}");

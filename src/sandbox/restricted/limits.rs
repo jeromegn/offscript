@@ -78,7 +78,7 @@ pub struct ExecutionLimits {
     /// initial sizes. Defaults to 100,000.
     pub table_elements: usize,
     /// Combined limit on WeakRef guards, weak-table publications and pending
-    /// weak collection, finalizer and large-buffer notices. Wasmtime exposes
+    /// abort, finalizer and large-buffer notices. Wasmtime exposes
     /// no release hook for guards or publications, so they count for the
     /// store's lifetime. Notices free their slots when drained. Defaults to
     /// 16,384 records.

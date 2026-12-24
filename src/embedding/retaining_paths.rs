@@ -241,7 +241,6 @@ struct Reader<'a, 's, T: Host> {
     store: &'a mut RootScope<&'s mut Store<T>>,
     module: Module,
     memory: Memory,
-    generations: Option<Value>,
     global_this: Option<Value>,
     current_realm: Option<i32>,
     names: Names,
@@ -481,42 +480,12 @@ impl<T: Host> Reader<'_, '_, T> {
             None
         }
     }
-    fn i31(&mut self, array: Value, index: u32) -> Option<u32> {
-        Some(
-            self.index(array, index)?
-                .as_i31(&*self.store)
-                .ok()??
-                .get_u32(),
-        )
-    }
+    /// A table holds (collection, value) pairs.
     fn weak_entry(&mut self, array: Value, index: u32) -> Option<String> {
-        let packed = self.names.declarations.iter().any(|d| d.name == "WeakTable" && d.children.len() == 3);
-        let (slot, generation, role) = if packed {
-            let owner = self.index(array, index & !1)?;
-            (self.int(owner, 0)? as u32, self.int(owner, 1)? as u32, ["collection","value"][(index % 2) as usize])
-        } else {
-            let base = index / 3 * 3;
-            (self.i31(array, base)?, self.i31(array, base+1)?, ["slot","generation","value"][(index % 3) as usize])
-        };
-        let current = self.generations.and_then(|g| self.elem(g, slot)?.i32());
-        let pending = self
-            .store
-            .as_context()
-            .data()
-            .offscript()
-            .weak
-            .get()
-            .is_some_and(|w| w.diagnostic_dead_slot(slot));
-        let state = match current {
-            Some(n) if n as u32 != generation => format!("stale, current generation {n}"),
-            _ if pending => "collection death queued".into(),
-            Some(_) => "current generation".into(),
-            None => "generation unavailable".into(),
-        };
-        Some(format!(
-            "weak collection slot {slot}, generation {generation}, {state}, {}",
-            role
-        ))
+        let owner = self.index(array, index & !1)?;
+        let slot = self.int(owner, 0)?;
+        let role = ["collection", "value"][(index % 2) as usize];
+        Some(format!("weak collection {role} (slot {slot})"))
     }
     fn function(&mut self, f: Value) -> String {
         let strict = self.int(f, 7).unwrap_or(0);
@@ -562,16 +531,14 @@ impl<T: Host> Reader<'_, '_, T> {
                 return format!("Scope (realm {tag})");
             }
             if self.names.is(node.ty, "WeakCollection") {
-                if let (Some(slot), Some(generation), Some(kind)) =
-                    (self.int(v, 0), self.int(v, 1), self.int(v, 2))
-                {
+                if let (Some(slot), Some(kind)) = (self.int(v, 0), self.int(v, 1)) {
                     let kind = match kind {
                         0 => "engine weak table".to_owned(),
                         3 => "WeakMap".to_owned(),
                         4 => "WeakSet".to_owned(),
                         other => format!("kind {other}"),
                     };
-                    return format!("WeakCollection ({kind} slot {slot}, generation {generation})");
+                    return format!("WeakCollection ({kind} slot {slot})");
                 }
             }
             if self.names.is(node.ty, "Realm") {
@@ -748,9 +715,6 @@ pub fn named_retaining_paths<T: Host>(
     }
     // Fetch GC reference globals only AFTER the root snapshot; reading one
     // introduces a diagnostic host root in this temporary scope.
-    let generations = runtime
-        .get_global(&mut scope, "global/fs_weak_generations")
-        .and_then(|g| g.get(&mut scope).anyref()?.copied());
     let current_realm = runtime
         .get_global(&mut scope, "global/fs_realm_tag")
         .and_then(|g| g.get(&mut scope).i32());
@@ -763,7 +727,6 @@ pub fn named_retaining_paths<T: Host>(
         memory,
         names,
         offsets,
-        generations,
         global_this,
         current_realm,
     };
