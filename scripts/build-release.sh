@@ -25,6 +25,9 @@
 #                                 (this machine only; default: baseline).
 #   OFFSCRIPT_PRECOMPILE_RUNTIMES Comma-separated runtime targets to embed
 #                                 (default: script,script+host_fetch+node_compat).
+#                                 The http config includes its Fetch runtime
+#                                 and a separate deadline-enabled Node build
+#                                 when the Node + host fetch target is selected.
 #   OFFSCRIPT_ELF_RELR=0          GNU/Linux x86_64 only: skip packing
 #                                 relative relocations (DT_RELR) for binaries
 #                                 that must load on glibc older than 2.36.

@@ -23,7 +23,7 @@ trap cleanup EXIT
 cd "$smoke"
 export HOME="$smoke" OFFSCRIPT_INSTALL_DIR="$smoke/cli bin" OFFSCRIPT_CACHE_DIR="$smoke/cache"
 export PATH="$OFFSCRIPT_INSTALL_DIR:$PATH" OFFSCRIPT_OFFLINE=1
-unset OFFSCRIPT_PRECOMPILED_DIR
+unset OFFSCRIPT_PRECOMPILED_DIR OFFSCRIPT_TEST262_CACHE_DIR
 sh "$(dirname "$archive")/install.sh" --from "$archive"
 bin="$OFFSCRIPT_INSTALL_DIR/offscript"
 for runner in "${bin}-runner-script" "${bin}-runner-http" "${bin}-runner-node"; do
@@ -240,6 +240,26 @@ start_server() {
     cat server.log >&2
     exit 1
 }
+
+# A successful response alone can hide a missing Node runtime. Cold-start
+# an auto-detected Node server in a fresh cache and reject a local rebuild
+# of its shared runtime. The application's own units still compile normally.
+mkdir node-app
+cat > node-app/server.mjs <<'JS'
+import { createServer } from 'node:http';
+createServer((req, res) => res.end(req.url)).listen(0);
+JS
+node_cache="$smoke/node-cache"
+OFFSCRIPT_CACHE_DIR="$node_cache" start_server "$bin" serve node-app/server.mjs --workers 1
+[[ $(curl --noproxy '*' -fsS --max-time 5 "$url/node") == /node ]]
+kill "$server_pid"
+wait "$server_pid"
+server_pid=
+if ! compgen -G "$node_cache/runtimes/runtime-package-*.cwasm" >/dev/null ||
+   compgen -G "$node_cache/runtimes/runtime-v*-script-*.cwasm" >/dev/null; then
+    echo 'Node HTTP server failed to use the embedded runtime' >&2
+    exit 1
+fi
 
 echo 'let n = 0; export default { fetch() { return new Response(String(++n)); } };' > server.mjs
 compile_app http ./server --runtime http server.mjs

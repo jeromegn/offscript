@@ -242,10 +242,27 @@ fn embed_runtimes(identity: &str) {
         cmd.args(["precompile", "--out"])
             .arg(&output)
             .args(["--config", config, "--target", &target]);
-        // The HTTP worker needs epoch interruption and its own web
-        // bindings. Do not compile every CLI runtime for both engines.
+        // Both kinds of server need epoch interruption. Node servers use
+        // the CLI's Node + host fetch bindings, so the Wasm and manifest
+        // are shared but the native module needs an HTTP-engine build.
         if config == "http" {
             cmd.args(["--runtime", "http"]);
+            if runtimes.is_empty() || runtimes.iter().any(|spec| {
+                // Match RuntimeTarget::parse aliases, including omitted
+                // "script" and reordered modifiers in a custom selection.
+                let (mut fetch, mut node) = (false, false);
+                for token in spec.split('+').map(str::trim) {
+                    match token {
+                        "default" | "script" => {}
+                        "host-fetch" | "host_fetch" => fetch = true,
+                        "node-compat" | "node_compat" => node = true,
+                        _ => return false,
+                    }
+                }
+                fetch && node
+            }) {
+                cmd.args(["--runtime", "script+host_fetch+node_compat"]);
+            }
         } else {
             for runtime in &runtimes {
                 cmd.args(["--runtime", runtime]);
