@@ -20100,6 +20100,29 @@ pub fn generate_module() -> WatModule {
             fs_node_host_io_bind(fs_empty_binary_bytes);
             return null;
         }
+        // Only inspect the engine's own bounded source slice. Neither a
+        // user-provided toString nor a replaced TextEncoder can attest to
+        // which properties a callback accesses.
+        fn fs_node_simple_listener(value: anyref) -> i32 {
+            if !ref_test!(value, Function) { return 0; }
+            let handler: Function = value as Function;
+            if (handler.strict & 16) == 0 || ref_test!(handler.home_object, ProxyRecord) { return 0; }
+            let site: i32 = handler.source;
+            let length: i32 = memory::<i32>[site + 4] - memory::<i32>[site];
+            if length <= 0 || length > 4096 { return 0; }
+            let source: anyref = fs_function_source_string(handler);
+            if !ref_test!(source, String) { return 0; }
+            let text: String = source as String;
+            let size: i32 = fs_codec_encoded_length(text);
+            if size > 4096 { return 0; }
+            let bytes: ArrayBufferBytes = [0; size];
+            fs_codec_encode(text, bytes, 0, size);
+            let result: anyref = fs_node_host_fs_call(47, bytes, 0, size, null, 0, 0);
+            // A socketless embedder or a compact host returns null, which
+            // passes the nullable i31ref test but cannot be unboxed.
+            if ref_test!(result, null) || !ref_test!(result, i31ref) { return 0; }
+            return (result as i31ref) as i32;
+        }
         fn fs_node_tcp_start(meta: anyref, callback: anyref) -> anyref {
             let meta_storage: anyref = fs_node_input(meta);
             let id: f64 = fs_node_host_tcp_start(meta_storage, fs_node_view_offset, fs_node_view_length, callback);
@@ -20117,13 +20140,77 @@ pub fn generate_module() -> WatModule {
             let data_storage: anyref = fs_node_input(data);
             return fs_node_wrap_host_result(fs_node_host_fs_call(op, meta_storage, meta_offset, meta_length, data_storage, fs_node_view_offset, fs_node_view_length));
         }
+        // Check lengths before ToString copies a large static literal.
+        fn fs_node_http_string(value: anyref, limit: i32) -> i32 {
+            if ref_test!(value, String) { return (value as String).length <= limit; }
+            if ref_test!(value, StaticString) { return (value as StaticString).length <= limit; }
+            return 0;
+        }
+        // Status 200, one optional header, and a complete UTF-8 body. The
+        // synchronous host call copies the result before the scratch buffer
+        // is reused. A rejected shape leaves the request untouched.
+        fn fs_node_http_reply(ticket: i32, name: anyref, value: anyref, body: anyref) -> i32 {
+            if !fs_node_http_string(body, 65536) { return 0; }
+            let header: i32 = !is_null_or_undefined(name);
+            if header && (!fs_node_http_string(name, 4096) || !fs_node_http_string(value, 4096)) { return 0; }
+            let text: String = ToString(body);
+            let size: i32 = text.length;
+            let data: anyref = fs_string_ascii_bytes(text);
+            let offset: i32 = 0;
+            if ref_test!(data, null) {
+                size = fs_codec_encoded_length(text);
+                if size > 65536 { return 0; }
+                let bytes: ArrayBufferBytes = [0; size];
+                if size != 0 { fs_codec_encode(text, bytes, 0, size); }
+                data = bytes;
+            } else {
+                offset = fs_string_start(text);
+            }
+            let meta: anyref = null;
+            let length: i32 = 0;
+            if header {
+                let key: String = ToString(name);
+                let field: String = ToString(value);
+                if key.length == 0 { return 0; }
+                let capacity: i32 = (key.length + field.length) * 3 + 1;
+                let out: StringBytes = fs_codec_stage(capacity);
+                meta = out;
+                length = fs_codec_encode(key, meta, 0, capacity) as i32;
+                out[length] = 58;
+                length += 1;
+                length += fs_codec_encode(field, meta, length, capacity - length) as i32;
+            }
+            // The host owns the ticket once dispatched, even if the client
+            // disconnected in the meantime. Never attempt to send twice.
+            fs_node_host_fs_call(46, meta, ticket, length, data, offset, size);
+            return 1;
+        }
+        // Share the two immutable method strings across requests in this store.
+        static mut fs_node_http_get: anyref = null;
+        static mut fs_node_http_head: anyref = null;
         // Host-to-guest virtual TCP/TLS event delivery (exported as
         // "offscript.node.tcp_deliver" when node_compat is enabled).
         fn fs_node_tcp_deliver(callback: anyref, event: i32, meta: Nullable<ArrayBufferBytes>, bytes: Nullable<ArrayBufferBytes>) {
             let saved: anyref = fs_node_async_frame;
             fs_node_async_frame = null;
-            let m: anyref = fs_node_wrap_host_result(meta);
-            let b: anyref = fs_node_wrap_host_result(bytes);
+            let m: anyref = null;
+            let b: anyref = null;
+            if !ref_test!(meta, null) && len!(meta as ArrayBufferBytes) > 0 && (meta as ArrayBufferBytes)[0] == 47 {
+                // Opted-in listeners receive an ASCII origin target instead
+                // of a JSON document. The fresh array becomes string storage.
+                let path: ArrayBufferBytes = meta as ArrayBufferBytes;
+                m = fs_string_from_ascii_bytes(path, len!(path));
+                if ref_test!(bytes, null) {
+                    if ref_test!(fs_node_http_get, null) { fs_node_http_get = create_string_from_array("GET"); }
+                    b = fs_node_http_get;
+                } else {
+                    if ref_test!(fs_node_http_head, null) { fs_node_http_head = create_string_from_array("HEAD"); }
+                    b = fs_node_http_head;
+                }
+            } else {
+                m = fs_node_wrap_host_result(meta);
+                b = fs_node_wrap_host_result(bytes);
+            }
             call_function(callback, null, create_arguments_3(new_number(event as f64), m, b), null);
             fs_node_async_frame = saved;
         }
@@ -20147,6 +20234,163 @@ pub fn generate_module() -> WatModule {
         fn fs_node_owner_set(owner: anyref) {
             if ref_test!(owner, Number) { fs_node_async_frame = null; }
             else { fs_node_async_frame = owner; }
+        }
+
+        // Snapshot only trusted, explicitly supplied holders. Shape/epoch checks
+        // alone miss ordinary overwrites, in-place accessor edits and symbols.
+        // No property lookup on the prototype chain and no JS during validation.
+        struct FSNodeDescriptor {
+            original: Property,
+            key: i32,
+            flags: i32,
+            value: anyref,
+            symbol: Nullable<Symbol>,
+        }
+        type FSNodeDescriptors = [mut Nullable<FSNodeDescriptor>];
+        static fs_node_no_descriptors: FSNodeDescriptors = [];
+        struct FSNodePin {
+            // An ordinary object is its map. Only these other two holders
+            // keep the prototype and map in a separate record.
+            function: Nullable<Function>,
+            global_object: Nullable<GlobalThis>,
+            parent: anyref,
+            map: PropertyMap,
+            shape: Nullable<PropertyShape>,
+            size: i32,
+            // Compact string slots need no separate descriptor. Dictionary
+            // entries and symbols are typed so validation needs no RTT casts.
+            slots: AnyrefArray,
+            descriptors: FSNodeDescriptors,
+        }
+        type FSNodePins = [mut Nullable<FSNodePin>];
+
+        fn fs_node_guard_map(target: anyref) -> Nullable<PropertyMap> {
+            if ref_test!(target, Object) {
+                if ref_test!((target as Object).value, ProxyRecord) { return null; }
+                return target as Object;
+            }
+            if ref_test!(target, Function) {
+                if ref_test!((target as Function).home_object, ProxyRecord) { return null; }
+                return fs_function_properties(target as Function);
+            }
+            if ref_test!(target, GlobalThis) { return (target as GlobalThis).properties; }
+            return null;
+        }
+        fn fs_node_guard_value(value: anyref) -> anyref {
+            if ref_test!(value, AccessorMethod) {
+                let accessor: AccessorMethod = value as AccessorMethod;
+                return AccessorMethod { get: accessor.get, set: accessor.set };
+            }
+            return value;
+        }
+        fn fs_node_guard_descriptor(p: Property, symbol: Nullable<Symbol>) -> FSNodeDescriptor {
+            return FSNodeDescriptor {
+                original: p, key: p.key, flags: p.flags,
+                value: fs_node_guard_value(p.value), symbol: symbol,
+            };
+        }
+        fn fs_node_guard(objects: anyref) -> anyref {
+            if !ref_test!(objects, Array) { return null; }
+            let list: Array = objects as Array;
+            let items: AnyrefArray = list.array;
+            let count: i32 = list.length;
+            if list.sparse_tail != 0 || count < 1 || count > 64 || count > len!(items) { return null; }
+            let pins: FSNodePins = [null; count];
+            let budget: i32 = 4096;
+            let i: i32 = 0;
+            while i < count {
+                let target: anyref = items[i];
+                let maybe: Nullable<PropertyMap> = fs_node_guard_map(target);
+                if ref_test!(maybe, null) { return null; }
+                let map: PropertyMap = maybe as PropertyMap;
+                let cold: Nullable<Interner> = fs_map_interner(map);
+                let guard_sym_count: i32 = 0;
+                if !ref_test!(cold, null) { guard_sym_count = (cold as Interner).sym_size; }
+                budget = budget - map.size - guard_sym_count;
+                if budget < 0 { return null; }
+                let slots: AnyrefArray = fs_empty_array_elements;
+                let descriptors: FSNodeDescriptors = fs_node_no_descriptors;
+                let dict_size: i32 = 0;
+                if ref_test!(map.shape, null) { dict_size = map.size; }
+                if dict_size + guard_sym_count != 0 { descriptors = [null; dict_size + guard_sym_count]; }
+                let j: i32 = 0;
+                if dict_size != 0 {
+                    let entries: PropertyEntriesArray = map.entries;
+                    while j < dict_size {
+                        let entry: Nullable<Property> = entries[j];
+                        if !ref_test!(entry, null) { descriptors[j] = fs_node_guard_descriptor(entry as Property, null); }
+                        j += 1;
+                    }
+                } else if map.size != 0 {
+                    // The immutable shape already covers names and flags.
+                    slots = [null; map.size];
+                    let values: PropertyValuesArray = map.values;
+                    while j < map.size {
+                        slots[j] = fs_node_guard_value(values[j]);
+                        j += 1;
+                    }
+                }
+                if guard_sym_count != 0 {
+                    let sym_entries: SymPropertyEntriesArray = (cold as Interner).sym_entries;
+                    j = 0;
+                    while j < guard_sym_count {
+                        let sym: SymPropertyMapEntry = sym_entries[j] as SymPropertyMapEntry;
+                        descriptors[dict_size + j] = fs_node_guard_descriptor(sym.value, sym.key);
+                        j += 1;
+                    }
+                }
+                let callable: Nullable<Function> = null;
+                let world: Nullable<GlobalThis> = null;
+                if ref_test!(target, Function) { callable = target as Function; }
+                if ref_test!(target, GlobalThis) { world = target as GlobalThis; }
+                pins[i] = FSNodePin {
+                    function: callable, global_object: world, parent: get_own_prototype(target),
+                    map: map, shape: map.shape, size: map.size, slots: slots, descriptors: descriptors,
+                };
+                i += 1;
+            }
+            return pins;
+        }
+        fn fs_node_same_accessor(value: anyref, saved: anyref) -> i32 {
+            if !ref_test!(value, AccessorMethod) || !ref_test!(saved, AccessorMethod) { return 0; }
+            let live: AccessorMethod = value as AccessorMethod;
+            let prior: AccessorMethod = saved as AccessorMethod;
+            return live.get == prior.get && live.set == prior.set;
+        }
+        // Tight, allocation-free scan installed by ecmascript/node_guard.rs.
+        fn fs_node_intact(token: anyref) -> i32 { return 0; }
+
+        // Two arguments require absence. A third requires the exact own data
+        // value, including an explicitly supplied undefined. Never invoke a getter.
+        fn fs_node_matches(target: anyref, key: anyref, expected: anyref, argc: i32) -> i32 {
+            let maybe: Nullable<PropertyMap> = fs_node_guard_map(target);
+            if ref_test!(maybe, null) { return 0; }
+            let map: PropertyMap = maybe as PropertyMap;
+            if ref_test!(target, Object) && !ref_test!(map.value, null) { return 0; }
+            let property: Nullable<Property> = null;
+            if ref_test!(key, Symbol) {
+                property = propertymap_get_sym(map, key as Symbol);
+            } else {
+                let offset: i32 = 0;
+                if ref_test!(key, StaticString) { offset = get_data_offset_static_str(key as StaticString); }
+                else if ref_test!(key, String) { offset = get_data_offset_str(key as String); }
+                else { return 0; }
+                if offset <= 0 {
+                    property = get_own_property_str(target, key);
+                } else if ref_test!(map.shape, null) {
+                    property = propertymap_get(map, offset);
+                } else {
+                    let slot: i32 = fs_compact_slot(map, offset);
+                    if slot < 0 { return argc == 2; }
+                    let values: PropertyValuesArray = map.values;
+                    let value: anyref = values[slot];
+                    return argc > 2 && !ref_test!(value, AccessorMethod) && fs_loose_same_reference(value, expected);
+                }
+            }
+            if ref_test!(property, null) { return argc == 2; }
+            let p: Property = property as Property;
+            if argc < 3 || (p.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+            return fs_loose_same_reference(p.value, expected);
         }
 
         // The util.types brand tag of a value (src/node_compat/mod_util_types.js),

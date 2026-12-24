@@ -603,6 +603,8 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
 mod crypto_host;
 #[path = "node_compat/io_host.rs"]
 mod io_host;
+#[cfg(all(feature = "http", not(offscript_compact)))]
+mod http_analysis;
 #[cfg(any(feature = "http", offscript_compact))]
 pub(crate) use io_host::http_server;
 #[path = "node_compat/sqlite_host.rs"]

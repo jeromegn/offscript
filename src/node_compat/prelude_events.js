@@ -982,7 +982,18 @@
   };
   core.EventEmitter = EventEmitter;
   core.events = EventEmitter;
+  // Capture the initial hooks before an application can patch node:events,
+  // even if it imports node:http much later.
+  const descriptor = Object.getOwnPropertyDescriptor;
   core.eventsInternals = {
     kCapture, kFirstEventParam, eventTargetAgnosticAddListener, eventTargetAgnosticRemoveListener,
+    ownValue(object, key) {
+      const d = descriptor(object, key);
+      return d && d.value;
+    },
+    global: globalThis, originalDate: Date, originalUTC: Date.prototype.toUTCString,
+    stringGuard: __es.node_guard && __es.node_guard([String.prototype]),
+    httpGuard: __es.node_guard && __es.node_guard([EventEmitter, EventEmitter.prototype,
+      Function.prototype, Object.prototype]),
   };
 })();

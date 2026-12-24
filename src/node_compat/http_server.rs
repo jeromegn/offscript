@@ -170,6 +170,10 @@ pub(super) struct Servers {
     listening: BTreeMap<u64, Listener>,
     pending: BTreeMap<u32, Pending>,
     upgraded: usize,
+    // One synchronous callback can request the full listener packet if
+    // its lightweight dispatch guards no longer hold. Never keep it over
+    // a microtask checkpoint or until the response arrives.
+    simple_meta: Option<(u32, Vec<u8>)>,
 }
 struct Pending {
     listener: TcpId,
@@ -196,6 +200,7 @@ impl Servers {
 struct Listener {
     address: SocketAddr,
     flat_headers: bool,
+    simple_requests: bool,
     tls: Option<ServerTls>,
     socket: Option<std::net::TcpListener>,
     active: Option<TcpListener>,
@@ -252,6 +257,8 @@ struct Listen {
     key: Option<String>,
     #[serde(default)]
     flat_headers: bool,
+    #[serde(default)]
+    simple_requests: bool,
 }
 
 pub(super) fn listen<T: Host>(
@@ -338,6 +345,7 @@ pub(super) fn listen<T: Host>(
         Listener {
             address,
             flat_headers: opts.flat_headers,
+            simple_requests: opts.simple_requests,
             tls,
             socket,
             active: None,
@@ -353,6 +361,36 @@ pub(super) fn listen<T: Host>(
 // response and survive the guest borrow. Builder errors retain the usual
 // reply rejection semantics, distinct from malformed JSON.
 struct ReplyHeaders(hyper::http::response::Builder);
+fn transport_header(key: &str) -> bool {
+    [
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "upgrade",
+        "content-length",
+        "trailer",
+    ]
+    .iter()
+    .any(|name| key.eq_ignore_ascii_case(name))
+}
+
+// A single optional field. A validated HTTP token cannot contain ':'.
+// Preserve whitespace and obs-text in the value as on the JSON path.
+fn simple_headers(bytes: &[u8]) -> wasmtime::Result<ReplyHeaders> {
+    let mut builder = Response::builder();
+    if !bytes.is_empty() {
+        let end = bytes
+            .iter()
+            .position(|&b| b == b':')
+            .ok_or_else(|| wasmtime::format_err!("Invalid HTTP header"))?;
+        let key = std::str::from_utf8(&bytes[..end])?;
+        if !transport_header(key) {
+            builder = builder.header(key, &bytes[end + 1..]);
+        }
+    }
+    Ok(ReplyHeaders(builder))
+}
+
 impl<'de> serde::Deserialize<'de> for ReplyHeaders {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
@@ -370,17 +408,7 @@ impl<'de> serde::Deserialize<'de> for ReplyHeaders {
             ) -> Result<ReplyHeaders, A::Error> {
                 let mut builder = Response::builder();
                 while let Some(Field(key, val)) = fields.next_element()? {
-                    if ![
-                        "transfer-encoding",
-                        "connection",
-                        "keep-alive",
-                        "upgrade",
-                        "content-length",
-                        "trailer",
-                    ]
-                    .iter()
-                    .any(|name| key.eq_ignore_ascii_case(name))
-                    {
+                    if !transport_header(&key) {
                         builder = builder.header(key.as_ref(), val);
                     }
                 }
@@ -406,8 +434,18 @@ pub(super) fn reply<T: Host>(
         .io
         .listeners
         .is_some();
-    let decoded = with_guest_bytes(caller, meta, start, size, MAX_META_BYTES, |bytes| {
-        enabled.then(|| serde_json::from_slice::<(u32, u16, ReplyHeaders)>(bytes))
+    // Operation 46 uses a fresh, zero-offset header packet and transmits
+    // the ticket in the otherwise unused offset. The ordinary HTTP host
+    // adds Date unless the application supplied one.
+    let offset = if op == 46 { 0 } else { start };
+    let decoded = with_guest_bytes(caller, meta, offset, size, MAX_META_BYTES, |bytes| {
+        enabled.then(|| -> wasmtime::Result<(u32, u16, ReplyHeaders)> {
+            if op == 46 {
+                Ok((start as u32, 200, simple_headers(bytes)?))
+            } else {
+                Ok(serde_json::from_slice(bytes)?)
+            }
+        })
     })?;
     let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
     let (Some(head), Some(servers)) = (decoded, io.listeners.as_mut()) else {
@@ -502,6 +540,13 @@ pub(super) fn control<T: Host>(
         return fail_i31(caller, "EACCES", "Listener unavailable");
     };
     match op {
+        45 => {
+            let rid: u32 = serde_json::from_slice(meta)?;
+            let Some((_, bytes)) = servers.simple_meta.take_if(|(ticket, _)| *ticket == rid) else {
+                return fail_i31(caller, "EPIPE", "HTTP request metadata unavailable");
+            };
+            return alloc_guest_bytes(caller, &bytes);
+        }
         30 => {
             let id: u64 = serde_json::from_slice(meta)?;
             let Some(server) = servers.listening.get(&id) else {
@@ -551,6 +596,7 @@ pub(super) fn control<T: Host>(
 struct Event {
     listener: TcpId,
     meta: Vec<u8>,
+    simple: Option<(hyper::http::uri::PathAndQuery, bool)>,
     body: Bytes,
     input: Option<Box<Input>>,
     upgrade: Option<Box<upgrade::State>>,
@@ -571,6 +617,7 @@ fn error(code: u16) -> Reply {
 struct RequestTarget {
     id: TcpId,
     flat_headers: bool,
+    simple_requests: bool,
 }
 
 struct RequestHeaders<'a> {
@@ -626,7 +673,10 @@ async fn request(
         absolute = format!("{scheme}://{authority}{path}");
         &absolute
     };
-    let headers = RequestHeaders { fields: &parts.headers, flat };
+    let headers = RequestHeaders {
+        fields: &parts.headers,
+        flat,
+    };
     // Fold a ready first frame into the request event, but never wait for
     // the peer's upload before letting JS see the headers.
     let mut first = Bytes::new();
@@ -669,6 +719,24 @@ async fn request(
     if meta.len() > MAX_META_BYTES {
         return error(431);
     }
+    // Keep all header validation and the metadata limit identical. Only
+    // the plain bodyless origin form can omit the normal guest packet.
+    let simple = if target.simple_requests
+        && flat
+        && input.is_none()
+        && first.is_empty()
+        && upgrade.is_none()
+        && path.is_ascii()
+        && matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD)
+    {
+        parts
+            .uri
+            .path_and_query()
+            .cloned()
+            .map(|p| (p, parts.method == hyper::Method::HEAD))
+    } else {
+        None
+    };
     // Hyper's URI and header values can share the connection read buffer.
     // Once the packet owns their content, release them even if the handler
     // awaits a slow upstream request before sending its first reply.
@@ -678,6 +746,7 @@ async fn request(
         .try_send(Event {
             listener: target.id,
             meta,
+            simple,
             body: first,
             input,
             upgrade,
@@ -749,7 +818,11 @@ async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Acce
                 return std::task::Poll::Ready(Ok((
                     stream,
                     peer,
-                    RequestTarget { id: TcpId(id), flat_headers: listener.flat_headers },
+                    RequestTarget {
+                        id: TcpId(id),
+                        flat_headers: listener.flat_headers,
+                        simple_requests: listener.simple_requests,
+                    },
                     listener.shutdown.subscribe(),
                     listener.tls.clone(),
                 )));
@@ -885,7 +958,11 @@ pub(crate) fn captured(
         "Node HTTP application must call server.listen() during startup"
     );
     let (&id, listener) = state.listening.first_key_value().unwrap();
-    let listener = RequestTarget { id: TcpId(id), flat_headers: listener.flat_headers };
+    let listener = RequestTarget {
+        id: TcpId(id),
+        flat_headers: listener.flat_headers,
+        simple_requests: listener.simple_requests,
+    };
     let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
     // Tokio allocates queue storage in blocks as requests arrive. Admission
     // on the outer HTTP server bounds the queued and pending total.
@@ -1098,15 +1175,33 @@ impl Driver {
                     break;
                 }
             }
-            let first = (!event.body.is_empty()).then_some(event.body.as_ref());
-            if deliver_event(
-                &mut *store,
-                event.listener,
-                *rid as i32,
-                Some(&event.meta),
-                first,
-                false,
-            )? {
+            let delivered = if let Some((target, head)) = event.simple {
+                // All existing event metadata is JSON. A leading slash
+                // identifies a raw ASCII target. A present zero-length data
+                // array distinguishes HEAD from GET without a method copy.
+                servers(store).simple_meta = Some((*rid, event.meta));
+                let result = deliver_event(
+                    &mut *store,
+                    event.listener,
+                    *rid as i32,
+                    Some(target.as_str().as_bytes()),
+                    head.then_some(&[]),
+                    false,
+                );
+                servers(store).simple_meta = None;
+                result?
+            } else {
+                let first = (!event.body.is_empty()).then_some(event.body.as_ref());
+                deliver_event(
+                    &mut *store,
+                    event.listener,
+                    *rid as i32,
+                    Some(&event.meta),
+                    first,
+                    false,
+                )?
+            };
+            if delivered {
                 drain.call(&mut *store, ())?;
             } else {
                 servers(store).retire(*rid);
@@ -1134,4 +1229,22 @@ fn node_http_reply_headers_keep_duplicates_and_reject_invalid_fields() {
         assert!(builder.body(()).is_err());
     }
     assert!(serde_json::from_str::<ReplyHeaders>(r#"[["x",42]]"#).is_err());
+}
+
+#[test]
+fn node_http_single_reply_field_matches_normal_headers() {
+    for packet in [b"".as_slice(), b"Content-Length:999", b"Connection:close"] {
+        let reply = simple_headers(packet).unwrap().0.body(()).unwrap();
+        assert!(reply.headers().is_empty());
+    }
+    let reply = simple_headers(b"X-Field:  a:b ")
+        .unwrap()
+        .0
+        .body(())
+        .unwrap();
+    assert_eq!(reply.headers()["x-field"], "  a:b ");
+    assert!(simple_headers(b"malformed").is_err());
+    for packet in [b"bad name:x".as_slice(), b"x:a\r\nb"] {
+        assert!(simple_headers(packet).unwrap().0.body(()).is_err());
+    }
 }

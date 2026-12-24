@@ -168,6 +168,186 @@ fn serve_node_streams_both_directions() {
 }
 
 #[test]
+fn serve_node_simple_listener_values() {
+    use std::io::Read;
+
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.mjs"),
+        r#"
+        import { createServer } from 'node:http';
+        let calls = 0;
+        function count() { return ++calls; }
+        createServer((req, res) => {
+          const turn = count();
+          const url = new URL(req.url, 'http://localhost');
+          const name = url.searchParams.get('name');
+          if (url.pathname === '/hello') {
+            res.setHeader('X-Name', name);
+            res.end(JSON.stringify({ name, turn }));
+          } else {
+            res.setHeader('content-type', 'text/plain');
+            res.end(req.method + ' ' + req.url + ' 🍎');
+          }
+        }).listen(0);
+        "#,
+    )
+    .unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_server, address) = super::start_http(&dir.0, cli, &["serve", "app.mjs"], 1);
+    let request = |method, path| {
+        let mut reply = String::new();
+        http_send(&address, method, path, "")
+            .read_to_string(&mut reply)
+            .unwrap();
+        reply
+    };
+    let first = request("GET", "/hello?name=Ana+Lee");
+    let (head, body) = first.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    assert!(
+        head.lines()
+            .any(|h| h.eq_ignore_ascii_case("X-Name: Ana Lee"))
+    );
+    assert_eq!(body, r#"{"name":"Ana Lee","turn":1}"#);
+    let second = request("GET", "/a%20b?x=1");
+    assert!(!second.to_ascii_lowercase().contains("\r\nx-name:"));
+    assert!(second.ends_with("\r\n\r\nGET /a%20b?x=1 🍎"), "{second}");
+    let head = request("HEAD", "/hello?name=Bob");
+    assert!(head.to_ascii_lowercase().contains("\r\nx-name: bob\r\n"));
+    assert!(head.ends_with("\r\n\r\n"), "{head}");
+    // A rejected field cannot be sent, retried or leak into another response.
+    let bad = request("GET", "/hello?name=bad%0D%0AX-Injected%3Ayes");
+    assert!(bad.starts_with("HTTP/1.1 500 "), "{bad}");
+    assert!(!bad.to_ascii_lowercase().contains("\r\nx-injected:"));
+    let last = request("GET", "/hello?name=Sam");
+    assert!(last.ends_with(r#"{"name":"Sam","turn":5}"#), "{last}");
+}
+
+#[test]
+fn serve_node_simple_listener_direct_methods() {
+    use std::io::Read;
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.mjs"),
+        r#"
+        import { createServer } from 'node:http';
+        createServer((req, res) => {
+          if (req.url === '/bad') res.setHeader('', 'invalid');
+          else res.setHeader('X-Method', req.method);
+          return res.end(req.url);
+        }).listen(0, () => {});
+        "#,
+    )
+    .unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_server, address) = super::start_http(&dir.0, cli, &["serve", "app.mjs"], 1);
+    for path in ["/a?b=c", "/bad", "/after"] {
+        let mut reply = String::new();
+        http_send(&address, "GET", path, "")
+            .read_to_string(&mut reply)
+            .unwrap();
+        if path == "/bad" {
+            assert!(reply.starts_with("HTTP/1.1 500 "), "{reply}");
+        } else {
+            let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+            assert!(
+                head.lines()
+                    .any(|h| h.eq_ignore_ascii_case("x-method: GET"))
+            );
+            assert_eq!(body, path);
+        }
+    }
+}
+
+#[test]
+fn serve_node_simple_listener_live_hooks() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.mjs"),
+        r#"
+        import { createServer, ServerResponse } from 'node:http';
+        let peer, retained, finished = false;
+        const end = ServerResponse.prototype.end;
+        function hooked(text) {
+          delete ServerResponse.prototype.end;
+          return end.call(this, 'hook:' + this.req.url + ':' + text);
+        }
+        function delayed(req, res) {
+          const old = retained;
+          retained = req;
+          process.nextTick(() => {
+            const prior = old && old !== req && finished ? old.url : '-';
+            res.end(prior + ':' + req.url, () => { finished = true; });
+          });
+        }
+        function prepare(path) {
+          if (path === '/watch') {
+            server.once('connection', socket => { peer = socket; });
+            server.prependOnceListener('request', (req, res) => {
+              if (peer === req.socket && peer === res.socket && res.req === req) {
+                req.url = '/observed';
+              }
+            });
+          }
+          if (path === '/override') ServerResponse.prototype.end = hooked;
+          if (path === '/swap') {
+            server.off('request', listener);
+            server.on('request', delayed);
+          }
+          return path;
+        }
+        const listener = (req, res) => {
+          const text = prepare(req.url);
+          res.end(text);
+        };
+        const server = createServer(listener);
+        server.listen(0);
+        "#,
+    )
+    .unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_server, address) = super::start_http(&dir.0, cli, &["serve", "app.mjs"], 1);
+    let get = |path| http_receive(http_send(&address, "GET", path, ""));
+    // Exercise the method lookup while the compact plan is still active.
+    assert_eq!(get("/override"), "HTTP/1.1 200 OK hook:/override:/override");
+    assert_eq!(get("/watch"), "HTTP/1.1 200 OK /watch");
+    assert_eq!(get("/one"), "HTTP/1.1 200 OK /observed");
+    assert_eq!(get("/two"), "HTTP/1.1 200 OK /two");
+    assert_eq!(get("/swap"), "HTTP/1.1 200 OK /swap");
+    assert_eq!(get("/three"), "HTTP/1.1 200 OK -:/three");
+    assert_eq!(get("/four"), "HTTP/1.1 200 OK /three:/four");
+}
+
+#[test]
+fn serve_node_simple_listener_custom_classes() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.mjs"),
+        r#"
+        import http from 'node:http';
+        class IncomingMessage extends http.IncomingMessage {}
+        class ServerResponse extends http.ServerResponse {
+          end(text) {
+            return super.end(this.req instanceof IncomingMessage ? 'custom:' + text : 'wrong');
+          }
+        }
+        http.createServer({ IncomingMessage, ServerResponse }, (req, res) => {
+          res.end(req.url);
+        }).listen(0);
+        "#,
+    )
+    .unwrap();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    let (_server, address) = super::start_http(&dir.0, cli, &["serve", "app.mjs"], 1);
+    assert_eq!(
+        http_receive(http_send(&address, "GET", "/hello", "")),
+        "HTTP/1.1 200 OK custom:/hello"
+    );
+}
+
+#[test]
 fn serve_node_single_write_completion() {
     let dir = Directory::new();
     fs::write(

@@ -559,13 +559,38 @@ fn fs_call<T: Host>(
     data_len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
     caller.data_mut().runtime_charge(0)?;
+    // Registration-time escape analysis is optional. Standalone runners
+    // need neither a parser nor source text to use the ordinary listener.
+    if op == 47 {
+        #[cfg(all(feature = "http", not(offscript_compact)))]
+        if caller
+            .data_mut()
+            .offscript_mut()
+            .node_state_mut()
+            .io
+            .listeners
+            .is_some()
+            && let Some(plan) =
+                with_guest_bytes(&mut caller, meta, meta_off, meta_len, 4096, |bytes| {
+                    std::str::from_utf8(bytes)
+                        .ok()
+                        .and_then(super::http_analysis::classify)
+                })?
+        {
+            return Ok(Some(AnyRef::from_i31(
+                &mut caller,
+                I31::wrapping_i32(plan as i32),
+            )));
+        }
+        return Ok(None);
+    }
     if op >= 100 {
         return super::sqlite_host::dispatch(
             caller, op, meta, meta_off, meta_len, data, data_off, data_len,
         );
     }
     #[cfg(any(feature = "http", offscript_compact))]
-    if matches!(op, 31 | 35) {
+    if matches!(op, 31 | 35 | 46) {
         return http_server::reply(
             &mut caller,
             op,
@@ -577,7 +602,7 @@ fn fs_call<T: Host>(
     }
     let meta_bytes = read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
     #[cfg(any(feature = "http", offscript_compact))]
-    if matches!(op, 30..=38 | 40..=44) {
+    if matches!(op, 30..=38 | 40..=45) {
         return http_server::control(&mut caller, op, &meta_bytes, data, data_off, data_len);
     }
     let realm = current_realm(&mut caller);

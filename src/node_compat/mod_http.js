@@ -2040,6 +2040,164 @@ function listenerEvent(exchange, event, bytes) {
   }
 }
 
+// Non-escaping synchronous listeners can use two private records. The
+// engine checks their source once, at listen(), and the host only offers
+// this path for complete bodyless GET/HEAD requests. All other packets
+// use the ordinary stream dispatcher, including upgrades and disconnects.
+const guard = __es.node_guard;
+const intact = __es.node_intact;
+const matches = __es.node_matches;
+const checkListener = __es.node_simple_listener;
+const sendSimple = __es.node_http_reply;
+const coreEvents = __es.node_core.eventsInternals;
+const originalEnd = OutgoingMessage.prototype.end;
+const originalSet = OutgoingMessage.prototype.setHeader;
+const originalDate = coreEvents.originalDate;
+const statusOK = STATUS_CODES[200];
+const originalStreams = __es.node_core.streams;
+const apply = Reflect.apply;
+
+function simplePlan(server, verified) {
+  if (!checkListener || !simpleHooks() || !guard([server]) ||
+      getPrototypeOf(server) !== Server.prototype ||
+      !matches(server, kIncomingMessage, IncomingMessage) ||
+      !matches(server, kServerResponse, ServerResponse) ||
+      !matches(server, coreEvents.kCapture, false) ||
+      !matches(server, 'emit') || !matches(server, 'joinDuplicateHeaders', undefined)) return null;
+  const events = coreEvents.ownValue(server, '_events');
+  if (!events || !guard([events]) || getPrototypeOf(events) !== null ||
+      !matches(events, 'connection')) return null;
+  const handler = coreEvents.ownValue(events, 'request');
+  if (typeof handler !== 'function' || !matches(handler, 'call') ||
+      getPrototypeOf(handler) !== Function.prototype) return null;
+  const kind = verified && verified.handler === handler ? verified.kind : checkListener(handler);
+  if (!kind) return null;
+  return { __proto__: null, handler, kind, token: verified ? guard([server, events, handler]) : undefined };
+}
+
+function simpleHooks() {
+  return intact(httpGuard) && intact(coreEvents.httpGuard) && intact(originalStreams.httpGuard);
+}
+
+// Preserve method lookup order. A helper called inside the listener can
+// replace a method before a call, or even during argument evaluation.
+const simpleMethods = {
+  __proto__: null,
+  get setHeader() {
+    if (!this.full && matches(ServerResponse.prototype, 'setHeader') &&
+        matches(OutgoingMessage.prototype, 'setHeader', originalSet)) return simpleHeader;
+    const response = materialize(this);
+    const method = response.setHeader;
+    return (name, value) => apply(method, response, [name, value]);
+  },
+  get end() {
+    if (!this.full && matches(ServerResponse.prototype, 'end') &&
+        matches(OutgoingMessage.prototype, 'end', originalEnd)) return simpleEnd;
+    const response = materialize(this);
+    const method = response.end;
+    return (...args) => apply(method, response, args);
+  },
+};
+
+function simpleHeader(name, value) {
+  if (this.name === undefined && typeof value === 'string') {
+    const key = validateOutgoingHeader(name, value);
+    this.key = key === undefined ? asciiLower(name) : key;
+    this.name = name;
+    this.value = value;
+  } else {
+    apply(originalSet, materialize(this), [name, value]);
+  }
+}
+
+// When the listener only combines primitives with req.url and req.method,
+// no other JS runs between dispatch and end. Keep that guarantee by using
+// only native string checks here. Leave coercion and errors to real streams.
+const directMethods = {
+  __proto__: null,
+  setHeader(name, value) {
+    if (typeof name === 'string' && name.length && typeof value === 'string' &&
+        intact(coreEvents.stringGuard)) {
+      const key = headerName(name);
+      if (key !== undefined && !invalidHeaderChar(value)) {
+        this.key = key;
+        this.name = name;
+        this.value = value;
+        return;
+      }
+    }
+    materialize(this).setHeader(name, value);
+  },
+  end: simpleEnd,
+};
+
+function simpleEnd(chunk) {
+  if (this.full) {
+    if (arguments.length) this.full.res.end(chunk);
+    else this.full.res.end();
+    return;
+  }
+  if ((typeof chunk === 'string' || chunk == null) && (this.direct || simpleHooks()) &&
+      matches(Buffer, 'from', bufferFrom) &&
+      matches(STATUS_CODES, '200', statusOK) && matches(coreEvents.global, 'Date', originalDate) &&
+      matches(originalDate.prototype, 'toUTCString', coreEvents.originalUTC) &&
+      sendSimple(this.ticket, this.name, this.value, this.head ? '' : chunk ?? '')) return;
+  apply(originalEnd, materialize(this), [chunk]);
+}
+
+// Non-string bodies, oversized payloads or changed hooks need real streams.
+// The host keeps the full packet available until this callback returns.
+// Restore the already validated header without repeating coercions. Neither
+// the user's listener nor a connection event is replayed.
+function materialize(state) {
+  if (!state.full) {
+    const packet = JSON.parse(listenDecoder.decode(listenerCall(45, state.ticket, null)));
+    const socket = listenerSocket(state.server, packet);
+    state.full = openExchange(state.server, state.pending, state.ticket, packet, null, socket);
+    if (state.name !== undefined) {
+      headerEntries(state.full.res)[state.key] = [state.name, state.value];
+    }
+  }
+  return state.full.res;
+}
+
+function dispatchSimple(server, plan, pending, ticket, url, method) {
+  const direct = plan.kind === 2;
+  const response = {
+    __proto__: direct ? directMethods : simpleMethods, direct, server, pending, ticket, head: method === 'HEAD',
+    key: undefined, name: undefined, value: undefined, full: null,
+  };
+  try {
+    plan.handler.call(server, { __proto__: null, url, method }, response);
+  } catch (error) {
+    if (response.full) response.full.res.destroy();
+    else listenerCall(31, [ticket, 500, []], null);
+    console.error(error);
+  }
+}
+
+function listenerSocket(server, packet) {
+  const socket = new Socket(kListener, packet, server[kAddress]);
+  if (packet[7]) setInboundTls(socket, packet[7]);
+  return socket;
+}
+
+function openExchange(server, pending, ticket, packet, body, socket) {
+  const req = listenerRequest(server, socket, packet);
+  const res = new server[kServerResponse](req);
+  res.socket = socket;
+  res[kSocket] = socket;
+  socket[kOwner] = res;
+  const exchange = {
+    __proto__: null, req, res, pending, ticket, streamingInput: packet[5],
+    first: body && body.byteLength ? body : null, output: null, onwrite: null,
+    initialWrite: server[kServerResponse] === ServerResponse ? res._writableState.onwrite : null,
+  };
+  req[kExchange] = res[kExchange] = exchange;
+  pending.set(ticket, exchange);
+  return exchange;
+}
+
 function dispatchListener(server, pending, ticket, meta, body) {
   let exchange = pending.get(ticket);
   try {
@@ -2055,22 +2213,10 @@ function dispatchListener(server, pending, ticket, meta, body) {
       dispatchUpgrade(server, pending, ticket, packet, body);
       return;
     }
-    const socket = new Socket(kListener, packet, server[kAddress]);
-    if (packet[7]) setInboundTls(socket, packet[7]);
-    const req = listenerRequest(server, socket, packet);
-    const res = new server[kServerResponse](req);
-    res.socket = socket;
-    res[kSocket] = socket;
-    socket[kOwner] = res;
-    exchange = {
-      __proto__: null, req, res, pending, ticket, streamingInput: packet[5],
-      first: body && body.byteLength ? body : null, output: null, onwrite: null,
-      initialWrite: server[kServerResponse] === ServerResponse ? res._writableState.onwrite : null,
-    };
-    req[kExchange] = res[kExchange] = exchange;
-    pending.set(ticket, exchange);
+    const socket = listenerSocket(server, packet);
+    exchange = openExchange(server, pending, ticket, packet, body, socket);
     server.emit('connection', socket);
-    server.emit('request', req, res);
+    server.emit('request', exchange.req, exchange.res);
   } catch (error) {
     if (exchange) {
       if (exchange.upgrade) exchange.socket.destroy();
@@ -2141,13 +2287,15 @@ class Server extends EventEmitter {
     }
     let host = (options ? options.host : typeof args[1] === 'string' ? args[1] : null) || '127.0.0.1';
     if (typeof host !== 'string') throw ERR_INVALID_ARG_TYPE('host', 'string', host);
+    let plan = null;
     if (startListener && controlListener) {
       if (!listenEncoder) {
         __es.node_io_bind(new U8(0));
         listenEncoder = new TextEncoder();
         listenDecoder = new TextDecoder();
       }
-      const settings = { host, port, encrypted: !!this.encrypted, flat_headers: true };
+      plan = simplePlan(this);
+      const settings = { host, port, simple_requests: !!plan, encrypted: !!this.encrypted, flat_headers: true };
       if (settings.encrypted && this._tlsOptions) {
         const tls = this._tlsOptions;
         if (tls.requestCert) throw makeNodeError(Error, 'ENOTSUP', 'TLS client authentication is not supported');
@@ -2160,7 +2308,17 @@ class Server extends EventEmitter {
       const pending = new Map();
       const ticket = startListener(meta, (rid, head, bytes) => {
         if (rid < 0) cancelListenerRequest(pending, -rid);
-        else dispatchListener(this, pending, rid, head, bytes);
+        else if (typeof head === 'string') {
+          // The listening event can change the event map, including by
+          // removing its own once listener. Pin the final state on first use.
+          if (plan && !plan.token) plan = simplePlan(this, plan);
+          if (plan && intact(plan.token) && simpleHooks()) {
+            dispatchSimple(this, plan, pending, rid, head, bytes);
+          } else {
+            plan = null;
+            dispatchListener(this, pending, rid, listenerCall(45, rid, null), null);
+          }
+        } else dispatchListener(this, pending, rid, head, bytes);
       });
       if (ticket < 0) {
         const raw = __es.node_last_error() || 'EINVAL';
@@ -2289,6 +2447,9 @@ class Server extends EventEmitter {
     });
   }
 }
+
+const httpGuard = guard && guard([Server.prototype, IncomingMessage, IncomingMessage.prototype,
+  Socket.prototype, ServerResponse, ServerResponse.prototype, OutgoingMessage, OutgoingMessage.prototype]);
 
 function createServer(opts, requestListener) {
   return new Server(opts, requestListener);
