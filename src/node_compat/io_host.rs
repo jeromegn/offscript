@@ -256,13 +256,26 @@ pub(crate) fn read_guest_bytes<T: Host>(
     length: i32,
     max_len: usize,
 ) -> wasmtime::Result<Vec<u8>> {
+    with_guest_bytes(caller, storage, offset, length, max_len, <[u8]>::to_vec)
+}
+
+// A synchronous decoder can borrow the checked range. Only data that has
+// to outlive the borrow (e.g. a response body sent to Hyper) needs a copy.
+fn with_guest_bytes<T: Host, R>(
+    caller: &mut Caller<'_, T>,
+    storage: Option<Rooted<AnyRef>>,
+    offset: i32,
+    length: i32,
+    max_len: usize,
+    read: impl FnOnce(&[u8]) -> R,
+) -> wasmtime::Result<R> {
     if offset < 0 || length < 0 {
         wasmtime::bail!("Node.js I/O negative range");
     }
     let count = length as usize;
     wasmtime::ensure!(count <= max_len, "Node.js I/O buffer exceeds limit");
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(read(&[]));
     }
     let Some(storage) = storage else {
         wasmtime::bail!("Node.js I/O missing storage");
@@ -274,7 +287,7 @@ pub(crate) fn read_guest_bytes<T: Host>(
     caller.data_mut().runtime_charge(count)?;
     if let Some(array) = storage.as_array(&*caller)? {
         wasmtime::ensure!(end <= array.len(&*caller)?, "Node.js I/O array range");
-        return array.to_i8_vec_range(&mut *caller, from..end);
+        return array.with_i8_range(&mut *caller, from..end, read);
     }
     let record = storage
         .unwrap_struct(&*caller)
@@ -291,7 +304,7 @@ pub(crate) fn read_guest_bytes<T: Host>(
         .get(address..)
         .and_then(|data| data.get(from as usize..end as usize))
         .ok_or_else(|| wasmtime::format_err!("Node.js I/O linear bounds"))?;
-    Ok(slice.to_vec())
+    Ok(read(slice))
 }
 
 pub(crate) fn alloc_guest_bytes<T: Host>(
@@ -551,11 +564,24 @@ fn fs_call<T: Host>(
             caller, op, meta, meta_off, meta_len, data, data_off, data_len,
         );
     }
+    #[cfg(any(feature = "http", offscript_compact))]
+    if matches!(op, 31 | 35) {
+        return http_server::reply(
+            &mut caller,
+            op,
+            (meta, meta_off, meta_len),
+            data,
+            data_off,
+            data_len,
+        );
+    }
     let meta_bytes = read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
+    #[cfg(any(feature = "http", offscript_compact))]
+    if matches!(op, 30..=38 | 40..=44) {
+        return http_server::control(&mut caller, op, &meta_bytes, data, data_off, data_len);
+    }
     let realm = current_realm(&mut caller);
     match op {
-        #[cfg(any(feature = "http", offscript_compact))]
-        30..=38 | 40..=44 => http_server::control(&mut caller, op, &meta_bytes, data, data_off, data_len),
         FS_OP_READ_FILE => {
             let Ok(raw_path) = std::str::from_utf8(&meta_bytes) else {
                 return fail_i31(&mut caller, "EINVAL", "Invalid UTF-8 path");

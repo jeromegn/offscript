@@ -348,6 +348,123 @@ pub(super) fn listen<T: Host>(
     Ok(id.raw() as f64)
 }
 
+// Decode the JSON sequence straight into Hyper's response, borrowing
+// unescaped names from the guest packet. Header values are moved into the
+// response and survive the guest borrow. Builder errors retain the usual
+// reply rejection semantics, distinct from malformed JSON.
+struct ReplyHeaders(hyper::http::response::Builder);
+impl<'de> serde::Deserialize<'de> for ReplyHeaders {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Field<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>, String);
+
+        struct Headers;
+        impl<'de> serde::de::Visitor<'de> for Headers {
+            type Value = ReplyHeaders;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array of HTTP header pairs")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut fields: A,
+            ) -> Result<ReplyHeaders, A::Error> {
+                let mut builder = Response::builder();
+                while let Some(Field(key, val)) = fields.next_element()? {
+                    if ![
+                        "transfer-encoding",
+                        "connection",
+                        "keep-alive",
+                        "upgrade",
+                        "content-length",
+                        "trailer",
+                    ]
+                    .iter()
+                    .any(|name| key.eq_ignore_ascii_case(name))
+                    {
+                        builder = builder.header(key.as_ref(), val);
+                    }
+                }
+                Ok(ReplyHeaders(builder))
+            }
+        }
+        decoder.deserialize_seq(Headers)
+    }
+}
+
+pub(super) fn reply<T: Host>(
+    caller: &mut Caller<'_, T>,
+    op: i32,
+    (meta, start, size): (Option<Rooted<AnyRef>>, i32, i32),
+    data: Option<Rooted<AnyRef>>,
+    off: i32,
+    len: i32,
+) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    let enabled = caller
+        .data_mut()
+        .offscript_mut()
+        .node_state_mut()
+        .io
+        .listeners
+        .is_some();
+    let decoded = with_guest_bytes(caller, meta, start, size, MAX_META_BYTES, |bytes| {
+        enabled.then(|| serde_json::from_slice::<(u32, u16, ReplyHeaders)>(bytes))
+    })?;
+    let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+    let (Some(head), Some(servers)) = (decoded, io.listeners.as_mut()) else {
+        return fail_i31(caller, "EACCES", "Listener unavailable");
+    };
+    let (rid, status, ReplyHeaders(builder)) = head?;
+    let Some(request) = servers.pending.get_mut(&rid) else {
+        return fail_i31(caller, "EPIPE", "HTTP response closed");
+    };
+    if !matches!(request.reply, Output::Head(_)) {
+        return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
+    }
+    let mut builder = builder.status(status);
+    // After rejecting an upgrade the peer may already have sent protocol
+    // bytes. Keep the transport's Connection field first and force close.
+    if request.upgrade.is_some()
+        && let Some(fields) = builder.headers_mut()
+    {
+        let guest = std::mem::take(fields);
+        fields.insert(
+            hyper::header::CONNECTION,
+            hyper::header::HeaderValue::from_static("close"),
+        );
+        fields.extend(guest);
+    }
+    if op == 35 && (200..600).contains(&status) && builder.headers_ref().is_some() {
+        let (stream, body) = Stream::open(request.timeout);
+        let Output::Head(tx) = std::mem::replace(&mut request.reply, Output::Stream(stream)) else {
+            unreachable!()
+        };
+        request.upgrade = None;
+        if tx.send(builder.body(body)?).is_err() {
+            return fail_i31(caller, "EPIPE", "HTTP response closed");
+        }
+    } else {
+        let Pending {
+            listener,
+            reply: Output::Head(tx),
+            ..
+        } = servers.retire(rid).unwrap()
+        else {
+            unreachable!()
+        };
+        if servers.can_release(listener) {
+            io.sockets.remove(&listener);
+        }
+        if op == 35 {
+            return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
+        }
+        if !tx.is_closed() && (200..600).contains(&status) && builder.headers_ref().is_some() {
+            let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+            let _ = tx.send(builder.body(ReplyBody::full(Bytes::from(bytes)))?);
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn control<T: Host>(
     caller: &mut Caller<'_, T>,
     op: i32,
@@ -393,71 +510,6 @@ pub(super) fn control<T: Host>(
             let addr = server.address;
             let bytes = serde_json::to_vec(&(addr.ip(), addr.port()))?;
             return alloc_guest_bytes(caller, &bytes);
-        }
-        31 | 35 => {
-            let (rid, status, headers): (u32, u16, Vec<(String, String)>) =
-                serde_json::from_slice(meta)?;
-            let Some(request) = servers.pending.get_mut(&rid) else {
-                return fail_i31(caller, "EPIPE", "HTTP response closed");
-            };
-            if !matches!(request.reply, Output::Head(_)) {
-                return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
-            }
-            let mut builder = Response::builder().status(status);
-            // After rejecting an upgrade the peer may already have sent
-            // protocol bytes. Never parse those bytes as another request.
-            if request.upgrade.is_some() {
-                builder = builder.header("connection", "close");
-            }
-            for (key, val) in headers {
-                if ![
-                    "transfer-encoding",
-                    "connection",
-                    "keep-alive",
-                    "upgrade",
-                    "content-length",
-                    "trailer",
-                ]
-                .iter()
-                .any(|name| key.eq_ignore_ascii_case(name))
-                {
-                    builder = builder.header(key, val);
-                }
-            }
-            if op == 35 && (200..600).contains(&status) && builder.headers_ref().is_some() {
-                let (stream, body) = Stream::open(request.timeout);
-                let Output::Head(tx) =
-                    std::mem::replace(&mut request.reply, Output::Stream(stream))
-                else {
-                    unreachable!()
-                };
-                request.upgrade = None;
-                if tx.send(builder.body(body)?).is_err() {
-                    return fail_i31(caller, "EPIPE", "HTTP response closed");
-                }
-            } else {
-                let Pending {
-                    listener,
-                    reply: Output::Head(tx),
-                    ..
-                } = servers.retire(rid).unwrap()
-                else {
-                    unreachable!()
-                };
-                if servers.can_release(listener) {
-                    io.sockets.remove(&listener);
-                }
-                if op == 35 {
-                    return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
-                }
-                if !tx.is_closed()
-                    && (200..600).contains(&status)
-                    && builder.headers_ref().is_some()
-                {
-                    let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
-                    let _ = tx.send(builder.body(ReplyBody::full(Bytes::from(bytes)))?);
-                }
-            }
         }
         32 => {
             let id: u64 = serde_json::from_slice(meta)?;
@@ -617,6 +669,10 @@ async fn request(
     if meta.len() > MAX_META_BYTES {
         return error(431);
     }
+    // Hyper's URI and header values can share the connection read buffer.
+    // Once the packet owns their content, release them even if the handler
+    // awaits a slow upstream request before sending its first reply.
+    drop(parts);
     let (reply, rx) = oneshot::channel();
     if tx
         .try_send(Event {
@@ -942,91 +998,140 @@ impl Driver {
                 }
                 return Ok(());
             }
-            tokio::select! {
-                _ = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => {
-                    begin_turn(store);
-                    drain.call(&mut *store, ())?;
-                }
-                (ticket, listener, event) = progress(&mut state.pending, *cursor), if !state.pending.is_empty() => {
-                    *cursor = ticket;
-                    let (code, meta, body, finish) = match event {
-                        Progress::Notify(meta, bytes) => (ticket as i32, Some(meta), bytes, false),
-                        Progress::Upgrade(ev) => (ticket as i32, Some(ev.meta), (!ev.body.is_empty()).then_some(ev.body), ev.retire),
-                        Progress::Canceled => (-(ticket as i32), None, None, true),
-                    };
-                    // Remove before re-entering the guest. A late response
-                    // cannot settle the canceled request a second time.
-                    if finish { state.retire(ticket); }
-                    let retire = finish && state.can_release(listener);
-                    begin_turn(store);
-                    if deliver_event(&mut *store, listener, code, meta, body.as_deref(), retire)? {
+            // For a captured listener between synchronous requests, only the
+            // queue can wake this driver. Await it directly with the usual
+            // Tokio cooperative budget and cancellation semantics. Check
+            // again after each turn, including the guest's microtask drain.
+            let event = if accept_tx.is_none()
+                && state.pending.is_empty()
+                && deadline.is_none()
+                && fetching.is_none()
+            {
+                rx.recv().await
+            } else {
+                tokio::select! {
+                    _ = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => {
+                        begin_turn(store);
                         drain.call(&mut *store, ())?;
-                    } else {
-                        servers(store).retire(ticket);
-                    }
-                }
-                accepted = accept(&mut state.listening), if accept_tx.is_some() && connections.len() < MAX_CONNECTIONS => {
-                    let (socket, peer, id, mut closed, tls) = accepted?;
-                    let _ = socket.set_nodelay(true);
-                    let tx = accept_tx.as_ref().unwrap().clone();
-                    if let Some(tls) = tls {
-                        connections.spawn(async move {
-                            let socket = tokio::select! {
-                                result = tls.accept(socket) => match result {
-                                    Ok(stream) => stream,
-                                    Err(_) => return,
-                                },
-                                _ = closed.changed() => return,
-                            };
-                            let session = PeerTls::negotiated(&socket);
-                            connection(socket, peer, id, tx, closed, Some(session)).await
-                        });
-                    } else {
-                        connections.spawn(connection(socket, peer, id, tx, closed, None));
-                    }
-                }
-                event = rx.recv() => {
-                    let Some(event) = event else { return Ok(()); };
-                    if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
                         continue;
                     }
-                    // A captured socket keeps its own admission permit after
-                    // 101. Direct listeners have no such permit, so count the
-                    // upgraded socket against their own limit until it closes.
-                    let exempt = if accept_tx.is_none() { state.upgraded } else { 0 };
-                    if state.pending.len() - exempt >= *max_requests {
-                        let _ = event.tx.send(error(503));
+                    (ticket, listener, event) = progress(&mut state.pending, *cursor), if !state.pending.is_empty() => {
+                        *cursor = ticket;
+                        let (code, meta, body, finish) = match event {
+                            Progress::Notify(meta, bytes) => (ticket as i32, Some(meta), bytes, false),
+                            Progress::Upgrade(ev) => (ticket as i32, Some(ev.meta), (!ev.body.is_empty()).then_some(ev.body), ev.retire),
+                            Progress::Canceled => (-(ticket as i32), None, None, true),
+                        };
+                        // Remove before re-entering the guest. A late response
+                        // cannot settle the canceled request a second time.
+                        if finish { state.retire(ticket); }
+                        let retire = finish && state.can_release(listener);
+                        begin_turn(store);
+                        if deliver_event(&mut *store, listener, code, meta, body.as_deref(), retire)? {
+                            drain.call(&mut *store, ())?;
+                        } else {
+                            servers(store).retire(ticket);
+                        }
                         continue;
                     }
-                    // Install any code completed while idle before starting
-                    // the next guest turn. Never wait for a compiler worker.
-                    begin_turn(store);
-                    #[cfg(not(offscript_compact))]
-                    crate::dynamic::poll_node_tier_up(&mut *store)
-                        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
-                    loop {
-                        *rid = if *rid >= i32::MAX as u32 { 1 } else { *rid + 1 };
-                        if !servers(store).pending.contains_key(rid) { break; }
+                    accepted = accept(&mut state.listening), if accept_tx.is_some() && connections.len() < MAX_CONNECTIONS => {
+                        let (socket, peer, id, mut closed, tls) = accepted?;
+                        let _ = socket.set_nodelay(true);
+                        let tx = accept_tx.as_ref().unwrap().clone();
+                        if let Some(tls) = tls {
+                            connections.spawn(async move {
+                                let socket = tokio::select! {
+                                    result = tls.accept(socket) => match result {
+                                        Ok(stream) => stream,
+                                        Err(_) => return,
+                                    },
+                                    _ = closed.changed() => return,
+                                };
+                                let session = PeerTls::negotiated(&socket);
+                                connection(socket, peer, id, tx, closed, Some(session)).await
+                            });
+                        } else {
+                            connections.spawn(connection(socket, peer, id, tx, closed, None));
+                        }
+                        continue;
                     }
-                    servers(store).pending.insert(*rid, Pending {
+                    event = rx.recv() => event,
+                    _ = connections.join_next(), if !connections.is_empty() => continue,
+                    _ = async { fetching.unwrap().notified().await }, if fetching.is_some() => continue,
+                }
+            };
+            let Some(event) = event else {
+                return Ok(());
+            };
+            if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
+                continue;
+            }
+            // A captured socket keeps its own admission permit after
+            // 101. Direct listeners have no such permit, so count the
+            // upgraded socket against their own limit until it closes.
+            let exempt = if accept_tx.is_none() {
+                state.upgraded
+            } else {
+                0
+            };
+            if state.pending.len() - exempt >= *max_requests {
+                let _ = event.tx.send(error(503));
+                continue;
+            }
+            // Install any code completed while idle before starting
+            // the next guest turn. Never wait for a compiler worker.
+            begin_turn(store);
+            #[cfg(not(offscript_compact))]
+            crate::dynamic::poll_node_tier_up(&mut *store)
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            let pending = &mut servers(store).pending;
+            loop {
+                *rid = if *rid >= i32::MAX as u32 { 1 } else { *rid + 1 };
+                if let std::collections::btree_map::Entry::Vacant(slot) = pending.entry(*rid) {
+                    slot.insert(Pending {
                         listener: event.listener,
                         reply: Output::Head(event.tx),
                         input: event.input,
                         upgrade: event.upgrade,
                         timeout: event.timeout,
                     });
-                    let first = (!event.body.is_empty()).then_some(event.body.as_ref());
-                    if deliver_event(&mut *store, event.listener, *rid as i32,
-                        Some(&event.meta), first, false)?
-                    {
-                        drain.call(&mut *store, ())?;
-                    } else {
-                        servers(store).retire(*rid);
-                    }
+                    break;
                 }
-                _ = connections.join_next(), if !connections.is_empty() => {}
-                _ = async { fetching.unwrap().notified().await }, if fetching.is_some() => {}
+            }
+            let first = (!event.body.is_empty()).then_some(event.body.as_ref());
+            if deliver_event(
+                &mut *store,
+                event.listener,
+                *rid as i32,
+                Some(&event.meta),
+                first,
+                false,
+            )? {
+                drain.call(&mut *store, ())?;
+            } else {
+                servers(store).retire(*rid);
             }
         }
     }
+}
+
+#[test]
+fn node_http_reply_headers_keep_duplicates_and_reject_invalid_fields() {
+    let ReplyHeaders(builder) = serde_json::from_str(
+        r#"[["set-cookie","a=1"],["Connection","keep-alive"],["Set-Cookie","b=2"],
+            ["Content-Length","999"],["X-\u0061","quoted \"value\""]]"#,
+    )
+    .unwrap();
+    let response = builder.body(()).unwrap();
+    let headers = response.headers();
+    assert_eq!(headers.len(), 3);
+    assert_eq!(headers["x-a"], r#"quoted "value""#);
+    let mut cookies = headers.get_all("set-cookie").iter();
+    assert_eq!(cookies.next().unwrap(), "a=1");
+    assert_eq!(cookies.next().unwrap(), "b=2");
+    for packet in [r#"[["bad name","x"]]"#, r#"[["x","a\r\nb"]]"#] {
+        let ReplyHeaders(builder) = serde_json::from_str(packet).unwrap();
+        assert!(builder.body(()).is_err());
+    }
+    assert!(serde_json::from_str::<ReplyHeaders>(r#"[["x",42]]"#).is_err());
 }
