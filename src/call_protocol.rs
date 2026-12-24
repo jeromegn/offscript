@@ -85,6 +85,9 @@ pub(crate) fn leaf_budget_cache_tag() -> &'static str {
 }
 const STRICTNESS: &str = "$global_strict_mode";
 
+/// The running function's [[HomeObject]] (one of `PROTOCOL_GLOBALS`).
+const HOME: &str = "$current_home_object";
+
 const RECEIVER: &str = "$fs_sloppy_receiver_ref";
 /// The call budget, and the local that holds a
 /// frame's level: what the budget is while the frame runs, between calls.
@@ -139,6 +142,8 @@ pub(crate) struct Stats {
     pub receivers: usize,
     /// Functions created by the generic creation sequence that stay unmarked.
     pub protocol: usize,
+    /// Captures of a [[HomeObject]] dropped because their closure never reads it.
+    pub homes: usize,
     /// Creation sites marked.
     pub sites: usize,
     /// Built-ins (created by the runtime's install code) marked.
@@ -194,6 +199,9 @@ struct Facts {
     raw_returns: bool,
     reads_receiver: bool,
     sites: Vec<CreationSite>,
+    /// Reads of `HOME` that only pass it on to a new closure. They observe
+    /// the protocol only if that closure can (`Graph::resolve_homes`).
+    homes: Vec<HomeCapture>,
     /// Reads one, or calls code this analysis cannot follow.
     observes: bool,
     /// Writes one: one of the protocol's own functions.
@@ -226,6 +234,62 @@ struct CreationSite {
     code: i32,
     strict: Option<i32>,
     builtin_after: usize,
+}
+
+/// An arrow's or a suspended body's capture of its creator's [[HomeObject]].
+struct HomeCapture {
+    list: tarnik_ast::InstructionsListWrapped,
+    /// The position of the `global.get`.
+    at: usize,
+    /// The closure's code index; none for a deferred body, which
+    /// `lazy::oxc::select_mode`, `tier0::eval_bodies` and `tier0::eval_tree_bodies`
+    /// admit for arrows only without `super`, direct `eval` and `with`.
+    code: Option<i32>,
+    /// Whether the closure may read what it is given.
+    read: bool,
+}
+
+/// `home_capture`: the closure that takes the [[HomeObject]] read at `at`, as
+/// `HomeCapture::code`, when the read is the operand of the call that stores
+/// it in a closure created just before. Any other shape is an ordinary read.
+fn home_capture(list: &[W], at: usize) -> Option<Option<i32>> {
+    let W::Call(store) = list.get(at + 1)? else { return None };
+    let created = &list[..at];
+    if store == "$fs_set_function_execution_context" {
+        return match created {
+            [.., code, W::LocalGet(_), W::Call(new)] if new == "$new_function" => Some(Some(code.i32_identity()?)),
+            _ => None,
+        };
+    }
+    if store != "$fs_set_function_home_object" { return None; }
+    let created = match created {
+        [rest @ .., W::Call(kind)] if kind == "$fs_async_function" => rest,
+        _ => created,
+    };
+    match created {
+        [.., W::I32Const(_), site, W::Call(factory)] if factory == crate::lazy::SHARED_FACTORY && address(site) => Some(None),
+        [.., code, W::RefNull(_), W::Call(new), W::I32Const(_), site, W::Call(with)]
+            if new == "$new_function" && with == "$fs_function_with_site" && address(site) => Some(Some(code.i32_identity()?)),
+        [.., code, W::RefNull(_), W::Call(new), W::I32Const(_), W::Call(with), W::I32Const(_), W::Call(length)]
+            if new == "$new_function" && with == "$fs_function_with_strict" && length == "$fs_function_with_length" => Some(Some(code.i32_identity()?)),
+        _ => None,
+    }
+}
+
+/// Where `Graph::resolve_homes` finds closures' bodies.
+struct HomeScope<'a> {
+    entries: &'a [Name],
+    /// The code index of `entries[0]`.
+    base: usize,
+    /// The program's functions; none for a unit, which holds no others.
+    program: Option<&'a BTreeSet<String>>,
+}
+
+impl HomeScope<'_> {
+    fn owns(&self, name: &str) -> bool {
+        self.program.is_none_or(|program| program.contains(name)
+            || name.strip_prefix("fs_scalar_body_").is_some_and(|name| program.contains(name)))
+    }
 }
 
 /// The module's direct call graph and each function's own facts, from one
@@ -261,7 +325,13 @@ fn imported_indices(index: &HashMap<Name, usize>, imported: &BTreeSet<String>) -
 
 impl Graph {
     /// `imported` adds a unit's runtime functions, whose bodies it does not see.
+    /// Every read of `HOME` observes the protocol here; `with_homes` can tell
+    /// which of them matter.
     fn new(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool) -> Self {
+        Self::with_homes(module, imported, strictness_imports, unit, None)
+    }
+
+    fn with_homes(module: &WatModule, imported: &BTreeSet<String>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool, homes: Option<HomeScope>) -> Self {
         // Runtime bodies cannot call functions a later unit defines. Their
         // transitive observer facts are already in its manifest, so a unit's
         // graph needs only its own functions and edges to imported observers.
@@ -282,6 +352,15 @@ impl Graph {
                 facts
             })
             .collect();
+        // A runtime function can hand the global on in ways this analysis does
+        // not follow (the interpreter's suspended frames): only the program's
+        // own functions are resolved.
+        for (function, own) in functions.iter().zip(&mut facts) {
+            if !homes.as_ref().is_some_and(|homes| homes.owns(&function.name)) && !own.homes.is_empty() {
+                own.homes.clear();
+                own.observes = true;
+            }
+        }
         let mut observer = vec![false; functions.len()];
         let mut strictness = vec![false; functions.len()];
         let mut strictness_callers = vec![Vec::new(); functions.len()];
@@ -375,7 +454,76 @@ impl Graph {
         }
         let scalar_functions = functions.iter().zip(&facts)
             .filter(|(_, facts)| facts.scalar_calls).map(|(function, _)| function.name.clone()).collect();
-        Graph { index, facts, observer, strictness, context, called: direct, scalar_functions }
+        let mut graph = Graph { index, facts, observer, strictness, context, called: direct, scalar_functions };
+        if let Some(homes) = homes {
+            graph.resolve_homes(module, &homes, &callers);
+        }
+        graph
+    }
+
+    /// Decide which `HomeCapture`s are read, assuming none is until its
+    /// closure's body is found to observe the protocol: by itself, through a
+    /// direct callee, or by capturing for a closure that does. Any protocol
+    /// observer counts, which is more than the readers of `HOME`.
+    fn resolve_homes(&mut self, module: &WatModule, homes: &HomeScope, callers: &[Vec<usize>]) {
+        // (owner, its capture, the closure's bodies)
+        let mut open: Vec<(usize, usize, Vec<String>)> = Vec::new();
+        for (owner, own) in self.facts.iter().enumerate() {
+            for (at, capture) in own.homes.iter().enumerate() {
+                let Some(code) = capture.code else { continue };
+                // An unknown body (another unit's, a hole) stays empty: read.
+                let bodies = usize::try_from(code).ok()
+                    .and_then(|code| homes.entries.get(code.checked_sub(homes.base)?))
+                    .and_then(|name| {
+                        let body = executed(self, name)?;
+                        let bare = name.trim_start_matches('$');
+                        let vector = (body != bare && is_independent_vector(module, bare)).then(|| bare.to_owned());
+                        Some(std::iter::once(body).chain(vector).collect())
+                    })
+                    .unwrap_or_default();
+                open.push((owner, at, bodies));
+            }
+        }
+        let mut pending = Vec::new();
+        loop {
+            let before = open.len();
+            open.retain(|(owner, at, bodies)| {
+                if !bodies.is_empty() && !bodies.iter().any(|body| self.observes(body)) { return true; }
+                let own = &mut self.facts[*owner];
+                own.homes[*at].read = true;
+                own.observes = true;
+                if !own.sets && !self.observer[*owner] {
+                    self.observer[*owner] = true;
+                    pending.push(*owner);
+                }
+                while let Some(i) = pending.pop() {
+                    for &caller in &callers[i] {
+                        if !self.observer[caller] {
+                            self.observer[caller] = true;
+                            pending.push(caller);
+                        }
+                    }
+                }
+                false
+            });
+            if open.len() == before { break; }
+        }
+    }
+
+    /// Give closures that never read their [[HomeObject]] none, which is what
+    /// `new_function` left them with. Their creators then read no protocol
+    /// global for it. Replaces one instruction, so saved positions stay valid.
+    fn drop_unread_homes(&self) -> usize {
+        let mut count = 0;
+        for capture in self.facts.iter().flat_map(|own| &own.homes).filter(|capture| !capture.read) {
+            let mut list = capture.list.borrow_mut();
+            // Two entries of one function may share a list: once is enough.
+            if matches!(&list[capture.at], W::GlobalGet(name) if name == HOME) {
+                list[capture.at] = W::ref_null_any();
+                count += 1;
+            }
+        }
+        count
     }
 
     /// Whether running `body` (a function name without `$`) can observe the
@@ -552,6 +700,10 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
             | W::I64DivS | W::I64DivU | W::I64RemS | W::I64RemU => facts.can_throw = true,
             W::GlobalGet(g) if g == STRICTNESS => facts.reads_strictness = true,
             W::GlobalSet(g) if g == STRICTNESS => facts.sets_strictness = true,
+            W::GlobalGet(g) if g == HOME => match home_capture(&list, at) {
+                Some(code) => facts.homes.push(HomeCapture { list: body.clone(), at, code, read: false }),
+                None => facts.observes = true,
+            },
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
@@ -984,7 +1136,14 @@ fn mark_inner(
     let mut sites: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     let mut builtins: BTreeMap<i32, bool> = BTreeMap::new();
     // The graph also keeps exact creation locations and receiver/return facts.
-    let graph = crate::timings::time("call protocol: facts", || Graph::new(module, imported, strictness_imports, base != 0));
+    // An arrow or an async body captures its creator's [[HomeObject]], and
+    // almost none reads it. Without this, creating one made the creator a
+    // protocol observer, so every call of it took the full protocol.
+    let homes = (base != 0 || program.is_some()).then_some(HomeScope {
+        entries: &entries, base, program: if base != 0 { None } else { program },
+    });
+    let graph = crate::timings::time("call protocol: facts", || Graph::with_homes(module, imported, strictness_imports, base != 0, homes));
+    stats.homes = graph.drop_unread_homes();
     // Existing scalar-ineligible plain bodies already have a cheap protocol
     // path. Leave their entries and proofs unchanged. Only protocol observers
     // need a vector adapter for the guarded constructor dispatch.
@@ -4569,6 +4728,86 @@ mod tests {
         let reference=expected.function_keys().into_iter().map(|key|patch(&mut expected.get_function_by_key_unchecked_mut(key).body.borrow_mut(),&marks,&builtins)).sum::<usize>();
         assert_eq!(patch_saved(&graph,&marks,&builtins,&BTreeSet::new()),reference);
         assert_eq!(actual.to_string(),expected.to_string());
+    }
+
+    /// Codes 10.. of the unit `functions` describes, resolved as `mark` does.
+    /// Returns the functions that observe the protocol and the captures dropped.
+    fn resolved_homes(functions: Vec<(&str, Vec<W>)>, imported: &[&str], program: Option<&[&str]>) -> (BTreeSet<String>, usize, WatModule) {
+        let entries: Vec<Name> = functions.iter().map(|(name, _)| format!("${name}").into()).collect();
+        let mut module = WatModule::new();
+        for (name, body) in functions {
+            let mut function = tarnik_ast::WatFunction::new(name);
+            function.set_body(body);
+            module.add_function(function);
+        }
+        let imported = imported.iter().map(|name| name.to_string()).collect();
+        let program: Option<BTreeSet<String>> = program.map(|names| names.iter().map(|name| name.to_string()).collect());
+        let scope = HomeScope { entries: &entries, base: 10, program: program.as_ref() };
+        let graph = Graph::with_homes(&module, &imported, None, true, Some(scope));
+        let observers = entries.iter().map(|name| name.trim_start_matches('$'))
+            .filter(|name| graph.observes(name)).map(str::to_owned).collect();
+        let dropped = graph.drop_unread_homes();
+        (observers, dropped, module)
+    }
+
+    /// An arrow's creation, as `oxc_closure_with_plan` emits it.
+    fn arrow(code: i32) -> Vec<W> {
+        vec![W::I32Const(code), W::ref_null_any(), W::call("$new_function"), W::I32Const(1), W::I32Const(64),
+            W::call("$fs_function_with_site"), W::global_get(HOME), W::call("$fs_set_function_home_object"),
+            W::local_get("$this"), W::call("$bind_this"), W::Drop]
+    }
+
+    fn names(names: &[&str]) -> BTreeSet<String> { names.iter().map(|name| name.to_string()).collect() }
+
+    #[test]
+    fn creating_an_arrow_that_reads_no_home_object_does_not_observe_the_protocol() {
+        let sized = vec![W::I32Const(11), W::ref_null_any(), W::call("$new_function"), W::I32Const(1),
+            W::call("$fs_function_with_strict"), W::I32Const(0), W::call("$fs_function_with_length"),
+            W::call("$fs_async_function"), W::global_get(HOME), W::call("$fs_set_function_home_object"), W::Drop];
+        let deferred = vec![W::I32Const(1), W::I32Const(64), W::call(crate::lazy::SHARED_FACTORY),
+            W::global_get(HOME), W::call("$fs_set_function_home_object"), W::Drop];
+        let suspended = vec![W::I32Const(11), W::local_get("$frame"), W::call("$new_function"),
+            W::global_get(HOME), W::call("$fs_set_function_execution_context"), W::Drop];
+        for body in [arrow(11), sized, deferred, suspended, vec![W::r#if(arrow(11), None)]] {
+            let (observers, dropped, module) = resolved_homes(vec![("owner", body), ("inner", vec![W::Nop])], &[], None);
+            assert_eq!((observers, dropped), (names(&[]), 1));
+            assert!(!module.to_string().contains(HOME));
+        }
+        // Arrows that create each other: nothing reads what they pass on.
+        let (observers, dropped, _) = resolved_homes(vec![("owner", arrow(11)), ("inner", arrow(10))], &[], None);
+        assert_eq!((observers, dropped), (names(&[]), 2));
+    }
+
+    #[test]
+    fn a_home_object_reaches_every_closure_that_may_read_it() {
+        // `super` two arrows down: all three creators observe, and the
+        // unrelated arrow beside them still loses its capture.
+        let (observers, dropped, module) = resolved_homes(vec![
+            ("method", [arrow(11), arrow(13)].concat()), ("outer", arrow(12)),
+            ("inner", vec![W::call("$get_super"), W::Drop]), ("other", vec![W::Nop])], &["$get_super"], None);
+        assert_eq!((observers, dropped), (names(&["method", "outer", "inner"]), 1));
+        assert_eq!(module.to_string().matches(HOME).count(), 2);
+        // Through a direct callee, whichever order the bodies resolve in.
+        let (observers, dropped, _) = resolved_homes(vec![
+            ("caller", vec![W::call("$creator")]), ("creator", arrow(12)), ("inner", vec![W::call("$reader")]),
+            ("reader", vec![W::Identifier(format!("global.get {HOME} drop"))])], &[], None);
+        assert_eq!((observers, dropped), (names(&["caller", "creator", "inner", "reader"]), 0));
+        // A body this unit does not hold, and a read that is no capture.
+        for body in [arrow(9), arrow(40), vec![W::global_get(HOME), W::local_set("$home")],
+            vec![W::local_get("$closure"), W::global_get(HOME), W::call("$fs_set_function_home_object"), W::Drop]] {
+            let (observers, dropped, _) = resolved_homes(vec![("owner", body)], &[], None);
+            assert_eq!((observers, dropped), (names(&["owner"]), 0));
+        }
+        // A runtime function beside a whole program keeps its captures.
+        let (observers, dropped, _) = resolved_homes(vec![("mine", arrow(12)), ("runtime", arrow(12)), ("inner", vec![W::Nop])],
+            &[], Some(&["mine", "inner"]));
+        assert_eq!((observers, dropped), (names(&["runtime"]), 1));
+        // Without a scope (the runtime's own effects) every read observes.
+        let mut module = WatModule::new();
+        let mut owner = tarnik_ast::WatFunction::new("owner");
+        owner.set_body(arrow(11));
+        module.add_function(owner);
+        assert!(runtime_observers(&module).contains("$owner"));
     }
 
     #[test]

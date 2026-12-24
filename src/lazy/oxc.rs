@@ -106,6 +106,9 @@ pub(crate) fn select_eval(
     for leaf in bodies {
         let f = &catalog.functions[leaf.function as usize];
         debug_assert!(leaf.function != 0);
+        // Deferred arrows must not depend on the creator's home object
+        // (call_protocol::home_capture). The eval-tree filters establish it.
+        debug_assert!(f.kind != Kind::Arrow || !(f.super_property || f.super_call || f.direct_eval || f.with));
         selection.stats.functions += 1;
         if options.eager_prefix != 0 || options.eager_scripts.as_ref().is_some_and(|s| s.contains(&0))
             || ((f.end.byte - f.start.byte) as usize) < options.min_bytes
