@@ -165,7 +165,7 @@ impl NodeServerProgram {
         address: SocketAddr,
         gc_target_percent: Option<u8>,
         encrypted: bool,
-    ) -> Result<(Store<Host>, Instance)> {
+    ) -> Result<(Store<Host>, Instance, Option<u8>)> {
         self.start(address, gc_target_percent, encrypted)
             .map_err(|e| anyhow::anyhow!("{e:#}"))
             .context("starting Node HTTP worker")
@@ -176,7 +176,7 @@ impl NodeServerProgram {
         address: SocketAddr,
         gc_target_percent: Option<u8>,
         encrypted: bool,
-    ) -> wasmtime::Result<(Store<Host>, Instance)> {
+    ) -> wasmtime::Result<(Store<Host>, Instance, Option<u8>)> {
         // Frameworks also use these values to construct public URLs and
         // self-requests. Never change the native process's environment.
         let mut env = if self.files.is_some() {
@@ -235,6 +235,7 @@ impl NodeServerProgram {
         // space: a growing heap extends its nursery over most of the graph.
         // Collect now, before any request waits for it, to size the heap from
         // what the application really keeps.
+        let mut between_turn_target = None;
         if gc_target_percent.is_none()
             && store.engine().get_collector() == Some(wasmtime::Collector::Generational)
         {
@@ -246,12 +247,15 @@ impl NodeServerProgram {
                     store.set_gc_heap_target_utilization(tuning.utilization_percent)?;
                     store.set_gc_heap_growth_target(Some(tuning.growth_percent))?;
                     store.set_gc_nursery_size(tuning.nursery_bytes);
+                    if tuning.nursery_bytes.is_some() {
+                        between_turn_target = Some(tuning.utilization_percent);
+                    }
                 }
             }
         }
         crate::placed_data::runtime_intact(&mut store, &runtime)
             .map_err(|e| wasmtime::format_err!("{e:#}"))?;
-        Ok((store, runtime))
+        Ok((store, runtime, between_turn_target))
     }
 }
 

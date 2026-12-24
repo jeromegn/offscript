@@ -153,10 +153,15 @@ pub(super) async fn run(
     let init = || {
         program
             .instantiate(address, gc_target_percent, hub.tls.is_some())
-            .and_then(|(mut store, runtime)| {
-                let (client, driver) =
-                    http_server::captured(&mut store, runtime, epoch_ticks, hub.max_requests)
-                        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            .and_then(|(mut store, runtime, between_turn_target)| {
+                let (client, driver) = http_server::captured(
+                    &mut store,
+                    runtime,
+                    epoch_ticks,
+                    hub.max_requests,
+                    between_turn_target,
+                )
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
                 let linear = runtime.get_memory(&mut store, "memory");
                 Ok((store, client, driver, linear))
             })

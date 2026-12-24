@@ -949,7 +949,70 @@ impl Client {
     }
 }
 
+/// Only automatic large-heap tuning enables this policy. Between turns
+/// the guest stack is empty, so fewer request objects survive promotion.
+#[cfg(not(offscript_compact))]
+struct BetweenTurnGc {
+    target: u8,
+    ready_after_full: Option<u64>,
+    previous_fill: u32,
+    previous_minor: u64,
+    reserve: u32,
+}
+
+#[cfg(not(offscript_compact))]
+impl BetweenTurnGc {
+    fn new(target: u8) -> Self {
+        Self {
+            target,
+            ready_after_full: None,
+            previous_fill: 0,
+            previous_minor: 0,
+            reserve: 0,
+        }
+    }
+
+    fn due(&mut self, stats: (u32, u32, u32, u32, u64, u64)) -> bool {
+        let (used, nursery, old, capacity, minor, full) = stats;
+        if old == 0 || nursery == 0 || capacity.saturating_sub(old) <= nursery.saturating_mul(2) {
+            return false;
+        }
+        // Only allocation-driven collection can grow the heap. After a
+        // major GC the collector uses that live set until the next major,
+        // even as promoted survivors raise the current old-space usage.
+        if self.ready_after_full != Some(full) {
+            if u64::from(old) * 100 > u64::from(capacity) * u64::from(self.target) {
+                return false;
+            }
+            self.ready_after_full = Some(full);
+            self.previous_fill = 0;
+            self.reserve = 0;
+        }
+        // Sample only once pending replies have finished, including all
+        // continuations of an asynchronous response. A collection resets
+        // the bump pointer. Re-polling after a canceled yield allocates
+        // nothing and should keep the previous prediction.
+        let allocated = if minor == self.previous_minor {
+            used.saturating_sub(self.previous_fill)
+        } else {
+            used
+        };
+        self.previous_minor = minor;
+        self.previous_fill = used;
+        if allocated != 0 {
+            // Allow some variation, but don't let a burst trigger a
+            // collection before the nursery is seven eighths full.
+            self.reserve = allocated
+                .saturating_add(allocated / 4)
+                .clamp(nursery / 32, nursery / 8);
+        }
+        used >= nursery - self.reserve
+    }
+}
+
 pub(crate) struct Driver {
+    #[cfg(not(offscript_compact))]
+    between_turn_gc: Option<BetweenTurnGc>,
     drain: TypedFunc<(), ()>,
     rx: mpsc::Receiver<Event>,
     rid: u32,
@@ -967,6 +1030,7 @@ pub(crate) fn captured(
     runtime: Instance,
     epoch_ticks: u64,
     max_requests: usize,
+    between_turn_target: Option<u8>,
 ) -> wasmtime::Result<(Client, Driver)> {
     let state = servers(store);
     wasmtime::ensure!(
@@ -990,6 +1054,7 @@ pub(crate) fn captured(
     Ok((
         Client { listener, tx },
         Driver {
+            between_turn_gc: between_turn_target.map(BetweenTurnGc::new),
             drain,
             rx,
             rid: 0,
@@ -1009,6 +1074,8 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
         .build()?;
     let (tx, rx) = mpsc::channel(MAX_CONNECTIONS);
     let mut driver = Driver {
+        #[cfg(not(offscript_compact))]
+        between_turn_gc: None,
         drain,
         rx,
         rid: 0,
@@ -1036,6 +1103,8 @@ impl Driver {
             connections,
             max_requests,
             epoch_ticks,
+            #[cfg(not(offscript_compact))]
+            between_turn_gc,
         } = self;
         let begin_turn = |store: &mut Store<Cli>| {
             if let Some(ticks) = *epoch_ticks {
@@ -1073,6 +1142,27 @@ impl Driver {
             let deadline = store.data().shared.next_wait_deadline();
             #[cfg(offscript_compact)]
             let deadline = store.data().timers.next_deadline();
+            #[cfg(not(offscript_compact))]
+            if let Some(policy) = between_turn_gc
+                && rx.is_empty()
+                && fetching.is_none()
+                && servers(store).pending.is_empty()
+                && policy.due(store.gc_heap_quick_stats())
+                && deadline.is_none()
+            {
+                // Let Hyper flush the completed reply, then allow ready
+                // connections to submit work after the next I/O poll.
+                // No event has been dequeued if this future is canceled.
+                tokio::task::yield_now().await;
+                if rx.is_empty() {
+                    tokio::task::yield_now().await;
+                    if rx.is_empty() {
+                        // Wasmtime may compact instead when host sentinels
+                        // are due. Arrivals during collection can still wait.
+                        store.gc_minor()?;
+                    }
+                }
+            }
             let state = servers(store);
             // In serve mode the native listener keeps the worker alive, so
             // unref() alone cannot cause a worker to vanish.
@@ -1224,6 +1314,35 @@ impl Driver {
             }
         }
     }
+}
+
+#[cfg(not(offscript_compact))]
+#[test]
+fn node_http_collects_between_turns_only_after_heap_growth() {
+    const MIB: u32 = 1 << 20;
+    let mut policy = BetweenTurnGc::new(32);
+    let stats =
+        |used, old: u32, capacity: u32, full| (used, 6 * MIB, old * MIB, capacity * MIB, 0, full);
+
+    // Allow nursery exhaustion to trigger growth after startup.
+    assert!(!policy.due(stats(6 * MIB, 17, 36, 1)));
+    assert!(!policy.due(stats(0, 17, 60, 2)));
+    assert!(!policy.due(stats(5 * MIB, 17, 60, 2)));
+    // A 256 KiB turn does not warrant collecting with 512 KiB left.
+    assert!(!policy.due(stats(21 * MIB / 4, 17, 60, 2)));
+    assert!(!policy.due(stats(22 * MIB / 4, 17, 60, 2)));
+    assert!(policy.due(stats(23 * MIB / 4, 17, 60, 2)));
+    // Cancellation while giving the socket tasks a chance to run.
+    assert!(policy.due(stats(23 * MIB / 4, 17, 60, 2)));
+    // A minor reset the bump pointer and a large request almost filled
+    // the new nursery. Use the new occupancy even when below the old one.
+    assert!(policy.due((11 * MIB / 2, 6 * MIB, 17 * MIB, 60 * MIB, 1, 2)));
+    // Promoted survivors do not change the last major live set.
+    assert!(policy.due(stats(6 * MIB, 24, 60, 2)));
+    assert!(!policy.due(stats(6 * MIB, 49, 60, 2)));
+    assert!(!policy.due(stats(6 * MIB, 24, 60, 3)));
+    assert!(policy.due(stats(6 * MIB, 24, 90, 3)));
+    assert!(!policy.due((0, 0, 0, 0, 0, 0)));
 }
 
 #[test]
