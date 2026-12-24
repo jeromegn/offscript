@@ -2266,7 +2266,10 @@ function standardListener(server, address, packet) {
     matches(server, kServerResponse, ServerResponse) &&
     matches(server, 'joinDuplicateHeaders', undefined) &&
     matches(coreEvents.global, 'Object', coreEvents.originalObject) &&
-    simpleHooks() && intact(coreEvents.stringGuard) && packet[1].charCodeAt(0) === 47;
+    // Only this path installs stream state directly. Keep the additional
+    // constructor checks off the private, non-escaping response path.
+    simpleHooks() && intact(coreEvents.httpInitGuard) && intact(originalStreams.httpInitGuard) &&
+    intact(coreEvents.stringGuard) && packet[1].charCodeAt(0) === 47;
 }
 
 // These are ordinary, independent instances. Keep the string keys in

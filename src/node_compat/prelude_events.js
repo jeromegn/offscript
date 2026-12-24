@@ -1015,7 +1015,8 @@
     originalJSON: JSON, originalJSONParse: JSON.parse,
     originalDecoder: globalThis.TextDecoder, originalDecode: globalThis.TextDecoder?.prototype?.decode,
     stringGuard: __es.node_guard && __es.node_guard([String.prototype]),
-    httpGuard: __es.node_guard && __es.node_guard([EventEmitter, EventEmitter.init, EventEmitter.prototype,
-      Function.prototype, Function.prototype[Symbol.hasInstance], Object, Object.prototype]),
+    httpGuard: __es.node_guard && __es.node_guard([EventEmitter, EventEmitter.prototype,
+      Function.prototype, Object.prototype]),
+    httpInitGuard: __es.node_guard && __es.node_guard([EventEmitter.init, Function.prototype[Symbol.hasInstance], Object]),
   };
 })();

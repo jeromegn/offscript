@@ -5890,8 +5890,9 @@ ObjectDefineProperty(Stream, 'consumers', {
 
 // Internals for other node_compat modules (http, net, fs streams).
 core.streams = {
-  httpGuard: __es.node_guard && __es.node_guard([Stream, Readable, Writable, ReadableState, WritableState,
-    Stream.prototype, Readable.prototype, Writable.prototype, ReadableState.prototype, WritableState.prototype]),
+  httpGuard: __es.node_guard && __es.node_guard([Stream.prototype, Readable.prototype, Writable.prototype,
+    ReadableState.prototype, WritableState.prototype]),
+  httpInitGuard: __es.node_guard && __es.node_guard([Stream, Readable, Writable, ReadableState, WritableState]),
   initHttpReadable, initHttpWritable, initHttpSocket: initHttpEvents, setPrototypeOf, registerHttpFinal,
   httpIncoming, httpOutgoing,
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
