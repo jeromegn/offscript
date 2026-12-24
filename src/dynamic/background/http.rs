@@ -451,6 +451,8 @@ pub(super) fn enqueue_program<T: crate::embedding::Host>(
                     program: program.clone(),
                     base,
                     batches: hot,
+                    group: None,
+                    opened_turn: queue.node_turns,
                     bytes: hot_cost.bytes,
                     opened: queue.crossings,
                     opened_at: tier_stats().then(std::time::Instant::now),

@@ -286,6 +286,8 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
             program: program.clone(),
             base,
             batches: e.batches.clone(),
+            group: None,
+            opened_turn: queue.node_turns,
             dispatched: true,
             opened: queue.crossings,
             bytes: 0,

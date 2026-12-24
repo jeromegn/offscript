@@ -1,6 +1,7 @@
 //! Host-owned workers; no Store, GC reference or instance crosses threads.
 use super::*;
-use std::sync::Arc;
+use crate::units::tier_up_cache::{DemandGroup, DemandGroups};
+use std::sync::{Arc, OnceLock};
 pub(super) mod visit;
 pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cached_tier_ups};
 #[cfg(feature = "http")]
@@ -46,6 +47,9 @@ struct Pending {
     program: Arc<crate::lazy::Program>,
     base: u32,
     batches: Vec<u32>,
+    /// A grouping hint never queues a function that isn't already hot.
+    group: Option<DemandGroup>,
+    opened_turn: u32,
     dispatched: bool,
     /// The queue's crossing count when this batch opened, and its functions'
     /// source bytes: the coalescing window (`Window`).
@@ -138,10 +142,22 @@ impl Window {
         if queue.deterministic { self.crossings } else { self.idle_crossings }
     }
     fn ready(&self, pending: &Pending, queue: &Queue) -> bool {
-        pending.cached || pending.cache_rejected || self.full(pending)
-            || queue.crossings.saturating_sub(pending.opened) >= self.crossings(queue)
+        if pending.cached || pending.cache_rejected || self.full(pending) { return true; }
+        let age = queue.crossings.saturating_sub(pending.opened);
+        if let Some(group) = pending.group {
+            // Two requests without new promotions are common while a sibling
+            // approaches its heat threshold. Bound both long guest turns and
+            // quiet request streams. Explicit drains always bypass this wait.
+            return pending.batches.len() == usize::from(group.count) || age >= 2048
+                || queue.node_turns.wrapping_sub(pending.opened_turn) >= 768
+                || queue.node_idle_turns >= 128;
+        }
+        age >= self.crossings(queue) || queue.node_demand && queue.node_idle_turns >= 2
     }
 }
+
+type ModuleGroups = Arc<OnceLock<DemandGroups>>;
+const GROUP_NAMESPACES: usize = 128;
 
 pub(super) struct Queue {
     manual: Option<Box<visit::Manual>>,
@@ -155,6 +171,7 @@ pub(super) struct Queue {
     /// drain sparse demand batches without blocking the guest.
     node_demand: bool,
     node_idle_turns: u8,
+    node_turns: u32,
     acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
     #[cfg(feature = "http")]
@@ -165,6 +182,10 @@ pub(super) struct Queue {
     workers: Option<Box<workers::Workers>>,
     /// Per namespace base, built at its first request; `None` without a cache.
     caches: std::collections::HashMap<u32, Option<CacheIndex>>,
+    /// A compiler worker publishes an immutable snapshot on the first
+    /// dispatch. No disk access or lock acquisition on a hot Node entry.
+    groups: std::collections::HashMap<u32, ModuleGroups>,
+    group_prefetches: usize,
     /// The canonical names linked before the first tier-up installation, and
     /// the names generation then. Later requests compile against these alone:
     /// names that earlier tier-up units registered get offsets that depend on
@@ -177,6 +198,38 @@ pub(super) struct Queue {
 impl Queue {
     pub(super) fn enable_node_demand(&mut self) {
         self.node_demand = !self.deterministic && self.manual.is_none() && self.workers.is_some();
+    }
+
+    /// Expired guesses must not turn a normal compile into many tiny ones.
+    /// These tickets have never left the queue. Only combine on the same
+    /// namespace, within the normal byte and batch budgets.
+    fn coalesce_expired_groups(&mut self, finish: bool) {
+        if self.groups.is_empty() { return; }
+        let window = Window::get();
+        let mut at = 0;
+        while at < self.pending.len() {
+            let p = &self.pending[at];
+            if !p.dispatched && !p.cache_rejected && !window.full(p)
+                && p.group.is_some_and(|g| p.batches.len() < usize::from(g.count))
+                && (finish || window.ready(p, self))
+            {
+                if let Some(other) = self.pending[..at].iter().position(|q|
+                    q.base == p.base && q.group.is_none() && !q.dispatched && !q.cache_rejected
+                        && !q.cached && q.origin == Origin::Demand
+                        && q.bytes + p.bytes <= window.bytes
+                        && q.batches.len() + p.batches.len() <= window.functions)
+                {
+                    let expired = self.pending.remove(at);
+                    let target = &mut self.pending[other];
+                    target.heat = target.heat.saturating_add(expired.heat);
+                    target.bytes += expired.bytes;
+                    target.batches.extend(expired.batches);
+                    continue;
+                }
+                self.pending[at].group = None;
+            }
+            at += 1;
+        }
     }
 
     pub(super) fn history(&self) -> Option<&TierUpHistory> {
@@ -202,6 +255,7 @@ pub struct TierUpRequest {
     cache: Option<Arc<crate::units::tier_up_cache::Identity>>,
     replay_digest: Option<[u8; 32]>,
     worker_cache: bool,
+    groups: Option<ModuleGroups>,
     cached: bool,
 }
 
@@ -302,7 +356,12 @@ impl TierUpRequest {
             engine, self.variant, self.options, &self.request.program, self.request.id_base,
         )?;
         let module = self.is_module();
-        if module { cache.bind_module_batch(&self.request); }
+        if module {
+            cache.bind_module_batch(&self.request);
+            if let Some(groups) = &self.groups {
+                groups.get_or_init(|| cache.demand_groups(self.request.program.batches()));
+            }
+        }
         let flight = (module && self.cached).then(|| cache.record_name(
             &self.ids, self.full_tier(), crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback),
         ));
@@ -369,7 +428,7 @@ impl TierUpRequest {
                 heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone(),
                 param_digest, param_tags,
             };
-            cache.store(&entry, self.full_tier(), param_digest, &unit, &module);
+            cache.store(&entry, self.full_tier(), param_digest, &unit, &module, self.groups.is_some());
         }
         Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false })
     }
@@ -433,7 +492,10 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         deterministic: false,
         node_demand: false,
         node_idle_turns: 0,
+        node_turns: 0,
         caches: Default::default(),
+        groups: Default::default(),
+        group_prefetches: 0,
         stable_names: None,
         acknowledge,
         pending: Vec::new(),
@@ -517,6 +579,17 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     } else {
         None
     };
+    let state = caller.data().offscript().dynamic.as_ref().unwrap();
+    let queue = state.background.as_ref().unwrap();
+    let prefetch = duplicate.is_none() && queue.node_demand && queue.group_prefetches < GROUP_NAMESPACES
+        && !queue.groups.contains_key(&base) && program.batches() > 1
+        && program.scripts.first().is_some_and(|s| s.module)
+        && caller.data().dynamic_disk_cache() && caller.data().module_cache()
+        && crate::units::module_cache::enabled() && crate::units::tier_up_cache::enabled()
+        && state.lazy_scripts.binary_search_by_key(&base, |s| s.base).is_ok_and(|at| {
+            let script = &state.lazy_scripts[at];
+            script.share_history && script.dynamic_key.is_none()
+        });
     let state = caller
         .data_mut()
         .offscript_mut()
@@ -551,6 +624,8 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             program: program.clone(),
             base,
             batches,
+            group: None,
+            opened_turn: queue.node_turns,
             dispatched: false,
             opened: queue.crossings,
             bytes: 0,
@@ -560,10 +635,32 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         });
     } else if total < queue.limit {
         queue.node_idle_turns = 0;
+        if prefetch && queue.groups.len() < GROUP_NAMESPACES
+            && let Some(workers) = &queue.workers
+            && let Some(groups) = workers.prefetch_groups(state.variant, state.options, program, base)
+        {
+            queue.groups.insert(base, groups);
+            queue.group_prefetches += 1;
+        }
+        let snapshot = queue.groups.get(&base).and_then(|groups| groups.get());
+        let group = snapshot.and_then(|groups| groups.find(batch))
+            .filter(|g| usize::from(g.count) <= window.functions.min(queue.limit));
+        // A lookup started on the first hot crossing can finish before the
+        // second. Adopt its hint for an already queued member in this case.
+        if let (Some(groups), Some(group)) = (snapshot, group) {
+            for p in &mut queue.pending {
+                if p.base == base && !p.dispatched && p.group.is_none() && !p.cache_rejected
+                    && p.origin == Origin::Demand && p.batches.iter().all(|&b| groups.find(b) == Some(group))
+                {
+                    p.group = Some(group);
+                    break;
+                }
+            }
+        }
         if let Some(pending) = queue
             .pending
             .iter_mut()
-            .find(|pending| pending.base == base && !pending.cached && !pending.cache_rejected
+            .find(|pending| pending.base == base && pending.group == group && !pending.cached && !pending.cache_rejected
                 && pending.origin == Origin::Demand && !pending.dispatched && !window.full(pending))
         {
             pending.heat = pending.heat.saturating_add(u64::from(threshold));
@@ -581,6 +678,8 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
                 program: program.clone(),
                 base,
                 batches: vec![batch],
+                group,
+                opened_turn: queue.node_turns,
                 dispatched: false,
                 opened: queue.crossings,
                 bytes,
@@ -742,6 +841,7 @@ fn take_requests<T: crate::embedding::Host>(
     let state = host.offscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
     let queue = state.background.as_mut().unwrap();
+    queue.coalesce_expired_groups(finish);
     let mut ready: Vec<_> = queue.pending.iter().enumerate().filter(|(_, p)| dispatchable(queue, finish)(p)).map(|(at, _)| at).collect();
     if queue.manual.is_some() { ready.sort_by_key(|at| std::cmp::Reverse(queue.pending[*at].heat)); }
     if queue.node_demand && ready.len() > limit {
@@ -863,6 +963,13 @@ fn take_requests<T: crate::embedding::Host>(
             let script = &state.lazy_scripts[at];
             script.share_history && script.dynamic_key.is_none()
         }));
+        let groups = if queue.node_demand && worker_cache && module && pending.origin == Origin::Demand {
+            if queue.groups.len() < GROUP_NAMESPACES {
+                Some(queue.groups.entry(pending.base).or_default().clone())
+            } else {
+                queue.groups.get(&pending.base).cloned()
+            }
+        } else { None };
         let index = queue_caches.get(&pending.base).and_then(Option::as_ref);
         // Match the indexed group after expanding aliases. Never change the
         // feedback policy of linked modules, visits or speculative HTTP work.
@@ -886,6 +993,7 @@ fn take_requests<T: crate::embedding::Host>(
             batches: pending.batches.clone(),
             cache: index.map(|index| index.identity.clone()),
             worker_cache,
+            groups,
             cached: (pending.cached || worker_cache) && !pending.cache_rejected,
             request: crate::lazy::LazyRequest {
                 compiled_construct_targets: call_feedback.values().flatten().filter(|s| s.construct && crate::call_feedback::constructs()).map(|s| s.target).filter(installed).collect(),
@@ -1049,6 +1157,7 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
     for ticket in tickets {cancel_tier_up(store,ticket);}
     if let Some(queue)=store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().and_then(|s|s.background.as_mut()) {
         queue.caches.retain(|base,_|!dead.contains(base));
+        queue.groups.retain(|base,_|!dead.contains(base));
     }
 }
 
@@ -1432,6 +1541,90 @@ mod tests {
             let request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
             assert!(!request.worker_cache && request.cache.is_none());
         }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_module_cache_regroups_only_hot_siblings_across_launches() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() || Window::get().functions < 2
+            || Window::get().bytes < 128 { return; }
+        let directory = cache_directory("node-groups");
+        const SOURCES: &[(&str, &str)] = &[("groups.mjs", "
+            export function seed(n) { return n + 1; }
+            export function left(n) { return n + 2; }
+            export function right(n) { return n + 3; }
+            export function other(n) { return n + 4; }
+            globalThis.seed = seed; globalThis.left = left;
+            globalThis.right = right; globalThis.other = other;
+        ")];
+        let compile = |store: &mut wasmtime::Store<crate::host::Host>, mut request: TierUpRequest| {
+            assert!(request.groups.is_some() && request.cache.is_none());
+            let engine = store.engine().clone();
+            let result = crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                request.prepare_worker_cache(&engine);
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                result
+            }).unwrap();
+            let cached = result.cached;
+            assert!(install_tier_up(store, result).unwrap());
+            cached
+        };
+        for warm in [false, true] {
+            let mut store = super::http::tests::modules(64, SOURCES, true);
+            crate::dynamic::configure_node_tiering(&mut store);
+            // Retain the fixture's dispatch barrier, without speculative HTTP expansion.
+            store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+            turn(&mut store, "seed(1); seed(2);");
+            let req = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            assert_eq!(compile(&mut store, req), warm);
+            if warm {
+                // Reverse the order and interleave a function outside the prior group.
+                turn(&mut store, "right(1); right(2); other(1); other(2);");
+                let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+                assert_eq!(queue.pending.len(), 2);
+                assert_eq!(queue.pending[0].batches.len(), 1);
+                assert_eq!(queue.pending[0].group.unwrap().count, 2);
+                assert!(!Window::get().ready(&queue.pending[0], queue));
+                turn(&mut store, "left(1); left(2);");
+            } else {
+                turn(&mut store, "left(1); left(2); right(1); right(2);");
+            }
+            let mut requests = take_tier_up_requests(&mut store).unwrap();
+            assert_eq!(requests.len(), if warm { 2 } else { 1 });
+            let pair = requests.remove(0);
+            assert_eq!(pair.batches.len(), 2);
+            assert_eq!(compile(&mut store, pair), warm);
+            for req in requests { assert!(!compile(&mut store, req)); }
+            turn(&mut store, "print(seed(1) * 1000 + left(1) * 100 + right(1) * 10 + other(1));");
+            assert_eq!(store.data().stdout, b"2345\n");
+        }
+        // This time the partner never gets hot. Retain the fixture's worker
+        // barrier so we can inspect ordinary, non-forced dispatch precisely.
+        let mut store = super::http::tests::modules(64, SOURCES, true);
+        crate::dynamic::configure_node_tiering(&mut store);
+        turn(&mut store, "seed(1); seed(2);");
+        let seed = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+        assert!(compile(&mut store, seed));
+        turn(&mut store, "other(1); other(2); right(1); right(2);");
+        for _ in 0..2 { poll_node_tier_up(&mut store).unwrap(); }
+        let queue = store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap();
+        assert_eq!(queue.pending.len(), 2);
+        assert!(Window::get().ready(&queue.pending[0], queue));
+        assert!(!Window::get().ready(&queue.pending[1], queue));
+        let opened = queue.pending[1].opened_turn;
+        queue.node_turns = opened.wrapping_add(768);
+        assert!(Window::get().ready(&queue.pending[1], queue));
+        queue.node_turns = opened;
+        for _ in 2..128 { poll_node_tier_up(&mut store).unwrap(); }
+        let requests = take_requests(&mut store, 64, false).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].batches.len(), 2, "expired group rejoins ordinary work");
+        assert_eq!(requests[0].functions(), 2, "no cold partner admitted");
         let _ = std::fs::remove_dir_all(directory);
     }
 

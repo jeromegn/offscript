@@ -44,6 +44,21 @@ pub(crate) struct FileStore {
     access: Access,
 }
 
+/// Publish related files individually, but scan and sort the directory only
+/// once. Dropping the batch also enforces the bounds after a partial write.
+pub(crate) struct WriteBatch<'a> {
+    store: &'a FileStore,
+    changed: bool,
+}
+
+impl Drop for WriteBatch<'_> {
+    fn drop(&mut self) {
+        if self.changed && self.store.access == Access::Private {
+            self.store.evict();
+        }
+    }
+}
+
 impl FileStore {
     /// The Test262 runner's private cache directory when it provides one,
     /// otherwise a private directory under the user's cache directory.
@@ -193,7 +208,21 @@ impl FileStore {
         let _ = rustix::fs::unlinkat(&self.directory, name, AtFlags::empty());
     }
 
+    pub(crate) fn batch(&self) -> WriteBatch<'_> {
+        WriteBatch { store: self, changed: false }
+    }
+
     pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.batch().write(name, bytes)
+    }
+
+    pub(crate) fn write_with(&self, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+        self.batch().write_with(name, write)
+    }
+}
+
+impl WriteBatch<'_> {
+    pub(crate) fn write(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         self.write_with(name, |file| {
             // On Linux a large contiguous write can populate large file
             // folios. A subsequent mmap then faults in substantially more
@@ -211,9 +240,10 @@ impl FileStore {
     }
 
     /// Publish only after the complete record is written successfully.
-    pub(crate) fn write_with(&self, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
-        ensure!(self.access != Access::ReadOnly, "precompiled directory is read-only");
+    fn write_with(&mut self, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+        ensure!(self.store.access != Access::ReadOnly, "precompiled directory is read-only");
         ensure!(stored(name), "invalid stored name");
+        let directory = &self.store.directory;
         // The final key can already approach NAME_MAX (source and TypeScript
         // hint digests plus build/configuration tags). Do not append the PID
         // to that whole name: an otherwise valid entry would silently fail to
@@ -222,7 +252,7 @@ impl FileStore {
         use sha2::Digest;
         let temporary = format!(".{:x}.{}.tmp", sha2::Sha256::digest(name.as_bytes()), std::process::id());
         let fd = openat(
-            &self.directory,
+            directory,
             &temporary,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::RUSR | Mode::WUSR,
@@ -232,17 +262,19 @@ impl FileStore {
         let written = write(&mut file);
         drop(file);
         let renamed = written.and_then(|()| {
-            rustix::fs::renameat(&self.directory, &temporary, &self.directory, name)
+            rustix::fs::renameat(directory, &temporary, directory, name)
                 .map_err(anyhow::Error::from)
         });
         if renamed.is_err() {
-            let _ = rustix::fs::unlinkat(&self.directory, &temporary, AtFlags::empty());
+            let _ = rustix::fs::unlinkat(directory, &temporary, AtFlags::empty());
         }
         renamed?;
-        if self.access == Access::Private { self.evict(); }
+        self.changed = true;
         Ok(())
     }
+}
 
+impl FileStore {
     /// Removes the stored files whose names contain `owner` (one executable
     /// path) but not `current` (its running build): older builds of the same
     /// executable never load again, so they need not wait for the global
@@ -375,6 +407,26 @@ impl Drop for MappedFile {
 #[cfg(test)]
 mod tests {
     use super::FileStore;
+
+    #[test]
+    fn batch_enforces_bounds_even_after_a_partial_failure() {
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("runtime-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileStore::in_root(&root).unwrap();
+        let count = || std::fs::read_dir(root.join("runtimes")).unwrap().count();
+        {
+            let mut batch = store.batch();
+            for i in 0..=super::STORED_FILES {
+                batch.write(&format!("runtime-{i}"), b"ok").unwrap();
+            }
+            assert_eq!(count(), super::STORED_FILES + 1);
+            assert!(batch.write("invalid-name", b"ignored").is_err());
+        }
+        assert_eq!(count(), super::STORED_FILES);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn maximum_length_keys_publish_and_replace_atomically() {

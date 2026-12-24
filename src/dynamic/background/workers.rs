@@ -237,6 +237,28 @@ pub(crate) fn enable_from_env<T: crate::embedding::Host>(
 }
 
 impl Workers {
+    /// Use only the existing pool. The per-queue budget includes retired
+    /// namespaces, and abandoned lookups pin neither the program nor a Store.
+    pub(super) fn prefetch_groups(
+        &self, variant: crate::units::Variant, options: crate::JavascriptOptions,
+        program: &Arc<crate::lazy::Program>, base: u32,
+    ) -> Option<super::ModuleGroups> {
+        let pool = self.pool.as_ref()?;
+        let groups = super::ModuleGroups::default();
+        let slot = Arc::downgrade(&groups);
+        let program = Arc::downgrade(program);
+        let engine = self.engine.clone();
+        pool.compiler.spawn(move || {
+            let (Some(slot), Some(program)) = (slot.upgrade(), program.upgrade()) else { return };
+            slot.get_or_init(|| {
+                crate::units::tier_up_cache::Identity::new(&engine, variant, options, &program, base)
+                    .map(|cache| cache.demand_groups(program.batches()))
+                    .unwrap_or_default()
+            });
+        });
+        Some(groups)
+    }
+
     #[cfg(test)]
     pub(super) fn started(&self) -> bool { self.pool.is_some() }
 
@@ -466,7 +488,8 @@ pub fn poll_tier_up<T: crate::embedding::Host>(
 /// Node listeners own no HTTP speculation state. Pick up completed demand
 /// compiles at request boundaries, including when a function stops crossing
 /// the guest heat threshold. Leave incomplete batches open for one more
-/// request so neighboring sites can join them. Never wait or open a pool
+/// request so neighboring sites can join them. Previously grouped siblings
+/// may use a longer, bounded window. Never wait or open a pool
 /// merely because a request finished.
 #[cfg(feature = "http")]
 pub(crate) fn poll_node_tier_up<T: crate::embedding::Host>(
@@ -481,11 +504,13 @@ pub(crate) fn poll_node_tier_up<T: crate::embedding::Host>(
     let pool = workers.pool.as_ref();
     let ready = pool.is_some_and(|p| p.ready.load(Ordering::Acquire));
     queue.node_idle_turns = queue.node_idle_turns.saturating_add(1);
+    queue.node_turns = queue.node_turns.wrapping_add(1);
     let flush = queue.node_idle_turns >= 2
         && (ready || pool.is_none_or(|p| p.outstanding < workers.threads))
-        && queue.pending.iter().any(|p| !p.dispatched);
-    if !ready && !flush { return Ok(0); }
-    poll(store, if flush { Poll::Http } else { Poll::Entry })
+        && queue.pending.iter().any(super::dispatchable(queue, false));
+    if ready { return poll(store, Poll::Entry); }
+    if flush { dispatch(store)?; }
+    Ok(0)
 }
 
 #[cfg(feature = "http")]

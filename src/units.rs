@@ -5996,6 +5996,7 @@ use crate::runtime_cache::FileStore;
 pub(crate) struct FileStore;
 #[cfg(not(unix))]
 impl FileStore {
+    pub(crate) fn batch(&self) -> &Self { self }
     pub(crate) fn open() -> Option<Self> {
         None
     }

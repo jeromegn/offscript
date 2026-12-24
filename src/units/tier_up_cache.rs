@@ -21,6 +21,8 @@
 //! `RECORD_LIMIT` bytes. Manual checkpoints optionally retain native modules
 //! and records in a bounded TierUpHistory shared by the host's Stores.
 mod history;
+mod groups;
+pub(crate) use groups::{DemandGroup, DemandGroups};
 pub use history::TierUpHistory;
 use std::sync::Arc;
 use super::{FileStore, Variant};
@@ -271,7 +273,7 @@ impl Identity {
     }
 
     /// Store a freshly compiled batch, then list it in the program's index.
-    pub(crate) fn store(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module) {
+    pub(crate) fn store(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module, remember_group: bool) {
         if let Some(history) = &self.history { history.insert(&self.stem, self.source, entry, full, param_digest, unit, module); }
         let Some(files) = &self.files else { return };
         let Ok(native) = module.serialize() else { return };
@@ -282,11 +284,17 @@ impl Identity {
         if record.len() as u64 > RECORD_LIMIT { return; }
         // The record names immutable native content: concurrent writers
         // cannot pair one compile's code with another's link metadata.
-        if files.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
-        if files.write(&self.record_name(&entry.ids, full, param_digest), &record).is_err() { return; }
-        // The module worker knows the exact batch. Publishing a replay
-        // index would serialize writers and invite selection by heat alone.
-        if self.module_feedback.is_some() { return; }
+        let mut writes = files.batch();
+        if writes.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
+        if writes.write(&self.record_name(&entry.ids, full, param_digest), &record).is_err() { return; }
+        // A Node module can remember which hot batches shared this compile.
+        // Never add a module to the ordinary script replay index.
+        if self.module_feedback.is_some() {
+            if remember_group {
+                self.remember_group(files, &entry.batches, |name, bytes| { let _ = writes.write(name, bytes); });
+            }
+            return;
+        }
         // Independent workers in this process must publish both index entries.
         // Writers in different processes can still race, costing a later miss.
         static INDEX_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -295,7 +303,7 @@ impl Identity {
         index.retain(|stored| stored.ids != entry.ids || stored.param_digest != entry.param_digest);
         index.push(entry.clone());
         if index.len() > INDEX_ENTRIES { index.drain(..index.len() - INDEX_ENTRIES); }
-        let _ = files.write(&self.index_name(), &encode_index(&index));
+        let _ = writes.write(&self.index_name(), &encode_index(&index));
     }
 }
 
@@ -414,7 +422,7 @@ mod tests {
         let d_disk = [42u8; 32];
         let d_stale = [99u8; 32];
         let stored_entry = Entry { param_tags: Box::default(), heat: 10, ids: vec![0], batches: vec![0], param_digest: d_disk };
-        writer.store(&stored_entry, true, d_disk, &unit, &module);
+        writer.store(&stored_entry, true, d_disk, &unit, &module, false);
         let fresh_history = TierUpHistory::default();
         let reader = Identity::identity(Some(FileStore::for_test(&dir).unwrap()), Some(fresh_history.clone()), "-test", engine, Variant::Script,
             options, &compiled.program, None, None).unwrap();
