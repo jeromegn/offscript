@@ -7,7 +7,7 @@ pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cach
 mod http;
 mod workers;
 #[cfg(feature = "http")]
-pub(crate) use workers::{http_install_failed, promote_http_program};
+pub(crate) use workers::{http_install_failed, poll_node_tier_up, promote_http_program};
 #[cfg(feature = "http")]
 pub(crate) use http::prepare_http_program;
 pub use workers::{enable_background_tier_up_workers, poll_tier_up, finish_tier_up, settle_tier_up_compiles};
@@ -57,6 +57,20 @@ struct Pending {
     /// Demand ESM probes only after coalescing. Never probe a rejected batch
     /// again before compiling it against this Store's canonical names.
     cache_rejected: bool,
+}
+
+// Large individual functions in bundled server modules can cost hundreds
+// of milliseconds to optimize. Require sustained traffic before paying it.
+// The existing guest counter keeps its accumulated heat and crosses once
+// more at this absolute floor. Never repeatedly multiply a threshold.
+fn node_heat_floor(bytes: usize) -> u32 {
+    if bytes < 12 << 10 { 0 } else { (bytes / 2).min(16 << 10) as u32 }
+}
+
+// Account for fixed per-batch overhead too. Favor groups of frequently
+// called small siblings over large cold functions when all workers are busy.
+fn node_priority(heat: u64, bytes: usize) -> u64 {
+    heat.saturating_mul(1024) / 1024u64.saturating_add(bytes as u64)
 }
 
 /// One namespace's tier-up cache: its identity and the batches it lists.
@@ -137,6 +151,10 @@ pub(super) struct Queue {
     crossings: u64,
     /// Managed workers compile at the next safe point while the guest waits.
     deterministic: bool,
+    /// Only linked Node listeners have a request boundary at which to
+    /// drain sparse demand batches without blocking the guest.
+    node_demand: bool,
+    node_idle_turns: u8,
     acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
     #[cfg(feature = "http")]
@@ -157,6 +175,10 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn enable_node_demand(&mut self) {
+        self.node_demand = !self.deterministic && self.manual.is_none() && self.workers.is_some();
+    }
+
     pub(super) fn history(&self) -> Option<&TierUpHistory> {
         self.manual.as_ref().map(|manual| &manual.history)
     }
@@ -409,6 +431,8 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         serial: 0,
         crossings: 0,
         deterministic: false,
+        node_demand: false,
+        node_idle_turns: 0,
         caches: Default::default(),
         stable_names: None,
         acknowledge,
@@ -473,9 +497,21 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     let heat = tier_stats().then(|| read_u32(memory.data(&*caller), record as usize + 8)).transpose()?;
     // A hot crossing while an HTTP compile is in flight must not open the
     // namespace's disk index on the request thread just to find a duplicate.
-    let duplicate = caller.data().offscript().dynamic.as_ref().unwrap()
-        .background.as_ref().unwrap().pending.iter()
+    let queue = caller.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+    let duplicate = queue.pending.iter()
         .position(|pending| pending.base == base && pending.batches.contains(&batch));
+    let bytes: usize = if duplicate.is_some() { 0 } else {
+        program.batch(batch as usize).map_or(0, |ids| ids.iter()
+            .filter_map(|id| program.function_span(id as usize)).map(|(start, end)| (end - start) as usize).sum())
+    };
+    let floor = node_heat_floor(bytes);
+    if threshold < floor && queue.node_demand
+        && program.scripts.first().is_some_and(|s| s.module)
+    {
+        let acknowledge = queue.acknowledge;
+        memory.write(&mut *caller, record as usize + 12, &floor.to_le_bytes())?;
+        return Ok(Some(acknowledge));
+    }
     let replay = if duplicate.is_none() {
         cached_batch(caller, memory, directory, base, program, batch)?
     } else {
@@ -492,8 +528,6 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     let acknowledge = queue.acknowledge;
     queue.crossings += 1;
     let window = Window::get();
-    let bytes: usize = program.batch(batch as usize).map_or(0, |ids| ids.iter()
-        .filter_map(|id| program.function_span(id as usize)).map(|(start, end)| (end - start) as usize).sum());
     // Coalesce queued requests from one namespace, bounded by the batch limit.
     let total: usize = queue
         .pending
@@ -525,6 +559,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             cache_rejected: false,
         });
     } else if total < queue.limit {
+        queue.node_idle_turns = 0;
         if let Some(pending) = queue
             .pending
             .iter_mut()
@@ -709,6 +744,12 @@ fn take_requests<T: crate::embedding::Host>(
     let queue = state.background.as_mut().unwrap();
     let mut ready: Vec<_> = queue.pending.iter().enumerate().filter(|(_, p)| dispatchable(queue, finish)(p)).map(|(at, _)| at).collect();
     if queue.manual.is_some() { ready.sort_by_key(|at| std::cmp::Reverse(queue.pending[*at].heat)); }
+    if queue.node_demand && ready.len() > limit {
+        ready.sort_unstable_by_key(|&at| {
+            let p = &queue.pending[at];
+            (std::cmp::Reverse(node_priority(p.heat, p.bytes)), p.ticket.serial)
+        });
+    }
     #[cfg(feature = "http")]
     if queue.http_promotions.is_some() {
         let added = http::expand_demand(queue, &state.lazy_scripts, data, directory, &ready[..ready.len().min(limit)], cache_modules)?;
@@ -1187,6 +1228,46 @@ mod tests {
         let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
         assert_eq!(result.unwrap(), 0);
         (store, runtime)
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_demand_waits_for_sustained_heat_and_drains_sparse_turns() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        let (mut store, runtime) = setup_base(Default::default());
+        let host = store.data_mut();
+        host.module_cache = Some(false);
+        host.module_lazy = Some(Arc::new(crate::lazy::LazyOptions {
+            tier_threshold: Some(2), batch_bytes: 1, ..Default::default()
+        }));
+        // Keep the test cheap while exercising a large source span.
+        let source = format!("export function large(n) {{ /*{}*/ return n + 1; }}
+            globalThis.nodeLarge = large;", "x".repeat(14 << 10));
+        host.module_loader = Some(Box::new(move |_, _, key, _| ModuleAnswer::Ready {
+            key: key.into(), url: key.into(), source: source.clone(),
+        }));
+        enable_background_tier_up_workers(&mut store, 8, 1, false, crate::units::script_module).unwrap();
+        crate::dynamic::configure_node_tiering(&mut store);
+        assert_eq!(embedding::import_module(&mut store, runtime, "large.mjs").unwrap(), ModuleEntry::Evaluated);
+        turn(&mut store, "print(nodeLarge(3)); print(nodeLarge(7));");
+        assert_eq!(finish_tier_up(&mut store).unwrap(), 0, "two calls should leave a large body interpreted");
+
+        // Sparse, small batches should still install without a third call.
+        turn(&mut store, "bgPendingOnly(1); bgPendingOnly(2);");
+        poll_node_tier_up(&mut store).unwrap();
+        let queue = store.data().embedded.dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert!(!queue.workers.as_ref().unwrap().started());
+        poll_node_tier_up(&mut store).unwrap();
+        let queue = store.data().embedded.dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert!(queue.workers.as_ref().unwrap().started());
+        assert_eq!(finish_tier_up(&mut store).unwrap(), 1);
+
+        store.data_mut().embedded.enable_lazy_profiling(true);
+        turn(&mut store, "for (var i=0; i<10000; i++) nodeLarge(i);");
+        finish_tier_up(&mut store).unwrap();
+        assert_eq!(take_tier_up_totals(&mut store).installations, 1, "the raised threshold must stay reachable");
+        turn(&mut store, "print(nodeLarge(41));");
+        assert_eq!(store.data().stdout, b"4\n8\n42\n");
     }
 
     #[cfg(feature = "http")]

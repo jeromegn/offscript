@@ -221,7 +221,7 @@ pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
 #[doc(hidden)]
 pub use deno::{DenoBenchmark, benchmark_deno};
 #[doc(hidden)]
-pub use host::run_cli_program;
+pub use host::{CliRunPolicy, run_cli_program};
 pub use host::{
     Execution, GC_HEAP_GROWTH_TARGET_PERCENT, GUEST_THREAD_STACK_BYTES, GcHeapPolicy, MARK_COMPACT_TARGET_UTILIZATION_PERCENT,
     MAX_CALL_DEPTH_EXPORT,

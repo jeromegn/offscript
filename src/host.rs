@@ -456,15 +456,7 @@ pub fn run_cli_program(
     options: RunOptions,
     node_compat: Option<bool>,
 ) -> anyhow::Result<String> {
-    (|| -> Result<String> {
-        let engine = run_engine(&options)?;
-        let module = crate::units::cached_module_for(&engine, wasm, sources)
-            .map_err(|error| wasmtime::format_err!("{error:#}"))
-            .context("Wasmtime validation/compilation")?;
-        crate::load_timings::mark("program native");
-        run_module(&engine, &module, options, node_compat)
-    })()
-    .map_err(|e| anyhow::anyhow!("{e:#}"))
+    CliRunPolicy::new(node_compat, None).run(wasm, sources, options)
 }
 
 /// Runs the unit compiled from `sources` (a script, or a page's scripts in
@@ -475,15 +467,57 @@ pub fn run_cached_program(
     js: crate::JavascriptOptions,
     options: RunOptions,
 ) -> anyhow::Result<Option<String>> {
-    (|| -> Result<Option<String>> {
-        let engine = run_engine(&options)?;
-        let Some(module) = crate::units::cached_program_module(&engine, sources, js) else {
-            return Ok(None);
-        };
+    CliRunPolicy::new(Some(js.node_compat), None).run_cached(sources, js, options)
+}
+
+/// Launch-time choices are independent of the entry's native cache key.
+/// A hit must grant exactly the same I/O and use the same module policy as
+/// a fresh compile. Embedders retain the original eager module default.
+#[doc(hidden)]
+pub struct CliRunPolicy {
+    node_compat: Option<bool>,
+    module_lazy: Option<std::sync::Arc<crate::lazy::LazyOptions>>,
+}
+
+impl CliRunPolicy {
+    pub fn new(node_compat: Option<bool>, modules: Option<crate::lazy::LazyOptions>) -> Self {
+        let module_lazy = modules.filter(|_| crate::dynamic::tiered_modules()).map(std::sync::Arc::new);
+        Self { node_compat, module_lazy }
+    }
+
+    pub fn run(
+        &self, wasm: &[u8], sources: Option<(&[&str], crate::JavascriptOptions)>, options: RunOptions,
+    ) -> anyhow::Result<String> {
+        (|| -> Result<String> {
+            let engine = run_engine(&options)?;
+            let module = crate::units::cached_module_for(&engine, wasm, sources)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))
+                .context("Wasmtime validation/compilation")?;
+            self.execute(&engine, &module, options)
+        })().map_err(|e| anyhow::anyhow!("{e:#}"))
+    }
+
+    pub fn run_cached(
+        &self, sources: &[&str], js: crate::JavascriptOptions, options: RunOptions,
+    ) -> anyhow::Result<Option<String>> {
+        (|| -> Result<Option<String>> {
+            let engine = run_engine(&options)?;
+            let Some(module) = crate::units::cached_program_module(&engine, sources, js) else {
+                return Ok(None);
+            };
+            self.execute(&engine, &module, options).map(Some)
+        })().map_err(|e| anyhow::anyhow!("{e:#}"))
+    }
+
+    fn execute(&self, engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
         crate::load_timings::mark("program native");
-        run_module(&engine, &module, options, Some(js.node_compat)).map(Some)
-    })()
-    .map_err(|e| anyhow::anyhow!("{e:#}"))
+        // Start the worker before the loader runs. Its first module has
+        // not yet registered any tiered functions in the dynamic state.
+        let tiered = self.module_lazy.as_ref()
+            .is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0));
+        run_module_preloaded(engine, module, options, None, None, tiered, None, None,
+            self.module_lazy.clone(), self.node_compat)
+    }
 }
 
 /// Runs `source` compiled lazily (docs/lazy-compilation.md): its unit's
@@ -824,16 +858,7 @@ fn run_module_with_script(
 
 /// Run a linked ES-module loader entry under the requested function policy.
 pub fn run_module_graph(wasm: &[u8], options: RunOptions, lazy: crate::lazy::LazyOptions) -> anyhow::Result<String> {
-    (|| -> Result<String> {
-        let engine = run_engine(&options)?;
-        let module = crate::units::cached_module_for(&engine, wasm, None)
-            .map_err(|error| wasmtime::format_err!("{error:#}"))
-            .context("Wasmtime validation/compilation")?;
-        crate::load_timings::mark("program native");
-        let module_lazy = crate::dynamic::tiered_modules().then(|| std::sync::Arc::new(lazy));
-        let tiered = module_lazy.as_ref().is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0));
-        run_module_preloaded(&engine, &module, options, None, None, tiered, None, None, module_lazy, None)
-    })().map_err(|e| anyhow::anyhow!("{e:#}"))
+    CliRunPolicy::new(None, Some(lazy)).run(wasm, None, options)
 }
 
 // Standalone scripts and HTTP workers use the same page shell. Only retry
@@ -956,7 +981,7 @@ fn run_module_preloaded(
             Some(runtime) => Some(runtime),
             None => match crate::units::runtime_id(&module) {
                 Some(id) => {
-                    let (runtime, options) = crate::units::script_runtime_module_with_options(&engine, &id)
+                    let (runtime, options) = crate::units::script_runtime_module_with_hint(&engine, &id, node_compat == Some(true))
                         .map_err(|error| wasmtime::format_err!("{error:#}"))?;
                     runtime_options = options;
                     Some(runtime)
@@ -1055,6 +1080,9 @@ fn run_module_preloaded(
                 && store.data().embedded.dynamic.is_some()
                 && std::env::var("OFFSCRIPT_TIER_ASYNC").as_deref() != Ok("0") {
                 crate::dynamic::enable_from_env(&mut store, reclaim).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+                if tiered && module_lazy.is_some() && node_compat == Some(true) {
+                    crate::dynamic::configure_node_tiering(&mut store);
+                }
             }
             if let Some(budget) = options.microtask_budget {
                 set_microtask_budget(&mut store, &runtime, budget)?;

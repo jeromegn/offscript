@@ -2148,6 +2148,80 @@ fn run_starts_eligible_javascript_in_tier_zero_and_keeps_checked_imports() {
 }
 
 #[test]
+fn node_source_tiers_loaded_modules_on_cold_and_cached_entries() {
+    let dir = Directory::new();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env_remove("OFFSCRIPT_TEST262_CACHE_DIR")
+            .env_remove("OFFSCRIPT_TIERED_MODULES")
+            .env_remove("OFFSCRIPT_TIER_THRESHOLD")
+            .env_remove("OFFSCRIPT_LAZY")
+            .env("OFFSCRIPT_PRECOMPILED_DIR", dir.0.join("absent-distribution"))
+            .env("OFFSCRIPT_MODULE_CACHE", "1")
+            .env("OFFSCRIPT_MODULE_CACHE_TRACE", "1")
+            .args(["run", "--node"]).args(args).args(["--", "dir/answer"])
+            .output().unwrap()
+    };
+    // This classic entry can hit the native-by-source cache. The module
+    // policy still comes from the current command, including explicit links.
+    fs::write(dir.0.join("app.js"), r#"
+        const path = process.getBuiltinModule('node:path');
+        console.log(path.basename(process.argv[2]));
+    "#).unwrap();
+    let manifests = || fs::read_dir(dir.0.join("cache/runtimes")).unwrap()
+        .flatten().filter(|f| f.path().extension().is_some_and(|ext| ext == "manifest"))
+        .count();
+    for (args, expected) in [
+        (&["app.js"][..], "lazy compiled node:path"),
+        (&["app.js"][..], "lazy cached node:path"),
+        (&["--link", "runtime", "app.js"][..], "eager compiled node:path"),
+        (&["app.js"][..], "lazy cached node:path"),
+    ] {
+        let output = run(args);
+        let trace = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), "answer\n");
+        assert!(trace.contains(expected), "{args:?}: {trace}");
+        // A source hit must not build a second, non-Node runtime to
+        // discover the runtime configuration of the cached entry.
+        assert_eq!(manifests(), 1, "{args:?}: {trace}");
+    }
+
+    // Checked graphs keep diagnostics and use the same lazy module policy.
+    fs::write(dir.0.join("app.ts"), r#"
+        import { basename } from 'node:path';
+        const name: string = basename(process.argv[2] ?? "");
+        console.log(name);
+    "#).unwrap();
+    let output = run(&["app.ts"]);
+    let trace = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(success(output), "answer\n");
+    assert!(trace.contains("lazy cached node:path"), "{trace}");
+    let whole = run(&["--link", "whole", "app.ts"]);
+    assert!(!String::from_utf8_lossy(&whole.stderr).contains("offscript-module-cache:"));
+    assert_eq!(success(whole), "answer\n");
+    fs::write(dir.0.join("app.ts"), "const name: number = process.argv[2];").unwrap();
+    assert!(failure(run(&["app.ts"])).contains("not assignable"));
+
+    // An ES module in a .js file, like a standalone framework server,
+    // can synchronously require a package and share its exports.
+    fs::write(dir.0.join("server.js"), r#"
+        import mod from 'node:module';
+        const require = mod.createRequire(import.meta.url);
+        const first = require('./dep.cjs');
+        console.log(first.name, first === require('./dep.cjs'));
+    "#).unwrap();
+    fs::write(dir.0.join("dep.cjs"), "exports.name = require('node:path').basename(process.argv[2]);").unwrap();
+    for how in ["compiled", "cached"] {
+        let output = run(&["server.js"]);
+        let trace = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), "answer true\n");
+        assert!(trace.lines().any(|line| line.contains(&format!("lazy {how} ")) && line.ends_with("dep.cjs")), "{trace}");
+    }
+}
+
+#[test]
 fn script_shorthand_and_eval_use_the_script_runtime() {
     let dir = Directory::new();
     fs::write(dir.0.join("app.js"), "console.log(42);").unwrap();

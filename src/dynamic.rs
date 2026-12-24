@@ -26,6 +26,17 @@ pub(crate) const SOURCE: &str = include_str!("dynamic.js");
 /// Module records and their algorithms (docs/modules.md).
 pub(crate) const MODULES_SOURCE: &str = include_str!("modules.js");
 
+/// Select the CLI's scheduling policy only for linked Node module graphs.
+/// Embedders, standalone artifacts, and ordinary script workers keep their
+/// own policies, even when they also expose Node built-ins.
+pub(crate) fn configure_node_tiering<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
+    if let Some(queue) = store.data_mut().offscript_mut().dynamic.as_mut()
+        .and_then(|state| state.background.as_mut())
+    {
+        queue.enable_node_demand();
+    }
+}
+
 /// Every `//#section` of `MODULES_SOURCE`, which the runtime unit carries.
 pub(crate) const MODULE_SECTIONS: [&str; 4] = ["meta", "namespace", "async", "import"];
 

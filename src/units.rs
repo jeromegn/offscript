@@ -7418,21 +7418,31 @@ pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasm
 pub fn script_runtime_module_with_options(
     engine: &wasmtime::Engine, id: &str,
 ) -> Result<(wasmtime::Module, crate::JavascriptOptions)> {
+    script_runtime_module_with_hint(engine, id, false)
+}
+
+/// A cached entry can skip the compiler entirely, so BUILT may be empty.
+/// Probing an absent configuration can build its whole runtime just to
+/// reject the id. Try the requested configuration first, retaining id
+/// validation and the normal fallbacks for precompiled inputs.
+pub(crate) fn script_runtime_module_with_hint(
+    engine: &wasmtime::Engine, id: &str, prefer_node: bool,
+) -> Result<(wasmtime::Module, crate::JavascriptOptions)> {
     let default = crate::JavascriptOptions::default();
-    let mut candidates = Vec::with_capacity(4);
-    candidates.extend(built_runtime_options(Variant::Script, id));
-    for options in [
-        default,
-        crate::JavascriptOptions { node_compat: true, host_fetch: cfg!(feature = "http"), ..default },
-        crate::JavascriptOptions { node_compat: true, ..default },
-        crate::JavascriptOptions { host_fetch: true, ..default },
-    ] {
-        if !candidates.iter().any(|known| option_bits(*known) == option_bits(options)) {
-            candidates.push(options);
-        }
-    }
+    let node = crate::JavascriptOptions { node_compat: true, host_fetch: cfg!(feature = "http"), ..default };
+    let candidates = [
+        built_runtime_options(Variant::Script, id),
+        Some(if prefer_node { node } else { default }),
+        Some(if prefer_node { default } else { node }),
+        Some(crate::JavascriptOptions { node_compat: true, ..default }),
+        Some(crate::JavascriptOptions { host_fetch: true, ..default }),
+    ];
     let mut first = None;
-    for options in candidates {
+    for (index, &candidate) in candidates.iter().enumerate() {
+        let Some(options) = candidate else { continue };
+        if candidates[..index].iter().flatten().any(|&known| option_bits(known) == option_bits(options)) {
+            continue;
+        }
         match script_runtime_module_for(engine, id, options) {
             Ok(module) => return Ok((module, options)),
             Err(error) => { first.get_or_insert(error); }

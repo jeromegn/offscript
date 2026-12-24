@@ -463,6 +463,31 @@ pub fn poll_tier_up<T: crate::embedding::Host>(
     poll(store, Poll::Entry)
 }
 
+/// Node listeners own no HTTP speculation state. Pick up completed demand
+/// compiles at request boundaries, including when a function stops crossing
+/// the guest heat threshold. Leave incomplete batches open for one more
+/// request so neighboring sites can join them. Never wait or open a pool
+/// merely because a request finished.
+#[cfg(feature = "http")]
+pub(crate) fn poll_node_tier_up<T: crate::embedding::Host>(
+    store: &mut wasmtime::Store<T>,
+) -> Result<usize> {
+    let Some(queue) = store.data_mut().offscript_mut().dynamic.as_mut()
+        .and_then(|state| state.background.as_mut()) else { return Ok(0) };
+    if !queue.node_demand { return Ok(0); }
+    let Some(workers) = &queue.workers else { return Ok(0) };
+    ensure!(!workers.install_failed, "tier-up installation failed on this worker");
+    if queue.pending.is_empty() { return Ok(0); }
+    let pool = workers.pool.as_ref();
+    let ready = pool.is_some_and(|p| p.ready.load(Ordering::Acquire));
+    queue.node_idle_turns = queue.node_idle_turns.saturating_add(1);
+    let flush = queue.node_idle_turns >= 2
+        && (ready || pool.is_none_or(|p| p.outstanding < workers.threads))
+        && queue.pending.iter().any(|p| !p.dispatched);
+    if !ready && !flush { return Ok(0); }
+    poll(store, if flush { Poll::Http } else { Poll::Entry })
+}
+
 #[cfg(feature = "http")]
 pub(crate) fn http_install_failed<T: crate::embedding::Host>(store: &wasmtime::Store<T>) -> bool {
     store.data().offscript().dynamic.as_ref()

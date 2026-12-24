@@ -344,6 +344,9 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
                     != 0
                 {
                     drain.call(&mut *store, ())?;
+                    #[cfg(not(offscript_compact))]
+                    crate::dynamic::poll_node_tier_up(&mut *store)
+                        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
                     continue;
                 }
             }
@@ -370,6 +373,11 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
                 }
                 Some(event) = rx.recv() => {
                     if event.tx.is_closed() { continue; }
+                    // Install any code completed while idle before starting
+                    // the next guest turn. Never wait for a compiler worker.
+                    #[cfg(not(offscript_compact))]
+                    crate::dynamic::poll_node_tier_up(&mut *store)
+                        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
                     loop {
                         rid = if rid >= i32::MAX as u32 { 1 } else { rid + 1 };
                         if !servers(store).pending.contains_key(&rid) { break; }

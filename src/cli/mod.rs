@@ -405,13 +405,12 @@ impl Options {
     }
     // An explicit link mode keeps the old eager path, e.g. to populate
     // the native-by-source cache. Respect developer overrides as well.
-    fn auto_tier(&self) -> Result<bool> {
-        Ok(!self.lazy && !self.link_explicit && !self.node_compat
+    fn auto_tier(&self) -> bool {
+        !self.lazy && !self.link_explicit
             && self.regexp_engine.is_none() && self.normalizer.is_none()
             && self.mode.is_none_or(|mode| mode == Mode::Js)
             && self.runtime == Runtime::Script && !self.is_wasm()
-            && self.language()? == Language::Js
-            && std::env::var_os("OFFSCRIPT_LAZY").is_none())
+            && std::env::var_os("OFFSCRIPT_LAZY").is_none()
     }
 
     fn lazy_options(&self) -> Result<offscript::lazy::LazyOptions> {
@@ -896,8 +895,11 @@ fn execute(command: &str, options: &Options) -> Result<()> {
                 }.context("native TypeScript compilation/execution (omit --mode native to check full TypeScript with TypeScript 7)")?;
                 return Ok(());
             }
-            let auto_tier = options.auto_tier()?;
-            if (auto_tier || options.lazy) && options.is_module() {
+            // Node entries keep their linked runtime, source cache and TS
+            // checker. Apply tiering to the modules loaded by that entry.
+            let auto_tier = options.auto_tier();
+            let tier_entry = auto_tier && !options.node_compat && options.language()? == Language::Js;
+            if (tier_entry || options.lazy) && options.is_module() {
                 let lazy = options.lazy_options()?;
                 let wasm = offscript::timings::time("compile", || options.wasm())?;
                 offscript::load_timings::mark("offscript");
@@ -906,13 +908,13 @@ fn execute(command: &str, options: &Options) -> Result<()> {
             }
             // Read the source once. A .js entry can still be a checked
             // ES module graph. Keep its resolver, diagnostics and live bindings.
-            let source = if !options.lazy && !auto_tier && offscript::lazy::forced() {
+            let source = if !options.lazy && !tier_entry && offscript::lazy::forced() {
                 None
             } else {
                 options.cacheable_script()?
             };
             let source = match source {
-                Some(text) if options.lazy || (auto_tier &&
+                Some(text) if options.lazy || (tier_entry &&
                     (options.eval.is_some() || !offscript::modules::has_module_syntax(&text))) => {
                     let lazy = options.lazy_options()?;
                     let release = offscript::native_allocator::release_unused_memory_for_startup;
@@ -931,8 +933,12 @@ fn execute(command: &str, options: &Options) -> Result<()> {
                 Some(Cow::Borrowed(_)) => options.eval.clone(),
                 None => None,
             };
+            let policy = offscript::CliRunPolicy::new(
+                (!options.is_wasm() || options.node_compat).then_some(options.node_compat),
+                (auto_tier && options.node_compat).then(|| options.lazy_options()).transpose()?,
+            );
             if let Some(source) = &source {
-                if offscript::run_cached_program(&[source], options.js_options(), run_options())?.is_some() {
+                if policy.run_cached(&[source], options.js_options(), run_options())?.is_some() {
                     return Ok(());
                 }
             }
@@ -940,11 +946,10 @@ fn execute(command: &str, options: &Options) -> Result<()> {
             offscript::load_timings::mark("offscript");
             let keyed = source.as_deref().filter(|_| options.plain_script.get());
             let keyed_sources = keyed.map(|source| [source]);
-            offscript::run_cli_program(
+            policy.run(
                 &wasm,
                 keyed_sources.as_ref().map(|sources| (&sources[..], options.js_options())),
                 run_options(),
-                (!options.is_wasm() || options.node_compat).then_some(options.node_compat),
             )?;
             Ok(())
         }
