@@ -43535,82 +43535,44 @@ pub fn generate_module() -> WatModule {
             }
         }
 
-        fn set_property_value_sym(target: anyref, key: Symbol, value: anyref) {
-            // TODO: this code is almost the same as set_property_value
-            if !ref_test!(fs_proxy_record(target), null) {
-                if !fs_proxy_set(target, key, value, target) { fs_assignment_rejected(); }
-                return;
-            }
-            let property: Nullable<Property> = get_own_property_sym(target, key);
-            let value_property: Property;
-            if ref_test!(property, null) {
-                let inherited: Nullable<Property> = get_property_sym(target, key);
+        // The ordinary write needs one scan of the receiver's symbol list.
+        // Walking only plain prototypes cannot invoke JS, so an own miss
+        // remains valid all the way through append. Use [[Set]] for a
+        // setter, a non-writable property or an exotic link such as a Proxy.
+        fn fs_can_add_symbol(parent: anyref, key: Symbol) -> i32 {
+            while ref_test!(parent, Object) {
+                let holder: Object = parent as Object;
+                if !ref_test!(holder.value, null) { return 0; }
+                let inherited: Nullable<Property> = propertymap_get_sym(holder, key);
                 if !ref_test!(inherited, null) {
-                    let inherited_property: Property = inherited as Property;
-                    if ref_test!(inherited_property.value, AccessorMethod) {
-                        let setter: Nullable<Function> = (inherited_property.value as AccessorMethod).set;
-                        if ref_test!(setter, null) { fs_assignment_rejected(); }
-                        else { call_function(setter as Function, target, create_arguments_1(value), null); }
+                    let prop: Property = inherited as Property;
+                    return (prop.flags & PROPERTY_WRITABLE) != 0 && !ref_test!(prop.value, AccessorMethod);
+                }
+                parent = holder.own_prototype;
+            }
+            return is_null_or_undefined(parent);
+        }
+
+        fn set_property_value_sym(target: anyref, key: Symbol, value: anyref) {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let own: Nullable<Property> = propertymap_get_sym(object, key);
+                    if !ref_test!(own, null) {
+                        let prop: Property = own as Property;
+                        if !ref_test!(prop.value, AccessorMethod) {
+                            if prop.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
+                            prop.value = value;
+                            return;
+                        }
+                    } else if fs_can_add_symbol(object.own_prototype, key) {
+                        if object.identity < 0 { fs_assignment_rejected(); return; }
+                        fs_append_symbol(fs_ensure_interner(object), key, create_property(value));
                         return;
                     }
-                    if inherited_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
                 }
-                if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
-                value_property = create_property(value);
-                if ref_test!(target, Object) {
-                    propertymap_set_sym((target as Object), key, value_property);
-                    return;
-                }
-
-                if ref_test!(target, ArgumentsObject) { propertymap_set_sym(fs_arguments_properties(target as ArgumentsObject), key, value_property); return; }
-
-            if ref_test!(target, Function) {
-                    propertymap_set_sym(fs_function_properties(target as Function), key, value_property);
-                    return;
-                }
-
-                if ref_test!(target, Promise) {
-                    propertymap_set_sym(fs_promise_properties(target as Promise), key, value_property);
-                    return;
-                }
-
-                if ref_test!(target, Generator) {
-                    propertymap_set_sym((target as Generator).properties, key, value_property);
-                    return;
-                }
-
-                if ref_test!(target, AsyncGenerator) {
-                    propertymap_set_sym((target as AsyncGenerator).properties, key, value_property);
-                    return;
-                }
-
-                if ref_test!(target, Array) {
-                    propertymap_set_sym(fs_array_properties(target as Array), key, value_property);
-                    return;
-                }
-
-                if ref_test!(target, GlobalThis) {
-                    propertymap_set_sym((target as GlobalThis).properties, key, value_property);
-                    // TODO: need to implement this
-                    // eclare_variable(global_scope as Scope, key, value_property.value, VARIABLE_VAR);
-                    return;
-                }
-            } else {
-                value_property = property as Property;
-                if ref_test!(value_property.value, AccessorMethod) {
-                    let accessor: AccessorMethod = value_property.value as AccessorMethod;
-                    if ref_test!(accessor.set, null) { fs_assignment_rejected(); }
-                    else { call_function(accessor.set as Function, target, create_arguments_1(value), null); }
-                } else {
-                    if value_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
-                    value_property.value = value;
-                }
-                return;
             }
-
-            // A primitive receiver (such as a Symbol) cannot hold the property:
-            // sloppy assignment is ignored and strict assignment is a TypeError.
-            fs_assignment_rejected();
+            if !fs_reflect_set(target, key, value, target) { fs_assignment_rejected(); }
         }
 
         fn set_property_value_str(target: anyref, name: anyref, value: anyref) {
@@ -44670,6 +44632,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn set_property_or_array_value(target: anyref, prop_name: anyref, value: anyref) {
+            // An Object is already coercible and a Symbol is its own key.
+            if ref_test!(prop_name, Symbol) && ref_test!(target, Object) {
+                set_property_value_sym(target, prop_name as Symbol, value);
+                return;
+            }
             // PutValue checks the receiver before converting a computed key.
             // The reference and assigned value have already been evaluated.
             if is_null_or_undefined(target) {
@@ -44764,23 +44731,16 @@ pub fn generate_module() -> WatModule {
                 return;
             }
 
-            if is_object(target) {
-                let converted_prop_name: anyref = ToPropertyKey(prop_name);
-
-                if ref_test!(converted_prop_name, Symbol) {
-                    set_property_value_sym(target, converted_prop_name as Symbol, value);
-                    return;
-                } else {
-                    set_property_value_str(target, converted_prop_name as String, value);
-                    return;
-                }
-            }
-
-            // A primitive receiver cannot hold the property. The key converts
-            // first, as the wrapper's [[Set]] would require; sloppy assignment
-            // is then ignored and strict assignment throws a TypeError.
+            // A primitive cannot gain an own symbol property, but a setter
+            // in its prototype chain still receives the primitive as `this`.
             let converted_key: anyref = ToPropertyKey(prop_name);
-            fs_assignment_rejected();
+            if ref_test!(converted_key, Symbol) {
+                set_property_value_sym(target, converted_key as Symbol, value);
+            } else if is_object(target) {
+                set_property_value_str(target, converted_key as String, value);
+            } else {
+                fs_assignment_rejected();
+            }
         }
 
         // [[Set]] of element `index` of a numeric Array to a Number, as the
@@ -45515,6 +45475,39 @@ pub fn generate_module() -> WatModule {
             set_property_value(target, name, value);
         }
 
+        // Initializers often read an inherited default just before assigning
+        // an own field. Reuse that read's chain proof at a polymorphic add
+        // site. A holder's slot or descriptor can change independently of
+        // the chain epoch, so validate the live key and flags on every hit.
+        // Never cache a writable property as absent.
+        fn fs_chain_allows_add(object: Object, shape_word: i32, name: i32, site: i32) -> i32 {
+            let mode: i32 = fs_chain_lookup(object, shape_word, name, site);
+            if mode >= 512 { return 1; }
+            if mode <= 256 || fs_is_intrinsic_prototype(object) { return 0; }
+            let holder: anyref = object.own_prototype;
+            let depth: i32 = 257;
+            while depth < mode {
+                if !ref_test!(holder, Object) { return 0; }
+                holder = (holder as Object).own_prototype;
+                depth += 1;
+            }
+            if !ref_test!(holder, Object) { return 0; }
+            let held: Object = holder as Object;
+            let slot: i32 = memory::<i32>[site + 4];
+            if !ref_test!(held.value, null) || slot < 0 || slot >= held.size { return 0; }
+            if !ref_test!(held.shape, null) {
+                let shape: PropertyShape = held.shape as PropertyShape;
+                let keys: I32Array = shape.keys;
+                if keys[slot] != name { return 0; }
+                return (fs_shape_flags(shape, slot) & 25) == PROPERTY_WRITABLE;
+            }
+            let entries: PropertyEntriesArray = held.entries;
+            let entry: Nullable<Property> = entries[slot];
+            if ref_test!(entry, null) { return 0; }
+            let property: Property = entry as Property;
+            return property.key == name && (property.flags & 25) == PROPERTY_WRITABLE;
+        }
+
         fn fs_set_compact_miss(object: Object, shape: PropertyShape, name: i32, value: anyref, site: i32) {
             let map: PropertyMap = object;
             let target: anyref = object;
@@ -45529,7 +45522,7 @@ pub fn generate_module() -> WatModule {
                 if mode >= 512 && map.identity >= 0 {
                     // The recorded chain, or another prototype's
                     // in the chain cache.
-                    if fs_watched_chain_holds(object, site) || fs_chain_lookup(object, shape_word, name, site) >= 512 {
+                    if fs_watched_chain_holds(object, site) || fs_chain_allows_add(object, shape_word, name, site) {
                         let next: Nullable<PropertyShape> = fs_property_transition(shape, name);
                         if !ref_test!(next, null) {
                             fs_compact_append(map, next as PropertyShape, name, value);
@@ -45567,7 +45560,7 @@ pub fn generate_module() -> WatModule {
             }
             // A chain another site recorded for this shape
             // and prototype.
-            if fs_chain_lookup(object, shape_word, name, site) >= 512 && map.identity >= 0 {
+            if fs_chain_allows_add(object, shape_word, name, site) && map.identity >= 0 {
                 let shared_next: Nullable<PropertyShape> = fs_property_transition(shape, name);
                 if !ref_test!(shared_next, null) {
                     fs_compact_append(map, shared_next as PropertyShape, name, value);
@@ -46599,6 +46592,13 @@ pub fn generate_module() -> WatModule {
                 if entry.key == key { entry.value = value; return; }
                 i += 1;
             }
+            fs_append_symbol(cold, key, value);
+        }
+
+        // The caller has established absence without invoking user code.
+        fn fs_append_symbol(cold: Interner, key: Symbol, value: Property) {
+            let entries: SymPropertyEntriesArray = cold.sym_entries;
+            let size: i32 = cold.sym_size;
             let capacity: i32 = len!(entries);
             if size >= capacity {
                 let next: i32 = capacity * 2;
