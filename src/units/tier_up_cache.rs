@@ -273,27 +273,45 @@ impl Identity {
     }
 
     /// Store a freshly compiled batch, then list it in the program's index.
-    pub(crate) fn store(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module, remember_group: bool) {
-        if let Some(history) = &self.history { history.insert(&self.stem, self.source, entry, full, param_digest, unit, module); }
-        let Some(files) = &self.files else { return };
-        let Ok(native) = module.serialize() else { return };
-        if native.len() as u64 > super::NATIVE_LIMIT { return; }
-        let Ok(metadata) = unit.link_metadata() else { return };
+    ///
+    /// Returns the same code mapped from the file just published, if it was.
+    /// A caller that keeps the code should keep that module instead: the
+    /// compiled one is an anonymous image, resident in full for its lifetime,
+    /// while about half of a small batch's image is metadata that ordinary
+    /// execution never reads.
+    pub(crate) fn store(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module, remember_group: bool) -> Option<wasmtime::Module> {
+        let mapped = self.publish(entry, full, param_digest, unit, module, remember_group);
+        if let Some(history) = &self.history {
+            history.insert(&self.stem, self.source, entry, full, param_digest, unit, mapped.as_ref().unwrap_or(module));
+        }
+        mapped
+    }
+
+    fn publish(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &crate::dynamic::ScriptUnit, module: &wasmtime::Module, remember_group: bool) -> Option<wasmtime::Module> {
+        let files = self.files.as_ref()?;
+        let native = module.serialize().ok()?;
+        if native.len() as u64 > super::NATIVE_LIMIT { return None; }
+        let metadata = unit.link_metadata().ok()?;
         let hash: [u8; 32] = Sha256::digest(&native).into();
         let record = encode_record(&hash, &entry.ids, &metadata, &unit.wasm);
-        if record.len() as u64 > RECORD_LIMIT { return; }
+        if record.len() as u64 > RECORD_LIMIT { return None; }
         // The record names immutable native content: concurrent writers
         // cannot pair one compile's code with another's link metadata.
         let mut writes = files.batch();
-        if writes.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
-        if writes.write(&self.record_name(&entry.ids, full, param_digest), &record).is_err() { return; }
+        let name = format!("{}-{}.cwasm", self.stem, hex(&hash));
+        writes.write(&name, &native).ok()?;
+        drop(native);
+        // Map before this batch enforces the cache bound: a later eviction
+        // only unlinks the file, which leaves the mapping valid.
+        let mapped = super::map_native(module.engine(), files, &name);
+        if writes.write(&self.record_name(&entry.ids, full, param_digest), &record).is_err() { return mapped; }
         // A Node module can remember which hot batches shared this compile.
         // Never add a module to the ordinary script replay index.
         if self.module_feedback.is_some() {
             if remember_group {
                 self.remember_group(files, &entry.batches, |name, bytes| { let _ = writes.write(name, bytes); });
             }
-            return;
+            return mapped;
         }
         // Independent workers in this process must publish both index entries.
         // Writers in different processes can still race, costing a later miss.
@@ -304,6 +322,7 @@ impl Identity {
         index.push(entry.clone());
         if index.len() > INDEX_ENTRIES { index.drain(..index.len() - INDEX_ENTRIES); }
         let _ = writes.write(&self.index_name(), &encode_index(&index));
+        mapped
     }
 }
 
@@ -422,7 +441,10 @@ mod tests {
         let d_disk = [42u8; 32];
         let d_stale = [99u8; 32];
         let stored_entry = Entry { param_tags: Box::default(), heat: 10, ids: vec![0], batches: vec![0], param_digest: d_disk };
-        writer.store(&stored_entry, true, d_disk, &unit, &module, false);
+        let mapped = writer.store(&stored_entry, true, d_disk, &unit, &module, false).expect("published code is mapped");
+        assert!(!wasmtime::Module::same(&mapped, &module));
+        assert_eq!(mapped.text(), module.text(), "the mapped file contains the original code");
+        assert!(current.store(&stored_entry, true, d_disk, &unit, &module, false).is_none(), "no disk cache");
         let fresh_history = TierUpHistory::default();
         let reader = Identity::identity(Some(FileStore::for_test(&dir).unwrap()), Some(fresh_history.clone()), "-test", engine, Variant::Script,
             options, &compiled.program, None, None).unwrap();

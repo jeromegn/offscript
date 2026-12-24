@@ -6359,7 +6359,8 @@ fn compile_engine_part<'a>(
     let mut builder = wasmtime::CodeBuilder::new(engine);
     builder.wasm_binary(wasm.as_ref(), None)
         .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    if exact_target && let (Some(store), Some(name)) = (store, name) {
+    // Keep the published file's mapping, not an anonymous copy of the image.
+    if let (Some(store), Some(name)) = (store, name) {
         let native = crate::timings::time(phase, || builder.compile_module_serialized())
             .map_err(|err| anyhow::anyhow!("{err:#}"))?;
         let mapped = crate::timings::time("engine cache publication", || {
@@ -6372,16 +6373,8 @@ fn compile_engine_part<'a>(
         return unsafe { wasmtime::Module::deserialize(engine, &native) }
             .map_err(|err| anyhow::anyhow!("{err:#}"));
     }
-    let module = crate::timings::time(phase, || builder.compile_module())
-        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
-    if let (Some(store), Some(name)) = (store, name) {
-        crate::timings::time("engine cache publication", || {
-            if let Ok(bytes) = module.serialize() {
-                let _ = store.write(name, &bytes);
-            }
-        });
-    }
-    Ok(module)
+    crate::timings::time(phase, || builder.compile_module())
+        .map_err(|err| anyhow::anyhow!("{err:#}"))
 }
 
 /// The compiled module for an artifact (a program unit or a whole module):
@@ -6959,7 +6952,10 @@ fn runtime_module_bytes(
     // The runtime artifact is the readiness marker: publish it only after
     // its fixed tier-0 shell and entries can be loaded without compilation.
     if let (Some(store), Some(native)) = (&store, &native) {
-        if let Ok(bytes) = module.serialize() { let _ = store.write(native, &bytes); }
+        let published = module.serialize().is_ok_and(|bytes| store.write(native, &bytes).is_ok());
+        // Keep the file's mapping, as every later process does, instead of
+        // this compile's anonymous image of the whole runtime.
+        if published && let Some(mapped) = map_native(engine, store, native) { return Ok(mapped); }
     }
     Ok(module)
 }
@@ -7469,7 +7465,8 @@ fn built_runtime_options(variant: Variant, id: &str) -> Option<crate::Javascript
 /// thread reuse. Building a view costs about 35 M instructions and 30 MiB,
 /// so finished threads wait for the next compile; at most
 /// `IDLE_COMPILER_THREADS` stay (more run when compiles overlap, and exit
-/// when done).
+/// when done), each for at most `COMPILER_IDLE`: a server that has finished
+/// compiling should not retain their views.
 pub(crate) fn on_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Send) -> Result<R> {
     compiler_dispatch(&IDLE_COMPILERS, IDLE_COMPILER_THREADS, work)
 }
@@ -7492,12 +7489,12 @@ fn compiler_dispatch<R: Send>(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn compiler_dispatch<R: Send>(
-    pool: &CompilerPool, idle_limit: usize, work: impl FnOnce() -> Result<R> + Send,
+    pool: &'static CompilerPool, idle_limit: usize, work: impl FnOnce() -> Result<R> + Send,
 ) -> Result<R> {
     use std::sync::mpsc;
     let worker = match pool.lock().unwrap_or_else(|error| error.into_inner()).pop() {
         Some(worker) => worker,
-        None => compiler_thread()?,
+        None => compiler_thread(pool, COMPILER_IDLE)?,
     };
     let mut outcome: Option<std::thread::Result<Result<R>>> = None;
     let (done, finished) = mpsc::channel::<()>();
@@ -7513,7 +7510,7 @@ fn compiler_dispatch<R: Send>(
         // thread ended, so its sender and the job are gone), so no borrow
         // outlives its referent.
         let job: CompilerJob = unsafe { std::mem::transmute(job) };
-        if worker.send(job).is_ok() {
+        if worker.jobs.send(job).is_ok() {
             let _ = finished.recv();
         }
     }
@@ -7536,24 +7533,76 @@ type CompilerJob = Box<dyn FnOnce() + Send + 'static>;
 /// Compiler threads kept for the next compile (`on_compiler_thread`).
 const IDLE_COMPILER_THREADS: usize = 2;
 
-type CompilerPool = std::sync::Mutex<Vec<std::sync::mpsc::Sender<CompilerJob>>>;
+/// How long a finished compiler thread keeps its runtime views for the next
+/// compile, which otherwise first pays to rebuild them (`on_compiler_thread`).
+pub(crate) const COMPILER_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct CompilerWorker {
+    id: u64,
+    jobs: std::sync::mpsc::Sender<CompilerJob>,
+}
+type CompilerPool = std::sync::Mutex<Vec<CompilerWorker>>;
 static IDLE_COMPILERS: CompilerPool = std::sync::Mutex::new(Vec::new());
 
 #[cfg(not(target_arch = "wasm32"))]
-fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
+fn compiler_thread(pool: &'static CompilerPool, idle: std::time::Duration) -> Result<CompilerWorker> {
+    use std::sync::mpsc::RecvTimeoutError;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (jobs, receiver) = std::sync::mpsc::channel::<CompilerJob>();
     std::thread::Builder::new()
         .name("offscript-unit".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             crate::target::enter_compiler_thread();
-            // A thread no longer in the idle list has no sender left: the
-            // loop ends and the thread exits with its runtime views.
-            for job in receiver {
-                job();
+            loop {
+                match receiver.recv_timeout(idle) {
+                    Ok(job) => job(),
+                    // No sender left (the idle list was full): exit and drop
+                    // this thread's runtime views.
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    // Expire only while listed. A dispatcher takes a worker
+                    // out of the list under this lock before it sends a job,
+                    // so an unlisted worker is about to receive one.
+                    Err(RecvTimeoutError::Timeout) => {
+                        let mut listed = pool.lock().unwrap_or_else(|error| error.into_inner());
+                        if let Some(at) = listed.iter().position(|worker| worker.id == id) {
+                            listed.remove(at);
+                            break;
+                        }
+                    }
+                }
             }
         })?;
-    Ok(jobs)
+    Ok(CompilerWorker { id, jobs })
+}
+
+#[cfg(test)]
+#[test]
+fn idle_compiler_threads_expire_only_while_listed() {
+    use std::{sync::mpsc, time::Duration};
+    static POOL: CompilerPool = std::sync::Mutex::new(Vec::new());
+    let worker = compiler_thread(&POOL, Duration::from_millis(5)).unwrap();
+    let run = |worker: &CompilerWorker| {
+        let (done, finished) = mpsc::channel();
+        worker.jobs.send(Box::new(move || done.send(()).unwrap())).unwrap();
+        finished.recv().unwrap();
+    };
+    // Leased (unlisted): timeouts must not lose the next job.
+    std::thread::sleep(Duration::from_millis(50));
+    run(&worker);
+    let jobs = worker.jobs.clone();
+    POOL.lock().unwrap().push(worker);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !POOL.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "idle compiler thread did not expire");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    while jobs.send(Box::new(|| {})).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "expired compiler thread did not exit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// What library tests share instead of building runtimes and compiling

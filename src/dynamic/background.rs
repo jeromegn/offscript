@@ -405,7 +405,7 @@ impl TierUpRequest {
         &self, unit: crate::units::DynamicUnit, dependencies: Vec<(u32, Vec<u8>)>, engine: &wasmtime::Engine,
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
-        let module = native(engine, &unit.wasm, true)?;
+        let mut module = native(engine, &unit.wasm, true)?;
         ensure!(wasmtime::Engine::same(module.engine(), engine), "tier-up compiler returned a module for a different Engine");
         let unit = Arc::new(ScriptUnit {
             cache_ownership: None,
@@ -428,7 +428,11 @@ impl TierUpRequest {
                 heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone(),
                 param_digest, param_tags,
             };
-            cache.store(&entry, self.full_tier(), param_digest, &unit, &module, self.groups.is_some());
+            // Install the published file's mapping and free the compiler's
+            // anonymous copy of the same image.
+            if let Some(mapped) = cache.store(&entry, self.full_tier(), param_digest, &unit, &module, self.groups.is_some()) {
+                module = mapped;
+            }
         }
         Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false })
     }

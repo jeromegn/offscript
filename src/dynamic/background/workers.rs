@@ -135,8 +135,142 @@ pub(super) struct Workers {
     install_failed: bool,
 }
 
+/// Idle tier-up threads each retain a runtime view, name tables and a used
+/// stack. End them after a quiet period; the next hot batch starts new ones.
+const POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The worker threads. Completions live in `Pool`, so expiry loses none.
+struct Compiler {
+    threads: usize,
+    idle: std::time::Duration,
+    #[cfg(target_os = "linux")]
+    cpus: Vec<usize>,
+    state: std::sync::Mutex<CompilerState>,
+}
+
+struct CompilerState {
+    /// Dropping the sender ends the thread that watches for idleness.
+    running: Option<(rayon::ThreadPool, mpsc::Sender<()>)>,
+    leases: usize,
+    used: std::time::Instant,
+}
+
+/// Keeps the threads alive: held while dispatching and by each queued job.
+/// Weak, so that a running job does not extend the pool's own lifetime.
+struct Lease(std::sync::Weak<Compiler>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let Some(compiler) = self.0.upgrade() else { return };
+        let mut state = compiler.state();
+        state.leases -= 1;
+        state.used = std::time::Instant::now();
+    }
+}
+
+impl Compiler {
+    fn new(threads: usize, idle: std::time::Duration) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            threads,
+            idle,
+            #[cfg(target_os = "linux")]
+            cpus: worker_cpus()?,
+            state: std::sync::Mutex::new(CompilerState {
+                running: None, leases: 0, used: std::time::Instant::now(),
+            }),
+        }))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, CompilerState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Lease running threads, or `None` if they have expired.
+    fn running(self: &Arc<Self>) -> Option<Lease> {
+        let mut state = self.state();
+        state.running.as_ref()?;
+        state.leases += 1;
+        Some(Lease(Arc::downgrade(self)))
+    }
+
+    /// Lease the threads, starting them if necessary.
+    fn start(self: &Arc<Self>) -> Result<Lease> {
+        let mut state = self.state();
+        if state.running.is_none() { state.running = Some(self.launch()?); }
+        state.leases += 1;
+        Ok(Lease(Arc::downgrade(self)))
+    }
+
+    fn spawn(self: &Arc<Self>, _held: &Lease, job: impl FnOnce() + Send + 'static) {
+        let mut state = self.state();
+        state.leases += 1;
+        let lease = Lease(Arc::downgrade(self));
+        let (threads, _) = state.running.as_ref().expect("leased compiler threads");
+        threads.spawn(move || {
+            let _lease = lease;
+            job();
+        });
+    }
+
+    fn launch(self: &Arc<Self>) -> Result<(rayon::ThreadPool, mpsc::Sender<()>)> {
+        #[cfg(target_os = "linux")]
+        let cpus = self.cpus.clone();
+        // Native Wasmtime compilation uses the current Rayon registry. Keep
+        // frontend and native jobs in this one bounded pool, rather than using
+        // the process-global pool (which can inherit the guest's affinity).
+        let threads = rayon::ThreadPoolBuilder::new()
+            .num_threads(self.threads)
+            .thread_name(|index| format!("offscript-tier-{index}"))
+            .stack_size(16 * 1024 * 1024)
+            .start_handler(move |index| {
+                #[cfg(target_os = "linux")]
+                if let Some(&cpu) = cpus.get(index % cpus.len().max(1)) {
+                    // Only this worker changes affinity; the guest retains it.
+                    unsafe {
+                        let mut set: libc::cpu_set_t = std::mem::zeroed();
+                        libc::CPU_SET(cpu, &mut set);
+                        if libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set) != 0
+                            && crate::lazy::stats()
+                        {
+                            eprintln!(
+                                "offscript-tier-up: worker affinity: {}",
+                                std::io::Error::last_os_error()
+                            );
+                        }
+                    }
+                }
+                crate::target::enter_compiler_thread();
+            })
+            .build()?;
+        let (alive, ended) = mpsc::channel();
+        let compiler = Arc::downgrade(self);
+        let idle = self.idle;
+        // One wake per quiet period while threads exist, and none after. If
+        // this thread cannot start, the workers simply stay.
+        let _ = std::thread::Builder::new()
+            .name("offscript-tier-idle".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut wait = idle;
+                while ended.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    let Some(compiler) = compiler.upgrade() else { return };
+                    let mut state = compiler.state();
+                    let left = idle.saturating_sub(state.used.elapsed());
+                    if state.leases == 0 && left.is_zero() {
+                        let expired = state.running.take();
+                        drop(state);
+                        drop(expired);
+                        return;
+                    }
+                    wait = if left.is_zero() { idle } else { left };
+                }
+            });
+        Ok((threads, alive))
+    }
+}
+
 struct Pool {
-    compiler: rayon::ThreadPool,
+    compiler: Arc<Compiler>,
     done: mpsc::SyncSender<Completion>,
     results: mpsc::Receiver<Completion>,
     ready: Arc<AtomicBool>,
@@ -244,11 +378,12 @@ impl Workers {
         program: &Arc<crate::lazy::Program>, base: u32,
     ) -> Option<super::ModuleGroups> {
         let pool = self.pool.as_ref()?;
+        let lease = pool.compiler.running()?;
         let groups = super::ModuleGroups::default();
         let slot = Arc::downgrade(&groups);
         let program = Arc::downgrade(program);
         let engine = self.engine.clone();
-        pool.compiler.spawn(move || {
+        pool.compiler.spawn(&lease, move || {
             let (Some(slot), Some(program)) = (slot.upgrade(), program.upgrade()) else { return };
             slot.get_or_init(|| {
                 crate::units::tier_up_cache::Identity::new(&engine, variant, options, &program, base)
@@ -262,49 +397,40 @@ impl Workers {
     #[cfg(test)]
     pub(super) fn started(&self) -> bool { self.pool.is_some() }
 
-    fn start(&mut self) -> Result<()> {
-        if self.pool.is_some() {
-            return Ok(());
-        }
-        #[cfg(target_os = "linux")]
-        let cpus = worker_cpus()?;
+    fn start(&mut self) -> Result<Lease> {
+        if let Some(pool) = &self.pool { return pool.compiler.start(); }
+        let compiler = Compiler::new(self.threads, POOL_IDLE)?;
+        let lease = compiler.start()?;
         let (done, results) = mpsc::sync_channel(self.threads);
         let ready = Arc::new(AtomicBool::new(false));
-        // Native Wasmtime compilation uses the current Rayon registry. Keep
-        // frontend and native jobs in this one bounded pool, rather than using
-        // the process-global pool (which can inherit the guest's affinity).
-        let compiler = rayon::ThreadPoolBuilder::new()
-            .num_threads(self.threads)
-            .thread_name(|index| format!("offscript-tier-{index}"))
-            .stack_size(16 * 1024 * 1024)
-            .start_handler(move |index| {
-                #[cfg(target_os = "linux")]
-                if let Some(&cpu) = cpus.get(index % cpus.len().max(1)) {
-                    // Only this worker changes affinity; the guest retains it.
-                    unsafe {
-                        let mut set: libc::cpu_set_t = std::mem::zeroed();
-                        libc::CPU_SET(cpu, &mut set);
-                        if libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set) != 0
-                            && crate::lazy::stats()
-                        {
-                            eprintln!(
-                                "offscript-tier-up: worker affinity: {}",
-                                std::io::Error::last_os_error()
-                            );
-                        }
-                    }
-                }
-                crate::target::enter_compiler_thread();
-            })
-            .build()?;
-        self.pool = Some(Pool {
-            compiler,
-            done,
-            results,
-            ready,
-            outstanding: 0,
+        self.pool = Some(Pool { compiler, done, results, ready, outstanding: 0 });
+        Ok(lease)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn idle_tier_threads_expire_and_restart() {
+    use std::time::{Duration, Instant};
+    let compiler = Compiler::new(1, Duration::from_millis(20)).unwrap();
+    assert!(compiler.running().is_none());
+    for _ in 0..2 {
+        let lease = compiler.start().unwrap();
+        // A lease outlasts the idle period, and so does a running job.
+        std::thread::sleep(Duration::from_millis(80));
+        let (done, finished) = mpsc::channel();
+        compiler.spawn(&lease, move || {
+            std::thread::sleep(Duration::from_millis(80));
+            done.send(()).unwrap();
         });
-        Ok(())
+        drop(lease);
+        finished.recv_timeout(Duration::from_secs(10)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while compiler.state().running.is_some() {
+            assert!(Instant::now() < deadline, "idle tier-up threads did not expire");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(compiler.running().is_none());
     }
 }
 
@@ -406,7 +532,13 @@ fn dispatch_to<T: crate::embedding::Host>(
     {
         return Ok(());
     }
-    workers.start()?;
+    let restarting = workers.pool.is_some();
+    let lease = match workers.start() {
+        Ok(lease) => lease,
+        // Interpreted code keeps working; a later crossing tries again.
+        Err(_) if restarting => return Ok(()),
+        Err(error) => return Err(error),
+    };
     let pool = workers.pool.as_mut().unwrap();
     // Snapshot only available slots; leave other namespaces coalescible.
     for mut request in take_requests(store, workers.threads - pool.outstanding, finish)? {
@@ -420,7 +552,7 @@ fn dispatch_to<T: crate::embedding::Host>(
         pool.outstanding += 1;
         // At most `threads` jobs can be queued/running/completed. Rayon's own
         // queue cannot accumulate requests beyond this admission bound.
-        pool.compiler.spawn(move || {
+        pool.compiler.spawn(&lease, move || {
             let mut admission = Admission::Independent;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(record) = request.prepare_worker_cache(&engine) {
