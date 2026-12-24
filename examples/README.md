@@ -1,7 +1,7 @@
 # Examples
 
 Run these commands from the repository root. The script and servers need
-only the [Offscript CLI](https://offscript.run/docs/install/).
+only the [Offscript CLI](https://offscript.run/docs/install/) unless noted.
 
 ## Run a TypeScript script
 
@@ -34,6 +34,12 @@ separate terminals, then repeat the JSON request above.
 offscript serve --listen 127.0.0.1:8081 examples/http/json.js
 offscript serve examples/http/proxy.js
 ```
+
+## Run a Nuxt application
+
+The [Nuxt example](nuxt/) renders a Vue page and calls a server route from
+the browser. Build it with Node and npm, then serve the generated module
+with Offscript.
 
 ## Embed Offscript in Rust
 

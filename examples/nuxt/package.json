@@ -1,0 +1,16 @@
+{
+  "name": "offscript-nuxt-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "nuxt build",
+    "build:fetch": "OFFSCRIPT_FETCH=1 nuxt build",
+    "start": "HOST=127.0.0.1 offscript run --node .output/server/index.mjs",
+    "start:fetch": "offscript serve .output/server/index.mjs"
+  },
+  "dependencies": {
+    "nuxt": "4.7.1",
+    "vue": "3.5.48",
+    "vue-router": "5.7.6"
+  }
+}

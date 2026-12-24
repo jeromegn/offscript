@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Enable Node.js APIs — Offscript</title>
-<meta name="description" content="The experimental --node flag (also accepted as --node-compat) adds Node.js globals and 46 built-in modules to JavaScript and TypeScript scripts. It applies to offscript run and offscript compile for the script runtime.">
+<meta name="description" content="The experimental --node flag (also accepted as --node-compat) adds Node.js globals and 48 built-in modules to JavaScript and TypeScript scripts. It applies to offscript run and offscript compile for the script runtime.">
 <link rel="canonical" href="https://offscript.run/docs/node/">
 <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../../base.css?v=fdae787f6ef9">
@@ -84,7 +84,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
       <h1>Enable Node.js APIs</h1>
     </header>
     <div class="body">
-<p>The experimental <code>--node</code> flag (also accepted as <code>--node-compat</code>) adds Node.js globals and 46 built-in modules to JavaScript and TypeScript scripts. It applies to <a href="../run/"><code>offscript run</code></a> and <a href="../compile/"><code>offscript compile</code></a> for the script runtime.</p>
+<p>The experimental <code>--node</code> flag (also accepted as <code>--node-compat</code>) adds Node.js globals and 48 built-in modules to JavaScript and TypeScript scripts. It applies to <a href="../run/"><code>offscript run</code></a> and <a href="../compile/"><code>offscript compile</code></a> for the script runtime.</p>
 
 <h2 id="enabling-node-js-compatibility">Enabling Node.js compatibility<a class="hash" href="#enabling-node-js-compatibility" aria-label="Link to Enabling Node.js compatibility">#</a></h2>
 
@@ -106,6 +106,10 @@ console.log(file, digest, hex);</code></pre>
 
 <p>Choose <code>--node</code> for command-line tools, <a href="../files/">file I/O</a>, <a href="../arguments/">arguments and environment variables</a>, <a href="../sqlite/">SQLite databases</a>, outbound script <a href="../fetch/"><code>fetch</code></a>, and <a href="../packages/">npm packages</a> that import Node.js built-ins. Build HTTP services with <a href="../serve/"><code>offscript serve</code></a> and <a href="../web-apis/">Web APIs</a>.</p>
 
+<h2 id="start-a-node-http-server">Start a Node HTTP server<a class="hash" href="#start-a-node-http-server" aria-label="Link to Start a Node HTTP server">#</a></h2>
+
+<p>Run an existing server with <code>offscript run --node server.mjs</code>. Calling <code>listen()</code> on a <code>node:http</code> server opens a real HTTP/1 listener in the CLI. The default host is loopback. The <a href="../playground/">playground</a> keeps requests inside the browser. For network streaming, use a <a href="../serve/">Fetch handler</a>.</p>
+
 <h2 id="where-compatibility-ends">Where compatibility ends<a class="hash" href="#where-compatibility-ends" aria-label="Link to Where compatibility ends">#</a></h2>
 
 <ul>
@@ -119,7 +123,7 @@ console.log(file, digest, hex);</code></pre>
   </article>
   <nav class="on-page" aria-label="On this page">
     <p class="label">On this page</p>
-    <a href="#enabling-node-js-compatibility">Enabling Node.js compatibility</a><a href="#choosing-node">Choosing --node</a><a href="#where-compatibility-ends">Where compatibility ends</a>
+    <a href="#enabling-node-js-compatibility">Enabling Node.js compatibility</a><a href="#choosing-node">Choosing --node</a><a href="#start-a-node-http-server">Start a Node HTTP server</a><a href="#where-compatibility-ends">Where compatibility ends</a>
   </nav>
 </div>
 </main>

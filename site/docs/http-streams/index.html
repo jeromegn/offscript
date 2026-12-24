@@ -126,13 +126,13 @@ export default {
 <ul>
 <li>Supported APIs cover <code>new ReadableStream({ start, pull, cancel })</code>, <code>controller.enqueue</code>, <code>close</code>, <code>error</code>, <code>desiredSize</code>, and default readers from <code>getReader()</code>.</li>
 <li>Passing <code>request.body</code> or an outbound <a href="../fetch/">fetch</a> <code>response.body</code> straight to <code>new Response(body)</code> streams up to 64 KiB per chunk.</li>
-<li><code>enqueue</code> requires a <code>ByteBuffer</code> such as <code>TextEncoder.encode()</code> output and holds a queue depth of one chunk.</li>
-<li>BYOB streams, custom strategies, <code>pipeTo</code>, <code>pipeThrough</code>, <code>tee</code>, <code>WritableStream</code>, <code>TransformStream</code>, and <code>for await...of</code> are unsupported in HTTP handlers. Read bodies in a loop with <code>await reader.read()</code>.</li>
+<li><code>TextEncoder.encode()</code> produces a <code>Uint8Array</code>. Direct reads of incoming HTTP bodies still yield Offscript <code>ByteBuffer</code> chunks.</li>
+<li>Use <code>for await...of</code> in an async handler to consume chunks. You can also pipe a body through a <code>TransformStream</code> or into a <code>WritableStream</code>.</li>
 </ul>
 
 <h2 id="respect-backpressure">Respect backpressure<a class="hash" href="#respect-backpressure" aria-label="Link to Respect backpressure">#</a></h2>
 
-<p>Calling <code>controller.enqueue()</code> twice before the host pulls throws <code>RangeError: Stream producer exceeded backpressure</code>. Enqueue one chunk per <code>pull()</code> call so the server paces output. See <a href="../workers/">workers</a> for request timeouts and <a href="../troubleshoot/">troubleshooting</a>.</p>
+<p>A fast producer can queue more data than a slow client can read. Check <code>controller.desiredSize</code> before producing another chunk. Enqueue one chunk per <code>pull()</code> call so the server paces output. See <a href="../workers/">workers</a> for request timeouts and <a href="../troubleshoot/">troubleshooting</a>.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../ssr/" rel="prev"><span class="label">← Previous</span><strong>Render HTML with Preact</strong></a><a href="../workers/" rel="next"><span class="label">Next →</span><strong>Workers and concurrency</strong></a></nav>
   </article>

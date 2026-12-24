@@ -70,6 +70,7 @@ default](#2-host-surface-offscriptembeddinghost).
 | `node:fs` | `EACCES` | **real host filesystem** with `--node` (`StdFs`), with the user's permissions |
 | `node:dns` | `ENOTFOUND` | **system resolver** with `--node` (`StdDns`) |
 | `fetch`, `node:http` client | rejected | **unfiltered outbound HTTP(S)** with `--node` and `serve` (`HttpFetch`) |
+| `node:http` server | in-process dispatch only | `--node` can bind HTTP listeners on any address allowed to the process. The default is loopback. |
 | `node:net`, `node:tls`, `child_process` | denied | denied (`child_process` always throws `EACCES`) |
 | Microtask budget | 100,000 | **unlimited** unless `--microtask-budget N` |
 | Disk cache | on | on (see [cache defaults](#4-precompiled-native-code-cwasm-and-filestore-trust-checks)) |

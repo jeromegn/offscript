@@ -15,6 +15,7 @@ See the [trust model](security.md) and [measurements](benchmarks.md).
 | `node:fs` | Real host filesystem (`StdFs`) | `EACCES` until the embedder grants it |
 | `node:dns` | Real resolver (`StdDns`) | `ENOTFOUND` until granted |
 | `fetch` / `node:http` client | Real outbound HTTP (`HttpFetch`) | Rejected until granted |
+| `node:http` server | `listen()` binds a TCP port | `handleFetch()` dispatches a Web Request in process |
 | `process.env` / `cwd()` / `argv` | The process's own (`StdEnv`) | `[]` / `"/"` / `["node"]` |
 
 Use the CLI for trusted programs. Library embedders can opt into, wrap or
@@ -46,7 +47,7 @@ offscript compile --wasm --node app.mjs -o app.wasm   # Offscript Wasm GC module
 ```
 
 In Rust, set `JavascriptOptions { node_compat: true, ..Default::default() }`.
-Complete `.d.ts` declarations for all globals and 46 modules (including
+Complete `.d.ts` declarations for all globals and 48 modules (including
 `Server#handleFetch`) are exported as `offscript::NODE_COMPAT_DTS`,
 `offscript::node_compat_dts()`, and `offscript::target::NODE_COMPAT_DECLARATIONS`
 (loaded automatically for TypeScript programs run with `--node`).
@@ -71,6 +72,55 @@ const res = await server.handleFetch(new Request("http://local/status"));
 console.log(res.status, await res.text());
 ```
 
+## Serve an existing Node HTTP app
+
+Run this file with `offscript run --node server.mjs`. Visit the address
+printed by the listening callback. Port zero asks the OS for a free port.
+
+```js
+import { createServer } from "node:http";
+
+const app = createServer((req, res) => {
+  res.setHeader("content-type", "text/plain");
+  res.end(`Hello from ${req.url}`);
+});
+app.listen(0, "127.0.0.1", () => {
+  console.log(`http://127.0.0.1:${app.address().port}/`);
+});
+```
+
+The CLI uses loopback when the hostname is omitted. A listener keeps the
+program alive until `close()` or `unref()`. Use a reverse proxy for TLS.
+The listener supports HTTP/1 over TCP and buffers request and response
+bodies. Each process supports 16 listeners and 64 simultaneous connections.
+Request bodies are limited to 2 MiB and responses to 64 MiB. The transport
+applies a 30 second deadline while it can poll I/O. Synchronous JavaScript
+can block all connections. For streaming over the network, multiple workers
+or handler deadlines, use [the Fetch server](http-runtime.md).
+
+### Framework production builds
+
+Build with the framework's regular Node toolchain. Run the generated server
+from your app's root. Keep its assets and dependencies alongside it.
+
+| Framework and build | Start the server |
+| --- | --- |
+| [Nuxt](../examples/nuxt/) with Nitro's Node preset | `HOST=127.0.0.1 offscript run --node .output/server/index.mjs` |
+| SvelteKit with adapter-node | `HOST=127.0.0.1 offscript run --node build/index.js` |
+| Astro with the standalone Node adapter | `HOST=127.0.0.1 offscript run --node dist/server/entry.mjs` |
+| Next.js with `output: "standalone"` | `HOSTNAME=127.0.0.1 offscript run --node .next/standalone/server.js` |
+
+For Next.js, serve `.next/static` and any `public` directory separately or
+copy them to `.next/standalone/.next/static` and `.next/standalone/public`.
+Allow time for the first page to compile after the server starts listening.
+
+These are experimental paths tested on small SSR and JSON routes. Check
+your own plugins, data sources and client assets. Native addons, WebSocket
+upgrades, Unix sockets and inbound TLS are outside this bridge.
+
+Embedders and the browser playground retain in-process dispatch. Calling
+`listen()` there never opens a host port.
+
 ## Packages and `node_modules`
 
 Install dependencies with your existing package manager first. For example,
@@ -85,13 +135,13 @@ resolved graph into the executable. Other files the program reads at
 runtime still need to be available.
 
 HTTP programs (`offscript serve`, `offscript compile --runtime http`) resolve
-packages the same way, without the Node.js built-ins: an ES module entry
+use worker and browser export conditions without Node.js built-ins. An ES module entry
 (`.ts`, `.mts`, `.cts`, `.js` or `.mjs`) can import npm packages
 such as `hono` or `zod` straight from `node_modules/` with no bundler. When
 the entry neither calls `serve()` nor adds a `fetch` listener, its default
 export serves requests if it has a `fetch` method (`export default app`,
-`export default { fetch(request) { ... } }`). HTTP modules cannot yet use
-top-level await, `for await` or async generators; local TypeScript is checked
+`export default { fetch(request) { ... } }`). HTTP handlers can use `for await...of` and async generators. Module
+initialization must stay synchronous. Local TypeScript is checked
 against the HTTP declarations, and imported packages are typed `any`.
 
 A library host resolves modules itself through `Host::load_module`, which
@@ -102,7 +152,7 @@ refuses every specifier by default.
 **Globals (6):** `Buffer`, `process`, `setImmediate`, `clearImmediate`,
 `global` (`=== globalThis`), and `WebSocket` (Node 22+ fallback).
 
-### Built-in modules (46)
+### Built-in modules (48)
 
 | Module | Bare alias | Highlights |
 | --- | --- | --- |
@@ -123,13 +173,14 @@ refuses every specifier by default.
 | `node:http` | `http` | Client (`request`/`get`/`Agent`) over `fetch()`, `Server`/`ServerResponse` with `Server#handleFetch(Request)`, ES5-callable `IncomingMessage`/`OutgoingMessage`/`ServerResponse`, `WebSocket`, `METHODS`, `STATUS_CODES` |
 | `node:http2` | `http2` | `constants`, settings helpers, `createServer`/`createSecureServer`, `Http2ServerRequest`/`Response`, `connect` (`ERR_HTTP2_UNSUPPORTED_PROTOCOL`) |
 | `node:https` | `https` | HTTPS defaults (port 443), `Agent`, `request`, `get`, `createServer` |
-| `node:module` | `module` | `builtinModules`, `isBuiltin`, sync `createRequire()` (46 built-ins + `.json` through the host FS, bounded cache), `Module`, `SourceMap`, `register`/`registerHooks` |
+| `node:inspector` | `inspector` | `url()` returns `undefined` and `close()` does nothing. Debug sessions, `open()` and `waitForDebugger()` throw `ERR_INSPECTOR_NOT_AVAILABLE`. |
+| `node:module` | `module` | `builtinModules`, `isBuiltin`, `createRequire()` for built-ins and JSON, `Module`, `SourceMap`, `register`/`registerHooks`. With the default runtime, `offscript run --node` can also resolve synchronous JS packages and `.cjs` files using `createRequire(import.meta.url)`. Native addons and modules with top-level await are unsupported. |
 | `node:net` | `net` | TCP `Socket` (`Duplex`) over `Host::start_tcp_connect`/`tcp_*`, `connect`/`createConnection`, `isIP*`, `BlockList`, `SocketAddress`, `Server` |
 | `node:os` | `os` | POSIX metadata (`EOL`, `devNull`, `platform`, `arch`, `endianness`, `hostname`, `homedir`, `tmpdir`, `cpus`, `availableParallelism`, `constants`) |
 | `node:path` | `path` | POSIX default + `.posix`/`.win32` (`join`, `resolve`, `relative`, `normalize`, `parse`, `format`, `dirname`, `basename`, `extname`, `isAbsolute`, `matchesGlob`) |
 | `node:path/posix` | `path/posix` | POSIX path operations |
 | `node:path/win32` | `path/win32` | Win32 path operations (drive letters, UNC, backslashes) |
-| `node:perf_hooks` | `perf_hooks` | `performance` (`now`, `timeOrigin`, `mark`, `measure`, `getEntries*`, `timerify`, `eventLoopUtilization`), `PerformanceObserver`, `monitorEventLoopDelay` |
+| `node:perf_hooks` | `perf_hooks` | Global `performance` and `PerformanceObserver` share the module's timeline (`now`, `timeOrigin`, `mark`, `measure`, `getEntries*`, `timerify`, `eventLoopUtilization`). The module also exports `monitorEventLoopDelay`. |
 | `node:process` | `process` | Lazy `env` proxy, `cwd`/`chdir`, `nextTick`, `hrtime`, `uptime`, `stdout`/`stderr`/`stdin`, `exit`/`exitCode`, `getBuiltinModule`, `loadEnvFile`, `EventEmitter` |
 | `node:punycode` | `punycode` | RFC 3492 `encode`, `decode`, `toASCII`, `toUnicode`, `ucs2.{encode,decode}` |
 | `node:querystring` | `querystring` | `parse`/`decode`, `stringify`/`encode`, `escape`, `unescape` |
@@ -149,6 +200,7 @@ refuses every specifier by default.
 | `node:util` | `util` | `format*`, `inspect`, `promisify`/`callbackify`, `inherits`, `deprecate`, `debuglog`, `isDeepStrictEqual`, `parseArgs`, `parseEnv`, `MIMEType`, `styleText`, `getCallSites`, `aborted`, `types` |
 | `node:util/types` | `util/types` | Engine-backed brand checks (`isPromise`, `isDate`, `isRegExp`, `isMap`, `isSet`, `isProxy`, `isTypedArray`, `isArrayBuffer`, `isAsyncFunction`, `isNativeError`, ...) |
 | `node:v8` | `v8` | `startupSnapshot`, `getHeap*Statistics`, `cachedDataVersionTag`, `Serializer`/`Deserializer`, `serialize`/`deserialize` |
+| `node:vm` | `vm` | `compileFunction(code, params, options)` runs in the current realm under the host’s dynamic function policy. Use trusted code and simple ASCII parameter names. `filename` is accepted but does not change stack traces. Contexts, other options and the `Script` API are unsupported. |
 | `node:wasi` | `wasi` | WASI Preview 1 (46 syscalls) for guest modules over Offscript `WebAssembly`, `node:fs` jailed to `preopens` (`ENOTCAPABLE` on traversal), `node:crypto`, `process` |
 | `node:worker_threads` | `worker_threads` | Main-thread metadata (`isMainThread: true`), `MessageChannel`/`MessagePort`/`BroadcastChannel`, `get/setEnvironmentData`; `Worker` throws `ERR_NOT_IMPLEMENTED` |
 | `node:zlib` | `zlib` | `gzip`/`gunzip`/`deflate*`/`inflate*`/`unzip`/`brotli*`/`zstd*` (sync, callback, `Transform` streams, ES5 subclassing), `crc32`, `constants` |
@@ -231,7 +283,7 @@ impl Host for App {
   `runtime_charge`); zstd `windowLog <= 27`; SQLite defensive mode + no
   extensions/ATTACH + progress-handler CTE budget (64 DBs / 512 statements per
   Store); 1,024-handle caps on virtual FDs, WASI FDs, TCP sockets, and
-  `createRequire` JSON cache; bounded `perf_hooks` entries (~10,000);
+  `createRequire` module cache per require function, bounded `perf_hooks` entries (~10,000),
   `child_process` (`EACCES`) and `worker_threads.Worker` (`ERR_NOT_IMPLEMENTED`)
   disabled.
 - **Package compatibility.** The following packages have been exercised with

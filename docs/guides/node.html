@@ -1,4 +1,4 @@
-<p>The experimental <code>--node</code> flag (also accepted as <code>--node-compat</code>) adds Node.js globals and 46 built-in modules to JavaScript and TypeScript scripts. It applies to <a href="../run/"><code>offscript run</code></a> and <a href="../compile/"><code>offscript compile</code></a> for the script runtime.</p>
+<p>The experimental <code>--node</code> flag (also accepted as <code>--node-compat</code>) adds Node.js globals and 48 built-in modules to JavaScript and TypeScript scripts. It applies to <a href="../run/"><code>offscript run</code></a> and <a href="../compile/"><code>offscript compile</code></a> for the script runtime.</p>
 
 <h2>Enabling Node.js compatibility</h2>
 
@@ -19,6 +19,10 @@ console.log(file, digest, hex);</code></pre>
 <h2>Choosing --node</h2>
 
 <p>Choose <code>--node</code> for command-line tools, <a href="../files/">file I/O</a>, <a href="../arguments/">arguments and environment variables</a>, <a href="../sqlite/">SQLite databases</a>, outbound script <a href="../fetch/"><code>fetch</code></a>, and <a href="../packages/">npm packages</a> that import Node.js built-ins. Build HTTP services with <a href="../serve/"><code>offscript serve</code></a> and <a href="../web-apis/">Web APIs</a>.</p>
+
+<h2>Start a Node HTTP server</h2>
+
+<p>Run an existing server with <code>offscript run --node server.mjs</code>. Calling <code>listen()</code> on a <code>node:http</code> server opens a real HTTP/1 listener in the CLI. The default host is loopback. The <a href="../playground/">playground</a> keeps requests inside the browser. For network streaming, use a <a href="../serve/">Fetch handler</a>.</p>
 
 <h2>Where compatibility ends</h2>
 

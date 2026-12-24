@@ -278,7 +278,7 @@ For compatibility tables, platform requirements and permissions, see the
   (ICU4X), `Temporal`, and `WebAssembly`.
 - **Node.js** (`--node`, [`docs/node-compat.md`](docs/node-compat.md)): opt-in
   and experimental. Adds 6 globals (`Buffer`, `process`,
-  `setImmediate`, `clearImmediate`, `global`, `WebSocket`) and 46 `node:*`/bare
+  `setImmediate`, `clearImmediate`, `global`, `WebSocket`) and 48 `node:*`/bare
   built-ins (`node:http`, pure-Rust `node:crypto`/`node:zlib`, `node:fs`,
   `node:net`/`node:tls` with STARTTLS, `node:sqlite`, preopen-jailed
   `node:wasi`, `createRequire`). The compatibility suite covers npm packages

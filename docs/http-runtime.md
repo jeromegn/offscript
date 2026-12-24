@@ -20,8 +20,18 @@ prepare independent units in parallel. Dynamic imports remain on demand.
 Modules that need features such as writes to imported bindings keep the
 native entry path. Typed JSON and text import graphs use the whole-program
 path. TypeScript is checked first. Put `await` inside the request handler
-or another async function. HTTP modules reject top-level `await`,
-`for await...of` and async generators.
+or another async function. Use `for await...of` inside an async
+function to consume a stream or an async generator. HTTP modules reject
+top-level `await` and top-level `for await...of`.
+
+The [Nuxt example](../examples/nuxt/) builds a Fetch handler with its
+client assets included. For apps built with a Node server entry point,
+see [Node HTTP compatibility](node-compat.md#serve-an-existing-node-http-app).
+
+For npm packages, HTTP builds select matching `exports` conditions in the
+package's declared order. The active conditions include `worker`, `browser`
+and `production`. Offscript resolves direct reads of `process.env.NODE_ENV`
+in package code to `"production"`. Your own handler gets no global `process`.
 
 Each worker links and evaluates its own module records in JavaScript order.
 Two URLs with identical source can share code and still have different
@@ -60,6 +70,27 @@ To inspect a run locally, set `OFFSCRIPT_TIER_STATS=1` and send requests.
 The `offscript-tier-http` line reports initial selection. Check
 `offscript-tier-up-install` for completed installations. Tracing affects
 timings, so leave it off when benchmarking.
+
+## Request bodies and streams
+
+Use `await request.formData()` for multipart uploads and URL-encoded forms.
+Uploaded files expose `File` and `Blob` methods. Like `json()`, these helpers
+consume the body. For large inputs, process the stream as it arrives.
+
+```js
+export default {
+  async fetch(request) {
+    let size = 0
+    for await (const chunk of request.body) size += chunk.byteLength
+    return Response.json({ size })
+  }
+}
+```
+
+Direct reads deliver Offscript `ByteBuffer` chunks. Use `pipeThrough()`,
+`pipeTo()` or `tee()` for Web Streams of `Uint8Array`. `TextEncoder.encode()`
+also returns a `Uint8Array`. Use `bytes[i]` in place of the old `bytes.get(i)`.
+Pass `request.signal` to a pipe to abort it when the client disconnects.
 
 ## Workers
 
