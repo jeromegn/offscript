@@ -191,7 +191,7 @@ fn each_raw_text(list: &[W], visit: &mut impl FnMut(&str)) {
 
 /// Whether raw text may hold a block type with parameters or several
 /// results, which needs a function type in the module (`streaming`). Only
-/// raw text can write one: converted blocks have no inline type. A false
+/// raw text can write one. Structured blocks use at most one result. A false
 /// positive costs a parse; a miss fails the encoding, never its output.
 fn may_need_block_type(text: &str) -> bool {
     if text.contains("(param") {
@@ -348,8 +348,15 @@ impl<'a> Body<'a, '_> {
         let names = self.names;
         let index = |name: &Name| names.index_name(name);
         let converted = match instruction {
-            W::Block { label, instructions, .. } => {
-                self.out.push(I::block(self.block_type(label)?));
+            W::Block { label, signature, instructions } => {
+                let mut block = self.block_type(label)?;
+                if let Some(result) = &signature.result {
+                    block.ty.inline = Some(ast::FunctionType {
+                        params: Box::new([]),
+                        results: Box::new([names.value(result)?]),
+                    });
+                }
+                self.out.push(I::block(block));
                 self.list(&instructions.borrow())?;
                 I::end(None)
             }
@@ -963,6 +970,24 @@ pub(crate) fn module(module: &tarnik_ast::WatModule) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_result_reaches_the_branch_target_in_both_encoders() {
+        use tarnik_ast::{Signature, WatFunction};
+        let mut f = WatFunction::new("choose");
+        f.add_result(T::I32);
+        f.set_body(vec![W::block(
+            "$value",
+            Signature { params: vec![], result: Some(T::I32) },
+            vec![W::i32_const(7), W::br("$value")],
+        )]);
+        let text = wat::parse_str(format!("(module {f})")).unwrap();
+        let binary = super::encode("(module)", &[&f], &[], false).unwrap();
+        let streamed = super::streaming("(module)", &[&f], &[], false, false).unwrap();
+        super::compare(&binary, &text).unwrap();
+        super::compare(&streamed, &text).unwrap();
+        wasmtime::Module::validate(crate::units::testing::engine(), &binary).unwrap();
+    }
 
     #[test]
     fn streaming_functions_match_legacy_encoding_and_restore_input() {

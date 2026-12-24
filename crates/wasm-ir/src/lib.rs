@@ -1060,10 +1060,14 @@ impl fmt::Display for WatInstruction {
             WatInstruction::ReturnCall(name) => writeln!(f, "return_call {name}"),
             WatInstruction::Block {
                 label,
-                signature: _,
+                signature,
                 instructions,
             } => {
-                writeln!(f, "block {label}")?;
+                write!(f, "block {label}")?;
+                if let Some(result) = &signature.result {
+                    write!(f, " (result {result})")?;
+                }
+                writeln!(f)?;
                 for instruction in instructions.borrow().iter() {
                     write!(Indented::new(f), "{instruction}")?;
                 }
