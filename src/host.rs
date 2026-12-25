@@ -1957,6 +1957,25 @@ mod call_depth_tests {
     }
 
     #[test]
+    fn recursive_literals_share_the_operand_budget() {
+        // Earlier fields remain live across the recursive call. Keeping all
+        // eight sets on the operand stack exhausted the Wasm stack first.
+        let fields = (0..62)
+            .map(|i| format!("k{i}: boxValue(n + {i}),"))
+            .collect::<String>();
+        let literal = (0..8).fold("n ? deep(n - 1) : 0".to_owned(), |inner, _| {
+            format!("{{ {fields} m() {{ return n; }}, next: {inner} }}")
+        });
+        let source = format!(
+            "function boxValue(x) {{ return {{ x }}; }}
+             function deep(n) {{ return {literal}; }}
+             try {{ deep(10000); }} catch (e) {{ console.log(e instanceof RangeError); }}
+             console.log(deep(2).m());"
+        );
+        assert_eq!(run(&source, None).unwrap(), "true\n2\n");
+    }
+
+    #[test]
     fn hosts_set_the_call_depth() {
         let at = |limit| format!("RangeError Maximum call stack size exceeded at {limit}\n");
         assert_eq!(run(RECURSION, Some(50)).unwrap(), at(50));

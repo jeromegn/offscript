@@ -94,7 +94,7 @@ function cases() {
     if(n === 34) return v => ({k0:v,k1:1,k2:2,k3:v,k4:4,k5:5,k6:v,k7:7,k8:8,k9:v,k10:10,k11:11,k12:v,k13:13,k14:14,k15:v,k16:16,k17:17,k18:v,k19:19,k20:20,k21:v,k22:22,k23:23,k24:v,k25:25,k26:26,k27:v,k28:28,k29:29,k30:v,k31:31,k32:32,get k33() { return v; }});
     if(n === 40) return v => ({k0:v,k1:1,k2:2,k3:v,k4:4,k5:5,k6:v,k7:7,k8:8,k9:v,k10:10,k11:11,k12:v,k13:13,k14:14,k15:v,k16:16,k17:17,k18:v,k19:19,k20:20,k21:v,k22:22,k23:23,k24:v,k25:25,k26:26,k27:v,k28:28,k29:29,k30:v,k31:31,k32:32,get k33() { return v; },k34:34,k35:35,k36:v,k37:37,k38:38,k39:v});
     if(n === 63) return v => ({k0:v,k1:1,k2:2,k3:v,k4:4,k5:5,k6:v,k7:7,k8:8,k9:v,k10:10,k11:11,k12:v,k13:13,k14:14,k15:v,k16:16,k17:17,k18:v,k19:19,k20:20,k21:v,k22:22,k23:23,k24:v,k25:25,k26:26,k27:v,k28:28,k29:29,k30:v,k31:31,k32:32,get k33() { return v; },k34:34,k35:35,k36:v,k37:37,k38:38,k39:v,k40:40,k41:41,k42:v,k43:43,k44:44,k45:v,k46:46,k47:47,k48:v,k49:49,k50:50,k51:v,k52:52,k53:53,k54:v,k55:55,k56:56,k57:v,k58:58,k59:59,k60:v,k61:61,k62:62});
-    if(n === 64) return v => ({k0:v,k1:1,k2:2,k3:v,k4:4,k5:5,k6:v,k7:7,k8:8,k9:v,k10:10,k11:11,k12:v,k13:13,k14:14,k15:v,k16:16,k17:17,k18:v,k19:19,k20:20,k21:v,k22:22,k23:23,k24:v,k25:25,k26:26,k27:v,k28:28,k29:29,k30:v,k31:31,k32:32,get k33() { return v; },k34:34,k35:35,k36:v,k37:37,k38:38,k39:v,k40:40,k41:41,k42:v,k43:43,k44:44,k45:v,k46:46,k47:47,k48:v,k49:49,k50:50,k51:v,k52:52,k53:53,k54:v,k55:55,k56:56,k57:v,k58:58,k59:59,k60:v,k61:61,k62:62,k63:v});
+    if(n === 64) return v => ({k0:v,k1:1,k2:2,k3:v,k4:4,k5:5,k6:v,k7:7,k8:8,k9:v,k10:10,k11:11,k12:v,k13:13,k14:14,k15:v,k16:16,k17:17,k18:v,k19:19,k20:20,k21:v,k22:22,k23:23,k24:v,k25:25,k26:26,k27:v,k28:28,k29:29,k30:v,k31:31,k32:32,get k33() { return v; },k34:34,k35:35,k36:v,k37:37,k38:38,k39:v,k40:40,k41:41,k42:v,k43:43,k44:44,k45:v,k46:46,k47:47,k48:v,k49:49,k50:50,k51:v,k52:52,k53:53,k54:v,k55:55,k56:56,k57:v,k58:58,k59:59,k60:v,k61:61,k62:62,get k63() { return super.extra ?? this.k0; }});
     if(n === 65) return v => ({k0:v,k1:1,k2:2,k3:v,k4:4,k5:5,k6:v,k7:7,k8:8,k9:v,k10:10,k11:11,k12:v,k13:13,k14:14,k15:v,k16:16,k17:17,k18:v,k19:19,k20:20,k21:v,k22:22,k23:23,k24:v,k25:25,k26:26,k27:v,k28:28,k29:29,k30:v,k31:31,k32:32,get k33() { return v; },k34:34,k35:35,k36:v,k37:37,k38:38,k39:v,k40:40,k41:41,k42:v,k43:43,k44:44,k45:v,k46:46,k47:47,k48:v,k49:49,k50:50,k51:v,k52:52,k53:53,k54:v,k55:55,k56:56,k57:v,k58:58,k59:59,k60:v,k61:61,k62:62,k63:v,k64:64});
     if(n === 80) return v => ({k0:v,k1:1,k2:2,k3:v,k4:4,k5:5,k6:v,k7:7,k8:8,k9:v,k10:10,k11:11,k12:v,k13:13,k14:14,k15:v,k16:16,k17:17,k18:v,k19:19,k20:20,k21:v,k22:22,k23:23,k24:v,k25:25,k26:26,k27:v,k28:28,k29:29,k30:v,k31:31,k32:32,get k33() { return v; },k34:34,k35:35,k36:v,k37:37,k38:38,k39:v,k40:40,k41:41,k42:v,k43:43,k44:44,k45:v,k46:46,k47:47,k48:v,k49:49,k50:50,k51:v,k52:52,k53:53,k54:v,k55:55,k56:56,k57:v,k58:58,k59:59,k60:v,k61:61,k62:62,k63:v,k64:64,k65:65,k66:v,k67:67,k68:68,k69:v,k70:70,k71:71,k72:v,k73:73,k74:74,k75:v,k76:76,k77:77,k78:v,k79:79});
   }
@@ -103,6 +103,12 @@ function cases() {
     for (let round = 0; round < 2; round++) {
       const o = make(round), k = Object.keys(o);
       same(k.length, n, 'count'); k.forEach((name, i) => same(o[name], i === 33 || i % 3 === 0 ? round : i, name));
+      if (n === 64) {
+        // The high bit marks both an accessor and a function with a home object.
+        same(flags(o, 'k63'), 'gec', 'last accessor');
+        Object.setPrototypeOf(o, { extra: 42 });
+        same(o.k63, 42, 'last accessor home');
+      }
       o.more = 1; same(Object.keys(o).pop(), 'more', 'grows');
     }
   }
@@ -149,7 +155,7 @@ const proxy = new Proxy({}, { defineProperty(t, k, d) { seen.push(k); return Ref
 for (let i = 0; i < 2; i++) { new On(proxy); let threw = false; try { new On(Object.freeze({})); } catch (e) { threw = e instanceof TypeError; } same(threw, true, 'frozen'); }
 same(seen.join(), 'a,b,a,b', 'proxy');
 
-// More evaluated values than one site holds in locals.
+// Many evaluated values.
 const many = (v) => ({ f0: v,f1: v,f2: v,f3: v,f4: v,f5: v,f6: v,f7: v,f8: v,f9: v,f10: v,f11: v,f12: v,f13: v,f14: v,f15: v,f16: v,f17: v,f18: v,f19: v,f20: v,f21: v,f22: v,f23: v,f24: v,f25: v,f26: v,f27: v,f28: v,f29: v,f30: v,f31: v,f32: v,f33: v,f34: v,f35: v, get g() { return v; }, m() { return v; }, end: v });
 for (let i = 0; i < 2; i++) {
   const o = many(i), k = Object.keys(o);
@@ -173,6 +179,43 @@ for (let i = 0; i < 3; i++) {
   const o = middle(i); same(Object.keys(o).join(), 'n,id,m,o', 'middle keys'); same(o.id, 'base ' + i, 'super getter');
   o.id = 7; same(o.m(), 'base 7', 'super setter'); same(o.o.m(), undefined, 'inner home object');
 }
+
+// Halves of one accessor next to each other or apart, in either order.
+function halves(n) {
+  const log = []; const at = (v) => { log.push(v); return v; };
+  const o = {
+    set a(v) { n = v; }, get a() { return [super.toString === Object.prototype.toString, n].join(); },
+    get b() { return super.valueOf; }, x: at('x'), set c(v) { n = -v; }, m() { return super.valueOf; }, set b(v) { this.seen = [v, super.valueOf]; }, y: at('y'), get c() { return n; },
+  };
+  same(shape(o), 'a:gsec b:gsec x:vwec c:gsec m:vwec y:vwec', 'halves'); same(log.join(), 'x,y', 'halves order');
+  const of = (k) => Object.getOwnPropertyDescriptor(o, k);
+  for (const k of ['a', 'b', 'c']) same(of(k).get.name + of(k).set.name, 'get ' + k + 'set ' + k, 'halves names');
+  o.a = 4; same(o.a, 'true,4', 'reversed halves'); o.c = 4; same(o.c, -4, 'halves apart');
+  o.b = 5; same(o.b, Object.prototype.valueOf, 'super in a getter'); same(o.seen[1], Object.prototype.valueOf, 'super in a setter');
+  return o;
+}
+for (let i = 0; i < 3; i++) {
+  const one = halves(i), two = halves(i), of = (o, k) => Object.getOwnPropertyDescriptor(o, k);
+  same(one.m === two.m, false, 'own methods');
+  for (const k of ['a', 'b', 'c']) { same(of(one, k).get === of(two, k).get, false, 'own getters'); same(of(one, k).set === of(two, k).set, false, 'own setters'); }
+}
+
+// Values are held while later ones loop, catch, throw, recurse or make literals.
+function nested(n) {
+  return {
+    n, m() { return n; }, inner: { n: n + 1, m() { return super.toString; }, get g() { return this.n; } },
+    k: class { static total = 0; static { for (let i = 0; i < 3; i++) { try { if (i === n) throw i; this.total += i; } catch (e) { this.total += 10; } } } },
+    below: n > 0 ? nested(n - 1) : null, get g() { return this.inner.g; }, f: function () { return this.n; },
+  };
+}
+for (let i = 0; i < 3; i++) {
+  const o = nested(i); same(o.inner.g, i + 1, 'inner getter'); same(o.g, i + 1, 'outer getter'); same(o.f(), i, 'function value'); same(o.f.name + o.k.name, 'fk', 'value names');
+  same(o.k.total, 13 - i, 'static block'); same(o.inner.m(), Object.prototype.toString, 'inner super');
+  let depth = 0; for (let p = o; p; p = p.below) { same(p.m(), i - depth, 'recursion'); depth++; } same(depth, i + 1, 'depth');
+}
+// A function in a value that the literal did not create keeps its home.
+const lender = { __proto__: { who() { return 'lender'; } }, who() { return super.who(); } };
+for (let i = 0; i < 2; i++) same({ who: lender.who, m() {}, get g() { return i; } }.who(), 'lender', 'borrowed method');
 
 // Values held across await, in async functions and generators.
 const later = (v) => Promise.resolve(v);

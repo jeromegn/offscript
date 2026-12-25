@@ -786,6 +786,11 @@ pub struct WasmTranslator {
     pub regexp_literal_sites: usize,
     /// `new` sites created so far; names their `NewSite` globals.
     pub new_sites: usize,
+    /// The site global of each layout (keys in order, accessor bits) that
+    /// `oxc_layout_prefix` made in the current module.
+    layout_sites: HashMap<(Vec<i32>, u64), String>,
+    /// Values live across a nested property expression in oxc_layout_prefix.
+    layout_operands: usize,
     /// Constructor scratch nesting; separate slots for overlapping `new` expressions.
     new_scratch_depth: usize,
     /// Lowering the runtime's JavaScript preludes, whose `new` sites (nearly
@@ -957,6 +962,8 @@ impl WasmTranslator {
             tagged_template_namespace: "module".to_owned(),
             regexp_literal_sites: 0,
             new_sites: 0,
+            layout_sites: HashMap::new(),
+            layout_operands: 0,
             new_scratch_depth: 0,
             prelude: false,
             tagged_template_source: 0,

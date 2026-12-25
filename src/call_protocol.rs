@@ -1939,17 +1939,18 @@ fn assigned_methods() -> bool {
     *ON.get_or_init(|| std::env::var("OFFSCRIPT_ASSIGNED_METHODS").as_deref() != Ok("0"))
 }
 
-/// `{ name() {} }` in a literal made with a cached shape (oxc_layout_prefix):
-/// the key of the method whose creation `end` follows. The local's name tells
-/// a method from an accessor or another function named the same way.
+/// `{ name() {} }` or `{ name: function () {} }` in a literal made with a
+/// cached shape (oxc_layout_prefix): the key of the function whose creation
+/// `end` follows. Only such properties are named by `$fs_literal_name`, so an
+/// accessor or a binding's function is not taken for a method.
 fn literal_method(end: &[W]) -> Option<i32> {
-    match end {
-        [W::Call(non), key, W::I32Const(_), W::Call(text), W::Call(name), W::LocalSet(value), ..]
-            if assigned_methods()
-                && non == "$fs_nonconstructible_without_prototype"
-                && text == "$new_static_string"
-                && name == "$fs_set_function_name"
-                && value.starts_with("$literal_method-") =>
+    let named = match end {
+        [W::Call(non), rest @ ..] if non == "$fs_nonconstructible_without_prototype" => rest,
+        _ => end,
+    };
+    match named {
+        [key, W::I32Const(_), W::Call(text), W::Call(name), ..]
+            if assigned_methods() && text == "$new_static_string" && name == "$fs_literal_name" =>
         {
             key.i32_identity()
         }
@@ -4633,6 +4634,21 @@ mod tests {
         ] {
             assert_eq!(bits(parts), 0, "{label}");
         }
+    }
+
+    #[test]
+    fn literal_functions_name_their_method_key() {
+        let non = || W::call("$fs_nonconstructible_without_prototype");
+        let named = |helper: &str| vec![W::global_get("$fs_unit_data_88"), W::i32_const(4), W::call("$new_static_string"), W::call(helper)];
+        let key = assigned_methods().then_some(88);
+        assert_eq!(literal_method(&[vec![non()], named("$fs_literal_name")].concat()), key);
+        assert_eq!(literal_method(&named("$fs_literal_name")), key);
+        // A binding's or a class's function, and an accessor.
+        assert_eq!(literal_method(&named("$fs_set_function_name")), None);
+        let mut accessor = vec![non()];
+        accessor.extend(named("$fs_literal_accessor"));
+        accessor.insert(4, W::i32_const(0));
+        assert_eq!(literal_method(&accessor), None);
     }
 
     #[test]

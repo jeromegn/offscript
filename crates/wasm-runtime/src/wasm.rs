@@ -36610,11 +36610,11 @@ pub fn generate_module() -> WatModule {
 
         // The shape of a literal site with accessors, methods or many keys
         // (oxc_layout_prefix): `keys` are distinct relocated names, in order,
-        // and a set bit of `low` (keys 0..31) or `high` (32..63) marks an
-        // accessor. Accessors get the flags of fs_define_accessor. When no
-        // compact shape can hold them, the result has id -1 and only
-        // describes the keys, as in fs_init_literal_site_slow.
-        fn fs_literal_layout(keys: I32Array, low: i32, high: i32) -> PropertyShape {
+        // and bit i of `accessors` marks keys[i] as an accessor. Accessors
+        // get the flags of fs_define_accessor. When no compact shape can hold
+        // them, the result has id -1 and only describes the keys, as in
+        // fs_init_literal_site_slow.
+        fn fs_literal_layout(keys: I32Array, accessors: i64) -> PropertyShape {
             let count: i32 = len!(keys);
             let next: Nullable<PropertyShape> = null;
             if fs_compact_properties_enabled { next = fs_empty_property_shape; }
@@ -36622,9 +36622,7 @@ pub fn generate_module() -> WatModule {
             let i: i32 = 0;
             while i < count {
                 let flags: i32 = 7;
-                let marks: i32 = low;
-                if i > 31 { marks = high; }
-                if ((marks >> (i & 31)) & 1) != 0 {
+                if ((accessors >> (i as i64)) & (1 as i64)) != (0 as i64) {
                     flags = PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_ENUMERABLE;
                     if ref_test!(attributes, null) {
                         let defaults: I32Array = [7; count];
@@ -36643,14 +36641,61 @@ pub fn generate_module() -> WatModule {
             };
         }
 
-        // An accessor property's value, from the functions a literal defines
-        // for its name (null for a half it lacks).
-        fn fs_literal_accessor(getter: anyref, setter: anyref) -> anyref {
+        // An object of a literal site with methods or accessors: bit i of
+        // `homes` marks values[i] as a function, or an accessor of functions,
+        // that this literal created and whose [[HomeObject]] is the object.
+        fn fs_object_with_literal_methods(values: PropertyValuesArray, shape: PropertyShape, count: i32, homes: i64) -> Object {
+            let object: Object = fs_object_with_site_shape(values, shape, count);
+            let rest: i64 = homes;
+            let i: i32 = 0;
+            // The count also ends the loop for bit 63, whose shift keeps it.
+            while i < count && rest != (0 as i64) {
+                if (rest & (1 as i64)) != (0 as i64) {
+                    let value: anyref = values[i];
+                    if ref_test!(value, Function) {
+                        let method: Function = value as Function;
+                        method.home_object = object;
+                    } else {
+                        let accessor: AccessorMethod = value as AccessorMethod;
+                        if !ref_test!(accessor.get, null) {
+                            let getter: Function = accessor.get as Function;
+                            getter.home_object = object;
+                        }
+                        if !ref_test!(accessor.set, null) {
+                            let setter: Function = accessor.set as Function;
+                            setter.home_object = object;
+                        }
+                    }
+                }
+                rest = rest >> (1 as i64);
+                i += 1;
+            }
+            return object;
+        }
+
+        // Name a method, or an anonymous function that is a property's value,
+        // in a literal (oxc_literal_name). Its own function so that the
+        // compiler can tell such a creation from a binding's.
+        fn fs_literal_name(callable: anyref, name: anyref) -> anyref {
+            return fs_set_function_name(callable, name);
+        }
+
+        // An accessor property's value with the first half a literal defines
+        // for its name, and that value once it has the other half too.
+        fn fs_literal_accessor(callable: anyref, name: anyref, is_set: i32) -> anyref {
+            fs_set_function_name(callable, name);
             let get: Nullable<Function> = null;
             let set: Nullable<Function> = null;
-            if !ref_test!(getter, null) { get = getter as Function; }
-            if !ref_test!(setter, null) { set = setter as Function; }
+            if is_set { set = callable as Function; } else { get = callable as Function; }
             return AccessorMethod { get: get, set: set };
+        }
+
+        fn fs_literal_accessor_pair(first: anyref, callable: anyref, name: anyref) -> anyref {
+            fs_set_function_name(callable, name);
+            let accessor: AccessorMethod = first as AccessorMethod;
+            if ref_test!(accessor.get, null) { accessor.get = callable as Function; }
+            else { accessor.set = callable as Function; }
+            return accessor;
         }
 
         fn fs_init_literal_site_slow(count: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> PropertyShape {
