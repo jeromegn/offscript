@@ -5690,8 +5690,10 @@ impl WasmTranslator {
         }
         let width = if args.len() <= 4 { 4 } else { 6 };
         let mut call = vec![W::local_get(&callee), call_this.clone()];
+        // A returned call takes the same helper: the guard below has already
+        // sent a call of the running function to its self transfer.
         let intrinsic = observed.or(method_name)
-            .filter(|_| self.optimize_scalar_arguments && tail.is_none())
+            .filter(|_| self.optimize_scalar_arguments)
             .and_then(|method| crate::intrinsics::find(method, args.len()));
         if let Some(mode) = query {
             call.extend(args.iter().map(W::local_get));
