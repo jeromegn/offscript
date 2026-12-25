@@ -10668,27 +10668,32 @@ pub fn generate_module() -> WatModule {
             }
             return fs_proxy_get_trapped(record, trap as Function, key, 0, receiver);
         }
-        // The get trap's call and its invariant checks. `name` is the key's
-        // interned name, or 0 when unknown. A plain compact target whose own
-        // property is configurable (or absent) imposes no invariant, which
-        // the shape answers without a descriptor object.
+        // Read the live property after the trap. An absent or configurable
+        // property on a plain target has no invariant to check. For those
+        // cases the shape or dictionary entry saves building a descriptor.
+        fn fs_proxy_unconstrained(target: anyref, key: anyref, name: i32) -> i32 {
+            if !ref_test!(key, String) || !ref_test!(target, Object) { return 0; }
+            let plain: Object = target as Object;
+            if !ref_test!(plain.value, null) { return 0; }
+            // The trap may already have resolved the name on this String.
+            if name <= 0 { name = get_data_offset_str(key as String); }
+            let map: PropertyMap = plain;
+            if !ref_test!(map.shape, null) {
+                let slot: i32 = fs_compact_slot(map, name);
+                if slot < 0 { return 1; }
+                return (fs_shape_flags(map.shape as PropertyShape, slot) & PROPERTY_CONFIGURABLE) != 0;
+            }
+            if name == 0 { current_string_lookup = key as String; }
+            let held: Nullable<Property> = get_own_property(target, name);
+            if ref_test!(held, null) { return 1; }
+            return ((held as Property).flags & PROPERTY_CONFIGURABLE) != 0;
+        }
+
         fn fs_proxy_get_trapped(record: ProxyRecord, trap: Function, key: anyref, name: i32, receiver: anyref) -> anyref {
             let target: anyref = record.target;
             let handler: anyref = record.handler;
             let result: anyref = call_function(trap, handler, create_arguments_3(target, key, receiver), null);
-            if ref_test!(key, String) {
-                // A caller that kept the key's String has no name yet. The
-                // trap has usually resolved it (`target[key]`) by now, and
-                // the String keeps the answer. A compact map holds no
-                // unresolved name, so 0 is absent there.
-                if name <= 0 { name = get_data_offset_str(key as String); }
-                let own_slot: i32 = fs_plain_own_slot(target, name);
-                if own_slot == -1 { return result; }
-                if own_slot >= 0 {
-                    let own_map: PropertyMap = target as Object;
-                    if (fs_shape_flags(own_map.shape as PropertyShape, own_slot) & PROPERTY_CONFIGURABLE) != 0 { return result; }
-                }
-            }
+            if fs_proxy_unconstrained(target, key, name) { return result; }
             let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
             if is_null_or_undefined(target_descriptor) { return result; }
             let configurable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("configurable"))));
@@ -10722,14 +10727,7 @@ pub fn generate_module() -> WatModule {
             }
             let trap_result: anyref = call_function(trap as Function, handler, create_arguments_4(target, key, value, receiver), null);
             if !is_true(ToBoolean(trap_result)) { return 0; }
-            // The invariants concern only a non-configurable own property. A
-            // plain compact target answers that without a descriptor object.
-            if ref_test!(key, String) {
-                let own_slot: i32 = fs_plain_own_slot(target, get_data_offset_str(key as String));
-                if own_slot >= 0 {
-                    if fs_shape_flags((target as Object).shape as PropertyShape, own_slot) & PROPERTY_CONFIGURABLE != 0 { return 1; }
-                }
-            }
+            if fs_proxy_unconstrained(target, key, 0) { return 1; }
             let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
             if is_null_or_undefined(target_descriptor) { return 1; }
             let configurable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("configurable"))));
