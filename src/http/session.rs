@@ -106,6 +106,10 @@ impl Session {
         })
     }
 
+    pub(crate) fn enable_latency_gc(&mut self) {
+        enable_latency_gc(&mut self.store);
+    }
+
     pub(crate) fn set_gc_target_percent(&mut self, percent: Option<u8>) -> Result<()> {
         match percent {
             Some(percent) => self.store.set_gc_heap_target_utilization(percent),
@@ -644,6 +648,18 @@ pub(crate) enum Dispatched {
     Commands(Vec<Packet>),
 }
 
+/// Shorter collection pauses for one server worker's Store
+/// The CLI rejects this option in builds without the Wasmtime policy.
+pub(super) fn enable_latency_gc<T>(store: &mut Store<T>) {
+    #[cfg(offscript_latency_gc)]
+    store.set_gc_latency_policy(true);
+    #[cfg(not(offscript_latency_gc))]
+    {
+        let _ = store;
+        unreachable!("latency GC was not built");
+    }
+}
+
 fn flush_logs(store: &mut Store<crate::host::Host>) {
     if !store.data().stdout.is_empty() {
         eprint!("{}", String::from_utf8_lossy(&store.data().stdout));
@@ -1076,6 +1092,24 @@ mod tests {
         let replies = session.dispatch(&packet(1, input.clone())).unwrap();
         assert_eq!(replies[0].body, input);
         assert_eq!(session.metrics.bulk_output_bodies, 1);
+    }
+
+    #[test]
+    #[cfg(offscript_latency_gc)]
+    fn latency_gc_applies_to_one_session() {
+        let module = super::super::prepared::compile_application(
+            "serve(function () { return new Response('unused'); });", false
+        ).unwrap().module;
+        if module.engine().get_collector() != Some(wasmtime::Collector::Generational) {
+            return;
+        }
+        let session = || Session::with_options(&module, Duration::from_secs(30), true, true).unwrap();
+        let (mut enabled, ordinary) = (session(), session());
+        enabled.enable_latency_gc();
+        let reports = |session: &Session| session.memory_details()["gc_events"]
+            .get("nursery_marks").is_some();
+        assert!(reports(&enabled));
+        assert!(!reports(&ordinary));
     }
 
     #[test]

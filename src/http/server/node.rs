@@ -173,6 +173,7 @@ pub(super) async fn run(
     mut receiver: mpsc::UnboundedReceiver<WorkerMessage>,
     address: SocketAddr,
     gc_target_percent: Option<u8>,
+    latency_gc: bool,
     gc_idle_after: Option<Duration>,
     epoch_ticks: u64,
     ready: oneshot::Sender<Result<()>>,
@@ -181,6 +182,11 @@ pub(super) async fn run(
         program
             .instantiate(address, gc_target_percent, hub.tls.is_some())
             .and_then(|(mut store, runtime, between_turn_target)| {
+                // After startup, so only request handling is affected. A
+                // restarted worker's new Store comes through here too.
+                if latency_gc {
+                    crate::http::session::enable_latency_gc(&mut store);
+                }
                 let (client, driver) = http_server::captured(
                     &mut store,
                     runtime,

@@ -109,6 +109,11 @@ fn compact_runners() {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(offscript_latency_gc)");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_BUILD_LATENCY_GC");
+    if env::var("OFFSCRIPT_BUILD_LATENCY_GC").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=offscript_latency_gc");
+    }
     println!("cargo:rustc-check-cfg=cfg(offscript_compact)");
     compact_runners();
     // Shared sources also build in the standalone runner and private WAL manifests.

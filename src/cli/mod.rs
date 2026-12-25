@@ -1205,6 +1205,11 @@ fn serve(options: &Options) -> Result<()> {
         );
         Some(module)
     };
+    let latency_gc = std::env::var("OFFSCRIPT_SERVE_GC").as_deref() == Ok("1");
+    ensure!(
+        !latency_gc || cfg!(offscript_latency_gc),
+        "OFFSCRIPT_SERVE_GC requires a build with the experimental Wasmtime collector"
+    );
     let config = offscript::http::ServerConfig {
         listen: options.listen,
         tls,
@@ -1215,6 +1220,8 @@ fn serve(options: &Options) -> Result<()> {
         metrics_endpoint: std::env::var("OFFSCRIPT_METRICS").as_deref() == Ok("1"),
         gc_target_percent: options.gc_target_percent,
         memory_details: options.memory_details,
+        #[cfg(offscript_latency_gc)]
+        latency_gc,
         gc_idle_after: (options.gc_idle_ms != 0)
             .then(|| std::time::Duration::from_millis(options.gc_idle_ms)),
         native_heap_idle_after: (options.native_heap_idle_ms != 0)

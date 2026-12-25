@@ -81,6 +81,13 @@ pub struct ServerConfig {
     /// for request handling, or to 40% if the heap is too small for that.
     /// Includes copying reserve. This is a heuristic, not a memory limit.
     pub gc_target_percent: Option<u8>,
+    /// Experimental: mark in slices before full collections, for shorter
+    /// pauses, in this server's worker Stores only. Off by default. The
+    /// `offscript serve` CLI sets it from `OFFSCRIPT_SERVE_GC=1`; nothing
+    /// here reads the environment, so embedders and standalone executables
+    /// are unaffected. Needs the experimental Wasmtime GC build.
+    #[cfg(offscript_latency_gc)]
+    pub latency_gc: bool,
     /// Collect and discard unused GC pages once after this idle period. None disables it.
     pub gc_idle_after: Option<Duration>,
     /// Opt-in, process-wide glibc page reclamation once per idle period. Runs
@@ -105,6 +112,8 @@ impl Default for ServerConfig {
             prepared_module: None,
             gc_heap_initial_bytes: None,
             gc_target_percent: None,
+            #[cfg(offscript_latency_gc)]
+            latency_gc: false,
             gc_idle_after: Some(Duration::from_secs(1)),
             native_heap_idle_after: None,
         }
@@ -1930,6 +1939,11 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
             .is_none_or(|percent| (1..=99).contains(&percent)),
         "GC target must be 1..=99 percent"
     );
+    #[cfg(offscript_latency_gc)]
+    ensure!(
+        !config.latency_gc || matches!(config.engine, EngineKind::Wasm),
+        "latency GC requires the Wasm engine"
+    );
     ensure!(
         config.gc_idle_after.is_none_or(|delay| !delay.is_zero()),
         "GC idle period must be positive"
@@ -2065,6 +2079,10 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
         let kind = config.engine;
         let timeout = config.timeout;
         let gc_target_percent = config.gc_target_percent;
+        #[cfg(offscript_latency_gc)]
+        let latency_gc = config.latency_gc;
+        #[cfg(not(offscript_latency_gc))]
+        let latency_gc = false;
         let gc_idle_after = config.gc_idle_after;
         let (ready_tx, ready_rx) = oneshot::channel();
         // The guest runs on this thread: it needs the stack Wasmtime's limit
@@ -2090,7 +2108,7 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
                         let tasks = tokio::task::LocalSet::new();
                         let outcome = tasks.block_on(&runtime, node::run(
                             program, hub, index, receiver, address, gc_target_percent,
-                            gc_idle_after, epoch_ticks, ready_tx,
+                            latency_gc, gc_idle_after, epoch_ticks, ready_tx,
                         ));
                         let _ = exit_tx.expect("Node worker exit channel").try_send(outcome);
                         return;
@@ -2111,6 +2129,9 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
                             if let Err(error) = session.set_gc_target_percent(gc_target_percent) {
                                 let _ = ready_tx.send(Err(error));
                                 return;
+                            }
+                            if latency_gc {
+                                session.enable_latency_gc();
                             }
                         }
                         // Startup timers must be registered even before the first
@@ -2306,5 +2327,41 @@ impl Worker {
             #[cfg(not(offscript_compact))]
             Self::Native(s) => &s.metrics,
         }
+    }
+}
+
+#[cfg(all(test, offscript_latency_gc))]
+mod tests {
+    use super::*;
+
+    fn start_error(config: ServerConfig) -> Option<String> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_stack_size(crate::GUEST_THREAD_STACK_BYTES)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                match start(config).await {
+                    Ok(server) => {
+                        server.shutdown().await.unwrap();
+                        None
+                    }
+                    Err(error) => Some(format!("{error:#}")),
+                }
+            })
+    }
+
+    #[test]
+    fn latency_gc_is_opt_in_and_never_silently_ignored() {
+        assert!(!ServerConfig::default().latency_gc);
+        let native = start_error(ServerConfig {
+            latency_gc: true,
+            engine: EngineKind::Native,
+            ..Default::default()
+        });
+        assert!(native.unwrap().contains("requires the Wasm engine"));
+        let wasm = start_error(ServerConfig { latency_gc: true, ..Default::default() });
+        assert_eq!(wasm, None);
     }
 }
