@@ -183,10 +183,13 @@ Use `--link runtime` to compile loaded modules eagerly.
 and `.js` entries with static imports or exports compile eagerly.
 
 `offscript serve` starts eligible code in the interpreter after loading
-modules and checking any TypeScript. Workers optimize groups of functions
-within each active module. They can reuse matching code across workers and
-restarts. Warmup depends on traffic. Cross-module optimization still
-requires whole-program compilation. See [HTTP startup and promotion](docs/http-runtime.md#startup-and-promotion).
+modules and checking any TypeScript. Workers compile hot functions in each
+active module. By default, Fetch and Node servers also learn which paths
+requests take and recompile eligible modules to put frequently used code
+together. Workers can reuse the optimized code across restarts.
+Set `OFFSCRIPT_ADAPTIVE=0` to skip this extra pass and keep background
+compilation. Cross-module optimization still requires whole-program
+compilation. See [HTTP startup and promotion](docs/http-runtime.md#startup-and-promotion).
 
 | Option | `offscript run` | `offscript serve` |
 | --- | --- | --- |

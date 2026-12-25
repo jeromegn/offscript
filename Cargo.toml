@@ -120,7 +120,7 @@ wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "c0
 wasmprinter = "=0.261.0"
 
 [features]
-# Experimental server-side recompilation after observing request traffic.
+# Recompile hot server modules using block counts from live requests.
 adaptive-codegen = ["http"]
 # Embed the fixed, metered compiler and interpreter for the restricted SDK.
 sandbox-tier0 = ["dep:flate2", "dep:hmac"]
@@ -128,7 +128,7 @@ sandbox-tier0 = ["dep:flate2", "dep:hmac"]
 wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
 compiler-timing = ["wasmtime/cranelift-timing"]
-default = ["jemalloc", "http", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations", "cranelift-x86", "cranelift-arm64"]
+default = ["jemalloc", "http", "adaptive-codegen", "web-crypto", "web-compression", "node-sqlite", "wasm-owned-continuations", "cranelift-x86", "cranelift-arm64"]
 # Wasmtime always includes its host backend. Release CLIs can also target
 # every supported destination. Embedders may choose other backends individually.
 cranelift-x86 = ["wasmtime/cranelift-x86"]

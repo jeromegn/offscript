@@ -1,16 +1,18 @@
 # Learning from server traffic
 
-The experimental `adaptive-codegen` feature lets a source server optimize
-promoted modules using its own requests. Both Fetch and Node HTTP handlers
-can use it. The default build leaves it off.
+By default, `offscript serve` uses request traffic to optimize the layout
+of native code for hot modules. This works with both Fetch and Node HTTP
+handlers. Standard builds include the `adaptive-codegen` Cargo feature.
+If you build with `--no-default-features`, add `--features adaptive-codegen`
+to include it.
 
 ```sh
-cargo build --locked --release --bin offscript --features adaptive-codegen
-OFFSCRIPT_TIER_STATS=1 target/release/offscript serve server.ts
+OFFSCRIPT_TIER_STATS=1 offscript serve server.ts
 ```
 
-Look for `offscript-tier-layout` when code is installed. To compare with
-ordinary tiering, set `OFFSCRIPT_ADAPTIVE=0` and use a separate, private
+Look for `offscript-tier-layout` when the server installs a new layout.
+Set `OFFSCRIPT_ADAPTIVE=0` to skip this pass while keeping background
+promotion. To compare the two modes, use a separate, private
 `OFFSCRIPT_CACHE_DIR` for each run. Leave out `--link whole`. The server
 needs automatic promotion, a writable cache and sustained traffic.
 

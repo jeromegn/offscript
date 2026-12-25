@@ -125,6 +125,8 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
 
 <p>In <code>serve</code>, matching compiles are shared across <a href="../workers/">workers</a> in the same engine and across restarts via the cache. Each worker keeps its own heap, closures, and initialized state. See <a href="https://github.com/jeromegn/offscript/blob/main/docs/http-runtime.md#startup-and-promotion">HTTP startup and promotion</a>.</p>
 
+<p>By default, Fetch and Node servers also learn which paths requests take through compiled modules. Under sustained traffic, a background compiler can group frequently used instructions together. The server switches to the new code between turns, preserving application state. This needs a writable cache and uses extra CPU and memory during warmup. Set <code>OFFSCRIPT_ADAPTIVE=0</code> to skip this step while keeping background promotion.</p>
+
 <h2 id="cases-that-compile-eagerly">Cases that compile eagerly<a class="hash" href="#cases-that-compile-eagerly" aria-label="Link to Cases that compile eagerly">#</a></h2>
 
 <ul>
@@ -156,7 +158,7 @@ export default {
 curl -fsS "http://127.0.0.1:8000/?n=[1-100]" &gt; /dev/null
 curl -fsS http://127.0.0.1:8000/</code></pre>
 
-<p>On a cold run, look for <code>offscript-tier-up-compile</code> on stderr. A later <code>offscript-tier-up-install</code> records the switch between guest calls. If compilation is still running, send more requests. Leave tracing off during <a href="../benchmarks/">benchmarks</a>. See <a href="../environment/">environment variables</a> for thresholds and compiler threads.</p>
+<p>On a cold run, look for <code>offscript-tier-up-compile</code> on stderr. A later <code>offscript-tier-up-install</code> records the switch between guest calls. With enough traffic, <code>offscript-tier-layout</code> reports a new layout for a hot module. Leave tracing off during <a href="../benchmarks/">benchmarks</a>. See <a href="../environment/">environment variables</a> for thresholds and compiler threads.</p>
     </div>
     <nav class="pager" aria-label="Reading order"><a href="../vm/" rel="prev"><span class="label">← Previous</span><strong>Run a KVM microVM</strong></a><a href="../linking/" rel="next"><span class="label">Next →</span><strong>Choose a linking mode</strong></a></nav>
   </article>

@@ -79,6 +79,14 @@ validates the cached names against its own store. A mismatch triggers
 recompilation. Only code and link metadata are shared. Every new worker
 initializes its own application state and observes its own traffic.
 
+By default, tiered Fetch and Node servers also count which paths requests
+take through compiled modules. With sustained traffic and a writable
+private cache, a compiler worker can recompile hot modules to group
+frequently executed instructions together. The server installs the new
+code between turns without resetting application state. This extra pass
+uses CPU and memory during warmup. Set `OFFSCRIPT_ADAPTIVE=0` to skip it
+while keeping background promotion. See [adaptive tiering](adaptive-codegen.md).
+
 Compiler workers produce native code in the background. The serving worker
 links completed batches into the live store at host callbacks or between
 guest calls. Future calls use the new entries. Captured variables, pending responses and existing
@@ -97,8 +105,9 @@ requests. Restart the server to replace it.
 
 To inspect a run locally, set `OFFSCRIPT_TIER_STATS=1` and send requests.
 The `offscript-tier-http` line reports initial selection. Check
-`offscript-tier-up-install` for completed installations. Tracing affects
-timings, so leave it off when benchmarking.
+`offscript-tier-up-install` for completed promotions and `offscript-tier-layout`
+for later layout changes. Tracing affects timings, so leave it off when
+benchmarking.
 
 ## Request bodies and streams
 

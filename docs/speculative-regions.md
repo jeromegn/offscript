@@ -9,9 +9,9 @@ that failed, with the accumulator and registers as they were. Nothing before
 it runs again. Eight misses in a row retire a region, and later calls use the
 ordinary promoted body.
 
-Property reads, captured bindings, `+ - * / <`, forward branches and one known
-callee are available in ordinary builds. The [adaptive-codegen](adaptive-codegen.md)
-feature also supports the following instructions.
+All builds support property reads, captured bindings, `+ - * / <`, forward
+branches and one known callee. The [adaptive-codegen](adaptive-codegen.md)
+feature, enabled by default, adds the following instructions.
 
 | Bytecode | Guard |
 |---|---|

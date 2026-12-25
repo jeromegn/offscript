@@ -192,7 +192,7 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
     <tr>
       <td><code>OFFSCRIPT_TIER_STATS</code></td>
       <td>Any value enables (default off)</td>
-      <td>Log <a href="../tiering/">tier-up</a> compiles, installs, and whole-program fallbacks to stderr</td>
+      <td>Log <a href="../tiering/">tier-up</a> compiles, installs, layout changes, and whole-program fallbacks to stderr</td>
     </tr>
   </tbody>
 </table></div>
@@ -208,6 +208,11 @@ document.documentElement.dataset.theme = theme === 'dark' || theme === 'light'
     </tr>
   </thead>
   <tbody>
+    <tr>
+      <td><code>OFFSCRIPT_ADAPTIVE</code></td>
+      <td><code>0</code> to disable (on by default)</td>
+      <td>Skip traffic-guided recompilation in <code>serve</code> while keeping background promotion</td>
+    </tr>
     <tr>
       <td><code>OFFSCRIPT_TIER_THRESHOLD</code></td>
       <td>Unsigned integer or <code>inf</code> (defaults <code>1000</code> in <code>run</code>, <code>64</code> in <code>serve</code>)</td>
