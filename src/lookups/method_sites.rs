@@ -35,6 +35,8 @@ pub(super) fn whole_miss() -> WatFunction {
            (block $function_case (result (ref $Function))
              local.get $target br_on_cast $function_case anyref (ref $Function) drop br $other)
            local.get $name local.get $site return_call $fs_read_function_at)
+         local.get $site i32.load offset=8 i32.const -32 i32.le_s
+         if local.get $target local.get $name local.get $site return_call $fs_read_view_accessor_at end
          local.get $site i32.load offset=24 i32.const 65535 i32.gt_s
          if local.get $target local.get $name local.get $site return_call $fs_read_prototype_site end",
     )));

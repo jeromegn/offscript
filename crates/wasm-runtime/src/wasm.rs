@@ -10720,6 +10720,14 @@ pub fn generate_module() -> WatModule {
             }
             let trap_result: anyref = call_function(trap as Function, handler, create_arguments_4(target, key, value, receiver), null);
             if !is_true(ToBoolean(trap_result)) { return 0; }
+            // The invariants concern only a non-configurable own property. A
+            // plain compact target answers that without a descriptor object.
+            if ref_test!(key, String) {
+                let own_slot: i32 = fs_plain_own_slot(target, get_data_offset_str(key as String));
+                if own_slot >= 0 {
+                    if fs_shape_flags((target as Object).shape as PropertyShape, own_slot) & PROPERTY_CONFIGURABLE != 0 { return 1; }
+                }
+            }
             let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
             if is_null_or_undefined(target_descriptor) { return 1; }
             let configurable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("configurable"))));
@@ -11303,7 +11311,51 @@ pub fn generate_module() -> WatModule {
             return new_boolean(fs_reflect_set(target, key, value, receiver));
         }
 
+        // Whether Get(handler, name) is undefined without running any code: an
+        // ordinary handler without that own name, whose chain provably lacks
+        // it (fs_chain_lacks: a watched, epoch-checked proof). The handler
+        // itself is read live, so a fresh one needs no identity number.
+        fn fs_proxy_handler_lacks(handler: anyref, name: i32) -> i32 {
+            if !ref_test!(handler, Object) { return 0; }
+            let object: Object = handler as Object;
+            if !ref_test!(object.value, null) { return 0; }
+            if fs_json_map_has(object, name) { return 0; }
+            return fs_chain_lacks(object.own_prototype, name);
+        }
+
+        // OrdinarySet of an existing own writable data property of a plain
+        // compact Object, for a receiver that is the target itself or a Proxy
+        // of it without getOwnPropertyDescriptor and defineProperty traps
+        // (`Reflect.set(target, key, value, receiver)` in a set trap). Those
+        // two operations then reach the same property of the target, so the
+        // store is the whole effect. 1 when done; 0, having changed nothing
+        // and run no code, for the complete algorithm.
+        fn fs_reflect_set_own(target: anyref, key: anyref, value: anyref, receiver: anyref) -> i32 {
+            if !ref_test!(target, Object) || !ref_test!(receiver, Object) || !ref_test!(key, String) || ref_test!(value, AccessorMethod) { return 0; }
+            let object: Object = target as Object;
+            if !ref_test!(object.value, null) || ref_test!(object.shape, null) { return 0; }
+            let slot: i32 = fs_compact_slot(object, get_data_offset_str(key as String));
+            if slot < 0 { return 0; }
+            if (fs_shape_flags(object.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+            let holder: Object = receiver as Object;
+            if !(holder == object) {
+                let inner: anyref = holder.value;
+                if !ref_test!(inner, ProxyRecord) { return 0; }
+                let record: ProxyRecord = inner as ProxyRecord;
+                // A revoked record has no target.
+                let proxied: anyref = record.target;
+                if !ref_test!(proxied, Object) { return 0; }
+                if !((proxied as Object) == object) { return 0; }
+                if !fs_proxy_handler_lacks(record.handler, data!("getOwnPropertyDescriptor")) { return 0; }
+                if !fs_proxy_handler_lacks(record.handler, data!("defineProperty")) { return 0; }
+            }
+            let values: PropertyValuesArray = object.values;
+            values[slot] = value;
+            return 1;
+        }
+
         fn fs_reflect_set(target: anyref, key: anyref, value: anyref, receiver: anyref) -> i32 {
+            if fs_reflect_set_own(target, key, value, receiver) { return 1; }
             let target_proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
             if !ref_test!(target_proxy, null) { return fs_proxy_set_with_record(target_proxy as ProxyRecord, key, value, receiver); }
             let symbol: i32 = ref_test!(key, Symbol);
@@ -41982,7 +42034,8 @@ pub fn generate_module() -> WatModule {
             let saved: i32 = memory::<i32>[site + 24];
             if shape_word <= FS_SHAPE_NARROW_LIMIT + 1 && saved > 0 && saved <= FS_SHAPE_NARROW_LIMIT + 1 && saved != shape_word {
                 let mode: i32 = memory::<i32>[site + 8];
-                if mode == 0 {
+                // A view accessor's record (-33 to -35) gives way.
+                if mode == 0 || mode <= -32 {
                     memory::<i32>[site + 4] = (shape_word << 6) | slot;
                     memory::<i32>[site + 12] = 0;
                     memory::<i32>[site + 16] = 0;
@@ -42038,6 +42091,8 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
+                    // A Proxy has no record to try: its [[Get]] directly.
+                    if ref_test!(inner, ProxyRecord) { return fs_proxy_get_named(inner as ProxyRecord, name, target); }
                     // A DataView's or typed array's methods: the site records
                     // their holder as for a primitive (fs_view_holder).
                     if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
@@ -42459,7 +42514,12 @@ pub fn generate_module() -> WatModule {
                             }
                         } else if name > 0 {
                             let slot: i32 = fs_compact_slot(map, name);
-                            if slot >= 0 { return fs_compact_value(map, slot, function); }
+                            if slot >= 0 {
+                                // The guarded entry's own hint
+                                // (lookups::install_miss_paths).
+                                if site != 0 { memory::<i32>[site] = slot; }
+                                return fs_compact_value(map, slot, function);
+                            }
                             inherited = 1;
                         }
                     }
@@ -42829,6 +42889,67 @@ pub fn generate_module() -> WatModule {
             }
             return fs_read_inherited_fill(view, shape_mark, name, site);
         }
+        // Record that `view`, a typed array whose read of `name`
+        // fs_view_accessor_read just answered, reaches the intrinsic accessor:
+        // -32 - its id at site + 8, and at site + 12 the shape word of the
+        // direct prototype, which lacks the name (a shape's keys never
+        // change). Only an unused cell, or one with such a record: a site of
+        // mixed receivers keeps the records of the others.
+        fn fs_record_view_accessor(view: Object, name: i32, site: i32) {
+            let mark: i32 = memory::<i32>[site + 8];
+            if mark != 0 && mark > -32 { return; }
+            // DataView reaches its getter on the direct prototype. Its
+            // shape cannot prove absence for a subsequent typed array.
+            if ((view.value as Uint8ArrayRecord).length_tracking & 8) != 0 { return; }
+            let id: i32 = 0;
+            if name == data!("byteLength") { id = 1; }
+            else if name == data!("byteOffset") { id = 2; }
+            else if name == data!("buffer") { id = 3; }
+            if id == 0 { return; }
+            let direct: anyref = view.own_prototype;
+            if !ref_test!(direct, Object) { return; }
+            let shape: Nullable<PropertyShape> = (direct as Object).shape;
+            if ref_test!(shape, null) { return; }
+            memory::<i32>[site + 12] = (shape as PropertyShape).id + 1;
+            memory::<i32>[site + 8] = -32 - id;
+        }
+
+        // A read at a site with fs_record_view_accessor's record (the caller
+        // tested site + 8 <= -32). Everything but the direct prototype's
+        // missing name is checked live, as fs_view_accessor_read checks it,
+        // and the value is the getter's. Any other receiver, or a changed
+        // prototype or accessor, takes the miss path, which does not return
+        // here.
+        fn fs_read_view_accessor_at(target: anyref, name: i32, site: i32) -> anyref {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                let inner: anyref = object.value;
+                let parent: anyref = object.own_prototype;
+                if object.size == 0 && ref_test!(inner, Uint8ArrayRecord) && ref_test!(parent, Object) {
+                    let view: Uint8ArrayRecord = inner as Uint8ArrayRecord;
+                    let direct: Object = parent as Object;
+                    let shape: Nullable<PropertyShape> = direct.shape;
+                    let holder: anyref = direct.own_prototype;
+                    let intrinsic: Nullable<Object> = global_typedarray_prototype;
+                    if (view.length_tracking & 8) == 0 && ref_test!(direct.value, null) && !ref_test!(shape, null)
+                        && ref_test!(holder, Object) && !ref_test!(intrinsic, null) {
+                        if (shape as PropertyShape).id + 1 == memory::<i32>[site + 12] && (holder as Object) == (intrinsic as Object) {
+                            let id: i32 = -32 - memory::<i32>[site + 8];
+                            if fs_view_accessor_intact(holder as Object, id) {
+                                if id == 3 { return view.buffer; }
+                                let length: i32 = fs_uint8array_length(view);
+                                if length < 0 { length = fs_typedarray_shared_length(view); }
+                                if length < 0 { return new_number(0 as f64); }
+                                if id == 2 { return new_number(view.byte_offset as f64); }
+                                return new_number((length * fs_uint8array_element_size(view)) as f64);
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_read_named_property_miss(target, name, site);
+        }
+
         fn fs_read_view_named_at(view: Object, name: i32, site: i32) -> anyref {
             // The site's holder record (a method), then the intrinsic
             // accessors. Measured: testing the accessors first saved them
@@ -42842,8 +42963,12 @@ pub fn generate_module() -> WatModule {
             // recorded reads go from fs_read_view_method_at's positive mark).
             if ((view.value as Uint8ArrayRecord).length_tracking & 8) != 0 { return fs_read_dataview_named_at(view, name, site); }
             let accessor_hit: anyref = fs_view_accessor_read(view, view.value, name);
-            if !ref_test!(accessor_hit, Number) { return accessor_hit; }
-            if !((accessor_hit as Number) == fs_inherited_miss) { return accessor_hit; }
+            let answered: i32 = 1;
+            if ref_test!(accessor_hit, Number) { answered = !((accessor_hit as Number) == fs_inherited_miss); }
+            if answered {
+                fs_record_view_accessor(view, name, site);
+                return accessor_hit;
+            }
             fs_view_read_name = name;
             return fs_read_primitive_holder_at(view, name, site);
         }
@@ -43874,10 +43999,22 @@ pub fn generate_module() -> WatModule {
             while ref_test!(parent, Object) {
                 let holder: Object = parent as Object;
                 if !ref_test!(holder.value, null) { return 0; }
-                let inherited: Nullable<Property> = propertymap_get_sym(holder, key);
-                if !ref_test!(inherited, null) {
-                    let prop: Property = inherited as Property;
-                    return (prop.flags & PROPERTY_WRITABLE) != 0 && !ref_test!(prop.value, AccessorMethod);
+                // Most prototypes have no cold state: step over them
+                // without a call.
+                let state: anyref = holder.interner;
+                if ref_test!(state, Interner) {
+                    let table: Interner = state as Interner;
+                    let entries: SymPropertyEntriesArray = table.sym_entries;
+                    let size: i32 = table.sym_size;
+                    let i: i32 = 0;
+                    while i < size {
+                        let entry: SymPropertyMapEntry = entries[i] as SymPropertyMapEntry;
+                        if entry.key == key {
+                            let prop: Property = entry.value;
+                            return (prop.flags & PROPERTY_WRITABLE) != 0 && !ref_test!(prop.value, AccessorMethod);
+                        }
+                        i += 1;
+                    }
                 }
                 parent = holder.own_prototype;
             }
@@ -43888,15 +44025,30 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Object) {
                 let object: Object = target as Object;
                 if ref_test!(object.value, null) {
-                    let own: Nullable<Property> = propertymap_get_sym(object, key);
-                    if !ref_test!(own, null) {
-                        let prop: Property = own as Property;
-                        if !ref_test!(prop.value, AccessorMethod) {
-                            if prop.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
-                            prop.value = value;
-                            return;
+                    // One scan of the live entries answers both the update
+                    // and the own miss that an append needs.
+                    let state: anyref = object.interner;
+                    if ref_test!(state, Interner) {
+                        let table: Interner = state as Interner;
+                        let entries: SymPropertyEntriesArray = table.sym_entries;
+                        let size: i32 = table.sym_size;
+                        let i: i32 = 0;
+                        while i < size {
+                            let entry: SymPropertyMapEntry = entries[i] as SymPropertyMapEntry;
+                            if entry.key == key {
+                                let prop: Property = entry.value;
+                                if ref_test!(prop.value, AccessorMethod) {
+                                    if !fs_reflect_set(target, key, value, target) { fs_assignment_rejected(); }
+                                    return;
+                                }
+                                if prop.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
+                                prop.value = value;
+                                return;
+                            }
+                            i += 1;
                         }
-                    } else if fs_can_add_symbol(object.own_prototype, key) {
+                    }
+                    if fs_can_add_symbol(object.own_prototype, key) {
                         if object.identity < 0 { fs_assignment_rejected(); return; }
                         fs_append_symbol(fs_ensure_interner(object), key, create_property(value));
                         return;
@@ -44677,7 +44829,13 @@ pub fn generate_module() -> WatModule {
             // A different site may have used another child of the same
             // shape. A clear filter bit proves the receiver lacks the key.
             if ref_test!(child, null) && (shape.filter & fs_property_key_bit(name)) != (0 as i64) { return 0; }
-            if !fs_terminal_lacks(object.own_prototype, name) { return 0; }
+            // Object.create(null) and { __proto__: null } have no chain at all.
+            // Other callers of fs_terminal_lacks expect an Object afterwards,
+            // so the tagged null is accepted only here.
+            let parent: anyref = object.own_prototype;
+            if !fs_terminal_lacks(parent, name) {
+                if !is_null(parent) { return 0; }
+            }
             if ref_test!(child, null) { child = fs_property_transition(shape, name); }
             if ref_test!(child, null) { return 0; }
             if !fs_name_not_array_index(name) { fs_invalidate_array_indexed_prototype(object, name); }
@@ -45012,6 +45170,21 @@ pub fn generate_module() -> WatModule {
                     }
                     set_array_element(target, fast_index as i32, value);
                     return;
+                }
+                // `a[a.length] = v` with a spare cell: cells beyond length are
+                // always holes, so only the length changes. The capacity test
+                // leaves array_set_length's shrinking to array_set_length.
+                if fast_index == fast_array.length as f64 && ref_test!(fast_array.numbers, null) && fast_array.sparse_tail == 0 && fast_array.length_writable & 1 != 0 {
+                    let append_at: i32 = fast_array.length;
+                    let append_cells: AnyrefArray = fast_array.array;
+                    let append_capacity: i32 = len!(append_cells);
+                    if append_at < append_capacity && append_at + 1 >= append_capacity / 2 {
+                        if fs_array_plain_hole_safe(fast_array) {
+                            append_cells[append_at] = value;
+                            fast_array.length = append_at + 1;
+                            return;
+                        }
+                    }
                 }
                 let dense_limit: f64 = 2147483647.0;
                 if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
@@ -45621,6 +45794,9 @@ pub fn generate_module() -> WatModule {
                         continue;
                     }
                 }
+                // An explicit null prototype is a tagged i31, not undefined's
+                // null reference. It ends the chain like the latter.
+                if is_null(current) { break; }
                 let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
                 if !ref_test!(proxy, null) {
                     let key: anyref = null;
@@ -45704,7 +45880,16 @@ pub fn generate_module() -> WatModule {
             // normally already has a map for its methods and accessors.
             let properties: anyref = function_prototype.properties;
             if !ref_test!(properties, PropertyMap) || (function_prototype.builtin & 96) == 64 { return 0; }
-            return !fs_map_may_hold(properties as PropertyMap, name) && !fs_map_may_hold(object_prototype, name);
+            // The filters are conservative, and those of these two large maps
+            // pass most names: a positive test needs the exact lookup.
+            let methods: PropertyMap = properties as PropertyMap;
+            if fs_map_may_hold(methods, name) {
+                if fs_json_map_has(methods, name) { return 0; }
+            }
+            if fs_map_may_hold(object_prototype, name) {
+                if fs_json_map_has(object_prototype, name) { return 0; }
+            }
+            return 1;
         }
 
         // A function's ordinary properties can use the same compact stores
@@ -49597,11 +49782,24 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current.home_object, ProxyRecord) { return 0; }
                 let properties: anyref = current.properties;
                 if ref_test!(properties, PropertyMap) {
-                    if !ref_test!(propertymap_get_sym(properties as PropertyMap, hook), null) { return 0; }
+                    // Built-in constructors often have one unrelated symbol
+                    // (such as @@species). Look directly in the symbol table
+                    // so checking a chain does not need a call per level.
+                    let state: anyref = (properties as PropertyMap).interner;
+                    if ref_test!(state, Interner) {
+                        let cold: Interner = state as Interner;
+                        let entries: SymPropertyEntriesArray = cold.sym_entries;
+                        let i: i32 = 0;
+                        while i < cold.sym_size {
+                            if entries[i].key == hook { return 0; }
+                            i += 1;
+                        }
+                    }
                 }
                 let next: anyref = current.own_prototype;
-                if !ref_test!(next, Function) { return 0; }
-                current = next as Function;
+                if ref_test!(next, Function) {
+                    current = next as Function;
+                } else { return 0; }
                 depth += 1;
             }
             return 0;
@@ -49637,7 +49835,6 @@ pub fn generate_module() -> WatModule {
                 target = record.value;
             }
             if !ref_test!(target, Object) { return -1; }
-            if !fs_inherits_function_has_instance(function) { return -1; }
             let wanted: Object = target as Object;
             let value: anyref = instance.value;
             if !ref_test!(value, null) {
@@ -49668,11 +49865,12 @@ pub fn generate_module() -> WatModule {
             // Ordinary functions, classes and bound functions inherit the
             // intrinsic @@hasInstance, which is OrdinaryHasInstance.
             if ref_test!(constructor, Function) {
-                if ref_test!(instance, Object) {
-                    let fast: i32 = fs_instance_of_object(instance as Object, constructor as Function);
-                    if fast >= 0 { return fast as i31ref; }
-                }
-                if fs_inherits_function_has_instance(constructor as Function) {
+                let function: Function = constructor as Function;
+                if fs_inherits_function_has_instance(function) {
+                    if ref_test!(instance, Object) {
+                        let fast: i32 = fs_instance_of_object(instance as Object, function);
+                        if fast >= 0 { return fast as i31ref; }
+                    }
                     return fs_ordinary_has_instance(instance, constructor);
                 }
             }
@@ -61578,6 +61776,9 @@ pub fn generate_module() -> WatModule {
                         continue;
                     }
                 }
+                // An explicit null prototype is a tagged i31, not undefined's
+                // null reference. It ends the chain like the latter.
+                if is_null(current) { break; }
                 let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
                 if !ref_test!(proxy, null) {
                     let key: anyref = null;

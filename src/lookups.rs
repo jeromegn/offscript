@@ -331,6 +331,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     let top = crate::backend::top_level(module);
     let relocatable=module.unit_data_base.is_some();
     let length = length_name(module);
+    let prototype = name_offset(module, "prototype");
     let native_string_methods: std::collections::BTreeSet<i32> = if crate::native_ops::enabled("STRING") {
         ["charCodeAt", "charAt", "codePointAt"].into_iter()
             .filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
@@ -362,7 +363,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
             continue;
         }
         let inline = inline_mode(&cursor);
-        sites(&mut cursor, &mut next, relocatable, &string_methods, &native_string_methods, length, &mut strings, &mut native_strings, &mut splits, inline)?;
+        sites(&mut cursor, &mut next, relocatable, &string_methods, &native_string_methods, length, prototype, &mut strings, &mut native_strings, &mut splits, inline)?;
     }
     drop(cursor);
     if strings { module.add_function(string_method_path()); }
@@ -390,6 +391,7 @@ pub(crate) fn place_read_sites_placed(
     let mut next = start;
     let top = crate::backend::top_level(module);
     let length = length_name(module);
+    let prototype = name_offset(module, "prototype");
     let native_string_methods: std::collections::BTreeSet<i32> = if crate::native_ops::enabled("STRING") {
         ["charCodeAt", "charAt", "codePointAt"].into_iter()
             .filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
@@ -405,7 +407,7 @@ pub(crate) fn place_read_sites_placed(
     let mut taken = std::collections::HashSet::new();
     for name in functions.iter().chain(&top).map(String::as_str) {
         let Some(function) = module.get_function(name) else { continue };
-        let count = count_sites(&function.body.borrow());
+        let count = count_sites_with(&function.body.borrow(), prototype);
         if count == 0 {
             continue;
         }
@@ -421,7 +423,7 @@ pub(crate) fn place_read_sites_placed(
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
         let inline = inline_mode(&cursor);
-        sites(&mut cursor, &mut address, false, &string_methods, &native_string_methods, length, &mut strings, &mut native_strings, &mut splits, inline)?;
+        sites(&mut cursor, &mut address, false, &string_methods, &native_string_methods, length, prototype, &mut strings, &mut native_strings, &mut splits, inline)?;
         debug_assert_eq!(address, blocks.last().unwrap().1 + count * SITE_BYTES);
     }
     if strings { module.add_function(string_method_path()); }
@@ -431,13 +433,32 @@ pub(crate) fn place_read_sites_placed(
     Ok((next, blocks))
 }
 
+/// A statically named `$get_property_value` (an optional link's or an object
+/// pattern's read, whose receiver is proven non-nullish) takes a read cell
+/// too. Only a constant name can own a cell. `prototype` keeps the plain
+/// call: class definitions read it once, and tier 0 recognizes the call in
+/// the class creators it shares after the cells are placed.
+fn static_value_read(list: &[W], at: usize, prototype: Option<i32>) -> bool {
+    matches!(&list[at], W::Call(name) if name == "$get_property_value")
+        && at.checked_sub(1).and_then(|at| list[at].data_identity())
+            .is_some_and(|name| name > 0 && Some(name) != prototype)
+}
+
+/// An upper bound: without the module's names, a `prototype` read counts.
 pub(crate) fn count_sites(list: &[W]) -> usize {
+    count_sites_with(list, None)
+}
+
+fn count_sites_with(list: &[W], prototype: Option<i32>) -> usize {
+    let count_sites = |list: &[W]| count_sites_with(list, prototype);
     list.iter()
-        .map(|instruction| {
+        .enumerate()
+        .map(|(at, instruction)| {
             let own = usize::from(matches!(instruction, W::Call(name)
                 if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value"
                     | "$fs_call_own_query" | "$fs_query_method" | "$fs_own_view" | "$fs_query_in" | "$fs_typeof_named_function")
-                    || name == crate::element_reads::PROPERTY_SPLIT));
+                    || name == crate::element_reads::PROPERTY_SPLIT)
+                || static_value_read(list, at, prototype));
             own + match instruction {
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => count_sites(&instructions.borrow()),
                 W::If { then, r#else } => count_sites(&then.borrow()) + r#else.as_ref().map_or(0, |other| count_sites(&other.borrow())),
@@ -517,7 +538,11 @@ fn inline_mode(cursor: &InstructionsCursor<'_>) -> Option<bool> {
 
 /// The data offset of the name `length`, if the module has it.
 fn length_name(module: &WatModule) -> Option<i32> {
-    module.data_offset_of(&"length".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+    name_offset(module, "length")
+}
+
+fn name_offset(module: &WatModule, name: &str) -> Option<i32> {
+    module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
         .and_then(|offset| i32::try_from(offset).ok())
 }
 
@@ -529,7 +554,7 @@ pub(crate) const LENGTH_SPLIT_AT: &str = "$fs_length_split_at";
 const LENGTH_TYPED_READ: &str = "$fs_length_typed_read";
 const LENGTH_TYPED_SPLIT: &str = "$fs_length_typed_split";
 
-fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, native_string_methods: &std::collections::BTreeSet<i32>, length: Option<i32>, strings: &mut bool, native_strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
+fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, native_string_methods: &std::collections::BTreeSet<i32>, length: Option<i32>, prototype: Option<i32>, strings: &mut bool, native_strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
     while let Some((mut site, block, typed_copy)) = cursor.next_with(|instruction| {
         let site = match instruction {
             W::Call(name) if name == "$fs_query_method" => Some("$fs_query_method_at"),
@@ -537,6 +562,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             W::Call(name) if name == "$fs_query_in" => Some("$fs_query_in_at"),
             W::Call(name) if name == "$fs_call_own_query" => Some("$fs_call_own_query_at"),
             W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
+            W::Call(name) if name == "$get_property_value" => Some("$get_property_value"),
             W::Call(name) if name == "$fs_get_call_property" => Some("$fs_read_method_at"),
             W::Call(name) if name == "$fs_typeof_named_function" => Some("$fs_typeof_named_function_at"),
             W::Call(name) if name == "$set_property_value" => Some("$set_property_value_at"),
@@ -546,6 +572,10 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         let typed_copy = matches!(instruction, W::Block { label, .. } if label == crate::type_hints::TYPED_COPY);
         (site, instruction.is_block_type(), typed_copy)
     }) {
+        if site == Some("$get_property_value") {
+            site = static_value_read(&cursor.current_instructions_list().borrow(), cursor.current_position(), prototype)
+                .then_some("$fs_read_named_property_at");
+        }
         if site == Some("$fs_read_method_at") {
             let position = cursor.current_position();
             let previous = cursor.current_instructions_list().borrow()
@@ -588,7 +618,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             let inner = if typed_copy { inline.map(|_| true) } else { inline };
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                sites(cursor, next, relocatable, string_methods, native_string_methods, length, strings, native_strings, splits, inner)?;
+                sites(cursor, next, relocatable, string_methods, native_string_methods, length, prototype, strings, native_strings, splits, inner)?;
             }
             cursor.exit_block();
         }
@@ -2942,6 +2972,9 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
     // and `key` is a StaticString (e.g. Preact's `e[c] = G`, `a[u] = [r]`,
     // `r[a] = true`). Probes the direct-mapped compact slot cache inline and
     // appends via `fs_append_enumerated` when the shape filter proves absence.
+    // A Symbol key goes straight to its own store: the general body's frame
+    // saves registers for paths that a Symbol never takes. Only an Object
+    // receiver tests for one: array element stores leave before that.
     guard_runtime_path(
         module,
         "set_property_or_array_value",
@@ -2951,18 +2984,19 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
             ("$shape", reference("$PropertyShape")),
             ("$key_offset", WasmType::I32),
             ("$slot", WasmType::I32),
+            ("$symbol_key", reference("$Symbol")),
         ],
         &format!(
-            "(block $general
+            "(block $general (block $other
                (block $obj (result (ref $Object))
                  local.get $target br_on_cast $obj anyref (ref $Object) drop br $general)
-               local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $general
-               local.get $object struct.get $PropertyMap $shape br_on_null $general local.set $shape
-               local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $general
+               local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $other
+               local.get $object struct.get $PropertyMap $shape br_on_null $other local.set $shape
+               local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $other
                (block $static_key (result (ref $StaticString))
-                 local.get $prop_name br_on_cast $static_key anyref (ref $StaticString) drop br $general)
-               call $get_data_offset_static_str local.tee $key_offset i32.const 0 i32.le_s br_if $general
-               local.get $value ref.test (ref $AccessorMethod) br_if $general
+                 local.get $prop_name br_on_cast $static_key anyref (ref $StaticString) drop br $other)
+               call $get_data_offset_static_str local.tee $key_offset i32.const 0 i32.le_s br_if $other
+               local.get $value ref.test (ref $AccessorMethod) br_if $other
                global.get $fs_lookup_cache_enabled
                if
                  global.get $fs_property_slots_offset
@@ -2985,7 +3019,12 @@ fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
                if
                  local.get $object local.get $shape local.get $key_offset local.get $value
                  call $fs_append_enumerated if return end
-               end )"
+               end )
+             (block $symbol (result (ref $Symbol))
+               local.get $prop_name br_on_cast $symbol anyref (ref $Symbol) drop br $general)
+             local.set $symbol_key
+             local.get $target local.get $symbol_key local.get $value
+             return_call $set_property_value_sym)"
         ),
     )?;
 
@@ -3144,9 +3183,29 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
          local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $general
          local.get $property struct.get $Property $value return",
         own = map_lacks("$callee"));
+    // A function's own data property (a static member, `F.prototype`) at the
+    // cell's own hint, which fs_read_function_at records. The live key (and
+    // an entry's flags) validates the hint on every read, so a stale one can
+    // only miss. Accessors keep the general path, which supplies the receiver.
+    let own_hint = "(block $own_map (result (ref $PropertyMap))
+            local.get $callee struct.get $Function $properties br_on_cast $own_map anyref (ref $PropertyMap) drop br $general)
+          local.tee $map struct.get $PropertyMap $size
+          local.get $site i32.load local.tee $hint i32.le_u br_if $general
+          local.get $callee struct.get $Function $builtin i32.const 96 i32.and i32.const 64 i32.eq br_if $general
+          (block $own_dictionary
+            local.get $map struct.get $PropertyMap $shape br_on_null $own_dictionary
+            struct.get $PropertyShape $keys local.get $hint array.get $I32Array local.get $name i32.ne br_if $general
+            local.get $map struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray
+            local.tee $value ref.test (ref $AccessorMethod) br_if $general
+            local.get $value return)
+          local.get $map struct.get $PropertyMap $entries local.get $hint
+          array.get $PropertyEntriesArray br_on_null $general local.tee $property
+          struct.get $Property $key local.get $name i32.ne br_if $general
+          local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $general
+          local.get $property struct.get $Property $value return";
     guard_runtime_path(module, "fs_read_function_at", &["$callee", "$name", "$site"], &[
         ("$map", reference("$PropertyMap")), ("$holder", reference("$Function")), ("$hint", WasmType::I32),
-        ("$shape", reference("$PropertyShape")), ("$property", nullable("$Property")),
+        ("$shape", reference("$PropertyShape")), ("$property", nullable("$Property")), ("$value", WasmType::Anyref),
     ], &format!("(block $general
         local.get $site i32.eqz br_if $general
         local.get $name i32.const 0 i32.le_s br_if $general
@@ -3163,7 +3222,10 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
           local.get $holder struct.get $Function $own_prototype local.get $name call $fs_chain_lacks i32.eqz br_if $general
           ref.null any return
         end
-        local.get $hint i32.const -7 i32.ne br_if $general
+        local.get $hint i32.const -7 i32.ne
+        if
+          {own_hint}
+        end
         {held_hint})",
         own = map_lacks("$callee"),
         held = map_lacks("$holder"),
