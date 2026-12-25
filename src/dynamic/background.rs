@@ -7,6 +7,8 @@ pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cach
 #[cfg(feature = "http")]
 mod http;
 mod workers;
+#[cfg(feature = "adaptive-codegen")]
+mod learn;
 #[cfg(feature = "http")]
 pub(crate) use workers::{http_install_failed, poll_node_tier_up, promote_http_program};
 #[cfg(feature = "http")]
@@ -191,6 +193,8 @@ pub(super) struct Queue {
     node_demand: bool,
     node_idle_turns: u8,
     node_turns: u32,
+    #[cfg(feature = "adaptive-codegen")]
+    observe: Option<Box<learn::Observe>>,
     acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
     #[cfg(feature = "http")]
@@ -287,6 +291,9 @@ pub struct TierUpRequest {
     /// Only part of a planned group is hot, and its whole unit is stored.
     whole: Option<Box<WholeGroup>>,
     cached: bool,
+    /// Count blocks in linked server modules with a private cache namespace.
+    #[cfg(feature = "adaptive-codegen")]
+    learn: bool,
 }
 
 /// A planned group of which a request has only the hot part. The request never
@@ -306,6 +313,8 @@ struct WholeUnit {
 
 /// Native code prepared on a worker, ready to install on the Store thread.
 pub struct CompiledTierUp {
+    #[cfg(feature = "adaptive-codegen")]
+    publish: Option<Arc<learn::Publish>>,
     ticket: TierUpTicket,
     unit: Arc<ScriptUnit>,
     module: wasmtime::Module,
@@ -357,7 +366,7 @@ impl TierUpRequest {
     fn load_cached(&self, engine: &wasmtime::Engine) -> Option<CompiledTierUp> {
         let cache = self.cache.as_ref().filter(|_| self.cached)?;
         let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
-        let load = |digest| cache.load_batch(engine, &self.ids, self.full_tier(), digest, || {
+        let load = |digest: [u8; 32]| cache.load_batch(engine, &self.ids, self.full_tier(), digest, || {
             crate::units::tier_up_cache::Entry {
                 ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat,
                 param_digest: digest, param_tags: Box::default(),
@@ -365,7 +374,7 @@ impl TierUpRequest {
         });
         // Always prefer exact code. Only try a different compatible profile
         // once, then compile from live observations without importing hints.
-        let (unit, module) = load(param_digest).or_else(|| {
+        let (matched, (unit, module)) = load(param_digest).map(|hit| (param_digest, hit)).or_else(|| {
             let prior = self.replay_digest.filter(|&digest| digest != param_digest)?;
             let loaded = load(prior)?;
             if tier_stats() {
@@ -373,14 +382,28 @@ impl TierUpRequest {
                     "ticket": self.ticket.serial, "functions": self.ids.len(),
                     "observed": self.request.param_feedback.len()}));
             }
-            Some(loaded)
+            Some((prior, loaded))
         })?;
         if tier_stats() {
             eprintln!("offscript-tier-up-cached: {}", serde_json::json!({
                 "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
                 "wasm": unit.wasm.len(), "data": unit.data.len(), "text": module.text().len()}));
         }
-        Some(CompiledTierUp { ticket: self.ticket, unit, module, cached: true, whole: None })
+        // Continue training under the record that matched. Its group was
+        // remembered when it was first stored. The live observations describe
+        // only an exact match; code for another profile is not published.
+        #[cfg(feature = "adaptive-codegen")]
+        let publish = if self.learn && matched == param_digest && module.offscript_block_counters().is_some() {
+            learn::admit_cached(unit.wasm.len()).map(|permit| Arc::new(learn::Publish::new(
+                cache, self.cache_entry(matched), self.full_tier(), matched, &unit.wasm, permit,
+            )))
+        } else { None };
+        #[cfg(not(feature = "adaptive-codegen"))]
+        let _ = matched;
+        Some(CompiledTierUp {
+            #[cfg(feature = "adaptive-codegen")]
+            publish,
+            ticket: self.ticket, unit, module, cached: true, whole: None })
     }
 
     /// The stored unit of the whole planned group, when only part of it is
@@ -388,16 +411,44 @@ impl TierUpRequest {
     /// that then compiles the hot part.
     fn load_group(&mut self, engine: &wasmtime::Engine, exact: &str) -> Option<CompiledTierUp> {
         let group = self.whole.take().filter(|_| self.cached)?;
-        let (unit, module, profile) = self.cache.as_ref()?.load_group(engine, exact, &group.batches, &group.ids,
+        let (unit, module, cache) = self.cache.as_ref()?.load_group(engine, exact, &group.batches, &group.ids,
             |profile| profile.serves(&self.request, &self.ids))?;
+        let profile = cache.profile()?.clone();
         if tier_stats() {
             eprintln!("offscript-tier-up-cached: {}", serde_json::json!({
                 "ticket": self.ticket.serial, "functions": group.ids.len(), "ids": group.ids, "hot": self.ids.len(),
                 "wasm": unit.wasm.len(), "data": unit.data.len(), "text": module.text().len()}));
         }
+        // Continue training under the record just read: `cache` names it and
+        // keeps its profile, whatever the digest here. This entry describes
+        // the whole unit, never the hot part.
+        #[cfg(feature = "adaptive-codegen")]
+        let publish = if self.learn && module.offscript_block_counters().is_some() {
+            learn::admit_cached(unit.wasm.len()).map(|permit| Arc::new(learn::Publish::new(
+                &cache, crate::units::tier_up_cache::Entry {
+                    heat: self.heat, ids: group.ids.clone(), batches: group.batches.clone(),
+                    param_digest: [0; 32], param_tags: Box::default(),
+                }, self.full_tier(), [0; 32], &unit.wasm, permit,
+            )))
+        } else { None };
         let others = group.ids.iter().copied().filter(|id| self.ids.binary_search(id).is_err()).collect();
-        Some(CompiledTierUp { ticket: self.ticket, unit, module, cached: true,
+        Some(CompiledTierUp {
+            #[cfg(feature = "adaptive-codegen")]
+            publish,
+            ticket: self.ticket, unit, module, cached: true,
             whole: Some(Box::new(WholeUnit { group, others, profile })) })
+    }
+
+    /// This batch's index entry for `param_digest`, the live observations' digest.
+    fn cache_entry(&self, param_digest: [u8; 32]) -> crate::units::tier_up_cache::Entry {
+        let param_tags = if !self.worker_cache && !self.portable && param_digest != [0; 32] && self.ids.len() > 1 {
+            self.ids.iter().map(|id| self.request.param_feedback.get(id)
+                .map_or(0, |params| crate::param_feedback::hint_tags(params))).collect()
+        } else { Box::default() };
+        crate::units::tier_up_cache::Entry {
+            heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone(),
+            param_digest, param_tags,
+        }
     }
 
     fn frontend(&self, runtime: &crate::units::Runtime) -> Result<(crate::units::DynamicUnit, Vec<(u32, Vec<u8>)>)> {
@@ -419,6 +470,8 @@ impl TierUpRequest {
             engine, self.variant, self.options, &self.request.program, self.request.id_base,
             module.then(|| crate::units::tier_up_cache::names_end(&self.request.names)),
         )?;
+        #[cfg(feature = "adaptive-codegen")]
+        if self.learn { cache.bind_learning(); }
         if module {
             cache.bind_module_batch(&self.request, &self.plans, self.groups.is_some() && self.batches.len() > 1);
             if let Some(groups) = &self.groups {
@@ -464,12 +517,28 @@ impl TierUpRequest {
         compiled
     }
 
+    /// Compile code that counts its blocks. The cache must hold it, since
+    /// that is where `learn` finds the Wasm to compile again; otherwise the
+    /// caller compiles ordinary code.
+    #[cfg(feature = "adaptive-codegen")]
+    fn compile_counted(&self, unit: &Arc<ScriptUnit>, engine: &wasmtime::Engine) -> Option<(wasmtime::Module, Arc<learn::Publish>)> {
+        let cache = self.cache.as_ref().filter(|_| self.learn)?;
+        let (counted, permit) = learn::instrument(engine, &unit.wasm)?;
+        let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
+        let entry = self.cache_entry(param_digest);
+        // Stored with zero counts, so that a run too short to lay it out again
+        // still saves its compiles.
+        let mapped = cache.store(&entry, self.full_tier(), param_digest, unit, &counted, self.groups.is_some());
+        learn::stored(mapped.is_some());
+        let mapped = mapped?;
+        let publish = learn::Publish::new(cache, entry, self.full_tier(), param_digest, &unit.wasm, permit);
+        Some((mapped, Arc::new(publish)))
+    }
+
     fn compile_native(
         &self, unit: crate::units::DynamicUnit, dependencies: Vec<(u32, Vec<u8>)>, engine: &wasmtime::Engine,
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
-        let mut module = native(engine, &unit.wasm, true)?;
-        ensure!(wasmtime::Engine::same(module.engine(), engine), "tier-up compiler returned a module for a different Engine");
         let unit = Arc::new(ScriptUnit {
             cache_ownership: None,
             position_independent: true,
@@ -481,23 +550,24 @@ impl TierUpRequest {
             names_digest: [0; 32],
             dependencies,
         });
+        #[cfg(feature = "adaptive-codegen")]
+        if let Some((module, publish)) = self.compile_counted(&unit, engine) {
+            return Ok(CompiledTierUp { publish: Some(publish), ticket: self.ticket, module, unit, cached: false, whole: None });
+        }
+        let mut module = native(engine, &unit.wasm, true)?;
+        ensure!(wasmtime::Engine::same(module.engine(), engine), "tier-up compiler returned a module for a different Engine");
         if let Some(cache) = &self.cache {
             let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
-            let param_tags = if !self.worker_cache && !self.portable && param_digest != [0; 32] && self.ids.len() > 1 {
-                self.ids.iter().map(|id| self.request.param_feedback.get(id)
-                    .map_or(0, |params| crate::param_feedback::hint_tags(params))).collect()
-            } else { Box::default() };
-            let entry = crate::units::tier_up_cache::Entry {
-                heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone(),
-                param_digest, param_tags,
-            };
+            let entry = self.cache_entry(param_digest);
+            let mapped = cache.store(&entry, self.full_tier(), param_digest, &unit, &module, self.groups.is_some());
             // Install the published file's mapping and free the compiler's
             // anonymous copy of the same image.
-            if let Some(mapped) = cache.store(&entry, self.full_tier(), param_digest, &unit, &module, self.groups.is_some()) {
-                module = mapped;
-            }
+            if let Some(mapped) = mapped { module = mapped; }
         }
-        Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false, whole: None })
+        Ok(CompiledTierUp {
+            #[cfg(feature = "adaptive-codegen")]
+            publish: None,
+            ticket: self.ticket, module, unit, cached: false, whole: None })
     }
 }
 
@@ -560,6 +630,8 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         node_demand: false,
         node_idle_turns: 0,
         node_turns: 0,
+        #[cfg(feature = "adaptive-codegen")]
+        observe: None,
         caches: Default::default(),
         groups: Default::default(),
         group_prefetches: 0,
@@ -986,6 +1058,11 @@ fn take_requests<T: crate::embedding::Host>(
         .context("runtime memory")?;
     let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
     let capture_allowed = queue.manual.is_some() && store.data().share_tier_up_history();
+    // Dispatch temporarily owns the workers, so the queue's worker field is
+    // empty here. Only listeners that poll between requests can install code.
+    #[cfg(feature = "adaptive-codegen")]
+    let learn_units = (queue.node_demand || queue.http_seeded) && queue.manual.is_none()
+        && store.engine().offscript_supports_block_counters();
     let cache_modules = queue.manual.is_none() && store.data().dynamic_disk_cache()
         && store.data().module_cache() && crate::units::module_cache::enabled()
         && crate::units::tier_up_cache::enabled();
@@ -1119,6 +1196,11 @@ fn take_requests<T: crate::embedding::Host>(
             }
         } else { None };
         let index = queue_caches.get(&pending.base).and_then(Option::as_ref);
+        // Train linked application modules only. A worker-owned namespace
+        // keeps counted images out of the ordinary script and visit caches.
+        #[cfg(feature = "adaptive-codegen")]
+        let learn = learn_units && module && worker_cache && index.is_none()
+            && linked_at.is_some_and(|at| state.lazy_scripts[at].dynamic_key.is_none());
         // Match the indexed group after expanding aliases. Never change the
         // feedback policy of linked modules, visits or speculative HTTP work.
         let replay_digest = if pending.cached && !pending.cache_rejected && queue.manual.is_none()
@@ -1165,6 +1247,8 @@ fn take_requests<T: crate::embedding::Host>(
             cache: index.map(|index| index.identity.clone()),
             worker_cache,
             groups,
+            #[cfg(feature = "adaptive-codegen")]
+            learn,
             cached: (pending.cached || worker_cache) && !pending.cache_rejected,
             request: crate::lazy::LazyRequest {
                 compiled_construct_targets: call_feedback.values().flatten().filter(|s| s.construct && crate::call_feedback::constructs()).map(|s| s.target).filter(installed).collect(),
@@ -1340,6 +1424,18 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
     }
 }
 
+/// Instances just released: stop learning their layouts.
+#[cfg(feature = "adaptive-codegen")]
+pub(super) fn release_instances<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, gone: &[wasmtime::Instance],
+) {
+    if let Some(learning) = store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut()
+        .and_then(|state| state.background.as_mut()).and_then(|queue| queue.observe.as_mut())
+    {
+        learning.release(gone);
+    }
+}
+
 /// Whether a unit with more functions than `ticket` asked for can still be
 /// linked. The others may have been compiled or collected feedback since the
 /// request, and the entries that the code calls directly must be published in
@@ -1445,6 +1541,8 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     }
     let stats = tier_stats().then(thread_cpu_ms);
     let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
+    #[cfg(feature = "adaptive-codegen")]
+    learn::track(&mut store, &compiled);
     let linked = stats.map(|started| thread_cpu_ms() - started);
     let strict = global_i32(&mut store, runtime, RuntimeGlobal::StrictMode)?;
     let result = entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]);
@@ -1569,6 +1667,58 @@ mod tests {
         let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
         assert_eq!(result.unwrap(), 0);
         (store, runtime)
+    }
+
+    /// A unit's code is replaced under live closures: captured state and error
+    /// stacks carry on, and only one copy of the code stays.
+    #[test]
+    fn replaced_unit_code_keeps_closures_and_error_stacks() {
+        let (mut store, _) = setup_base(Default::default());
+        enable_background_tier_up(&mut store, 64).unwrap();
+        let source = "function replacedCounter() { var n = 0; return function replacedNext(o) { n += o.x; return n; }; }
+            function replacedThrows(o) { if (o.x) { return o.x; } throw new Error('replaced'); }
+            var replacedHeld = replacedCounter();
+            for (var i = 0; i < 40; i++) { replacedHeld({ x: 1 }); replacedThrows({ x: 1 }); }";
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(4), batch_bytes: 4096, ..Default::default() };
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+
+        let mut installed = Vec::new();
+        for request in take_tier_up_requests(&mut store).unwrap() {
+            let mut wasm = Vec::new();
+            let compiled = request.compile(testing::engine(), |engine, bytes, full| {
+                wasm = bytes.to_vec();
+                crate::units::script_module(engine, bytes, full)
+            }).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+            let instance = store.data().offscript().dynamic.as_ref().unwrap().script_instances.last().unwrap().0;
+            installed.push((instance, wasm));
+        }
+        assert!(!installed.is_empty());
+
+        let observe = "print(replacedHeld({ x: 2 })); print(replacedThrows({ x: 5 }));
+            try { replacedThrows({ x: 0 }); } catch (e) { print(e.stack); }";
+        store.data_mut().stdout.clear();
+        turn(&mut store, observe);
+        let before = String::from_utf8(std::mem::take(&mut store.data_mut().stdout)).unwrap();
+        assert!(before.starts_with("42\n5\n"), "{before}");
+        let text = wasmtime::offscript::instance_retention_statistics(&store).native_text_bytes;
+
+        for _ in 0..3 {
+            for (instance, wasm) in &installed {
+                let again = wasmtime::Module::new(testing::engine(), wasm).unwrap();
+                // SAFETY: the same Wasm and engine.
+                assert!(unsafe { super::super::replace_unit_code(&mut store, *instance, &again) }.unwrap());
+            }
+            store.gc(None).unwrap();
+        }
+        assert_eq!(wasmtime::offscript::instance_retention_statistics(&store).native_text_bytes, text, "one copy stays");
+
+        turn(&mut store, observe);
+        let after = String::from_utf8(std::mem::take(&mut store.data_mut().stdout)).unwrap();
+        assert_eq!(after, before.replacen("42", "44", 1));
     }
 
     #[cfg(feature = "http")]

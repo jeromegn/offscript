@@ -60,6 +60,10 @@ pub(crate) struct Identity {
     history: Option<TierUpHistory>,
     module_feedback: Option<[u8; 32]>,
     profile: Option<Arc<Profile>>,
+    /// Names only this record, whose facts are `profile`'s. The request that
+    /// loaded it (`load_group`) had only part of its functions hot, so their
+    /// feedback names another one.
+    record: Option<[u8; 32]>,
 }
 
 /// What a linked module's unit was compiled for, beyond its namespace. A
@@ -183,6 +187,41 @@ impl Observed {
     }
 }
 
+/// A pending layout needs the exact record namespace but can wait many
+/// requests. Keep neither an open directory nor a process history alive.
+#[cfg(feature = "adaptive-codegen")]
+pub(crate) struct LayoutKey {
+    stem: String,
+    source: (u64, u32),
+    module_feedback: Option<[u8; 32]>,
+    profile: Option<Arc<Profile>>,
+    record: Option<[u8; 32]>,
+}
+
+#[cfg(feature = "adaptive-codegen")]
+impl LayoutKey {
+    /// Recheck the private directory on the compiler worker. An evicted
+    /// record or a cache that can no longer be opened simply ends training.
+    pub(crate) fn open(&self) -> Option<Identity> {
+        #[cfg(test)]
+        let files = TEST_STORE.with(|test| FileStore::for_test(&test.borrow().as_ref()?.0).ok())?;
+        #[cfg(not(test))]
+        let files = FileStore::open()?;
+        Some(Identity {
+            stem: self.stem.clone(), source: self.source,
+            module_feedback: self.module_feedback, files: Some(files), history: None,
+            profile: self.profile.clone(), record: self.record,
+        })
+    }
+}
+
+/// A batch's checked record, without its native code.
+#[cfg(feature = "adaptive-codegen")]
+pub(crate) struct Stored {
+    pub unit: Arc<crate::dynamic::ScriptUnit>,
+    native: [u8; 32],
+}
+
 /// The first offset after every name in a snapshot (names are ordered by offset).
 pub(crate) fn names_end(names: &[(u32, Vec<u8>)]) -> u32 {
     names.last().map_or(0, |(at, _)| at.saturating_add(1))
@@ -227,6 +266,12 @@ impl Entry {
 }
 
 impl Identity {
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn layout_key(&self) -> LayoutKey {
+        LayoutKey { stem: self.stem.clone(), source: self.source, module_feedback: self.module_feedback,
+            profile: self.profile.clone(), record: self.record }
+    }
+
     /// `names_end`: for a linked module, where the snapshot of canonical
     /// names its units compile against ends.
     pub(crate) fn new(
@@ -317,7 +362,21 @@ impl Identity {
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.
         let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest));
-        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None, profile: None })
+        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None, profile: None, record: None })
+    }
+
+    /// Move to the namespace of units that count their blocks until they are
+    /// laid out again. Their records can hold counted code, which nothing but
+    /// a learning process may run. Rehash rather than append: these names can
+    /// approach NAME_MAX.
+    pub(crate) fn bind_learning(&mut self) {
+        let at = self.stem.rfind("-T").expect("a namespace digest");
+        let mut digest = Sha256::new();
+        digest.update(b"offscript counted tier-up v1\0");
+        digest.update(self.stem.as_bytes());
+        self.stem.truncate(at);
+        self.stem.push_str("-T");
+        self.stem.push_str(&hex(&digest.finalize()));
     }
 
     /// The module namespace already binds the exact source, descriptors,
@@ -364,6 +423,7 @@ impl Identity {
     fn record_named(&self, digest: &[u8; 32]) -> String { format!("{}-{}.tier", self.stem, hex(digest)) }
 
     fn record_digest(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> [u8; 32] {
+        if let Some(record) = self.record { return record; }
         let mut digest = Sha256::new();
         if let Some(feedback) = self.module_feedback {
             digest.update(b"module");
@@ -429,16 +489,28 @@ impl Identity {
     {
         let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
         if !unit.position_independent { return None; }
-        let module = super::map_native(engine, files, &format!("{}-{}.cwasm", self.stem, hex(native)))?;
+        let name = format!("{}-{}.cwasm", self.stem, hex(native));
+        // In adaptive engines a future replacement must correspond to this
+        // exact Wasm. Check the same open file that Wasmtime will map.
+        let module = if engine.offscript_supports_block_counters() {
+            verified_native(engine, files, &name, native)?
+        } else {
+            super::map_native(engine, files, &name)?
+        };
+        if unit.wasm.is_empty() && module.offscript_block_counters().is_some() { return None; }
         Some((Arc::new(unit), module))
     }
 
+    /// The facts of the last bound batch, or of a record from `load_group`.
+    pub(crate) fn profile(&self) -> Option<&Arc<Profile>> { self.profile.as_ref() }
+
     /// The whole unit of a planned group, when the caller has only part of
     /// it hot. `exact` names that part's own record, which wins if stored.
-    /// Never compiles, and rejects a record before mapping its code.
+    /// Never compiles, and rejects a record before mapping its code. The
+    /// returned identity stands for that record alone.
     pub(crate) fn load_group(
         &self, engine: &wasmtime::Engine, exact: &str, batches: &[u32], ids: &[u32], serves: impl FnOnce(&Profile) -> bool,
-    ) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module, Arc<Profile>)> {
+    ) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module, Self)> {
         let files = self.files.as_ref()?;
         // Checked first: a new group has none, and this reads no contents.
         if files.open_file(exact, RECORD_LIMIT).is_some() { return None; }
@@ -449,7 +521,35 @@ impl Identity {
         let profile = Profile::decode(profile, ids)?;
         if !serves(&profile) { return None; }
         let (unit, module) = self.restore(engine, files, &native, metadata, wasm)?;
-        Some((unit, module, Arc::new(profile)))
+        // Later writes of this unit must keep the name and facts just read, not
+        // take those of the hot part.
+        let bound = Self {
+            stem: self.stem.clone(), source: self.source, files: None, history: None,
+            module_feedback: self.module_feedback, profile: Some(Arc::new(profile)), record: Some(record),
+        };
+        Some((unit, module, bound))
+    }
+
+    /// The Wasm and link record that a batch's record holds now, which may be
+    /// those of another worker. A unit in training reads them back here, so
+    /// that it need not keep them in memory between requests.
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn stored(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> Option<Stored> {
+        let bytes = self.files.as_ref()?.read(&self.record_name(ids, full, param_digest), RECORD_LIMIT)?;
+        let (native, stored_ids, metadata, wasm, _) = decode_record(&bytes)?;
+        if stored_ids != ids || wasm.is_empty() { return None; }
+        let unit = Arc::new(crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?);
+        Some(Stored { unit, native })
+    }
+
+    /// The record's native code, if it no longer counts blocks. It replaces
+    /// running code, so prove its content rather than trust the file name.
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn uncounted(&self, engine: &wasmtime::Engine, stored: &Stored) -> Option<wasmtime::Module> {
+        let files = self.files.as_ref()?;
+        let name = format!("{}-{}.cwasm", self.stem, hex(&stored.native));
+        let module = verified_native(engine, files, &name, &stored.native)?;
+        module.offscript_block_counters().is_none().then_some(module)
     }
 
     /// Store a freshly compiled batch, then list it in the program's index.
@@ -490,7 +590,12 @@ impl Identity {
         // Map before this batch enforces the cache bound: a later eviction
         // only unlinks the file, which leaves the mapping valid.
         let mapped = super::map_native(module.engine(), files, &name);
-        if writes.write(&self.record_named(&digest), &record).is_err() { return mapped; }
+        if writes.write(&self.record_named(&digest), &record).is_err() {
+            // Instrumented code cannot be optimized without the Wasm and
+            // metadata record. Let the caller compile ordinary code instead.
+            if module.offscript_block_counters().is_some() { return None; }
+            return mapped;
+        }
         // A Node module can remember which hot batches shared this compile.
         // Never add a module to the ordinary script replay index.
         if self.module_feedback.is_some() {
@@ -511,6 +616,33 @@ impl Identity {
         let _ = writes.write(&self.index_name(), &encode_index(&index));
         mapped
     }
+}
+
+/// Hash the open image before it can supply a replacement. A concurrent
+/// cache publication by rename cannot change which file we deserialize.
+fn verified_native(
+    engine: &wasmtime::Engine,
+    files: &FileStore,
+    name: &str,
+    hash: &[u8; 32],
+) -> Option<wasmtime::Module> {
+    use std::io::{Read, Seek};
+    let (mut file, _) = files.open_file(name, super::NATIVE_LIMIT)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 16 << 10];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => digest.update(&buffer[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    if digest.finalize().as_slice() != hash { return None; }
+    file.rewind().ok()?;
+    // SAFETY: as for map_native, FileStore checked private immutable cache
+    // ownership. The checked record also binds the exact content above.
+    unsafe { wasmtime::Module::deserialize_open_file(engine, file) }.ok()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -646,6 +778,71 @@ mod tests {
         let indexed = fresh_history.index(&reader.stem, engine);
         assert_eq!(indexed.len(), 1);
         assert_eq!(indexed[0].param_digest, d_disk, "history Entry must record the loaded param_digest");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn counted_records_restart_at_zero_and_prove_their_code() {
+        let mut config = crate::runtime_config();
+        config.offscript_accept_block_counters(true);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        unsafe { config.cranelift_flag_enable("enable_block_counters"); }
+        let training = wasmtime::Engine::new(&config).unwrap();
+        let counted = |result: u32| {
+            let wasm = wat::parse_str(format!("(module (func (export \"run\") (param i32) (result i32)
+                local.get 0 if (result i32) i32.const {result} else i32.const 2 end))")).unwrap();
+            let native = training.precompile_module(&wasm).unwrap();
+            (wasm, unsafe { wasmtime::Module::deserialize(&engine, native) }.unwrap())
+        };
+        let total = |module: &wasmtime::Module| module.offscript_block_counters().unwrap()
+            .functions().flat_map(|f| f.counts()).map(u64::from).sum::<u64>();
+        let (wasm, module) = counted(1);
+        let unit = Arc::new(crate::dynamic::ScriptUnit { cache_ownership: None, position_independent: true,
+            wasm, data: vec![], names: vec![], data_start: 0, table_length: 0,
+            names_digest: [0; 32], dependencies: vec![] });
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        let run = instance.get_typed_func::<i32, i32>(&mut store, "run").unwrap();
+        assert_eq!(run.call(&mut store, 1).unwrap(), 1);
+        assert_ne!(total(&module), 0);
+
+        let options = Default::default();
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(Variant::Script, options,
+            "function countedProbe() { return 1; }".to_owned(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let program = crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program;
+        let dir = std::env::temp_dir().join(format!("offscript-tier-cache-counted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let identity = || Identity::with_files(FileStore::for_test(&dir).unwrap(), "-test", &engine,
+            Variant::Script, options, &program, 0, None).unwrap();
+        let (plain, mut learning) = (identity(), identity());
+        learning.bind_learning();
+        assert_ne!(plain.stem, learning.stem);
+        assert_eq!(plain.stem.len(), learning.stem.len(), "names still fit");
+
+        let entry = Entry { param_tags: Box::default(), heat: 1, ids: vec![0], batches: vec![0], param_digest: [0; 32] };
+        assert_eq!(total(&learning.store(&entry, true, [0; 32], &unit, &module, false).unwrap()), 0);
+        assert!(plain.load(&engine, &entry, true, [0; 32]).is_none(), "separate namespaces");
+        let (loaded, mapped) = learning.load(&engine, &entry, true, [0; 32]).unwrap();
+        assert_eq!(loaded.wasm, unit.wasm);
+        assert_eq!(total(&mapped), 0, "a new launch counts from zero");
+        let ordinary = wasmtime::Engine::new(crate::runtime_config().offscript_accept_block_counters(false)).unwrap();
+        assert!(learning.load(&ordinary, &entry, true, [0; 32]).is_none(), "other processes refuse counted code");
+
+        // Valid counted code for other Wasm, under this record's native name.
+        let native: [u8; 32] = Sha256::digest(module.serialize().unwrap()).into();
+        let name = format!("{}-{}.cwasm", learning.stem, hex(&native));
+        learning.files.as_ref().unwrap().write(&name, &counted(3).1.serialize().unwrap()).unwrap();
+        assert!(super::super::map_native(&engine, learning.files.as_ref().unwrap(), &name).is_some());
+        assert!(learning.load(&engine, &entry, true, [0; 32]).is_none(), "unproven code is a miss");
+
+        // The laid-out module takes over the same record and stops counting.
+        let laid_out = wasmtime::Module::new_with_block_layout(&engine, &unit.wasm, &module).unwrap();
+        learning.store(&entry, true, [0; 32], &unit, &laid_out, false).unwrap();
+        let (loaded, mapped) = learning.load(&engine, &entry, true, [0; 32]).unwrap();
+        assert!(loaded.wasm == unit.wasm && mapped.offscript_block_counters().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

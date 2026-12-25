@@ -342,6 +342,13 @@ impl Frames {
         self.generation = self.generation.wrapping_add(1) & 0x7fff;
     }
 
+    /// Native code went away, and later code can take its addresses. Forget
+    /// what they were. The frames of stacks already captured stay.
+    pub(crate) fn forget_code(&mut self) {
+        self.pcs.clear();
+        self.chains.clear();
+    }
+
     /// Remember what a return address is.
     fn learn(&mut self, pc: usize, frame: Option<FrameNames>) -> Pc {
         let hash = frame.as_ref().map_or(0, |frame| {

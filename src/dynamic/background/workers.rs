@@ -67,6 +67,10 @@ fn publish(owner: TierUpTicket, result: &Result<CompiledTierUp>) {
     for dest in flight.followers {
         dest.send(match result {
             Ok(hit) => Ok(CompiledTierUp {
+                // The same unit and module, so the same record. The flight's
+                // name includes the learning namespace.
+                #[cfg(feature = "adaptive-codegen")]
+                publish: hit.publish.clone(),
                 ticket: dest.ticket,
                 unit: hit.unit.clone(),
                 module: hit.module.clone(),
@@ -105,6 +109,8 @@ fn module_flights_share_only_same_engine_and_release_waiters() {
     });
     let module = wasmtime::Module::new(engine, b"\0asm\x01\0\0\0").unwrap();
     publish(owner.ticket, &Ok(CompiledTierUp {
+        #[cfg(feature = "adaptive-codegen")]
+        publish: None,
         ticket: owner.ticket, unit: unit.clone(), module: module.clone(), cached: false, whole: None,
     }));
     assert!(peer.ready.load(Ordering::Acquire));
@@ -261,6 +267,8 @@ impl Compiler {
                         let expired = state.running.take();
                         drop(state);
                         drop(expired);
+                        #[cfg(feature = "adaptive-codegen")]
+                        super::learn::expire(idle);
                         return;
                     }
                     wait = if left.is_zero() { idle } else { left };
@@ -388,7 +396,14 @@ impl Workers {
             let (Some(slot), Some(program)) = (slot.upgrade(), program.upgrade()) else { return };
             slot.get_or_init(|| {
                 crate::units::tier_up_cache::Identity::new(&engine, variant, options, &program, base, Some(names_end))
-                    .map(|cache| cache.demand_groups(program.batches()))
+                    .map(|mut cache| {
+                        // Only linked Node modules prefetch: the namespace that
+                        // their requests use (`TierUpRequest::learn`).
+                        if cfg!(feature = "adaptive-codegen") && engine.offscript_supports_block_counters() {
+                            cache.bind_learning();
+                        }
+                        cache.demand_groups(program.batches())
+                    })
                     .unwrap_or_default()
             });
         });
@@ -631,6 +646,8 @@ pub fn poll_tier_up<T: crate::embedding::Host>(
 pub(crate) fn poll_node_tier_up<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>,
 ) -> Result<usize> {
+    #[cfg(feature = "adaptive-codegen")]
+    super::learn::tick(store);
     let Some(queue) = store.data_mut().offscript_mut().dynamic.as_mut()
         .and_then(|state| state.background.as_mut()) else { return Ok(0) };
     if !queue.node_demand { return Ok(0); }
@@ -663,6 +680,8 @@ pub(crate) fn http_install_failed<T: crate::embedding::Host>(store: &wasmtime::S
 pub(crate) fn promote_http_program<T: crate::embedding::Host>(
     store: &mut wasmtime::Store<T>,
 ) -> Result<usize> {
+    #[cfg(feature = "adaptive-codegen")]
+    super::learn::tick(store);
     let Some(state) = store.data().offscript().dynamic.as_ref() else { return Ok(0) };
     if !state.options.optimize_function_tables { return Ok(0); }
     let Some(queue) = &state.background else { return Ok(0) };
@@ -761,4 +780,17 @@ fn poll<T: crate::embedding::Host>(
     })();
     put_workers(store, workers);
     result
+}
+
+#[cfg(feature = "adaptive-codegen")]
+impl Workers {
+    /// Fresh promotions take priority. Take the job only after acquiring a
+    /// lease, so a busy pool never loses a pending measurement.
+    pub(super) fn layout_job<F: FnOnce() + Send + 'static>(&mut self, take: impl FnOnce() -> F) {
+        if self.pool.as_ref().is_some_and(|pool| pool.outstanding > 0) {
+            return;
+        }
+        let Ok(lease) = self.start() else { return };
+        self.pool.as_ref().unwrap().compiler.spawn(&lease, take());
+    }
 }

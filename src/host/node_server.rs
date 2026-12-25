@@ -105,7 +105,11 @@ impl NodeServerProgram {
         lazy: Option<crate::lazy::LazyOptions>,
         heap: u64,
     ) -> Result<Self> {
-        let engine = crate::http::prepared::engine_with_gc_heap(Some(heap))?;
+        let engine = if lazy.is_some() {
+            crate::http::prepared::tiered_server_engine(heap)?
+        } else {
+            crate::http::prepared::engine_with_gc_heap(Some(heap))?
+        };
         let module = crate::units::cached_module(&engine, wasm)?;
         let (runtime, options) = match crate::units::runtime_id(&module) {
             Some(id) => {

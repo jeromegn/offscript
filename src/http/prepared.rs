@@ -53,7 +53,7 @@ impl TieredApplication {
         lazy.tier_threshold.get_or_insert(64);
         lazy.batch_bytes = 1;
         let options = super::guest::runtime_options();
-        let engine = engine_with_gc_heap(Some(initial_heap))?;
+        let engine = tiered_server_engine(initial_heap)?;
         let mut script = None;
         let modules = if explicit_module {
             Modules::from_entry(path)?
@@ -110,17 +110,26 @@ pub fn engine() -> Result<wasmtime::Engine> {
 
 /// Override the initial per-store heap capacity; this is not a growth limit.
 pub fn engine_with_gc_heap(initial_bytes: Option<u64>) -> Result<wasmtime::Engine> {
-    configured_engine(initial_bytes, true)
+    configured_engine(initial_bytes, true, false)
 }
 
 /// Load trusted precompiled modules without initializing a compiler in the
 /// serving process. Raw Wasm and source compilation still use the normal engine.
 pub fn engine_for_precompiled(initial_bytes: Option<u64>) -> Result<wasmtime::Engine> {
-    configured_engine(initial_bytes, false)
+    configured_engine(initial_bytes, false, false)
 }
 
-fn configured_engine(initial_bytes: Option<u64>, compilation: bool) -> Result<wasmtime::Engine> {
+/// Only a source server with between-request installation points can learn.
+/// The distribution compiler and precompiled-only engines never opt in.
+pub(crate) fn tiered_server_engine(heap: u64) -> Result<wasmtime::Engine> {
+    let learn = cfg!(feature = "adaptive-codegen")
+        && std::env::var_os("OFFSCRIPT_ADAPTIVE").as_deref() != Some(std::ffi::OsStr::new("0"));
+    configured_engine(Some(heap), true, learn)
+}
+
+fn configured_engine(initial_bytes: Option<u64>, compilation: bool, learn: bool) -> Result<wasmtime::Engine> {
     let mut config = crate::runtime_config();
+    config.offscript_accept_block_counters(learn);
     config.epoch_interruption(true);
     if std::env::var_os("OFFSCRIPT_HTTP_PROFILE").is_some() {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);

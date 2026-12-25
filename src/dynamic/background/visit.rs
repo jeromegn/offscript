@@ -298,6 +298,8 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
         });
         queue.manual.as_mut().unwrap().replay.push((
             CompiledTierUp {
+                #[cfg(feature = "adaptive-codegen")]
+                publish: None,
                 ticket,
                 unit,
                 module,

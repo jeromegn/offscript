@@ -4532,11 +4532,41 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         }}
     }
     store.data_mut().offscript_mut().dynamic.as_mut().unwrap().script_instances.retain(|(instance,_,_)|!gone.contains(instance));
+    if !gone.is_empty() {
+        store.data_mut().offscript_mut().stacks.forget_code();
+        #[cfg(feature = "adaptive-codegen")]
+        background::release_instances(store, &gone);
+    }
     // Immutable primitive constants belonged to the released instances too.
     store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     #[cfg(test)]
     assert_script_retirement_invariants(store)?;
     Ok(binary_released + gone.len())
+}
+
+/// Run `module`'s code in a linked unit from the next call on: the same Wasm,
+/// compiled again (a different block order, say). Its closures, code table
+/// entries, globals and inline caches stay, and no guest code runs. Returns
+/// false, changing nothing, while the store cannot let the old code go; try
+/// again at a later turn boundary.
+///
+/// # Safety
+/// `module` must come from the unit's exact Wasm and this store's engine.
+#[cfg(any(test, feature = "adaptive-codegen"))]
+pub(crate) unsafe fn replace_unit_code<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    instance: wasmtime::Instance,
+    module: &wasmtime::Module,
+) -> Result<bool> {
+    // SAFETY: the caller established module identity. No guest execution
+    // intervenes before we discard native addresses from the stack cache.
+    let replaced = unsafe {
+        wasmtime::offscript::replace_instance_module(&mut *store, instance, module)
+    }.map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    if replaced {
+        store.as_context_mut().data_mut().offscript_mut().stacks.forget_code();
+    }
+    Ok(replaced)
 }
 
 /// Test oracle: retirement must leave every live callable's code and lazy

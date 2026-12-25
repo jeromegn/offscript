@@ -2571,6 +2571,8 @@ fn start_traced_http(dir: &Directory, entry: &str, workers: usize, eager: bool)
         .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
         .env("OFFSCRIPT_TIER_STATS", "1")
         .env("OFFSCRIPT_TIER_THREADS", "1")
+        .env_remove("OFFSCRIPT_TEST262_CACHE_DIR")
+        .env_remove("OFFSCRIPT_ADAPTIVE")
         .env_remove("OFFSCRIPT_TIER_THRESHOLD")
         .env_remove("OFFSCRIPT_TIER_CACHE")
         .env_remove("OFFSCRIPT_LAZY_NATIVE_CACHE")
@@ -2596,6 +2598,49 @@ fn start_traced_http(dir: &Directory, entry: &str, workers: usize, eager: bool)
             "{entry} failed to start (eager={eager}): {trace}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(all(feature = "adaptive-codegen", unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn serve_learns_across_live_requests_and_keeps_state() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let dir = Directory::new();
+    fs::write(dir.0.join("counter.mjs"), r#"
+        export function counter() {
+            let n = 0;
+            return function next(step) { n += step; return n; };
+        }
+    "#).unwrap();
+    fs::write(dir.0.join("app.mjs"), r#"
+        import { counter } from "./counter.mjs";
+        const next = counter();
+        export default { fetch(req) {
+            return new Response(String(next(req.method === "PUT" ? 7 : 1)));
+        } };
+    "#).unwrap();
+
+    // A dispatcher temporarily owns its workers while taking requests.
+    // Exercise the entire path from measured code to an installed layout.
+    let (_server, address, mut stderr, mut trace) = start_traced_http(&dir, "app.mjs", 1, false);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut total = 0;
+    for i in 1..=65536 {
+        let (method, step) = if i % 13 == 0 { ("PUT", 7) } else { ("GET", 1) };
+        total += step;
+        let response = http_receive(http_send(&address, method, "/", ""));
+        assert_eq!(response, format!("HTTP/1.1 200 OK {total}"));
+        if i % 128 != 0 { continue; }
+        stderr.read_to_string(&mut trace).unwrap();
+        if trace.contains("offscript-tier-layout:") {
+            let response = http_receive(http_send(&address, "PUT", "/", ""));
+            assert_eq!(response, format!("HTTP/1.1 200 OK {}", total + 7));
+            return;
+        }
+        if Instant::now() > deadline { break; }
+    }
+    panic!("no live replacement: {trace}");
 }
 
 #[cfg(feature = "http")]
