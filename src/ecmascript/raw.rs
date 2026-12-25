@@ -37,3 +37,24 @@ pub(crate) fn raw(
     function.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
     module.add_function(function);
 }
+
+// flat_body tokenizes instructions on whitespace. Remove WAT line comments
+// before flattening, only for bodies retained in this runtime.
+pub(super) fn raw_with_comments(
+    module: &mut tarnik_ast::WatModule,
+    name: &str,
+    params: &[(&str, T)],
+    result: Option<T>,
+    locals: &[(&str, T)],
+    body: &str,
+) {
+    let mut code = String::new();
+    if tarnik_ast::keep_body(name) {
+        code.reserve(body.len());
+        for line in body.lines() {
+            code.push_str(line.split_once(";;").map_or(line, |(prefix, _)| prefix));
+            code.push('\n');
+        }
+    }
+    raw(module, name, params, result, locals, &code);
+}

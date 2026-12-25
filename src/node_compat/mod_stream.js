@@ -2357,6 +2357,8 @@ const W_BUFFERED = 1 << 29;
 const W_ENDED = 1 << 30;
 const W_HTTP_INITIAL = W_SYNC | kConstructed | kEmitClose | W_DECODE_STRINGS |
   W_DEFAULT_UTF8_ENCODING | W_ALL_BUFFERS | W_ALL_NOOP;
+// The same state once end() returns after its only packet was accepted.
+const W_HTTP_SENT = (W_HTTP_INITIAL & ~W_SYNC) | W_ENDING | W_FINAL_CALLED | W_PREFINISHED | W_ENDED;
 
 // node:http validates all the constructors and prototypes before entering
 // these initializers. Build the ordinary stream states in their final shapes,
@@ -2381,10 +2383,15 @@ function initHttpWritable(stream, finish) {
   };
   setPrototypeOf(state, WritableState.prototype);
   state[kState] = W_HTTP_INITIAL;
-  state.onwrite = (er) => onwrite(stream, er);
   state[kBufferedValue] = null;
   stream._writableState = state;
   initHttpEvents(stream, finish);
+}
+
+// The only part of a writable state that belongs to one stream. A template
+// exchange has none, so that no request can keep the template's closure.
+function connectHttpWritable(stream) {
+  return stream._writableState.onwrite = (er) => onwrite(stream, er);
 }
 
 function WritableState(options, stream, isDuplex) {
@@ -3108,6 +3115,20 @@ function finish(stream, state) {
       (rState.endEmitted || rState.readable === false)
     );
     if (autoDestroy) stream.destroy();
+  }
+}
+
+// The rest of end() after __es.node_http_end wrote W_HTTP_SENT and counted
+// one pending callback: queue 'finish', then register the callback.
+function finishHttpPacket(stream, cb) {
+  const state = stream._writableState;
+  // onwrite clears writecb before scheduling finish. Its backing symbol is
+  // visible to Reflect.ownKeys even after clearing the flag in kState.
+  state[kWriteCbValue] = null;
+  nextTick(finish, stream, state);
+  if (typeof cb === 'function') {
+    state[kState] |= W_ON_FINISHED;
+    state[kOnFinishedValue] = [cb];
   }
 }
 
@@ -5893,10 +5914,11 @@ core.streams = {
   httpHooks: core.eventsInternals.hookGuard([Stream.prototype, Readable.prototype, Writable.prototype,
     ReadableState.prototype, WritableState.prototype]),
   httpInitHooks: core.eventsInternals.hookGuard([Stream, Readable, Writable, ReadableState, WritableState]),
-  initHttpReadable, initHttpWritable, initHttpSocket: initHttpEvents, setPrototypeOf, registerHttpFinal,
+  ReadableState, connectHttpWritable, initHttpReadable, initHttpWritable, initHttpSocket: initHttpEvents, setPrototypeOf, registerHttpFinal,
   httpIncoming, httpOutgoing,
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
   writableEnd: Writable.prototype.end, canEndInOnePacket,
+  WritableState, finishHttpPacket, kWritableState: kState, W_HTTP_INITIAL, W_HTTP_SENT,
   eos, destroyer, errorOrDestroy, addAbortSignal, pipelineImpl,
   isReadable, isWritable, isDestroyed, isNodeStream, isReadableNodeStream, isWritableNodeStream,
   isReadableEnded, isWritableEnded, isReadableFinished, isWritableFinished, isDisturbed, isErrored,

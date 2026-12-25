@@ -590,7 +590,7 @@ fn fs_call<T: Host>(
         );
     }
     #[cfg(any(feature = "http", offscript_compact))]
-    if matches!(op, 31 | 35 | 46) {
+    if matches!(op, 31 | 35 | 46 | 48) {
         return http_server::reply(
             &mut caller,
             op,

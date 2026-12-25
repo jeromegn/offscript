@@ -3202,6 +3202,28 @@ fn node_http_response_framing_and_callbacks() {
 
 #[cfg(feature = "http")]
 #[test]
+fn node_http_one_step_end_matches_the_general_stream_path() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("end.js"), include_str!("js/node-http-one-step-end.js")).unwrap();
+    assert_eq!(
+        success(dir.call(&["run", "--node", "end.js"])),
+        include_str!("js/node-http-one-step-end.stdout")
+    );
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn node_http_one_step_open_matches_the_ordinary_path() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("open.js"), include_str!("js/node-http-open-exchange.js")).unwrap();
+    assert_eq!(
+        success(dir.call(&["run", "--node", "open.js"])),
+        include_str!("js/node-http-open-exchange.stdout")
+    );
+}
+
+#[cfg(feature = "http")]
+#[test]
 fn node_http_disconnect_cancels_only_the_abandoned_request() {
     use std::io::{BufRead, BufReader, Read};
     use std::net::TcpStream;

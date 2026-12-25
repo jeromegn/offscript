@@ -25,7 +25,7 @@ import { URL, urlToHttpOptions } from 'node:url';
 import process from 'node:process';
 
 const nextTick = process.nextTick;
-const { httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket } = __es.node_core.streams;
+const { httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, finishHttpPacket } = __es.node_core.streams;
 const ArrayIsArray = Array.isArray;
 const ObjectKeys = Object.keys;
 const ObjectAssign = Object.assign;
@@ -1085,6 +1085,12 @@ class _OutgoingMessageMethods {
   }
 
   end(chunk, encoding, callback) {
+    if (typeof chunk === 'string' && (encoding === undefined || typeof encoding === 'function') &&
+        endInOneStep(this, chunk)) {
+      releaseExchange(this[kExchange]);
+      finishHttpPacket(this, encoding === undefined ? callback : encoding);
+      return this;
+    }
     if (typeof chunk === 'function') { callback = chunk; chunk = null; encoding = undefined; }
     else if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
     if (this.writableEnded) {
@@ -1801,6 +1807,76 @@ function endListenerString(res, chunk) {
   return true;
 }
 
+// The usual reply, a string for an untouched response, does not need the
+// general path at all: __es.node_http_end checks every hook that path would
+// call, then writes its final state and sends the packet. It has no effect
+// unless it returns 1 (src/ecmascript/node_http_end.rs).
+const endPacket = __es.node_http_end;
+let endPlan = null, endWait = 0, endRetry = 1;
+
+function endInOneStep(res, chunk) {
+  if (endPlan === null && !prepareEnd()) return false;
+  let result = endPacket(endPlan, res, chunk);
+  // At most a missing header table and then a new second.
+  for (let i = 0; i < 2 && result > 2; i++) {
+    if (result === 4) headerEntries(res);
+    else {
+      const text = utcDate();
+      __es.node_http_date(endPlan, dateSecond * 1000, text);
+    }
+    result = endPacket(endPlan, res, chunk);
+  }
+  if (result === 2) endPlan = null;
+  return result === 1;
+}
+
+// Names the general path looks up on the response, each on its first holder.
+const endHooks = ['writableEnded', 'destroyed', '_implicitHeader', 'writeHead', 'hasHeader', 'setHeader',
+  '_renderHeaders', '_webHeaderList', '_write', '_final', 'emit'];
+
+// Snapshot the hooks while the complete guards prove that they are the
+// original ones. Wait for twice as many replies after every attempt, so an
+// application that keeps replacing a hook does not pay for a plan each time.
+function prepareEnd() {
+  if (endPacket === undefined || !listenEncoder || ++endWait < endRetry) return false;
+  endWait = 0;
+  if (endRetry < 1024) endRetry *= 2;
+  const Encoder = coreEvents.originalEncoder;
+  if (!(simpleHooks() || renewHttpHooks()) || !matches(Buffer, 'from', bufferFrom) ||
+      !Encoder || !guard([listenEncoder]) || getPrototypeOf(listenEncoder) !== Encoder.prototype ||
+      hasOwn(listenEncoder, 'encode') || !matches(Encoder.prototype, 'encode', coreEvents.originalEncode) ||
+      !matches(coreEvents.originalJSON, 'stringify', coreEvents.originalStringify) ||
+      !matches(originalDate.prototype, 'toUTCString', coreEvents.originalUTC)) return false;
+  const pins = [];
+  const found = { __proto__: null };
+  for (let holder = ServerResponse.prototype; holder !== Object.prototype; holder = getPrototypeOf(holder)) {
+    pins.push(holder);
+    for (let i = 0; i < endHooks.length; i++) {
+      if (!found[endHooks[i]] && hasOwn(holder, endHooks[i])) {
+        found[endHooks[i]] = true;
+        pins.push(endHooks[i]);
+      }
+    }
+    // OutgoingMessage.prototype.end calls this one directly.
+    if (holder === Writable.prototype) pins.push('end');
+  }
+  const states = originalStreams.WritableState.prototype;
+  pins.push(states, 'sync', 'writecb', Buffer, 'from', originalDate.prototype, 'toUTCString',
+    Function.prototype, 'call', listenEncoder, Encoder.prototype, 'encode', coreEvents.originalJSON, 'stringify');
+  endPlan = __es.node_http_plan([
+    pins,
+    ['_header', '_hasBody', 'sendDate', 'statusCode', 'statusMessage', 'socket', '_events', '_writableState'], endHooks,
+    ['length', 'pendingcb', 'onwrite'], ['sync', 'writecb'],
+    ['destroyed', 'bytesWritten'], [],
+    ['ticket', 'initialWrite'],
+    ['HTTP/1.1 ', ServerResponse.prototype, states, originalStreams.W_HTTP_INITIAL, originalStreams.W_HTTP_SENT,
+      STATUS_CODES, '200', 'date', 'Date', coreEvents.global, originalDate, statusOK, 'prefinish',
+      'JSON', coreEvents.originalJSON],
+    [kOutHeaders, kStreaming, kEnding, kSocket, kExchange, originalStreams.kWritableState],
+  ]) || null;
+  return endPlan !== null;
+}
+
 // ---------------------------------------------------------------------------
 // Server.
 const kAddress = Symbol('kAddress');
@@ -2344,9 +2420,25 @@ function standardListener(server, address, packet) {
 // private slots so preventExtensions() doesn't break later stream teardown.
 function standardExchange(server, pending, ticket, packet, body, address) {
   const remoteAddress = packet[3];
+  const exchange = buildExchange([packet[0], packet[1], packet[2], remoteAddress, packet[4],
+    remoteAddress.includes(':') ? 'IPv6' : 'IPv4', packet[2].length, packet[0] !== 'HEAD', packet[5],
+    null, ticket], pending, address);
+  // A replaced getter can change the hooks, so read it once they are used.
+  if (body && body.byteLength) exchange.first = body;
+  if (packet[7]) setInboundTls(exchange.req.socket, packet[7]);
+  exchange.initialWrite = originalStreams.connectHttpWritable(exchange.res);
+  pending.set(ticket, exchange);
+  return exchange;
+}
+
+// `values` are the parts of an exchange that depend on its request, in the
+// order of node_http_open.rs. Everything else is the same for one listener,
+// or a new object listed in prepareOpen. That function calls this one with a
+// marker for every value, so only copy them here.
+function buildExchange(values, pending, address) {
   const socket = {
     _events: undefined, _eventsCount: 0, _maxListeners: undefined,
-    remoteAddress, remotePort: packet[4], remoteFamily: remoteAddress.includes(':') ? 'IPv6' : 'IPv4',
+    remoteAddress: values[3], remotePort: values[4], remoteFamily: values[5],
     localAddress: address.address, localPort: address.port,
     connecting: false, pending: false, readable: true, writable: true, destroyed: false,
     bytesRead: 0, bytesWritten: 0, timeout: 0,
@@ -2355,32 +2447,84 @@ function standardExchange(server, pending, ticket, packet, body, address) {
   originalStreams.initHttpSocket(socket);
   socket[kOwner] = null;
   socket[kTimer] = null;
-  if (packet[7]) setInboundTls(socket, packet[7]);
 
   const req = {
     _readableState: undefined, _events: undefined, _eventsCount: 0, _maxListeners: undefined,
     socket, httpVersionMajor: 1, httpVersionMinor: 1, httpVersion: '1.1', complete: false,
-    rawHeaders: packet[2], rawTrailers: [], joinDuplicateHeaders: undefined,
-    aborted: false, upgrade: false, url: packet[1], method: packet[0],
+    rawHeaders: values[2], rawTrailers: [], joinDuplicateHeaders: undefined,
+    aborted: false, upgrade: false, url: values[1], method: values[0],
     statusCode: null, statusMessage: null, client: socket, _consuming: false, _dumped: false,
   };
   originalStreams.setPrototypeOf(req, IncomingMessage.prototype);
   originalStreams.initHttpReadable(req);
-  initIncoming(req, packet[2].length);
+  initIncoming(req, values[6]);
 
   const res = {
     _writableState: undefined, _events: undefined, _eventsCount: 1, _maxListeners: undefined,
     sendDate: true, chunkedEncoding: false, shouldKeepAlive: true,
     useChunkedEncodingByDefault: true, strictContentLength: false,
     maxRequestsOnConnectionReached: false, _last: false, _header: null, _headerSent: false,
-    _hasBody: req.method !== 'HEAD', _trailer: '', socket, req,
+    _hasBody: values[7], _trailer: '', socket, req,
     statusCode: 200, statusMessage: undefined, _sent100: false, _expect_continue: false,
   };
   originalStreams.setPrototypeOf(res, ServerResponse.prototype);
   originalStreams.initHttpWritable(res, resOnFinish);
   initOutgoing(res);
   res[kSink] = null;
-  return registerExchange(server, pending, ticket, packet, body, socket, req, res);
+  res[kSocket] = socket;
+  socket[kOwner] = res;
+  const exchange = {
+    __proto__: null, req, res, pending, ticket: values[10], streamingInput: values[8],
+    first: values[9], output: null, onwrite: null, initialWrite: null,
+  };
+  req[kExchange] = res[kExchange] = exchange;
+  return exchange;
+}
+
+// Opening an exchange checks many hooks and writes about a hundred fields.
+// __es.node_http_open does both in one step from a plan made here: it copies
+// a template exchange and has no effect unless it returns the copy
+// (src/ecmascript/node_http_open.rs).
+const openPacket = __es.node_http_open;
+
+// Pin what the ordinary constructors read, and let the engine find the
+// markers. Application code can run after dispatchListener() checked the hooks
+// (a replaced byteLength getter or Map.prototype.set), so prove again that they
+// are the original ones: a plan would keep a changed hook as the expected one.
+// Wait for twice as many requests after every attempt, so an application that
+// keeps changing a hook does not pay for a plan each time.
+function prepareOpen(server, pending, address, packet) {
+  if (openPacket === undefined || ++address.wait < address.retry) return;
+  address.wait = 0;
+  if (address.retry < 1024) address.retry *= 2;
+  if (!intact(address.token) || !matches(coreEvents.global, 'JSON', coreEvents.originalJSON) ||
+      !matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse) ||
+      !standardListener(server, address, packet)) return;
+  const marks = [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}];
+  const exchange = buildExchange(marks, pending, address.value);
+  const { req, res } = exchange;
+  const socket = req.socket, reading = req._readableState, writing = res._writableState;
+  const { Stream, ReadableState, WritableState } = originalStreams;
+  address.plan = __es.node_http_open_plan([
+    // Prototypes and constructors. Every symbol and name on them is pinned,
+    // and the value of each name listed after one.
+    [Object.prototype, Function.prototype, 'call', Function.prototype[Symbol.hasInstance],
+      EventEmitter, 'init', 'prototype', EventEmitter.init, EventEmitter.prototype, '_events', '_maxListeners', 'on',
+      Stream, Stream.prototype, Readable, 'prototype', Readable.prototype, Writable, 'prototype', Writable.prototype,
+      ReadableState, 'prototype', ReadableState.prototype, WritableState, 'prototype', WritableState.prototype,
+      IncomingMessage, 'prototype', IncomingMessage.prototype,
+      OutgoingMessage, 'prototype', OutgoingMessage.prototype,
+      ServerResponse, 'prototype', ServerResponse.prototype, Socket.prototype,
+      listenDecoder, coreEvents.originalDecoder.prototype, 'decode', address.value, 'address', 'port'],
+    // Only the listed properties of these matter.
+    [stringPrototype, 'includes', 'charCodeAt', coreEvents.originalObject, 'create', 'getPrototypeOf',
+      coreEvents.global, 'Object', 'JSON', coreEvents.originalJSON, 'parse',
+      server, kAddress, kIncomingMessage, kServerResponse, 'joinDuplicateHeaders'],
+    [exchange, socket, req, res, reading, writing, socket._events, req._events, res._events,
+      reading.buffer, reading.pipes, req.rawTrailers],
+    marks,
+    ['IPv4', 'IPv6'],
+  ]) || null;
 }
 
 function openExchange(server, pending, ticket, packet, body, socket) {
@@ -2406,6 +2550,21 @@ function registerExchange(server, pending, ticket, packet, body, socket, req, re
 function dispatchListener(server, pending, ticket, meta, body, address) {
   let exchange = pending.get(ticket);
   try {
+    if (!exchange && address && address.plan !== null) {
+      const opened = openPacket(address.plan, ticket, meta);
+      if (opened) {
+        // An application can replace the typed array getter. Observe it
+        // exactly once, before registering the exchange.
+        if (body && body.byteLength) opened.first = body;
+        exchange = opened;
+        exchange.initialWrite = originalStreams.connectHttpWritable(exchange.res);
+        pending.set(ticket, exchange);
+        server.emit('connection', exchange.req.socket);
+        server.emit('request', exchange.req, exchange.res);
+        return;
+      }
+      if (opened === false) address.plan = null;
+    }
     // "drain", "data" or "end", with quotes. Only upgrades have other events.
     if (exchange && !exchange.upgrade && meta[0] === 34 &&
         address && intact(address.token) && matches(coreEvents.global, 'JSON', coreEvents.originalJSON) &&
@@ -2432,6 +2591,7 @@ function dispatchListener(server, pending, ticket, meta, body, address) {
     let socket;
     if (nativePacket && !packet[6] && standardListener(server, address, packet)) {
       exchange = standardExchange(server, pending, ticket, packet, body, address.value);
+      if (address.plan === null && !packet[7]) prepareOpen(server, pending, address, packet);
       socket = exchange.req.socket;
     } else {
       socket = listenerSocket(server, packet);
@@ -2566,7 +2726,7 @@ class Server extends EventEmitter {
     if (guard && listenDecoder && Decoder && matches(Decoder.prototype, 'decode', coreEvents.originalDecode)) {
       const token = guard([bound, listenDecoder, Decoder.prototype]);
       if (token && !hasOwn(listenDecoder, 'decode') && getPrototypeOf(listenDecoder) === Decoder.prototype) {
-        address = { value: bound, token };
+        address = { value: bound, token, plan: null, wait: 0, retry: 1 };
       }
     }
     this.listening = true;

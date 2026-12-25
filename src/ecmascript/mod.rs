@@ -2,6 +2,8 @@
 pub(crate) mod async_lower;
 mod json_strings;
 mod node_guard;
+mod node_http_end;
+mod node_http_open;
 mod raw;
 mod regexp;
 mod strings;
@@ -62,6 +64,8 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         )));
     }
     node_guard::install(m);
+    node_http_end::install(m);
+    node_http_open::install(m);
     strings::install(m);
     regexp::install(m);
     json_strings::install(m);
@@ -436,6 +440,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_header_name", vec![T::Anyref], "local.get $a0 call $fs_http_header_name"),
         ("node_invalid_header_char", vec![T::Anyref], "local.get $a0 call $fs_node_invalid_header_char call $new_boolean"),
         ("node_http_reply", vec![T::I32, T::Anyref, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_node_http_reply call $new_boolean"),
+        ("node_http_plan", vec![T::Anyref], "local.get $a0 call $fs_node_http_plan"),
+        ("node_http_date", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_http_date ref.null any"),
+        ("node_http_end", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_http_end f64.convert_i32_s call $new_number"),
+        ("node_http_open_plan", vec![T::Anyref], "local.get $a0 call $fs_node_http_open_plan"),
+        ("node_http_open", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_http_open"),
         ("node_tcp_start", vec![T::Anyref, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_tcp_start"),
         ("node_tcp_ctl", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_tcp_ctl"),
         ("node_fs_call", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_fs_call"),

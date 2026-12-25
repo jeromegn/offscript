@@ -391,6 +391,28 @@ fn simple_headers(bytes: &[u8]) -> wasmtime::Result<ReplyHeaders> {
     Ok(ReplyHeaders(builder))
 }
 
+// A whole HTTP/1.1 head, which is also the guest's `res._header`. The guest
+// sends only validated names and values, and refuses a reason phrase with a
+// control character, so a line break always ends a field.
+fn head_block(bytes: &[u8]) -> wasmtime::Result<(u16, ReplyHeaders)> {
+    let invalid = || wasmtime::format_err!("Invalid HTTP response head");
+    let text = std::str::from_utf8(bytes)?;
+    let mut lines = text.strip_suffix("\r\n\r\n").ok_or_else(invalid)?.split("\r\n");
+    let (code, _) = lines
+        .next()
+        .and_then(|line| line.strip_prefix("HTTP/1.1 ")?.split_once(' '))
+        .ok_or_else(invalid)?;
+    let status = hyper::StatusCode::from_bytes(code.as_bytes()).map_err(|_| invalid())?.as_u16();
+    let mut builder = Response::builder();
+    for line in lines {
+        let (key, value) = line.split_once(": ").ok_or_else(invalid)?;
+        if !transport_header(key) {
+            builder = builder.header(key, value);
+        }
+    }
+    Ok((status, ReplyHeaders(builder)))
+}
+
 impl<'de> serde::Deserialize<'de> for ReplyHeaders {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
@@ -434,14 +456,17 @@ pub(super) fn reply<T: Host>(
         .io
         .listeners
         .is_some();
-    // Operation 46 uses a fresh, zero-offset header packet and transmits
+    // Operations 46 and 48 use a fresh, zero-offset header packet and transmit
     // the ticket in the otherwise unused offset. The ordinary HTTP host
     // adds Date unless the application supplied one.
-    let offset = if op == 46 { 0 } else { start };
+    let offset = if matches!(op, 46 | 48) { 0 } else { start };
     let decoded = with_guest_bytes(caller, meta, offset, size, MAX_META_BYTES, |bytes| {
         enabled.then(|| -> wasmtime::Result<(u32, u16, ReplyHeaders)> {
             if op == 46 {
                 Ok((start as u32, 200, simple_headers(bytes)?))
+            } else if op == 48 {
+                let (status, headers) = head_block(bytes)?;
+                Ok((start as u32, status, headers))
             } else {
                 Ok(serde_json::from_slice(bytes)?)
             }
@@ -1364,6 +1389,31 @@ fn node_http_reply_headers_keep_duplicates_and_reject_invalid_fields() {
         assert!(builder.body(()).is_err());
     }
     assert!(serde_json::from_str::<ReplyHeaders>(r#"[["x",42]]"#).is_err());
+}
+
+#[test]
+fn node_http_head_block_matches_normal_headers() {
+    let (status, reply) = head_block(
+        b"HTTP/1.1 404 Gone: away\r\nX-Field:  a: b \r\nx-empty: \r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    let response = reply.0.body(()).unwrap();
+    assert_eq!(status, 404);
+    assert_eq!(response.headers().len(), 2);
+    assert_eq!(response.headers()["x-field"], " a: b ");
+    assert_eq!(response.headers()["x-empty"], "");
+    assert!(head_block(b"HTTP/1.1 200 OK\r\n\r\n").unwrap().1.0.body(()).unwrap().headers().is_empty());
+    for bad in [
+        "",
+        "HTTP/1.1 200 OK",
+        "HTTP/1.0 200 OK\r\n\r\n",
+        "HTTP/1.1 2\r\n\r\n",
+        "HTTP/1.1 2000 OK\r\n\r\n",
+        "HTTP/1.1 200OK\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nx\r\n\r\n",
+    ] {
+        assert!(head_block(bad.as_bytes()).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

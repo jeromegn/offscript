@@ -20410,6 +20410,88 @@ pub fn generate_module() -> WatModule {
         // Tight, allocation-free scan installed by ecmascript/node_guard.rs.
         fn fs_node_intact(token: anyref) -> i32 { return 0; }
 
+        // node:http's one-step res.end(string). A pin holds one hook holder's
+        // exact shape and only the slots that path reads; `full` is a whole
+        // guard token for a dictionary. The bodies are installed by
+        // ecmascript/node_http_end.rs.
+        struct FSNodeSlotPin {
+            function: Nullable<Function>,
+            parent: anyref,
+            map: PropertyMap,
+            shape: Nullable<PropertyShape>,
+            slots: I32Array,
+            saved: AnyrefArray,
+            full: anyref,
+        }
+        type FSNodeSlotPins = [mut Nullable<FSNodeSlotPin>];
+        // The verdicts on the last eight shapes of one kind of object. A null
+        // slot list rejects its shape.
+        type FSNodeShapes = [mut Nullable<PropertyShape>];
+        type FSNodeSlotLists = [mut Nullable<I32Array>];
+        struct FSNodeLayouts {
+            keys: I32Array,
+            required: i32,
+            shapes: FSNodeShapes,
+            slots: FSNodeSlotLists,
+            next: mut i32,
+        }
+        struct FSNodeEndPlan {
+            pins: FSNodeSlotPins,
+            response: FSNodeLayouts,
+            state: FSNodeLayouts,
+            socket: FSNodeLayouts,
+            exchange: FSNodeLayouts,
+            symbols: AnyrefArray,
+            constants: AnyrefArray,
+            prefix: String,
+            date_key: i32,
+            date_text: mut Nullable<String>,
+            date_start: mut f64,
+        }
+        fn fs_node_http_plan(config: anyref) -> anyref { return null; }
+        fn fs_node_http_date(plan: anyref, second: anyref, text: anyref) {}
+        fn fs_node_http_end(plan_ref: anyref, res_ref: anyref, body: anyref) -> i32 { return 0; }
+
+        // node:http's one-step opening of a listener exchange. A pin holds one
+        // hook holder's exact shape, `plain` compact slots, and `count` records
+        // of dictionary entries (at >= 0) or symbols (at < 0). `symbols` is the
+        // holder's whole symbol count, or -1 when only the recorded ones
+        // matter. `full` is a whole guard token for a dictionary. The bodies
+        // are installed by ecmascript/node_http_open.rs.
+        struct FSNodeOpenPin {
+            function: Nullable<Function>,
+            world: Nullable<GlobalThis>,
+            parent: anyref,
+            map: PropertyMap,
+            shape: Nullable<PropertyShape>,
+            plain: i32,
+            slots: I32Array,
+            saved: AnyrefArray,
+            count: i32,
+            at: I32Array,
+            records: FSNodeDescriptors,
+            symbols: i32,
+            full: anyref,
+        }
+        type FSNodeOpenPins = [mut Nullable<FSNodeOpenPin>];
+        // One object of the template exchange and its symbol table. A null
+        // object stands for an empty array.
+        struct FSNodeOpenNode {
+            object: Nullable<Object>,
+            cold: Nullable<Interner>,
+        }
+        type FSNodeOpenNodes = [mut Nullable<FSNodeOpenNode>];
+        // `patches` holds triples: object, slot (or -1 - symbol entry), and
+        // source object (or -1 - request value).
+        struct FSNodeOpenPlan {
+            pins: FSNodeOpenPins,
+            nodes: FSNodeOpenNodes,
+            patches: I32Array,
+            families: AnyrefArray,
+        }
+        fn fs_node_http_open_plan(config: anyref) -> anyref { return null; }
+        fn fs_node_http_open(plan_ref: anyref, ticket: anyref, meta: anyref) -> anyref { return null; }
+
         // Two arguments require absence. A third requires the exact own data
         // value, including an explicitly supplied undefined. Never invoke a getter.
         fn fs_node_matches(target: anyref, key: anyref, expected: anyref, argc: i32) -> i32 {
