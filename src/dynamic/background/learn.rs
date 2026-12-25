@@ -10,11 +10,13 @@
 //!   and at most one result waits per Store.
 //! - A released instance ends its job. Training engines end with the idle
 //!   compiler threads.
+mod feedback;
+
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, mpsc};
+use std::sync::{Mutex, MutexGuard, Weak, mpsc};
 use std::time::{Duration, Instant};
 use wasmtime::{Engine, EngineWeak, Module};
 
@@ -164,6 +166,7 @@ impl Engines {
 /// training engine is at least as old, so no other timer is necessary.
 pub(super) fn expire(idle: Duration) {
     TRAINING.expire(idle);
+    locked(&PROFILES).retain(|(_, profile)| profile.strong_count() != 0);
 }
 
 static STORE_FAILED: AtomicU32 = AtomicU32::new(0);
@@ -208,6 +211,11 @@ pub(super) fn instrument(engine: &Engine, wasm: &[u8]) -> Option<(Module, Permit
     Some((module, permit))
 }
 
+/// The training permit bounds the number of live entries. Weak handles let
+/// the last job release its code and permit without locking on a Store thread.
+/// A flight registers once, however many Stores install its module.
+static PROFILES: Mutex<Vec<([u8; 32], Weak<Publish>)>> = Mutex::new(Vec::new());
+
 /// Names the cache record of a unit in training. Flight followers share it.
 pub(super) struct Publish {
     key: crate::units::tier_up_cache::LayoutKey,
@@ -217,33 +225,66 @@ pub(super) struct Publish {
     /// A record name does not cover the Wasm, and another worker can replace
     /// the record. Only this exact Wasm may replace the running code.
     wasm: [u8; 32],
+    before: Module,
     _permit: Permit,
 }
 
 impl Publish {
     /// Run on a compiler worker after reserving a slot for this unit.
-    pub(super) fn new(
+    pub(super) fn register(
         cache: &crate::units::tier_up_cache::Identity,
         entry: crate::units::tier_up_cache::Entry,
         full: bool,
         param_digest: [u8; 32],
         wasm: &[u8],
+        before: &Module,
         permit: Permit,
-    ) -> Self {
-        Self {
+    ) -> Arc<Self> {
+        let publish = Arc::new(Self {
             key: cache.layout_key(),
             entry,
             full,
             param_digest,
             wasm: Sha256::digest(wasm).into(),
+            before: before.clone(),
             _permit: permit,
+        });
+        let mut profiles = locked(&PROFILES);
+        if profiles.len() == UNITS {
+            profiles.retain(|(_, profile)| profile.strong_count() != 0);
         }
+        if profiles.len() < UNITS {
+            profiles.push((publish.wasm, Arc::downgrade(&publish)));
+        }
+        publish
+    }
+
+    /// Each tiered server creates its own Engine. Within that server the
+    /// same Wasm can have several cache records, and the same record can
+    /// change contents. Match the actual code, never just the record name.
+    fn peers(&self) -> Vec<Module> {
+        let candidates: Vec<_> = locked(&PROFILES)
+            .iter()
+            .filter(|(wasm, weak)| *wasm == self.wasm && !std::ptr::eq(weak.as_ptr(), self))
+            .filter_map(|(_, weak)| weak.upgrade())
+            .collect();
+        // Drop upgraded references outside the lock. The last one may
+        // unmap a module if its Store finished during the lookup.
+        let mut peers = Vec::new();
+        for peer in candidates {
+            if Engine::same(self.before.engine(), peer.before.engine())
+                && !Module::same(&self.before, &peer.before)
+                && !peers.iter().any(|m| Module::same(m, &peer.before))
+            {
+                peers.push(peer.before.clone());
+            }
+        }
+        peers
     }
 }
 
 struct Job {
     instance: wasmtime::Instance,
-    before: Module,
     publish: Arc<Publish>,
     age: u8,
     refused: u8,
@@ -309,7 +350,6 @@ pub(super) fn track<T: crate::embedding::Host>(
     queue.observe.get_or_insert_with(Default::default).defer(
         Job {
             instance,
-            before: compiled.module.clone(),
             publish: publish.clone(),
             age: 0,
             refused: 0,
@@ -401,7 +441,8 @@ impl Drop for Slot {
 }
 
 /// Run on a compiler worker.
-fn compile(before: &Module, publish: &Publish) -> Finish {
+fn compile(publish: &Publish) -> Finish {
+    let before = &publish.before;
     let Some(_slot) = Slot::enter() else {
         return Finish::Busy;
     };
@@ -418,15 +459,29 @@ fn compile(before: &Module, publish: &Publish) -> Finish {
     if let Some(module) = cache.uncounted(before.engine(), &stored) {
         return Finish::Ready { module, kept: true };
     }
-    let hot = before.offscript_block_counters().is_some_and(|counters| {
-        counters
-            .functions()
-            .any(|function| function.counts().any(|count| count >= HOT))
-    });
-    if !hot {
-        return Finish::Cold;
-    }
-    match Module::new_with_block_layout(before.engine(), &stored.unit.wasm, before) {
+    // Take a fresh snapshot on every check. Never accumulate a second
+    // copy of counts already observed by an earlier cold check.
+    let pooled = feedback::pooled(before, &publish.peers());
+    let compiled = if let Some(snapshot) = pooled {
+        if !snapshot.hot {
+            return Finish::Cold;
+        }
+        wasmtime::CodeBuilder::new(before.engine())
+            .wasm_binary(&stored.unit.wasm, None)
+            .and_then(|builder| builder.offscript_seed_layout(snapshot.functions))
+            .and_then(|builder| builder.compile_module())
+    } else {
+        let hot = before.offscript_block_counters().is_some_and(|counters| {
+            counters
+                .functions()
+                .any(|function| function.counts().any(|count| count >= HOT))
+        });
+        if !hot {
+            return Finish::Cold;
+        }
+        Module::new_with_block_layout(before.engine(), &stored.unit.wasm, before)
+    };
+    match compiled {
         // The first store already recorded the unit's group. By now newer
         // units may have changed the plan.
         Ok(new) => match cache.store(
@@ -475,7 +530,7 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
             .script_instances
             .iter()
             .any(|(instance, _, _)| *instance == job.instance)
-            && Module::same(job.instance.module(&*store), &job.before);
+            && Module::same(job.instance.module(&*store), &job.publish.before);
         // SAFETY: `compile` checked that this is the instance's exact Wasm,
         // compiled for the engine of its module.
         let replaced =
@@ -501,7 +556,7 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
                         "offscript-tier-layout: {}",
                         serde_json::json!({
                             "turn": learning.turns,
-                            "before": job.before.text().len(),
+                            "before": job.publish.before.text().len(),
                             "after": module.text().len(),
                             "functions": job.publish.entry.ids.len(),
                         })
@@ -563,15 +618,13 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
     };
     workers.layout_job(|| {
         let (_, job) = learning.collecting.pop_front().unwrap();
-        let (before, publish) = (job.before.clone(), job.publish.clone());
+        let publish = job.publish.clone();
         let (done, result) = mpsc::sync_channel(1);
         learning.running = Some(Running {
             job,
             result: Mutex::new(result),
         });
-        move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            compile(&before, &publish)
-        })) {
+        move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&publish))) {
             // One result, one slot: never blocks, whether or not traffic resumes.
             Ok(finish) => {
                 let _ = done.send(finish);
@@ -758,24 +811,24 @@ mod tests {
         /// Store a counted unit that returns `result`, as its first compile does.
         fn store(&self, result: u32) -> (Module, Arc<Publish>) {
             let (unit, module) = self.counted(result);
-            let publish = self.publish(&unit.wasm);
-            (
-                self.cache
-                    .store(&self.entry(), true, [0; 32], &unit, &module, false)
-                    .unwrap(),
-                publish,
-            )
+            let mapped = self
+                .cache
+                .store(&self.entry(), true, [0; 32], &unit, &module, false)
+                .unwrap();
+            let publish = self.publish(&unit.wasm, &mapped);
+            (mapped, publish)
         }
 
-        fn publish(&self, wasm: &[u8]) -> Arc<Publish> {
-            Arc::new(Publish::new(
+        fn publish(&self, wasm: &[u8], before: &Module) -> Arc<Publish> {
+            Publish::register(
                 &self.cache,
                 self.entry(),
                 true,
                 [0; 32],
                 wasm,
+                before,
                 self.budget.admit(wasm.len()).unwrap(),
-            ))
+            )
         }
     }
 
@@ -795,6 +848,71 @@ mod tests {
     }
 
     #[test]
+    fn separate_loads_cross_the_threshold_together_and_reuse_the_result() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        let _slot = locked(&SLOT);
+        let fixture = Fixture::new("pool");
+        let (before, first) = fixture.store(1);
+        TEST_STORE.with(|dir| *dir.borrow_mut() = Some((fixture.dir.clone(), "-test".into())));
+        let (unit, peer) = fixture
+            .cache
+            .load(&fixture.engine, &fixture.entry(), true, [0; 32])
+            .unwrap();
+        let second = fixture.publish(&unit.wasm, &peer);
+        assert!(!Module::same(&before, &peer));
+        let mut a = wasmtime::Store::new(&fixture.engine, ());
+        let mut b = wasmtime::Store::new(&fixture.engine, ());
+        let one = wasmtime::Instance::new(&mut a, &before, &[]).unwrap();
+        let two = wasmtime::Instance::new(&mut b, &peer, &[]).unwrap();
+        run(&mut a, one, HOT / 2);
+        run(&mut b, two, HOT / 2 - 1);
+        // Flight followers and duplicate handles must not inflate the sum.
+        let follower = first.clone();
+        let duplicate = fixture.publish(&unit.wasm, &peer);
+        assert_eq!(follower.peers().len(), 1);
+        assert_eq!(duplicate.peers().len(), 1);
+        assert!(matches!(compile(&first), Finish::Cold));
+        assert!(matches!(compile(&second), Finish::Cold));
+        run(&mut b, two, 1);
+        let Finish::Ready { module, kept: true } = compile(&first) else {
+            panic!("the two loads together have a hot block");
+        };
+        assert!(module.offscript_block_counters().is_none());
+        drop((first, follower, duplicate));
+        assert_eq!(live(fixture.budget).0, 1);
+        assert!(second.peers().is_empty());
+        let Finish::Ready {
+            module: reused,
+            kept: true,
+        } = compile(&second)
+        else {
+            panic!("the second worker should find the finished layout");
+        };
+        assert_eq!(module.text(), reused.text());
+        TEST_STORE.with(|dir| *dir.borrow_mut() = None);
+    }
+
+    #[test]
+    fn only_live_loads_of_the_same_wasm_in_one_engine_contribute() {
+        let fixture = Fixture::new("same-engine");
+        let other = Fixture::new("other-engine");
+        let (unit, module) = fixture.counted(1);
+        let first = fixture.publish(&unit.wasm, &module);
+        let (different, changed) = fixture.counted(3);
+        let _different_wasm = fixture.publish(&different.wasm, &changed);
+        let (_, another_engine) = other.counted(1);
+        let _different_engine = other.publish(&unit.wasm, &another_engine);
+        assert!(first.peers().is_empty());
+        let (_, peer) = fixture.counted(1);
+        let second = fixture.publish(&unit.wasm, &peer);
+        assert_eq!(first.peers().len(), 1);
+        assert!(Module::same(&first.peers()[0], &peer));
+        drop(second);
+        assert!(first.peers().is_empty());
+        assert_eq!(live(fixture.budget).0, 2);
+    }
+
+    #[test]
     fn workers_share_one_layout_and_only_of_their_exact_wasm() {
         use crate::units::tier_up_cache::TEST_STORE;
         let _slot = locked(&SLOT);
@@ -802,30 +920,30 @@ mod tests {
         let (before, publish) = fixture.store(1);
         assert_eq!(Arc::strong_count(&fixture.cache), 1);
         TEST_STORE.with(|dir| *dir.borrow_mut() = None);
-        assert!(matches!(compile(&before, &publish), Finish::Lost));
+        assert!(matches!(compile(&publish), Finish::Lost));
         TEST_STORE.with(|dir| *dir.borrow_mut() = Some((fixture.dir.clone(), "-test".into())));
         // A second worker mapped the same record; its own counters stay zero.
-        let (_, peer) = fixture
+        let (unit, peer) = fixture
             .cache
             .load(&fixture.engine, &fixture.entry(), true, [0; 32])
             .unwrap();
         assert!(!Module::same(&before, &peer));
-        assert!(matches!(compile(&before, &publish), Finish::Cold));
+        assert!(matches!(compile(&publish), Finish::Cold));
         let mut store = wasmtime::Store::new(&fixture.engine, ());
         let instance = wasmtime::Instance::new(&mut store, &before, &[]).unwrap();
         run(&mut store, instance, HOT);
 
         let slot = Slot::enter().unwrap();
-        assert!(matches!(compile(&before, &publish), Finish::Busy));
+        assert!(matches!(compile(&publish), Finish::Busy));
         drop(slot);
-        let Finish::Ready { module, kept: true } = compile(&before, &publish) else {
+        let Finish::Ready { module, kept: true } = compile(&publish) else {
             panic!("hot unit")
         };
         assert!(module.offscript_block_counters().is_none());
         let Finish::Ready {
             module: shared,
             kept: true,
-        } = compile(&peer, &publish)
+        } = compile(&fixture.publish(&unit.wasm, &peer))
         else {
             panic!("finished record")
         };
@@ -833,9 +951,9 @@ mod tests {
 
         // The same record name with other Wasm, and then no record.
         fixture.store(3);
-        assert!(matches!(compile(&before, &publish), Finish::Lost));
+        assert!(matches!(compile(&publish), Finish::Lost));
         let _ = std::fs::remove_dir_all(&fixture.dir);
-        assert!(matches!(compile(&before, &publish), Finish::Lost));
+        assert!(matches!(compile(&publish), Finish::Lost));
         assert!(Slot::enter().is_some(), "every path leaves the slot");
         TEST_STORE.with(|dir| *dir.borrow_mut() = None);
     }
@@ -916,19 +1034,20 @@ mod tests {
         assert!(loaded.wasm == unit.wasm && before.offscript_block_counters().is_some());
         assert_eq!(cache.profile(), compiled.profile(), "the pair's facts");
         assert_ne!(cache.profile(), half.profile());
-        let publish = Publish::new(
+        let publish = Publish::register(
             &cache,
             pair.clone(),
             true,
             [0; 32],
             &loaded.wasm,
+            &before,
             fixture.budget.admit(loaded.wasm.len()).unwrap(),
         );
-        assert!(matches!(compile(&before, &publish), Finish::Cold));
+        assert!(matches!(compile(&publish), Finish::Cold));
         let mut store = wasmtime::Store::new(&fixture.engine, ());
         let instance = wasmtime::Instance::new(&mut store, &before, &[]).unwrap();
         run(&mut store, instance, HOT);
-        let Finish::Ready { module, kept: true } = compile(&before, &publish) else {
+        let Finish::Ready { module, kept: true } = compile(&publish) else {
             panic!("hot unit")
         };
         assert!(module.offscript_block_counters().is_none());
@@ -950,8 +1069,7 @@ mod tests {
         let mut store = wasmtime::Store::new(&fixture.engine, ());
         let mut job = || Job {
             instance: wasmtime::Instance::new(&mut store, &before, &[]).unwrap(),
-            before: before.clone(),
-            publish: fixture.publish(b"unit"),
+            publish: fixture.publish(b"unit", &before),
             age: 0,
             refused: 0,
         };

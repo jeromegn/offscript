@@ -19,8 +19,8 @@ needs automatic promotion, a writable cache and sustained traffic.
 ## What changes while serving
 
 1. A promoted unit counts visits to its basic blocks. After 2,048 polling
-   turns the server checks whether a block has run at least 512 times.
-   Cold units get progressively less frequent checks.
+   turns a worker checks whether a block has run at least 512 times across
+   matching workers. Cold units get progressively less frequent checks.
 2. A background compiler reads the original Wasm from the cache, checks
    its digest and compiles it again with the measured execution counts.
    Initial promotions take priority.
@@ -30,7 +30,29 @@ needs automatic promotion, a writable cache and sustained traffic.
 4. Later launches can reuse the optimized artifact. A cache miss or
    eviction can leave a unit running its counting code for this launch.
 
+## Sharing across workers
+
+Each worker decides which functions to promote using its own traffic.
+For the later layout pass, the compiler adds up live counters from
+independent loads of identical Wasm in the same server engine. It checks
+that the function indices, block graphs and counter slots match. Workers
+running the same in-memory module already share counters and contribute
+once. For example, two independent loads with 256 visits each to the
+same block can qualify together.
+
+The compiler reads a fresh snapshot at each check. A worker that finishes
+training or releases the unit stops contributing. After four cold checks,
+the worker also stops tracking that unit for this launch. Counts are
+approximate and stay in the process. Each worker installs code between turns and
+keeps its own JavaScript state. With `OFFSCRIPT_TIER_STATS=1`, look for
+`offscript-tier-pool` with `hot` true and `local_hot` false to see where
+pooling helped a unit qualify.
+
+## Resource limits
+
 The process admits up to 768 units and 24 MiB of input Wasm for training.
+The registry holds weak references to those units. If the estimated
+counter snapshot exceeds 4 MiB, the compiler uses the local profile alone.
 One recompile can run at a time and one result can wait per store. Up to
 four compiler engines are cached and expire after inactivity. These bounds
 cover the work queue. Peak memory also includes counters, compiler scratch

@@ -394,9 +394,9 @@ impl TierUpRequest {
         // only an exact match; code for another profile is not published.
         #[cfg(feature = "adaptive-codegen")]
         let publish = if self.learn && matched == param_digest && module.offscript_block_counters().is_some() {
-            learn::admit_cached(unit.wasm.len()).map(|permit| Arc::new(learn::Publish::new(
-                cache, self.cache_entry(matched), self.full_tier(), matched, &unit.wasm, permit,
-            )))
+            learn::admit_cached(unit.wasm.len()).map(|permit| learn::Publish::register(
+                cache, self.cache_entry(matched), self.full_tier(), matched, &unit.wasm, &module, permit,
+            ))
         } else { None };
         #[cfg(not(feature = "adaptive-codegen"))]
         let _ = matched;
@@ -424,12 +424,12 @@ impl TierUpRequest {
         // the whole unit, never the hot part.
         #[cfg(feature = "adaptive-codegen")]
         let publish = if self.learn && module.offscript_block_counters().is_some() {
-            learn::admit_cached(unit.wasm.len()).map(|permit| Arc::new(learn::Publish::new(
+            learn::admit_cached(unit.wasm.len()).map(|permit| learn::Publish::register(
                 &cache, crate::units::tier_up_cache::Entry {
                     heat: self.heat, ids: group.ids.clone(), batches: group.batches.clone(),
                     param_digest: [0; 32], param_tags: Box::default(),
-                }, self.full_tier(), [0; 32], &unit.wasm, permit,
-            )))
+                }, self.full_tier(), [0; 32], &unit.wasm, &module, permit,
+            ))
         } else { None };
         let others = group.ids.iter().copied().filter(|id| self.ids.binary_search(id).is_err()).collect();
         Some(CompiledTierUp {
@@ -531,8 +531,8 @@ impl TierUpRequest {
         let mapped = cache.store(&entry, self.full_tier(), param_digest, unit, &counted, self.groups.is_some());
         learn::stored(mapped.is_some());
         let mapped = mapped?;
-        let publish = learn::Publish::new(cache, entry, self.full_tier(), param_digest, &unit.wasm, permit);
-        Some((mapped, Arc::new(publish)))
+        let publish = learn::Publish::register(cache, entry, self.full_tier(), param_digest, &unit.wasm, &mapped, permit);
+        Some((mapped, publish))
     }
 
     fn compile_native(
