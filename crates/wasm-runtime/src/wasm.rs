@@ -44129,16 +44129,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_value_sym(target: anyref, key: Symbol) -> anyref {
-            if !ref_test!(fs_proxy_record(target), null) {
-                return fs_proxy_get(target, key, target);
-            }
-            let property: Nullable<Property> = get_property_sym(target, key);
-
-            if !ref_test!(property, null) {
-                return get_value_of_property(property, target);
-            }
-
-            return null;
+            // A Proxy anywhere in the chain can supply the method. Preserve
+            // the original receiver for its get trap and inherited accessors.
+            return fs_read_symbol_chain(target, key, target);
         }
 
         // Compiler-generated using scopes use the same linked resource records
