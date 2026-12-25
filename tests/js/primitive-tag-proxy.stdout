@@ -1,0 +1,4 @@
+[object Trapped] get object 1
+[object Number] [object String] [object Boolean] [object BigInt] [object Symbol]
+[object object]
+[object Number]

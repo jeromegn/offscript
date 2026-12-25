@@ -3669,15 +3669,7 @@ pub fn generate_module() -> WatModule {
                 // prototypes (e.g. Object.create(proxy) / module namespaces).
                 tag = fs_read_symbol_key(this, symbol_to_string_tag as Symbol);
             } else {
-                let property: Nullable<Property> = get_property_sym(this, symbol_to_string_tag as Symbol);
-                if !ref_test!(property, null) {
-                    let receiver: anyref = this;
-                    let value: anyref = (property as Property).value;
-                    if ref_test!(value, AccessorMethod) {
-                        if !ref_test!((value as AccessorMethod).get, null) { receiver = ToObject(this); }
-                    }
-                    tag = get_value_of_property(property, receiver);
-                }
+                tag = fs_primitive_string_tag(this, symbol_to_string_tag as Symbol);
             }
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
             else {
@@ -42062,53 +42054,24 @@ pub fn generate_module() -> WatModule {
             return get_property(target, offset);
         }
 
-        fn get_property_sym(target: anyref, key: Symbol) -> Nullable<Property> {
-            // TODO: this is very similar to get_property, might be good to refactor
-            let mut result: Nullable<Property> = null;
-            let function: Function;
-            let property: Property;
-            let global_this: GlobalThis;
-
-            // Plain Objects and Arrays, as in fs_read_symbol_chain; the first
-            // other holder takes the general lookup below.
-            while !ref_test!(target, null) {
-                if ref_test!(target, Object) {
-                    let object: Object = target as Object;
-                    if !ref_test!(object.value, null) { break; }
-                    let held: Nullable<Property> = propertymap_get_sym(object, key);
-                    if !ref_test!(held, null) { return held; }
-                    target = object.own_prototype;
-                } else if ref_test!(target, Array) {
-                    let array: Array = target as Array;
-                    if !ref_test!(array.properties, null) {
-                        let element: Nullable<Property> = propertymap_get_sym(array.properties as PropertyMap, key);
-                        if !ref_test!(element, null) { return element; }
-                    }
-                    target = array.own_prototype;
-                } else { break; }
-            }
-            if ref_test!(target, null) { return null as Nullable<Property>; }
-
-            let properties: Nullable<PropertyMap> = get_propertymap(target);
-            let own_prototype: anyref = get_own_prototype(target);
-            if !ref_test!(properties, null) {
-                result = propertymap_get_sym(properties as PropertyMap, key);
-                if ref_test!(result, null) {
-                    if !ref_test!(own_prototype, null) {
-                        result = get_property_sym(own_prototype, key);
-                    }
+        // A wrapper created by Object.prototype.toString has no own
+        // symbol properties. Delay boxing until a trap or getter can see it.
+        fn fs_primitive_string_tag(value: anyref, key: Symbol) -> anyref {
+            let holder: anyref = get_own_prototype(value);
+            while !ref_test!(holder, null) {
+                if !ref_test!(fs_proxy_record(holder), null) {
+                    return fs_proxy_get(holder, key, ToObject(value));
                 }
-            } else {
-                if !ref_test!(own_prototype, null) {
-                    result = get_property_sym(own_prototype, key);
+                let property: Nullable<Property> = get_own_property_sym(holder, key);
+                if !ref_test!(property, null) {
+                    let entry: anyref = (property as Property).value;
+                    if !ref_test!(entry, AccessorMethod) { return entry; }
+                    if ref_test!((entry as AccessorMethod).get, null) { return null; }
+                    return fs_call_getter((entry as AccessorMethod).get as Function, ToObject(value));
                 }
+                holder = get_own_prototype(holder);
             }
-
-            if ref_test!(result, null) {
-                return null as Nullable<Property>;
-            }
-
-            return result;
+            return null;
         }
 
         fn get_own_property_sym(target: anyref, key: Symbol) -> Nullable<Property> {

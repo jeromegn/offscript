@@ -404,7 +404,7 @@ const BOOTSTRAP: &[&str] = &[
     "get_property_name",
     "get_property_names",
     "get_property_or_array_value",
-    "get_property_sym",
+    "fs_primitive_string_tag",
     "get_property_value",
     "get_property_value_sym",
     "get_propertymap",
