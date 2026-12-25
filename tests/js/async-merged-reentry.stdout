@@ -1,0 +1,12 @@
+30:20:10:-!20!30/30 - 10:- 20:10:-!20 30:20:10:-!20!30
+0.5,true,t0,1.5,false,t2,2.5,true,t4
+p,0,end,11
+p,1,arm=same,12
+p,2,inner:TypeError,13
+breakend2
+continueend2
+returnR1
+throwT1
+awaitend0
+24000 qsq 0
+caught7 -1

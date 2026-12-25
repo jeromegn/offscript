@@ -1,0 +1,80 @@
+sneg
+s701
+sa771
+sabd7two
+sabc77*
+O:outer
+before,C:inner,F,O:from catch
+before,C:rejected,F,after
+returned before
+before,body,F,O:from finally
+R:unhandled before,body,F,after
+0,undefined/undefined,-,6/3,undefined/3,12|0,,,6,,12
+small1
+small5
+big9
+0:-:3:0:0
+0:b:3:1:0
+1:-:2:1:0
+1:ab:1:1:1
+sneg
+s701
+sa7Y1
+sabdYtwo
+sabc7Y*
+O:outer
+before,C:inner,F,O:from catch
+before,C:rejected,F,after
+returned before
+before,body,F,O:from finally
+R:unhandled before,body,F,after
+0,undefined/undefined,-,6/3,undefined/3,12|0,,,6,,12
+small1
+small5
+big9
+0:-:3:0:0
+0:b:3:1:0
+1:-:2:1:0
+1:ab:1:1:1
+sneg
+s701
+sa771
+sabd7two
+sabc77*
+O:outer
+before,C:inner,F,O:from catch
+before,C:rejected,F,after
+returned before
+before,body,F,O:from finally
+R:unhandled before,body,F,after
+0,undefined/undefined,-,6/3,undefined/3,12|0,,,6,,12
+small1
+small5
+big9
+0:-:3:0:0
+0:b:3:1:0
+1:-:2:1:0
+1:ab:1:1:1
+sneg
+s701
+sa7Y1
+sabdYtwo
+sabc7Y*
+O:outer
+before,C:inner,F,O:from catch
+before,C:rejected,F,after
+returned before
+before,body,F,O:from finally
+R:unhandled before,body,F,after
+0,undefined/undefined,-,6/3,undefined/3,12|0,,,6,,12
+small1
+small5
+big9
+0:-:3:0:0
+0:b:3:1:0
+1:-:2:1:0
+1:ab:1:1:1
+getter
+RangeError
+located
+a0,b0,c0,a1,b1,c1,a2,b2,c2,a3,b3,c3,a4,c4

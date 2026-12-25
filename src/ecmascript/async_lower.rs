@@ -1,14 +1,25 @@
-//! Compile async functions into typed Wasm continuations. Ordinary control-flow
-//! edges are tail calls; only await schedules a guest Promise reaction. Each
+//! Compile async functions into typed Wasm continuations. Straight-line paths
+//! and single-entry branches share a function. Jumps between functions use
+//! tail calls. Only await schedules a guest Promise reaction. Each
 //! invocation owns a GC frame. Exception edges are explicit, so a rejection
 //! enters the same catch/finally region as a synchronous throw at the await.
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tarnik_ast::{
     IndexMap, Nullable, StructField, WasmType as T, WatFunction, WatInstruction as W, WatModule,
 };
 
 const FRAME_PREFIX: &str = "$fs_async_frame_";
+
+// Limit estimated instructions per continuation, leaving room for frame
+// accesses and guards before later inlining. Each merged branch nests
+// instructions, so bound the depth independently of total size.
+const MAX_MERGED_SIZE: usize = 256;
+const MAX_MERGED_DEPTH: usize = 32;
+// A function with many branches and many locals would otherwise require
+// quadratic scratch space. If the analysis cannot fit, retain its fields
+// across awaits and clear them at settlement.
+const MAX_READ_WORDS: usize = (8 * 1024 * 1024) / size_of::<u64>();
 
 /// A block keeps the enclosing function's source offsets. Its last parameter
 /// is the typed frame, even when an awaited value precedes it on the stack.
@@ -140,13 +151,34 @@ struct Node {
     end: End,
     handler: Option<Handler>,
 }
+impl Node {
+    // A local control transfer can join its caller. A try entry, a resumption
+    // or an exception handler always needs a separate function.
+    fn successors(&self) -> impl Iterator<Item = (usize, bool)> {
+        let (a, b, local) = match &self.end {
+            End::Goto(target) => (Some(target.node), None, true),
+            End::Branch(yes, no) => (Some(yes.node), Some(no.node), true),
+            End::EnterTry(target, _) => (Some(*target), None, false),
+            End::Await { next, bad, .. } => (Some(*next), Some(*bad), false),
+            End::Return | End::Throw => (None, None, false),
+        };
+        [a, b]
+            .into_iter()
+            .flatten()
+            .map(move |id| (id, local))
+            .chain(self.handler.as_ref().map(|h| (h.node, false)))
+    }
+}
 struct Compiler<'a> {
     module: &'a mut WatModule,
     original: WatFunction,
     frame: String,
     fields: IndexMap<tarnik_ast::Name, T>,
     nodes: Vec<Node>,
-    reachable_reads: Vec<BTreeSet<String>>,
+    /// One bit per original field and node. Saved operands have separate lifetimes.
+    reachable_reads: Vec<u64>,
+    /// The node whose function holds each node; none if nothing reaches it.
+    holders: Vec<Option<usize>>,
     serial: usize,
 }
 
@@ -176,6 +208,7 @@ impl<'a> Compiler<'a> {
             fields,
             nodes: vec![],
             reachable_reads: vec![],
+            holders: vec![],
             serial: 0,
         }
     }
@@ -219,31 +252,9 @@ impl<'a> Compiler<'a> {
             .cloned()
             .collect();
         let first = self.sequence(&body, vec![], None, None, &BTreeMap::new())?;
-        self.reachable_reads = self.find_reachable_reads();
-        // A temporary assigned before use in exactly one continuation need not
-        // survive suspension. The first-write rule also handles loop backedges.
-        for name in self.original.locals.keys() {
-            let mut owner = None;
-            let mut confined = true;
-            for (id, node) in self.nodes.iter().enumerate() {
-                for op in &node.code {
-                    if let W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) = op {
-                        if n == name {
-                            if owner.is_none() && matches!(op, W::LocalGet(_)) {
-                                confined = false;
-                            }
-                            if owner.is_some_and(|owner| owner != id) {
-                                confined = false;
-                            }
-                            owner = Some(id);
-                        }
-                    }
-                }
-            }
-            if confined {
-                self.fields.shift_remove(name);
-            }
-        }
+        let (order, single_entry) = self.place_nodes(first);
+        let direct = self.prune_frame(first, single_entry);
+        self.reachable_reads = self.find_reachable_reads(&order);
         self.module.add_type(
             &self.frame,
             T::Struct(
@@ -258,13 +269,22 @@ impl<'a> Compiler<'a> {
             ),
         );
         self.module.add_function(self.settle_function());
+        // Skip the many control-flow-only blocks. The frame plumbing
+        // added by emit_node cannot contain a property operation.
+        let mut has_sites = vec![false; self.nodes.len()];
+        for (node, holder) in self.nodes.iter().zip(&self.holders) {
+            if let Some(root) = *holder {
+                has_sites[root] |= crate::lookups::count_sites(&node.code) != 0;
+            }
+        }
         for id in 0..self.nodes.len() {
-            // Skip the many control-flow-only blocks. The frame plumbing
-            // added by emit_node cannot contain a property operation.
-            if crate::lookups::count_sites(&self.nodes[id].code) != 0 {
+            if self.holders[id] != Some(id) {
+                continue;
+            }
+            if has_sites[id] {
                 site_functions.push(self.node_name(id));
             }
-            self.emit_node(id)?;
+            self.emit_function(id, if id == first { &direct } else { &[] });
         }
         let mut wrapper = self.original.clone();
         wrapper.locals.clear();
@@ -276,6 +296,9 @@ impl<'a> Compiler<'a> {
         ];
         for (name, _) in &wrapper.params {
             let name = name.as_ref().unwrap();
+            if !self.fields.contains_key(name) {
+                continue;
+            }
             code.extend([
                 W::local_get("$frame"),
                 W::local_get(name),
@@ -293,6 +316,9 @@ impl<'a> Compiler<'a> {
             W::call("$fs_http_async_start"),
             W::local_tee("$promise"),
             W::struct_set(&self.frame, "$async_promise"),
+        ]);
+        code.extend(direct.iter().map(|(name, _)| W::local_get(name)));
+        code.extend([
             W::local_get("$frame"),
             W::call(format!("${}", self.node_name(first))),
             W::Drop,
@@ -514,6 +540,153 @@ impl<'a> Compiler<'a> {
         self.nodes[id].end = end;
         Ok(id)
     }
+    /// Choose the function that holds each reachable node. A node joins its
+    /// predecessor's function when that is its only way in, by an ordinary
+    /// edge under the same handler. The entry, handlers, try bodies and both
+    /// edges of an await keep functions of their own, and so does every join.
+    /// A loop head that can repeat is a join, hence each cycle still passes
+    /// through a function entry and its interruption poll.
+    fn place_nodes(&mut self, first: usize) -> (Vec<usize>, bool) {
+        let count = self.nodes.len();
+        let mut parents: Vec<Option<usize>> = vec![None; count];
+        let mut separate = vec![false; count];
+        let mut seen = vec![false; count];
+        separate[first] = true;
+        seen[first] = true;
+        // A node's only predecessor is also the one that discovers it, so
+        // it comes earlier in this order.
+        let mut order = Vec::with_capacity(count);
+        let mut pending = vec![first];
+        while let Some(id) = pending.pop() {
+            order.push(id);
+            let handler = self.nodes[id].handler.as_ref().map(|handler| handler.node);
+            for (next, ordinary) in self.nodes[id].successors() {
+                let inner = self.nodes[next]
+                    .handler
+                    .as_ref()
+                    .map(|handler| handler.node);
+                separate[next] |= !ordinary || inner != handler || parents[next].is_some();
+                parents[next] = Some(id);
+                if !seen[next] {
+                    seen[next] = true;
+                    pending.push(next);
+                }
+            }
+        }
+        let mut holders: Vec<Option<usize>> = vec![None; count];
+        let mut sizes = vec![0; count];
+        let mut depths = vec![0; count];
+        for &id in &order {
+            let node = &self.nodes[id];
+            let size = node.code.len() + 4 * node.stack.len() + 16;
+            let (root, depth) = parents[id]
+                .filter(|_| !separate[id])
+                .and_then(|parent| Some((holders[parent]?, depths[parent] + 1)))
+                .filter(|&(root, depth)| {
+                    depth <= MAX_MERGED_DEPTH && sizes[root] + size <= MAX_MERGED_SIZE
+                })
+                .unwrap_or((id, 0));
+            holders[id] = Some(root);
+            sizes[root] += size;
+            depths[id] = depth;
+        }
+        self.holders = holders;
+        (order, parents[first].is_none())
+    }
+    /// Whether `next`, a successor of `id`, is emitted in place of the edge.
+    fn merged(&self, id: usize, next: usize) -> bool {
+        self.holders[next] != Some(next) && self.holders[next] == self.holders[id]
+    }
+    /// Temporaries that need not survive suspension: used in one function
+    /// only, and assigned there on every path before each use. The nodes of a
+    /// function form a tree, so each runs at most once per entry, and the
+    /// assignment rule also handles loop backedges, which enter it again.
+    fn prune_frame(&mut self, first: usize, single_entry: bool) -> Vec<(tarnik_ast::Name, T)> {
+        let mut users = HashMap::new();
+        let mut shared = HashSet::new();
+        let mut assigned = HashSet::new();
+        for id in 0..self.nodes.len() {
+            if self.holders[id] != Some(id) {
+                continue;
+            }
+            // Only the wrapper supplies these arguments. A continuation
+            // with another incoming edge must get them through the frame.
+            assigned.clear();
+            if single_entry && id == first {
+                assigned.extend(
+                    self.original
+                        .params
+                        .iter()
+                        .map(|(n, _)| n.as_ref().unwrap().as_str()),
+                );
+            }
+            self.scan_locals(id, id, &mut assigned, &mut users, &mut shared);
+        }
+        let mut direct = Vec::new();
+        let mut confined = HashSet::new();
+        for (name, ty) in &self.original.params {
+            let name = name.as_ref().unwrap();
+            match users.get(name.as_str()) {
+                None => {}
+                Some(&owner)
+                    if single_entry && owner == first && !shared.contains(name.as_str()) =>
+                {
+                    direct.push((name.clone(), ty.clone()));
+                }
+                _ => continue,
+            }
+            confined.insert(name.clone());
+        }
+        confined.extend(
+            self.original
+                .locals
+                .keys()
+                .filter(|name| !shared.contains(name.as_str()))
+                .cloned(),
+        );
+        self.fields.retain(|name, _| !confined.contains(name));
+        direct
+    }
+    fn scan_locals<'b>(
+        &'b self,
+        id: usize,
+        root: usize,
+        assigned: &mut HashSet<&'b str>,
+        users: &mut HashMap<&'b str, usize>,
+        shared: &mut HashSet<&'b str>,
+    ) {
+        let mut added = Vec::new();
+        for op in &self.nodes[id].code {
+            let name = match op {
+                W::LocalGet(name) => {
+                    let name = name.as_str();
+                    if !assigned.contains(name) {
+                        shared.insert(name);
+                    }
+                    name
+                }
+                W::LocalSet(name) | W::LocalTee(name) => {
+                    let name = name.as_str();
+                    if assigned.insert(name) {
+                        added.push(name);
+                    }
+                    name
+                }
+                _ => continue,
+            };
+            if *users.entry(name).or_insert(root) != root {
+                shared.insert(name);
+            }
+        }
+        for (next, ordinary) in self.nodes[id].successors() {
+            if ordinary && self.merged(id, next) {
+                self.scan_locals(next, root, assigned, users, shared);
+            }
+        }
+        for name in added {
+            assigned.remove(name);
+        }
+    }
     fn get(&self, name: &str) -> Vec<W> {
         if !self.fields.contains_key(tarnik_ast::NameText::new(name)) {
             return vec![W::local_get(name)];
@@ -540,46 +713,47 @@ impl<'a> Compiler<'a> {
     /// heuristics: loops, rejection paths and every synchronous catch edge all
     /// contribute reads. We deliberately ignore intervening writes, retaining
     /// extra references where a more precise liveness analysis could drop them.
-    fn find_reachable_reads(&self) -> Vec<BTreeSet<String>> {
-        let mut reads: Vec<BTreeSet<String>> = self
-            .nodes
-            .iter()
-            .map(|node| {
-                node.code
-                    .iter()
-                    .filter_map(|op| match op {
-                        W::LocalGet(name) => Some(name.to_string()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .collect();
-        let successors: Vec<Vec<usize>> = self
-            .nodes
-            .iter()
-            .map(|node| {
-                let mut next = match &node.end {
-                    End::Goto(target) => vec![target.node],
-                    End::Branch(yes, no) => vec![yes.node, no.node],
-                    End::EnterTry(target, _) => vec![*target],
-                    End::Await { next, bad, .. } => vec![*next, *bad],
-                    End::Return | End::Throw => vec![],
-                };
-                if let Some(handler) = &node.handler {
-                    next.push(handler.node);
+    fn find_reachable_reads(&self, order: &[usize]) -> Vec<u64> {
+        // Original parameters and locals precede the result promise. This
+        // order is fixed once prune_frame has removed the confined slots.
+        let fields = self.original_fields();
+        if fields == 0
+            || !self
+                .nodes
+                .iter()
+                .any(|node| matches!(node.end, End::Await { .. }))
+        {
+            return vec![];
+        }
+        let words = fields.div_ceil(64);
+        if self.nodes.len() > MAX_READ_WORDS / words {
+            return vec![];
+        }
+        let mut reads = vec![0; self.nodes.len() * words];
+        for &id in order {
+            for op in &self.nodes[id].code {
+                if let W::LocalGet(name) = op
+                    && let Some(slot) = self.fields.get_index_of(name)
+                    && slot < fields
+                {
+                    reads[id * words + slot / 64] |= 1 << (slot % 64);
                 }
-                next
-            })
-            .collect();
+            }
+        }
+        // Reverse discovery order usually visits a successor before its
+        // predecessors. Node IDs put joins before both branch arms, so
+        // using those can require another full pass for each branch.
         loop {
             let mut changed = false;
-            for id in (0..self.nodes.len()).rev() {
-                let previous = reads[id].len();
-                for &next in &successors[id] {
-                    let inherited = reads[next].clone();
-                    reads[id].extend(inherited);
+            for &id in order.iter().rev() {
+                for (target, _) in self.nodes[id].successors() {
+                    for i in 0..words {
+                        let old = reads[id * words + i];
+                        let new = old | reads[target * words + i];
+                        changed |= old != new;
+                        reads[id * words + i] = new;
+                    }
                 }
-                changed |= reads[id].len() != previous;
             }
             if !changed {
                 return reads;
@@ -587,28 +761,27 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn original_fields(&self) -> usize {
+        self.fields
+            .get_index_of(tarnik_ast::NameText::new("$async_promise"))
+            .unwrap()
+    }
+
     fn clear_before_await(&self, next: usize, bad: usize, handler: Option<&Handler>) -> Vec<W> {
-        let mut needed = self.reachable_reads[next].clone();
-        needed.extend(self.reachable_reads[bad].iter().cloned());
-        // Registering the await can itself throw synchronously. Its current
-        // handler must see the same values as a rejection continuation.
-        if let Some(handler) = handler {
-            needed.extend(self.reachable_reads[handler.node].iter().cloned());
+        if self.reachable_reads.is_empty() {
+            return vec![];
         }
+        let fields = self.original_fields();
+        let words = fields.div_ceil(64);
         let mut code = Vec::new();
-        for name in self.fields.keys() {
-            let original = self.original.locals.contains_key(name)
-                || self
-                    .original
-                    .params
-                    .iter()
-                    .any(|(parameter, _)| parameter.as_deref() == Some(name.as_str()));
-            if original && !needed.contains(name.as_str()) {
+        for (slot, name) in self.fields.keys().take(fields).enumerate() {
+            // Registering the await can throw before either continuation runs.
+            let needs =
+                |id| self.reachable_reads[id * words + slot / 64] & (1u64 << (slot % 64)) != 0;
+            if !needs(next) && !needs(bad) && !handler.is_some_and(|h| needs(h.node)) {
                 code.extend(self.clear(name));
             }
         }
-        // The result promise and saved operand fields are not original locals.
-        // Their existing settlement/resumption ownership remains unchanged.
         code
     }
     /// A continuation Function: its receiver is the frame, and it keeps the
@@ -693,54 +866,112 @@ impl<'a> Compiler<'a> {
         f.set_body(code);
         f
     }
-    fn jump(&self, target: &Target, count: usize) -> Vec<W> {
-        let mut code: Vec<_> = (0..target.base)
+    /// Leave `id` for `target` with values of its `count`-entry operand
+    /// stack: run a merged node here, tail call any other.
+    fn jump(
+        &self,
+        id: usize,
+        target: &Target,
+        count: usize,
+        f: &mut WatFunction,
+        callbacks: &mut Vec<WatFunction>,
+    ) -> Vec<W> {
+        let values: Vec<_> = (0..target.base)
             .chain(count - target.arity..count)
-            .map(|i| W::local_get(format!("$s{i}")))
+            .map(|i| format!("$s{id}_{i}"))
             .collect();
+        if self.merged(id, target.node) {
+            // A call-site marker names the calls before it, back to the last
+            // one. Keep this node's from reaching the calls before the edge.
+            let mut code = if jawsm::site_markers() {
+                vec![
+                    W::i32_const(jawsm::SITE_MARKER | jawsm::SITE_RESET),
+                    W::Drop,
+                ]
+            } else {
+                vec![]
+            };
+            code.extend(self.emit_node(target.node, &values, f, callbacks));
+            return code;
+        }
+        let mut code: Vec<_> = values.into_iter().map(W::local_get).collect();
         code.extend([
             W::local_get("$frame"),
             W::return_call(format!("${}", self.node_name(target.node))),
         ]);
         code
     }
-    fn emit_node(&mut self, id: usize) -> Result<()> {
-        let Node {
-            input,
-            code,
-            stack,
-            end,
-            handler,
-        } = &self.nodes[id];
-        let (input, code, stack, end, handler) = (
-            input.clone(),
-            code.clone(),
-            stack.clone(),
-            end.clone(),
-            handler.clone(),
-        );
+    /// The function of node `id` and of the nodes merged into it. They share
+    /// one exception handler.
+    fn emit_function(&mut self, id: usize, direct: &[(tarnik_ast::Name, T)]) {
         let mut f = WatFunction::new(self.node_name(id));
-        for (i, ty) in input.iter().enumerate() {
-            f.add_param(format!("$in{i}"), ty);
+        for (name, ty) in direct {
+            f.add_param(name, ty);
+        }
+        let mut input = Vec::new();
+        for (i, ty) in self.nodes[id].input.iter().enumerate() {
+            let name = format!("$in{i}");
+            f.add_param(&name, ty);
+            input.push(name);
         }
         f.add_param("$frame", &T::r#ref(&self.frame));
         f.add_result(T::Anyref);
         f.add_local_exact("$value", T::Anyref);
         f.add_local_exact("$condition", T::I32);
-        let mut body: Vec<_> = (0..input.len())
-            .map(|i| W::local_get(format!("$in{i}")))
-            .collect();
+        let mut callbacks = Vec::new();
+        let body = self.emit_node(id, &input, &mut f, &mut callbacks);
+        let mut caught = vec![W::local_set("$value")];
+        if let Some(handler) = &self.nodes[id].handler {
+            for name in &handler.saved {
+                caught.extend(self.get(name));
+            }
+            caught.extend([
+                W::local_get("$value"),
+                W::local_get("$frame"),
+                W::return_call(format!("${}", self.node_name(handler.node))),
+            ]);
+        } else {
+            caught.extend(self.settle(false));
+        }
+        f.add_instructions(vec![
+            W::r#try(body, vec![("$JSException".into(), caught)], None),
+            W::ref_null_any(),
+        ]);
+        for callback in callbacks {
+            self.module.add_function(callback);
+        }
+        self.module.add_function(f);
+    }
+    /// The code of node `id` and of the nodes merged after it, with its
+    /// operands in the locals `input`. Every path through it leaves `f`.
+    fn emit_node(
+        &self,
+        id: usize,
+        input: &[String],
+        f: &mut WatFunction,
+        callbacks: &mut Vec<WatFunction>,
+    ) -> Vec<W> {
+        let Node {
+            code,
+            stack,
+            end,
+            handler,
+            ..
+        } = &self.nodes[id];
+        let mut body: Vec<_> = input.iter().map(W::local_get).collect();
         for op in code {
-            if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = &op {
+            if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = op {
                 if !self.fields.contains_key(name) {
-                    f.add_local_exact(name, self.original.locals[name].clone());
-                    body.push(op);
+                    if let Some(ty) = self.original.locals.get(name) {
+                        f.add_local_exact(name.clone(), ty.clone());
+                    }
+                    body.push(op.clone());
                     continue;
                 }
             }
             match op {
-                W::LocalGet(name) => body.extend(self.get(&name)),
-                W::LocalSet(ref name) | W::LocalTee(ref name) => {
+                W::LocalGet(name) => body.extend(self.get(name)),
+                W::LocalSet(name) | W::LocalTee(name) => {
                     let tmp = format!("$tmp{name}");
                     f.add_local_exact(&tmp, self.fields[name].clone());
                     body.extend([
@@ -753,10 +984,10 @@ impl<'a> Compiler<'a> {
                         body.push(W::local_get(&tmp));
                     }
                 }
-                other => body.push(other),
+                other => body.push(other.clone()),
             }
         }
-        match &end {
+        match end {
             End::Branch(..) => body.push(W::local_set("$condition")),
             End::Await { .. } => body.push(W::local_set("$value")),
             _ => {}
@@ -771,27 +1002,28 @@ impl<'a> Compiler<'a> {
             }
         } else {
             for (i, ty) in stack.iter().enumerate().rev() {
-                f.add_local_exact(format!("$s{i}"), ty.clone());
-                body.push(W::local_set(format!("$s{i}")));
+                f.add_local_exact(format!("$s{id}_{i}"), ty.clone());
+                body.push(W::local_set(format!("$s{id}_{i}")));
             }
             match end {
-                End::Goto(target) => body.extend(self.jump(&target, stack.len())),
-                End::Branch(yes, no) => body.extend([
-                    W::local_get("$condition"),
-                    W::r#if(
-                        self.jump(&yes, stack.len()),
-                        Some(self.jump(&no, stack.len())),
-                    ),
-                ]),
+                End::Goto(target) => {
+                    body.extend(self.jump(id, target, stack.len(), f, callbacks));
+                }
+                End::Branch(yes, no) => {
+                    let yes = self.jump(id, yes, stack.len(), f, callbacks);
+                    let no = self.jump(id, no, stack.len(), f, callbacks);
+                    body.extend([W::local_get("$condition"), W::r#if(yes, Some(no))]);
+                }
                 End::EnterTry(target, saved) => {
                     for (i, name) in saved.iter().enumerate() {
                         body.extend([
                             W::local_get("$frame"),
-                            W::local_get(format!("$s{i}")),
+                            W::local_get(format!("$s{id}_{i}")),
                             W::struct_set(&self.frame, name),
                         ]);
                     }
-                    body.extend(self.jump(&Target::all(target, stack.len()), stack.len()));
+                    let target = Target::all(*target, stack.len());
+                    body.extend(self.jump(id, &target, stack.len(), f, callbacks));
                 }
                 End::Await {
                     next,
@@ -802,11 +1034,11 @@ impl<'a> Compiler<'a> {
                     for (i, name) in saved.iter().enumerate() {
                         body.extend([
                             W::local_get("$frame"),
-                            W::local_get(format!("$s{i}")),
+                            W::local_get(format!("$s{id}_{i}")),
                             W::struct_set(&self.frame, name),
                         ]);
                     }
-                    body.extend(self.clear_before_await(next, bad, handler.as_ref()));
+                    body.extend(self.clear_before_await(*next, *bad, handler.as_ref()));
                     body.push(W::local_get("$value"));
                     // One continuation per await site resumes either edge.
                     // fs_async_resume passes the outcome in two globals.
@@ -818,9 +1050,9 @@ impl<'a> Compiler<'a> {
                         W::local_set("$value"),
                     ]);
                     let mut arms = Vec::new();
-                    for (target, value) in [(next, used), (bad, true)] {
+                    for (target, value) in [(*next, *used), (*bad, true)] {
                         let mut arm = Vec::new();
-                        for name in &saved {
+                        for name in saved {
                             arm.extend(self.get(name));
                             // The resumed operand stack now owns this value.
                             arm.extend(self.clear(name));
@@ -840,7 +1072,7 @@ impl<'a> Compiler<'a> {
                         W::r#if(arms.pop().unwrap(), bad_arm),
                         W::ref_null_any(),
                     ]);
-                    self.module.add_function(callback);
+                    callbacks.push(callback);
                     // The site's continuation is created on its first await in
                     // this activation and kept in the frame.
                     let field = format!("$async_resume_{id}");
@@ -862,25 +1094,7 @@ impl<'a> Compiler<'a> {
                 _ => unreachable!(),
             }
         }
-        let mut caught = vec![W::local_set("$value")];
-        if let Some(handler) = handler {
-            for name in &handler.saved {
-                caught.extend(self.get(name));
-            }
-            caught.extend([
-                W::local_get("$value"),
-                W::local_get("$frame"),
-                W::return_call(format!("${}", self.node_name(handler.node))),
-            ]);
-        } else {
-            caught.extend(self.settle(false));
-        }
-        f.add_instructions(vec![
-            W::r#try(body, vec![("$JSException".into(), caught)], None),
-            W::ref_null_any(),
-        ]);
-        self.module.add_function(f);
-        Ok(())
+        body
     }
     fn effect(&self, op: &W, stack: &mut Vec<T>) -> Result<()> {
         let (count, result): (usize, Option<T>) = match op {
