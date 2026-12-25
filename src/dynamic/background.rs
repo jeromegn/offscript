@@ -171,6 +171,10 @@ fn unit_wait_shift(units: u8) -> u32 {
 
 type ModuleGroups = Arc<OnceLock<DemandGroups>>;
 const GROUP_NAMESPACES: usize = 128;
+/// A linked Node server can heat over a thousand functions before its
+/// compiler catches up. Dropping a batch resets its heat and can split a
+/// group with cached code. Bound the backlog separately from worker slots.
+const NODE_PENDING_BATCHES: usize = 2048;
 /// Namespaces whose units are counted; further ones keep the short window.
 const COUNTED_NAMESPACES: usize = 1024;
 
@@ -215,6 +219,9 @@ pub(super) struct Queue {
 impl Queue {
     pub(super) fn enable_node_demand(&mut self) {
         self.node_demand = !self.deterministic && self.manual.is_none() && self.workers.is_some();
+        if self.node_demand {
+            self.limit = self.limit.max(NODE_PENDING_BATCHES);
+        }
     }
 
     /// Expired guesses must not turn a normal compile into many tiny ones.
@@ -1872,6 +1879,8 @@ mod tests {
             export function left(n) { return n + 2; }
             export function right(n) { return n + 3; }
             export function other(n) { return n + 4; }
+            export function fresh(n) { return n + 5; }
+            globalThis.fresh = fresh;
             globalThis.seed = seed; globalThis.left = left;
             globalThis.right = right; globalThis.other = other;
         ")];
@@ -1925,7 +1934,8 @@ mod tests {
         turn(&mut store, "seed(1); seed(2);");
         let seed = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
         assert!(compile(&mut store, seed));
-        turn(&mut store, "other(1); other(2); right(1); right(2);");
+        // `fresh` was never compiled, so only it is ordinary work.
+        turn(&mut store, "fresh(1); fresh(2); right(1); right(2);");
         for _ in 0..2 { poll_node_tier_up(&mut store).unwrap(); }
         let queue = store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap();
         assert_eq!(queue.pending.len(), 2);
@@ -1941,6 +1951,30 @@ mod tests {
         assert_eq!(requests[0].batches.len(), 2, "expired group rejoins ordinary work");
         assert_eq!(requests[0].functions(), 2, "no cold partner admitted");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_demand_preserves_hot_batches_while_workers_are_busy() {
+        use std::sync::LazyLock;
+
+        if !crate::dynamic::tiered_modules() { return; }
+        static SOURCE: LazyLock<String> = LazyLock::new(|| {
+            (0..100)
+                .map(|i| format!("globalThis.warm{i} = function (n) {{ return n + {i}; }};\n"))
+                .collect()
+        });
+        static SOURCES: LazyLock<[(&str, &str); 1]> =
+            LazyLock::new(|| [("many.mjs", SOURCE.as_str())]);
+        let mut store = super::http::tests::modules(64, &*SOURCES, true);
+        crate::dynamic::configure_node_tiering(&mut store);
+        // Retain the fixture's dispatch barrier, without speculative HTTP expansion.
+        store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+        let calls: String = (0..100).map(|i| format!("warm{i}(1); warm{i}(2);")).collect();
+        turn(&mut store, &calls);
+        let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+        assert_eq!(queue.pending.iter().map(|p| p.batches.len()).sum::<usize>(), 100);
+        assert!(queue.pending.iter().all(|p| p.batches.len() <= Window::get().functions));
     }
 
     #[cfg(feature = "http")]
