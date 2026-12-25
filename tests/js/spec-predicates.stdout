@@ -1,0 +1,58 @@
+hits: "true,false,false,true,\"some\",\"none\",null,null,4,5,6,0,true,false,false,false,true,false,false,true,false,true,true,true,false,false,true,false,false,4,3,NaN,12,8,4,1.5,2,7,7,16,7,true,false"
+equality converts nothing: false
+equal objects: false
+equal symbols and bigints: true
+equality getters: true [x x y y]
+equality stops: false [x x]
+equality null receiver: throws TypeError [x]
+kind getter: "some" [kind size]
+size converts: "some" [size]
+size bigint: "some"
+size symbol: throws TypeError
+string object: null
+nullish getter: 1 [x x]
+nullish proxy: 3 [x y]
+present getters: true [x y x]
+inherited: true
+typeof getters: false [x y]
+typeof missing: true
+method inherited: true
+method getter: false [then ok]
+method absent: false
+method of a class: true
+method of a string: false
+method null receiver: throws TypeError
+bounds strings: true
+bounds conversions: true [a c b d]
+bounds undefined: false
+local converts: 4 [x y y]
+local getters: 4 [x y y]
+local strings: "a"
+product converts: 12 [w h]
+product mixed: throws TypeError [w]
+uninitialized: throws ReferenceError [x]
+uninitialized own: throws ReferenceError
+initialized: 1 [x y]
+string elements: "ba"
+hole: NaN
+inherited element: 41 [proto]
+past the end: NaN
+fraction: NaN
+negative: 8
+string index: 3
+index converts once: 3 [key]
+name on array: 3
+typed array: 15
+string receiver: "zx"
+object receiver: "ba"
+proxy receiver: 3 [1 0]
+null elements: throws TypeError
+item getter: 6 [list x]
+item missing list: throws TypeError
+item changes x: 10
+default converts: "6!" [x]
+default null: 1
+default receiver: throws TypeError
+sum of strings: false
+sum converts: true [x k y]
+hits again: "true,false,false,true,\"some\",\"none\",null,null,4,5,6,0,true,false,false,false,true,false,false,true,false,true,true,true,false,false,true,false,false,4,3,NaN,12,8,4,1.5,2,7,7,16,7,true,false"

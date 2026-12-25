@@ -1,7 +1,7 @@
 //! Decode a small forward-only decision tree. Duplicate shared tails so
 //! every operation has one incoming accumulator and register window. Both
 //! the duplicated code and every extra exit count against the usual budgets.
-use super::{HEADER, MAX_STEPS, Op, Plan, Step, instruction, word};
+use super::{ADAPTIVE, HEADER, Kinds, MAX_STEPS, Op, Plan, Step, guards, instruction, word};
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub(crate) enum Test {
@@ -9,6 +9,8 @@ pub(crate) enum Test {
     True,
     Nullish,
     NotNullish,
+    /// Not undefined: the test of a default argument.
+    Defined,
 }
 
 fn branch(byte: u8) -> Option<Test> {
@@ -20,11 +22,14 @@ fn branch(byte: u8) -> Option<Test> {
         Test::Nullish
     } else if byte == Op::JumpNotNullish.primary() {
         Test::NotNullish
+    } else if ADAPTIVE && byte == Op::JumpDefined.primary() {
+        Test::Defined
     } else {
         return None;
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn decode(
     code: &[u8],
     record: usize,
@@ -33,6 +38,7 @@ pub(super) fn decode(
     steps: &mut [(u32, Step); MAX_STEPS],
     index: usize,
     at: usize,
+    kinds: Kinds,
 ) -> Option<Plan> {
     branch(*code.get(at)?)?;
     let mut tree = Tree {
@@ -44,24 +50,9 @@ pub(super) fn decode(
         budget: MAX_STEPS - index,
         forks: 4,
     };
-    tree.path(at)?;
+    tree.path(at, kinds)?;
     let steps = &tree.steps[..tree.used];
-    let useful = steps
-        .iter()
-        .filter(|(_, op)| {
-            matches!(
-                op,
-                Step::Get
-                    | Step::Add(_)
-                    | Step::Sub(_)
-                    | Step::Mul(_)
-                    | Step::Div(_)
-                    | Step::Less(_)
-            )
-        })
-        .take(2)
-        .count();
-    (useful >= 2).then(|| Plan {
+    (guards(steps) >= 2).then(|| Plan {
         registers: registers as u16,
         parameters: parameters as u16,
         inline: None,
@@ -86,7 +77,7 @@ impl Tree<'_> {
         (offset >= at + 5 && offset < self.code.len()).then_some(offset)
     }
 
-    fn path(&mut self, mut at: usize) -> Option<()> {
+    fn path(&mut self, mut at: usize, mut kinds: Kinds) -> Option<()> {
         loop {
             self.budget = self.budget.checked_sub(1)?;
             let byte = *self.code.get(at)?;
@@ -113,13 +104,13 @@ impl Tree<'_> {
                 self.forks = self.forks.checked_sub(1)?;
                 // The jump arm follows immediately. The stored index is
                 // where the fallthrough arm begins, independent of Store.
-                self.path(self.target(at)?)?;
+                self.path(self.target(at)?, kinds)?;
                 self.steps[next] = (pc, Step::Branch(test, self.used as u16));
                 at += 5;
                 continue;
             }
             let (step, len) = instruction(&self.code[at..], self.registers)?;
-            if matches!(step, Step::Call { .. }) {
+            if matches!(step, Step::Call { .. }) || !kinds.accept(&step) {
                 return None;
             }
             let done = matches!(step, Step::Return);

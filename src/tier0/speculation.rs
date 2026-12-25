@@ -19,6 +19,9 @@ const HEADER: usize = 36;
 const MAX_REGISTERS: u32 = 16;
 const MAX_PARAMETERS: u32 = 4;
 const MAX_STEPS: usize = 64;
+/// Predicates, block-local bindings, literals and dense elements. Without them
+/// a region holds only property reads, bindings and arithmetic.
+const ADAPTIVE: bool = cfg!(feature = "adaptive-codegen");
 /// Each environment between a closure and a binding costs one load.
 const MAX_HOPS: u16 = 8;
 
@@ -82,6 +85,182 @@ pub(crate) enum Step {
     Reuse(u16),
     /// The taken arm is next. The index starts the other arm.
     Branch(Test, u16),
+    LessEqual(u16),
+    Greater(u16),
+    GreaterEqual(u16),
+    /// Strict equality never converts, so it has no guard.
+    StrictEqual {
+        register: u16,
+        negate: bool,
+    },
+    /// `register == null`: the accumulator is null or undefined on this path.
+    LooseNullish {
+        register: u16,
+        negate: bool,
+    },
+    /// The accumulator against a literal, whose address is at `pc + 1`.
+    EqualText {
+        length: u32,
+    },
+    TypeofIs {
+        kind: u8,
+        negate: bool,
+    },
+    /// `typeof accumulator.name === "function"`, with the operands of `Get`.
+    MethodTest,
+    Not,
+    /// A string literal: its address is at `pc + 1`, its length at `pc + 5`.
+    Text,
+    /// Puts block-local registers in the TDZ. The accumulator stays.
+    EnterFrame {
+        first: u16,
+        count: u16,
+    },
+    LeaveFrame {
+        first: u16,
+        count: u16,
+    },
+    /// Miss in the TDZ, where the interpreter throws.
+    ReadFrame(u16),
+    WriteFrame(u16),
+    /// `register[accumulator]`, from the dense elements of an Array.
+    Element(u16),
+    /// `accumulator[register]`.
+    ElementAt(u16),
+}
+
+impl Step {
+    /// Whether the step assumes something about its operands. Such steps are
+    /// what a region saves, and each has one exit.
+    pub fn guarded(&self) -> bool {
+        matches!(
+            self,
+            Self::Get
+                | Self::MethodTest
+                | Self::Element(_)
+                | Self::ElementAt(_)
+                | Self::Call { .. }
+        ) || self.arithmetic().is_some()
+    }
+
+    /// Whether the emitted step can leave the region.
+    pub fn exits(&self) -> bool {
+        self.guarded()
+            || matches!(
+                self,
+                Self::Captured { .. } | Self::ReadFrame(_) | Self::WriteFrame(_)
+            )
+    }
+
+    /// Whether the emitted step loads operands from its record.
+    pub fn reads_record(&self) -> bool {
+        matches!(
+            self,
+            Self::Get
+                | Self::MethodTest
+                | Self::Text
+                | Self::EqualText { .. }
+                | Self::Captured { named: true, .. }
+        )
+    }
+
+    /// The left operand's register of a step that needs two Numbers.
+    fn arithmetic(&self) -> Option<u16> {
+        match *self {
+            Self::Add(i)
+            | Self::Sub(i)
+            | Self::Mul(i)
+            | Self::Div(i)
+            | Self::Less(i)
+            | Self::LessEqual(i)
+            | Self::Greater(i)
+            | Self::GreaterEqual(i) => Some(i),
+            _ => None,
+        }
+    }
+}
+
+/// How many different guarded instructions a plan has. A shared tail is
+/// copied into both arms of a branch, but runs once.
+pub(crate) fn guards(steps: &[(u32, Step)]) -> usize {
+    let guarded = steps.iter().enumerate().filter(|(_, (_, op))| op.guarded());
+    if !ADAPTIVE {
+        return guarded.count();
+    }
+    guarded
+        .filter(|&(index, &(pc, _))| steps[..index].iter().all(|&(earlier, _)| earlier != pc))
+        .count()
+}
+
+/// What a value is on the path decoded so far, whatever the operands.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Any,
+    Text,
+    Nullish,
+}
+
+#[derive(Clone, Copy)]
+struct Kinds {
+    registers: [Kind; MAX_REGISTERS as usize],
+    acc: Kind,
+}
+
+impl Kinds {
+    const UNKNOWN: Self = Self {
+        registers: [Kind::Any; MAX_REGISTERS as usize],
+        acc: Kind::Any,
+    };
+
+    /// Tracks one step, or rejects one that always misses (string
+    /// concatenation, say) or whose meaning needs an operand's kind.
+    fn accept(&mut self, step: &Step) -> bool {
+        if let Some(left) = step.arithmetic()
+            && (self.acc == Kind::Text || self.registers[left as usize] == Kind::Text)
+        {
+            return false;
+        }
+        match *step {
+            Step::Get | Step::MethodTest | Step::ElementAt(_) if self.acc == Kind::Text => {
+                return false;
+            }
+            Step::Element(object) if self.registers[object as usize] == Kind::Text => return false,
+            Step::LooseNullish { .. } if self.acc != Kind::Nullish => return false,
+            Step::Load(i) | Step::ReadFrame(i) => self.acc = self.registers[i as usize],
+            Step::Store(i) | Step::WriteFrame(i) => self.registers[i as usize] = self.acc,
+            Step::Clear(i) => self.registers[i as usize] = Kind::Any,
+            Step::EnterFrame { first, count } | Step::LeaveFrame { first, count } => {
+                self.registers[first as usize..(first + count) as usize].fill(Kind::Any);
+            }
+            Step::Undefined | Step::Null => self.acc = Kind::Nullish,
+            Step::Text => self.acc = Kind::Text,
+            Step::Branch(..) | Step::Return => {}
+            _ => self.acc = Kind::Any,
+        }
+        true
+    }
+}
+
+/// Whether a property site has seen a receiver, but no own data property of
+/// a shaped one. The region's guard would miss there on every activation.
+/// A `Get` that never ran is in an unlikely arm, which may exit. `MethodTest`
+/// must have seen its property: absence, its common case, leaves no record.
+fn unsuitable_site(data: &[u8], record: usize, pc: u32, step: &Step) -> bool {
+    let cell = |at: usize| word(data, record + pc as usize + 5 + at);
+    match cell(24) {
+        // 512..1024: the runtime proved that the chain lacks the name.
+        Some(0) => {
+            matches!(step, Step::MethodTest)
+                || cell(20).is_some_and(|mode| (512..1024).contains(&mode))
+        }
+        // Accessors are negative. Inherited and primitive records have a
+        // nonzero high half and a low half outside the wide shapes' range
+        // (fs_shape_next_id).
+        Some(shape) => {
+            shape as i32 <= 0 || shape > 65535 && !(61440..=65530).contains(&(shape & 65535))
+        }
+        None => true,
+    }
 }
 
 fn word(data: &[u8], at: usize) -> Option<u32> {
@@ -114,7 +293,23 @@ fn decode(data: &[u8], record: usize) -> Option<Plan> {
 /// A target is only a prediction. The caller will check the live function
 /// against the installed scalar code for its namespace at every call.
 pub(crate) fn candidate(data: &[u8], record: usize, target: Option<(u32, usize)>) -> Option<Plan> {
-    read_plan(data, record, false, target)
+    let plan = read_plan(data, record, false, target)?;
+    let unsuitable = |record, plan: &Plan| {
+        plan.steps.iter().any(|&(pc, ref op)| {
+            matches!(op, Step::Get | Step::MethodTest) && unsuitable_site(data, record, pc, op)
+        })
+    };
+    if ADAPTIVE
+        && (unsuitable(record, &plan)
+            || plan
+                .inline
+                .as_ref()
+                .zip(target)
+                .is_some_and(|(callee, (_, record))| unsuitable(record, &callee.1)))
+    {
+        return None;
+    }
+    Some(plan)
 }
 
 fn read_plan(
@@ -149,13 +344,19 @@ fn read_plan(
     let mut at = 0;
     let mut profitable = false;
     let mut inline = None;
+    let mut kinds = Kinds::UNKNOWN;
     for index in 0..MAX_STEPS {
         let Some((mut step, length)) = instruction(code.get(at..)?, registers) else {
             if installed || inline.is_some() {
                 return None;
             }
-            return branches::decode(code, record, registers, parameters, &mut steps, index, at);
+            return branches::decode(
+                code, record, registers, parameters, &mut steps, index, at, kinds,
+            );
         };
+        if !kinds.accept(&step) {
+            return None;
+        }
         if let Step::Captured { hops, slot, .. } = step {
             // Two names cannot share a slot, but a stale cache may say so.
             let name = |pc: usize| word(code, pc + 1);
@@ -184,10 +385,7 @@ fn read_plan(
         }
         // Reading a binding is worth removing a call, but not a plan alone.
         profitable |= installed && matches!(step, Step::Captured { .. });
-        profitable |= matches!(
-            step,
-            Step::Get | Step::Add(_) | Step::Sub(_) | Step::Mul(_) | Step::Div(_) | Step::Less(_)
-        );
+        profitable |= step.guarded();
         let done = matches!(step, Step::Return);
         steps[index] = ((HEADER + at) as u32, step);
         if done {
@@ -323,9 +521,74 @@ fn instruction(code: &[u8], registers: u32) -> Option<(Step, usize)> {
     }
     // Not Integer: it makes a raw i31 for internal helpers, where 0, 1 and 2
     // are false, true and null rather than JavaScript Numbers.
-    else {
+    else if ADAPTIVE {
+        return adaptive(code, registers);
+    } else {
         return None;
     })
+}
+
+fn adaptive(code: &[u8], registers: u32) -> Option<(Step, usize)> {
+    let short = |at: usize| Some(u16::from_le_bytes(code.get(at..at + 2)?.try_into().ok()?));
+    let register = || short(1).filter(|&register| u32::from(register) < registers);
+    let range = || {
+        let (first, count) = (short(1)?, short(3)?);
+        (u32::from(first) + u32::from(count) <= registers).then_some((first, count))
+    };
+    let opcode = *code.first()?;
+    let is = |op: Op| opcode == op.primary();
+    let step = if is(Op::LessEqual) {
+        (Step::LessEqual(register()?), 3)
+    } else if is(Op::Greater) {
+        (Step::Greater(register()?), 3)
+    } else if is(Op::GreaterEqual) {
+        (Step::GreaterEqual(register()?), 3)
+    } else if is(Op::Equal) || is(Op::NotEqual) {
+        let (register, negate) = (register()?, is(Op::NotEqual));
+        (Step::StrictEqual { register, negate }, 3)
+    } else if is(Op::LooseEqual) || is(Op::LooseNotEqual) {
+        // `Kinds` accepts this only after a literal null or undefined.
+        let (register, negate) = (register()?, is(Op::LooseNotEqual));
+        (Step::LooseNullish { register, negate }, 3)
+    } else if is(Op::Not) {
+        (Step::Not, 1)
+    } else if is(Op::TypeofLiteral) {
+        let operand = *code.get(1)?;
+        let (kind, negate) = (operand & 15, operand >> 4 != 0);
+        (Step::TypeofIs { kind, negate }, 2)
+    } else if is(Op::TestNamedFunction) {
+        (Step::MethodTest, 5 + crate::lookups::SITE_BYTES)
+    } else if is(Op::ApplyStringLiteral) {
+        // Without the tag the instruction names a function.
+        let length = word(code, 5)?;
+        if length >> 31 == 0 {
+            return None;
+        }
+        let length = length & 0x7fff_ffff;
+        (Step::EqualText { length }, 9)
+    } else if is(Op::String) {
+        (Step::Text, 9)
+    } else if is(Op::EnterFrame) {
+        let (first, count) = range()?;
+        (Step::EnterFrame { first, count }, 5)
+    } else if is(Op::LeaveFrame) {
+        let (first, count) = range()?;
+        (Step::LeaveFrame { first, count }, 5)
+    } else if is(Op::ReadFrame) {
+        (Step::ReadFrame(register()?), 7)
+    } else if is(Op::WriteFrame) {
+        (Step::WriteFrame(register()?), 7)
+    } else if is(Op::GetKey) {
+        (Step::Element(register()?), 3)
+    } else if is(Op::GetRegisterKey) {
+        (Step::ElementAt(register()?), 3)
+    } else if is(Op::LoadForGetKey) && code.get(3) == Some(&Op::GetKey.primary()) {
+        (Step::Load(register()?), 3)
+    } else {
+        return None;
+    };
+    code.get(..step.1)?;
+    Some(step)
 }
 
 #[cfg(test)]
@@ -471,7 +734,6 @@ mod tests {
             "function f(a) { return a; }",
             "function f(a) { return a.x ? 1 : 2; }",
             "function f(a) { return a.x(); }",
-            "function f(a) { const x = a.x; return x; }",
             "function f(a) { return arguments.length + a; }",
             "function f(a = 1) { return a + 1; }",
             "function f(a, b, c, d, e) { return a + b; }",
@@ -729,5 +991,132 @@ mod tests {
                 "{adds}"
             );
         }
+    }
+
+    #[cfg(not(feature = "adaptive-codegen"))]
+    #[test]
+    fn predicates_and_block_locals_need_the_feature() {
+        for source in [
+            "function f(a) { const x = a.x; return x; }",
+            "function f(a) { return a.x === a.y; }",
+            "function f(a) { return a.x <= a.y; }",
+        ] {
+            let data = placed(source, LazyKind::Declaration);
+            assert!(decode(&data, RECORD).is_none(), "{source}");
+        }
+    }
+
+    #[cfg(feature = "adaptive-codegen")]
+    #[test]
+    fn ordinary_predicates_decode() {
+        for (source, expected) in [
+            ("p => p.x === p.y", "StrictEqual"),
+            ("p => p.x !== p.y && p.z", "negate: true"),
+            (
+                "p => p.kind === 'text' && p.size > 0",
+                "EqualText { length: 4 }",
+            ),
+            ("p => p.x == null ? p.y : p.x", "LooseNullish"),
+            ("p => typeof p.x === 'string' && p.y", "TypeofIs { kind: 4"),
+            ("p => typeof p.then === 'function' && p.ok", "MethodTest"),
+            ("p => !p.x && !!p.y", "Not"),
+            ("(p, q) => p.x >= q.x && p.y <= q.y", "GreaterEqual"),
+            ("p => p.x ? 'yes' : p.y", "Text"),
+            ("(p, i) => p[i] + p[0]", "Element"),
+            ("(p, i) => p.list[i] + p.x", "ElementAt"),
+            (
+                "p => { const x = p.x, y = p.y; return x * y; }",
+                "ReadFrame",
+            ),
+            (
+                "p => { let n = p.x; if (n > 3) n = p.y; return n; }",
+                "WriteFrame",
+            ),
+            (
+                "p => { if (p.x === 1) return 'one'; if (p.y === 2) return 'two'; return null; }",
+                "Text",
+            ),
+            ("(p, n = 1) => p.x + p.y * n", "Branch(Defined"),
+        ] {
+            let data = placed(source, LazyKind::Arrow);
+            let plan = decode(&data, RECORD).unwrap_or_else(|| panic!("{source}"));
+            let steps = format!("{:?}", plan.steps);
+            assert!(steps.contains(expected), "{source}: {steps}");
+            assert!(guards(&plan.steps) >= 2, "{source}: {steps}");
+        }
+    }
+
+    #[cfg(feature = "adaptive-codegen")]
+    #[test]
+    fn steps_that_always_miss_are_rejected() {
+        for source in [
+            "p => 'a' + p.x + p.y",
+            "p => p.x + p.y + 'a'",
+            "p => { const s = 'a'; return s + p.x * p.y; }",
+            "p => 'abc'.length + p.x",
+            "p => p.x + p.y == 1",
+            // One operation, although both arms contain it.
+            "(p, n = 1) => p + n",
+        ] {
+            let data = placed(source, LazyKind::Arrow);
+            assert!(decode(&data, RECORD).is_none(), "{source}");
+        }
+        // Naming a function uses the opcode without the comparison's tag.
+        let mut code = vec![Op::ApplyStringLiteral.primary()];
+        code.extend(200u32.to_le_bytes());
+        code.extend(3u32.to_le_bytes());
+        assert!(instruction(&code, 1).is_none());
+        code[8] = 128;
+        assert!(instruction(&code, 1).is_some());
+        assert!(instruction(&code[..8], 1).is_none());
+        // A block-local range outside the window.
+        let mut code = reg(Op::EnterFrame, 1);
+        code.extend([2, 0]);
+        assert!(instruction(&code, 2).is_none());
+        assert!(instruction(&code, 3).is_some());
+    }
+
+    #[cfg(feature = "adaptive-codegen")]
+    #[test]
+    fn site_feedback_selects_own_data_reads() {
+        let mut data = placed("p => p.x + p.y", LazyKind::Arrow);
+        let pc = decode(&data, RECORD)
+            .unwrap()
+            .steps
+            .iter()
+            .find(|(_, op)| matches!(op, Step::Get))
+            .unwrap()
+            .0 as usize;
+        for (mode, shape, suitable) in [
+            (0, 0, true),    // never ran
+            (512, 0, false), // absent
+            (0, 1, true),    // narrow shapes
+            (0, 61439, true),
+            (0, 65536 + 61440, true),    // wide shapes
+            (0, -5i32 as u32, false),    // accessor
+            (0, 7 << 16 | 12, false),    // inherited
+            (0, 7 << 16 | 65532, false), // dictionary
+            (0, 0x1fffb, false),         // Array and String holders
+            (0, 0x1fffd, false),
+            (0, 0x1fffe, false),
+        ] {
+            set(&mut data, pc + 5 + 20, mode);
+            set(&mut data, pc + 5 + 24, shape);
+            assert_eq!(
+                candidate(&data, RECORD, None).is_some(),
+                suitable,
+                "{mode} {shape:#x}"
+            );
+        }
+        let mut data = placed("p => typeof p.then === 'function' && p.x", LazyKind::Arrow);
+        let plan = decode(&data, RECORD).unwrap();
+        let test = plan
+            .steps
+            .iter()
+            .find(|(_, op)| matches!(op, Step::MethodTest));
+        let pc = test.unwrap().0 as usize;
+        assert!(candidate(&data, RECORD, None).is_none());
+        set(&mut data, pc + 5 + 24, 9);
+        assert!(candidate(&data, RECORD, None).is_some());
     }
 }

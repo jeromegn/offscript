@@ -6,9 +6,13 @@
 //! arbitrary JS and no revalidation after a getter or conversion.
 
 mod captures;
+mod elements;
+mod predicates;
 mod properties;
+#[cfg(test)]
+mod tests;
 
-use crate::tier0::speculation::{Plan, Step, Test, candidate};
+use crate::tier0::speculation::{Plan, Step, Test, candidate, guards};
 use std::collections::BTreeMap;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
@@ -53,24 +57,14 @@ pub(crate) fn snapshot(
         let Some(plan) = candidate(data, address, target) else {
             continue;
         };
-        // A binding is read once, so it saves nothing alone. Its exit counts.
-        let (mut guards, mut exits) = (0, 0);
-        for (_, op) in &plan.steps {
-            if matches!(
-                op,
-                Step::Get
-                    | Step::Call { .. }
-                    | Step::Add(_)
-                    | Step::Sub(_)
-                    | Step::Mul(_)
-                    | Step::Div(_)
-                    | Step::Less(_)
-            ) {
-                guards += 1;
-            }
-            exits += usize::from(matches!(op, Step::Captured { .. }));
-        }
-        exits += guards;
+        // A binding is read once, so it saves nothing alone. Its exit counts,
+        // as does every copy of an instruction that two arms share.
+        let guards = guards(&plan.steps);
+        let exits = plan
+            .steps
+            .iter()
+            .filter(|(_, op)| op.guarded() || matches!(op, Step::Captured { .. }))
+            .count();
         // A single operation has no assumptions to reuse. Its body can
         // still be inlined into a larger region by the caller.
         if guards < 2 && plan.inline.is_none() {
@@ -196,8 +190,12 @@ enum Value {
     Field(u16),
     Literal(f64),
     Double(u16),
+    /// An i32 local, 0 or 1.
     Boolean(u16),
 }
+
+/// The interpreter's TDZ marker. No JavaScript value has this form.
+const UNINITIALIZED: Value = Value::Tag(4);
 
 impl Value {
     fn boxed(self, out: &mut Vec<W>) {
@@ -206,7 +204,8 @@ impl Value {
             Self::Tag(t) => out.extend([W::i32_const(t), W::ref_i31()]),
             Self::This => out.push(W::local_get("$this")),
             Self::Argument(i) => out.push(W::local_get(format!("$fs_scalar_arg{i}"))),
-            Self::Field(n) | Self::Boolean(n) => out.push(W::local_get(format!("$spec_v{n}"))),
+            Self::Field(n) => out.push(W::local_get(format!("$spec_v{n}"))),
+            Self::Boolean(n) => out.extend([W::local_get(format!("$spec_v{n}")), W::ref_i31()]),
             Self::Double(n) => out.extend([
                 W::local_get(format!("$spec_v{n}")),
                 W::StructNew("$Number".into()),
@@ -324,11 +323,7 @@ impl Value {
                     Self::Literal(x) => out.push(W::i32_const(i32::from(x != 0.0 && !x.is_nan()))),
                     Self::Undefined => out.push(W::i32_const(0)),
                     Self::Tag(tag) => out.push(W::i32_const(i32::from(tag == 1))),
-                    Self::Boolean(i) => out.extend([
-                        W::local_get(format!("$spec_v{i}")),
-                        W::ref_cast(T::I31Ref),
-                        W::I31GetU,
-                    ]),
+                    Self::Boolean(i) => out.push(W::local_get(format!("$spec_v{i}"))),
                     Self::Double(i) => {
                         let x = format!("$spec_v{i}");
                         // Both NaN and either signed zero are false.
@@ -366,6 +361,16 @@ impl Value {
                     out.push(W::I32Eqz);
                 }
             }
+            Test::Defined => match self {
+                Self::Undefined => out.push(W::i32_const(0)),
+                Self::Boolean(_) | Self::Literal(_) | Self::Double(_) | Self::Tag(_) => {
+                    out.push(W::i32_const(1));
+                }
+                _ => {
+                    self.boxed(out);
+                    out.extend([W::Identifier("ref.is_null\n".into()), W::I32Eqz]);
+                }
+            },
         }
     }
 }
@@ -421,6 +426,11 @@ fn path(
         }
         acc = operation(f, &mut check, plan, &mut regs, acc, n, pc, op, frame);
         if check.is_empty() {
+            continue;
+        }
+        if !op.exits() {
+            // A pure step needs no snapshot of the state before it.
+            fast.append(&mut check);
             continue;
         }
         check.push(W::br("$spec_ok"));
@@ -485,13 +495,27 @@ fn operation(
         }
         // The first read dominates this one, or its miss left the region.
         Step::Reuse(first) => acc = Value::Field(frame.base + first),
-        Step::Add(i) | Step::Sub(i) | Step::Mul(i) | Step::Div(i) | Step::Less(i) => {
+        Step::Add(i)
+        | Step::Sub(i)
+        | Step::Mul(i)
+        | Step::Div(i)
+        | Step::Less(i)
+        | Step::LessEqual(i)
+        | Step::Greater(i)
+        | Step::GreaterEqual(i) => {
             regs[i as usize].numeric(f, check);
             acc.numeric(f, check);
             let target = format!("$spec_v{n}");
-            if matches!(op, Step::Less(_)) {
-                check.extend([W::F64Lt, W::ref_i31()]);
-                f.add_local_exact(target.clone(), T::Anyref);
+            let comparison = match op {
+                Step::Less(_) => Some(W::F64Lt),
+                Step::LessEqual(_) => Some(W::F64Le),
+                Step::Greater(_) => Some(W::F64Gt),
+                Step::GreaterEqual(_) => Some(W::F64Ge),
+                _ => None,
+            };
+            if let Some(comparison) = comparison {
+                check.push(comparison);
+                f.add_local_exact(target.clone(), T::I32);
                 acc = Value::Boolean(n);
             } else {
                 check.push(match op {
@@ -505,6 +529,76 @@ fn operation(
                 acc = Value::Double(n);
             }
             check.push(W::local_set(target));
+        }
+        Step::StrictEqual { register, negate } => {
+            predicates::equal(f, check, regs[register as usize], acc, negate, n);
+            acc = Value::Boolean(n);
+        }
+        Step::LooseNullish { register, negate } => {
+            regs[register as usize].boxed(check);
+            check.push(W::call("$fs_loose_nullish"));
+            predicates::flag(f, check, negate, n);
+            acc = Value::Boolean(n);
+        }
+        Step::EqualText { length } => {
+            acc.boxed(check);
+            check.extend([
+                predicates::operand(frame.record, pc + 1),
+                W::i32_const(length as i32),
+                W::call("$fs_equal_literal"),
+            ]);
+            predicates::flag(f, check, false, n);
+            acc = Value::Boolean(n);
+        }
+        Step::TypeofIs { kind, negate } => {
+            acc.boxed(check);
+            predicates::type_is(f, check, kind, negate, n);
+            acc = Value::Boolean(n);
+        }
+        Step::MethodTest => {
+            // The read is `Get`'s and is the only part that can miss.
+            acc.boxed(check);
+            check.push(W::local_set("$spec_acc"));
+            check.extend(properties::get(f, pc, acc.receiver_id(), frame.record));
+            check.push(W::local_get("$spec_acc"));
+            predicates::type_is(f, check, predicates::FUNCTION, false, n);
+            acc = Value::Boolean(n);
+        }
+        Step::Not => {
+            acc.condition(Test::False, check);
+            predicates::flag(f, check, false, n);
+            acc = Value::Boolean(n);
+        }
+        Step::Text => {
+            let target = format!("$spec_v{n}");
+            f.add_local_exact(target.clone(), T::Anyref);
+            check.extend([
+                predicates::operand(frame.record, pc + 1),
+                predicates::operand(frame.record, pc + 5),
+                W::call("$new_static_string"),
+                W::local_set(target),
+            ]);
+            acc = Value::Field(n);
+        }
+        Step::EnterFrame { first, count } => {
+            regs[first as usize..(first + count) as usize].fill(UNINITIALIZED);
+        }
+        Step::LeaveFrame { first, count } => {
+            regs[first as usize..(first + count) as usize].fill(Value::Undefined);
+        }
+        // Only `Store` initializes, and each path knows which ones ran.
+        Step::ReadFrame(i) | Step::WriteFrame(i) if regs[i as usize] == UNINITIALIZED => {
+            check.push(W::br("$spec_deopt"));
+        }
+        Step::ReadFrame(i) => acc = regs[i as usize],
+        Step::WriteFrame(i) => regs[i as usize] = acc,
+        Step::Element(object) => {
+            elements::get(f, check, regs[object as usize], acc, n);
+            acc = Value::Field(n);
+        }
+        Step::ElementAt(key) => {
+            elements::get(f, check, acc, regs[key as usize], n);
+            acc = Value::Field(n);
         }
 
         Step::Call {
@@ -544,11 +638,7 @@ fn operation(
                     W::local_set("$spec_callee_scope"),
                 ]);
             }
-            if inner
-                .steps
-                .iter()
-                .any(|(_, op)| matches!(op, Step::Get | Step::Captured { named: true, .. }))
-            {
+            if inner.steps.iter().any(|(_, op)| op.reads_record()) {
                 f.add_local_exact("$spec_inner", T::I32);
                 check.extend([
                     W::global_get("$fs_tier0_directory"),

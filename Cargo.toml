@@ -120,6 +120,8 @@ wasmtime-environ = { git = "https://github.com/jeromegn/wasmtime.git", rev = "c0
 wasmprinter = "=0.261.0"
 
 [features]
+# Experimental server-side recompilation after observing request traffic.
+adaptive-codegen = ["http"]
 # Embed the fixed, metered compiler and interpreter for the restricted SDK.
 sandbox-tier0 = ["dep:flate2", "dep:hmac"]
 # Public JSPI uses privately compiled guest continuations on first use.
