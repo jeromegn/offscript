@@ -4,15 +4,22 @@ use super::*;
 #[derive(Clone, Copy)]
 enum Link<'a, 'b> {
     Value(&'b Expression<'a>),
-    Static(&'b StaticMemberExpression<'a>),
+    /// A member whose name is known: object, name and whether it is optional.
+    Named(&'b Expression<'a>, &'b str, bool),
     Computed(&'b ComputedMemberExpression<'a>),
     Private(&'b PrivateFieldExpression<'a>),
     Call(&'b CallExpression<'a>),
 }
+fn computed<'a, 'b>(m: &'b ComputedMemberExpression<'a>) -> Link<'a, 'b> {
+    match constant_key(&m.expression) {
+        Some(name) => Link::Named(&m.object, name, m.optional),
+        None => Link::Computed(m),
+    }
+}
 fn link<'a, 'b>(e: &'b Expression<'a>) -> Link<'a, 'b> {
     match e.get_inner_expression() {
-        Expression::StaticMemberExpression(m) => Link::Static(m),
-        Expression::ComputedMemberExpression(m) => Link::Computed(m),
+        Expression::StaticMemberExpression(m) => Link::Named(&m.object, m.property.name.as_str(), m.optional),
+        Expression::ComputedMemberExpression(m) => computed(m),
         Expression::PrivateFieldExpression(m) => Link::Private(m),
         Expression::CallExpression(c) => Link::Call(c),
         e => Link::Value(e),
@@ -20,8 +27,8 @@ fn link<'a, 'b>(e: &'b Expression<'a>) -> Link<'a, 'b> {
 }
 fn root<'a, 'b>(e: &'b ChainExpression<'a>) -> Option<Link<'a, 'b>> {
     Some(match &e.expression {
-        ChainElement::StaticMemberExpression(m) => Link::Static(m),
-        ChainElement::ComputedMemberExpression(m) => Link::Computed(m),
+        ChainElement::StaticMemberExpression(m) => Link::Named(&m.object, m.property.name.as_str(), m.optional),
+        ChainElement::ComputedMemberExpression(m) => computed(m),
         ChainElement::PrivateFieldExpression(m) => Link::Private(m),
         ChainElement::CallExpression(c) => Link::Call(c),
         _ => return None,
@@ -29,7 +36,7 @@ fn root<'a, 'b>(e: &'b ChainExpression<'a>) -> Option<Link<'a, 'b>> {
 }
 fn supported(l: Link<'_, '_>) -> bool {
     match l {
-        Link::Static(m) => matches!(m.object, Expression::Super(_)) || supported(link(&m.object)),
+        Link::Named(object, ..) => matches!(object, Expression::Super(_)) || supported(link(object)),
         Link::Computed(m) => (matches!(m.object, Expression::Super(_)) || supported(link(&m.object))) && expression(&m.expression),
         Link::Private(m) => supported(link(&m.object)),
         Link::Call(c) => (matches!(c.callee, Expression::Super(_)) || supported(link(&c.callee))) && c.arguments.iter().all(argument),
@@ -56,7 +63,7 @@ impl WasmTranslator {
     }
     fn oxc_chain_link(&mut self, l: Link<'_, '_>, value: &str, receiver: &str, label: &str, delete: bool, bail_delete: bool) -> InstructionsList {
         let (object, optional) = match l {
-            Link::Static(m) => (&m.object, m.optional),
+            Link::Named(object, _, optional) => (object, optional),
             Link::Computed(m) => (&m.object, m.optional),
             Link::Private(m) => (&m.object, m.optional),
             Link::Call(c) => {
@@ -105,14 +112,14 @@ impl WasmTranslator {
         if is_super { code.extend([self.oxc_super_receiver(), W::local_set(receiver)]); }
         else { code.extend([W::local_get(value), W::local_set(receiver)]); }
         match l {
-            Link::Static(m) => {
-                let key = self.oxc_key(m.property.name.as_str());
+            Link::Named(_, name, _) => {
+                let key = self.oxc_key(name);
                 if is_super {
                     if delete { code.push(W::call("$fs_delete_super_reference")); }
                     else { code.extend([W::call("$get_super"), self.module.data_address(key), W::local_get(receiver), W::call("$fs_get_named_property_with_receiver")]); }
                 } else if delete {
                     code.push(W::local_get(receiver));
-                    code.extend(self.oxc_units(m.property.name.as_str().encode_utf16()));
+                    code.extend(self.oxc_units(name.encode_utf16()));
                     code.push(W::call("$fs_delete_property_value"));
                 } else {
                     // Only an optional link proves its receiver non-nullish.

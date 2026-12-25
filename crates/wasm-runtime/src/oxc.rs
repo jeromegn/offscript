@@ -478,6 +478,32 @@ fn primitive_key(e: &Expression<'_>) -> bool {
             | Expression::NullLiteral(_)
     )
 }
+
+/// Use the same property sites for `value["name"]` and `value.name`.
+/// Only fold effect-free strings. Keep potential numeric indices on the
+/// element path, including the canonical numeric names used by typed arrays.
+/// Offset zero is reserved and lone surrogates have no UTF-8 name.
+pub fn constant_key<'b>(key: &'b Expression<'_>) -> Option<&'b str> {
+    let name = match key.get_inner_expression() {
+        Expression::StringLiteral(s) => s.value.as_str(),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => t.quasis.first()?.value.cooked.as_ref()?.as_str(),
+        _ => None,
+    }?;
+    match name.as_bytes().first()? {
+        b'0'..=b'9' | b'-' => None,
+        _ if matches!(name, "Infinity" | "NaN") => None,
+        _ => Some(name),
+    }
+}
+
+/// The object and name of a member expression whose key is known here.
+fn named_member<'a, 'b>(e: &'b Expression<'a>) -> Option<(&'b Expression<'a>, &'b str)> {
+    match e {
+        Expression::StaticMemberExpression(m) => Some((&m.object, m.property.name.as_str())),
+        Expression::ComputedMemberExpression(m) => Some((&m.object, constant_key(&m.expression)?)),
+        _ => None,
+    }
+}
 macro_rules! target {
     ($target:expr, $kind:ident) => {
         match $target {
@@ -491,7 +517,10 @@ macro_rules! target {
             $kind::ComputedMemberExpression(e)
                 if !e.optional && member_base(&e.object) && expression(&e.expression) =>
             {
-                Some(Target::Computed(&e.object, &e.expression))
+                Some(match constant_key(&e.expression) {
+                    Some(name) => Target::Named(&e.object, name),
+                    None => Target::Computed(&e.object, &e.expression),
+                })
             }
             _ => None,
         }
@@ -5326,25 +5355,25 @@ impl WasmTranslator {
                 call_this = self.oxc_super_receiver();
                 self.oxc_expression(expression)
             }
-            Expression::StaticMemberExpression(m) => {
+            member if let Some((object, name)) = named_member(member) => {
                 let receiver = self
                     .current_function()
                     .add_local("$receiver", WasmType::Anyref);
                 call_this = W::local_get(&receiver);
-                let mut c = self.oxc_expression(&m.object);
+                let mut c = self.oxc_expression(object);
                 c.push(W::local_tee(&receiver));
-                method_name = Some(m.property.name.as_str());
-                if matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
+                method_name = Some(name);
+                if matches!(object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
                     && matches!(method_name, Some("create" | "defineProperty" | "defineProperties" | "hasOwn" | "getOwnPropertyDescriptor"))
                 {
-                    let key = self.oxc_key(m.property.name.as_str());
+                    let key = self.oxc_key(name);
                     c.push(self.module.data_address(key));
                     c.push(W::global_get(if matches!(method_name, Some("create" | "hasOwn")) { "$fs_create_method_slot" } else { "$fs_define_method_slot" }));
                     let delta = match method_name { Some("hasOwn") => -1, Some("defineProperties") => 1, Some("getOwnPropertyDescriptor") => 9, _ => 0 };
                     if delta != 0 { c.extend([W::i32_const(delta), W::I32Add]); }
                     c.push(W::call("$fs_read_object_method"));
                 } else {
-                    let key = self.oxc_key(m.property.name.as_str());
+                    let key = self.oxc_key(name);
                     let lookup = if self.optimize_scalar_arguments && matches!(method_name, Some("call" | "apply" | "hasOwnProperty" | "propertyIsEnumerable")) {
                         "$fs_query_method"
                     } else { "$fs_get_call_property" };
@@ -5779,6 +5808,19 @@ impl WasmTranslator {
         }
         code
     }
+    fn oxc_named_read(&mut self, object: &Expression<'_>, name: &str) -> InstructionsList {
+        if matches!(object, Expression::Super(_)) {
+            let key = self.oxc_key(name);
+            let mut code = self.oxc_super_guard();
+            code.extend([W::call("$get_super"), self.module.data_address(key), self.oxc_super_receiver(),
+                W::call("$fs_get_named_property_with_receiver")]);
+            return code;
+        }
+        let mut code = self.oxc_expression(object);
+        let key = self.oxc_key(name);
+        code.extend([self.module.data_address(key), W::call("$fs_read_named_property")]);
+        code
+    }
     fn oxc_delete(&mut self, expression: &Expression<'_>) -> InstructionsList {
         match expression.get_inner_expression() {
             Expression::ChainExpression(chain) => self.oxc_chain(chain, true, false).0,
@@ -6168,9 +6210,9 @@ impl WasmTranslator {
                 // kind test without typeof's string or a string comparison.
                 if matches!(e.operator, B::Equality | B::Inequality | B::StrictEquality | B::StrictInequality) {
                     if let Some((argument, kind)) = typeof_literal(&e.left, &e.right).or_else(|| typeof_literal(&e.right, &e.left)) {
-                        if let Some(member) = typeof_function_member(argument, kind) {
-                            let mut code = self.oxc_expression(&member.object);
-                            let name = self.oxc_key(member.property.name.as_str());
+                        if let Some((object, name)) = typeof_function_member(argument, kind) {
+                            let mut code = self.oxc_expression(object);
+                            let name = self.oxc_key(name);
                             code.extend([self.module.data_address(name), W::call("$fs_typeof_named_function")]);
                             if matches!(e.operator, B::Inequality | B::StrictInequality) { code.push(W::I32Eqz); }
                             code.push(W::ref_i31());
@@ -6332,18 +6374,8 @@ impl WasmTranslator {
                 ]);
                 code
             }
-            Expression::StaticMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
-                let key = self.oxc_key(e.property.name.as_str());
-                let mut code = self.oxc_super_guard();
-                code.extend([
-                    W::call("$get_super"),
-                    self.module.data_address(key),
-                    self.oxc_super_receiver(),
-                    W::call("$fs_get_named_property_with_receiver"),
-                ]);
-                code
-            }
-            Expression::ComputedMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
+            Expression::ComputedMemberExpression(e) if matches!(e.object, Expression::Super(_))
+                && constant_key(&e.expression).is_none() => {
                 let mut code = self.oxc_super_guard();
                 if primitive_key(&e.expression) {
                     // Literal key evaluation has no observable side effects.
@@ -6363,16 +6395,9 @@ impl WasmTranslator {
                 && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$fs_actual_object")) => self.actual_read(None),
             Expression::ComputedMemberExpression(e) if actual_identifier(&e.object)
                 && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$fs_actual_object")) => self.actual_read(Some(&e.expression)),
-            Expression::StaticMemberExpression(e) => {
-                let mut c = self.oxc_expression(&e.object);
-                let key = self.oxc_key(e.property.name.as_str());
-                c.extend([
-                    self.module.data_address(key),
-                    W::call("$fs_read_named_property"),
-                ]);
-                c
-            }
+            Expression::StaticMemberExpression(e) => self.oxc_named_read(&e.object, e.property.name.as_str()),
             Expression::ComputedMemberExpression(e) => {
+                if let Some(name) = constant_key(&e.expression) { return self.oxc_named_read(&e.object, name); }
                 let mut c = self.oxc_pair(&e.object, &e.expression);
                 c.push(W::call(if self.oxc_is_enumerated_key(&e.expression) { "$fs_read_enumerated" } else { "$get_property_or_array_value" }));
                 c
@@ -6956,10 +6981,8 @@ pub fn typeof_literal<'b, 'a>(typeof_side: &'b Expression<'a>, literal: &Express
 
 
 /// A plain named read whose result is being tested for callability.
-pub fn typeof_function_member<'b, 'a>(argument: &'b Expression<'a>, kind: i32) -> Option<&'b StaticMemberExpression<'a>> {
-    match argument.get_inner_expression() {
-        Expression::StaticMemberExpression(member)
-            if kind == 5 && !member.optional && !matches!(member.object, Expression::Super(_)) => Some(member),
-        _ => None,
-    }
+pub fn typeof_function_member<'b, 'a>(argument: &'b Expression<'a>, kind: i32) -> Option<(&'b Expression<'a>, &'b str)> {
+    let argument = argument.get_inner_expression();
+    if kind != 5 || argument.as_member_expression().is_none_or(|member| member.optional()) { return None; }
+    named_member(argument).filter(|(object, _)| !matches!(object, Expression::Super(_)))
 }

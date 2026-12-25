@@ -1772,6 +1772,18 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(())
     }
+    fn named_reference(&mut self, object: &'a Expression<'a>, name: &'a str) -> Option<Reference<'a>> {
+        let base = self.temp()?;
+        if matches!(object, Expression::Super(_)) {
+            self.op(Op::SuperBase);
+            self.reg_op(Op::Store, base);
+            Some(Reference::SuperNamed(name, base))
+        } else {
+            self.expr(object)?;
+            self.reg_op(Op::Store, base);
+            Some(Reference::Named(name, base))
+        }
+    }
     fn reference(
         &mut self,
         target: &'a SimpleAssignmentTarget<'a>,
@@ -1804,11 +1816,12 @@ impl<'a> Emitter<'a, '_> {
                     Reference::Binding(name, scope)
                 }
             }
-            SimpleAssignmentTarget::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
-                self.op(Op::SuperBase);
-                let base = self.temp()?;
-                self.reg_op(Op::Store, base);
-                Reference::SuperNamed(m.property.name.as_str(), base)
+            SimpleAssignmentTarget::StaticMemberExpression(m) if !m.optional => {
+                self.named_reference(&m.object, m.property.name.as_str())?
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(m) if !m.optional
+                && let Some(name) = jawsm::oxc::constant_key(&m.expression) => {
+                self.named_reference(&m.object, name)?
             }
             SimpleAssignmentTarget::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
                 let key = self.temp()?;
@@ -1825,12 +1838,6 @@ impl<'a> Emitter<'a, '_> {
                     self.reg_op(Op::Store, key);
                 }
                 Reference::SuperKey(base, key)
-            }
-            SimpleAssignmentTarget::StaticMemberExpression(m) if !m.optional => {
-                let receiver = self.temp()?;
-                self.expr(&m.object)?;
-                self.reg_op(Op::Store, receiver);
-                Reference::Named(m.property.name.as_str(), receiver)
             }
             SimpleAssignmentTarget::ComputedMemberExpression(m) if !m.optional => {
                 let receiver = self.temp()?;
@@ -1949,7 +1956,7 @@ impl<'a> Emitter<'a, '_> {
         if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
         let mut shorts = Vec::new();
         match &chain.expression {
-            ChainElement::StaticMemberExpression(m) => self.static_member(m, receiver, &mut shorts)?,
+            ChainElement::StaticMemberExpression(m) => self.named_member(&m.object, m.property.name.as_str(), m.optional, receiver, &mut shorts)?,
             ChainElement::ComputedMemberExpression(m) => self.computed_member(m, receiver, &mut shorts)?,
             ChainElement::CallExpression(c) => self.call(c, &mut shorts)?,
             ChainElement::PrivateFieldExpression(m) => self.private_member(m, receiver, &mut shorts)?,
@@ -2035,7 +2042,7 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::WithReferenceThis, scope); self.reg_op(Op::Store, receiver?);
                 self.name(Op::ReadReference, id.name.as_str()); self.word(scope); self.clear(scope);
             }
-            Expression::StaticMemberExpression(m) => self.static_member(m, receiver, shorts)?,
+            Expression::StaticMemberExpression(m) => self.named_member(&m.object, m.property.name.as_str(), m.optional, receiver, shorts)?,
             Expression::ComputedMemberExpression(m) => self.computed_member(m, receiver, shorts)?,
             Expression::PrivateFieldExpression(m) => self.private_member(m, receiver, shorts)?,
             Expression::CallExpression(c) => {
@@ -2063,34 +2070,34 @@ impl<'a> Emitter<'a, '_> {
         self.private_op(Op::PrivateGet, m.field.name.as_str(), Some(receiver));
         Some(())
     }
-    fn static_member(&mut self, m: &'a StaticMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
-        if let Some(slot) = self.actual_register && receiver.is_none() && m.property.name == "length"
-            && jawsm::oxc::actual_identifier(&m.object) {
+    fn named_member(&mut self, object: &'a Expression<'a>, name: &'a str, optional: bool, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        if let Some(slot) = self.actual_register && receiver.is_none() && name == "length"
+            && jawsm::oxc::actual_identifier(object) {
             self.reg_op(Op::ActualLength, slot);
             return Some(());
         }
-        if matches!(m.object, Expression::Super(_)) {
+        if matches!(object, Expression::Super(_)) {
             if let Some(receiver) = receiver { self.op(Op::This); self.reg_op(Op::Store, receiver); }
             let base = self.temp()?;
             self.op(Op::SuperBase); self.reg_op(Op::Store, base);
-            self.name(Op::SuperGetNamed, m.property.name.as_str()); self.word(base);
+            self.name(Op::SuperGetNamed, name); self.word(base);
         } else {
-            if !self.with_bindings && receiver.is_none() && !m.optional && let Some(register) = self.register_operand(&m.object) {
+            if !self.with_bindings && receiver.is_none() && !optional && let Some(register) = self.register_operand(object) {
                 self.reg_op(Op::LoadForGet, register);
             } else {
-                self.chain_value(&m.object, None, shorts)?;
+                self.chain_value(object, None, shorts)?;
             }
-            if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+            if optional { shorts.push(self.jump(Op::JumpNullish)); }
             if let Some(receiver) = receiver { self.reg_op(Op::Store, receiver); }
-            if receiver.is_some() && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
-                && matches!(m.property.name.as_str(), "create" | "defineProperty" | "defineProperties")
+            if receiver.is_some() && matches!(object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
+                && matches!(name, "create" | "defineProperty" | "defineProperties")
             {
-                if m.property.name == "defineProperties" { self.op(Op::DefinePropertiesMethod); }
+                if name == "defineProperties" { self.op(Op::DefinePropertiesMethod); }
                 else {
                     self.op(Op::ObjectMethod);
-                    self.body.code.push(u8::from(m.property.name == "defineProperty"));
+                    self.body.code.push(u8::from(name == "defineProperty"));
                 }
-            } else { self.name(Op::Get, m.property.name.as_str()); }
+            } else { self.name(Op::Get, name); }
         }
         Some(())
     }
@@ -2103,6 +2110,9 @@ impl<'a> Emitter<'a, '_> {
             self.expr(&m.expression)?;
             self.reg_op(Op::ActualIndex, slot);
             return Some(());
+        }
+        if let Some(name) = jawsm::oxc::constant_key(&m.expression) {
+            return self.named_member(&m.object, name, m.optional, receiver, shorts);
         }
         if matches!(m.object, Expression::Super(_)) {
             if let Some(receiver) = receiver { self.op(Op::This); self.reg_op(Op::Store, receiver); }
@@ -2834,9 +2844,9 @@ impl<'a> Emitter<'a, '_> {
                     let pair = jawsm::oxc::typeof_literal(&b.left, &b.right)
                         .or_else(|| jawsm::oxc::typeof_literal(&b.right, &b.left));
                     if let Some((argument, kind)) = pair {
-                        if let Some(member) = jawsm::oxc::typeof_function_member(argument, kind) {
-                            self.expr(&member.object)?;
-                            self.name(Op::TestNamedFunction, member.property.name.as_str());
+                        if let Some((object, name)) = jawsm::oxc::typeof_function_member(argument, kind) {
+                            self.expr(object)?;
+                            self.name(Op::TestNamedFunction, name);
                             if matches!(b.operator.as_str(), "!=" | "!==") { self.op(Op::Not); }
                             return Some(());
                         }
