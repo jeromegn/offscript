@@ -59,6 +59,7 @@ pub(crate) fn precompile_distribution(
     files: &FileStore,
     index: &mut crate::precompiled::Index,
     targets: &[crate::precompiled::RuntimeTarget],
+    profile: Option<crate::precompiled::Profile>,
 ) -> Result<()> {
     for target in targets {
         let crate::precompiled::RuntimeTarget { variant, options } = *target;
@@ -71,13 +72,14 @@ pub(crate) fn precompile_distribution(
                 &format!("{stem}.manifest"),
                 &postcard::to_allocvec(&*runtime.manifest)?,
             )?;
-            crate::precompiled::publish(
+            crate::precompiled::publish_module(
                 engine,
                 files,
                 index,
                 &runtime_key(variant, options, &runtime.manifest.id),
                 image.as_ref(),
                 false,
+                profile.map(|profile| (profile, *target)),
             )?;
             let entry = script_record::template(&runtime, 0, 0)?;
             let code_end = script_record::read(&entry)?

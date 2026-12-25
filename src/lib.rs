@@ -188,6 +188,8 @@ mod cache_mapping;
 pub mod units;
 #[doc(hidden)]
 pub mod precompiled;
+#[cfg(all(feature = "probe-package-layout", not(feature = "embed-precompiled-runtimes")))]
+mod runtime_layout;
 pub use precompiled::{precompile_runtimes, configure_precompile_target, set_precompiled_runtime_dir,
     browser_runtime_config, engine_profile, parse_runtime_targets, Profile, PrecompileTarget, RuntimeTarget};
 #[doc(hidden)]

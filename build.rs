@@ -125,6 +125,7 @@ fn main() {
     let identity = source_identity();
     println!("cargo:rustc-env=OFFSCRIPT_RUNTIME_BUILD_ID={identity}");
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_BIN");
+    println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_LAYOUT");
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_CONFIGS");
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_TARGET");
     println!("cargo:rerun-if-env-changed=OFFSCRIPT_PRECOMPILE_RUNTIMES");

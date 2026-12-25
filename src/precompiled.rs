@@ -607,6 +607,18 @@ pub fn precompile_runtimes(
     out_dir: &Path,
     targets: &[RuntimeTarget],
 ) -> Result<()> {
+    precompile_profile(engine, out_dir, targets, None)
+}
+
+/// The bootstrap CLI knows which workload matches its engine configuration.
+/// Custom embedder configurations keep the ordinary compilation path.
+#[doc(hidden)]
+pub fn precompile_profile(
+    engine: &Engine,
+    out_dir: &Path,
+    targets: &[RuntimeTarget],
+    profile: Option<Profile>,
+) -> Result<()> {
     #[cfg(unix)]
     {
         ensure!(!targets.is_empty(), "select at least one runtime");
@@ -617,7 +629,7 @@ pub fn precompile_runtimes(
             .read(&index_name(), INDEX_LIMIT)
             .and_then(|bytes| decode_index(&bytes))
             .unwrap_or_default();
-        crate::units::precompile_distribution(engine, &files, &mut index, targets)?;
+        crate::units::precompile_distribution(engine, &files, &mut index, targets, profile)?;
         publish(
             engine,
             &files,
@@ -632,7 +644,7 @@ pub fn precompile_runtimes(
     }
     #[cfg(not(unix))]
     {
-        let _ = (engine, out_dir, targets);
+        let _ = (engine, out_dir, targets, profile);
         anyhow::bail!("secure precompiled distributions currently require Unix")
     }
 }
@@ -646,22 +658,49 @@ pub(crate) fn publish(
     wasm: &[u8],
     quick: bool,
 ) -> Result<()> {
-    let name = format!(
-        "runtime-package-{BUILD_ID}-{}-{:016x}.cwasm",
-        crate::units::sha256(key.as_bytes()),
-        crate::units::engine_hash(engine)
-    );
+    publish_module(engine, files, index, key, wasm, quick, None)
+}
+
+#[cfg(unix)]
+pub(crate) fn publish_module(
+    engine: &Engine,
+    files: &crate::runtime_cache::FileStore,
+    index: &mut Index,
+    key: &str,
+    wasm: &[u8],
+    quick: bool,
+    runtime: Option<(Profile, RuntimeTarget)>,
+) -> Result<()> {
     let mut builder = wasmtime::CodeBuilder::new(engine);
     builder
         .wasm_binary(wasm, None)
         .map_err(|e| anyhow::anyhow!("{e:#}"))?
         .offscript_quick(quick);
+    #[cfg(all(
+        feature = "probe-package-layout",
+        not(feature = "embed-precompiled-runtimes")
+    ))]
+    if let Some((profile, target)) = runtime {
+        crate::runtime_layout::train(engine, profile, target, wasm, &mut builder)
+            .with_context(|| format!("training {profile:?} {}", target.describe()))?;
+    }
     let native = builder
         .compile_module_serialized()
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    // A trained runtime has the same source and compatibility keys as an
+    // untrained one. Give different machine code distinct extraction paths.
+    let digest = crate::units::sha256(if runtime.is_some() {
+        &native
+    } else {
+        key.as_bytes()
+    });
+    let suffix = format!("-{:016x}.cwasm", crate::units::engine_hash(engine));
+    let name = format!("runtime-package-{BUILD_ID}-{digest}{suffix}");
     files.write(&name, &native)?;
     let candidates = index.entry(key.to_owned()).or_default();
-    if !candidates.contains(&name) {
+    if let Some(candidate) = candidates.iter_mut().find(|old| old.ends_with(&suffix)) {
+        *candidate = name;
+    } else {
         ensure!(
             candidates.len() < MAX_CANDIDATES,
             "too many native candidates for {key}"
@@ -685,6 +724,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn replacing_a_runtime_keeps_other_engine_candidates() {
+        let path = root("replace");
+        let files = FileStore::distribution(&path, true).unwrap();
+        let engine = Engine::new(&crate::runtime_config()).unwrap();
+        let mut index = Index::new();
+        let other = "runtime-package-other-ffffffffffffffff.cwasm".to_owned();
+        index.insert("runtime".to_owned(), vec![other.clone()]);
+        let mut names = Vec::new();
+        for value in [1, 2, 2] {
+            let wasm =
+                wat::parse_str(format!("(module (func (result i32) i32.const {value}))")).unwrap();
+            publish_module(
+                &engine,
+                &files,
+                &mut index,
+                "runtime",
+                &wasm,
+                false,
+                Some((Profile::Default, RuntimeTarget::default())),
+            )
+            .unwrap();
+            let entries = &index["runtime"];
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0], other);
+            names.push(entries[1].clone());
+        }
+        assert_ne!(names[0], names[1]);
+        assert_eq!(names[1], names[2]);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

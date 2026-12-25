@@ -55,7 +55,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut config = offscript::engine_profile(profile);
     offscript::configure_precompile_target(&mut config, target)?;
     let engine = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    offscript::precompile_runtimes(&engine, &out, &targets)?;
+    offscript::precompiled::precompile_profile(&engine, &out, &targets, Some(profile))?;
     let profile_label = match profile {
         offscript::Profile::Default => "default",
         offscript::Profile::Cli => "CLI",

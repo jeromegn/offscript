@@ -16,6 +16,7 @@
 #   OFFSCRIPT_RELEASE_TARGET      Defaults to static musl on x86-64 and ARM64
 #                                 Linux, otherwise the Rust host. Set to host
 #                                 to build for the local Rust host explicitly.
+#   OFFSCRIPT_PRECOMPILE_LAYOUT   Set to 0 to skip shared runtime layout training.
 #   OFFSCRIPT_RELEASE_FEATURES    Cargo features for both stages (default: http).
 #   OFFSCRIPT_PRECOMPILE_CONFIGS  Comma-separated runtime configs to embed:
 #                                 default, cli, http, browser (default: cli,http).
@@ -121,8 +122,8 @@ if [[ "$target" != "$host" ]]; then
 fi
 
 unset OFFSCRIPT_COMPACT_RUNNER_DIR
-echo "==> Stage 1: bootstrap CLI ($target, features: $features)" >&2
-"${cargo[@]}" "${build[@]}" --features "$features"
+echo "==> Stage 1: bootstrap CLI ($target, features: $features,probe-package-layout)" >&2
+"${cargo[@]}" "${build[@]}" --features "$features,probe-package-layout"
 bootstrap="$bootstrap_dir/offscript"
 cp -f "$binary" "$bootstrap.new"
 mv -f "$bootstrap.new" "$bootstrap"

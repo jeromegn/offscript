@@ -158,6 +158,32 @@ impl NodeServerProgram {
         Ok(())
     }
 
+    // Use the exact instrumented runtime being packaged. A normal load here
+    // could resolve a previously cached copy without block counters.
+    #[cfg(all(feature = "probe-package-layout", not(feature = "embed-precompiled-runtimes")))]
+    pub(crate) fn for_training(
+        runtime: &Module,
+        options: crate::JavascriptOptions,
+        wasm: &[u8],
+        argv: Vec<String>,
+    ) -> Result<Self> {
+        let engine = runtime.engine();
+        Ok(Self {
+            module: Module::new(engine, wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?,
+            runtime: Some(runtime.clone()),
+            options,
+            linker: super::linker(engine).map_err(|e| anyhow::anyhow!("{e:#}"))?,
+            policy: CliRunPolicy::new(Some(true), None),
+            argv,
+            files: None,
+        })
+    }
+
+    #[cfg(all(feature = "probe-package-layout", not(feature = "embed-precompiled-runtimes")))]
+    pub(crate) fn linker_mut(&mut self) -> &mut Linker<Host> {
+        &mut self.linker
+    }
+
     pub(crate) fn engine(&self) -> &Engine {
         self.module.engine()
     }

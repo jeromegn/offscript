@@ -8,7 +8,7 @@ features=()
 if [[ -n ${OFFSCRIPT_BUILD_FEATURES:-} ]]; then
     features=(--features "$OFFSCRIPT_BUILD_FEATURES")
 fi
-scripts/agent-cargo.sh build --bin offscript "${features[@]}"
+scripts/agent-cargo.sh build --bin offscript --features probe-package-layout "${features[@]}"
 cp target/test262/offscript target/embedded-bootstrap/offscript
 export OFFSCRIPT_PRECOMPILE_BIN="$PWD/target/embedded-bootstrap/offscript"
 export OFFSCRIPT_PRECOMPILE_CONFIGS="${OFFSCRIPT_PRECOMPILE_CONFIGS:-cli,browser}"
