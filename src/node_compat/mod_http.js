@@ -291,10 +291,17 @@ function asBuffer(u8) {
 }
 
 // ---------------------------------------------------------------------------
-// Socket: metadata and the idle timer of one request/response exchange.
+// Socket: metadata and the idle timer of one connection. A listener's socket
+// serves every request of its TCP connection. Other transports have no such
+// connection, so their sockets last for one exchange.
 const kOwner = Symbol('kOwner');
 const kTimer = Symbol('kTimer');
 const kInboundTls = Symbol('kInboundTls');
+const kConnection = Symbol('kConnection');
+
+// Open listener sockets by the host's connection ID, which is never reused.
+// The host reports the end of each one, so its connection limit bounds this.
+const connections = new Map();
 
 function setInboundTls(socket, info) {
   socket[kInboundTls] = info;
@@ -306,7 +313,10 @@ function setInboundTls(socket, info) {
 
 function socketTimerFired(socket) {
   socket[kTimer] = null;
-  if (!socket.destroyed) socket.emit('timeout');
+  if (socket.destroyed) return;
+  const owner = socket[kOwner];
+  if (owner instanceof ServerResponse) owner.emit('timeout', socket);
+  socket.emit('timeout');
 }
 
 class Socket extends EventEmitter {
@@ -344,6 +354,8 @@ class Socket extends EventEmitter {
     this.timeout = 0;
     this[kOwner] = null;
     this[kTimer] = null;
+    // Zero when the socket belongs to a single exchange.
+    this[kConnection] = info === kListener ? packet[8] || 0 : 0;
   }
   get readyState() { return this.destroyed ? 'closed' : 'open'; }
   setTimeout(msecs, callback) {
@@ -385,6 +397,10 @@ class Socket extends EventEmitter {
     this.readable = false;
     this.writable = false;
     this._clearTimer();
+    const id = this[kConnection];
+    // Unless the host has reported the end already, ask it to close the
+    // connection. A reply it accepted before this is still sent.
+    if (id !== 0 && connections.delete(id)) controlListener(49, listenEncoder.encode(String(id)), null);
     nextTick(emitSocketClose, this, !!hadError);
   }
   destroy(error) {
@@ -925,8 +941,10 @@ class _OutgoingMessageMethods {
   get finished() { return this.writableEnded; }
 
   setTimeout(msecs, callback) {
-    if (this.socket) this.socket.setTimeout(msecs, callback);
-    else if (typeof callback === 'function') this.once('timeout', callback);
+    // The socket can outlive this message, so it must not keep the callback.
+    if (typeof callback === 'function') this.once('timeout', callback);
+    const socket = this.socket;
+    if (socket && (!socket[kConnection] || socket[kOwner] === this)) socket.setTimeout(msecs);
     return this;
   }
 
@@ -1539,7 +1557,12 @@ function resFinishNT(res) {
     req.destroy();
   }
 }
-function resOnFinish() { nextTick(resFinishNT, this); }
+function resOnFinish() {
+  // A completed response must not expose a socket now serving another request.
+  const socket = this[kSocket];
+  if (socket && socket[kConnection] && this.socket === socket) this.socket = null;
+  nextTick(resFinishNT, this);
+}
 
 // Consecutive responses share the text of the current second, as in Node.js.
 // A replaced Date is still constructed for every response.
@@ -1758,15 +1781,21 @@ class _ServerResponseMethods {
     }
     closeBody(this, err || undefined);
     this[kChunks] = null;
-    // Keep the original handleFetch socket even if the handler detached
-    // or replaced res.socket. The host owns the underlying TCP connection.
+    // Use the original socket even if the handler detached or replaced
+    // res.socket. The host owns the underlying TCP connection.
     const socket = this[kSocket];
+    const owner = socket && socket[kOwner] === this;
     if (socket) {
       this[kSocket] = null;
-      socket[kOwner] = null;
+      // The next request on this connection may already own the socket.
+      if (owner) {
+        socket[kOwner] = null;
+        socket._clearTimer();
+      }
     }
     cb(err);
-    if (socket) socket._close(!!err);
+    // A complete reply leaves its connection open for the next request.
+    if (socket && (socket[kConnection] === 0 || (exchange && owner))) socket._close(!!err);
   }
 }
 __es.node_core.streams.registerHttpFinal(_ServerResponseMethods.prototype._final, sendResponse);
@@ -2175,6 +2204,17 @@ function cancelListenerRequest(pending, ticket) {
   else exchange.res.destroy();
 }
 
+// The TCP connection has ended, whichever side closed it. This can arrive
+// before the cancellation of a request that was still in progress.
+function connectionEnded(id) {
+  const socket = connections.get(id);
+  if (socket === undefined) return;
+  connections.delete(id);
+  const res = socket[kOwner];
+  if (res !== null && res[kExchange]) res.destroy();
+  socket._close(false);
+}
+
 function listenerRequest(server, socket, parsed) {
   // Hyper supplies lowercase header names. The origin-form packet carries
   // the exact rawHeaders array, while older hosts send absolute URLs and
@@ -2370,8 +2410,10 @@ function simpleEnd(chunk) {
 function materialize(state) {
   if (!state.full) {
     const packet = JSON.parse(listenDecoder.decode(listenerCall(45, state.ticket, null)));
-    const socket = listenerSocket(state.server, packet);
+    const live = connections.get(packet[8]);
+    const socket = live || listenerSocket(state.server, packet);
     state.full = openExchange(state.server, state.pending, state.ticket, packet, null, socket);
+    if (live === undefined) keepSocket(socket);
     if (state.name !== undefined) {
       headerEntries(state.full.res)[state.key] = [state.name, state.value];
     }
@@ -2400,6 +2442,23 @@ function listenerSocket(server, packet) {
   return socket;
 }
 
+// Later requests on the connection use this socket until either side closes it.
+function keepSocket(socket) {
+  if (socket[kConnection] !== 0) connections.set(socket[kConnection], socket);
+}
+
+function emitRequest(server, exchange, socket, opened) {
+  if (opened) {
+    keepSocket(socket);
+    server.emit('connection', socket);
+    // A listener can refuse the connection.
+    if (socket.destroyed) return;
+  } else if (socket[kTimer] !== null) {
+    socket._touch();
+  }
+  server.emit('request', exchange.req, exchange.res);
+}
+
 // The event, stream and HTTP constructors are all public hooks. Only
 // initialize their standard layouts directly when none can observe the
 // intermediate writes. Recheck on every request, including after await.
@@ -2418,14 +2477,14 @@ function standardListener(server, address, packet) {
 // constructor order and the symbol fields outside the literals so the
 // compiler can reuse one compact shape for each. Install even the unused
 // private slots so preventExtensions() doesn't break later stream teardown.
-function standardExchange(server, pending, ticket, packet, body, address) {
+function standardExchange(server, pending, ticket, packet, body, address, live) {
   const remoteAddress = packet[3];
   const exchange = buildExchange([packet[0], packet[1], packet[2], remoteAddress, packet[4],
     remoteAddress.includes(':') ? 'IPv6' : 'IPv4', packet[2].length, packet[0] !== 'HEAD', packet[5],
-    null, ticket], pending, address);
+    null, ticket, packet[8] || 0], pending, address, live);
   // A replaced getter can change the hooks, so read it once they are used.
   if (body && body.byteLength) exchange.first = body;
-  if (packet[7]) setInboundTls(exchange.req.socket, packet[7]);
+  if (packet[7] && live === undefined) setInboundTls(exchange.req.socket, packet[7]);
   exchange.initialWrite = originalStreams.connectHttpWritable(exchange.res);
   pending.set(ticket, exchange);
   return exchange;
@@ -2434,19 +2493,24 @@ function standardExchange(server, pending, ticket, packet, body, address) {
 // `values` are the parts of an exchange that depend on its request, in the
 // order of node_http_open.rs. Everything else is the same for one listener,
 // or a new object listed in prepareOpen. That function calls this one with a
-// marker for every value, so only copy them here.
-function buildExchange(values, pending, address) {
-  const socket = {
-    _events: undefined, _eventsCount: 0, _maxListeners: undefined,
-    remoteAddress: values[3], remotePort: values[4], remoteFamily: values[5],
-    localAddress: address.address, localPort: address.port,
-    connecting: false, pending: false, readable: true, writable: true, destroyed: false,
-    bytesRead: 0, bytesWritten: 0, timeout: 0,
-  };
-  originalStreams.setPrototypeOf(socket, Socket.prototype);
-  originalStreams.initHttpSocket(socket);
-  socket[kOwner] = null;
-  socket[kTimer] = null;
+// marker for every value, so only copy them here. `live` is the socket of an
+// earlier request on the same connection, or undefined.
+function buildExchange(values, pending, address, live) {
+  let socket = live;
+  if (socket === undefined) {
+    socket = {
+      _events: undefined, _eventsCount: 0, _maxListeners: undefined,
+      remoteAddress: values[3], remotePort: values[4], remoteFamily: values[5],
+      localAddress: address.address, localPort: address.port,
+      connecting: false, pending: false, readable: true, writable: true, destroyed: false,
+      bytesRead: 0, bytesWritten: 0, timeout: 0,
+    };
+    originalStreams.setPrototypeOf(socket, Socket.prototype);
+    originalStreams.initHttpSocket(socket);
+    socket[kOwner] = null;
+    socket[kTimer] = null;
+    socket[kConnection] = values[11];
+  }
 
   const req = {
     _readableState: undefined, _events: undefined, _eventsCount: 0, _maxListeners: undefined,
@@ -2483,8 +2547,8 @@ function buildExchange(values, pending, address) {
 
 // Opening an exchange checks many hooks and writes about a hundred fields.
 // __es.node_http_open does both in one step from a plan made here: it copies
-// a template exchange and has no effect unless it returns the copy
-// (src/ecmascript/node_http_open.rs).
+// a template exchange and has no effect unless it returns the copy. A later
+// request on a connection links the live socket (src/ecmascript/node_http_open.rs).
 const openPacket = __es.node_http_open;
 
 // Pin what the ordinary constructors read, and let the engine find the
@@ -2500,8 +2564,8 @@ function prepareOpen(server, pending, address, packet) {
   if (!intact(address.token) || !matches(coreEvents.global, 'JSON', coreEvents.originalJSON) ||
       !matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse) ||
       !standardListener(server, address, packet)) return;
-  const marks = [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}];
-  const exchange = buildExchange(marks, pending, address.value);
+  const marks = [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}];
+  const exchange = buildExchange(marks, pending, address.value, undefined);
   const { req, res } = exchange;
   const socket = req.socket, reading = req._readableState, writing = res._writableState;
   const { Stream, ReadableState, WritableState } = originalStreams;
@@ -2520,6 +2584,7 @@ function prepareOpen(server, pending, address, packet) {
     [stringPrototype, 'includes', 'charCodeAt', coreEvents.originalObject, 'create', 'getPrototypeOf',
       coreEvents.global, 'Object', 'JSON', coreEvents.originalJSON, 'parse',
       server, kAddress, kIncomingMessage, kServerResponse, 'joinDuplicateHeaders'],
+    // OPEN leaves out the second and seventh of these for a live socket.
     [exchange, socket, req, res, reading, writing, socket._events, req._events, res._events,
       reading.buffer, reading.pipes, req.rawTrailers],
     marks,
@@ -2551,7 +2616,7 @@ function dispatchListener(server, pending, ticket, meta, body, address) {
   let exchange = pending.get(ticket);
   try {
     if (!exchange && address && address.plan !== null) {
-      const opened = openPacket(address.plan, ticket, meta);
+      const opened = openPacket(address.plan, ticket, meta, connections);
       if (opened) {
         // An application can replace the typed array getter. Observe it
         // exactly once, before registering the exchange.
@@ -2559,8 +2624,11 @@ function dispatchListener(server, pending, ticket, meta, body, address) {
         exchange = opened;
         exchange.initialWrite = originalStreams.connectHttpWritable(exchange.res);
         pending.set(ticket, exchange);
-        server.emit('connection', exchange.req.socket);
-        server.emit('request', exchange.req, exchange.res);
+        const { socket } = exchange.req;
+        // Only the socket of a new connection already has its owner.
+        const opens = socket[kOwner] === exchange.res;
+        if (!opens) socket[kOwner] = exchange.res;
+        emitRequest(server, exchange, socket, opens);
         return;
       }
       if (opened === false) address.plan = null;
@@ -2588,17 +2656,17 @@ function dispatchListener(server, pending, ticket, meta, body, address) {
       dispatchUpgrade(server, pending, ticket, packet, body);
       return;
     }
+    const live = connections.get(packet[8]);
     let socket;
     if (nativePacket && !packet[6] && standardListener(server, address, packet)) {
-      exchange = standardExchange(server, pending, ticket, packet, body, address.value);
-      if (address.plan === null && !packet[7]) prepareOpen(server, pending, address, packet);
+      exchange = standardExchange(server, pending, ticket, packet, body, address.value, live);
+      if (address.plan === null && packet[8] && !packet[7]) prepareOpen(server, pending, address, packet);
       socket = exchange.req.socket;
     } else {
-      socket = listenerSocket(server, packet);
+      socket = live || listenerSocket(server, packet);
       exchange = openExchange(server, pending, ticket, packet, body, socket);
     }
-    server.emit('connection', socket);
-    server.emit('request', exchange.req, exchange.res);
+    emitRequest(server, exchange, socket, live === undefined);
   } catch (error) {
     if (exchange) {
       if (exchange.upgrade) exchange.socket.destroy();
@@ -2677,7 +2745,7 @@ class Server extends EventEmitter {
         listenDecoder = new TextDecoder();
       }
       plan = simplePlan(this);
-      const settings = { host, port, simple_requests: !!plan, encrypted: !!this.encrypted, flat_headers: true };
+      const settings = { host, port, simple_requests: !!plan, encrypted: !!this.encrypted, flat_headers: true, connections: true };
       if (settings.encrypted && this._tlsOptions) {
         const tls = this._tlsOptions;
         if (tls.requestCert) throw makeNodeError(Error, 'ENOTSUP', 'TLS client authentication is not supported');
@@ -2690,6 +2758,8 @@ class Server extends EventEmitter {
       const pending = new Map();
       const ticket = startListener(meta, (rid, head, bytes) => {
         if (rid < 0) cancelListenerRequest(pending, -rid);
+        // No request has ticket zero. The packet is a connection ID.
+        else if (rid === 0) connectionEnded(+listenDecoder.decode(head));
         else if (typeof head === 'string') {
           // The listening event can change the event map, including by
           // removing its own once listener. Pin the final state on first use.

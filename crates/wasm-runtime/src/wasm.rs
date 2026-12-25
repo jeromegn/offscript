@@ -20490,7 +20490,7 @@ pub fn generate_module() -> WatModule {
             families: AnyrefArray,
         }
         fn fs_node_http_open_plan(config: anyref) -> anyref { return null; }
-        fn fs_node_http_open(plan_ref: anyref, ticket: anyref, meta: anyref) -> anyref { return null; }
+        fn fs_node_http_open(plan_ref: anyref, ticket: anyref, meta: anyref, sockets: anyref) -> anyref { return null; }
 
         // Two arguments require absence. A third requires the exact own data
         // value, including an explicitly supplied undefined. Never invoke a getter.

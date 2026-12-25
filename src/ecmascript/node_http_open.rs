@@ -4,7 +4,8 @@
 //! in place of every value that a request supplies (mod_http.js, prepareOpen).
 //! The plan records where the markers and the exchange's own objects are.
 //! A request then gets fresh copies of those objects with the same shapes,
-//! symbols, order and attributes, and its own values in the marked slots.
+//! symbols, order and attributes, and its own values in the marked slots. The
+//! socket belongs to the connection, so later requests on it link the live one.
 //!
 //! Pins prove that the constructors would still do the same. A holder keeps
 //! its exact shape and symbols, so no accessor, read-only name or method can
@@ -369,8 +370,8 @@ const PLAN: &str = r#"
             local.get $index i32.const 1 i32.add local.tee $index local.get $length i32.lt_u br_if $next
         end
         ;; Each marker reached a slot, and OPEN fills exactly this many.
-        local.get $marks ref.cast (ref $Array) struct.get $Array $length i32.const 11 i32.ne br_if $failed
-        local.get $used i32.const 2047 i32.ne br_if $failed
+        local.get $marks ref.cast (ref $Array) struct.get $Array $length i32.const 12 i32.ne br_if $failed
+        local.get $used i32.const 4095 i32.ne br_if $failed
         local.get $count array.new_default $I32Array local.set $patches
         local.get $patches i32.const 0 local.get $scratch i32.const 0 local.get $count array.copy $I32Array $I32Array
         local.get $pins local.get $nodes local.get $patches
@@ -382,10 +383,11 @@ const PLAN: &str = r#"
 
 // The exchange object, false when a hook changed (make a new plan), or
 // undefined to use the ordinary path. Nothing has happened in either case.
+// `sockets` is the Map of live sockets by connection ID.
 //
 // Markers: 0 method, 1 url, 2 rawHeaders, 3 remoteAddress, 4 remotePort,
 // 5 family, 6 rawHeaders.length, 7 not HEAD, 8 body follows, 9 first bytes,
-// 10 ticket.
+// 10 ticket, 11 connection ID.
 const OPEN: &str = r#"
     block $no
     block $other (result anyref)
@@ -402,7 +404,7 @@ const OPEN: &str = r#"
 
         ;; The host made this array for one delivery, so a string can keep it.
         local.get $bytes local.get $size call $fs_string_from_ascii_bytes i32.const 0 call $fs_json_parse
-        br_on_cast_fail $other anyref (ref $Array) local.tee $packet struct.get $Array $length i32.const 8 i32.ne br_if $no
+        br_on_cast_fail $other anyref (ref $Array) local.tee $packet struct.get $Array $length i32.const 9 i32.ne br_if $no
         local.get $packet struct.get $Array $numbers ref.is_null i32.eqz br_if $no
         local.get $packet struct.get $Array $array local.set $items
         ;; Upgrades and TLS metadata.
@@ -415,12 +417,13 @@ const OPEN: &str = r#"
         local.get $text struct.get $String $data ref.cast (ref $StringBytes) local.get $text call $fs_string_start
         array.get_u $StringBytes i32.const 47 i32.ne br_if $no
 
-        i32.const 11 array.new_default $AnyrefArray local.set $inputs
+        i32.const 12 array.new_default $AnyrefArray local.set $inputs
         local.get $inputs i32.const 0 local.get $items i32.const 0 i32.const 5 array.copy $AnyrefArray $AnyrefArray
         local.get $inputs i32.const 8 local.get $items i32.const 5 array.get $AnyrefArray array.set $AnyrefArray
         local.get $inputs i32.const 6 local.get $headers struct.get $Array $length f64.convert_i32_s call $new_number
         array.set $AnyrefArray
         local.get $inputs i32.const 10 local.get $ticket array.set $AnyrefArray
+        local.get $inputs i32.const 11 local.get $items i32.const 8 array.get $AnyrefArray array.set $AnyrefArray
 
         ;; An address with a colon is IPv6.
         local.get $items i32.const 3 array.get $AnyrefArray call $fs_node_end_ascii br_on_null $no local.tee $text
@@ -455,11 +458,28 @@ const OPEN: &str = r#"
 
         local.get $inputs i32.const 9 i32.const 2 ref.i31 array.set $AnyrefArray
 
-        ;; Fresh objects. None of these allocations can run JavaScript.
+        ;; The live socket of this connection, read without Map.prototype.
+        ;; Object 1 is then that socket, and its event table, 6, is not needed.
+        local.get $sockets br_on_cast_fail $other anyref (ref $Object)
+        struct.get $Object $value br_on_cast_fail $other anyref (ref $CollectionTable) local.tee $table
+        local.get $items i32.const 8 array.get $AnyrefArray br_on_cast_fail $other anyref (ref $Number)
+        call $fs_collection_lookup local.set $size
+        i32.const 0 local.set $kept
         local.get $plan struct.get $FSNodeOpenPlan $nodes local.set $nodes
         local.get $nodes array.len array.new_default $AnyrefArray local.set $fresh
+        local.get $size i32.const 0 i32.ge_s if
+            local.get $fresh i32.const 1
+            local.get $table struct.get $CollectionTable $entries
+            local.get $size i32.const 1 i32.shl i32.const 1 i32.or array.get $AnyrefArray
+            br_on_cast_fail $other anyref (ref $Object) array.set $AnyrefArray
+            i32.const 66 local.set $kept
+        end
+
+        ;; Fresh objects. None of these allocations can run JavaScript.
         i32.const 0 local.set $index
         loop $objects
+            block $ready
+            local.get $kept local.get $index i32.shr_u i32.const 1 i32.and br_if $ready
             local.get $nodes local.get $index array.get $FSNodeOpenNodes br_on_null $no local.tee $node
             struct.get $FSNodeOpenNode $object local.tee $maybe ref.is_null if
                 local.get $fresh local.get $index i32.const 0 call $fs_create_number_array array.set $AnyrefArray
@@ -501,6 +521,7 @@ const OPEN: &str = r#"
                 local.get $object struct.get $Object $own_prototype ref.null any struct.new $Object
                 array.set $AnyrefArray
             end
+            end
             local.get $index i32.const 1 i32.add local.tee $index local.get $nodes array.len i32.lt_u br_if $objects
         end
 
@@ -508,6 +529,8 @@ const OPEN: &str = r#"
         local.get $plan struct.get $FSNodeOpenPlan $patches local.set $patches
         i32.const 0 local.set $index
         loop $links
+            block $linked
+            local.get $kept local.get $patches local.get $index array.get $I32Array i32.shr_u i32.const 1 i32.and br_if $linked
             local.get $fresh local.get $patches local.get $index array.get $I32Array array.get $AnyrefArray
             ref.cast (ref $Object) local.set $object
             local.get $patches local.get $index i32.const 2 i32.add array.get $I32Array local.tee $size i32.const 0 i32.lt_s
@@ -523,6 +546,7 @@ const OPEN: &str = r#"
                 struct.get $SymPropertyMapEntry $value local.get $item struct.set $Property $value
             else
                 local.get $object struct.get $Object $values local.get $size local.get $item array.set $PropertyValuesArray
+            end
             end
             local.get $index i32.const 3 i32.add local.tee $index local.get $patches array.len i32.lt_u br_if $links
         end
@@ -680,6 +704,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$plan_ref", T::Anyref),
             ("$ticket", T::Anyref),
             ("$meta", T::Anyref),
+            ("$sockets", T::Anyref),
         ],
         Some(T::Anyref),
         &[
@@ -710,6 +735,8 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$size", T::I32),
             ("$index", T::I32),
             ("$flag", T::I32),
+            ("$table", T::r#ref("$CollectionTable")),
+            ("$kept", T::I32),
         ],
         OPEN,
     );

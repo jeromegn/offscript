@@ -1,7 +1,7 @@
 //! A captured Node listener uses the same acceptor, worker assignment, request
 //! budget and epoch clock as Fetch. Its script Store stays on the worker thread.
 use super::*;
-use crate::node_compat::http_server::{self, Client, PeerTls, ReplyBody};
+use crate::node_compat::http_server::{self, Client, Link, PeerTls, ReplyBody};
 use tokio::{sync::watch, task::JoinSet};
 
 struct Worker {
@@ -22,6 +22,7 @@ impl Worker {
         peer: SocketAddr,
         req: Request<Incoming>,
         tls: Option<Arc<PeerTls>>,
+        link: Arc<Link>,
     ) -> Result<Response<NodeBody>, Infallible> {
         let hub = &self.hub;
         if hub.metrics && req.uri().path() == "/__offscript/metrics" {
@@ -43,13 +44,17 @@ impl Worker {
         self.shard().stats.requests.fetch_add(1, Ordering::Relaxed);
         let response = match tokio::time::timeout(
             hub.timeout,
-            self.client.request(peer, req, hub.timeout, tls.as_deref()),
+            self.client
+                .request(peer, req, hub.timeout, tls.as_deref(), link),
         )
         .await
         {
             Ok(response) => response,
+            // The driver cancels the old ticket asynchronously. Do not let
+            // another request adopt its socket while cancellation is pending.
             Err(_) => Response::builder()
                 .status(504)
+                .header(hyper::header::CONNECTION, "close")
                 .body(ReplyBody::full(Bytes::from_static(b"Handler timeout")))
                 .unwrap(),
         };
@@ -119,6 +124,11 @@ async fn connection(
         Either::Left(_) => None,
         Either::Right(stream) => Some(PeerTls::negotiated(stream)),
     };
+    let limit = worker.hub.timeout;
+    let mut closed = worker.client.closed();
+    // Declared before the Hyper connection, and so dropped after it.
+    let Some(guard) = worker.client.connect() else { return };
+    let link = guard.link().clone();
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(hyper_util::rt::TokioTimer::new())
@@ -126,17 +136,34 @@ async fn connection(
     let conn = builder
         .serve_connection(
             TokioIo::new(stream),
-            service_fn(move |req| worker.clone().handle(peer, req, tls.clone())),
+            service_fn(move |req| worker.clone().handle(peer, req, tls.clone(), link.clone())),
         )
         .with_upgrades();
     tokio::pin!(conn);
+    // Check for a destroyed socket first, so that its last reply tells the
+    // client that the connection closes.
     tokio::select! {
-        _ = &mut conn => {}
-        _ = shutdown.changed() => {
+        biased;
+        _ = guard.link().destroyed() => {}
+        _ = async {
+            tokio::select! {
+                _ = shutdown.changed() => {}
+                _ = closed.changed() => {}
+            }
+        } => {
             conn.as_mut().graceful_shutdown();
-            let _ = conn.await;
+            // A response in progress has no deadline here, unless the
+            // application then destroys its socket.
+            tokio::select! {
+                biased;
+                _ = guard.link().destroyed() => {}
+                _ = &mut conn => return,
+            }
         }
+        _ = &mut conn => return,
     }
+    conn.as_mut().graceful_shutdown();
+    let _ = tokio::time::timeout(limit, conn).await;
 }
 
 pub(super) async fn run(
@@ -236,7 +263,13 @@ async fn serve(
                 let _ = tokio::time::timeout(flush, connections.join_all()).await;
                 return result;
             }
-            _ = connections.join_next(), if !connections.is_empty() => {}
+            _ = connections.join_next(), if !connections.is_empty() => {
+                // An idle peer can leave after we collected its last request.
+                // Allow a later sweep to release the socket and its listeners.
+                if worker.reclaimed.replace(false) {
+                    worker.last_activity.set(Instant::now());
+                }
+            }
             msg = receiver.recv() => match msg {
                 Some(WorkerMessage::Connection(stream, slot)) => {
                     let worker = worker.clone();

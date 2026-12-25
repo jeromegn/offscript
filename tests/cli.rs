@@ -3082,13 +3082,34 @@ fn serve_node_cancels_timed_out_handlers_and_requires_a_listener() {
     assert!(request("/status").starts_with("HTTP/1.1 503 "));
     let reply = http_receive(waiting);
     assert!(reply.starts_with("HTTP/1.1 504 "), "{reply}");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let reply = request("/status");
-        if reply == "HTTP/1.1 200 OK 1" { break; }
-        assert!(Instant::now() < deadline, "request still pending after timeout: {reply}");
-        std::thread::sleep(Duration::from_millis(10));
+    let await_closes = |count| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let expected = format!("HTTP/1.1 200 OK {count}");
+        loop {
+            let reply = request("/status");
+            if reply == expected { return; }
+            assert!(Instant::now() < deadline, "request still pending after timeout: {reply}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    await_closes(1);
+    // The canceled ticket must never close the socket of a later handler.
+    // Send both requests at once so Hyper already has the next head on timeout.
+    {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(&address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.write_all(concat!(
+            "GET /wait HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        ).as_bytes()).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 504 "), "{reply}");
+        assert!(reply.to_ascii_lowercase().contains("\r\nconnection: close\r\n"), "{reply}");
+        assert_eq!(reply.matches("HTTP/1.1").count(), 1, "{reply}");
     }
+    await_closes(2);
     // A synchronous interruption must retire just this worker's Store.
     let reply = request("/spin");
     assert!(reply.starts_with("HTTP/1.1 500 ") || reply.starts_with("HTTP/1.1 504 "), "{reply}");
@@ -3287,8 +3308,128 @@ fn node_http_disconnect_cancels_only_the_abandoned_request() {
     other.read_to_string(&mut reply).unwrap();
     assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
     assert!(reply.contains("\r\n\r\nsurvivedHTTP/1.1 200 OK"), "{reply}");
-    // Only the stats request's virtual socket should still be live.
-    assert!(reply.ends_with("\r\n\r\n1:3:/hang"), "{reply}");
+    // Only this connection's socket, shared by both of its requests, is live.
+    assert!(reply.ends_with("\r\n\r\n1:2:/hang"), "{reply}");
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn node_http_reuses_connection_sockets_for_fetch() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("sockets.js"), include_str!("js/node-http-connection-sockets.js")).unwrap();
+    assert_eq!(
+        success(dir.call(&["run", "--node", "sockets.js"])),
+        include_str!("js/node-http-connection-sockets.stdout")
+    );
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn node_http_keeps_one_socket_for_each_connection() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpStream;
+    use std::time::{Duration, Instant};
+
+    fn send(stream: &mut BufReader<TcpStream>, method: &str, path: &str, body: &str) {
+        write!(
+            stream.get_mut(),
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+    fn receive(stream: &mut BufReader<TcpStream>) -> (String, String) {
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(stream.read_line(&mut head).unwrap() != 0, "{head}");
+        }
+        let head = head.to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map_or(0, |value| value.parse().unwrap());
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).unwrap();
+        (head, String::from_utf8(body).unwrap())
+    }
+
+    let dir = Directory::new();
+    fs::write(dir.0.join("app.mjs"), r#"
+        import http from 'node:http';
+        let opened = 0, closed = 0;
+        const server = http.createServer((req, res) => {
+          const { socket } = req;
+          if (req.url === '/stats') return res.end([opened, closed].join());
+          if (req.url === '/refuse') return socket.destroy();
+          if (req.url === '/later') setTimeout(() => socket.destroy(), 20);
+          res.setTimeout(5000, () => {});
+          res.end([socket.id, ++socket.count, socket.listenerCount('timeout')].join());
+        });
+        server.on('connection', (socket) => {
+          socket.id = ++opened;
+          socket.count = 0;
+          socket.on('close', () => { closed++; });
+        });
+        server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+    "#).unwrap();
+    for args in [
+        &["run", "--node", "app.mjs"][..],
+        &["serve", "app.mjs", "--listen", "127.0.0.1:0", "--workers", "1"],
+    ] {
+        let mut child = CliServer(Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&dir.0)
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn().unwrap());
+        let mut port = String::new();
+        BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut port).unwrap();
+        let connect = || {
+            let stream = TcpStream::connect(format!("127.0.0.1:{}", port.trim())).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            BufReader::new(stream)
+        };
+        // Pipelined requests, the first of which makes the template.
+        let mut first = connect();
+        for path in ["/a", "/b", "/c"] {
+            send(&mut first, "GET", path, "");
+        }
+        for expected in ["1,1,0", "1,2,0", "1,3,0"] {
+            assert_eq!(receive(&mut first).1, expected, "{args:?}");
+        }
+        // The handler does not read this body.
+        send(&mut first, "POST", "/post", "body");
+        assert_eq!(receive(&mut first).1, "1,4,0", "{args:?}");
+
+        // Destroying an idle socket closes its connection, and only that one.
+        let mut later = connect();
+        send(&mut later, "GET", "/later", "");
+        assert_eq!(receive(&mut later).1, "2,1,0", "{args:?}");
+        assert_eq!(later.read_to_end(&mut Vec::new()).unwrap(), 0, "{args:?}");
+        send(&mut first, "GET", "/stats", "");
+        assert_eq!(receive(&mut first).1, "2,1", "{args:?}");
+
+        // So does destroying it before a reply, which the client gets as a 500.
+        let mut refused = connect();
+        send(&mut refused, "GET", "/refuse", "");
+        let (head, _) = receive(&mut refused);
+        assert!(head.starts_with("http/1.1 500 "), "{head}");
+        assert!(head.contains("\r\nconnection: close\r\n"), "{head}");
+        assert_eq!(refused.read_to_end(&mut Vec::new()).unwrap(), 0, "{args:?}");
+
+        // A client that leaves between requests ends its socket too.
+        let mut idle = connect();
+        send(&mut idle, "GET", "/idle", "");
+        assert_eq!(receive(&mut idle).1, "4,1,0", "{args:?}");
+        drop(idle);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            send(&mut first, "GET", "/stats", "");
+            let (_, stats) = receive(&mut first);
+            if stats == "4,3" { break; }
+            assert!(stats == "4,2" && Instant::now() < deadline, "{args:?} {stats}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 #[cfg(feature = "http")]

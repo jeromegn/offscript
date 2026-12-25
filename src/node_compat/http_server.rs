@@ -18,13 +18,14 @@ use std::{
     io,
     net::SocketAddr,
     pin::Pin,
+    sync::atomic::AtomicU8,
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    sync::{mpsc, oneshot, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     task::JoinSet,
     time::{Instant, Sleep},
 };
@@ -63,6 +64,64 @@ impl PeerTls {
             servername: connection.server_name().map(str::to_owned),
             alpn: connection.alpn_protocol() == Some(b"http/1.1"),
         })
+    }
+}
+
+/// One inbound TCP connection. The guest keeps one Socket for all of its
+/// requests, so it has to learn when the connection ends, and be able to end it.
+pub(crate) struct Link {
+    id: u64,
+    state: AtomicU8,
+    stop: Notify,
+}
+// No request has reached the guest with this connection's ID.
+const LINK_NEW: u8 = 0;
+// The guest may hold a Socket. `Servers::open` has an entry.
+const LINK_OPEN: u8 = 1;
+// The guest destroyed its Socket and takes no more requests from it.
+const LINK_DESTROYED: u8 = 2;
+
+impl Link {
+    fn state(&self) -> u8 {
+        self.state.load(Ordering::Relaxed)
+    }
+
+    /// Resolves once the guest has destroyed the connection's Socket.
+    pub(crate) async fn destroyed(&self) {
+        self.stop.notified().await;
+    }
+}
+
+/// Owned by the connection's task and dropped after its Hyper connection.
+/// Every request of the connection has then lost its reply channel. All of
+/// this runs on the Store's thread, so none can be dispatched later.
+pub(crate) struct LinkGuard {
+    link: Arc<Link>,
+    ended: mpsc::UnboundedSender<u64>,
+}
+impl LinkGuard {
+    fn new(ended: mpsc::UnboundedSender<u64>) -> Option<Self> {
+        // As for outbound sockets, never alias two IDs in a JavaScript number.
+        let id = next_tcp_id().ok()?.raw();
+        Some(Self {
+            link: Arc::new(Link {
+                id,
+                state: AtomicU8::new(LINK_NEW),
+                stop: Notify::new(),
+            }),
+            ended,
+        })
+    }
+    pub(crate) fn link(&self) -> &Arc<Link> {
+        &self.link
+    }
+}
+impl Drop for LinkGuard {
+    fn drop(&mut self) {
+        // At most one message for each connection the guest knows.
+        if self.link.state() == LINK_OPEN {
+            let _ = self.ended.send(self.link.id);
+        }
     }
 }
 
@@ -169,11 +228,21 @@ pub(super) struct Servers {
     transport: Transport,
     listening: BTreeMap<u64, Listener>,
     pending: BTreeMap<u32, Pending>,
+    // Connections whose Socket the guest may hold, by Link ID.
+    open: BTreeMap<u64, (TcpId, Arc<Link>)>,
+    // Wake all connections once on shutdown. Each close re-enters the driver.
+    flushing: bool,
     upgraded: usize,
     // One synchronous callback can request the full listener packet if
     // its lightweight dispatch guards no longer hold. Never keep it over
     // a microtask checkpoint or until the response arrives.
-    simple_meta: Option<(u32, Vec<u8>)>,
+    simple_meta: Option<SimpleMeta>,
+}
+struct SimpleMeta {
+    rid: u32,
+    listener: TcpId,
+    link: Option<Arc<Link>>,
+    bytes: Vec<u8>,
 }
 struct Pending {
     listener: TcpId,
@@ -191,16 +260,31 @@ impl Servers {
         Some(request)
     }
 
+    // The guest is about to see this connection's ID. Only then does it need
+    // to hear about the connection's end.
+    fn announce(&mut self, listener: TcpId, link: Option<&Arc<Link>>) {
+        if let Some(link) = link
+            && link.state() == LINK_NEW
+        {
+            link.state.store(LINK_OPEN, Ordering::Relaxed);
+            self.open.insert(link.id, (listener, link.clone()));
+        }
+    }
+
     // close() stops accepts immediately. Keep the guest callback rooted while
-    // a request already dispatched to this listener can still be canceled.
+    // a request already dispatched to this listener can still be canceled, or
+    // the end of one of its connections has to be reported.
     fn can_release(&self, id: TcpId) -> bool {
-        !self.listening.contains_key(&id.raw()) && !self.pending.values().any(|p| p.listener == id)
+        !self.listening.contains_key(&id.raw())
+            && !self.pending.values().any(|p| p.listener == id)
+            && !self.open.values().any(|(listener, _)| *listener == id)
     }
 }
 struct Listener {
     address: SocketAddr,
     flat_headers: bool,
     simple_requests: bool,
+    connections: bool,
     tls: Option<ServerTls>,
     socket: Option<std::net::TcpListener>,
     active: Option<TcpListener>,
@@ -245,7 +329,7 @@ pub(crate) fn in_event_loop<T: Host>(host: &mut T) -> bool {
     host.offscript_mut()
         .node_state_opt_mut()
         .and_then(|s| s.io.listeners.as_ref())
-        .is_some_and(|s| !s.listening.is_empty() || !s.pending.is_empty())
+        .is_some_and(|s| !s.listening.is_empty() || !s.pending.is_empty() || !s.open.is_empty())
 }
 
 #[derive(serde::Deserialize)]
@@ -259,6 +343,8 @@ struct Listen {
     flat_headers: bool,
     #[serde(default)]
     simple_requests: bool,
+    #[serde(default)]
+    connections: bool,
 }
 
 pub(super) fn listen<T: Host>(
@@ -340,12 +426,15 @@ pub(super) fn listen<T: Host>(
     let id = next_tcp_id()?;
     let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
     io.sockets.insert(id, entry);
-    io.listeners.as_mut().unwrap().listening.insert(
+    let servers = io.listeners.as_mut().unwrap();
+    servers.flushing = false;
+    servers.listening.insert(
         id.raw(),
         Listener {
             address,
             flat_headers: opts.flat_headers,
             simple_requests: opts.simple_requests,
+            connections: opts.connections,
             tls,
             socket,
             active: None,
@@ -567,10 +656,11 @@ pub(super) fn control<T: Host>(
     match op {
         45 => {
             let rid: u32 = serde_json::from_slice(meta)?;
-            let Some((_, bytes)) = servers.simple_meta.take_if(|(ticket, _)| *ticket == rid) else {
+            let Some(meta) = servers.simple_meta.take_if(|meta| meta.rid == rid) else {
                 return fail_i31(caller, "EPIPE", "HTTP request metadata unavailable");
             };
-            return alloc_guest_bytes(caller, &bytes);
+            servers.announce(meta.listener, meta.link.as_ref());
+            return alloc_guest_bytes(caller, &meta.bytes);
         }
         30 => {
             let id: u64 = serde_json::from_slice(meta)?;
@@ -614,12 +704,26 @@ pub(super) fn control<T: Host>(
                 }
             }
         }
+        49 => {
+            // Hyper closes an idle connection at once. Otherwise it sends the
+            // reply it already has, and then closes.
+            let id: u64 = serde_json::from_slice(meta)?;
+            if let Some((listener, link)) = servers.open.remove(&id) {
+                link.state.store(LINK_DESTROYED, Ordering::Relaxed);
+                link.stop.notify_one();
+                if servers.can_release(listener) {
+                    io.sockets.remove(&listener);
+                }
+            }
+        }
         _ => unreachable!(),
     }
     Ok(None)
 }
 struct Event {
     listener: TcpId,
+    // Absent for a listener that does not track connections.
+    link: Option<Arc<Link>>,
     meta: Vec<u8>,
     simple: Option<(hyper::http::uri::PathAndQuery, bool)>,
     body: Bytes,
@@ -643,6 +747,7 @@ struct RequestTarget {
     id: TcpId,
     flat_headers: bool,
     simple_requests: bool,
+    connections: bool,
 }
 
 struct RequestHeaders<'a> {
@@ -684,6 +789,7 @@ async fn request(
     tx: &mpsc::Sender<Event>,
     timeout: Duration,
     tls: Option<&PeerTls>,
+    link: Arc<Link>,
 ) -> Reply {
     let upgrade = upgrade::prepare(&mut req);
     let (parts, mut body) = req.into_parts();
@@ -745,7 +851,7 @@ async fn request(
             pull: false,
         })
     });
-    let Ok(meta) = serde_json::to_vec(&(
+    let Ok(mut meta) = serde_json::to_vec(&(
         parts.method.as_str(),
         url,
         headers,
@@ -759,6 +865,14 @@ async fn request(
     };
     if meta.len() > MAX_META_BYTES + extra {
         return error(431);
+    }
+    // The connection ID is the last item. It is not the client's metadata,
+    // so it does not count toward the limit either.
+    if target.connections {
+        meta.pop();
+        meta.push(b',');
+        serde_json::to_writer(&mut meta, &link.id).expect("write connection ID to Vec");
+        meta.push(b']');
     }
     // Keep all header validation and the metadata limit identical. Only
     // the plain bodyless origin form can omit the normal guest packet.
@@ -786,6 +900,7 @@ async fn request(
     if tx
         .try_send(Event {
             listener: target.id,
+            link: target.connections.then_some(link),
             meta,
             simple,
             body: first,
@@ -805,20 +920,31 @@ async fn connection(
     socket: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     peer: SocketAddr,
     target: RequestTarget,
-    tx: mpsc::Sender<Event>,
+    (tx, ended): (mpsc::Sender<Event>, mpsc::UnboundedSender<u64>),
     mut closed: watch::Receiver<()>,
     tls: Option<Arc<PeerTls>>,
 ) {
+    // Declared before the Hyper connection, and so dropped after it.
+    let Some(guard) = LinkGuard::new(ended) else { return };
+    let link = guard.link().clone();
     let serve = service_fn(move |req| {
         let tx = tx.clone();
         let tls = tls.clone();
+        let link = link.clone();
         async move {
             let reply = tokio::time::timeout(
                 TIMEOUT,
-                request(target, peer, req, &tx, TIMEOUT, tls.as_deref()),
+                request(target, peer, req, &tx, TIMEOUT, tls.as_deref(), link),
             )
             .await
-            .unwrap_or_else(|_| error(504));
+            // Finish cancellation before another request can use this socket.
+            .unwrap_or_else(|_| {
+                Response::builder()
+                    .status(504)
+                    .header(hyper::header::CONNECTION, "close")
+                    .body(ReplyBody::empty())
+                    .unwrap()
+            });
             Ok::<_, Infallible>(reply)
         }
     });
@@ -831,13 +957,16 @@ async fn connection(
         .serve_connection(TokioIo::new(socket), serve)
         .with_upgrades();
     tokio::pin!(conn);
+    // Check for a destroyed socket first, so that its last reply tells the
+    // client that the connection closes.
     tokio::select! {
-        _ = &mut conn => {},
-        _ = closed.changed() => {
-            conn.as_mut().graceful_shutdown();
-            let _ = tokio::time::timeout(TIMEOUT, &mut conn).await;
-        }
+        biased;
+        _ = guard.link().destroyed() => {},
+        _ = closed.changed() => {},
+        _ = &mut conn => return,
     }
+    conn.as_mut().graceful_shutdown();
+    let _ = tokio::time::timeout(TIMEOUT, &mut conn).await;
 }
 
 type Accepted = (
@@ -863,6 +992,7 @@ async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Acce
                         id: TcpId(id),
                         flat_headers: listener.flat_headers,
                         simple_requests: listener.simple_requests,
+                        connections: listener.connections,
                     },
                     listener.shutdown.subscribe(),
                     listener.tls.clone(),
@@ -959,18 +1089,31 @@ async fn progress(pending: &mut BTreeMap<u32, Pending>, after: u32) -> (u32, Tcp
 pub(crate) struct Client {
     listener: RequestTarget,
     tx: mpsc::Sender<Event>,
+    ended: mpsc::UnboundedSender<u64>,
+    closed: watch::Receiver<()>,
 }
 
 #[cfg(not(offscript_compact))]
 impl Client {
+    /// Keep this in the connection's task until its Hyper connection is gone.
+    pub(crate) fn connect(&self) -> Option<LinkGuard> {
+        LinkGuard::new(self.ended.clone())
+    }
+
+    /// Changes, with an error, when the application closes its listener.
+    pub(crate) fn closed(&self) -> watch::Receiver<()> {
+        self.closed.clone()
+    }
+
     pub(crate) async fn request(
         &self,
         peer: SocketAddr,
         req: Request<Incoming>,
         timeout: Duration,
         tls: Option<&PeerTls>,
+        link: Arc<Link>,
     ) -> Reply {
-        request(self.listener, peer, req, &self.tx, timeout, tls).await
+        request(self.listener, peer, req, &self.tx, timeout, tls, link).await
     }
 }
 
@@ -1040,10 +1183,12 @@ pub(crate) struct Driver {
     between_turn_gc: Option<BetweenTurnGc>,
     drain: TypedFunc<(), ()>,
     rx: mpsc::Receiver<Event>,
+    // IDs of ended connections. Each one the guest knows is sent once.
+    ended: mpsc::UnboundedReceiver<u64>,
     rid: u32,
     cursor: u32,
     // Only `run --node` accepts connections directly.
-    accept_tx: Option<mpsc::Sender<Event>>,
+    accept_tx: Option<(mpsc::Sender<Event>, mpsc::UnboundedSender<u64>)>,
     connections: JoinSet<()>,
     max_requests: usize,
     epoch_ticks: Option<u64>,
@@ -1063,10 +1208,12 @@ pub(crate) fn captured(
         "Node HTTP application must call server.listen() during startup"
     );
     let (&id, listener) = state.listening.first_key_value().unwrap();
+    let closed = listener.shutdown.subscribe();
     let listener = RequestTarget {
         id: TcpId(id),
         flat_headers: listener.flat_headers,
         simple_requests: listener.simple_requests,
+        connections: listener.connections,
     };
     let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
     // Tokio allocates queue storage in blocks as requests arrive. Admission
@@ -1076,12 +1223,19 @@ pub(crate) fn captured(
         "Invalid Node HTTP concurrency limit"
     );
     let (tx, rx) = mpsc::channel(max_requests);
+    let (ended_tx, ended) = mpsc::unbounded_channel();
     Ok((
-        Client { listener, tx },
+        Client {
+            listener,
+            tx,
+            ended: ended_tx,
+            closed,
+        },
         Driver {
             between_turn_gc: between_turn_target.map(BetweenTurnGc::new),
             drain,
             rx,
+            ended,
             rid: 0,
             cursor: 0,
             accept_tx: None,
@@ -1098,19 +1252,44 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
         .enable_all()
         .build()?;
     let (tx, rx) = mpsc::channel(MAX_CONNECTIONS);
+    let (ended_tx, ended) = mpsc::unbounded_channel();
     let mut driver = Driver {
         #[cfg(not(offscript_compact))]
         between_turn_gc: None,
         drain,
         rx,
+        ended,
         rid: 0,
         cursor: 0,
-        accept_tx: Some(tx),
+        accept_tx: Some((tx, ended_tx)),
         connections: JoinSet::new(),
         max_requests: MAX_CONNECTIONS,
         epoch_ticks: None,
     };
     rt.block_on(driver.run(store))
+}
+
+// Tell the guest that a connection has ended, as ticket zero. The guest
+// destroys its Socket, and any request that is still in progress.
+fn deliver_ended(
+    store: &mut Store<Cli>,
+    drain: &TypedFunc<(), ()>,
+    id: u64,
+) -> wasmtime::Result<()> {
+    let state = servers(store);
+    let Some((listener, _)) = state.open.remove(&id) else {
+        return Ok(());
+    };
+    let retire = state.can_release(listener);
+    // Encode the ID directly on the stack, including for short-lived peers.
+    let mut digits = [0; 20];
+    let mut out = &mut digits[..];
+    serde_json::to_writer(&mut out, &id)?;
+    let len = 20 - out.len();
+    if deliver_event(&mut *store, listener, 0, Some(&digits[..len]), None, retire)? {
+        drain.call(&mut *store, ())?;
+    }
+    Ok(())
 }
 
 impl Driver {
@@ -1122,6 +1301,7 @@ impl Driver {
         let Self {
             drain,
             rx,
+            ended,
             rid,
             cursor,
             accept_tx,
@@ -1196,7 +1376,18 @@ impl Driver {
             } else {
                 state.listening.is_empty()
             };
-            if state.pending.is_empty() && done {
+            // After close(), every connection the guest knows still reports
+            // its end. With no request left, the transport may take only a
+            // limited time to flush the last reply of each one.
+            let closing =
+                state.pending.is_empty() && state.listening.is_empty() && !state.open.is_empty();
+            if closing && !state.flushing {
+                for (_, link) in state.open.values() {
+                    link.stop.notify_one();
+                }
+                state.flushing = true;
+            }
+            if state.pending.is_empty() && done && !closing {
                 if state.listening.is_empty() {
                     // Release queued senders, then let Hyper flush replies
                     // already handed back by callbacks that called close().
@@ -1207,15 +1398,25 @@ impl Driver {
                 return Ok(());
             }
             // For a captured listener between synchronous requests, only the
-            // queue can wake this driver. Await it directly with the usual
-            // Tokio cooperative budget and cancellation semantics. Check
+            // two queues can wake this driver. Await them directly with the
+            // usual Tokio cooperative budget and cancellation semantics. Check
             // again after each turn, including the guest's microtask drain.
+            // Ended connections come first, or a busy server could keep their
+            // sockets forever. There is at most one for each connection.
             let event = if accept_tx.is_none()
                 && state.pending.is_empty()
                 && deadline.is_none()
                 && fetching.is_none()
             {
-                rx.recv().await
+                tokio::select! {
+                    biased;
+                    Some(id) = ended.recv() => {
+                        begin_turn(store);
+                        deliver_ended(store, drain, id)?;
+                        continue;
+                    }
+                    event = rx.recv() => event,
+                }
             } else {
                 tokio::select! {
                     _ = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => {
@@ -1263,6 +1464,11 @@ impl Driver {
                         }
                         continue;
                     }
+                    Some(id) = ended.recv() => {
+                        begin_turn(store);
+                        deliver_ended(store, drain, id)?;
+                        continue;
+                    }
                     event = rx.recv() => event,
                     _ = connections.join_next(), if !connections.is_empty() => continue,
                     _ = async { fetching.unwrap().notified().await }, if fetching.is_some() => continue,
@@ -1272,6 +1478,16 @@ impl Driver {
                 return Ok(());
             };
             if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
+                continue;
+            }
+            // The guest destroyed this connection's socket while a pipelined
+            // request was queued. The connection is about to close.
+            if event
+                .link
+                .as_ref()
+                .is_some_and(|link| link.state() == LINK_DESTROYED)
+            {
+                let _ = event.tx.send(error(503));
                 continue;
             }
             // A captured socket keeps its own admission permit after
@@ -1310,7 +1526,12 @@ impl Driver {
                 // All existing event metadata is JSON. A leading slash
                 // identifies a raw ASCII target. A present zero-length data
                 // array distinguishes HEAD from GET without a method copy.
-                servers(store).simple_meta = Some((*rid, event.meta));
+                servers(store).simple_meta = Some(SimpleMeta {
+                    rid: *rid,
+                    listener: event.listener,
+                    link: event.link,
+                    bytes: event.meta,
+                });
                 let result = deliver_event(
                     &mut *store,
                     event.listener,
@@ -1322,6 +1543,7 @@ impl Driver {
                 servers(store).simple_meta = None;
                 result?
             } else {
+                servers(store).announce(event.listener, event.link.as_ref());
                 let first = (!event.body.is_empty()).then_some(event.body.as_ref());
                 deliver_event(
                     &mut *store,

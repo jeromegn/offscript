@@ -129,9 +129,14 @@ With `run --node`, use `https.createServer({ cert, key }, handler)` with
 PEM strings or buffers. Use an unencrypted key. Client certificate
 authentication and HTTP/2 are unsupported.
 
-Each request gets a virtual `req.socket`, even when the client reuses a
-TCP connection. The server emits `connection` for each virtual socket.
-The socket emits `close` when the response finishes or is destroyed.
+All requests on a TCP connection share one virtual `req.socket`. The server
+emits `connection` with the first request it dispatches on the connection.
+The socket emits `close` once, when either side closes the connection.
+Destroying it closes the connection. An application can keep idle sockets and
+destroy them during shutdown. Listeners added to a socket stay on it for later
+requests, as in Node.js. An upgrade gets a duplex socket of its own, with its
+own `connection` event. In-process dispatch with `Server#handleFetch()` still
+creates one socket for each request.
 If the client disconnects or the transport deadline expires while a handler
 is pending, the bridge destroys the unfinished response. Use
 `res.once("close", ...)` to release request resources and check

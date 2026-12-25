@@ -65,14 +65,6 @@ const routes = {
     end('h\u00e9llo');
     note(socket.bytesWritten - before);
   }, 200, 'h\u00e9llo', undefined],
-  bytesWritten: [(res, end) => {
-    let written = 0;
-    Object.defineProperty(res.socket, 'bytesWritten', {
-      get() { note('get', res.writableLength); return written; },
-      set(value) { note('set', value); written = value; }, configurable: true,
-    });
-    end('ok');
-  }, 200, 'ok', 'get:2,set:2,' + done],
   date: [(res, end) => {
     const { Date } = globalThis;
     globalThis.Date = class extends Date { constructor(...args) { super(...args); note('Date'); } };
@@ -237,6 +229,15 @@ const routes = {
     patched(JSON, 'stringify', () => { note(flags(res)); throw new Error('expected'); },
       () => end('ok', (error) => note('end', error && error.message)));
   }],
+  // Last, since the accessor stays on a socket that later requests also use.
+  bytesWritten: [(res, end) => {
+    let written = 0;
+    Object.defineProperty(res.socket, 'bytesWritten', {
+      get() { note('get', res.writableLength); return written; },
+      set(value) { note('set', value); written = value; }, configurable: true,
+    });
+    end('ok');
+  }, 200, 'ok', 'get:2,set:2,' + done],
 };
 
 function check(name, actual, expected) {

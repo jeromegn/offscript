@@ -602,7 +602,7 @@ fn fs_call<T: Host>(
     }
     let meta_bytes = read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
     #[cfg(any(feature = "http", offscript_compact))]
-    if matches!(op, 30..=38 | 40..=45) {
+    if matches!(op, 30..=38 | 40..=45 | 49) {
         return http_server::control(&mut caller, op, &meta_bytes, data, data_off, data_len);
     }
     let realm = current_realm(&mut caller);

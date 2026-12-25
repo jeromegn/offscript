@@ -34,8 +34,9 @@ function describe(roots, host) {
     if (object instanceof Map) line.push('map');
     else for (const key of Reflect.ownKeys(object)) {
       const d = Object.getOwnPropertyDescriptor(object, key);
-      // These differ from one request to the next.
-      const changes = key === 'remotePort' || key === 'ticket' || key === 'localPort';
+      // These differ from one request or connection to the next.
+      const changes = ['remotePort', 'ticket', 'localPort', 'bytesRead', 'bytesWritten'].includes(key) ||
+        String(key) === 'Symbol(kConnection)';
       line.push(String(key) + '=' + ('value' in d ? changes ? typeof d.value : name(d.value) : 'accessor') + (d.writable ? 'w' : '') + (d.enumerable ? 'e' : '') + (d.configurable ? 'c' : ''));
     }
     lines.push(line.join(' '));
@@ -53,7 +54,8 @@ async function patched(object, key, descriptor, run) {
   }
 }
 
-let seen, connected, reads = 0;
+let seen, reads = 0;
+const connected = new Set();
 async function listen(ordinary) {
   let serial = 0;
   const server = http.createServer((req, res) => {
@@ -61,7 +63,7 @@ async function listen(ordinary) {
     const count = reads;
     // A new property gives the server another layout, so no plan stays valid.
     if (ordinary) server['serial' + serial++] = true;
-    seen = { req, res, count, connected: connected === req.socket, text: describe([req, res], server.base.slice(7)) };
+    seen = { req, res, count, connected: connected.has(req.socket), text: describe([req, res], server.base.slice(7)) };
     if (req.url === '/hold') return;
     if (req.method === 'POST') {
       const chunks = [];
@@ -69,7 +71,7 @@ async function listen(ordinary) {
       req.on('end', () => res.end(Buffer.concat(chunks)));
     } else res.end(JSON.stringify([req.method, req.url, req.headers['x-name'], req.httpVersion]));
   });
-  server.on('connection', (socket) => { connected = socket; });
+  server.on('connection', (socket) => { connected.add(socket); });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   server.base = 'http://127.0.0.1:' + server.address().port;
   return server;
@@ -116,15 +118,15 @@ async function run() {
     // Requests own their objects, their tables and their closures.
     const one = await send(native), two = await send(native);
     for (const key of ['req', 'res']) check('separate ' + key, one[key] === two[key], false);
-    for (const [label, read] of [['socket', (e) => e.req.socket], ['events', (e) => e.req._events], ['socket events', (e) => e.req.socket._events],
+    // The socket belongs to the connection, which fetch() can use again.
+    check('socket of a connection', one.req.socket === two.req.socket, one.req.socket.remotePort === two.req.socket.remotePort);
+    for (const [label, read] of [['events', (e) => e.req._events],
       ['response events', (e) => e.res._events], ['readable state', (e) => e.req._readableState], ['writable state', (e) => e.res._writableState],
       ['buffer', (e) => e.req._readableState.buffer], ['pipes', (e) => e.req._readableState.pipes], ['trailers', (e) => e.req.rawTrailers],
       ['headers', (e) => e.req.rawHeaders], ['onwrite', (e) => e.res._writableState.onwrite]]) check('separate ' + label, read(one) === read(two), false);
     one.req.rawTrailers.push('x');
     one.req._events.custom = 1;
     one.res._writableState.extra = 1;
-    one.req.socket[Object.getOwnPropertySymbols(one.req.socket)[0]] = true;
-    Object.freeze(one.req.socket._events);
     await both('after changes to an old request', '/x');
 
     // Each of these runs, or matters, while the ordinary path opens an exchange.
@@ -144,7 +146,6 @@ async function run() {
       ['Function.prototype.call', Function.prototype, 'call', counting(Function.prototype.call)],
       ['JSON.parse', JSON, 'parse', counting(JSON.parse)],
       ['TextDecoder.decode', TextDecoder.prototype, 'decode', counting(TextDecoder.prototype.decode)],
-      ['String.includes', String.prototype, 'includes', counting(String.prototype.includes)],
       ['Object.create', Object, 'create', counting(Object.create)],
       ['emit', EventEmitter.prototype, 'emit', counting(EventEmitter.prototype.emit)],
     ]) {

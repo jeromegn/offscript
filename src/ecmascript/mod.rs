@@ -444,7 +444,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_http_date", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_http_date ref.null any"),
         ("node_http_end", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_http_end f64.convert_i32_s call $new_number"),
         ("node_http_open_plan", vec![T::Anyref], "local.get $a0 call $fs_node_http_open_plan"),
-        ("node_http_open", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_http_open"),
+        ("node_http_open", vec![T::Anyref; 4], "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_node_http_open"),
         ("node_tcp_start", vec![T::Anyref, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_tcp_start"),
         ("node_tcp_ctl", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_tcp_ctl"),
         ("node_fs_call", vec![T::I32, T::Anyref, T::Anyref], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_fs_call"),
