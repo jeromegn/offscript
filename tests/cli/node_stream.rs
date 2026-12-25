@@ -534,3 +534,147 @@ fn serve_node_single_write_completion() {
     while read_chunk(&mut reader, &mut body) {}
     assert_eq!(body, "€".repeat(22000).as_bytes());
 }
+
+#[test]
+fn serve_node_head_states_the_length_of_the_omitted_body() {
+    use std::io::Read;
+
+    let serve = |source: &str| {
+        let dir = Directory::new();
+        fs::write(dir.0.join("app.mjs"), source).unwrap();
+        let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+        let (server, address) = super::start_http(&dir.0, cli, &["serve", "app.mjs"], 1);
+        (dir, server, address)
+    };
+    // All framing fields of the reply, and the bytes after its head.
+    let request = |address: &str, method: &str, path: &str| {
+        let mut reply = String::new();
+        http_send(address, method, path, "")
+            .read_to_string(&mut reply)
+            .unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let framing: Vec<_> = head
+            .lines()
+            .skip(1)
+            .map(str::to_ascii_lowercase)
+            .filter(|h| {
+                ["content-length:", "transfer-encoding:"]
+                    .iter()
+                    .any(|n| h.starts_with(n))
+            })
+            .collect();
+        (framing.join("|"), body.to_owned())
+    };
+    let reply = |framing: &str, body: &str| (framing.to_owned(), body.to_owned());
+
+    // One string field and a string body can use the compact reply packet.
+    let (_dir, _server, address) = serve(
+        r#"
+        import { createServer } from 'node:http';
+        createServer((req, res) => {
+          res.setHeader('Content-Length', '321');
+          res.end(req.url);
+        }).listen(0);
+        "#,
+    );
+    assert_eq!(
+        request(&address, "HEAD", "/a"),
+        reply("content-length: 321", "")
+    );
+    assert_eq!(
+        request(&address, "GET", "/a"),
+        reply("content-length: 2", "/a")
+    );
+
+    let (_dir, _server, address) = serve(
+        r#"
+        import { createServer } from 'node:http';
+        const fields = {
+          number: 1234, zero: 0, one: ['7'], same: ['5', '5'], differ: ['5', '6'],
+          list: '5, 5', sign: '+5', text: 'x', exponent: 1e21,
+        };
+        createServer(async (req, res) => {
+          const [, name, mode] = req.url.split('/');
+          await null;
+          res.setHeader('X-Name', name);
+          if (name in fields) res.setHeader('Content-Length', fields[name]);
+          if (mode === 'chunked') res.setHeader('Transfer-Encoding', 'chunked');
+          if (mode === 'method') req.method = 'HEAD';
+          if (mode === '204' || mode === '205') res.statusCode = +mode;
+          if (mode === 'flush') res.flushHeaders();
+          if (mode === 'write') res.write('body');
+          mode === 'empty' ? res.end() : res.end('body');
+        }).listen(0);
+        "#,
+    );
+    let head = |path| request(&address, "HEAD", path);
+    assert_eq!(head("/number"), reply("content-length: 1234", ""));
+    assert_eq!(head("/number/empty"), reply("content-length: 1234", ""));
+    assert_eq!(head("/number/flush"), reply("content-length: 1234", ""));
+    assert_eq!(head("/number/write"), reply("content-length: 1234", ""));
+    assert_eq!(head("/number/chunked"), reply("content-length: 1234", ""));
+    assert_eq!(head("/zero"), reply("content-length: 0", ""));
+    assert_eq!(head("/one"), reply("content-length: 7", ""));
+    for path in [
+        "/none",
+        "/same",
+        "/differ",
+        "/list",
+        "/sign",
+        "/text",
+        "/exponent",
+        "/number/204",
+        "/number/205",
+    ] {
+        assert_eq!(head(path), reply("", ""), "{path}");
+    }
+    // The transport still measures every body that it sends.
+    for path in [
+        "/number",
+        "/zero",
+        "/same",
+        "/text",
+        "/number/chunked",
+        "/number/method",
+    ] {
+        for method in ["GET", "POST"] {
+            assert_eq!(
+                request(&address, method, path),
+                reply("content-length: 4", "body"),
+                "{method} {path}"
+            );
+        }
+    }
+    assert_eq!(
+        request(&address, "GET", "/number/empty"),
+        reply("content-length: 0", "")
+    );
+
+    // A stated length must not shift the next reply on the connection.
+    let mut socket = TcpStream::connect(&address).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    socket
+        .write_all(
+            b"HEAD /number HTTP/1.1\r\nHost: localhost\r\n\r\n\
+              GET /number HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    let mut replies = String::new();
+    socket.read_to_string(&mut replies).unwrap();
+    let (first, rest) = replies.split_once("\r\n\r\n").unwrap();
+    assert!(
+        first
+            .to_ascii_lowercase()
+            .contains("\r\ncontent-length: 1234"),
+        "{first}"
+    );
+    assert!(rest.starts_with("HTTP/1.1 200 "), "{rest}");
+    assert!(
+        rest.to_ascii_lowercase()
+            .contains("\r\ncontent-length: 4\r\n"),
+        "{rest}"
+    );
+    assert!(rest.ends_with("\r\n\r\nbody"), "{rest}");
+}

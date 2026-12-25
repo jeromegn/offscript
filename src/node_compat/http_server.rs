@@ -246,6 +246,8 @@ struct SimpleMeta {
 }
 struct Pending {
     listener: TcpId,
+    // The transport's own method. An application can change req.method.
+    head_request: bool,
     reply: Output,
     input: Option<Box<Input>>,
     upgrade: Option<Box<upgrade::State>>,
@@ -449,7 +451,34 @@ pub(super) fn listen<T: Host>(
 // unescaped names from the guest packet. Header values are moved into the
 // response and survive the guest borrow. Builder errors retain the usual
 // reply rejection semantics, distinct from malformed JSON.
-struct ReplyHeaders(hyper::http::response::Builder);
+struct ReplyHeaders(hyper::http::response::Builder, RepresentationLength);
+
+// The transport owns framing. A single decimal length may describe the
+// representation omitted from a HEAD response. Keep it out of the header
+// map until we have checked the original request and response body.
+#[derive(Default)]
+enum RepresentationLength {
+    #[default]
+    Absent,
+    Valid(u64),
+    Invalid,
+}
+
+impl RepresentationLength {
+    fn observe(&mut self, key: &str, value: &[u8]) {
+        if !key.eq_ignore_ascii_case("content-length") {
+            return;
+        }
+        *self = match self {
+            Self::Absent if value.iter().all(u8::is_ascii_digit) => std::str::from_utf8(value)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .map_or(Self::Invalid, Self::Valid),
+            _ => Self::Invalid,
+        };
+    }
+}
+
 fn transport_header(key: &str) -> bool {
     [
         "transfer-encoding",
@@ -467,6 +496,7 @@ fn transport_header(key: &str) -> bool {
 // Preserve whitespace and obs-text in the value as on the JSON path.
 fn simple_headers(bytes: &[u8]) -> wasmtime::Result<ReplyHeaders> {
     let mut builder = Response::builder();
+    let mut length = RepresentationLength::default();
     if !bytes.is_empty() {
         let end = bytes
             .iter()
@@ -475,9 +505,11 @@ fn simple_headers(bytes: &[u8]) -> wasmtime::Result<ReplyHeaders> {
         let key = std::str::from_utf8(&bytes[..end])?;
         if !transport_header(key) {
             builder = builder.header(key, &bytes[end + 1..]);
+        } else {
+            length.observe(key, &bytes[end + 1..]);
         }
     }
-    Ok(ReplyHeaders(builder))
+    Ok(ReplyHeaders(builder, length))
 }
 
 // A whole HTTP/1.1 head, which is also the guest's `res._header`. The guest
@@ -493,13 +525,16 @@ fn head_block(bytes: &[u8]) -> wasmtime::Result<(u16, ReplyHeaders)> {
         .ok_or_else(invalid)?;
     let status = hyper::StatusCode::from_bytes(code.as_bytes()).map_err(|_| invalid())?.as_u16();
     let mut builder = Response::builder();
+    let mut length = RepresentationLength::default();
     for line in lines {
         let (key, value) = line.split_once(": ").ok_or_else(invalid)?;
         if !transport_header(key) {
             builder = builder.header(key, value);
+        } else {
+            length.observe(key, value.as_bytes());
         }
     }
-    Ok((status, ReplyHeaders(builder)))
+    Ok((status, ReplyHeaders(builder, length)))
 }
 
 impl<'de> serde::Deserialize<'de> for ReplyHeaders {
@@ -518,12 +553,15 @@ impl<'de> serde::Deserialize<'de> for ReplyHeaders {
                 mut fields: A,
             ) -> Result<ReplyHeaders, A::Error> {
                 let mut builder = Response::builder();
+                let mut length = RepresentationLength::default();
                 while let Some(Field(key, val)) = fields.next_element()? {
                     if !transport_header(&key) {
                         builder = builder.header(key.as_ref(), val);
+                    } else {
+                        length.observe(&key, val.as_bytes());
                     }
                 }
-                Ok(ReplyHeaders(builder))
+                Ok(ReplyHeaders(builder, length))
             }
         }
         decoder.deserialize_seq(Headers)
@@ -565,7 +603,7 @@ pub(super) fn reply<T: Host>(
     let (Some(head), Some(servers)) = (decoded, io.listeners.as_mut()) else {
         return fail_i31(caller, "EACCES", "Listener unavailable");
     };
-    let (rid, status, ReplyHeaders(builder)) = head?;
+    let (rid, status, ReplyHeaders(builder, length)) = head?;
     let Some(request) = servers.pending.get_mut(&rid) else {
         return fail_i31(caller, "EPIPE", "HTTP response closed");
     };
@@ -597,6 +635,7 @@ pub(super) fn reply<T: Host>(
     } else {
         let Pending {
             listener,
+            head_request,
             reply: Output::Head(tx),
             ..
         } = servers.retire(rid).unwrap()
@@ -611,6 +650,16 @@ pub(super) fn reply<T: Host>(
         }
         if !tx.is_closed() && (200..600).contains(&status) && builder.headers_ref().is_some() {
             let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+            // Hyper writes this field as given and sends no body after it. A
+            // 204 or 205 has no representation. If the guest passed a body
+            // anyway, Hyper knows its length.
+            if head_request
+                && bytes.is_empty()
+                && !matches!(status, 204 | 205)
+                && let RepresentationLength::Valid(length) = length
+            {
+                builder = builder.header(hyper::header::CONTENT_LENGTH, length);
+            }
             let _ = tx.send(builder.body(ReplyBody::full(Bytes::from(bytes)))?);
         }
     }
@@ -725,7 +774,8 @@ struct Event {
     // Absent for a listener that does not track connections.
     link: Option<Arc<Link>>,
     meta: Vec<u8>,
-    simple: Option<(hyper::http::uri::PathAndQuery, bool)>,
+    head_request: bool,
+    simple: Option<hyper::http::uri::PathAndQuery>,
     body: Bytes,
     input: Option<Box<Input>>,
     upgrade: Option<Box<upgrade::State>>,
@@ -874,6 +924,7 @@ async fn request(
         serde_json::to_writer(&mut meta, &link.id).expect("write connection ID to Vec");
         meta.push(b']');
     }
+    let head_request = parts.method == hyper::Method::HEAD;
     // Keep all header validation and the metadata limit identical. Only
     // the plain bodyless origin form can omit the normal guest packet.
     let simple = if target.simple_requests
@@ -882,13 +933,9 @@ async fn request(
         && first.is_empty()
         && upgrade.is_none()
         && path.is_ascii()
-        && matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD)
+        && (head_request || parts.method == hyper::Method::GET)
     {
-        parts
-            .uri
-            .path_and_query()
-            .cloned()
-            .map(|p| (p, parts.method == hyper::Method::HEAD))
+        parts.uri.path_and_query().cloned()
     } else {
         None
     };
@@ -902,6 +949,7 @@ async fn request(
             listener: target.id,
             link: target.connections.then_some(link),
             meta,
+            head_request,
             simple,
             body: first,
             input,
@@ -1514,6 +1562,7 @@ impl Driver {
                 if let std::collections::btree_map::Entry::Vacant(slot) = pending.entry(*rid) {
                     slot.insert(Pending {
                         listener: event.listener,
+                        head_request: event.head_request,
                         reply: Output::Head(event.tx),
                         input: event.input,
                         upgrade: event.upgrade,
@@ -1522,7 +1571,7 @@ impl Driver {
                     break;
                 }
             }
-            let delivered = if let Some((target, head)) = event.simple {
+            let delivered = if let Some(target) = event.simple {
                 // All existing event metadata is JSON. A leading slash
                 // identifies a raw ASCII target. A present zero-length data
                 // array distinguishes HEAD from GET without a method copy.
@@ -1537,7 +1586,7 @@ impl Driver {
                     event.listener,
                     *rid as i32,
                     Some(target.as_str().as_bytes()),
-                    head.then_some(&[]),
+                    event.head_request.then_some(&[]),
                     false,
                 );
                 servers(store).simple_meta = None;
@@ -1594,7 +1643,7 @@ fn node_http_collects_between_turns_only_after_heap_growth() {
 
 #[test]
 fn node_http_reply_headers_keep_duplicates_and_reject_invalid_fields() {
-    let ReplyHeaders(builder) = serde_json::from_str(
+    let ReplyHeaders(builder, _) = serde_json::from_str(
         r#"[["set-cookie","a=1"],["Connection","keep-alive"],["Set-Cookie","b=2"],
             ["Content-Length","999"],["X-\u0061","quoted \"value\""]]"#,
     )
@@ -1607,7 +1656,7 @@ fn node_http_reply_headers_keep_duplicates_and_reject_invalid_fields() {
     assert_eq!(cookies.next().unwrap(), "a=1");
     assert_eq!(cookies.next().unwrap(), "b=2");
     for packet in [r#"[["bad name","x"]]"#, r#"[["x","a\r\nb"]]"#] {
-        let ReplyHeaders(builder) = serde_json::from_str(packet).unwrap();
+        let ReplyHeaders(builder, _) = serde_json::from_str(packet).unwrap();
         assert!(builder.body(()).is_err());
     }
     assert!(serde_json::from_str::<ReplyHeaders>(r#"[["x",42]]"#).is_err());
@@ -1654,4 +1703,66 @@ fn node_http_single_reply_field_matches_normal_headers() {
     for packet in [b"bad name:x".as_slice(), b"x:a\r\nb"] {
         assert!(simple_headers(packet).unwrap().0.body(()).is_err());
     }
+}
+
+#[test]
+fn node_http_head_states_one_plain_length() {
+    fn stated_length(op: i32, packet: &[u8]) -> Option<u64> {
+        let reply = match op {
+            46 => simple_headers(packet).ok()?,
+            48 => head_block(packet).ok()?.1,
+            _ => serde_json::from_slice::<(u32, u16, ReplyHeaders)>(packet).ok()?.2,
+        };
+        match reply.1 {
+            RepresentationLength::Valid(n) => Some(n),
+            _ => None,
+        }
+    }
+    let json = |fields: &str| stated_length(31, format!("[7,200,{fields}]").as_bytes());
+    assert_eq!(
+        json(r#"[["x","1"],["Content-\u004cength","1234"]]"#),
+        Some(1234)
+    );
+    assert_eq!(json(r#"[["content-length","0"]]"#), Some(0));
+    assert_eq!(
+        json(r#"[["content-length","18446744073709551615"]]"#),
+        Some(u64::MAX)
+    );
+    assert_eq!(json("[]"), None);
+    assert_eq!(json(r#"[["Transfer-Encoding","chunked"]]"#), None);
+    // Two fields are refused even when they agree or only one is a number.
+    for pair in [("5", "5"), ("5", "6"), ("x", "5"), ("5", "x")] {
+        let (a, b) = pair;
+        let fields = format!(r#"[["Content-Length","{a}"],["content-length","{b}"]]"#);
+        assert_eq!(json(&fields), None, "{pair:?}");
+    }
+    for bad in [
+        "",
+        "+5",
+        "-5",
+        " 5",
+        "5 ",
+        "5, 5",
+        "0x5",
+        "5.0",
+        "1e3",
+        "\u{665}",
+        "18446744073709551616",
+    ] {
+        assert_eq!(
+            json(&format!(r#"[["Content-Length","{bad}"]]"#)),
+            None,
+            "{bad:?}"
+        );
+        let field = format!("Content-Length:{bad}");
+        assert_eq!(stated_length(46, field.as_bytes()), None, "{bad:?}");
+    }
+    assert_eq!(stated_length(46, b"content-LENGTH:42"), Some(42));
+    assert_eq!(stated_length(46, b"X-Length:42"), None);
+    assert_eq!(stated_length(46, b""), None);
+    let block =
+        |fields: &str| stated_length(48, format!("HTTP/1.1 200 OK\r\n{fields}\r\n").as_bytes());
+    assert_eq!(block("X: 1\r\nContent-Length: 42\r\n"), Some(42));
+    assert_eq!(block("Content-Length: 42\r\ncontent-length: 42\r\n"), None);
+    assert_eq!(block(""), None);
 }
