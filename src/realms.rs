@@ -971,6 +971,37 @@ mod tests {
         print('realms ok');
     "#;
 
+    // A fresh %RegExp.prototype% for each change, made from the main realm.
+    const REGEXP: &str = r#"
+        function check(condition, message) { if (!condition) throw new Error(message); }
+        var hits, split = RegExp.prototype[Symbol.split];
+        var changes = {
+          reflect: function (proto, key, get) { Reflect.defineProperty(proto, key, { get: get }); },
+          legacy: function (proto, key, get) {
+            proto.__defineGetter__(key, get);
+            Object.defineProperty(proto, key, { enumerable: false });
+          },
+          // For sticky, the last key, this restores the keys and their order.
+          replace: function (proto, key, get) {
+            delete proto[key];
+            Object.defineProperty(proto, key, { get: get, enumerable: false, configurable: true });
+          }
+        };
+        ['flags', 'hasIndices', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky'].forEach(function (key) {
+          for (var name in changes) {
+            var other = $262.createRealm().global, proto = other.RegExp.prototype;
+            var theirs = new other.RegExp('-'), otherSplit = proto[Symbol.split];
+            var original = Object.getOwnPropertyDescriptor(proto, key).get;
+            for (var i = 0; i < 3; i++) check(otherSplit.call(theirs, 'a-b').length === 2, 'warm');
+            hits = 0;
+            changes[name](proto, key, function () { hits++; return original.call(this); });
+            check(split.call(/-/, 'a-b').length === 2 && hits === 0, 'the main realm is unchanged');
+            check(otherSplit.call(theirs, 'a-b').length === 2 && hits === 1, name + ' ' + key);
+          }
+        });
+        print('realms ok');
+    "#;
+
     fn request_for(source: &str) -> crate::conformance::Request {
         crate::conformance::Request {
             source: source.into(),
@@ -1016,6 +1047,17 @@ mod tests {
     #[test]
     fn weak_collections_of_several_realms() {
         let requests = [request_for(WEAK)];
+        let units = crate::conformance::execute_units(&requests)
+            .unwrap()
+            .expect("compiles as a unit");
+        assert_passes(&units[0]);
+        let whole = crate::conformance::compile_batch(&requests).unwrap();
+        assert_passes(&crate::conformance::execute_batch(&whole.wasm, 1).unwrap()[0]);
+    }
+
+    #[test]
+    fn regexp_prototype_changes_in_other_realms() {
+        let requests = [request_for(REGEXP)];
         let units = crate::conformance::execute_units(&requests)
             .unwrap()
             .expect("compiles as a unit");

@@ -46,6 +46,21 @@ for (var f = 0; f < fillers.length; f++) {
   }
   out.push(line.join(','));
 }
+// Pair starts on both sides of the shared unit, including false starts.
+// The second character of a match must be inside the slice, even when it
+// immediately follows the slice in the backing storage.
+for (var n = 0; n <= 70; n++) {
+  for (var unit of ['x', '雪']) {
+    var pad = repeat(unit, n);
+    search(pad + 'aab', 'ab', 0);
+    search(pad + 'aXabc', 'abc', 1);
+    search(pad + 'bab', 'ab', 1);
+    for (var pair of ['ab', '//']) {
+      var slice = (pad + pair).slice(0, -1);
+      if (slice.indexOf(pair) !== -1 || slice.includes(pair, 1)) wrong++;
+    }
+  }
+}
 out.push(search('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab', 'aab', 0), search('aaab', 'ab', 3), search('ab', 'abc', 0));
 // Units above 0xff, in the text, the needle or one unit of it.
 out.push(search(repeat('\u0430', 40) + '\u0430\u0431', '\u0430\u0431', 0),

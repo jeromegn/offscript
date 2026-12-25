@@ -601,9 +601,8 @@ fn miss_function(name: i32, key: &W) -> WatFunction {
 
 /// Take the runtime cache's record for the name in the current epoch, kept
 /// only for a data property (null otherwise, so the reader's hit needs no
-/// accessor test). A record never turns into an accessor in place without
-/// an epoch change (`create_get_property` and siblings in
-/// vendor/jawsm/src/wasm.rs bump it; other conversions replace the record).
+/// accessor test). A conversion to an accessor must replace the record
+/// or invalidate the epoch before the next read.
 /// Uses the function's `$record` local.
 fn take_record(name: i32, key: &W) -> Vec<W> {
     vec![

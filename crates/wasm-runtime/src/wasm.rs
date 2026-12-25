@@ -10418,6 +10418,7 @@ pub fn generate_module() -> WatModule {
                 }
                 if has_get { if ref_test!(getter, Function) { get_fn = getter as Function; } else { get_fn = null; } }
                 if has_set { if ref_test!(setter, Function) { set_fn = setter as Function; } else { set_fn = null; } }
+                // Keep both bits for user accessors. See fs_regexp_prototype_intact.
                 flags = (flags & 254) | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
                 result_value = AccessorMethod { get: get_fn, set: set_fn };
             } else {
@@ -23745,12 +23746,11 @@ pub fn generate_module() -> WatModule {
         static mut fs_regexp_string_iterator_prototype: anyref = null;
         static mut fs_regexp_shape: Nullable<PropertyShape> = null;
         static mut fs_regexp_prototype_shape: Nullable<PropertyShape> = null;
-        // RegExp protector: the cells of %RegExp.prototype%'s exec, flags
-        // and flag getters (fs_regexp_protect), each at its index in the
-        // prototype's entries with its original value and getter. While they
-        // hold, Get(R, "flags") and RegExpExec of a plain RegExp (its only
-        // own property is lastIndex, its prototype the intrinsic) run no
-        // guest code, so the built-ins read the record's flag bits instead.
+        // Track %RegExp.prototype%'s exec and flag getters. A compact
+        // prototype needs just its shape and the original exec function.
+        // Only a dictionary needs the four arrays of pinned cell metadata.
+        // While these checks hold, Get(R, "flags") and RegExpExec for a
+        // plain RegExp run no guest code, so built-ins can use the record.
         static mut fs_regexp_protector: i32 = 0;
         static mut fs_regexp_pinned_cells: anyref = null;
         static mut fs_regexp_pinned_values: anyref = null;
@@ -24800,7 +24800,7 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(fast_shape, null) && (own_shape as PropertyShape) == (fast_shape as PropertyShape) {
                     if ref_test!(object.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
                         if (object.own_prototype as Object) == (fs_regexp_prototype as Object) {
-                            if fs_regexp_pinned_cell_intact(0) { return 1; }
+                            if fs_regexp_prototype_intact(1) { return 1; }
                         }
                     }
                 }
@@ -24808,7 +24808,7 @@ pub fn generate_module() -> WatModule {
             } else {
                 if own.size == 1 && ref_test!(object.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
                     if (object.own_prototype as Object) == (fs_regexp_prototype as Object) {
-                        if fs_regexp_pinned_cell_intact(0) { return 1; }
+                        if fs_regexp_prototype_intact(1) { return 1; }
                     }
                 }
                 if !ref_test!(propertymap_get(object, data!("exec")), null) { return 0; }
@@ -26316,7 +26316,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(record, null) {
                 // The limit's conversion may have run guest code: the fresh
                 // splitter's exec is the builtin only while the prototype's is.
-                if fs_regexp_prototype_intact() != 0 {
+                if fs_regexp_prototype_intact(10) != 0 {
                     let program: RegExpRecord = record as RegExpRecord;
                     if size == 0 {
                         if fs_regex_run(program, text, 0, 1) != 0 { return result; }
@@ -27002,9 +27002,6 @@ pub fn generate_module() -> WatModule {
             fs_regexp_protector = 0;
             fs_regexp_prototype_shape = null;
             let map: PropertyMap = prototype;
-            let values: AnyrefArray = [null; 10];
-            let getters: AnyrefArray = [null; 10];
-            let indices: I32Array = [0; 10];
             if !ref_test!(map.shape, null) {
                 let shape: PropertyShape = map.shape as PropertyShape;
                 let map_values: PropertyValuesArray = map.values;
@@ -27014,27 +27011,28 @@ pub fn generate_module() -> WatModule {
                     if slot < 0 { return; }
                     let flags: i32 = fs_shape_flags(shape, slot);
                     let val: anyref = map_values[slot];
-                    indices[k] = slot;
-                    values[k] = val;
                     if k == 0 {
+                        if slot != 1 { return; }
                         if (flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 || !ref_test!(val, Function) { return; }
                     } else {
-                        if (flags & PROPERTY_IS_GETTER) == 0 || !ref_test!(val, AccessorMethod) { return; }
+                        // Only built-in flag getters have just the getter bit here.
+                        if (flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != PROPERTY_IS_GETTER || !ref_test!(val, AccessorMethod) { return; }
                         let getter: Nullable<Function> = (val as AccessorMethod).get;
                         if ref_test!(getter, null) { return; }
-                        getters[k] = getter;
                     }
                     k += 1;
                 }
-                if indices[0] != 1 { return; }
                 fs_regexp_pinned_cells = null;
-                fs_regexp_pinned_values = values;
-                fs_regexp_pinned_getters = getters;
-                fs_regexp_pinned_indices = indices;
+                fs_regexp_pinned_values = null;
+                fs_regexp_pinned_getters = null;
+                fs_regexp_pinned_indices = null;
                 fs_regexp_prototype_shape = shape;
                 fs_regexp_protector = 1;
                 return;
             }
+            let values: AnyrefArray = [null; 10];
+            let getters: AnyrefArray = [null; 10];
+            let indices: I32Array = [0; 10];
             let entries: PropertyEntriesArray = map.entries;
             let cells: AnyrefArray = [null; 10];
             let k: i32 = 0;
@@ -27071,9 +27069,16 @@ pub fn generate_module() -> WatModule {
             fs_regexp_protector = 1;
         }
 
-        // Whether every pinned cell is still at its index in
-        // %RegExp.prototype% with its original value, flags and getter.
-        fn fs_regexp_prototype_intact() -> i32 {
+        // Check the original exec method (count = 1) or exec and all
+        // nine flag getters (count = 10) on %RegExp.prototype%.
+        // In a compact prototype the pinned shape alone proves the nine flag
+        // getters. It gives them the attributes of a getter without a setter,
+        // which only setup creates. Every accessor that a program defines or
+        // redefines has both bits (fs_apply_property_descriptor,
+        // fs_define_accessor), so no sequence of changes leads back to this
+        // shape with another getter. The writable exec data property can
+        // change under the same shape, so compare it on every call.
+        fn fs_regexp_prototype_intact(count: i32) -> i32 {
             if fs_regexp_protector == 0 { return 0; }
             let map: PropertyMap = (fs_regexp_prototype as Object);
             let pinned_shape: Nullable<PropertyShape> = fs_regexp_prototype_shape;
@@ -27081,24 +27086,10 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(map.shape, null) { return 0; }
                 if !((map.shape as PropertyShape) == (pinned_shape as PropertyShape)) { return 0; }
                 let map_values: PropertyValuesArray = map.values;
-                let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
-                let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
-                let indices: I32Array = fs_regexp_pinned_indices as I32Array;
-                let exec_val: anyref = map_values[indices[0]];
+                // fs_regexp_protect requires exec in slot 1.
+                let exec_val: anyref = map_values[1];
                 if !ref_test!(exec_val, Function) { return 0; }
-                if !((exec_val as Function) == (values[0] as Function)) { return 0; }
-                let k: i32 = 1;
-                while k < 10 {
-                    let value: anyref = map_values[indices[k]];
-                    if !ref_test!(value, AccessorMethod) { return 0; }
-                    let accessor: AccessorMethod = value as AccessorMethod;
-                    if !(accessor == (values[k] as AccessorMethod)) { return 0; }
-                    let getter: Nullable<Function> = accessor.get;
-                    if ref_test!(getter, null) { return 0; }
-                    if !((getter as Function) == (getters[k] as Function)) { return 0; }
-                    k += 1;
-                }
-                return 1;
+                return (exec_val as Function) == (fs_regexp_exec as Function);
             }
             if !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
@@ -27107,7 +27098,7 @@ pub fn generate_module() -> WatModule {
             let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
             let indices: I32Array = fs_regexp_pinned_indices as I32Array;
             let k: i32 = 0;
-            while k < 10 {
+            while k < count {
                 let index: i32 = indices[k];
                 if index >= map.size { return 0; }
                 let entry: Nullable<Property> = entries[index];
@@ -27133,59 +27124,6 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
-        // Whether pinned cell k (0: exec; 1-9: the flag getters) is still
-        // at its index in %RegExp.prototype% with its original value,
-        // flags and getter.
-        fn fs_regexp_pinned_cell_intact(k: i32) -> i32 {
-            if fs_regexp_protector == 0 { return 0; }
-            let map: PropertyMap = (fs_regexp_prototype as Object);
-            let pinned_shape: Nullable<PropertyShape> = fs_regexp_prototype_shape;
-            if !ref_test!(pinned_shape, null) {
-                if ref_test!(map.shape, null) { return 0; }
-                if !((map.shape as PropertyShape) == (pinned_shape as PropertyShape)) { return 0; }
-                let map_values: PropertyValuesArray = map.values;
-                let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
-                let indices: I32Array = fs_regexp_pinned_indices as I32Array;
-                let value: anyref = map_values[indices[k]];
-                if k == 0 {
-                    if !ref_test!(value, Function) { return 0; }
-                    return (value as Function) == (values[0] as Function);
-                }
-                if !ref_test!(value, AccessorMethod) { return 0; }
-                let accessor: AccessorMethod = value as AccessorMethod;
-                if !(accessor == (values[k] as AccessorMethod)) { return 0; }
-                let getter: Nullable<Function> = accessor.get;
-                if ref_test!(getter, null) { return 0; }
-                let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
-                return (getter as Function) == (getters[k] as Function);
-            }
-            if !ref_test!(map.shape, null) { return 0; }
-            let entries: PropertyEntriesArray = map.entries;
-            let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
-            let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
-            let indices: I32Array = fs_regexp_pinned_indices as I32Array;
-            let index: i32 = indices[k];
-            if index >= map.size { return 0; }
-            let entry: Nullable<Property> = entries[index];
-            if ref_test!(entry, null) { return 0; }
-            let cell: Property = cells[k] as Property;
-            if !((entry as Property) == cell) { return 0; }
-            let value: anyref = cell.value;
-            if k == 0 {
-                if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
-                if !ref_test!(value, Function) { return 0; }
-                return (value as Function) == (values[0] as Function);
-            }
-            if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
-            if !ref_test!(value, AccessorMethod) { return 0; }
-            let accessor: AccessorMethod = value as AccessorMethod;
-            if !(accessor == (values[k] as AccessorMethod)) { return 0; }
-            let getter: Nullable<Function> = accessor.get;
-            if ref_test!(getter, null) { return 0; }
-            let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
-            return (getter as Function) == (getters[k] as Function);
-        }
-
         // The record's flag bits when Get(value, "flags") and RegExpExec(value,
         // S) are unobservable: a RegExp whose only own property is lastIndex
         // and whose prototype is the intact %RegExp.prototype%; otherwise -1.
@@ -27205,7 +27143,7 @@ pub fn generate_module() -> WatModule {
             }
             if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return -1; }
             if !((object.own_prototype as Object) == (fs_regexp_prototype as Object)) { return -1; }
-            if fs_regexp_prototype_intact() == 0 { return -1; }
+            if fs_regexp_prototype_intact(10) == 0 { return -1; }
             return (record as RegExpRecord).bits;
         }
 
@@ -27623,6 +27561,9 @@ pub fn generate_module() -> WatModule {
         // text. A long range skips to the next `first` with the bulk search.
         // The 16 units from there are then read here, so a frequent first
         // unit does not restart the search at each of its occurrences.
+        // Check two starts per step. Their shared unit rules out both
+        // starts when it matches neither part of the needle. Only check
+        // the second start within the search range, including on slices.
         fn fs_text_scan_pair(text: anyref, first: i32, second: i32, start: i32, last: i32) -> i32 {
             if ref_test!(text, StaticString) {
                 let offset: i32 = (text as StaticString).offset;
@@ -27652,10 +27593,16 @@ pub fn generate_module() -> WatModule {
                     stop = at + 16;
                     if stop > end { stop = end; }
                     while at < stop {
-                        if bytes[at] == first {
-                            if bytes[at + 1] == second { return at - from; }
+                        let middle: i32 = bytes[at + 1];
+                        if middle == second {
+                            if bytes[at] == first { return at - from; }
                         }
-                        at += 1;
+                        if middle == first {
+                            if at + 1 < end {
+                                if bytes[at + 2] == second { return at + 1 - from; }
+                            }
+                        }
+                        at += 2;
                     }
                 }
                 return -1;
@@ -27669,10 +27616,16 @@ pub fn generate_module() -> WatModule {
                 stop = at + 16;
                 if stop > end { stop = end; }
                 while at < stop {
-                    if chars[at] == first {
-                        if chars[at + 1] == second { return at - from; }
+                    let middle: i32 = chars[at + 1];
+                    if middle == second {
+                        if chars[at] == first { return at - from; }
                     }
-                    at += 1;
+                    if middle == first {
+                        if at + 1 < end {
+                            if chars[at + 2] == second { return at + 1 - from; }
+                        }
+                    }
+                    at += 2;
                 }
             }
             return -1;
@@ -36101,6 +36054,7 @@ pub fn generate_module() -> WatModule {
             callable.home_object = target;
             if is_set { fs_literal_function_name(callable, key, 2); }
             else { fs_literal_function_name(callable, key, 1); }
+            // Keep both bits for user accessors. See fs_regexp_prototype_intact.
             let flags: i32 = PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
             if enumerable { flags = flags | PROPERTY_ENUMERABLE; }
             let previous: Nullable<Property> = null;
@@ -36128,129 +36082,6 @@ pub fn generate_module() -> WatModule {
             };
             if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
             else { set_property_str(target, key, property); }
-        }
-
-        // TODO: this is almost the same as create_get_property, refactor
-        fn create_get_property_str(value: anyref, target: anyref, name: String) -> Property {
-            let property: Nullable<Property> = get_own_property_str(target, name);
-
-            if ref_test!(property, null) {
-                let new_property: Property = create_property(AccessorMethod {
-                    get: value as Function,
-                    set: null
-                });
-                new_property.flags = new_property.flags | PROPERTY_IS_GETTER;
-                return new_property;
-            } else {
-                let existing_property: Property = property as Property;
-                if !ref_test!(existing_property.value, AccessorMethod) {
-                    existing_property.value = AccessorMethod { get: null, set: null };
-                    // A data record became an accessor in place: global
-                    // records (src/global_records.rs) hold data records only.
-                    fs_global_read_epoch += 1;
-                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
-                }
-                let accessor: AccessorMethod = existing_property.value as AccessorMethod;
-                accessor.get = value as Function;
-                // TODO: check if the existing property is a getter, otherwise we need to throw an
-                // error
-                existing_property.flags = existing_property.flags | PROPERTY_IS_GETTER;
-                return existing_property;
-            }
-
-            throw!(JSException, 54545454 as i31ref);
-        }
-
-        fn create_get_property(value: anyref, target: anyref, name: i32) -> Property {
-            let property: Nullable<Property> = get_own_property(target, name);
-
-            if ref_test!(property, null) {
-                let new_property: Property = create_property(AccessorMethod {
-                    get: value as Function,
-                    set: null
-                });
-                new_property.flags = new_property.flags | PROPERTY_IS_GETTER;
-                return new_property;
-            } else {
-                let existing_property: Property = property as Property;
-                if !ref_test!(existing_property.value, AccessorMethod) {
-                    existing_property.value = AccessorMethod { get: null, set: null };
-                    // A data record became an accessor in place: global
-                    // records (src/global_records.rs) hold data records only.
-                    fs_global_read_epoch += 1;
-                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
-                }
-                let accessor: AccessorMethod = existing_property.value as AccessorMethod;
-                accessor.get = value as Function;
-                // TODO: check if the existing property is a getter, otherwise we need to throw an
-                // error
-                existing_property.flags = existing_property.flags | PROPERTY_IS_GETTER;
-                return existing_property;
-            }
-
-            throw!(JSException, 54545454 as i31ref);
-        }
-
-        // TODO: this is almost the same as create_set_property, refactor
-        fn create_set_property_str(value: anyref, target: anyref, name: String) -> Property {
-            let property: Nullable<Property> = get_own_property_str(target, name);
-
-            if ref_test!(property, null) {
-                let new_property: Property = create_property(AccessorMethod {
-                    get: null,
-                    set: value as Function
-                });
-                new_property.flags = new_property.flags | PROPERTY_IS_SETTER;
-                return new_property;
-            } else {
-                let existing_property: Property = property as Property;
-                if !ref_test!(existing_property.value, AccessorMethod) {
-                    existing_property.value = AccessorMethod { get: null, set: null };
-                    // A data record became an accessor in place: global
-                    // records (src/global_records.rs) hold data records only.
-                    fs_global_read_epoch += 1;
-                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
-                }
-                let accessor: AccessorMethod = existing_property.value as AccessorMethod;
-                accessor.set = value as Function;
-                // TODO: check if the existing property is a getter, otherwise we need to throw an
-                // error
-                existing_property.flags = existing_property.flags | PROPERTY_IS_SETTER;
-                return existing_property;
-            }
-
-            throw!(JSException, 4545454 as i31ref);
-        }
-
-
-        fn create_set_property(value: anyref, target: anyref, name: i32) -> Property {
-            let property: Nullable<Property> = get_own_property(target, name);
-
-            if ref_test!(property, null) {
-                let new_property: Property = create_property(AccessorMethod {
-                    get: null,
-                    set: value as Function
-                });
-                new_property.flags = new_property.flags | PROPERTY_IS_SETTER;
-                return new_property;
-            } else {
-                let existing_property: Property = property as Property;
-                if !ref_test!(existing_property.value, AccessorMethod) {
-                    existing_property.value = AccessorMethod { get: null, set: null };
-                    // A data record became an accessor in place: global
-                    // records (src/global_records.rs) hold data records only.
-                    fs_global_read_epoch += 1;
-                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
-                }
-                let accessor: AccessorMethod = existing_property.value as AccessorMethod;
-                accessor.set = value as Function;
-                // TODO: check if the existing property is a getter, otherwise we need to throw an
-                // error
-                existing_property.flags = existing_property.flags | PROPERTY_IS_SETTER;
-                return existing_property;
-            }
-
-            throw!(JSException, 4545454 as i31ref);
         }
 
         fn create_property_function(scope: Scope, function: JSFunc, this: anyref) -> Property {
@@ -61750,6 +61581,7 @@ pub fn generate_module() -> WatModule {
                 }
                 if has_get { if ref_test!(getter, Function) { get_fn = getter as Function; } else { get_fn = null; } }
                 if has_set { if ref_test!(setter, Function) { set_fn = setter as Function; } else { set_fn = null; } }
+                // Keep both bits for user accessors. See fs_regexp_prototype_intact.
                 flags = (flags & 254) | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
                 result_value = AccessorMethod { get: get_fn, set: set_fn };
             } else {
