@@ -950,6 +950,24 @@ mod tests {
         var error;
         try { thrower(); } catch (e) { error = e; }
         check(error instanceof other.TypeError, 'the %ThrowTypeError% of the arguments object\'s realm');
+        // Suspend a plain array loop in another realm, then install return.
+        // Closing it must expose that realm's iterator, at the saved position.
+        var loop = other.eval('(function* (a) { for (const v of a) yield v; })');
+        var iter = loop(other.eval('["a", "b"]'));
+        check(iter.next().value === 'a', 'first yield');
+        var proto = other.eval('Object.getPrototypeOf([][Symbol.iterator]())');
+        var saved = [];
+        proto.return = function () {
+            saved.push(Object.getPrototypeOf(this) === proto, this.next().value);
+            return {};
+        };
+        try {
+            iter.return('done');
+            for (var item of new other.Array('c', 'd')) break;
+            check(saved.join() === 'true,b,true,d', 'iterator realm and cursor');
+        } finally {
+            delete proto.return;
+        }
         print('realms ok');
     "#;
 
@@ -1003,6 +1021,65 @@ mod tests {
           }
         });
         print('realms ok');
+    "#;
+
+    // Jobs of another realm's `finally`, drained by the main realm.
+    const FINALLY: &str = r#"
+        var other = $262.createRealm().global, failures = [];
+        function check(condition, message) { if (!condition) failures.push(message); }
+        async function turns(promise) {
+            var settled = false, count = 0;
+            function done() { settled = true; }
+            promise.then(done, done);
+            while (!settled && count < 40) { await undefined; count++; }
+            return count;
+        }
+        // The closure form of the specification, with the promise's own realm.
+        function reference(promise, onFinally) {
+            var P = promise.constructor;
+            return promise.then(function (value) {
+                return P.resolve(onFinally()).then(function () { return value; });
+            }, function (reason) {
+                return P.resolve(onFinally()).then(function () { throw reason; });
+            });
+        }
+        (async function () {
+            var inner = other.Promise.resolve('inner');
+            var callbacks = {
+                nothing: function () {},
+                sameRealm: function () { return inner; },
+                mainRealm: function () { return Promise.resolve('main'); },
+                thrown: function () { throw 'thrown'; }
+            };
+            for (var method of ['resolve', 'reject']) for (var name in callbacks) {
+                var native = await turns(other.Promise[method]('v').finally(callbacks[name]));
+                var closures = await turns(reference(other.Promise[method]('v'), callbacks[name]));
+                check(native === closures && native < 40, method + ' ' + name + ': ' + native + ' turns, not ' + closures);
+            }
+
+            // onFinally patches its realm's `then`: the last step must find it.
+            var third = $262.createRealm().global, thirdThen = third.Promise.prototype.then;
+            var receivers = [], kept;
+            var late = third.Promise.resolve('kept').finally(function () {
+                third.Promise.prototype.then = function (a, b) {
+                    receivers.push(Object.getPrototypeOf(this) === third.Promise.prototype);
+                    return thirdThen.call(this, a, b);
+                };
+            });
+            thirdThen.call(late, function (value) { kept = value; });
+            for (var i = 0; i < 20; i++) await undefined;
+            check(kept === 'kept', 'the outcome is ' + kept);
+            check(receivers.length > 0 && receivers.every(Boolean), 'patched then: ' + receivers);
+
+            // Turns the main realm's fast paths off for good, so it comes last.
+            var calls = 0, settled = false, mainThen = Promise.prototype.then;
+            Promise.prototype.then = function (a, b) { calls++; return mainThen.call(this, a, b); };
+            other.Promise.resolve(1).finally(function () {}).then(function () { settled = true; });
+            for (i = 0; i < 20; i++) await undefined;
+            Promise.prototype.then = mainThen;
+            check(settled && calls === 0, 'the main realm\'s then was called ' + calls + ' times');
+            print(failures.length ? failures.join('; ') : 'realms ok');
+        })().catch(function (error) { print('threw ' + error); });
     "#;
 
     fn request_for(source: &str) -> crate::conformance::Request {
@@ -1067,6 +1144,55 @@ mod tests {
         assert_passes(&units[0]);
         let whole = crate::conformance::compile_batch(&requests).unwrap();
         assert_passes(&crate::conformance::execute_batch(&whole.wasm, 1).unwrap()[0]);
+    }
+
+    #[test]
+    fn promise_finally_steps_of_other_realms() {
+        let requests = [request_for(FINALLY)];
+        let units = crate::conformance::execute_units(&requests)
+            .unwrap()
+            .expect("compiles as a unit");
+        assert_passes(&units[0]);
+        let whole = crate::conformance::compile_batch(&requests).unwrap();
+        assert_passes(&crate::conformance::execute_batch(&whole.wasm, 1).unwrap()[0]);
+    }
+
+    /// The first realm registers before any second realm (and so before its
+    /// own record) exists; the new realm then drains the queue.
+    #[test]
+    fn promise_finally_registered_before_the_second_realm() {
+        let mut f = PolicyFixture::new();
+        f.script(r#"
+            globalThis.finallyLog = [];
+            globalThis.finallyInner = Promise.resolve('inner');
+            function follow(label, promise) {
+                promise.then(function (v) { finallyLog.push(label + ' ok ' + v); },
+                             function (e) { finallyLog.push(label + ' bad ' + e); });
+            }
+            follow('fulfilled', Promise.resolve('value').finally(function () { return finallyInner; }));
+            follow('rejected', Promise.reject('reason').finally(function () { return finallyInner; }));
+            follow('thrown', Promise.resolve('value').finally(function () { throw 'error'; }));
+        "#);
+        let child = f.child();
+        f.script("if (finallyLog.length !== 0) throw new Error('the jobs ran too early');");
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script(r#"
+            globalThis.childCalls = 0;
+            globalThis.childThen = Promise.prototype.then;
+            Promise.prototype.then = function (a, b) { childCalls++; return childThen.call(this, a, b); };
+        "#);
+        f.call("func/fs_promise_drain", &[]);
+        // Also after the callback that throws.
+        let running = f.global();
+        assert!(wasmtime::Rooted::ref_eq(&f.store, running.unwrap_anyref().unwrap(), child.unwrap_anyref().unwrap()).unwrap(),
+            "the draining realm must be running again");
+        f.script("if (childCalls !== 0) throw new Error('the draining realm\\'s then was called ' + childCalls + ' times');");
+        f.call("func/fs_realm_restore", &[previous]);
+        f.script(r#"
+            var finallyResult = finallyLog.sort().join();
+            if (finallyResult !== 'fulfilled ok value,rejected bad reason,thrown bad error') throw new Error(finallyResult);
+        "#);
     }
 
     #[test]

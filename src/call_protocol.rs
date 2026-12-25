@@ -89,6 +89,8 @@ pub(crate) fn leaf_budget_cache_tag() -> &'static str {
     if leaf_budget_elision() { "" } else { "-no-leaf-budget" }
 }
 const STRICTNESS: &str = "$global_strict_mode";
+/// Creates a built-in inside its writable, configurable data property.
+const PROPERTY_FUNCTION: &str = "$create_property_function";
 
 /// The running function's [[HomeObject]] (one of `PROTOCOL_GLOBALS`).
 const HOME: &str = "$current_home_object";
@@ -237,8 +239,8 @@ struct CreationSite {
     list: tarnik_ast::InstructionsListWrapped,
     at: usize,
     code: i32,
+    /// None for a built-in (`builtin`).
     strict: Option<i32>,
-    builtin_after: usize,
 }
 
 /// An arrow's or a suspended body's capture of its creator's [[HomeObject]].
@@ -685,9 +687,9 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
     let list = body.borrow();
     for (at, w) in list.iter().enumerate() {
         if let Some((code, strict)) = creation(&list[at..]) {
-            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: Some(strict), builtin_after: 0 });
-        } else if let Some((code, after)) = builtin(&list[at..]) {
-            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: None, builtin_after: after });
+            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: Some(strict) });
+        } else if let Some(code) = builtin(&list[at..]) {
+            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: None });
         }
         match w {
             W::LocalGet(local) | W::LocalTee(local) => facts.reads_receiver |= receiver == Some(local.as_str()),
@@ -1426,8 +1428,9 @@ fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i3
                     *strict |= bits; count += 1;
                 }
             } else if builtins.get(&site.code) == Some(&true) {
-                let mark = if agnostic.contains(&site.code) { "$fs_agnostic_builtin" } else { "$fs_plain_builtin" };
-                list.insert(site.at + site.builtin_after + 1, W::call(mark));
+                let created = site.at + CREATED;
+                let mark = builtin_mark(&list[created], agnostic.contains(&site.code));
+                list.insert(created + 1, W::call(mark));
             }
         }
     }
@@ -4470,32 +4473,77 @@ fn creation(window: &[W]) -> Option<(i32, i32)> {
     }
 }
 
+/// Runtime functions that take a fresh function, make it a built-in (bit 0
+/// of `builtin`: no receiver conversion, as in `fs_call_explicit`) and never
+/// replace its strictness word, with the number of `i32` parameters that
+/// follow the function.
+const INSTALLERS: [(&str, usize); 10] = [
+    ("$fs_named_builtin", 2),
+    ("$fs_lazy_builtin", 2),
+    ("$fs_collection_internal", 0),
+    ("$fs_collection_method", 1),
+    ("$fs_collection_getter", 0),
+    ("$fs_atomics_method", 1),
+    ("$fs_codec_method", 1),
+    ("$fs_codec_getter", 0),
+    ("$fs_codec_prototype", 1),
+    ("$fs_web_exc_getter", 0),
+];
+
+/// A runtime table lookup from an index to a data offset or an arity:
+/// takes one `i32` and returns one.
+fn metadata_lookup(name: &str) -> bool {
+    // Only these (i32) -> i32 metadata lookups preserve the operand count.
+    // Other text helpers, such as fs_web_fetch_wire_text, decode actual data.
+    matches!(name,
+        "$fs_web_streams_metadata" | "$fs_codec_text" | "$fs_shared_text"
+        | "$fs_web_url_text" | "$fs_web_pat_text" | "$fs_web_exc_text"
+        | "$fs_web_b64_text" | "$fs_web_evt_text" | "$fs_web_global_text"
+        | "$fs_web_task_text" | "$fs_web_error_text" | "$fs_web_timer_text"
+        | "$fs_web_perf_text" | "$fs_web_nav_text" | "$fs_web_msg_text"
+        | "$fs_web_abort_text" | "$fs_web_hdr_text" | "$fs_web_blob_text"
+        | "$fs_web_form_text" | "$fs_web_crypto_text" | "$fs_web_wasm_text"
+        | "$fs_web_asm_text" | "$fs_web_fetch_text" | "$fs_web_compression_text"
+        | "$fs_web_streams_text" | "$fs_web_clone_text"
+    )
+}
+
 /// A built-in's creation by the runtime: `i32.const code`, `ref.null any`,
-/// `call $new_function`, then `fs_named_builtin` or `fs_lazy_builtin` with
-/// two constants, or Map's and Set's `fs_collection_method` (one constant;
-/// it calls `fs_lazy_builtin` and installs the method) or
-/// `fs_collection_getter` (none). Each sets bit 0 of `builtin`: no receiver
-/// conversion, as in `fs_call_explicit`, and returns the function. Returns
-/// the code and the position of that call.
-fn builtin(window: &[W]) -> Option<(i32, usize)> {
-    match window {
-        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(_), W::I32Const(_), W::Call(with), ..]
-            if new == "$new_function"
-                && matches!(with.as_str(), "$fs_named_builtin" | "$fs_lazy_builtin") =>
-        {
-            Some((*code, 5))
+/// then `create_property_function`, which also makes its property, or
+/// `new_function` and one of the `INSTALLERS`. Between those two may only be
+/// the installer's `i32` operands. Counting them shows that the function
+/// below them on the stack is the one just created. Returns the code; the
+/// creating call is at `CREATED`.
+fn builtin(window: &[W]) -> Option<i32> {
+    let [W::I32Const(code), W::RefNull(_), W::Call(create), rest @ ..] = window else { return None };
+    if create == PROPERTY_FUNCTION { return Some(*code); }
+    if create != "$new_function" { return None; }
+    let mut operands = 0;
+    for w in rest {
+        match w {
+            W::I32Const(_) | W::LocalGet(_) => operands += 1,
+            W::I32Add | W::I32Sub | W::I32Mul if operands >= 2 => operands -= 1,
+            W::Call(name) if operands >= 1 && metadata_lookup(name) => {}
+            W::Call(name) | W::ReturnCall(name) => {
+                return INSTALLERS.iter().any(|(installer, after)| name == installer && operands == *after).then_some(*code);
+            }
+            _ => return None,
         }
-        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(_), W::Call(with), ..]
-            if new == "$new_function" && with == "$fs_collection_method" =>
-        {
-            Some((*code, 4))
-        }
-        [W::I32Const(code), W::RefNull(_), W::Call(new), W::Call(with), ..]
-            if new == "$new_function" && with == "$fs_collection_getter" =>
-        {
-            Some((*code, 3))
-        }
-        _ => None,
+    }
+    None
+}
+
+/// Where `builtin`'s window has the call that creates the function. The mark
+/// goes right after it: no installer writes the bits it sets.
+const CREATED: usize = 2;
+
+/// The helper that marks what `created`, the creating call, returned.
+fn builtin_mark(created: &W, agnostic: bool) -> &'static str {
+    match (matches!(created, W::Call(name) if name == PROPERTY_FUNCTION), agnostic) {
+        (false, false) => "$fs_plain_builtin",
+        (false, true) => "$fs_agnostic_builtin",
+        (true, false) => "$fs_plain_property",
+        (true, true) => "$fs_agnostic_property",
     }
 }
 
@@ -4510,7 +4558,7 @@ fn collect(
         if let Some((code, strict)) = creation(&list[index..]) {
             sites.entry(code).or_default().insert(strict);
             *found = true;
-        } else if let Some((code, _)) = builtin(&list[index..]) {
+        } else if let Some(code) = builtin(&list[index..]) {
             builtins.entry(code).or_insert(false);
             *found = true;
         }
@@ -4523,8 +4571,7 @@ fn collect(
 #[cfg(test)]
 fn patch(list: &mut Vec<W>, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>) -> usize {
     let mut count = 0;
-    // Where a plain built-in's creation ends: the call that follows goes
-    // after it. Collected first, so the list is rebuilt once, not spliced.
+    // Where a plain built-in is created: its mark goes after that call. Collected first, so the list is rebuilt once, not spliced.
     let mut after = Vec::new();
     for index in 0..list.len() {
         if let Some((code, _)) = creation(&list[index..])
@@ -4533,10 +4580,10 @@ fn patch(list: &mut Vec<W>, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32,
         {
             *strict |= bits;
             count += 1;
-        } else if let Some((code, offset)) = builtin(&list[index..])
+        } else if let Some(code) = builtin(&list[index..])
             && builtins.get(&code) == Some(&true)
         {
-            after.push(index + offset);
+            after.push(index + CREATED);
         }
         children(&list[index], |block| count += patch(&mut block.borrow_mut(), marks, builtins));
     }
@@ -4545,10 +4592,11 @@ fn patch(list: &mut Vec<W>, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32,
         list.reserve(old.len() + after.len());
         let mut next = after.into_iter().peekable();
         for (index, w) in old.into_iter().enumerate() {
+            let mark = builtin_mark(&w, false);
             list.push(w);
             if next.peek() == Some(&index) {
                 next.next();
-                list.push(W::call("$fs_plain_builtin"));
+                list.push(W::call(mark));
             }
         }
     }
@@ -4895,7 +4943,9 @@ mod tests {
             function.add_param("$this",&tarnik_ast::WasmType::Anyref);
             function.set_body([site.clone(),vec![W::r#if(site,None),W::local_get("$this"),W::Drop,
                 W::Identifier("return_call $outside".into()),W::I32Const(4),W::ref_null_any(),W::call("$new_function"),
-                W::I32Const(0),W::I32Const(0),W::call("$fs_named_builtin")]].concat());
+                W::I32Const(0),W::I32Const(0),W::call("$fs_named_builtin"),
+                W::I32Const(5),W::ref_null_any(),W::call("$create_property_function"),
+                W::I32Const(6),W::ref_null_any(),W::call("$new_function"),W::call("$fs_collection_internal")]].concat());
             module.add_function(function); module
         }
         let mut expected=fixture(); let actual=fixture();
@@ -4914,6 +4964,69 @@ mod tests {
         let reference=expected.function_keys().into_iter().map(|key|patch(&mut expected.get_function_by_key_unchecked_mut(key).body.borrow_mut(),&marks,&builtins)).sum::<usize>();
         assert_eq!(patch_saved(&graph,&marks,&builtins,&BTreeSet::new()),reference);
         assert_eq!(actual.to_string(),expected.to_string());
+    }
+
+    #[test]
+    fn private_natives_are_marked_where_they_are_created() {
+        let mut module = WatModule::new();
+        let mut install = tarnik_ast::WatFunction::new("install");
+        install.set_body(vec![
+            W::I32Const(1), W::ref_null_any(), W::call("$create_property_function"), W::Drop,
+            W::I32Const(2), W::ref_null_any(), W::call("$create_property_function"), W::Drop,
+            W::I32Const(3), W::ref_null_any(), W::call("$new_function"), W::call("$fs_collection_internal"), W::Drop,
+            // A body that observes the protocol, and a receiver of its own.
+            W::I32Const(4), W::ref_null_any(), W::call("$create_property_function"), W::Drop,
+            W::I32Const(1), W::local_get("$receiver"), W::call("$create_property_function"), W::Drop,
+        ]);
+        module.add_function(install);
+        let graph = Graph::new(&module, &BTreeSet::new(), None, false);
+        let found: Vec<_> = graph.facts[0].sites.iter().map(|site| site.code).collect();
+        assert_eq!(found, [1, 2, 3, 4]);
+        let builtins = [(1, true), (2, true), (3, true), (4, false)].into_iter().collect();
+        patch_saved(&graph, &BTreeMap::new(), &builtins, &[2, 3].into_iter().collect());
+        let calls: Vec<String> = module.functions()[0].body.borrow().iter()
+            .filter_map(|w| match w { W::Call(name) => Some(name.to_string()), _ => None }).collect();
+        assert_eq!(calls, [
+            "$create_property_function", "$fs_plain_property",
+            "$create_property_function", "$fs_agnostic_property",
+            "$new_function", "$fs_agnostic_builtin", "$fs_collection_internal",
+            "$create_property_function", "$create_property_function",
+        ]);
+    }
+
+    #[test]
+    fn built_in_creations_are_recognized_through_their_operands() {
+        let found = |rest: Vec<W>| {
+            builtin(&[vec![W::I32Const(7), W::ref_null_any(), W::call("$new_function")], rest].concat())
+        };
+        let call = |name: &str| W::call(name);
+        for rest in [
+            vec![W::I32Const(1), W::I32Const(2), call("$fs_named_builtin")],
+            vec![W::I32Const(1), W::I32Const(2), W::return_call("$fs_named_builtin")],
+            // fs_named_builtin(f, fs_web_hdr_text(name), arity)
+            vec![W::local_get("$name"), call("$fs_web_hdr_text"), W::local_get("$arity"), call("$fs_named_builtin")],
+            // fs_named_builtin(f, fs_web_streams_text(index * 4 + 1), 0)
+            vec![W::local_get("$index"), W::I32Const(4), W::I32Mul, W::I32Const(1), W::I32Add,
+                call("$fs_web_streams_text"), W::I32Const(0), call("$fs_named_builtin")],
+            vec![W::I32Const(0), call("$fs_codec_method")],
+            vec![call("$fs_codec_getter")],
+        ] {
+            assert_eq!(found(rest.clone()), Some(7), "{rest:?}");
+        }
+        for rest in [
+            vec![],
+            // The installer's function lies below this one.
+            vec![W::I32Const(1), call("$fs_named_builtin")],
+            vec![W::local_get("$other"), W::I32Const(1), W::I32Const(2), call("$fs_named_builtin")],
+            // The new function may be used by something else first.
+            vec![W::local_set("$f"), W::I32Const(1), W::I32Const(2), call("$fs_named_builtin")],
+            vec![call("$fs_web_hdr_text"), W::I32Const(1), W::I32Const(2), call("$fs_named_builtin")],
+            vec![W::I32Const(1), call("$fs_web_fetch_wire_text"), W::I32Const(2), call("$fs_named_builtin")],
+            vec![call("$fs_create_array_data_property")],
+            vec![W::I32Const(1), call("$fs_function_with_strict")],
+        ] {
+            assert_eq!(found(rest.clone()), None, "{rest:?}");
+        }
     }
 
     /// Codes 10.. of the unit `functions` describes, resolved as `mark` does.

@@ -523,6 +523,17 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref, T::Anyref],
             "local.get $this local.get $a0 local.get $a1 call $fs_promise_then",
         ),
+        // Promise.prototype.finally's fast path: the child promise, or undefined.
+        (
+            "promise_finally",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_promise_finally",
+        ),
+        (
+            "promise_finally_slow",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_promise_finally_slow ref.null any",
+        ),
         (
             "promise_protect",
             vec![T::Anyref, T::Anyref, T::Anyref],

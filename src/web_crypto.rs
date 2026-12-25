@@ -276,6 +276,10 @@ fn primitives(m: &mut WatModule) {
             W::ref_func(format!("${name}")),
             W::ref_null_any(),
             W::call("$new_function"),
+            // A built-in, as the same natives are in `__es`. Their bodies
+            // count their own calls, so a copy the call protocol did not
+            // recognize would be counted twice (src/call_protocol.rs).
+            W::call("$fs_collection_internal"),
             W::call("$fs_create_array_data_property"),
         ]);
     }

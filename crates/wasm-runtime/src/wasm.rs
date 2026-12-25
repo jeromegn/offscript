@@ -732,6 +732,10 @@ pub fn generate_module() -> WatModule {
             target: mut anyref,
             next_index: mut f64,
             kind: i32,
+            // The iterator object's prototype. A compiled loop holds the bare
+            // record (fs_loop_iterator) and creates the object only if user
+            // code can see it, perhaps while another realm is running.
+            prototype: anyref,
         }
         // The cells fs_array_species_intact checks (fs_array_species_pin):
         // %Array.prototype%'s "constructor" entry and %Array%'s @@species.
@@ -970,6 +974,10 @@ pub fn generate_module() -> WatModule {
         //         the intrinsic `then` registers for a PromiseResolveThenableJob).
         // kind 5: an async generator's await; target is the generator.
         // kind 6: AsyncFromSyncIteratorContinuation's unwrap and close steps.
+        // kind 7: finally's two callbacks; on_fulfilled is onFinally and
+        //         on_rejected a function of the realm that registered them.
+        // kind 8: finally's value thunk, or its thrower when on_rejected is
+        //         set; on_fulfilled is the original outcome.
         struct PromiseReaction {
             kind: i32,
             on_fulfilled: anyref,
@@ -1255,6 +1263,9 @@ pub fn generate_module() -> WatModule {
         static mut fs_promise_species_index: i32 = 0;
         // The guest slow path of `then` through a species constructor.
         static mut fs_promise_then_slow: Nullable<Function> = null;
+        // The guest slow path of finally's last step, through a public `then`.
+        static mut fs_promise_finally_value: Nullable<Function> = null;
+        static mut fs_promise_finally_throw: Nullable<Function> = null;
         // An await continuation reads its outcome from these on entry.
         static mut fs_async_resume_ok: i32 = 0;
         static mut fs_async_resume_value: anyref = null;
@@ -11567,9 +11578,27 @@ pub fn generate_module() -> WatModule {
             return iterator;
         }
 
+        // GetIterator for compiled for-of loops and array patterns, which pass
+        // the result only to get_iterator_next_method, fs_iterator_step and
+        // fs_iterator_close. A plain Array yields its bare iterator record:
+        // no JavaScript code can reach the iterator unless closing it finds a
+        // `return` method, and fs_iterator_close creates the object then.
+        // The record is not a JavaScript value; do not let it escape.
+        fn fs_loop_iterator(target: anyref) -> anyref {
+            if ref_test!(target, Array) {
+                if fs_array_iterates_plainly(target as Array) {
+                    return ArrayIteratorRecord { target: target, next_index: 0.0, kind: 1, prototype: global_array_iterator_prototype };
+                }
+            }
+            return get_iterator(target);
+        }
+
         // GetIteratorFromMethod retrieves next once; callability is checked
         // only when the iteration step calls the cached value.
         fn get_iterator_next_method(iterator: anyref) -> anyref {
+            // fs_loop_iterator just verified that next is the intrinsic, and
+            // no code ran since.
+            if ref_test!(iterator, ArrayIteratorRecord) { return global_array_iterator_next; }
             // A custom @@iterator may replace next before returning a native
             // iterator. Check the live next cell even after GetIterator.
             if ref_test!(iterator, Object) {
@@ -11671,9 +11700,13 @@ pub fn generate_module() -> WatModule {
         // starts a new epoch and the next close verifies the chain again.
         fn fs_array_iterator_lacks_return(object: Object) -> i32 {
             if object.size != 0 || !ref_test!(object.value, ArrayIteratorRecord) { return 0; }
-            if fs_watch_epoch <= 0 || ref_test!(global_array_iterator_prototype, null) || !ref_test!(object.own_prototype, Object) { return 0; }
+            return fs_array_iterator_chain_lacks_return(object.own_prototype);
+        }
+
+        fn fs_array_iterator_chain_lacks_return(own_prototype: anyref) -> i32 {
+            if fs_watch_epoch <= 0 || ref_test!(global_array_iterator_prototype, null) || !ref_test!(own_prototype, Object) { return 0; }
             let prototype: Object = global_array_iterator_prototype as Object;
-            if !((object.own_prototype as Object) == prototype) { return 0; }
+            if !((own_prototype as Object) == prototype) { return 0; }
             if fs_array_return_epoch == fs_watch_epoch && !ref_test!(fs_array_return_checked, null) {
                 if (fs_array_return_checked as Object) == prototype { return 1; }
             }
@@ -11865,6 +11898,15 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_iterator_close_inner(iterator: anyref) {
+            if ref_test!(iterator, ArrayIteratorRecord) {
+                let record: ArrayIteratorRecord = iterator as ArrayIteratorRecord;
+                if fs_array_iterator_chain_lacks_return(record.prototype) { return; }
+                let object: Object = create_object();
+                object.own_prototype = record.prototype;
+                object.value = record;
+                fs_iterator_close_inner(object);
+                return;
+            }
             if ref_test!(iterator, Object) {
                 if fs_array_iterator_lacks_return(iterator as Object) { return; }
             }
@@ -16259,7 +16301,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(target, Array) { object = ToObject(target); }
             let iterator: Object = create_object();
             iterator.own_prototype = global_array_iterator_prototype;
-            iterator.value = ArrayIteratorRecord { target: object, next_index: 0.0, kind: kind };
+            iterator.value = ArrayIteratorRecord { target: object, next_index: 0.0, kind: kind, prototype: global_array_iterator_prototype };
             return iterator;
         }
         fn Array_values(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -18112,8 +18154,27 @@ pub fn generate_module() -> WatModule {
         // %ArrayIteratorPrototype%.next for an Array iterator: the next
         // value, or fs_iterator_done_marker once it is done.
         fn fs_array_iterator_step(array_iterator: ArrayIteratorRecord) -> anyref {
-            if ref_test!(array_iterator.target, null) { return fs_iterator_done_marker; }
             let array_target: anyref = array_iterator.target;
+            // A present element of an Array without own named or accessor
+            // properties, held as a cell. Everything else, including the end,
+            // takes the general path below.
+            if array_iterator.kind == 1 {
+                if ref_test!(array_target, Array) {
+                    let dense: Array = array_target as Array;
+                    if ref_test!(dense.properties, null) && ref_test!(dense.numbers, null) {
+                        let position: f64 = array_iterator.next_index;
+                        if position < (dense.length as f64) {
+                            let cells: AnyrefArray = dense.array;
+                            let element: anyref = cells[position as i32];
+                            if !is_empty(element) {
+                                array_iterator.next_index = position + 1.0;
+                                return element;
+                            }
+                        }
+                    }
+                }
+            }
+            if ref_test!(array_target, null) { return fs_iterator_done_marker; }
             let array_length: f64 = fs_array_iterator_length(array_target);
             let array_index: f64 = array_iterator.next_index;
             if array_index >= array_length {
@@ -20723,6 +20784,27 @@ pub fn generate_module() -> WatModule {
                 }
                 return;
             }
+            if kind == 7 {
+                let child: Object = reaction.target as Object;
+                let outcome: anyref = null;
+                let threw: i32 = 0;
+                try {
+                    outcome = fs_promise_finally_step(reaction.on_fulfilled, reaction.on_rejected, rejected, argument);
+                } catch(JSException, error: anyref) {
+                    outcome = error;
+                    threw = 1;
+                }
+                if threw { fs_promise_settle(child, 2, outcome); }
+                else { fs_promise_resolve(child, outcome); }
+                return;
+            }
+            if kind == 8 {
+                let next: Object = reaction.target as Object;
+                if rejected { fs_promise_settle(next, 2, argument); return; }
+                if ref_test!(reaction.on_rejected, null) { fs_promise_resolve(next, reaction.on_fulfilled); }
+                else { fs_promise_settle(next, 2, reaction.on_fulfilled); }
+                return;
+            }
             let handler: anyref = reaction.on_fulfilled;
             if rejected { handler = reaction.on_rejected; }
             if kind == 1 {
@@ -21094,6 +21176,79 @@ pub fn generate_module() -> WatModule {
                 return child;
             }
             return call_function(fs_promise_then_slow, null, create_arguments_3(promise, on_fulfilled, on_rejected), null);
+        }
+
+        // Promise.prototype.finally with a callable onFinally, or undefined
+        // when the constructor, species or `then` lookups could be observed.
+        // The two callbacks would reach only the intrinsic `then`, so the
+        // reaction records onFinally instead of creating them.
+        fn fs_promise_finally(receiver: anyref, on_finally: anyref) -> anyref {
+            if !fs_is_promise_object(receiver) { return null; }
+            let promise: Object = receiver as Object;
+            if !fs_promise_species_fast(promise) { return null; }
+            if !fs_promise_then_intact() { return null; }
+            let child: Object = fs_promise_new();
+            fs_promise_perform_then(promise, PromiseReaction {
+                kind: 7, on_fulfilled: on_finally, on_rejected: fs_promise_finally_value, target: child,
+                resolve: null, reject: null, owner: fs_job_owner_get()
+            });
+            return child;
+        }
+
+        // Then Finally and Catch Finally: call onFinally, then return
+        // PromiseResolve(%Promise%, result).then(thunk). Every job of the
+        // closure form is kept, in the same order. onFinally may have changed
+        // the intrinsics, so they are checked again after it returns.
+        // The closures belong to the realm that called finally, and any realm
+        // can drain the queue: realm_function names theirs, or is null once
+        // that realm runs. It is a function because the first realm has no
+        // record until a second one exists, perhaps after finally was called.
+        fn fs_promise_finally_step(on_finally: anyref, realm_function: anyref, rejected: i32, outcome: anyref) -> anyref {
+            if fs_realm_count != 0 {
+                if !ref_test!(realm_function, null) {
+                    return fs_promise_finally_in_realm(on_finally, realm_function, rejected, outcome);
+                }
+            }
+            let result: anyref = call_function(on_finally, null, create_arguments_0(), null);
+            let promise: Object = fs_promise_resolve_intrinsic(result);
+            let fast: i32 = 0;
+            if fs_promise_species_fast(promise) { fast = fs_promise_then_intact(); }
+            if !fast {
+                let slow: Nullable<Function> = fs_promise_finally_value;
+                if rejected { slow = fs_promise_finally_throw; }
+                return call_function(slow, null, create_arguments_2(promise, outcome), null);
+            }
+            let throws: anyref = null;
+            if rejected { throws = 1 as i31ref; }
+            let next: Object = fs_promise_new();
+            fs_promise_perform_then(promise, PromiseReaction {
+                kind: 8, on_fulfilled: outcome, on_rejected: throws, target: next,
+                resolve: null, reject: null, owner: fs_job_owner_get()
+            });
+            return next;
+        }
+
+        // As fs_call_in_function_realm does for the closure form, leave the
+        // draining realm running on every exit.
+        fn fs_promise_finally_in_realm(on_finally: anyref, realm_function: anyref, rejected: i32, outcome: anyref) -> anyref {
+            let previous: Nullable<Realm> = fs_realm_enter_probe(realm_function);
+            let result: anyref;
+            try {
+                result = fs_promise_finally_step(on_finally, null, rejected, outcome);
+            } catch(JSException, exception: anyref) {
+                fs_realm_restore(previous);
+                throw!(JSException, exception);
+            } catch(GeneratorReturn, return_value: anyref) {
+                fs_realm_restore(previous);
+                throw!(GeneratorReturn, return_value);
+            }
+            fs_realm_restore(previous);
+            return result;
+        }
+
+        fn fs_promise_finally_slow(value: anyref, throws: anyref) {
+            fs_promise_finally_value = value as Function;
+            fs_promise_finally_throw = throws as Function;
         }
 
         // Await in a compiled async function (async_lower.rs). resume is the
@@ -40062,6 +40217,8 @@ pub fn generate_module() -> WatModule {
         // is one of theirs, the value comes straight from the source: the
         // result object that next would have created is never observable.
         fn fs_iterator_step(iterator: anyref, next_method: anyref) -> anyref {
+            // A compiled loop's record (fs_loop_iterator): next is intrinsic.
+            if ref_test!(iterator, ArrayIteratorRecord) { return fs_array_iterator_step(iterator as ArrayIteratorRecord); }
             if ref_test!(iterator, Object) && ref_test!(next_method, Function) {
                 let state: anyref = (iterator as Object).value;
                 if ref_test!(state, ArrayIteratorRecord) && !ref_test!(global_array_iterator_next, null) {
@@ -48123,6 +48280,20 @@ pub fn generate_module() -> WatModule {
         fn fs_agnostic_builtin(callable: Function) -> Function {
             callable.strict = callable.strict | 96;
             return callable;
+        }
+
+        // The same marks for a function that create_property_function has
+        // already put in its property.
+        fn fs_plain_property(property: Property) -> Property {
+            let callable: Function = property.value as Function;
+            callable.strict = callable.strict | 32;
+            return property;
+        }
+
+        fn fs_agnostic_property(property: Property) -> Property {
+            let callable: Function = property.value as Function;
+            callable.strict = callable.strict | 96;
+            return property;
         }
 
         // The scalar call frontend's cold exit (src/call_arguments.rs).
@@ -57519,10 +57690,9 @@ pub fn generate_module() -> WatModule {
         fn fs_web_url_scope(kind: i32) -> Scope { let word: i31ref=kind as i31ref; let entries: EntriesArray=[word]; return Scope {parent:global_scope,entries:entries,size:0,index:null}; }
         fn fs_web_url_kind(scope: Scope) -> i32 { let entries: EntriesArray=scope.entries; return (entries[0] as i31ref) as i32; }
         fn fs_web_url_function(kind: i32, name: i32, arity: i32) -> Function {
-            let callable: anyref=null;
-            if kind==48 { callable=new_function(global_scope as Scope,fs_web_url_params_get,null); }
-            else { callable=new_function(fs_web_url_scope(kind),fs_web_url_call,null); }
-            return fs_named_builtin(callable as Function,fs_web_url_text(name),arity);
+            // Named where it is created, so that src/call_protocol.rs sees a built-in.
+            if kind==48 { return fs_named_builtin(new_function(global_scope as Scope,fs_web_url_params_get,null),fs_web_url_text(name),arity); }
+            return fs_named_builtin(new_function(fs_web_url_scope(kind),fs_web_url_call,null),fs_web_url_text(name),arity);
         }
         fn fs_web_url_new_prototype(meta: anyref, intrinsic: anyref, fallback: anyref) -> anyref {
             if !is_new_target(meta) { return fallback; }
@@ -58495,17 +58665,19 @@ pub fn generate_module() -> WatModule {
         fn fs_web_evt_function(body: i32, kind: i32, name: i32, arity: i32) -> Function {
             let scope: Scope = global_scope as Scope;
             if kind >= 0 { scope = fs_web_evt_scope(kind); }
+            // fs_collection_internal shows src/call_protocol.rs a built-in;
+            // fs_named_builtin below gives it its metadata.
             let selected: anyref = null;
-            if body == 0 { selected = new_function(scope, fs_web_evt_constructor, null); }
-            else if body == 2 { selected = new_function(scope, fs_web_evt_set, null); }
-            else if body == 3 { selected = new_function(scope, fs_web_evt_method, null); }
-            else if body == 4 { selected = new_function(scope, fs_web_evt_add, null); }
-            else if body == 5 { selected = new_function(scope, fs_web_evt_remove_listener, null); }
-            else if body == 6 { selected = new_function(scope, fs_web_evt_dispatch_method, null); }
-            else if body == 7 { selected = new_function(scope, fs_web_evt_hooks, null); }
-            else if body == 8 { selected = new_function(scope, fs_web_evt_global_get, null); }
-            else if body == 9 { selected = new_function(scope, fs_web_evt_global_set, null); }
-            else { selected = new_function(scope, fs_web_evt_get, null); }
+            if body == 0 { selected = fs_collection_internal(new_function(scope, fs_web_evt_constructor, null)); }
+            else if body == 2 { selected = fs_collection_internal(new_function(scope, fs_web_evt_set, null)); }
+            else if body == 3 { selected = fs_collection_internal(new_function(scope, fs_web_evt_method, null)); }
+            else if body == 4 { selected = fs_collection_internal(new_function(scope, fs_web_evt_add, null)); }
+            else if body == 5 { selected = fs_collection_internal(new_function(scope, fs_web_evt_remove_listener, null)); }
+            else if body == 6 { selected = fs_collection_internal(new_function(scope, fs_web_evt_dispatch_method, null)); }
+            else if body == 7 { selected = fs_collection_internal(new_function(scope, fs_web_evt_hooks, null)); }
+            else if body == 8 { selected = fs_collection_internal(new_function(scope, fs_web_evt_global_get, null)); }
+            else if body == 9 { selected = fs_collection_internal(new_function(scope, fs_web_evt_global_set, null)); }
+            else { selected = fs_collection_internal(new_function(scope, fs_web_evt_get, null)); }
             let callable: Function = selected as Function;
             fs_named_builtin(callable, fs_web_evt_text(name), arity);
             return callable;

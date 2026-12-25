@@ -123,7 +123,9 @@ impl WasmTranslator {
                 let done = self.current_function().add_local("$assign_done", WasmType::I32);
                 let mut code = value;
                 code.extend([W::local_set(&source), W::i32_const(1), W::local_set(&done)]);
-                let mut bindings = vec![W::local_get(&source), W::call("$get_iterator"), W::local_set(&iterator), W::ref_null_any(), W::local_set(&source),
+                let mut bindings = vec![W::local_get(&source),
+                    // An elision calls next with the iterator itself.
+                    W::call(if p.elements.iter().any(Option::is_none) { "$get_iterator" } else { "$fs_loop_iterator" }), W::local_set(&iterator), W::ref_null_any(), W::local_set(&source),
                     W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next), W::i32_const(0), W::local_set(&done)];
                 for element in &p.elements {
                     if element.is_none() { self.ensure_pattern_elision_step(); }

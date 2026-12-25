@@ -86,8 +86,21 @@ var Promise = (function () {
     __es.promise_resolver(fn);
     return fn;
   }
+  __es.promise_finally_slow(
+    function (promise, value) {
+      return promise.then(__fsFinallyZeroCallback(function () { return value; }));
+    },
+    function (promise, reason) {
+      return promise.then(__fsFinallyZeroCallback(function () { throw reason; }));
+    });
   var __fsFinally = function (onFinally) {
     'use strict';
+    // Native while no lookup below can be observed. Otherwise nothing has
+    // happened yet, and the general steps run.
+    if (typeof onFinally === 'function') {
+      var child = __es.promise_finally(this, onFinally);
+      if (child !== undefined) return child;
+    }
     if (this === null || (typeof this !== 'object' && typeof this !== 'function'))
       throw new TypeError('Promise.prototype.finally called on non-object');
     var C = __fsSpeciesConstructor(this);

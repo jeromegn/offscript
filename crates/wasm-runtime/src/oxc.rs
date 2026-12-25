@@ -3095,7 +3095,7 @@ impl WasmTranslator {
         evaluation.extend(head.iter().cloned());
         evaluation.extend(self.oxc_expression(&s.right));
         evaluation.extend([W::local_set(&value), W::local_get(&outer), W::local_set("$scope"),
-            W::local_get(&value), W::call(if s.r#await { "$fs_get_async_iterator" } else { "$get_iterator" }), W::local_set(&iterator),
+            W::local_get(&value), W::call(if s.r#await { "$fs_get_async_iterator" } else { "$fs_loop_iterator" }), W::local_set(&iterator),
             W::ref_null_any(), W::local_set(&value),
             W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next)]);
         let mut body = if s.r#await {
@@ -3877,7 +3877,8 @@ impl WasmTranslator {
                 code.extend([W::local_set(&source), W::i32_const(1), W::local_set(&done)]);
                 let mut bindings = vec![
                     W::local_get(&source),
-                    W::call("$get_iterator"),
+                    // An elision calls next with the iterator itself.
+                    W::call(if p.elements.iter().any(Option::is_none) { "$get_iterator" } else { "$fs_loop_iterator" }),
                     W::local_set(&iterator),
                     W::ref_null_any(),
                     W::local_set(&source),
