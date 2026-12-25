@@ -25345,14 +25345,110 @@ pub fn generate_module() -> WatModule {
             return fs_regexp_from_record(fs_regexp_record(source, flags));
         }
 
-        // Run the matcher from code unit `start`; only at `start` when sticky.
-        // A program evicted from the engine's bounded cache is recompiled
-        // from the record's retained source.
-        fn fs_regex_run(record: RegExpRecord, text: anyref, start: i32, sticky: i32) -> i32 {
+        // A matcher is a pure function of its compiled program (the engine
+        // never reuses an identifier), operation and input. Cache only offset
+        // vectors or failures, never a guest-visible array, replacement or
+        // lastIndex. Restrict this to start=0 and compact byte strings; a
+        // view on a large buffer must not pin the buffer across requests.
+        static mut fs_rx_recent_text: anyref = null;
+        static mut fs_rx_recent_id: anyref = null;
+        static mut fs_rx_recent_result: anyref = null;
+
+        // The low byte holds (mode << 1) | matched. Higher bits count
+        // consecutive misses at this slot, including collisions. A negative
+        // tag counts calls until the slot can be filled again. Return -1
+        // to try filling on a miss, -2 to skip both reading and writing.
+        fn fs_rx_recent(record: RegExpRecord, text: anyref, mode: i32, need_captures: i32) -> i32 {
+            let raw: anyref = fs_rx_recent_result;
+            if ref_test!(raw, null) { return -1; }
+            let id: i64 = record.handle;
+            let slot: i32 = (id as i32) & 63;
+            let base: i32 = slot * 9;
+            let entries: I32Array = raw as I32Array;
+            let tag: i32 = entries[base];
+            if tag < 0 {
+                entries[base] = tag + 1;
+                return -2;
+            }
+            if ((tag & 255) >> 1) != mode || id == 0 as i64 { return -1; }
+            if (fs_rx_recent_id as I64Array)[slot] != id { return -1; }
+            if !ref_test!(text, String) { return -1; }
+            let held: String = (fs_rx_recent_text as AnyrefArray)[slot] as String;
+            let input: String = text as String;
+            if input.length != held.length || !ref_test!(input.data, StringBytes) { return -1; }
+            if fs_string_equals(input, held) == 0 { return -1; }
+            if tag >= 256 { entries[base] = tag & 255; }
+            if (tag & 1) == 0 { return 0; }
+            if need_captures == 0 { return 1; }
+            // The engine's offset buffer grows but never shrinks. The
+            // original match reserved at least this many capture pairs.
+            let count: i32 = (record.groups + 1) * 2;
+            let dest: i32 = fs_regex_engine_captures();
+            let i: i32 = 0;
+            while i < count {
+                fs_regex_memory::<i32>[dest + i * 4] = entries[base + i + 1];
+                i += 1;
+            }
+            if mode >= 2 { fs_regex_batch_pointer = dest; }
+            else { fs_regex_captures_pointer = dest; }
+            return 1;
+        }
+
+        fn fs_rx_remember(record: RegExpRecord, text: anyref, mode: i32, found: i32) {
+            if found > 1 || found < 0 || record.groups > 3 || !ref_test!(text, String) { return; }
+            let input: String = text as String;
+            if input.length > 64 || !ref_test!(input.data, StringBytes) { return; }
+            let bytes: StringBytes = input.data as StringBytes;
+            if len!(bytes) > 128 { return; }
+            if ref_test!(fs_rx_recent_id, null) {
+                let subjects: AnyrefArray = [null; 64];
+                let ids: I64Array = [0 as i64; 64];
+                let entries: I32Array = [0; 576];
+                fs_rx_recent_text = subjects;
+                fs_rx_recent_id = ids;
+                fs_rx_recent_result = entries;
+            }
+            let slot: i32 = (record.handle as i32) & 63;
+            let id_array: I64Array = fs_rx_recent_id as I64Array;
+            let texts: AnyrefArray = fs_rx_recent_text as AnyrefArray;
+            let offsets: I32Array = fs_rx_recent_result as I32Array;
+            let base: i32 = slot * 9;
+            let streak: i32 = 0;
+            // Recompilation on an engine miss may have changed the slot.
+            if offsets[base] < 0 { return; }
+            if id_array[slot] != 0 as i64 {
+                streak = (offsets[base] >> 8) + 1;
+                if streak >= 4 {
+                    texts[slot] = null;
+                    id_array[slot] = 0 as i64;
+                    offsets[base] = -32;
+                    return;
+                }
+            }
+            id_array[slot] = record.handle;
+            texts[slot] = text;
+            offsets[base] = (streak << 8) | (mode << 1) | found;
+            if found != 0 {
+                let src: i32 = fs_regex_engine_captures();
+                let count: i32 = (record.groups + 1) * 2;
+                let i: i32 = 0;
+                while i < count {
+                    offsets[base + i + 1] = fs_regex_memory::<i32>[src + i * 4];
+                    i += 1;
+                }
+            }
+        }
+
+        // Run from the start of the string. Stateful RegExp operations
+        // handle lastIndex separately, including conversions and updates.
+        fn fs_regex_run(record: RegExpRecord, text: anyref, sticky: i32, need_captures: i32) -> i32 {
+            let hit: i32 = fs_rx_recent(record, text, sticky, need_captures);
+            if hit >= 0 { return hit; }
             let units: i32 = fs_regex_load_subject(text);
-            let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
-            if found < 0 { found = fs_regex_run_again(record, found, units, start, sticky); }
-            if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, 0, sticky);
+            if found < 0 { found = fs_regex_run_again(record, found, units, 0, sticky); }
+            if found > 0 && need_captures != 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            if hit == -1 { fs_rx_remember(record, text, sticky, found); }
             return found;
         }
 
@@ -25376,6 +25472,11 @@ pub fn generate_module() -> WatModule {
         // 4 split (fs_regex_exec_all). No guest code runs between them, so
         // finding them ahead of their use is unobservable.
         fn fs_regex_run_all(record: RegExpRecord, text: anyref, flags: i32, start: i32) -> i32 {
+            let hit: i32 = -2;
+            if start == 0 {
+                hit = fs_rx_recent(record, text, flags + 2, 1);
+                if hit >= 0 { return hit; }
+            }
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec_all(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, flags, FS_REGEX_BATCH);
             if found < 0 {
@@ -25387,6 +25488,7 @@ pub fn generate_module() -> WatModule {
                 if found == -2 { fs_regex_range_error(); }
             }
             if found > 0 { fs_regex_batch_pointer = fs_regex_engine_captures(); }
+            if hit == -1 { fs_rx_remember(record, text, flags + 2, found); }
             return found;
         }
 
@@ -25627,11 +25729,7 @@ pub fn generate_module() -> WatModule {
             }
             let bits: i32 = record.bits;
             if (bits & 130) == 0 {
-                let units: i32 = fs_regex_load_subject(text);
-                let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, 0, 0);
-                if found < 0 { found = fs_regex_run_again(record, found, units, 0, 0); }
-                if found <= 0 { return null; }
-                if need_captures != 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+                if fs_regex_run(record, text, 0, need_captures) <= 0 { return null; }
                 return record;
             }
             if numeric {
@@ -26256,7 +26354,7 @@ pub fn generate_module() -> WatModule {
                             }
                         }
                     }
-                    if fs_regex_run(record, text, 0, (bits & 128) != 0) == 0 { return new_number(-1 as f64); }
+                    if fs_regex_run(record, text, (bits & 128) != 0, 1) == 0 { return new_number(-1 as f64); }
                     return new_number(fs_regex_capture(0) as f64);
                 }
             }
@@ -26318,7 +26416,7 @@ pub fn generate_module() -> WatModule {
                 if fs_regexp_prototype_intact(10) != 0 {
                     let program: RegExpRecord = record as RegExpRecord;
                     if size == 0 {
-                        if fs_regex_run(program, text, 0, 1) != 0 { return result; }
+                        if fs_regex_run(program, text, 1, 0) != 0 { return result; }
                         fs_create_array_data_property(result, 0, text);
                         return result;
                     }
@@ -57562,7 +57660,7 @@ pub fn generate_module() -> WatModule {
                 record=fs_regexp_record(source,fs_web_pat_string(28));
                 if first { fs_web_pat_ident_start=record; } else { fs_web_pat_ident_continue=record; }
             }
-            return fs_regex_run(record as RegExpRecord,s,0,1)>0;
+            return fs_regex_run(record as RegExpRecord,s,1,0)>0;
         }
         // Tokens are flat triples: kind, value, original UTF-16 index.
         // 0 end, 1 char, 2 escaped, 3 name, 4 regexp, 5 open, 6 close,
@@ -57768,7 +57866,7 @@ pub fn generate_module() -> WatModule {
                     // Keep this private record free of unused named-group maps.
                     let bits: i32=96; if ignore { bits=bits|4; }
                     let handle: i64=fs_regex_compile_pattern(source,bits);
-                    regex=RegExpRecord {source:source,flags:options,bits:bits,handle:handle,groups:0,names:null};
+                    regex=RegExpRecord {source:source,flags:options,bits:bits,handle:handle,groups:fs_regex_engine_group_count(handle),names:null};
                 } catch(JSException,error: anyref) { fs_web_pat_fail(); }
             }
             let mode_word: i31ref=mode as i31ref; let result: AnyrefArray=[pattern,regex,names,mode_word,literal,new_boolean(explicit)]; return result;
@@ -57777,7 +57875,7 @@ pub fn generate_module() -> WatModule {
             let record: AnyrefArray=component as AnyrefArray; let mode: i32=fs_web_pat_word(record[3]); if mode==1 { return 1; }
             if mode==0 { let a: String=record[4] as String; let b: String=value as String; if !ignore { return fs_string_equals(a,b); }
                 if a.length!=b.length { return 0; } let i: i32=0; while i<a.length { let x: i32=fs_string_code(a,i); let y: i32=fs_string_code(b,i); if x>=65&&x<=90 { x+=32; } if y>=65&&y<=90 { y+=32; } if x!=y { return 0; } i+=1; } return 1;
-            } return fs_regex_run(record[1] as RegExpRecord,value,0,0)>0;
+            } return fs_regex_run(record[1] as RegExpRecord,value,0,1)>0;
         }
         fn fs_web_pat_special(component: anyref) -> i32 {
             let i: i32=60; while i<=65 { if fs_web_pat_match_component(component,fs_web_url_string(i),0) { return 1; } i+=1; } return 0;

@@ -57,6 +57,9 @@ const AGENT_GLOBALS: &[&str] = &[
     // stores structural shapes and numeric prototype identities, not realms.
     "$fs_field_caches",
     // These describe the agent's regexp buffers and host time-zone service.
+    "$fs_rx_recent_text",
+    "$fs_rx_recent_id",
+    "$fs_rx_recent_result",
     "$fs_regex_held_refs",
     "$fs_regex_held_ints",
     "$fs_date_period_starts",

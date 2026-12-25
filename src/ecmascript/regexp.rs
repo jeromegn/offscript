@@ -56,6 +56,48 @@ pub(crate) fn install(module: &mut WatModule) {
          i64.const 1 local.get $c i64.extend_i32_u i64.shl i64.or
          array.set $I64Array",
     );
+    // The ASCII unit of the \xHH or \uHHHH whose letter is at `pos`, or -1
+    // when it is malformed (an identity escape), braced, or 0x80 and above.
+    raw(
+        module,
+        "fs_rx_hex",
+        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32)],
+        Some(T::I32),
+        &[("$stop", T::I32), ("$c", T::I32), ("$v", T::I32)],
+        &format!(
+            "local.get $src local.get $pos call $fs_rx_escape_end local.tee $stop
+             local.get $end i32.gt_s if i32.const -1 return end
+             loop $digits
+               local.get $pos i32.const 1 i32.add local.tee $pos local.get $stop i32.lt_s if
+                 local.get $src local.get $pos {CODE} local.tee $c
+                 i32.const 48 i32.sub i32.const 10 i32.lt_u if
+                   local.get $c i32.const 48 i32.sub local.set $c
+                 else
+                   local.get $c i32.const 32 i32.or i32.const 97 i32.sub local.tee $c
+                   i32.const 6 i32.ge_u if i32.const -1 return end
+                   local.get $c i32.const 10 i32.add local.set $c
+                 end
+                 local.get $v i32.const 4 i32.shl local.get $c i32.or local.set $v
+                 br $digits
+               end
+             end
+             local.get $v i32.const 128 i32.lt_u if (result i32) local.get $v else i32.const -1 end"
+        ),
+    );
+    // The position after the escape whose letter is at `pos`.
+    raw(
+        module,
+        "fs_rx_escape_end",
+        &[("$src", T::Anyref), ("$pos", T::I32)],
+        Some(T::I32),
+        &[("$c", T::I32)],
+        &format!(
+            "local.get $src local.get $pos {CODE} local.set $c
+             local.get $pos i32.const 1 i32.add
+             local.get $c i32.const 120 i32.eq i32.const 1 i32.shl i32.add
+             local.get $c i32.const 117 i32.eq i32.const 2 i32.shl i32.add"
+        ),
+    );
     // The unit an escape at `pos` (after the backslash) denotes, or -2, -3
     // and -4 for \d, \w and \s, or -1 for one this module does not take.
     raw(
@@ -85,6 +127,10 @@ pub(crate) fn install(module: &mut WatModule) {
                  i32.const 48 i32.sub i32.const 10 i32.lt_u if i32.const -1 return end
                end
                i32.const 0 return
+             end
+             local.get $e i32.const 120 i32.eq local.get $e i32.const 117 i32.eq i32.or if
+               local.get $in_class i32.const 1 i32.gt_u if i32.const -1 return end
+               local.get $src local.get $pos local.get $end call $fs_rx_hex return
              end
              local.get $e i32.const 128 i32.ge_u if i32.const -1 return end
              local.get $e i32.const 33 i32.lt_u if i32.const -1 return end
@@ -119,12 +165,14 @@ pub(crate) fn install(module: &mut WatModule) {
            array.set $I64Array
          end",
     );
-    // A positive class at `pos` ('['): its members join out[k], out[k + 1]
-    // (and \s sets out[k + 2]). The position after it, or -1.
+    // A positive class contributes to out[0..2] (\s also sets out[2]).
+    // The class mode includes the ignoreCase bit. Leave hex escapes in
+    // such classes to the engine, which also handles exec and split and
+    // can fold non-ASCII input differently from the bitmap matcher.
     raw(
         module,
         "fs_rx_class",
-        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$out", out.clone()), ("$k", T::I32)],
+        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$out", out.clone()), ("$class_mode", T::I32)],
         Some(T::I32),
         &[("$i", T::I32), ("$ch", T::I32), ("$prev", T::I32), ("$nx", T::I32), ("$e", T::I32)],
         &format!(
@@ -139,20 +187,20 @@ pub(crate) fn install(module: &mut WatModule) {
                i32.const 93 i32.eq if local.get $i i32.const 1 i32.add return end
                local.get $ch i32.const 128 i32.ge_u if i32.const -1 return end
                local.get $ch i32.const 92 i32.eq if
-                 local.get $src local.get $i i32.const 1 i32.add local.get $end i32.const 1 call $fs_rx_escape local.tee $e
+                 local.get $src local.get $i i32.const 1 i32.add local.get $end local.get $class_mode call $fs_rx_escape local.tee $e
                  i32.const -1 i32.eq if i32.const -1 return end
-                 local.get $i i32.const 2 i32.add local.set $i
+                 local.get $src local.get $i i32.const 1 i32.add call $fs_rx_escape_end local.set $i
                  local.get $e i32.const 0 i32.lt_s if
                    local.get $i i32.const 1 i32.add local.get $end i32.lt_s if
                      local.get $src local.get $i {CODE} i32.const 45 i32.eq if
                        local.get $src local.get $i i32.const 1 i32.add {CODE} i32.const 93 i32.ne if i32.const -1 return end
                      end
                    end
-                   local.get $out local.get $k local.get $e call $fs_rx_escape_set
+                   local.get $out i32.const 0 local.get $e call $fs_rx_escape_set
                    i32.const -1 local.set $prev
                    br $members
                  end
-                 local.get $out local.get $k local.get $e call $fs_rx_set
+                 local.get $out i32.const 0 local.get $e call $fs_rx_set
                  local.get $e local.set $prev
                  br $members
                end
@@ -162,16 +210,16 @@ pub(crate) fn install(module: &mut WatModule) {
                    local.get $src local.get $i {CODE} local.tee $nx
                    i32.const 93 i32.ne if
                      local.get $nx i32.const 92 i32.eq if
-                       local.get $src local.get $i i32.const 1 i32.add local.get $end i32.const 1 call $fs_rx_escape local.tee $nx
+                       local.get $src local.get $i i32.const 1 i32.add local.get $end local.get $class_mode call $fs_rx_escape local.tee $nx
                        i32.const 0 i32.lt_s if i32.const -1 return end
-                       local.get $i i32.const 2 i32.add local.set $i
+                       local.get $src local.get $i i32.const 1 i32.add call $fs_rx_escape_end local.set $i
                      else
                        local.get $nx i32.const 128 i32.ge_u if i32.const -1 return end
                        local.get $i i32.const 1 i32.add local.set $i
                      end
                      local.get $nx local.get $prev i32.lt_s if i32.const -1 return end
                      loop $range
-                       local.get $out local.get $k local.get $prev call $fs_rx_set
+                       local.get $out i32.const 0 local.get $prev call $fs_rx_set
                        local.get $prev i32.const 1 i32.add local.tee $prev
                        local.get $nx i32.le_s br_if $range
                      end
@@ -180,7 +228,7 @@ pub(crate) fn install(module: &mut WatModule) {
                    end
                  end
                end
-               local.get $out local.get $k local.get $ch call $fs_rx_set
+               local.get $out i32.const 0 local.get $ch call $fs_rx_set
                local.get $ch local.set $prev
                br $members
              end
@@ -199,13 +247,13 @@ pub(crate) fn install(module: &mut WatModule) {
             "local.get $pos local.get $end i32.ge_s if i32.const -1 return end
              local.get $src local.get $pos {CODE} local.tee $c
              i32.const 91 i32.eq if
-               local.get $src local.get $pos local.get $end local.get $out i32.const 0 call $fs_rx_class return
+               local.get $src local.get $pos local.get $end local.get $out i32.const 1 call $fs_rx_class return
              end
              local.get $c i32.const 92 i32.eq if
                local.get $src local.get $pos i32.const 1 i32.add local.get $end i32.const 0 call $fs_rx_escape local.tee $e
                i32.const -1 i32.eq if i32.const -1 return end
                local.get $out i32.const 0 local.get $e call $fs_rx_escape_set
-               local.get $pos i32.const 2 i32.add return
+               local.get $src local.get $pos i32.const 1 i32.add call $fs_rx_escape_end return
              end
              local.get $c i32.const 128 i32.ge_u if i32.const -1 return end
              local.get $c i32.const 36 i32.eq
@@ -471,7 +519,8 @@ pub(crate) fn install(module: &mut WatModule) {
                i32.const 3 array.new_default $I64Array local.set $out
                local.get $c i32.const 91 i32.eq if
                  local.get $src i32.const 1 {CODE} i32.const 94 i32.eq local.set $k
-                 local.get $src local.get $k local.get $len local.get $out ref.as_non_null i32.const 0 call $fs_rx_class
+                 local.get $src local.get $k local.get $len local.get $out ref.as_non_null
+                 local.get $bits i32.const 4 i32.and i32.const 1 i32.or call $fs_rx_class
                  local.get $len i32.ne if ref.null any return end
                else
                  local.get $src i32.const 0 local.get $len local.get $out ref.as_non_null call $fs_rx_atom
