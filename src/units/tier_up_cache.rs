@@ -8,6 +8,8 @@
 //! environment switches, the program's native digest (every script's text and
 //! every descriptor, including capture-slot layouts), the namespace base, the
 //! batch's sorted function ids and its tier. Linked module workers also
+//! name later-linked captures without their address, which their code never
+//! embeds (`Program::digest_against_names`),
 //! require identical call feedback and published scalar-entry proofs, and
 //! use only exact probes (never a script replay index). Tier-up units are position
 //! independent: their data and code-table indices are relocated at linking,
@@ -56,6 +58,11 @@ pub(crate) struct Identity {
     module_feedback: Option<[u8; 32]>,
 }
 
+/// The first offset after every name in a snapshot (names are ordered by offset).
+pub(crate) fn names_end(names: &[(u32, Vec<u8>)]) -> u32 {
+    names.last().map_or(0, |(at, _)| at.saturating_add(1))
+}
+
 /// A batch the index lists: its function ids (sorted), program batches, and
 /// specialization-affecting parameter-feedback digest.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -95,12 +102,15 @@ impl Entry {
 }
 
 impl Identity {
+    /// `names_end`: for a linked module, where the snapshot of canonical
+    /// names its units compile against ends.
     pub(crate) fn new(
         engine: &wasmtime::Engine,
         variant: Variant,
         options: crate::JavascriptOptions,
         program: &crate::lazy::Program,
         id_base: u32,
+        names_end: Option<u32>,
     ) -> Option<Self> {
         if !enabled() { return None; }
         // Library tests use a cache only when they ask for one: a thread's
@@ -109,12 +119,12 @@ impl Identity {
         {
             let (directory, build) = TEST_STORE.with(|test| test.borrow().clone())
                 .or_else(|| std::env::var_os("OFFSCRIPT_TIER_CACHE_TEST_DIR").map(|directory| (directory.into(), "test".into())))?;
-            Self::with_files(FileStore::for_test(&directory).ok()?, &build, engine, variant, options, program, id_base)
+            Self::with_files(FileStore::for_test(&directory).ok()?, &build, engine, variant, options, program, id_base, names_end)
         }
         #[cfg(not(test))]
         {
             let (_, current) = super::unit_tokens()?;
-            Self::with_files(FileStore::open()?, &current, engine, variant, options, program, id_base)
+            Self::with_files(FileStore::open()?, &current, engine, variant, options, program, id_base, names_end)
         }
     }
 
@@ -126,8 +136,9 @@ impl Identity {
         options: crate::JavascriptOptions,
         program: &crate::lazy::Program,
         id_base: u32,
+        names_end: Option<u32>,
     ) -> Option<Self> {
-        Self::identity(Some(files), None, build, engine, variant, options, program, Some(id_base), None)
+        Self::identity(Some(files), None, build, engine, variant, options, program, Some((id_base, names_end)), None)
     }
 
     pub(crate) fn for_visit(history: TierUpHistory, disk: bool, engine: &wasmtime::Engine, variant: Variant,
@@ -142,13 +153,13 @@ impl Identity {
     }
 
     fn identity(files: Option<FileStore>, history: Option<TierUpHistory>, build: &str, engine: &wasmtime::Engine,
-        variant: Variant, options: crate::JavascriptOptions, program: &crate::lazy::Program, id_base: Option<u32>, dynamic: Option<[u8; 32]>) -> Option<Self> {
+        variant: Variant, options: crate::JavascriptOptions, program: &crate::lazy::Program, fixed: Option<(u32, Option<u32>)>, dynamic: Option<[u8; 32]>) -> Option<Self> {
         let mut digest = Sha256::new();
         digest.update(b"offscript tier-up batch v1\0");
         digest.update(build.as_bytes());
-        if let Some(base) = id_base {
+        if let Some((base, names_end)) = fixed {
             digest.update(b"fixed");
-            digest.update(program.native_digest());
+            digest.update(names_end.map_or_else(|| program.native_digest(), |end| program.digest_against_names(end)));
             digest.update(base.to_le_bytes());
         } else {
             digest.update(b"visit");

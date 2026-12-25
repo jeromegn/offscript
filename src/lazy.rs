@@ -456,7 +456,13 @@ pub(crate) enum Tables {
     // Linking changes free-name addresses, never function or batch metadata.
     // Keep one owner of immutable descriptors; do not allocate a Vec per batch
     // again for every realm. Rebinding flattens this reference to the root.
-    Bound { original: Arc<Program>, free: Vec<(i32, Placed)>, id_base: u32 },
+    // `against_names`: `digest_against_names` for the first snapshot asked for.
+    Bound {
+        original: Arc<Program>,
+        free: Box<[(i32, Placed)]>,
+        id_base: u32,
+        against_names: OnceLock<(u32, [u8; 32])>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -601,7 +607,8 @@ impl Program {
             text: script.text.clone(), identity: script.identity,
             undefined_constant: script.undefined_constant, nested: script.nested, module: script.module,
         }).collect();
-        Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Bound { original, free, id_base },
+        let tables = Tables::Bound { original, free: free.into_boxed_slice(), id_base, against_names: OnceLock::new() };
+        Ok(Arc::new(Self { key: self.key, scripts, tables,
             contexts: self.contexts.clone(), coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest: OnceLock::new(), source_lifetime: Default::default() }))
     }
     pub(crate) fn full_tier(&self) -> bool {
@@ -678,7 +685,7 @@ impl Program {
     pub(crate) fn native_digest(&self) -> [u8; 32] {
         *self.native_digest.get_or_init(|| {
             use sha2::Digest;
-            if let Tables::Bound { original, free, id_base } = &self.tables {
+            if let Tables::Bound { original, free, id_base, .. } = &self.tables {
                 // A cold linked script never needs a native cache identity.
                 // Compute it only when a batch is promoted or published.
                 let mut digest = sha2::Sha256::new();
@@ -702,6 +709,35 @@ impl Program {
             digest.finalize().into()
         })
     }
+    /// `native_digest` for units compiled against a snapshot of the store's
+    /// canonical names, whose offsets all precede `names_end`. A free name
+    /// linked later has no spelling in the snapshot: a unit using it carries
+    /// its own copy, which linking binds, and never embeds this address. The
+    /// address depends on how much earlier tier-up units had placed, so
+    /// hashing it would give an unchanged module a new identity each launch.
+    /// The root's digest already fixes the name's text.
+    pub(crate) fn digest_against_names(&self, names_end: u32) -> [u8; 32] {
+        use sha2::Digest;
+        let Tables::Bound { original, free, id_base, against_names } = &self.tables else { return self.native_digest() };
+        // A bound program belongs to one store, whose snapshot does not
+        // change once taken: hash a large module once, not once per request.
+        let compute = || {
+            let mut digest = sha2::Sha256::new();
+            digest.update(b"linked lazy namespace names v1\0");
+            digest.update(original.native_digest());
+            digest.update(id_base.to_le_bytes());
+            for &(key, _) in free {
+                // Tag every entry: no address can stand for a later name.
+                let later = u32::try_from(key).is_ok_and(|key| key >= names_end);
+                let mut entry = [u8::from(later), 0, 0, 0, 0];
+                if !later { entry[1..].copy_from_slice(&key.to_le_bytes()); }
+                digest.update(entry);
+            }
+            digest.finalize().into()
+        };
+        let &(end, digest) = against_names.get_or_init(|| (names_end, compute()));
+        if end == names_end { digest } else { compute() }
+    }
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
@@ -717,7 +753,7 @@ impl Program {
                 // Conservatively charge the root as well, even when another
                 // linked realm shares it. This keeps registry retention bounded.
                 Tables::Bound { original, free, .. } => original.retained_bytes()
-                    + free.capacity() * std::mem::size_of::<(i32, Placed)>(),
+                    + std::mem::size_of_val(&**free),
             }
     }
     /// Promote all bodies in successfully loaded batches, including neighbors
@@ -2324,6 +2360,12 @@ mod tests {
             assert_eq!(bound.native_digest(), expected, "first promotion preserves the native cache identity");
             assert_ne!(bound.native_digest(), original.bind(18, |key| Ok(key + 8192)).unwrap().native_digest());
             assert_ne!(bound.native_digest(), original.bind(17, |key| Ok(key + 4096)).unwrap().native_digest());
+            // Only names linked after a snapshot may move between launches.
+            let moved = original.bind(17, |key| Ok(key + 4096)).unwrap();
+            assert_eq!(bound.digest_against_names(0), moved.digest_against_names(0));
+            assert_ne!(bound.digest_against_names(u32::MAX), moved.digest_against_names(u32::MAX));
+            assert_ne!(bound.digest_against_names(0), bound.digest_against_names(u32::MAX), "membership counts");
+            assert_ne!(bound.digest_against_names(0), original.bind(18, |key| Ok(key + 8192)).unwrap().digest_against_names(0));
         }
     }
 

@@ -375,7 +375,7 @@ impl Workers {
     /// namespaces, and abandoned lookups pin neither the program nor a Store.
     pub(super) fn prefetch_groups(
         &self, variant: crate::units::Variant, options: crate::JavascriptOptions,
-        program: &Arc<crate::lazy::Program>, base: u32,
+        program: &Arc<crate::lazy::Program>, base: u32, names_end: u32,
     ) -> Option<super::ModuleGroups> {
         let pool = self.pool.as_ref()?;
         let lease = pool.compiler.running()?;
@@ -386,7 +386,7 @@ impl Workers {
         pool.compiler.spawn(&lease, move || {
             let (Some(slot), Some(program)) = (slot.upgrade(), program.upgrade()) else { return };
             slot.get_or_init(|| {
-                crate::units::tier_up_cache::Identity::new(&engine, variant, options, &program, base)
+                crate::units::tier_up_cache::Identity::new(&engine, variant, options, &program, base, Some(names_end))
                     .map(|cache| cache.demand_groups(program.batches()))
                     .unwrap_or_default()
             });

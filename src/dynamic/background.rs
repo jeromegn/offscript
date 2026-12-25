@@ -208,7 +208,10 @@ pub(super) struct Queue {
     /// Demand units dispatched per linked Node module (`unit_wait_shift`).
     units: std::collections::HashMap<u32, u8>,
     /// The canonical names linked before the first tier-up installation, and
-    /// the names generation then. Later requests compile against these alone:
+    /// the names generation then. A Node listener takes them at its first
+    /// dispatch, which the guest's own execution places: how many modules
+    /// load before the installation depends on whether the code was stored,
+    /// and changes both this set and the later names' addresses. Later requests compile against these alone:
     /// names that earlier tier-up units registered get offsets that depend on
     /// installation order, so code embedding them could not be reused by a
     /// later run (`tier_up_cache`). A unit naming them carries its own copy,
@@ -375,10 +378,11 @@ impl TierUpRequest {
     /// read the rejected code nor join another worker loading it.
     fn prepare_worker_cache(&mut self, engine: &wasmtime::Engine) -> Option<String> {
         if !self.worker_cache || self.cache.is_some() { return None; }
+        let module = self.is_module();
         let mut cache = crate::units::tier_up_cache::Identity::new(
             engine, self.variant, self.options, &self.request.program, self.request.id_base,
+            module.then(|| crate::units::tier_up_cache::names_end(&self.request.names)),
         )?;
-        let module = self.is_module();
         if module {
             cache.bind_module_batch(&self.request, &self.plans);
             if let Some(groups) = &self.groups {
@@ -665,7 +669,9 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         queue.node_idle_turns = 0;
         if prefetch && queue.groups.len() < GROUP_NAMESPACES
             && let Some(workers) = &queue.workers
-            && let Some(groups) = workers.prefetch_groups(state.variant, state.options, program, base)
+            && let Some((names, _)) = &queue.stable_names
+            && let Some(groups) = workers.prefetch_groups(state.variant, state.options, program, base,
+                crate::units::tier_up_cache::names_end(names))
         {
             queue.groups.insert(base, groups);
             queue.group_prefetches += 1;
@@ -770,7 +776,7 @@ fn cached_batch<T: crate::embedding::Host>(
             } else if let Some(manual) = &state.background.as_ref().unwrap().manual {
                 crate::units::tier_up_cache::Identity::for_visit(manual.history.clone(), caller.data().dynamic_disk_cache(), caller.engine(), state.variant, state.options, program, dynamic)
             } else if dynamic.is_none() && caller.data().dynamic_disk_cache() {
-                crate::units::tier_up_cache::Identity::new(caller.engine(), state.variant, state.options, program, base)
+                crate::units::tier_up_cache::Identity::new(caller.engine(), state.variant, state.options, program, base, None)
             } else { None };
         let index = identity.map(|identity| CacheIndex::new(identity, caller.engine(), program));
         caller.data_mut().offscript_mut().dynamic.as_mut().unwrap()
@@ -861,7 +867,11 @@ fn take_requests<T: crate::embedding::Host>(
         Some(stable) => stable,
         None => {
             let names = link_names(&mut store, runtime, memory)?;
-            (names, store.data().offscript().dynamic.as_ref().unwrap().names_generation)
+            let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
+            let snapshot = (names, state.names_generation);
+            let queue = state.background.as_mut().unwrap();
+            if queue.node_demand { queue.stable_names = Some(snapshot.clone()); }
+            snapshot
         }
     };
     let data_start = u32::try_from(memory.data_size(&store))?;
@@ -1950,6 +1960,133 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].batches.len(), 2, "expired group rejoins ordinary work");
         assert_eq!(requests[0].functions(), 2, "no cold partner admitted");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// A stored unit installs sooner than one that must be compiled, so more
+    /// of the graph loads after it and the names it introduces move.
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_module_cache_ignores_when_the_first_unit_installed() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() { return; }
+        let directory = cache_directory("node-name-addresses");
+        const SOURCES: &[(&str, &str)] = &[("early.mjs", "
+            export function seed(n) { return n + 1; }
+            globalThis.seed = seed;
+        ")];
+        let compile = |store: &mut wasmtime::Store<crate::host::Host>, mut request: TierUpRequest| {
+            let engine = store.engine().clone();
+            crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                request.prepare_worker_cache(&engine);
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                result
+            }).unwrap()
+        };
+        let mut addresses = Vec::new();
+        for warm in [false, true] {
+            let mut store = super::http::tests::modules(64, SOURCES, true);
+            crate::dynamic::configure_node_tiering(&mut store);
+            store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+            turn(&mut store, "seed(1); seed(2);");
+            let request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            let mut seed = Some(compile(&mut store, request));
+            if warm {
+                assert!(install_tier_up(&mut store, seed.take().unwrap()).unwrap());
+                // Stands for the data of the units a warm launch has installed.
+                turn(&mut store, "var placedByWarm = 'text that only the warm launch has placed by now';");
+            }
+            store.data_mut().module_loader = Some(Box::new(|_, _, key, _| ModuleAnswer::Ready {
+                key: key.into(), url: key.into(), source: "
+                    let namedOnlyByTheLateModule = 0;
+                    globalThis.late = function (n) { namedOnlyByTheLateModule += n; return namedOnlyByTheLateModule; };
+                ".into(),
+            }));
+            let runtime = store.data().embedded.dynamic.as_ref().unwrap().runtime();
+            assert_eq!(embedding::import_module(&mut store, runtime, "late.mjs").unwrap(), ModuleEntry::Evaluated);
+            if let Some(seed) = seed { assert!(install_tier_up(&mut store, seed).unwrap()); }
+            turn(&mut store, "late(1); late(2);");
+            let request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            addresses.push(request.ids.iter().flat_map(|&id| request.request.program.free(id).iter()
+                .map(|(key, _)| key).collect::<Vec<_>>()).collect::<Vec<_>>());
+            let late = compile(&mut store, request);
+            assert_eq!(late.cached, warm);
+            assert!(install_tier_up(&mut store, late).unwrap(), "no stale name");
+            turn(&mut store, "print(late(4));");
+            assert_eq!(store.data().stdout, b"7\n");
+        }
+        assert_ne!(addresses[0], addresses[1], "the fixture must move the captured name");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// `Program::digest_against_names` leaves the address of a later name out
+    /// of a module's identity, so nothing compiled may depend on it.
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_module_code_never_embeds_a_later_name_address() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        use crate::units::tier_up_cache::{TEST_STORE, names_end};
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() { return; }
+        let directory = cache_directory("node-later-names");
+        const SOURCES: &[(&str, &str)] = &[("early.mjs", "globalThis.seed = function (n) { return n + 1; };")];
+        let mut store = super::http::tests::modules(64, SOURCES, true);
+        crate::dynamic::configure_node_tiering(&mut store);
+        store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+        turn(&mut store, "seed(1); seed(2);");
+        // The first dispatch takes the snapshot, before `late.mjs` is linked.
+        assert_eq!(take_tier_up_requests(&mut store).unwrap().len(), 1);
+        // Read, written, captured again, under typeof, and as a property key.
+        store.data_mut().module_loader = Some(Box::new(|_, _, key, _| ModuleAnswer::Ready {
+            key: key.into(), url: key.into(), source: "
+                let laterBinding = 0;
+                globalThis.late = function (n) {
+                    const inner = () => laterBinding + n;
+                    laterBinding += n;
+                    return { laterBinding: inner() }.laterBinding + typeof laterBinding;
+                };
+            ".into(),
+        }));
+        let runtime = store.data().embedded.dynamic.as_ref().unwrap().runtime();
+        assert_eq!(embedding::import_module(&mut store, runtime, "late.mjs").unwrap(), ModuleEntry::Evaluated);
+        turn(&mut store, "late(1); late(2);");
+        let mut request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+        let end = names_end(&request.request.names);
+        let is_later = |key: i32| u32::try_from(key).is_ok_and(|key| key >= end);
+        let program = request.request.program.clone();
+        let later: Vec<i32> = request.ids.iter().flat_map(|&id| program.free(id).iter()
+            .map(|(key, _)| key).filter(|&key| is_later(key)).collect::<Vec<_>>()).collect();
+        assert!(!later.is_empty(), "the fixture must capture a name linked after the snapshot");
+        assert!(later.iter().all(|&key| key as u32 + 8 < request.request.data_start));
+        // Dependencies are recorded only for a batch with a cache identity.
+        let engine = store.engine().clone();
+        crate::units::on_compiler_thread(|| {
+            TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+            request.prepare_worker_cache(&engine);
+            TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+            Ok(())
+        }).unwrap();
+        assert!(request.cache.is_some());
+        let compile = |request: &TierUpRequest| crate::units::on_compiler_thread(||
+            request.frontend(&*crate::units::runtime_metadata(request.variant, request.options)?)).unwrap();
+        let (unit, dependencies) = compile(&request);
+        // The same module, had other data been placed before its new names.
+        let moved = program.bind(request.request.id_base, |key| Ok(if is_later(key) { key + 8 } else { key })).unwrap();
+        assert_eq!(moved.digest_against_names(end), program.digest_against_names(end));
+        assert_ne!(moved.native_digest(), program.native_digest());
+        request.request.program = moved;
+        let (other, other_dependencies) = compile(&request);
+        assert!(unit.wasm == other.wasm && unit.data == other.data, "code or data depends on a later name's address");
+        assert_eq!(unit.names, other.names);
+        assert_eq!(dependencies, other_dependencies);
+        assert!(dependencies.iter().all(|(at, _)| *at < end));
+        // Linking can only bind the name through the unit's own copy.
+        let text: Vec<u8> = "laterBinding".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(unit.names.iter().any(|(_, name)| *name == text));
         let _ = std::fs::remove_dir_all(directory);
     }
 

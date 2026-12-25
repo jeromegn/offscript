@@ -5127,10 +5127,6 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
         .collect::<std::result::Result<String, _>>().ok()
 }
 
-/// The spelling of name key `offset` among the shared name layers a compiling
-/// thread holds (the runtime's names and the request's), if exactly one
-/// spelling has that key. Free-name tables name few keys, and only those the
-/// request's linked names lack come here.
 /// The keys of `names` that `translator` has given identifiers, without
 /// adding any.
 fn held_keys<'a>(translator: &WasmTranslator, names: impl Iterator<Item = &'a String>) -> BTreeSet<i32> {
@@ -5139,8 +5135,13 @@ fn held_keys<'a>(translator: &WasmTranslator, names: impl Iterator<Item = &'a St
         .collect()
 }
 
-fn held_name(module: &tarnik_ast::WatModule, offset: i32) -> Option<String> {
+/// The spelling of a free name that the request's linked names lack, if
+/// exactly one spelling in the shared layers has this key.
+fn held_name(module: &tarnik_ast::WatModule, names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
     let offset = usize::try_from(offset).ok()?;
+    // The runtime's names precede the store's. Addresses after the
+    // snapshot cannot occur in either layer.
+    if names.last().is_some_and(|(last, _)| offset > *last as usize) { return None; }
     let mut found = module.shared_data_offsets.iter()
         .flat_map(|layer| layer.iter().filter(move |entry| *entry.1 == offset).map(|entry| entry.0));
     let units = found.next()?;
@@ -5380,7 +5381,8 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
             let spelled = script.nested.then(|| {
                 let mut spelled = crate::oxc_native::OuterNames { names: Vec::new(), unresolved: Vec::new() };
                 for (key, _) in program.free(id).iter() {
-                    match store_name(&request.names, key).or_else(|| held_name(&translator.module, key)) {
+                    match store_name(&request.names, key)
+                        .or_else(|| held_name(&translator.module, &request.names, key)) {
                         Some(name) => spelled.names.push(name),
                         None => spelled.unresolved.push(key),
                     }
