@@ -513,19 +513,61 @@ fn guarded_store(code: &[W]) -> W {
 // code can run after a successful guard until the final value is read.
 fn guarded_reads(code: &[W]) -> [W; 2] {
     let mut hit = plain_receiver(code);
+    let mut primary = Vec::new();
+    let group = code.len() > 4;
+    const DIFFERENT: &str = "$fs_cse_different";
+    const MATCHED: &str = "$fs_cse_matched";
     // The shape word uniquely identifies an own data slot. Accessors,
     // inherited entries and uninitialized sites have disjoint encodings.
     for read in code.chunks(5) {
         let W::I32Const(site) = read[2] else {
             unreachable!()
         };
-        hit.extend([
+        primary.extend([
             W::local_get(SHAPE),
             W::I32Const(site + 24),
             W::I32Load(None),
             W::I32Ne,
-            W::br_if(MISS),
+            W::br_if(if group { DIFFERENT } else { MISS }),
         ]);
+    }
+    if group {
+        // Different shapes often keep the requested fields in the same
+        // positions. Validate the entire projection before touching a local.
+        // Never trust slot words alone: another cache kind may use them.
+        primary.push(W::br(MATCHED));
+        let mut check = vec![
+            W::block(DIFFERENT, Signature::default(), primary),
+            W::local_get(OBJECT),
+            W::struct_get("$PropertyMap", "$shape"),
+            W::struct_get("$PropertyShape", "$attributes"),
+            W::ref_test(T::NullRef),
+            W::I32Eqz,
+            W::br_if(MISS),
+        ];
+        for read in code.chunks(5) {
+            let W::I32Const(site) = read[2] else { unreachable!() };
+            check.extend([
+                W::local_get(OBJECT),
+                W::struct_get("$PropertyMap", "$size"),
+                W::I32Const(site + 28),
+                W::I32Load(None),
+                W::local_tee(SHAPE),
+                W::I32LeU,
+                W::br_if(MISS),
+                W::local_get(OBJECT),
+                W::struct_get("$PropertyMap", "$shape"),
+                W::struct_get("$PropertyShape", "$keys"),
+                W::local_get(SHAPE),
+                W::array_get("$I32Array"),
+                read[1].clone(),
+                W::I32Ne,
+                W::br_if(MISS),
+            ]);
+        }
+        hit.push(W::block(MATCHED, Signature::default(), check));
+    } else {
+        hit.extend(primary);
     }
     for read in code.chunks(5) {
         let W::I32Const(site) = read[2] else {

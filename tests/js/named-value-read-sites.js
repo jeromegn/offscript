@@ -240,4 +240,18 @@ for (let i = 0; i < 6; i++) {
   same(size({ y: 0, byteLength: i }), i, "second plain shape after views");
   same(size(bytes), 7, "views after plain");
 }
+// The two reads can share a receiver guard. A new shape may keep both
+// slots, move just the second, or turn the first into an observable read.
+function pair({ left, right }) { return left + "/" + right; }
+for (let i = 0; i < 32; i++) {
+  same(pair({ ["tag" + i]: 0, left: i, right: i + 1 }), i + "/" + (i + 1), "compatible slots");
+}
+same(pair({ tag: 0, left: 1, other: 2, right: 3 }), "1/3", "moved second slot");
+same(pair({ tag: 0, left: 1 }), "1/undefined", "shorter shape");
+same(pair({ __proto__: { right: 5 }, tag: 0, left: 1 }), "1/5", "inherited second");
+let gets = 0;
+const changing = { tag: 0, get left() { gets++; this.right++; return 9; }, right: 4 };
+same(pair(changing), "9/5", "first getter changes second");
+same(gets, 1, "no replay");
+same(pair({ tag: 0, left: 3, right: 2 }), "3/2", "data again");
 print("ok " + checks);
