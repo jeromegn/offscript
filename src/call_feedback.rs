@@ -137,23 +137,31 @@ fn word(data: &[u8], at: usize) -> Option<u32> {
 }
 
 pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32]) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None)
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None, None)
+}
+
+/// Also lists the executed sites (function, offset) that have no single
+/// target or pair, which a `Snapshot` leaves out like those never reached.
+pub(crate) fn snapshot_with_saturated(
+    data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32], saturated: &mut Vec<(u32, u32)>,
+) -> Snapshot {
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None, Some(saturated))
 }
 
 /// The synchronous compiler only consumes native intrinsic hints. The taken
 /// scalar call already recorded its code index; no additional sampling sites.
 pub(crate) fn native_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids, true, None)
+    snapshot_calls(data, directory, base, program, ids, true, None, None)
 }
 
 pub(crate) fn snapshot_with_script(
     data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program,
     ids: &[u32], observations: &mut script::Capture,
 ) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, Some(observations))
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, Some(observations), None)
 }
 
-fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>, native_only: bool, mut observations: Option<&mut script::Capture>) -> Snapshot {
+fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>, native_only: bool, mut observations: Option<&mut script::Capture>, mut saturated: Option<&mut Vec<(u32, u32)>>) -> Snapshot {
     if !enabled() { return Snapshot::new(); }
     let mut out = Snapshot::new();
     let profile = std::env::var_os("OFFSCRIPT_DIRECT_CALL_PROFILE").is_some();
@@ -238,13 +246,18 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                     "kind": observed.as_ref().map(|(_, _, kind, _, _)| format!("{kind:?}")),
                     "arity": observed.as_ref().map(|(_, _, _, arity, _)| arity), "suspended": observed.as_ref().is_some_and(|(_, flags, _, _, _)| flags & 0x300 != 0)}));
             }
+            // A nonzero cell with no usable target is evidence against
+            // installing a direct call, even if only one callee ran.
+            let mut named = false;
             if let Some(offset)=offset.filter(|_|wasm_source(raw) || native) {
                 if matches!(opcode, Some(op) if !matches!(op, 63 | 89)) {
                     out.entry(id).or_insert_with(Vec::new).push(Site { offset, target: raw, construct: false });
+                    named = true;
                 }
             }
             if let (Some(offset), Some((target, _, _, _, _)), Some(opcode)) = (offset, selected, opcode) {
                 let sites = out.entry(id).or_insert_with(Vec::new);
+                let before = sites.len();
                 match second {
                     Some((second, _, _, _, _)) if offset & PAIR_KEYS == 0 => sites.extend([
                         Site { offset: offset | FIRST_TARGET, target: *target, construct: false },
@@ -254,6 +267,10 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                     _ if pair.is_some() => {}
                     _ => sites.push(Site { offset, target: *target, construct: matches!(opcode, 63 | 89) }),
                 }
+                named |= sites.len() != before;
+            }
+            if !named && raw != 0 && let (Some(sites), Some(offset)) = (saturated.as_deref_mut(), offset) {
+                sites.push((id, offset));
             }
         }
     }
@@ -296,6 +313,31 @@ mod tests {
     /// compiler calls both directly, and a third target, another closure or
     /// a non-callable value afterwards takes the ordinary call. Mirrors
     /// dynamic::background's monomorphic test.
+    #[test]
+    fn unnamed_call_targets_are_distinct_from_unseen_sites() {
+        if !enabled() { return; }
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(
+            crate::units::Variant::Script, Default::default(), "function invoke(f) { return f(); }".to_owned(), 0,
+            crate::lazy::LazyOptions { tier_threshold: Some(4), ..Default::default() },
+        );
+        let program = crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program.clone();
+        let (start, end) = program.function_span(0).unwrap();
+        // One call with source offset 4, PC at header + 32, and an unknown
+        // source descriptor. No target can be published for that cell.
+        let mut data = [0u8; 128];
+        for (at, value) in [(4, 16), (16 + 24, 112), (92, end - start),
+            (96, 32), (100, 4), (104, 1), (108, crate::tier0::CALL_SITES_MAGIC)] {
+            data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for raw in [0u32, 512, u32::MAX] {
+            data[56..60].copy_from_slice(&raw.to_le_bytes());
+            let mut unknown = Vec::new();
+            let calls = snapshot_with_saturated(&data, 4, 0, &program, &[0], &mut unknown);
+            assert!(calls.is_empty());
+            if raw == 0 { assert!(unknown.is_empty()); } else { assert_eq!(unknown, [(0, 4)]); }
+        }
+    }
+
     #[test]
     fn bimorphic_sites_snapshot_both_targets_and_get_a_two_target_dispatch() {
         let options = crate::JavascriptOptions::default();

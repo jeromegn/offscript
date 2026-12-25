@@ -302,6 +302,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
                 unit,
                 module,
                 cached: true,
+                whole: None,
             },
             size,
         ));

@@ -1,6 +1,6 @@
 //! Host-owned workers; no Store, GC reference or instance crosses threads.
 use super::*;
-use crate::units::tier_up_cache::{DemandGroup, DemandGroups};
+use crate::units::tier_up_cache::{DemandGroup, DemandGroups, Observed, Profile};
 use std::sync::{Arc, OnceLock};
 pub(super) mod visit;
 pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cached_tier_ups};
@@ -284,7 +284,24 @@ pub struct TierUpRequest {
     replay_digest: Option<[u8; 32]>,
     worker_cache: bool,
     groups: Option<ModuleGroups>,
+    /// Only part of a planned group is hot, and its whole unit is stored.
+    whole: Option<Box<WholeGroup>>,
     cached: bool,
+}
+
+/// A planned group of which a request has only the hot part. The request never
+/// compiles the others, only accepts a stored unit that already holds them.
+struct WholeGroup {
+    batches: Vec<u32>,
+    ids: Vec<u32>,
+}
+
+/// What installing a group's unit for its hot part must check and publish.
+struct WholeUnit {
+    group: Box<WholeGroup>,
+    /// The functions that the request did not include.
+    others: Vec<u32>,
+    profile: Arc<Profile>,
 }
 
 /// Native code prepared on a worker, ready to install on the Store thread.
@@ -295,6 +312,8 @@ pub struct CompiledTierUp {
     /// Loaded from the tier-up cache: its name dependencies are checked
     /// against the store before linking.
     cached: bool,
+    /// Holds more functions than its ticket asked for.
+    whole: Option<Box<WholeUnit>>,
 }
 
 impl CompiledTierUp {
@@ -361,7 +380,24 @@ impl TierUpRequest {
                 "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
                 "wasm": unit.wasm.len(), "data": unit.data.len(), "text": module.text().len()}));
         }
-        Some(CompiledTierUp { ticket: self.ticket, unit, module, cached: true })
+        Some(CompiledTierUp { ticket: self.ticket, unit, module, cached: true, whole: None })
+    }
+
+    /// The stored unit of the whole planned group, when only part of it is
+    /// hot. A miss costs the plan and at most one record read, on the worker
+    /// that then compiles the hot part.
+    fn load_group(&mut self, engine: &wasmtime::Engine, exact: &str) -> Option<CompiledTierUp> {
+        let group = self.whole.take().filter(|_| self.cached)?;
+        let (unit, module, profile) = self.cache.as_ref()?.load_group(engine, exact, &group.batches, &group.ids,
+            |profile| profile.serves(&self.request, &self.ids))?;
+        if tier_stats() {
+            eprintln!("offscript-tier-up-cached: {}", serde_json::json!({
+                "ticket": self.ticket.serial, "functions": group.ids.len(), "ids": group.ids, "hot": self.ids.len(),
+                "wasm": unit.wasm.len(), "data": unit.data.len(), "text": module.text().len()}));
+        }
+        let others = group.ids.iter().copied().filter(|id| self.ids.binary_search(id).is_err()).collect();
+        Some(CompiledTierUp { ticket: self.ticket, unit, module, cached: true,
+            whole: Some(Box::new(WholeUnit { group, others, profile })) })
     }
 
     fn frontend(&self, runtime: &crate::units::Runtime) -> Result<(crate::units::DynamicUnit, Vec<(u32, Vec<u8>)>)> {
@@ -384,7 +420,7 @@ impl TierUpRequest {
             module.then(|| crate::units::tier_up_cache::names_end(&self.request.names)),
         )?;
         if module {
-            cache.bind_module_batch(&self.request, &self.plans);
+            cache.bind_module_batch(&self.request, &self.plans, self.groups.is_some() && self.batches.len() > 1);
             if let Some(groups) = &self.groups {
                 groups.get_or_init(|| cache.demand_groups(self.request.program.batches()));
             }
@@ -461,7 +497,7 @@ impl TierUpRequest {
                 module = mapped;
             }
         }
-        Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false })
+        Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false, whole: None })
     }
 }
 
@@ -594,10 +630,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     let queue = caller.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
     let duplicate = queue.pending.iter()
         .position(|pending| pending.base == base && pending.batches.contains(&batch));
-    let bytes: usize = if duplicate.is_some() { 0 } else {
-        program.batch(batch as usize).map_or(0, |ids| ids.iter()
-            .filter_map(|id| program.function_span(id as usize)).map(|(start, end)| (end - start) as usize).sum())
-    };
+    let bytes: usize = if duplicate.is_some() { 0 } else { source_bytes(program, batch) };
     let floor = node_heat_floor(bytes);
     if threshold < floor && queue.node_demand
         && program.scripts.first().is_some_and(|s| s.module)
@@ -752,6 +785,11 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     Ok(Some(acknowledge))
 }
 
+fn source_bytes(program: &crate::lazy::Program, batch: u32) -> usize {
+    program.batch(batch as usize).map_or(0, |ids| ids.iter()
+        .filter_map(|id| program.function_span(id as usize)).map(|(start, end)| (end - start) as usize).sum())
+}
+
 /// The batches of a stored tier-up batch containing `batch`, if one exists
 /// whose functions are all still cold: none installed, cancelled or pending.
 /// The namespace's cache index is read once, at its first request.
@@ -830,6 +868,70 @@ fn dispatchable(queue: &Queue, finish: bool) -> impl Fn(&Pending) -> bool + '_ {
     move |pending: &Pending| !pending.dispatched && (finish || full || window.ready(pending, queue))
 }
 
+fn batch_ids(program: &crate::lazy::Program, batches: &[u32]) -> Vec<u32> {
+    batches.iter().flat_map(|batch| program.batch(*batch as usize).unwrap().iter()).collect()
+}
+
+/// Sort the function list and add every alias. Distinct Scope-layout stubs
+/// can share a bytecode header and counter. Install every alias before
+/// releasing that header, so a later call cannot compile synchronously.
+fn expand_aliases(
+    data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &mut Vec<u32>,
+) -> Result<()> {
+    ids.sort_unstable();
+    let original = ids.len();
+    let header = |id: u32| read_u32(data, directory + (base + id) as usize * 4);
+    // Small batches dominate and a single descriptor is common. The
+    // common case needs neither a hash table nor a hash per function.
+    let mut small = [0; 8];
+    let large: Option<std::collections::HashSet<u32>> = if original <= small.len() {
+        for (slot, &id) in small.iter_mut().zip(ids.iter()) { *slot = header(id)?; }
+        None
+    } else {
+        Some(ids.iter().copied().map(header).collect::<Result<_>>()?)
+    };
+    for id in 0..program.functions() as u32 {
+        let record = header(id)?;
+        if record != 0
+            && large.as_ref().map_or_else(|| small[..original].contains(&record), |set| set.contains(&record))
+            && ids[..original].binary_search(&id).is_err()
+        {
+            ids.push(id);
+        }
+    }
+    if ids.len() != original { ids.sort_unstable(); }
+    Ok(())
+}
+
+/// Every batch of the planned group that `pending` holds only part of, if its
+/// unit is stored and no other request can install one of the rest.
+fn whole_group(queue: &Queue, pending: &Pending) -> Option<Vec<u32>> {
+    if !queue.node_demand || pending.origin != Origin::Demand || pending.cached || pending.cache_rejected { return None; }
+    let groups = queue.groups.get(&pending.base)?.get()?;
+    let group = groups.find(pending.batches[0]).filter(|group| group.named)?;
+    if usize::from(group.count) <= pending.batches.len()
+        || pending.batches.iter().any(|&batch| groups.find(batch) != Some(group)) { return None; }
+    let batches = groups.members(group);
+    unclaimed(queue, pending, &batches).then_some(batches)
+}
+
+/// Whether nothing but undispatched demand also holds one of `batches`. A
+/// request that rejected stored code compiles next, at the same dispatch.
+fn unclaimed(queue: &Queue, pending: &Pending, batches: &[u32]) -> bool {
+    !queue.pending.iter().any(|other| other.ticket != pending.ticket && other.base == pending.base
+        && (other.dispatched || other.cache_rejected || other.origin != Origin::Demand)
+        && other.batches.iter().any(|batch| batches.contains(batch)))
+}
+
+/// Whether all are still interpreted: none installed or cancelled.
+fn interpreted(data: &[u8], directory: usize, base: u32, ids: &[u32]) -> Result<bool> {
+    for id in ids {
+        let record = read_u32(data, directory + (base + id) as usize * 4)?;
+        if record == 0 || matches!(read_u32(data, record as usize + 12)?, 0 | u32::MAX) { return Ok(false); }
+    }
+    Ok(true)
+}
+
 fn take_requests<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, limit: usize, finish: bool,
 ) -> Result<Vec<TierUpRequest>> {
@@ -899,32 +1001,10 @@ fn take_requests<T: crate::embedding::Host>(
     }
     let queue_caches = &queue.caches;
     for at in ready.into_iter().take(limit) {
+        let whole = whole_group(queue, &queue.pending[at]);
         let pending = &mut queue.pending[at];
-        let mut ids: Vec<u32> = pending
-            .batches
-            .iter()
-            .flat_map(|batch| pending.program.batch(*batch as usize).unwrap().iter())
-            .collect();
-        // Distinct Scope-layout stubs can share one bytecode header/counter.
-        // Install all those variants before releasing that shared header from
-        // infinity; otherwise the next alias would fall back to a synchronous
-        // lazy compile. Scan once per drain, never on a hot function entry.
-        ids.sort_unstable();
-        let headers: std::collections::HashSet<u32> = ids
-            .iter()
-            .map(|id| read_u32(data, directory + (pending.base + id) as usize * 4))
-            .collect::<Result<_>>()?;
-        let original = ids.len();
-        for id in 0..pending.program.functions() as u32 {
-            let header = read_u32(data, directory + (pending.base + id) as usize * 4)?;
-            if header != 0
-                && headers.contains(&header)
-                && ids[..original].binary_search(&id).is_err()
-            {
-                ids.push(id);
-            }
-        }
-        ids.sort_unstable();
+        let mut ids = batch_ids(&pending.program, &pending.batches);
+        expand_aliases(data, directory, pending.base, &pending.program, &mut ids)?;
         if tier_stats() {
             let spans: Vec<_> = ids.iter().map(|id| pending.program.function_span(*id as usize)).collect();
             eprintln!("offscript-tier-dispatch: {}", serde_json::json!({
@@ -1005,7 +1085,7 @@ fn take_requests<T: crate::embedding::Host>(
             let script = &state.lazy_scripts[at];
             script.share_history && script.dynamic_key.is_none()
         }));
-        let groups = if queue.node_demand && worker_cache && module && pending.origin == Origin::Demand {
+        let groups = if queue.node_demand && worker_cache && module && !pending.cache_rejected && pending.origin == Origin::Demand {
             if queue.groups.len() < GROUP_NAMESPACES {
                 Some(queue.groups.entry(pending.base).or_default().clone())
             } else {
@@ -1030,8 +1110,22 @@ fn take_requests<T: crate::embedding::Host>(
         {
             crate::speculative::snapshot(data, directory, pending.base, &ids, &call_feedback, &compiled_call_targets)
         } else { Default::default() };
+        // A stored unit resumes no live bytecode, so it replaces no plan.
+        let whole = match whole.filter(|_| worker_cache && plans.is_empty()) {
+            Some(batches) => {
+                let mut ids = batch_ids(&pending.program, &batches);
+                // An installed sibling rules out the whole unit. Check before
+                // rescanning the namespace. Aliases share the same header.
+                if interpreted(data, directory, pending.base, &ids)? {
+                    expand_aliases(data, directory, pending.base, &pending.program, &mut ids)?;
+                    Some(Box::new(WholeGroup { batches, ids }))
+                } else { None }
+            }
+            None => None,
+        };
         requests.push(TierUpRequest {
             plans,
+            whole,
             replay_digest,
             ticket: pending.ticket,
             opened_at: pending.opened_at,
@@ -1218,6 +1312,41 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
     }
 }
 
+/// Whether a unit with more functions than `ticket` asked for can still be
+/// linked. The others may have been compiled or collected feedback since the
+/// request, and the entries that the code calls directly must be published in
+/// this Store: it would call them the slow way for good.
+fn whole_unit_fits<T: crate::embedding::Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
+    ticket: TierUpTicket, whole: &WholeUnit,
+) -> Result<bool> {
+    let directory = global_i32(&mut *store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
+    let data = memory.data(&*store);
+    let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+    let Some(pending) = queue.pending.iter().find(|p| p.ticket == ticket) else { return Ok(false) };
+    let (base, program) = (pending.base, &pending.program);
+    if !unclaimed(queue, pending, &whole.group.batches)
+        || !interpreted(data, directory, base, &whole.group.ids)? { return Ok(false); }
+    // Those that got hot meanwhile wait in the queue.
+    let hot: std::collections::HashSet<u32> = queue.pending.iter().filter(|p| p.base == base && p.ticket != ticket)
+        .flat_map(|p| &p.batches).filter(|batch| whole.group.batches.contains(batch))
+        .flat_map(|&batch| program.batch(batch as usize).unwrap().iter()).collect();
+    let seen = Observed::read(data, directory, base, program, &whole.others);
+    if !whole.others.iter().all(|id| whole.profile.accepts(*id, hot.contains(id), &seen)) { return Ok(false); }
+    let functions = program.functions();
+    for (targets, name) in [(&whole.profile.calls, export_key!("func/fs_lazy_scalar_code")),
+        (&whole.profile.constructs, export_key!("func/fs_lazy_construct_scalar_code"))] {
+        if targets.is_empty() { continue; }
+        let Ok(peek) = runtime.get_cached_typed_func::<i32, i32>(&mut *store, name) else { return Ok(false) };
+        for &target in targets {
+            if target as usize >= functions { return Ok(false); }
+            let Some(index) = base.checked_add(target) else { return Ok(false) };
+            if !peek.call(&mut *store, index as i32).is_ok_and(|code| code >= 0) { return Ok(false); }
+        }
+    }
+    Ok(true)
+}
+
 /// Install at a host safe point on the Store's owning thread. Returns false for
 /// cancelled, already installed or foreign-realm tickets without touching Wasm.
 /// A linking/trap error requires discarding the realm, as for dynamic linking.
@@ -1264,7 +1393,11 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         // differently: compile it afresh instead (the functions keep polling).
         let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
         let dependencies = compiled.unit.dependencies.iter().map(|(offset, text)| (*offset, text.as_slice()));
-        if !validate_native_names(&mut store, runtime, memory, std::iter::empty(), dependencies)? {
+        let fits = match &compiled.whole {
+            Some(whole) => whole_unit_fits(&mut store, runtime, memory, compiled.ticket, whole)?,
+            None => true,
+        };
+        if !fits || !validate_native_names(&mut store, runtime, memory, std::iter::empty(), dependencies)? {
             let queue = store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
             if let Some(pending) = queue.pending.iter_mut().find(|p| p.ticket == compiled.ticket) {
                 pending.cached = false;
@@ -1304,7 +1437,21 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         .iter()
         .position(|p| p.ticket == compiled.ticket)
         .unwrap();
-    let pending = queue.pending.remove(at);
+    let mut pending = queue.pending.remove(at);
+    if let Some(whole) = compiled.whole {
+        // A member that got hot since the request has its code now.
+        let batches = whole.group.batches;
+        for other in queue.pending.iter_mut().filter(|p| p.base == base && !p.dispatched) {
+            let (program, bytes) = (&other.program, &mut other.bytes);
+            other.batches.retain(|batch| {
+                let taken = batches.contains(batch);
+                if taken { *bytes = bytes.saturating_sub(source_bytes(program, *batch)); }
+                !taken
+            });
+        }
+        queue.pending.retain(|p| !p.batches.is_empty());
+        pending.batches = batches;
+    }
     let memory = runtime
         .get_cached_memory(&mut store, export_key!("memory"))
         .context("runtime memory")?;
@@ -1960,6 +2107,123 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].batches.len(), 2, "expired group rejoins ordinary work");
         assert_eq!(requests[0].functions(), 2, "no cold partner admitted");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// Only part of a stored unit's functions got hot. Load it for them, but
+    /// never compile the others, and only while this Store satisfies it.
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_module_cache_loads_a_whole_unit_for_its_hot_part() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() || Window::get().functions < 2
+            || Window::get().bytes < 128 { return; }
+        let directory = cache_directory("node-part-of-group");
+        const SOURCES: &[(&str, &str)] = &[("part.mjs", "
+            export function seed(n) { return n + 1; }
+            export function left(n) { return n + 2; }
+            export function right(n) { return n + 3; }
+            globalThis.seed = seed; globalThis.left = left; globalThis.right = right;
+        ")];
+        // As a worker does, except for joining another Store's compile.
+        let work = |store: &mut wasmtime::Store<crate::host::Host>, request: &mut TierUpRequest| {
+            let engine = store.engine().clone();
+            crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                let hit = request.prepare_worker_cache(&engine)
+                    .and_then(|record| request.load_group(&engine, &record));
+                let result = hit.map_or_else(|| request.compile_on_worker(&engine, None, crate::units::script_module), Ok);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                result
+            }).unwrap()
+        };
+        // The first dispatch of a launch reads the plan.
+        let launch = || {
+            let mut store = super::http::tests::modules(64, SOURCES, true);
+            crate::dynamic::configure_node_tiering(&mut store);
+            // Retain the fixture's dispatch barrier, without speculative HTTP expansion.
+            store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+            turn(&mut store, "seed(1); seed(2);");
+            let mut seed = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            let seed = work(&mut store, &mut seed);
+            assert!(install_tier_up(&mut store, seed).unwrap());
+            store
+        };
+
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Case { Cold, HotSince, OtherSince, Seen, Taken, Unproven, OtherParameters }
+        use Case::*;
+        for case in [Cold, HotSince, OtherSince, Seen, Taken, Unproven, OtherParameters] {
+            // Some cases store the part's own code, which would win.
+            let _ = std::fs::remove_dir_all(&directory);
+            let mut store = launch();
+            turn(&mut store, "left(1); left(2); right(1); right(2);");
+            let mut pair = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            assert!(pair.whole.is_none() && pair.batches.len() == 2);
+            let compiled = work(&mut store, &mut pair);
+            assert!(!compiled.cached && install_tier_up(&mut store, compiled).unwrap());
+
+            let mut store = launch();
+            turn(&mut store, if case == OtherParameters { "right('a'); right('b');" } else { "right(1); right(2);" });
+            let mut part = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            assert_eq!(part.functions(), 1, "no cold partner requested");
+            assert_eq!(part.whole.as_ref().unwrap().ids.len(), 2);
+            let mut result = work(&mut store, &mut part);
+            // Whether this process records parameters at all.
+            let typed = crate::param_feedback::collecting();
+            if case == OtherParameters {
+                assert_eq!(!part.request.param_feedback.is_empty(), typed);
+                assert_eq!(result.whole.is_none(), typed, "compiled for its own facts");
+                assert_eq!(result.cached, !typed);
+            } else {
+                assert!(result.cached);
+                assert_eq!(result.whole.as_ref().unwrap().others.len(), 1);
+            }
+            match case {
+                HotSince | Taken => turn(&mut store, "left(1); left(2);"),
+                OtherSince => turn(&mut store, "left('a'); left('b');"),
+                // Not hot yet, but its one call already rules the code out.
+                Seen => turn(&mut store, "left('a');"),
+                Unproven => {
+                    // `left` stands for a callee without published native code.
+                    let whole = result.whole.as_mut().unwrap();
+                    let left = whole.others[0];
+                    Arc::make_mut(&mut whole.profile).calls.push(left);
+                }
+                Cold | OtherParameters => {}
+            }
+            let waiting = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.len() - 1;
+            assert_eq!(waiting, usize::from(matches!(case, HotSince | OtherSince | Taken)), "the partner is not held back");
+            let taken = (case == Taken).then(|| {
+                let left = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+                assert!(left.whole.is_none(), "its partner is already dispatched");
+                left
+            });
+            let rejected = matches!(case, Taken | Unproven) || typed && matches!(case, OtherSince | Seen);
+            assert_eq!(install_tier_up(&mut store, result).unwrap(), !rejected, "{case:?}");
+            if let Some(mut left) = taken {
+                let left = work(&mut store, &mut left);
+                assert!(!left.cached && install_tier_up(&mut store, left).unwrap());
+            }
+            if rejected {
+                // Only hot functions compile, without another probe.
+                let again = take_tier_up_requests(&mut store).unwrap();
+                assert_eq!(again.len(), 1 + usize::from(case == OtherSince));
+                for mut request in again {
+                    assert!(request.functions() == 1 && request.whole.is_none(), "{case:?}");
+                    if case == Unproven {
+                        assert!(request.groups.is_none(), "the fallback must not split the saved group");
+                    }
+                    let compiled = work(&mut store, &mut request);
+                    assert!(!compiled.cached && install_tier_up(&mut store, compiled).unwrap());
+                }
+            }
+            turn(&mut store, "print(seed(1) * 100 + left(1) * 10 + right(1));");
+            assert_eq!(store.data().stdout, b"234\n", "{case:?}");
+            let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+            assert!(queue.pending.iter().all(|p| !p.dispatched), "{case:?}");
+        }
         let _ = std::fs::remove_dir_all(directory);
     }
 

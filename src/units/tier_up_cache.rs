@@ -16,6 +16,9 @@
 //! so the store's data/table sizes are not part of the name. The canonical
 //! names the code embeds by offset are recorded with it (dependencies) and
 //! checked against the store before linking; a mismatch recompiles.
+//! One exception to exact probes: when only part of a planned group is hot,
+//! the worker may load the group's whole unit. Its record then carries what
+//! the name otherwise proves (`Profile`), and the Store checks it.
 //!
 //! Bounds. Records and native files share the private cache's 512 MiB
 //! budget and its eviction (`runtime_cache::FileStore`). One index per
@@ -30,7 +33,7 @@ use std::sync::Arc;
 use super::{FileStore, Variant};
 use sha2::{Digest, Sha256};
 
-const MAGIC: &[u8; 8] = b"fstierU4";
+const MAGIC: &[u8; 8] = b"fstierU5";
 const INDEX_MAGIC: &[u8; 8] = b"fstierI6";
 const RECORD_LIMIT: u64 = 64 << 20;
 const INDEX_LIMIT: u64 = 4 << 20;
@@ -56,6 +59,128 @@ pub(crate) struct Identity {
     files: Option<FileStore>,
     history: Option<TierUpHistory>,
     module_feedback: Option<[u8; 32]>,
+    profile: Option<Arc<Profile>>,
+}
+
+/// What a linked module's unit was compiled for, beyond its namespace. A
+/// launch in which only some of the unit's functions are hot cannot name the
+/// record, because the others have not collected their feedback yet.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Profile {
+    full: bool,
+    policy: [u8; 32],
+    /// Sorted by function: call sites as (offset, target, construct).
+    sites: Vec<(u32, Vec<(u32, u32, bool)>)>,
+    /// Sorted by function: nonzero parameter hint tags.
+    tags: Vec<(u32, u64)>,
+    /// Sorted functions outside the unit whose published scalar entry it
+    /// calls. The Store proves each again before linking.
+    pub(crate) calls: Vec<u32>,
+    pub(crate) constructs: Vec<u32>,
+}
+
+impl Profile {
+    /// None if the code depends on more than this describes: a side exit
+    /// resumes live bytecode, and a Wasm target is a Store-local slot.
+    fn new(request: &crate::lazy::LazyRequest, plans: &crate::speculative::Plans) -> Option<Self> {
+        if !plans.is_empty() || request.call_feedback.values().flatten()
+            .any(|site| crate::call_feedback::wasm_source(site.target)) { return None; }
+        Some(Self {
+            full: request.program.batch_full_tier(request.batch),
+            policy: *crate::dynamic::script_compiler_policy(),
+            sites: request.call_feedback.iter().filter(|(_, sites)| !sites.is_empty())
+                .map(|(&id, sites)| (id, sites.iter().map(|s| (s.offset, s.target, s.construct)).collect())).collect(),
+            tags: request.param_feedback.iter().map(|(&id, params)| (id, crate::param_feedback::hint_tags(params)))
+                .filter(|&(_, tags)| tags != 0).collect(),
+            calls: request.compiled_call_targets.iter().copied().collect(),
+            constructs: request.compiled_construct_targets.iter().copied().collect(),
+        })
+    }
+
+    fn decode(bytes: &[u8], ids: &[u32]) -> Option<Self> {
+        let (profile, rest) = postcard::take_from_bytes::<Self>(bytes).ok()?;
+        if !rest.is_empty()
+            || !profile.sites.is_sorted_by(|a, b| a.0 < b.0)
+            || !profile.tags.is_sorted_by(|a, b| a.0 < b.0)
+            || !profile.calls.is_sorted_by(|a, b| a < b)
+            || !profile.constructs.is_sorted_by(|a, b| a < b)
+            || profile.sites.iter().map(|s| &s.0).chain(profile.tags.iter().map(|t| &t.0))
+                .any(|id| ids.binary_search(id).is_err())
+        { return None; }
+        Some(profile)
+    }
+
+    fn sites(&self, id: u32) -> &[(u32, u32, bool)] {
+        self.sites.binary_search_by_key(&id, |s| s.0).map_or(&[][..], |at| &self.sites[at].1[..])
+    }
+
+    fn tags(&self, id: u32) -> u64 {
+        self.tags.binary_search_by_key(&id, |t| t.0).map_or(0, |at| self.tags[at].1)
+    }
+
+    /// Whether a hot function has the very facts this code was compiled for.
+    fn exact(&self, id: u32, calls: &crate::call_feedback::Snapshot, params: &crate::param_feedback::Snapshot) -> bool {
+        let live = calls.get(&id).map_or(&[][..], |sites| &sites[..]);
+        live.iter().map(|s| (s.offset, s.target, s.construct)).eq(self.sites(id).iter().copied())
+            && params.get(&id).map_or(0, |p| crate::param_feedback::hint_tags(p)) == self.tags(id)
+    }
+
+    /// Whether this code serves the functions `hot` of a request as well as
+    /// their own record would. Whether their callees are published was proven
+    /// for the request, so a difference means a direct call lost, or a unit
+    /// that the Store would refuse.
+    pub(crate) fn serves(&self, request: &crate::lazy::LazyRequest, hot: &[u32]) -> bool {
+        self.full == request.program.batch_full_tier(request.batch)
+            && self.policy == *crate::dynamic::script_compiler_policy()
+            && hot.iter().all(|&id| self.exact(id, &request.call_feedback, &request.param_feedback)
+                && self.sites(id).iter().all(|&(_, target, construct)| {
+                    self.calls.binary_search(&target).is_ok() == request.compiled_call_targets.contains(&target)
+                        && (!construct || self.constructs.binary_search(&target).is_ok()
+                            == request.compiled_construct_targets.contains(&target))
+                }))
+    }
+
+    /// Whether this code suits a function that was not hot at dispatch. If it
+    /// is by now, its feedback is complete. Otherwise the few calls so far
+    /// must not contradict the code: one target of a site that had two does not.
+    pub(crate) fn accepts(&self, id: u32, hot: bool, seen: &Observed) -> bool {
+        if hot { return self.exact(id, &seen.calls, &seen.params); }
+        let plain = |offset: u32| offset & !crate::call_feedback::PAIR_KEYS;
+        let stored = self.sites(id);
+        seen.calls.get(&id).is_none_or(|live| live.iter().all(|s| stored.iter().any(|&(offset, target, construct)|
+                (plain(offset), target, construct) == (plain(s.offset), s.target, s.construct))))
+            && !seen.saturated.iter().any(|&(function, at)| function == id && stored.iter().any(|s| plain(s.0) == at))
+            && seen.params.get(&id).is_none_or(|live| crate::param_feedback::accepts_observations(self.tags(id), live))
+    }
+}
+
+/// The live feedback of functions that a request did not include.
+#[derive(Default)]
+pub(crate) struct Observed {
+    calls: crate::call_feedback::Snapshot,
+    /// Executed call sites without a usable target or pair.
+    saturated: Vec<(u32, u32)>,
+    params: crate::param_feedback::Snapshot,
+}
+
+impl Observed {
+    /// On the Store thread. A function that never ran shares a placeholder
+    /// without a site table: once opened by a duplicate, the word there is the
+    /// address of a body instead.
+    pub(crate) fn read(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32]) -> Self {
+        let word = |at: usize| data.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap()));
+        let ran: Vec<u32> = ids.iter().copied().filter(|&id| {
+            word(directory + (base + id) as usize * 4).filter(|&record| record != 0)
+                .and_then(|record| word(record as usize + 20))
+                .is_some_and(|flags| flags & crate::tier0::deferred::FLAG == 0)
+        }).collect();
+        let mut saturated = Vec::new();
+        Self {
+            calls: crate::call_feedback::snapshot_with_saturated(data, directory, base, program, &ran, &mut saturated),
+            saturated,
+            params: crate::param_feedback::snapshot(data, directory, base, &ran),
+        }
+    }
 }
 
 /// The first offset after every name in a snapshot (names are ordered by offset).
@@ -192,14 +317,16 @@ impl Identity {
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.
         let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest));
-        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None })
+        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None, profile: None })
     }
 
     /// The module namespace already binds the exact source, descriptors,
     /// resolved capture keys and fixed lazy-ID base. Also distinguish the
     /// call-site feedback used to generate direct calls and the two sets
     /// of scalar entry points proven available in the requesting Store.
-    pub(crate) fn bind_module_batch(&mut self, request: &crate::lazy::LazyRequest, plans: &crate::speculative::Plans) {
+    pub(crate) fn bind_module_batch(
+        &mut self, request: &crate::lazy::LazyRequest, plans: &crate::speculative::Plans, grouped: bool,
+    ) {
         let mut digest = Sha256::new();
         digest.update(b"offscript module tier-up v1\0");
         digest.update(crate::dynamic::script_compiler_policy());
@@ -226,9 +353,17 @@ impl Identity {
             digest.update(postcard::to_allocvec(plans).expect("bounded plan"));
         }
         self.module_feedback = Some(digest.finalize().into());
+        // Only grouped units can serve a later request for a subset.
+        self.profile = if grouped { Profile::new(request, plans).map(Arc::new) } else { None };
     }
 
     pub(crate) fn record_name(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> String {
+        self.record_named(&self.record_digest(ids, full, param_digest))
+    }
+
+    fn record_named(&self, digest: &[u8; 32]) -> String { format!("{}-{}.tier", self.stem, hex(digest)) }
+
+    fn record_digest(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> [u8; 32] {
         let mut digest = Sha256::new();
         if let Some(feedback) = self.module_feedback {
             digest.update(b"module");
@@ -240,7 +375,7 @@ impl Identity {
             digest.update(b"pf2");
             digest.update(param_digest);
         }
-        format!("{}-{}.tier", self.stem, hex(&digest.finalize()))
+        digest.finalize().into()
     }
 
     fn index_name(&self) -> String { format!("{}.tierindex", self.stem) }
@@ -276,12 +411,9 @@ impl Identity {
         if let Some(hit) = self.history.as_ref().and_then(|h| h.load(&self.stem, ids, full, param_digest, engine)) { return Some(hit); }
         let files = self.files.as_ref()?;
         let bytes = files.read(&self.record_name(ids, full, param_digest), RECORD_LIMIT)?;
-        let (native, stored_ids, metadata, wasm) = decode_record(&bytes)?;
+        let (native, stored_ids, metadata, wasm, _) = decode_record(&bytes)?;
         if stored_ids != ids { return None; }
-        let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
-        if !unit.position_independent { return None; }
-        let module = super::map_native(engine, files, &format!("{}-{}.cwasm", self.stem, hex(&native)))?;
-        let unit = Arc::new(unit);
+        let (unit, module) = self.restore(engine, files, &native, metadata, wasm)?;
         if let Some(history) = &self.history {
             let mut stored = history_entry();
             if stored.param_digest != param_digest { stored.param_tags = Box::default(); }
@@ -289,6 +421,35 @@ impl Identity {
             history.insert(&self.stem, self.source, &stored, full, param_digest, &unit, &module);
         }
         Some((unit, module))
+    }
+
+    /// A checked record's unit, with the native code it names.
+    fn restore(&self, engine: &wasmtime::Engine, files: &FileStore, native: &[u8; 32], metadata: &[u8], wasm: &[u8])
+        -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)>
+    {
+        let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
+        if !unit.position_independent { return None; }
+        let module = super::map_native(engine, files, &format!("{}-{}.cwasm", self.stem, hex(native)))?;
+        Some((Arc::new(unit), module))
+    }
+
+    /// The whole unit of a planned group, when the caller has only part of
+    /// it hot. `exact` names that part's own record, which wins if stored.
+    /// Never compiles, and rejects a record before mapping its code.
+    pub(crate) fn load_group(
+        &self, engine: &wasmtime::Engine, exact: &str, batches: &[u32], ids: &[u32], serves: impl FnOnce(&Profile) -> bool,
+    ) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module, Arc<Profile>)> {
+        let files = self.files.as_ref()?;
+        // Checked first: a new group has none, and this reads no contents.
+        if files.open_file(exact, RECORD_LIMIT).is_some() { return None; }
+        let record = self.group_unit(files, batches)?;
+        let bytes = files.read(&self.record_named(&record), RECORD_LIMIT)?;
+        let (native, stored_ids, metadata, wasm, profile) = decode_record(&bytes)?;
+        if stored_ids != ids { return None; }
+        let profile = Profile::decode(profile, ids)?;
+        if !serves(&profile) { return None; }
+        let (unit, module) = self.restore(engine, files, &native, metadata, wasm)?;
+        Some((unit, module, Arc::new(profile)))
     }
 
     /// Store a freshly compiled batch, then list it in the program's index.
@@ -312,7 +473,13 @@ impl Identity {
         if native.len() as u64 > super::NATIVE_LIMIT { return None; }
         let metadata = unit.link_metadata().ok()?;
         let hash: [u8; 32] = Sha256::digest(&native).into();
-        let record = encode_record(&hash, &entry.ids, &metadata, &unit.wasm);
+        let digest = self.record_digest(&entry.ids, full, param_digest);
+        // Only a unit of several batches can be asked for in part. Every write
+        // of its record keeps the profile: a later one must not make the name
+        // that the plan already has useless.
+        let profile = self.profile.as_ref().filter(|_| entry.batches.len() > 1)
+            .and_then(|profile| postcard::to_allocvec(&**profile).ok()).unwrap_or_default();
+        let record = encode_record(&hash, &entry.ids, &metadata, &unit.wasm, &profile);
         if record.len() as u64 > RECORD_LIMIT { return None; }
         // The record names immutable native content: concurrent writers
         // cannot pair one compile's code with another's link metadata.
@@ -323,12 +490,13 @@ impl Identity {
         // Map before this batch enforces the cache bound: a later eviction
         // only unlinks the file, which leaves the mapping valid.
         let mapped = super::map_native(module.engine(), files, &name);
-        if writes.write(&self.record_name(&entry.ids, full, param_digest), &record).is_err() { return mapped; }
+        if writes.write(&self.record_named(&digest), &record).is_err() { return mapped; }
         // A Node module can remember which hot batches shared this compile.
         // Never add a module to the ordinary script replay index.
         if self.module_feedback.is_some() {
             if remember_group {
-                self.remember_group(files, &entry.batches, |name, bytes| { let _ = writes.write(name, bytes); });
+                self.remember_group(files, &entry.batches, (!profile.is_empty()).then_some(digest),
+                    |name, bytes| { let _ = writes.write(name, bytes); });
             }
             return mapped;
         }
@@ -363,18 +531,23 @@ fn verified(bytes: &[u8]) -> Option<&[u8]> {
     (Sha256::digest(payload).as_slice() == check).then_some(payload)
 }
 
-fn encode_record(native: &[u8; 32], ids: &[u32], metadata: &[u8], wasm: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64 + ids.len() * 4 + metadata.len() + wasm.len());
+fn encode_record(native: &[u8; 32], ids: &[u32], metadata: &[u8], wasm: &[u8], profile: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(88 + ids.len() * 4 + metadata.len() + wasm.len() + profile.len());
     out.extend(MAGIC);
     out.extend(native);
-    for value in [ids.len(), metadata.len(), wasm.len()] { out.extend((value as u32).to_le_bytes()); }
+    for value in [ids.len(), metadata.len(), wasm.len(), profile.len()] { out.extend((value as u32).to_le_bytes()); }
     for id in ids { out.extend(id.to_le_bytes()); }
     out.extend(metadata);
     out.extend(wasm);
+    out.extend(profile);
     checked(out)
 }
 
-fn decode_record(bytes: &[u8]) -> Option<([u8; 32], Vec<u32>, &[u8], &[u8])> {
+/// Native content hash, function ids, link metadata, Wasm and encoded
+/// `Profile`, which is empty for a unit that cannot be asked for in part.
+type Record<'a> = ([u8; 32], Vec<u32>, &'a [u8], &'a [u8], &'a [u8]);
+
+fn decode_record(bytes: &[u8]) -> Option<Record<'_>> {
     let mut rest = verified(bytes)?;
     let mut take = |count: usize| -> Option<&[u8]> {
         let (head, tail) = rest.split_at_checked(count)?;
@@ -384,7 +557,7 @@ fn decode_record(bytes: &[u8]) -> Option<([u8; 32], Vec<u32>, &[u8], &[u8])> {
     if take(8)? != MAGIC { return None; }
     let native: [u8; 32] = take(32)?.try_into().ok()?;
     let mut word = || -> Option<usize> { Some(u32::from_le_bytes(take(4)?.try_into().ok()?) as usize) };
-    let (count, metadata, wasm) = (word()?, word()?, word()?);
+    let (count, metadata, wasm, profile) = (word()?, word()?, word()?, word()?);
     let mut take = |count: usize| -> Option<&[u8]> {
         let (head, tail) = rest.split_at_checked(count)?;
         rest = tail;
@@ -393,7 +566,8 @@ fn decode_record(bytes: &[u8]) -> Option<([u8; 32], Vec<u32>, &[u8], &[u8])> {
     let ids = take(count.checked_mul(4)?)?.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
     let metadata = take(metadata)?;
     let wasm = take(wasm)?;
-    rest.is_empty().then_some((native, ids, metadata, wasm))
+    let profile = take(profile)?;
+    rest.is_empty().then_some((native, ids, metadata, wasm, profile))
 }
 
 fn encode_index(entries: &[Entry]) -> Vec<u8> {
@@ -511,10 +685,88 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_unit_serves_its_hot_part_only_with_matching_facts() {
+        use crate::call_feedback::{FIRST_TARGET, SECOND_TARGET, Site};
+        use crate::param_feedback::{self as feedback, KIND_NULL, KIND_SMALL_INT, KIND_STRING, ParamKind};
+        if !feedback::enabled() { return; }
+        let site = |offset, target| Site { offset, target, construct: false };
+        let kinds = |kinds| vec![ParamKind { kinds, shape: 0 }];
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(Variant::Script, Default::default(),
+            "function profileProbe() { return 1; }".to_owned(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let mut request = crate::lazy::LazyRequest {
+            // Function 2 calls two functions at offset 12.
+            call_feedback: [(1, vec![site(4, 9), site(5, 3)]),
+                (2, vec![site(6, 1), site(8, 7), site(12 | FIRST_TARGET, 5), site(12 | SECOND_TARGET, 6)])].into(),
+            param_feedback: [(1, kinds(KIND_SMALL_INT)), (2, kinds(KIND_SMALL_INT))].into(),
+            compiled_call_targets: [7, 9].into(), compiled_construct_targets: Default::default(),
+            id_base: 0, program: crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program.clone(),
+            batch: 0, names: Default::default(), names_key: (0, 0), data_start: 0, table_length: 0,
+        };
+        let whole = Profile::new(&request, &Default::default()).unwrap();
+        let mut bytes = postcard::to_allocvec(&whole).unwrap();
+        assert_eq!(Profile::decode(&bytes, &[1, 2]).unwrap(), whole);
+        assert!(Profile::decode(&bytes, &[1]).is_none());
+        bytes.push(0);
+        assert!(Profile::decode(&bytes, &[1, 2]).is_none());
+        let mut wrong = whole.clone();
+        wrong.full = !whole.full;
+        assert!(!wrong.serves(&request, &[1]));
+        wrong.sites.swap(0, 1);
+        assert!(Profile::decode(&postcard::to_allocvec(&wrong).unwrap(), &[1, 2]).is_none());
+
+        // Function 2 has not run enough in this launch to be compiled.
+        let mut seen = Observed { calls: [(2, request.call_feedback.remove(&2).unwrap())].into(),
+            saturated: vec![], params: [(2, request.param_feedback.remove(&2).unwrap())].into() };
+        request.compiled_call_targets = [9].into();
+        assert!(whole.serves(&request, &[1]));
+        assert!(whole.accepts(2, false, &Observed::default()));
+        assert!(whole.accepts(2, true, &seen) && whole.accepts(2, false, &seen));
+
+        // Either target of a pair alone, but only once it stopped collecting.
+        for target in [5, 6] {
+            seen.calls = [(2, vec![site(12, target)])].into();
+            assert!(whole.accepts(2, false, &seen) && !whole.accepts(2, true, &seen));
+        }
+        for other in [site(12, 7), site(8, 3), site(20, 7), Site { construct: true, ..site(8, 7) }] {
+            seen.calls = [(2, vec![other])].into();
+            assert!(!whole.accepts(2, false, &seen), "another target");
+        }
+        seen.calls.clear();
+        assert!(whole.accepts(2, false, &seen) && !whole.accepts(2, true, &seen), "hot, and yet a site is unused");
+        for (at, fits) in [(8, false), (12, false), (20, true)] {
+            seen.saturated = vec![(2, at)];
+            assert_eq!(whole.accepts(2, false, &seen), fits, "a third target at {at}");
+        }
+        seen.saturated.clear();
+        for other in [KIND_STRING, KIND_SMALL_INT | KIND_NULL] {
+            seen.params = [(2, kinds(other))].into();
+            assert!(!whole.accepts(2, false, &seen), "another kind");
+        }
+
+        // Hot functions need exactly the facts that their own record names.
+        request.compiled_call_targets = [3, 9].into();
+        assert!(!whole.serves(&request, &[1]), "a direct call would be lost");
+        request.compiled_call_targets.clear();
+        assert!(!whole.serves(&request, &[1]), "the Store would refuse it");
+        request.compiled_call_targets.insert(9);
+        request.param_feedback.insert(1, kinds(KIND_STRING));
+        assert!(!whole.serves(&request, &[1]));
+        request.param_feedback.insert(1, kinds(KIND_SMALL_INT));
+        assert!(whole.serves(&request, &[1]));
+        request.call_feedback.insert(1, vec![site(4, 9)]);
+        assert!(!whole.serves(&request, &[1]));
+        // A Wasm export's slot belongs to one Store.
+        request.call_feedback.insert(1, vec![site(4, crate::call_feedback::WASM_SOURCE_MIN)]);
+        assert!(Profile::new(&request, &Default::default()).is_none());
+    }
+
+    #[test]
     fn records_and_index_round_trip_and_reject_corruption() {
-        let record = encode_record(&[7; 32], &[3, 5, 9], b"meta", b"\0asm");
-        let (native, ids, metadata, wasm) = decode_record(&record).unwrap();
-        assert_eq!((native, ids, metadata, wasm), ([7; 32], vec![3, 5, 9], &b"meta"[..], &b"\0asm"[..]));
+        let record = encode_record(&[7; 32], &[3, 5, 9], b"meta", b"\0asm", b"seen");
+        let (native, ids, metadata, wasm, profile) = decode_record(&record).unwrap();
+        assert_eq!((native, ids, metadata, wasm, profile), ([7; 32], vec![3, 5, 9], &b"meta"[..], &b"\0asm"[..], &b"seen"[..]));
         for at in [0, 9, record.len() / 2, record.len() - 1] {
             let mut corrupt = record.clone();
             corrupt[at] ^= 1;
@@ -530,7 +782,7 @@ mod tests {
             payload[..8].copy_from_slice(tag);
             checked(payload)
         };
-        for (unit, index) in [(b"fstierU1", b"fstierI1"), (b"fstierU3", b"fstierI3"), (b"fstierU3", b"fstierI4")] {
+        for (unit, index) in [(b"fstierU1", b"fstierI1"), (b"fstierU3", b"fstierI3"), (b"fstierU3", b"fstierI4"), (b"fstierU4", b"fstierI4")] {
             assert!(decode_record(&legacy(&record, unit)).is_none());
             assert!(decode_index(&legacy(&encode_index(&entries), index)).is_none());
         }

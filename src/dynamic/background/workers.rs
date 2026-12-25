@@ -71,6 +71,7 @@ fn publish(owner: TierUpTicket, result: &Result<CompiledTierUp>) {
                 unit: hit.unit.clone(),
                 module: hit.module.clone(),
                 cached: true,
+                whole: None,
             }),
             Err(error) => Err(anyhow::anyhow!("{error:#}")),
         });
@@ -104,7 +105,7 @@ fn module_flights_share_only_same_engine_and_release_waiters() {
     });
     let module = wasmtime::Module::new(engine, b"\0asm\x01\0\0\0").unwrap();
     publish(owner.ticket, &Ok(CompiledTierUp {
-        ticket: owner.ticket, unit: unit.clone(), module: module.clone(), cached: false,
+        ticket: owner.ticket, unit: unit.clone(), module: module.clone(), cached: false, whole: None,
     }));
     assert!(peer.ready.load(Ordering::Acquire));
     let (ticket, result) = rx.try_recv().unwrap();
@@ -556,6 +557,9 @@ fn dispatch_to<T: crate::embedding::Host>(
             let mut admission = Admission::Independent;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(record) = request.prepare_worker_cache(&engine) {
+                    // Its facts were checked for this Store alone: it joins no
+                    // flight, and no other Store receives it.
+                    if let Some(hit) = request.load_group(&engine, &record) { return Some(Ok(hit)); }
                     admission = admit(&engine, record, &dest);
                     if admission == Admission::Follower { return None; }
                 }

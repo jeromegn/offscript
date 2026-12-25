@@ -4,22 +4,25 @@
 //! copies and instance. Remember which batches compiled together, so that the
 //! next launch asks for the same units, which have stored code.
 //!
-//! These are only hints. They never queue a function that is not already hot,
-//! and are independent of the exact probes that decide whether code is
-//! reusable.
+//! Hints never start compilation of a cold function. An existing unit can
+//! supply a hot subset along with its siblings, subject to the Store's
+//! checks on their ownership, call sites and parameter feedback.
 use super::{FileStore, Identity, checked, verified};
 use std::sync::{Mutex, OnceLock};
 
-const MAGIC: &[u8; 8] = b"fstierG3";
+const MAGIC: &[u8; 8] = b"fstierG4";
 const MAX_BATCHES: usize = 1024;
 const MAX_GROUP: usize = 32;
-/// Encoded plan: at most 1024 groups of about 5 bytes and as many varint IDs.
-const MAX_BYTES: u64 = 16 << 10;
+/// Encoded plan: at most 1024 groups of about 5 bytes, as many varint IDs and
+/// a 32-byte record name for each of at most 512 groups of two or more.
+const MAX_BYTES: u64 = 32 << 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DemandGroup {
     index: u16,
-    pub(crate) count: u16,
+    pub(crate) count: u8,
+    /// A stored unit holds exactly this group (`Group::unit`).
+    pub(crate) named: bool,
 }
 
 /// Sorted, immutable and at most 8 KiB per participating namespace.
@@ -33,10 +36,17 @@ impl DemandGroups {
         Some(self.0[at].1)
     }
 
+    /// Every batch of a group, sorted. For one dispatch, not a hot entry.
+    pub(crate) fn members(&self, group: DemandGroup) -> Vec<u32> {
+        let mut batches = Vec::with_capacity(group.count.into());
+        batches.extend(self.0.iter().filter(|(_, g)| *g == group).map(|&(batch, _)| batch));
+        batches
+    }
+
     fn from_plan(plan: &Plan, batches: usize) -> Self {
         let mut members = Vec::new();
-        for (i, group) in plan.groups.iter().enumerate() {
-            let group = &group.batches;
+        for (i, planned) in plan.groups.iter().enumerate() {
+            let group = &planned.batches;
             // A batch alone has nothing to wait for, but its hint keeps other
             // functions out of a unit that has stored code.
             if group.iter().any(|&b| b as usize >= batches) {
@@ -44,7 +54,8 @@ impl DemandGroups {
             }
             let hint = DemandGroup {
                 index: i as u16,
-                count: group.len() as u16,
+                count: group.len() as u8,
+                named: planned.unit.is_some(),
             };
             members.extend(group.iter().map(|&b| (b, hint)));
         }
@@ -62,6 +73,9 @@ struct Group {
     /// Planned by an earlier launch. Such a group can split but never grows,
     /// so that repeated launches converge on units with stored code.
     settled: bool,
+    /// The record with the code of exactly this group, if a launch that has
+    /// only part of the group hot may load it (`Profile`).
+    unit: Option<[u8; 32]>,
 }
 
 /// Disjoint groups, newest first.
@@ -75,7 +89,8 @@ struct Plan {
 
 impl Plan {
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let plan: Self = postcard::from_bytes(verified(bytes)?.strip_prefix(MAGIC)?).ok()?;
+        let (plan, rest) = postcard::take_from_bytes::<Self>(verified(bytes)?.strip_prefix(MAGIC)?).ok()?;
+        if !rest.is_empty() { return None; }
         let mut room = MAX_BATCHES;
         for group in &plan.groups {
             if !(1..=MAX_GROUP).contains(&group.batches.len()) {
@@ -101,18 +116,30 @@ impl Plan {
     }
 
     /// Record one compiled unit. Returns whether the plan changed.
-    fn record(&mut self, launch: u32, batches: &[u32]) -> bool {
+    fn record(&mut self, launch: u32, batches: &[u32], unit: Option<[u8; 32]>) -> bool {
         if self.launch != launch {
             self.settle();
             self.launch = launch;
         }
-        // Recompilation after a feedback change can visit the same set in a
-        // different order, and another worker can compile part of a unit this
-        // launch already recorded. Neither improves the partition.
-        if self.groups.iter().any(|g| {
-            (!g.settled || g.batches.len() == batches.len())
-                && batches.iter().all(|batch| g.batches.contains(batch))
+        // The same functions, compiled for other feedback and maybe in another
+        // order: name the newest code. Code that no other launch may load has
+        // no name, and leaves the name of older code that still exists.
+        if let Some(same) = self.groups.iter_mut().find(|g| {
+            g.batches.len() == batches.len() && batches.iter().all(|b| g.batches.contains(b))
         }) {
+            let renamed = unit.is_some() && same.unit != unit;
+            if renamed {
+                same.unit = unit;
+            }
+            return renamed;
+        }
+        // Another worker can compile part of a unit this launch already
+        // recorded. That does not improve the partition.
+        if self
+            .groups
+            .iter()
+            .any(|g| !g.settled && batches.iter().all(|batch| g.batches.contains(batch)))
+        {
             return false;
         }
         // Keep the newest groups. A changed workload supersedes a unit of this
@@ -127,6 +154,7 @@ impl Plan {
                 }
                 split = true;
                 g.batches.retain(|b| !batches.contains(b));
+                g.unit = None;
             }
             if g.batches.is_empty() || g.batches.len() > room {
                 return false;
@@ -139,6 +167,7 @@ impl Plan {
             Group {
                 batches: batches.to_vec(),
                 settled: split,
+                unit,
             },
         );
         true
@@ -173,10 +202,20 @@ impl Identity {
         DemandGroups::from_plan(&plan, batches)
     }
 
+    /// The record with the code of exactly `batches`, in any order.
+    pub(super) fn group_unit(&self, files: &FileStore, batches: &[u32]) -> Option<[u8; 32]> {
+        let plan = self.read_plan(files)?;
+        let group = plan.groups.iter().find(|g| {
+            g.batches.len() == batches.len() && batches.iter().all(|b| g.batches.contains(b))
+        })?;
+        group.unit
+    }
+
     pub(super) fn remember_group(
         &self,
         files: &FileStore,
         batches: &[u32],
+        unit: Option<[u8; 32]>,
         publish: impl FnOnce(&str, &[u8]),
     ) {
         if !(1..=MAX_GROUP).contains(&batches.len()) {
@@ -189,7 +228,7 @@ impl Identity {
             return;
         };
         let mut plan = self.read_plan(files).unwrap_or_default();
-        if plan.record(launch(), batches)
+        if plan.record(launch(), batches, unit)
             && let Some(bytes) = plan.encode()
         {
             publish(&self.group_name(), &bytes);
@@ -209,10 +248,10 @@ mod tests {
     fn module_demand_groups_are_disjoint_bounded_and_checked() {
         let mut plan = Plan::default();
         for i in 0..=MAX_BATCHES as u32 / 2 {
-            assert!(plan.record(1, &[2 * i, 2 * i + 1]));
+            assert!(plan.record(1, &[2 * i, 2 * i + 1], None));
         }
         assert_eq!(plan.groups.len(), MAX_BATCHES / 2);
-        assert!(plan.record(1, &[2, 5, 8]));
+        assert!(plan.record(1, &[2, 5, 8], None));
         let mut bytes = plan.encode().unwrap();
         assert!(bytes.len() as u64 <= MAX_BYTES);
         let decoded = Plan::decode(&bytes).unwrap();
@@ -233,6 +272,7 @@ mod tests {
                 .map(|batches| Group {
                     batches: batches.clone(),
                     settled: false,
+                    unit: None,
                 })
                 .collect(),
         };
@@ -245,7 +285,7 @@ mod tests {
         // The largest plan, all single batches with wide IDs, still fits.
         let mut wide = Plan::default();
         for i in 0..MAX_BATCHES as u32 + 9 {
-            wide.record(u32::MAX, &[u32::MAX - i]);
+            wide.record(u32::MAX, &[u32::MAX - i], None);
         }
         assert_eq!(wide.groups.len(), MAX_BATCHES);
         assert!(wide.encode().unwrap().len() as u64 <= MAX_BYTES);
@@ -255,12 +295,12 @@ mod tests {
     fn a_later_launch_plans_the_units_that_have_code() {
         let mut plan = Plan::default();
         for i in 0..20 {
-            assert!(plan.record(1, &[i]));
+            assert!(plan.record(1, &[i], None));
         }
-        assert!(plan.record(1, &[40]));
+        assert!(plan.record(1, &[40], None));
         assert_eq!(DemandGroups::from_plan(&plan, 64).find(0).unwrap().count, 1);
-        assert!(plan.record(1, &[20, 21]));
-        assert!(!plan.record(1, &[21]), "part of a recorded unit");
+        assert!(plan.record(1, &[20, 21], None));
+        assert!(!plan.record(1, &[21], None), "part of a recorded unit");
         assert_eq!(
             DemandGroups::from_plan(&plan, 64).find(21).unwrap().count,
             2
@@ -276,23 +316,67 @@ mod tests {
     #[test]
     fn planned_module_groups_split_and_never_grow() {
         let mut plan = Plan::default();
-        plan.record(1, &[0, 1, 2, 3, 4, 5]);
+        plan.record(1, &[0, 1, 2, 3, 4, 5], None);
         // The next launch loads the same unit: nothing to rewrite.
-        assert!(!plan.record(2, &[5, 4, 3, 2, 1, 0]));
+        assert!(!plan.record(2, &[5, 4, 3, 2, 1, 0], None));
         // Two members did not become hot in time.
-        assert!(plan.record(2, &[0, 1, 2, 3]));
+        assert!(plan.record(2, &[0, 1, 2, 3], None));
         assert_eq!(sets(&plan), [vec![0, 1, 2, 3], vec![4, 5]]);
         // New functions keep their own units.
-        plan.record(2, &[8]);
-        plan.record(2, &[9]);
+        plan.record(2, &[8], None);
+        plan.record(2, &[9], None);
         plan.settle();
         let mut groups = sets(&plan);
         groups.sort();
         assert_eq!(groups, [vec![0, 1, 2, 3], vec![4, 5], vec![8], vec![9]]);
         for launch in 3..6 {
             for group in &groups {
-                assert!(!plan.record(launch, group), "converged");
+                assert!(!plan.record(launch, group, None), "converged");
             }
         }
+    }
+
+    #[test]
+    fn a_group_names_only_code_for_all_of_it() {
+        let unit = |plan: &Plan, batches: &[u32]| {
+            plan.groups
+                .iter()
+                .find(|g| g.batches == batches)
+                .map(|g| g.unit)
+        };
+        let mut plan = Plan::default();
+        assert!(plan.record(1, &[0, 1, 2], Some([7; 32])));
+        assert!(!plan.record(1, &[2, 1, 0], Some([7; 32])));
+        assert!(plan.record(1, &[2, 1, 0], Some([8; 32])), "newer code");
+        assert!(
+            !plan.record(1, &[1], Some([9; 32])),
+            "part of a recorded unit"
+        );
+        // Code with resume points has no name, now or in a later launch.
+        assert!(!plan.record(1, &[0, 1, 2], None));
+        assert!(!plan.record(2, &[0, 1, 2], None));
+        assert_eq!(unit(&plan, &[0, 1, 2]), Some(Some([8; 32])));
+        assert_eq!(Plan::decode(&plan.encode().unwrap()).unwrap(), plan);
+        assert!(DemandGroups::from_plan(&plan, 8).find(1).unwrap().named);
+        assert!(plan.record(2, &[1], None));
+        assert_eq!(
+            unit(&plan, &[0, 2]),
+            Some(None),
+            "a split leaves no code for the rest"
+        );
+        let hints = DemandGroups::from_plan(&plan, 8);
+        let rest = hints.find(2).unwrap();
+        assert!(!rest.named);
+        assert_eq!(hints.members(rest), [0, 2]);
+
+        // The largest plan with names still fits, and hints stay compact.
+        let mut wide = Plan::default();
+        for i in 0..MAX_BATCHES as u32 / 2 {
+            let pair = [u32::MAX - 2 * i, u32::MAX - 2 * i - 1];
+            wide.record(u32::MAX, &pair, Some([255; 32]));
+        }
+        assert_eq!(wide.groups.len(), MAX_BATCHES / 2);
+        assert!(wide.encode().unwrap().len() as u64 <= MAX_BYTES);
+        assert_eq!(std::mem::size_of::<(u32, DemandGroup)>(), 8);
     }
 }
