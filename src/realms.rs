@@ -17,6 +17,10 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_realm",
     // Decimal primitives contain only their Latin-1 storage and scalar metadata.
     "$fs_decimal_strings",
+    // Literal text lives in the common arena. Share the conversion cache
+    // so reclamation can invalidate it even for inactive realms.
+    "$fs_literal_strings",
+    "$fs_literal_keys",
     // Canonical names, watched map identities and epochs, all integers.
     "$fs_terminal_misses",
     // Cleared once, before a second realm exists. Holds pure Wasm setters.

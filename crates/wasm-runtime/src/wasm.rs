@@ -1154,8 +1154,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_iterator_result_shape: Nullable<PropertyShape> = null;
         // Holders of deep inherited reads (fs_read_inherited_at): entry i,
         // direct-mapped by site, says that in the watch epoch of its key
-        // (12 bytes at fs_holder_cache_offset + 12i: the site, the epoch,
-        // the first prototype's identity number) the site's holder was
+        // (16 bytes at fs_holder_cache_offset + 16i: site, epoch, first
+        // prototype identity and slot) the site's holder was
         // fs_holder_refs[i]. Created on first use; a later site overwrites
         // an entry, so it keeps at most 1,024 prototypes alive.
         static mut fs_holder_refs: FSObjectArray = [];

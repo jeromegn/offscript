@@ -3571,9 +3571,27 @@ fn reclaim_regions<T: crate::embedding::Host>(
         values.dedup();
     }
     // Without a census, regions that may hold text or frames stay pending.
-    let freed = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
+    let mut freed = caller.data_mut().offscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
     if freed.is_empty() { return Ok(()); }
     let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
+    // Readers also keep state outside these regions. Retire their keys
+    // before a different program can reuse the addresses.
+    if live.is_some() {
+        // Only a string census can release text. The next conversion
+        // initializes both the key and the value array together.
+        if let Some(strings) = runtime.get_cached_global(&mut *caller, export_key!("global/fs_literal_strings")) {
+            strings.set(&mut *caller, wasmtime::Val::AnyRef(None))
+                .map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
+        }
+    }
+    let holders = runtime.get_cached_global(&mut *caller, export_key!("global/fs_holder_cache_offset"))
+        .context("holder cache offset")?.get(&mut *caller).i32().context("holder cache offset type")? as usize;
+    if holders != 0 {
+        let records = memory.data_mut(&mut *caller).get_mut(holders..holders + crate::lookups::HOLDER_CACHE_BYTES)
+            .context("holder cache out of bounds")?;
+        freed.sort_unstable();
+        forget_released_sites(records, &freed);
+    }
     for &(start, end) in &freed {
         // Arena memory starts zeroed, and placed data relies on it.
         memory.data_mut(&mut *caller).get_mut(start as usize..end as usize).context("freed region out of bounds")?.fill(0);
@@ -3589,6 +3607,22 @@ fn reclaim_regions<T: crate::embedding::Host>(
     while let Some(start) = regions.take_ending_at(top, floor) { top = start; }
     if top != lowered { set_arena(caller, runtime, top, end)?; }
     Ok(())
+}
+
+/// A deep inherited read is keyed by site address. Its watch epoch and
+/// receiver can stay live even after the code owning that site is gone.
+/// The freed ranges are sorted and disjoint. Leave unrelated sites hot.
+fn forget_released_sites(records: &mut [u8], freed: &[(u32, u32)]) {
+    let (first, last) = (freed[0].0, freed[freed.len() - 1].1);
+    for record in records.chunks_exact_mut(crate::lookups::HOLDER_RECORD_BYTES) {
+        let site = u32::from_le_bytes(record[..4].try_into().unwrap());
+        if (first..last).contains(&site) {
+            let after = freed.partition_point(|&(start, _)| start <= site);
+            if site < freed[after - 1].1 {
+                record.fill(0);
+            }
+        }
+    }
 }
 
 fn source_descriptor_identity(data: &[u8], source: i32) -> Option<(u64, u32)> {
@@ -6895,6 +6929,31 @@ mod tests {
             else { assert_eq!(totals.requests, 0, "interpreter-only bodies never compile"); }
             assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
             assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0EvalActive).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn reclaimed_eval_sites_and_literals_do_not_alias() {
+        use crate::units::{Variant, testing};
+        let options = crate::JavascriptOptions::default();
+        for source in [
+            include_str!("../tests/js/eval-holder-reuse.js"),
+            include_str!("../tests/js/eval-literal-reuse.js"),
+        ] {
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[source, "__fsDrain();"],
+                    &crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() },
+                )
+            }).unwrap();
+            RELEASE_MIN_WEIGHT.with(|cell| cell.set(Some(256 * 1024)));
+            let (store, _, result) = testing::start(options, &artifact.wasm, true);
+            RELEASE_MIN_WEIGHT.with(|cell| cell.set(None));
+            let stdout = String::from_utf8_lossy(&store.data().stdout);
+            assert_eq!(result.unwrap(), 0, "{stdout}");
+            assert_eq!(stdout, "ok\n");
+            let stats = store.data().offscript().dynamic.as_ref().unwrap().regions.stats;
+            assert!(stats.reclaimed_bytes > 0 && stats.reused_regions > 0);
         }
     }
 

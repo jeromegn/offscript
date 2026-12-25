@@ -3367,9 +3367,10 @@ pub(crate) fn install(
 /// fs_chain_entry).
 const CHAIN_CACHE_BYTES: usize = 4096 * 24;
 
-/// The holder cache's keys: 1,024 entries of (site, watch epoch, first
-/// prototype's identity), whose holders are a GC array (fs_holder_refs).
-const HOLDER_CACHE_BYTES: usize = 1024 * 16;
+/// Each deep read records the site, watch epoch, first prototype's
+/// identity and slot. Its holder lives in the GC array fs_holder_refs.
+pub(crate) const HOLDER_RECORD_BYTES: usize = 16;
+pub(crate) const HOLDER_CACHE_BYTES: usize = 1024 * HOLDER_RECORD_BYTES;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some((value, block)) = cursor.next_with(|instruction| {
