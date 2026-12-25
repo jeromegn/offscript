@@ -399,6 +399,30 @@ fn inline(list: &[W], flags: usize) -> Vec<W> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    // Typed dispatch adds its argument masks after the source table.
+    // Formatting a number into scratch must leave those masks intact.
+    fn check_scratch(artifact: &crate::Artifact) {
+        use wasmparser::{DataKind, Operator, Parser, Payload};
+
+        let scratch: usize = artifact.wat.lines()
+            .find_map(|line| line.trim_start().strip_prefix("(global $free_memory_offset "))
+            .unwrap()
+            .split_once("i32.const ").unwrap().1
+            .trim_end_matches(')').parse().unwrap();
+        for payload in Parser::new(0).parse_all(&artifact.wasm) {
+            let Payload::DataSection(section) = payload.unwrap() else { continue };
+            for segment in section {
+                let segment = segment.unwrap();
+                let DataKind::Active { memory_index: 0, offset_expr } = segment.kind else { continue };
+                let Operator::I32Const { value } = offset_expr.get_operators_reader().read().unwrap() else {
+                    panic!("expected a constant data offset");
+                };
+                let end = value as usize + segment.data.len();
+                assert!(end <= scratch, "static data ends at {end}, scratch starts at {scratch}");
+            }
+        }
+    }
+
     /// Allocations while running a checked TypeScript program, compiled with
     /// or without its type hints.
     pub(crate) fn allocations(source: &str, hints: bool) -> (String, i64) {
@@ -413,6 +437,7 @@ pub(crate) mod tests {
             .and_then(|rest| rest.split([',', ' ']).next()?.parse().ok())
             .unwrap();
         assert_eq!(hinted_functions != 0, hints);
+        check_scratch(&artifact);
         let wasm = crate::regex_engine::link(
             wat::parse_str(crate::benchmark::instrument_allocations(&artifact.wat)).unwrap(),
         )

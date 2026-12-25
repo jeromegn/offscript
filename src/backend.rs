@@ -960,7 +960,6 @@ fn finish_partition(
     // so that no literal's address depends on them (jawsm::function_source).
     jawsm::resolve_function_sources(&mut module, &translator.source_table)
         .map_err(anyhow::Error::msg)?;
-    crate::lookups::reserve_scratch(&mut module)?;
     if let Partition::Runtime(_) = partition {
         // Each unit registers its own names when it starts.
         for name in crate::lookups::UNIT_NAMES {
@@ -1036,6 +1035,9 @@ fn finish_partition(
         && matches!(partition, Partition::Whole))
     .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))
     .transpose()?;
+    // Typed dispatch can append a mask for each code-table entry. Scratch
+    // writes (including number formatting) must start past those masks.
+    crate::lookups::reserve_scratch(&mut module)?;
     // After every pass that reads `i32.const name; call $fs_global_get`. A
     // runtime's own functions keep the runtime's read (its units have theirs).
     let record_stats = (matches!(partition, Partition::Whole) && crate::global_records::available(&module)).then(|| {
