@@ -7,6 +7,8 @@ use std::sync::Arc;
 use wasmtime::{Engine, Instance, Linker, Module, Store};
 
 const MIB: u32 = 1 << 20;
+const SERVER_TARGET: u8 = 65;
+const SERVER_TARGET_MIN_CAPACITY: u32 = 8 * MIB;
 
 /// Collector settings for a worker whose module graph retains a large heap.
 ///
@@ -33,7 +35,7 @@ impl RetainedHeapTuning {
     const GROWTH_PERCENT: u8 = 27;
     const UTILIZATION_PERCENT: u8 = 32;
 
-    /// Small heaps keep the ordinary policy: they collect quickly.
+    /// Smaller heaps keep the ordinary growth policy and nursery size.
     fn applies(old: u32, capacity: u32) -> bool {
         old >= Self::MIN_OLD && capacity >= Self::MIN_CAPACITY
     }
@@ -208,7 +210,10 @@ impl NodeServerProgram {
         super::configure_gc_heap(&mut store);
         match gc_target_percent {
             Some(percent) => store.set_gc_heap_target_utilization(percent)?,
-            None => store.set_gc_heap_target_utilization_above(65, 8 << 20)?,
+            None => store.set_gc_heap_target_utilization_above(
+                SERVER_TARGET,
+                SERVER_TARGET_MIN_CAPACITY as usize,
+            )?,
         }
         // Allow cold module graphs time to load. The driver resets the
         // deadline for each request using the server's 10 ms epoch clock.
@@ -240,6 +245,13 @@ impl NodeServerProgram {
             && store.engine().get_collector() == Some(wasmtime::Collector::Generational)
         {
             let (_, _, old, capacity, _, _) = store.gc_heap_quick_stats();
+            // Even short pauses matter for small replies. Collect between
+            // turns when the worker is otherwise idle, independently of
+            // whether the retained graph warrants a larger nursery. Leave
+            // smaller heaps on the collector's own startup growth policy.
+            if capacity >= SERVER_TARGET_MIN_CAPACITY {
+                between_turn_target = Some(SERVER_TARGET);
+            }
             if RetainedHeapTuning::applies(old, capacity) {
                 store.gc(None)?;
                 let (_, _, live, capacity, _, _) = store.gc_heap_quick_stats();
@@ -247,9 +259,7 @@ impl NodeServerProgram {
                     store.set_gc_heap_target_utilization(tuning.utilization_percent)?;
                     store.set_gc_heap_growth_target(Some(tuning.growth_percent))?;
                     store.set_gc_nursery_size(tuning.nursery_bytes);
-                    if tuning.nursery_bytes.is_some() {
-                        between_turn_target = Some(tuning.utilization_percent);
-                    }
+                    between_turn_target = Some(tuning.utilization_percent);
                 }
             }
         }

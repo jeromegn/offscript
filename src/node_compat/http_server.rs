@@ -1614,6 +1614,21 @@ impl Driver {
 
 #[cfg(not(offscript_compact))]
 #[test]
+fn node_http_between_turn_gc_with_the_default_nursery() {
+    const MIB: u32 = 1 << 20;
+    let mut policy = BetweenTurnGc::new(65);
+    let stats = |used, old, full| (used, 4 * MIB, old, 16 * MIB, 0, full);
+
+    // A nearly full nursery still needs room for survivors. A later full
+    // collection can reopen that room even with the same heap capacity.
+    assert!(!policy.due(stats(4 * MIB, 8 * MIB, 1)));
+    assert!(!policy.due(stats(3 * MIB, 3 * MIB, 2)));
+    assert!(policy.due(stats(4 * MIB - 32 * 1024, 3 * MIB, 2)));
+    assert!(!policy.due(stats(4 * MIB, 9 * MIB, 2)));
+}
+
+#[cfg(not(offscript_compact))]
+#[test]
 fn node_http_collects_between_turns_only_after_heap_growth() {
     const MIB: u32 = 1 << 20;
     let mut policy = BetweenTurnGc::new(32);
