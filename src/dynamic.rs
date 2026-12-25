@@ -3948,7 +3948,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             };
             let state = caller.data().offscript().dynamic.as_ref().unwrap();
             request = Some(crate::lazy::LazyRequest { call_feedback, param_feedback: param_feedback.clone(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(), id_base, program: program.clone(), batch, names,
-                names_key: (state.id, state.names_generation), data_start, table_length });
+                names_key: (state.id, state.names_generation), late_names: Default::default(), data_start, table_length });
         }
         let request = request.as_mut().unwrap();
         request.data_start = data_start;

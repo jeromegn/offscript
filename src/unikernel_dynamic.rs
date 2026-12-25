@@ -1052,6 +1052,7 @@ impl OffscriptDynamicBackend {
             batch,
             names: self.names.clone(),
             names_key: (self.names_id, self.names_generation),
+            late_names: Default::default(),
             data_start,
             table_length,
         };

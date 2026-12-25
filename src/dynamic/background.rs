@@ -932,6 +932,31 @@ fn interpreted(data: &[u8], directory: usize, base: u32, ids: &[u32]) -> Result<
     Ok(true)
 }
 
+/// The spellings of the free names of `ids` that the store's name table
+/// (address, count) gained after a snapshot of `known` names. The table only
+/// grows, in address order. Copies only what this batch captures.
+fn late_names(
+    data: &[u8], (table, count): (u32, u32), known: usize, program: &crate::lazy::Program, ids: &[u32],
+) -> Result<std::collections::BTreeMap<i32, String>> {
+    let mut late = std::collections::BTreeMap::new();
+    if count as usize <= known || !program.scripts.iter().any(|s| s.nested) { return Ok(late); }
+    let entries = table as usize + 4;
+    let rows = data.get(entries + known * 8..entries + count as usize * 8).context("name table out of bounds")?.as_chunks::<8>().0;
+    let word = |row: &[u8; 8], at: usize| u32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]]);
+    let first = word(&rows[0], 0);
+    for (key, _) in ids.iter().flat_map(|&id| program.free(id).iter()) {
+        if (key as u32) < first { continue; }
+        let Ok(row) = rows.binary_search_by_key(&(key as u32), |row| word(row, 0)) else { continue };
+        let std::collections::btree_map::Entry::Vacant(entry) = late.entry(key) else { continue };
+        let start = key as u32 as usize;
+        let text = data.get(start..start + word(&rows[row], 4) as usize * 2).context("name out of bounds")?;
+        // An unspelled name keeps the by-name path.
+        if let Ok(name) = char::decode_utf16(text.as_chunks::<2>().0.iter().map(|unit| u16::from_le_bytes(*unit)))
+            .collect::<std::result::Result<_, _>>() { entry.insert(name); }
+    }
+    Ok(late)
+}
+
 fn take_requests<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, limit: usize, finish: bool,
 ) -> Result<Vec<TierUpRequest>> {
@@ -965,15 +990,16 @@ fn take_requests<T: crate::embedding::Host>(
         && store.data().module_cache() && crate::units::module_cache::enabled()
         && crate::units::tier_up_cache::enabled();
     let stable = queue.manual.is_none().then(|| queue.stable_names.clone()).flatten();
-    let (names, names_generation) = match stable {
-        Some(stable) => stable,
+    let (names, names_generation, later) = match stable {
+        Some((names, generation)) => (names, generation, name_table(&mut store, runtime, memory)?),
         None => {
             let names = link_names(&mut store, runtime, memory)?;
             let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
             let snapshot = (names, state.names_generation);
             let queue = state.background.as_mut().unwrap();
             if queue.node_demand { queue.stable_names = Some(snapshot.clone()); }
-            snapshot
+            // link_names just read the current table in full.
+            (snapshot.0, snapshot.1, (0, 0))
         }
     };
     let data_start = u32::try_from(memory.data_size(&store))?;
@@ -1123,6 +1149,7 @@ fn take_requests<T: crate::embedding::Host>(
             }
             None => None,
         };
+        let late_names = late_names(data, later, names.len(), &pending.program, &ids)?;
         requests.push(TierUpRequest {
             plans,
             whole,
@@ -1149,6 +1176,7 @@ fn take_requests<T: crate::embedding::Host>(
                 batch: pending.batches[0],
                 names: names.clone(),
                 names_key: (state.id, names_generation),
+                late_names,
                 data_start,
                 table_length,
             },
@@ -2343,6 +2371,9 @@ mod tests {
         assert_eq!(moved.digest_against_names(end), program.digest_against_names(end));
         assert_ne!(moved.native_digest(), program.native_digest());
         request.request.program = moved;
+        assert!(later.iter().all(|key| request.request.late_names.contains_key(key)));
+        request.request.late_names = std::mem::take(&mut request.request.late_names).into_iter()
+            .map(|(key, name)| (key + 8, name)).collect();
         let (other, other_dependencies) = compile(&request);
         assert!(unit.wasm == other.wasm && unit.data == other.data, "code or data depends on a later name's address");
         assert_eq!(unit.names, other.names);
@@ -2352,6 +2383,69 @@ mod tests {
         let text: Vec<u8> = "laterBinding".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert!(unit.names.iter().any(|(_, name)| *name == text));
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// Captures of a module linked after the names snapshot use the slots its
+    /// factories' plans recorded, and behave as in every other tier.
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_late_module_captures_use_slots() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        if !crate::dynamic::tiered_modules() { return; }
+        const SOURCES: &[(&str, &str)] = &[("early.mjs", "globalThis.seed = function (n) { return n + 1; };")];
+        let store_after_snapshot = |source: &'static str| {
+            let mut store = super::http::tests::modules(64, SOURCES, false);
+            crate::dynamic::configure_node_tiering(&mut store);
+            store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+            turn(&mut store, "seed(1); seed(2);");
+            // The first dispatch takes the snapshot, before `late.mjs` is linked.
+            assert_eq!(take_tier_up_requests(&mut store).unwrap().len(), 1);
+            store.data_mut().module_loader = Some(Box::new(move |_, _, key, _| ModuleAnswer::Ready {
+                key: key.into(), url: key.into(), source: source.into(),
+            }));
+            let runtime = store.data().embedded.dynamic.as_ref().unwrap().runtime();
+            assert_eq!(embedding::import_module(&mut store, runtime, "late.mjs").unwrap(), ModuleEntry::Evaluated);
+            store
+        };
+
+        let mut store = store_after_snapshot("
+            function lateFactory(lateStep) {
+                var lateTotal = 0;
+                const lateScale = 2;
+                function lateAdd(n) { lateTotal += n * lateScale + lateStep; return lateTotal; }
+                return lateAdd;
+            }
+            globalThis.late = lateFactory(1);
+        ");
+        turn(&mut store, "late(1); late(2);");
+        let mut request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+        let program = &request.request.program;
+        let late = &request.request.late_names;
+        for name in ["lateStep", "lateTotal", "lateScale"] {
+            assert!(request.ids.iter().flat_map(|&id| program.free(id).iter()).any(|(key, placed)|
+                late.get(&key).is_some_and(|late| late == name) && placed.get(key).is_some()), "{name} has no slot");
+        }
+        // Calls of the unit's cached by-name lookups (src/module_sites.rs).
+        let by_name = |request: &TierUpRequest| {
+            let (unit, _) = crate::units::on_compiler_thread(||
+                request.frontend(&*crate::units::runtime_metadata(request.variant, request.options)?)).unwrap();
+            wasmprinter::print_bytes(&unit.wasm).unwrap().lines()
+                .filter(|line| line.trim_start().starts_with("call $fs_local_module_")).count()
+        };
+        assert_eq!(by_name(&request), 0);
+        request.request.late_names.clear();
+        assert_ne!(by_name(&request), 0, "the snapshot alone spells none of them");
+
+        let expected = include_str!("../../tests/js/late-capture-slots.stdout");
+        let mut store = store_after_snapshot(include_str!("../../tests/js/late-capture-slots.js"));
+        let mut promoted = 0;
+        for round in 0..4 {
+            store.data_mut().stdout.clear();
+            turn(&mut store, "runLateCaptures();");
+            assert_eq!(std::str::from_utf8(&store.data().stdout).unwrap(), expected, "round {round}");
+            promoted += finish_tier_up(&mut store).unwrap();
+        }
+        assert_ne!(promoted, 0);
     }
 
     #[cfg(feature = "http")]

@@ -374,6 +374,9 @@ pub(super) fn function_plan_scoped<'a>(
         if !fields.compact_creation_plans {
             let mut body = super::emit_function_scoped(f, !f.is_declaration(), scopes, fields, constructor, true)
                 .map_err(|_| "native creation plan")?;
+            // `scan` and the checks above admit only layouts whose children
+            // are all created in the body's own Scope (`Body::flat_plan`).
+            body.flat_plan = true;
             body.deferred = Some(estimated.nodes * 8);
             return Ok(body.into());
         }
@@ -529,6 +532,7 @@ pub(super) fn arrow_plan_scoped<'a>(
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
         if !fields.compact_creation_plans {
             let mut body = super::emit_arrow_scoped(f, scopes, fields, true).map_err(|_| "native creation plan")?;
+            body.flat_plan = true; // as in `function_plan_scoped`
             body.deferred = Some(estimated.nodes * 8);
             return Ok(body.into());
         }

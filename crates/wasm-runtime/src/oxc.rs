@@ -4554,12 +4554,16 @@ impl WasmTranslator {
                 && !p.shorthand && !p.computed && p.key.is_specific_static_name("__proto__"))
             })
             .count();
-        let mut code = vec![
-            W::i32_const(capacity as i32),
-            W::call("$create_object_literal"),
-            W::local_set(&target),
-        ];
-        for (index, property) in o.properties.iter().enumerate() {
+        let (mut code, defined) = self
+            .oxc_layout_prefix(o, capacity, &target, &mut value_code)
+            .unwrap_or_else(|| {
+                (vec![
+                    W::i32_const(capacity as i32),
+                    W::call("$create_object_literal"),
+                    W::local_set(&target),
+                ], 0)
+            });
+        for (index, property) in o.properties.iter().enumerate().skip(defined) {
             let ObjectPropertyKind::ObjectProperty(p) = property else {
                 let ObjectPropertyKind::SpreadProperty(p) = property else {
                     unreachable!()
@@ -4663,6 +4667,183 @@ impl WasmTranslator {
             W::local_set(&target),
         ]);
         code
+    }
+    /// The leading properties of a literal that `oxc_shaped_literal` does not
+    /// take, up to the first spread, computed or repeated name or `__proto__:`:
+    /// data properties, methods and accessors. Their values are evaluated in
+    /// order into locals, then one call makes the object with the site's
+    /// cached shape. Nothing can reach the object, its methods or its accessors
+    /// before the literal completes, so making it after these values is not
+    /// observable; neither is a method's [[HomeObject]], set once the object
+    /// exists. The caller defines the other properties one by one. Leaves the
+    /// object in `target` and returns how many properties it holds.
+    ///
+    /// Only for ordinary functions: a coroutine would carry the locals in its
+    /// frame, and top-level code runs once, so a cached shape gains nothing.
+    fn oxc_layout_prefix(&mut self, o: &ObjectExpression<'_>, capacity: usize, target: &tarnik_ast::Name, value_code: &mut impl FnMut(&mut Self, usize, &ObjectProperty<'_>, Option<crate::oxc_classes::InferredKey>) -> (InstructionsList, bool)) -> Option<(InstructionsList, usize)> {
+        use tarnik_ast::Global;
+        const GET: u8 = 1;
+        const SET: u8 = 2;
+        enum Part { Data(usize), Method(usize), Accessor(usize, u8) }
+        // A larger literal starts with property entries, not a shape.
+        if capacity > LAYOUT_KEYS || self.suspending_function_stack.last() != Some(&false) { return None; }
+        // Each layout adds a mutable global, initialization code and value
+        // locals. Bound that cost for generated functions full of methods.
+        // The target local is numbered from one, including the current site.
+        if self.current_function().locals_counters.get(tarnik_ast::NameText::new("$literal_object"))
+            .is_some_and(|&site| site > LAYOUT_SITES) { return None; }
+        // Constants have no effects and need no local: they are made where
+        // the values array is.
+        let constant = |p: &ObjectProperty<'_>| !p.method && p.kind == PropertyKind::Init
+            && matches!(p.value.get_inner_expression(), Expression::NullLiteral(_) | Expression::BooleanLiteral(_)
+                | Expression::NumericLiteral(_) | Expression::StringLiteral(_));
+        // Each key with the accessor halves it has (0: a data property).
+        let mut keys: Vec<(i32, u8)> = Vec::new();
+        // Each property with its function's name, for methods and accessors.
+        let mut parts: Vec<(Part, Vec<u16>)> = Vec::new();
+        let mut locals = 0;
+        for property in &o.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = property else { break };
+            let half = match p.kind { PropertyKind::Init => 0, PropertyKind::Get => GET, PropertyKind::Set => SET };
+            let held = usize::from(!constant(p));
+            if p.computed || locals + held > LAYOUT_LOCALS { break; }
+            if half == 0 && !p.method && !p.shorthand && p.key.is_specific_static_name("__proto__") { break; }
+            // The spelling oxc_static_property_key gives the same key: oxc's
+            // own name for a number is not JavaScript's (1e21).
+            let units: Vec<u16> = match &p.key {
+                PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_) => p.key.static_name().unwrap().as_js_str().encode_utf16().collect(),
+                PropertyKey::NumericLiteral(n) => {
+                    use oxc_syntax::number::ToJsString;
+                    n.value.to_js_string().encode_utf16().collect()
+                }
+                _ => break,
+            };
+            let Some(key) = self.oxc_static_property_key(&p.key, false).filter(|key| *key > 0 && !units.is_empty()) else { break };
+            let slot = match keys.iter().position(|(known, _)| *known == key) {
+                // The other half of an accessor joins the first one's slot.
+                Some(slot) if half != 0 && keys[slot].1 != 0 && keys[slot].1 & half == 0 => { keys[slot].1 |= half; slot }
+                Some(_) => break,
+                None => { keys.push((key, half)); keys.len() - 1 }
+            };
+            locals += held;
+            parts.push(match (half, p.method) {
+                (0, false) => (Part::Data(slot), Vec::new()),
+                (0, true) => (Part::Method(slot), units),
+                _ => {
+                    let prefix = if half == GET { "get " } else { "set " };
+                    (Part::Accessor(slot, half), prefix.encode_utf16().chain(units).collect())
+                }
+            });
+        }
+        // One data property or method is no cheaper this way.
+        if keys.len() < 2 && keys.first().is_none_or(|(_, halves)| *halves == 0) { return None; }
+
+        let mut code = Vec::new();
+        let mut data: Vec<InstructionsList> = vec![Vec::new(); keys.len()];
+        let mut accessors: Vec<[Option<tarnik_ast::Name>; 2]> = vec![[None, None]; keys.len()];
+        let (mut homes, mut held) = (Vec::new(), Vec::new());
+        let defined = parts.len();
+        for (index, (part, name)) in parts.into_iter().enumerate() {
+            let ObjectPropertyKind::ObjectProperty(p) = &o.properties[index] else { unreachable!() };
+            let class = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none());
+            let inferred = match &part {
+                Part::Data(slot) if class => Some(crate::oxc_classes::InferredKey::Static(keys[*slot].0)),
+                _ => None,
+            };
+            let (selected, named_before_initialization) = value_code(self, index, p, inferred);
+            let value = match part {
+                Part::Data(slot) if constant(p) => {
+                    data[slot] = selected;
+                    continue;
+                }
+                Part::Data(slot) => {
+                    let value = self.current_function().add_local("$literal_value", WasmType::Anyref);
+                    code.extend(selected);
+                    code.push(W::local_set(&value));
+                    let anonymous = class
+                        || matches!(p.value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
+                        || matches!(p.value.get_inner_expression(), Expression::ArrowFunctionExpression(_));
+                    if anonymous && !named_before_initialization {
+                        code.extend([
+                            W::local_get(&value), W::ref_cast(WasmType::r#ref("$Function")),
+                            self.module.data_address(keys[slot].0), W::call("$offset_to_string"),
+                            W::i32_const(0), W::call("$fs_literal_function_name"),
+                        ]);
+                    }
+                    data[slot] = vec![W::local_get(&value)];
+                    value
+                }
+                Part::Method(slot) => {
+                    // call_protocol.rs (literal_method) reads this sequence
+                    // and the local's name to find the method's body.
+                    let value = self.current_function().add_local("$literal_method", WasmType::Anyref);
+                    code.extend(selected);
+                    code.extend([
+                        self.module.data_address(keys[slot].0), W::i32_const(name.len() as i32),
+                        W::call("$new_static_string"), W::call("$fs_set_function_name"), W::local_set(&value),
+                    ]);
+                    data[slot] = vec![W::local_get(&value)];
+                    homes.push(value.clone());
+                    value
+                }
+                Part::Accessor(slot, half) => {
+                    let value = self.current_function().add_local("$literal_accessor", WasmType::Anyref);
+                    code.extend(selected);
+                    code.extend(self.oxc_units(name.into_iter()));
+                    code.extend([W::call("$fs_set_function_name"), W::local_set(&value)]);
+                    accessors[slot][usize::from(half == SET)] = Some(value.clone());
+                    homes.push(value.clone());
+                    value
+                }
+            };
+            held.push(value);
+        }
+
+        let count = keys.len();
+        for (slot, (_, halves)) in keys.iter().enumerate() {
+            if *halves == 0 {
+                code.append(&mut data[slot]);
+            } else {
+                code.extend(accessors[slot].iter().map(|half| half.as_ref().map_or_else(W::ref_null_any, W::local_get)));
+                code.push(W::call("$fs_literal_accessor"));
+            }
+        }
+        // A complete literal keeps oxc_shaped_literal's capacity; one that
+        // goes on keeps create_object_literal's.
+        let slots = if defined == o.properties.len() {
+            if matches!(count, 1 | 3) { count + 1 } else { count }
+        } else { (capacity + 1) & !1 };
+        code.extend((count..slots).map(|_| W::ref_null_any()));
+        code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), slots as u16));
+
+        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
+        self.new_sites += 1;
+        self.module.globals.insert(site.clone().into(), Global {
+            name: site.clone().into(), ty: WasmType::ref_null("$PropertyShape"),
+            init: vec![W::RefNull(WasmType::ref_null("$PropertyShape"))], mutable: true,
+        });
+        let mask = |first: usize| keys.iter().skip(first).take(32).enumerate()
+            .fold(0u32, |mask, (bit, (_, halves))| mask | u32::from(*halves != 0) << bit) as i32;
+        let (low, high) = (mask(0), mask(32));
+        let mut init: InstructionsList = keys.iter().map(|(key, _)| self.module.data_address(*key)).collect();
+        init.extend([
+            W::ArrayNewFixed("$I32Array".into(), count as u16),
+            W::i32_const(low), W::i32_const(high),
+            W::call("$fs_literal_layout"), W::global_set(&site),
+        ]);
+        code.extend([
+            W::global_get(&site), W::ref_test(WasmType::NullRef), W::r#if(init, None),
+            W::global_get(&site), W::ref_cast(WasmType::r#ref("$PropertyShape")), W::i32_const(count as i32),
+            W::call("$fs_object_with_site_shape"), W::local_set(target),
+        ]);
+        for function in &homes {
+            code.extend([
+                W::local_get(function), W::ref_cast(WasmType::r#ref("$Function")), W::local_get(target),
+                W::call("$fs_set_function_home_object"), W::Drop,
+            ]);
+        }
+        for value in &held { code.extend([W::ref_null_any(), W::local_set(value)]); }
+        Some((code, defined))
     }
     /// A literal of one to six plain data properties with distinct static
     /// names (no methods, accessors, spreads, computed keys or `__proto__`):
@@ -6575,6 +6756,11 @@ fn regexp(literal: &RegExpLiteral<'_>) -> RegExp {
 }
 /// The most keys a shaped object literal takes (`oxc_shaped_literal`).
 const WIDE_LITERAL_KEYS: usize = 32;
+/// The most keys (the runtime's FS_SHAPE_KEYS) and evaluated values that
+/// `oxc_layout_prefix` takes. The second bounds the locals one site adds.
+const LAYOUT_KEYS: usize = 64;
+const LAYOUT_LOCALS: usize = 32;
+const LAYOUT_SITES: u32 = 32;
 
 impl WasmTranslator {
     pub(crate) fn emit_regexp_literal(&mut self, literal: &RegExp) -> InstructionsList {

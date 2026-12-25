@@ -72,6 +72,35 @@ pub(crate) fn walk_boxed() -> String {
     boxed
 }
 
+/// `LOCAL_READ` for the one read of a body that only returns it. When
+/// `fs_learn_getter` asks for the body's code, it also reports the site: a
+/// fact about the code, true for every closure of it. So it can be reported
+/// before the read, and the miss stays a tail call.
+pub(crate) fn getter_entry(module: &mut WatModule) {
+    if module.get_function(&GETTER_READ[1..]).is_some() { return; }
+    let mut function = WatFunction::new(&GETTER_READ[1..]);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    for param in ["$name", "$cell", "$code"] { function.add_param(param, &T::I32); }
+    function.add_result(T::Anyref);
+    for (local, ty) in locals() { function.add_local_exact(local, ty); }
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $fs_getter_read_code local.get $code i32.eq
+         if
+           local.get $name global.set $fs_getter_read_name
+           local.get $cell global.set $fs_getter_read_cell
+           i32.const -1 local.get $code i32.sub global.set $fs_getter_read_code
+         end
+         block $slow
+           local.get $cell i32.load local.tee $cache i32.const 0 i32.le_s br_if $slow
+           {WALK}
+           local.get $uninitialized br_if $slow
+           local.get $value ref.test (ref $ModuleImport) br_if $slow
+           local.get $value return
+         end
+         local.get $scope local.get $name local.get $cell return_call $fs_module_read_at"))));
+    module.add_function(function);
+}
+
 /// The unit's own entries for the hits, which Wasmtime can inline into
 /// the sites (a unit's call into the runtime is never inlined): each
 /// tail-calls the runtime's entry on anything else.
@@ -127,7 +156,10 @@ fn local_entries(module: &mut WatModule, used: [bool; 4]) {
     }
 }
 
-const LOCAL_READ: &str = "$fs_local_module_read_at";
+pub(crate) const LOCAL_READ: &str = "$fs_local_module_read_at";
+/// `LOCAL_READ` with the running body's code index as a fourth operand
+/// (`getter_entry`, `call_protocol::getter_reads`).
+pub(crate) const GETTER_READ: &str = "$fs_getter_module_read_at";
 pub(crate) const STABLE_READ: &str = "$fs_proven_module_read";
 pub(crate) const IMPORT_READ: &str = "$fs_proven_import_read";
 
@@ -433,10 +465,10 @@ mod tests {
 
     const BASE: &str = "https://example.test/w5/";
 
-    /// `entry`'s output, its graph answered from `sources` (by URL under
-    /// `BASE`); eager without a threshold, else tiered with one-function
-    /// batches.
-    fn run(sources: &HashMap<String, String>, entry: &str, threshold: Option<u32>) -> String {
+    /// The store and runtime after `entry` evaluated, its graph answered from
+    /// `sources` (by URL under `BASE`); eager without a threshold, else tiered
+    /// with one-function batches.
+    fn load(sources: &HashMap<String, String>, entry: &str, threshold: Option<u32>) -> (wasmtime::Store<crate::host::Host>, wasmtime::Instance) {
         let options = crate::JavascriptOptions::default();
         let unit = testing::units(crate::units::Variant::Script, options, &[""]).remove(0);
         let (mut store, runtime, result) = testing::start(options, &unit, true);
@@ -455,10 +487,15 @@ mod tests {
                 None => ModuleAnswer::Failed(format!("Failed to fetch {url}")),
             }
         }));
-        let entry = crate::embedding::import_module(&mut store, runtime, entry).unwrap();
-        let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
-        assert_eq!(entry, ModuleEntry::Evaluated, "{output}");
-        output
+        let result = crate::embedding::import_module(&mut store, runtime, entry).unwrap();
+        assert_eq!(result, ModuleEntry::Evaluated, "{entry}, threshold {threshold:?}: {}", String::from_utf8_lossy(&store.data().stdout));
+        (store, runtime)
+    }
+
+    /// `entry`'s output.
+    fn run(sources: &HashMap<String, String>, entry: &str, threshold: Option<u32>) -> String {
+        let (store, _) = load(sources, entry, threshold);
+        String::from_utf8_lossy(&store.data().stdout).into_owned()
     }
 
     fn sources(files: &[(&str, &str)]) -> HashMap<String, String> {
@@ -484,13 +521,88 @@ mod tests {
             ("updates.js", include_str!("../tests/js/module-number-updates.js")),
             ("strings.js", include_str!("../tests/js/linked-empty-strings.js")),
             ("eval.js", include_str!("../tests/js/w5-module-sites-graph/eval.js")),
+            ("getters.js", include_str!("../tests/js/module-binding-getters.js")),
+            ("nested.js", include_str!("../tests/js/module-getter-publication.js")),
+        ]);
+        let getters = sources(&[
+            ("main.js", include_str!("../tests/js/module-binding-getters-graph/main.js")),
+            ("lib.js", include_str!("../tests/js/module-binding-getters-graph/lib.js")),
         ]);
         for threshold in [None, Some(u32::MAX), Some(1), Some(2)] {
             assert_eq!(run(&graph, "./main.js", threshold), include_str!("../tests/js/w5-module-sites-graph/main.stdout"), "graph, threshold {threshold:?}");
             assert_eq!(run(&single, "./bindings.js", threshold), include_str!("../tests/js/w5-module-sites-bindings.stdout"), "bindings, threshold {threshold:?}");
             assert_eq!(run(&single, "./updates.js", threshold), include_str!("../tests/js/module-number-updates.stdout"), "updates, threshold {threshold:?}");
             assert_eq!(run(&single, "./strings.js", threshold), include_str!("../tests/js/linked-empty-strings.stdout"), "strings, threshold {threshold:?}");
+            assert_eq!(run(&single, "./getters.js", threshold), include_str!("../tests/js/module-binding-getters.stdout"), "getters, threshold {threshold:?}");
+            assert_eq!(run(&single, "./nested.js", threshold), include_str!("../tests/js/module-getter-publication.stdout"), "nested getters, threshold {threshold:?}");
+            assert_eq!(run(&getters, "./main.js", threshold), include_str!("../tests/js/module-binding-getters-graph/main.stdout"), "getter graph, threshold {threshold:?}");
             assert_eq!(run(&single, "./eval.js", threshold), include_str!("../tests/js/w5-module-sites-graph/eval.stdout"), "eval, threshold {threshold:?}");
         }
+    }
+
+    /// The fixtures above also pass when nothing is learned. Here the host
+    /// reads a bundler's export getters one at a time and looks at the marks
+    /// in their `Function.builtin`.
+    #[test]
+    fn promoted_export_getters_learn_their_binding() {
+        use wasmtime::{AnyRef, AsContextMut as _, Instance, Rooted, Store, Val};
+        type Value = Rooted<AnyRef>;
+        fn get(store: &mut Store<crate::host::Host>, runtime: Instance, object: Value, name: &str) -> Option<Value> {
+            let name = crate::embedding::guest_string(&mut store.as_context_mut(), runtime, name).unwrap();
+            let mut value = [Val::AnyRef(None)];
+            runtime.get_func(&mut *store, "func/get_property_value_str").unwrap()
+                .call(&mut *store, &[Val::AnyRef(Some(object)), Val::AnyRef(Some(name))], &mut value).unwrap();
+            value[0].unwrap_anyref().copied()
+        }
+        // `step` writes both bindings, so that their reads need sites (a
+        // never-written binding is kept in a global instead).
+        let sources = sources(&[("main.js", "
+            const namespace = {};
+            const __export = (target, all) => {
+              for (const name in all) Object.defineProperty(target, name, { get: all[name], enumerable: true });
+            };
+            __export(namespace, { first: () => first, second: () => second });
+            let first = {}, second = {};
+            const getter = (name) => Object.getOwnPropertyDescriptor(namespace, name).get;
+            globalThis.probe = {
+              namespace, now: null, first: getter('first'), second: getter('second'),
+              get step() { first = {}; second = {}; this.now = { first, second }; },
+            };
+        ")]);
+        let (mut store, runtime) = load(&sources, "./main.js", Some(1));
+        let global = *runtime.get_global(&mut store, "global/global_this").unwrap().get(&mut store).unwrap_anyref().unwrap();
+        let probe = get(&mut store, runtime, global, "probe").unwrap();
+        let namespace = get(&mut store, runtime, probe, "namespace").unwrap();
+        let mut places = Vec::new();
+        for name in ["first", "second"] {
+            let getter = get(&mut store, runtime, probe, name).unwrap();
+            // Field 6 is `builtin`: bit 5 is set for every source function,
+            // bit 7 alone marks a named binding, bit 6 a known place.
+            let marks = |store: &mut Store<crate::host::Host>| {
+                let closure = getter.as_struct(&*store).unwrap().unwrap();
+                closure.field(&mut *store, 6).unwrap().unwrap_i32() & (crate::call_protocol::BINDING_BUILTIN | 32)
+            };
+            // Each read must see the value just written.
+            let read = |store: &mut Store<crate::host::Host>| {
+                get(store, runtime, probe, "step");
+                let now = get(store, runtime, probe, "now").unwrap();
+                let expected = get(store, runtime, now, name).unwrap();
+                let actual = get(store, runtime, namespace, name).unwrap();
+                assert!(Rooted::ref_eq(&*store, &actual, &expected).unwrap(), "{name} is live");
+            };
+            assert_eq!(marks(&mut store), 32, "{name} starts interpreted");
+            for _ in 0..4 {
+                if marks(&mut store) != 32 { break; }
+                read(&mut store);
+            }
+            assert_eq!(marks(&mut store), 128 | 32, "{name}: promotion marks a binding without a place");
+            read(&mut store);
+            let place = marks(&mut store);
+            assert_ne!(place & 64, 0, "{name}: the next read learns the place ({place:#x})");
+            read(&mut store);
+            assert_eq!(marks(&mut store), place, "{name} keeps its place");
+            places.push(place);
+        }
+        assert_ne!(places[0], places[1], "each getter has its own place");
     }
 }

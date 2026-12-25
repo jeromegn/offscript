@@ -228,27 +228,26 @@ mod tests {
 
     #[test]
     fn packed_creation_plan_matches_syntax_plan() {
-        struct Compare<'s> { scopes: &'s oxc_semantic::Scoping, fields: &'s islands::Captures, count: usize, flat: usize, layered: usize }
+        struct Compare<'s> { scopes: &'s oxc_semantic::Scoping, fields: &'s islands::Captures, count: usize }
         impl Compare<'_> {
             /// A flat plan promises that its first-call emission creates every
             /// child in the own Scope it lays out (CaptureSlots reads promoted
-            /// children's captures from it); a plan that is not flat must have
-            /// a child inside some lexical environment, or none at all.
+            /// children's captures from it). Plans of complete syntax are all
+            /// flat: module code, whose plan is the emitter's `Body` that
+            /// `compare` holds equal to this one, relies on it unchecked.
             fn environments(&mut self, plan: &PreparedBody, full: Option<Body>) {
                 let (PreparedBody::Plan(plan), Some(full)) = (plan, full) else { return; };
                 let children: Vec<_> = plan.children.iter().map(|span| (span.start, span.end)).collect();
                 let nested = full.creations.iter().any(|c| !c.environments.is_empty() && children.contains(&(c.start, c.end)));
-                if plan.flat {
-                    assert!(!nested, "flat plan child created inside a lexical environment");
-                    let (names, arguments) = plan.scope_layout();
-                    let names: Vec<_> = names.map(|(name, _)| name.to_owned()).collect();
-                    let emitted: Vec<_> = full.scope_keys.iter().map(|&key| full.names[key as usize].to_owned()).collect();
-                    assert_eq!(names, emitted, "flat plan Scope layout differs from its emission");
-                    assert_eq!(arguments, full.arguments && !emitted.iter().any(|name| name == "arguments"));
-                    self.flat += 1;
-                } else if nested {
-                    self.layered += 1;
-                }
+                assert!(plan.flat, "a plan of complete syntax is not flat");
+                assert!(!nested, "flat plan child created inside a lexical environment");
+                assert!(full.own_scope);
+                let (names, arguments) = plan.scope_layout();
+                let names: Vec<_> = names.map(|(name, flags)| (name.to_owned(), flags)).collect();
+                let emitted: Vec<_> = full.scope_keys.iter().zip(&full.binding_flags)
+                    .map(|(&key, &flags)| (full.names[key as usize].to_owned(), flags & 511)).collect();
+                assert_eq!(names, emitted, "flat plan Scope layout differs from its emission");
+                assert_eq!(arguments, full.arguments && !emitted.iter().any(|(name, _)| name == "arguments"));
             }
             fn compare(&mut self, plan: PreparedBody, expected: Body) {
                 let PreparedBody::Plan(plan) = plan else { return; };
@@ -314,13 +313,10 @@ mod tests {
             let scopes = checked.semantic.scoping();
             let mut fields = crate::function_catalog::FunctionCatalog::build(source, &parsed.program, scopes);
             fields.compact_creation_plans = true;
-            let mut compare = Compare { scopes, fields: &fields, count: 0, flat: 0, layered: 0 };
+            let mut compare = Compare { scopes, fields: &fields, count: 0 };
             compare.visit_program(&parsed.program);
             assert!(compare.count != 0, "no packed plans compared");
-            if source.contains("function loops(") {
-                assert!(compare.flat >= 2, "flat {} layered {}", compare.flat, compare.layered);
-            }
-            eprintln!("creation-plan environments: {} flat, {} with a child in an environment", compare.flat, compare.layered);
+            if source.contains("function loops(") { assert!(compare.count >= 2); }
             eprintln!("creation-plan oracle: {} source bytes, {} plans", source.len(), compare.count);
         }
     }

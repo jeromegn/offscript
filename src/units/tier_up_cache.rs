@@ -702,7 +702,7 @@ mod tests {
             param_feedback: [(1, kinds(KIND_SMALL_INT)), (2, kinds(KIND_SMALL_INT))].into(),
             compiled_call_targets: [7, 9].into(), compiled_construct_targets: Default::default(),
             id_base: 0, program: crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program.clone(),
-            batch: 0, names: Default::default(), names_key: (0, 0), data_start: 0, table_length: 0,
+            batch: 0, names: Default::default(), names_key: (0, 0), late_names: Default::default(), data_start: 0, table_length: 0,
         };
         let whole = Profile::new(&request, &Default::default()).unwrap();
         let mut bytes = postcard::to_allocvec(&whole).unwrap();

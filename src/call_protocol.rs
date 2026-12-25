@@ -69,6 +69,11 @@ pub(crate) const LEAF_BUILTIN: i32 = 1 << 28;
 /// `Function.builtin`, where only a function without a source descriptor
 /// keeps its arity; every other creation function drops them.
 const BINDING: i32 = 1 << 10;
+/// Instead of `BINDING`: the body only returns one binding that a module's
+/// variable site finds by name (`named_binding`), at a place that
+/// `fs_learn_getter` stores after a call. Bit 7 of `Function.builtin`, with
+/// bit 6 clear.
+const NAMED_BINDING: i32 = 1 << 11;
 const BINDING_DEPTHS: usize = 1 << 6;
 const BINDING_SLOTS: usize = 1 << 14;
 /// Every creation-constant bit of the proof, and where the closure has them.
@@ -1030,6 +1035,82 @@ fn captured_binding(function: &tarnik_ast::WatFunction) -> i32 {
     }
 }
 
+/// Where the body's one call is, if the whole body is `return reader(scope,
+/// name, cell)`, with `reader` a module site's entry and `scope` the
+/// closure's own. Anything else ends the proof: a second effect, another
+/// scope, a branch, raw text.
+fn named_binding(function: &tarnik_ast::WatFunction, reader: &str) -> Option<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Value { Scope, Address, Binding }
+    if function.results.as_slice() != [tarnik_ast::WasmType::Anyref] { return None; }
+    let scope = function.params.first()?.0.as_ref()?;
+    let body = function.body.borrow();
+    // Cheap for every function that does not begin like such a body.
+    let call = body.iter().take(24).position(|op| matches!(op, W::Call(name) if name == reader))?;
+    let mut locals: Vec<(&Name, Value)> = vec![(scope, Value::Scope)];
+    let mut stack = Vec::new();
+    for (at, instruction) in body.iter().enumerate() {
+        match instruction {
+            W::Nop => {}
+            W::Call(name) if name == "$arguments_declared" => {}
+            W::LocalGet(name) => stack.push(locals.iter().rev().find(|(local, _)| *local == name)?.1),
+            W::LocalSet(name) => locals.push((name, stack.pop()?)),
+            W::LocalTee(name) => locals.push((name, *stack.last()?)),
+            W::Call(_) if at == call => {
+                let (cell, name, scope) = (stack.pop()?, stack.pop()?, stack.pop()?);
+                if (scope, name, cell) != (Value::Scope, Value::Address, Value::Address) { return None; }
+                stack.push(Value::Binding);
+            }
+            W::Return => break,
+            operand if address(operand) => stack.push(Value::Address),
+            _ => return None,
+        }
+    }
+    (stack.pop()? == Value::Binding).then_some(call)
+}
+
+/// Give the bodies `named_binding` accepts the reader that can report its
+/// site, with the body's own code index. Returns those bodies and codes: only
+/// a closure of exactly that code gets the mark. Runs before `Graph`, which
+/// then sees the final calls.
+fn getter_reads(module: &mut WatModule, entries: &[Name], base: usize) -> HashMap<Name, i32> {
+    use crate::module_sites::{GETTER_READ, LOCAL_READ};
+    if module.get_function_exact(LOCAL_READ).is_none() { return HashMap::new(); }
+    let found: HashMap<Name, usize> = module.functions().into_iter()
+        .filter_map(|function| Some((function.name.clone(), named_binding(function, LOCAL_READ)?)))
+        .collect();
+    let mut codes = HashMap::new();
+    if found.is_empty() { return codes; }
+    let mut scalar = String::from("fs_scalar_body_");
+    let prefix_len = scalar.len();
+    for (index, entry) in entries.iter().enumerate() {
+        let Ok(code) = i32::try_from(index + base) else { continue };
+        let bare = entry.trim_start_matches('$');
+        // The entry and its scalar body (`executed`) run for the same code.
+        scalar.truncate(prefix_len);
+        scalar.push_str(bare);
+        for name in [bare, scalar.as_str()] {
+            let Some((name, &at)) = found.get_key_value(NameText::new(name)) else { continue };
+            // One body in two slots answers for the first only.
+            if codes.contains_key(name) { continue; }
+            let operand = module.code_address(code);
+            let Some(function) = module.get_function_mut(name) else { continue };
+            function.body.borrow_mut().splice(at..=at, [operand, W::call(GETTER_READ)]);
+            codes.insert(name.clone(), code);
+        }
+    }
+    if !codes.is_empty() { crate::module_sites::getter_entry(module); }
+    codes
+}
+
+/// The body of the runtime's `fs_function_code`, now that `Function.func`
+/// holds an index of the code table.
+fn install_getter_code(module: &mut WatModule) {
+    let Some(function) = module.get_function_mut("fs_function_code") else { return };
+    let Some(closure) = function.params.first().and_then(|(name, _)| name.clone()) else { return };
+    function.set_body(vec![W::local_get(&closure), W::struct_get("$Function", "$func")]);
+}
+
 /// Mark the creation sites of functions that cannot observe the protocol.
 /// Runs after `function_tables` (creation sites hold code indices) and
 /// `call_arguments`. For a unit, `base` is the code table's runtime length,
@@ -1107,7 +1188,9 @@ fn mark_inner(
     let base = base.unwrap_or(0);
     // Before the facts: a rewritten guard no longer reads current_function.
     let guards = code_guards(module, &entries, base);
+    let getters = getter_reads(module, &entries, base);
     if base == 0 {
+        install_getter_code(module);
         install_budget_helpers(module);
         // A runtime's (or a whole program's); its units import them.
         module.add_type(
@@ -1241,6 +1324,9 @@ fn mark_inner(
         }
         let mut bits = if reads_strictness || amortize_context { PLAIN } else { PLAIN | AGNOSTIC };
         bits |= module.get_function(&body).map_or(0, captured_binding);
+        if getters.get(NameText::new(&body)) == Some(code) {
+            bits |= NAMED_BINDING;
+        }
         // A body without the budget is small enough for Cranelift to inline
         // into its callers, which removes its frame from `Error.stack` and
         // moves the caller's position. Only a leaf that can neither throw nor
@@ -1853,6 +1939,24 @@ fn assigned_methods() -> bool {
     *ON.get_or_init(|| std::env::var("OFFSCRIPT_ASSIGNED_METHODS").as_deref() != Ok("0"))
 }
 
+/// `{ name() {} }` in a literal made with a cached shape (oxc_layout_prefix):
+/// the key of the method whose creation `end` follows. The local's name tells
+/// a method from an accessor or another function named the same way.
+fn literal_method(end: &[W]) -> Option<i32> {
+    match end {
+        [W::Call(non), key, W::I32Const(_), W::Call(text), W::Call(name), W::LocalSet(value), ..]
+            if assigned_methods()
+                && non == "$fs_nonconstructible_without_prototype"
+                && text == "$new_static_string"
+                && name == "$fs_set_function_name"
+                && value.starts_with("$literal_method-") =>
+        {
+            key.i32_identity()
+        }
+        _ => None,
+    }
+}
+
 /// Class installation gives anonymous method bodies a static property name.
 /// Reuse the creation locations before patching/prologues move them. These
 /// names are hints only: every call still guards the actual Function value.
@@ -1896,7 +2000,7 @@ fn direct_method_targets(
             {
                 key.i32_identity()
             }
-            _ => None,
+            _ => literal_method(end),
         };
         let Some(key) = key else { continue; };
         candidates.entry(key).and_modify(|old| {
@@ -1953,7 +2057,7 @@ fn poly_method_targets(
             {
                 key.i32_identity()
             }
-            _ => None,
+            _ => literal_method(end),
         };
         let Some(key) = key else { continue; };
         candidates.entry(key).and_modify(|slot| {
@@ -4532,6 +4636,72 @@ mod tests {
     }
 
     #[test]
+    fn named_binding_proofs_accept_only_a_returned_module_read() {
+        use tarnik_ast::{WasmType as T, WatFunction};
+        let reader = crate::module_sites::LOCAL_READ;
+        let place = |parts: Vec<Vec<W>>| {
+            let mut function = WatFunction::new("getter");
+            function.add_param("$parentScope", &T::r#ref("$Scope"));
+            function.add_param("$this", &T::Anyref);
+            function.add_result(T::Anyref);
+            function.set_body(parts.concat());
+            named_binding(&function, reader)
+        };
+        let scope = || vec![W::local_get("$parentScope"), W::local_set("$scope"), W::call("$arguments_declared")];
+        let read = || vec![W::local_get("$scope"), W::i32_const(88), W::i32_const(4096), W::call(reader)];
+        let tail = || vec![W::Return, W::ref_null_any(), W::Return];
+        assert_eq!(place(vec![scope(), read(), tail()]), Some(6));
+        let linked = vec![W::local_get("$scope"), W::global_get("$fs_unit_data_88"), W::global_get("$fs_unit_data_4096"), W::call(reader)];
+        assert_eq!(place(vec![scope(), linked, tail()]), Some(6));
+        let parent = vec![W::local_get("$scope"), W::struct_get("$Scope", "$parent"), W::ref_cast(T::r#ref("$Scope")),
+            W::i32_const(88), W::i32_const(4096), W::call(reader)];
+        for (label, parts) in [
+            ("another scope", vec![scope(), parent, tail()]),
+            ("receiver as scope", vec![vec![W::local_get("$this"), W::local_set("$scope")], read(), tail()]),
+            ("property", vec![scope(), read(), vec![W::i32_const(8), W::call("$get_property_value")], tail()]),
+            ("two reads", vec![scope(), read(), vec![W::Drop], read(), tail()]),
+            ("dropped", vec![scope(), read(), vec![W::Drop, W::ref_null_any()], tail()]),
+            ("effect", vec![vec![W::call("$anything")], scope(), read(), tail()]),
+            ("raw text", vec![scope(), vec![W::Identifier("nop".into())], read(), tail()]),
+            ("another reader", vec![scope(), vec![W::local_get("$scope"), W::i32_const(88), W::i32_const(4096), W::call("$fs_module_typeof_at")], tail()]),
+        ] {
+            assert_eq!(place(parts), None, "{label}");
+        }
+        // Moved to Function.builtin, the mark is bit 7 beside the arity bit,
+        // which fs_call_getter tests as 160 under 268435424.
+        assert_eq!(((NAMED_BINDING >> 4) & BINDING_BUILTIN) | 32, 160);
+        assert_eq!(BINDING_BUILTIN | 32, 268435424);
+        // A learned place (fs_getter_place) has the form of a static proof.
+        let (hops, slot) = (5, 300);
+        assert_eq!(64 | hops << 7 | slot << 13, ((BINDING | hops << 11 | slot << 17) >> 4) & BINDING_BUILTIN);
+    }
+
+    #[test]
+    fn getter_reads_carry_their_own_code() {
+        use tarnik_ast::{WasmType as T, WatFunction};
+        use crate::module_sites::{GETTER_READ, LOCAL_READ};
+        let mut module = WatModule::new();
+        module.add_function(WatFunction::new(&LOCAL_READ[1..]));
+        for (name, cell) in [("first", 4096), ("fs_scalar_body_second", 4100), ("unlisted", 4104)] {
+            let mut function = WatFunction::new(name);
+            function.add_param("$parentScope", &T::r#ref("$Scope"));
+            function.add_result(T::Anyref);
+            function.set_body(vec![W::local_get("$parentScope"), W::i32_const(88), W::i32_const(cell), W::call(LOCAL_READ), W::Return]);
+            module.add_function(function);
+        }
+        // `first` also has a second slot, which must not get its mark.
+        let entries: Vec<Name> = ["$first", "$second", "$first"].map(Name::from).to_vec();
+        let codes = getter_reads(&mut module, &entries, 10);
+        let code = |name: &str| codes.get(NameText::new(name)).copied();
+        assert_eq!((code("first"), code("fs_scalar_body_second"), code("unlisted")), (Some(10), Some(11), None));
+        let call = |name: &str| module.get_function(name).unwrap().body.borrow()[3..].to_vec();
+        assert_eq!(call("first"), [W::i32_const(10), W::call(GETTER_READ), W::Return]);
+        assert_eq!(call("fs_scalar_body_second"), [W::i32_const(11), W::call(GETTER_READ), W::Return]);
+        assert_eq!(call("unlisted"), [W::call(LOCAL_READ), W::Return]);
+        assert!(module.get_function(&GETTER_READ[1..]).is_some());
+    }
+
+    #[test]
     fn constructor_adapters_share_one_function_type() {
         let mut module = WatModule::new();
         install_construct_entry(&mut module, "$construct_first", 0, "first");
@@ -4884,6 +5054,7 @@ mod tests {
                     id_base: 0,
                     names: std::sync::Arc::new(vec![(offset, name.clone())]),
                     names_key: (program.key, u64::from(scalar)),
+                    late_names: Default::default(),
                     batch: 0,
                     program,
                     data_start: offset + 256,

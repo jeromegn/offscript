@@ -2211,6 +2211,10 @@ pub struct LazyRequest {
     pub batch: u32,
     pub names: Arc<Vec<(u32, Vec<u8>)>>,
     pub names_key: (u64, u64),
+    /// This batch's free names linked after `names` was taken, by address
+    /// (`background::late_names`). They spell and place captures; the
+    /// address itself must not reach the code (`Program::digest_against_names`).
+    pub late_names: BTreeMap<i32, String>,
     pub data_start: u32,
     pub table_length: usize,
 }

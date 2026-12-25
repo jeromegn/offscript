@@ -1163,6 +1163,14 @@ pub fn generate_module() -> WatModule {
         // invalidates every such record. -1 disables the records for good
         // (fs_watch_disable).
         static mut fs_watch_epoch: i32 = 1;
+        // How a getter that returns one module binding reports its variable
+        // site (fs_learn_getter, module_sites::GETTER_READ). The learner
+        // stores the getter's code index C in the first; the body with that
+        // code answers with ~C and its site's name and cell address, all
+        // three together. Only integers: they keep nothing alive.
+        static mut fs_getter_read_code: i32 = -1;
+        static mut fs_getter_read_name: i32 = 0;
+        static mut fs_getter_read_cell: i32 = 0;
         // Identity numbers of objects and symbols (src/collections.rs), which
         // watched maps share: unique while below FS_MAP_ID_MASK.
         static mut fs_collection_identity: i32 = 0;
@@ -36592,10 +36600,57 @@ pub fn generate_module() -> WatModule {
             let keys: I32Array = shape.keys;
             let i: i32 = 0;
             while i < count {
-                fs_define_literal_named(object, keys[i], values[i]);
+                let flags: i32 = fs_shape_flags(shape, i);
+                if flags == 7 { fs_define_literal_named(object, keys[i], values[i]); }
+                else { set_property(object, keys[i], Property { value: values[i], flags: flags, key: 0 }); }
                 i += 1;
             }
             return object;
+        }
+
+        // The shape of a literal site with accessors, methods or many keys
+        // (oxc_layout_prefix): `keys` are distinct relocated names, in order,
+        // and a set bit of `low` (keys 0..31) or `high` (32..63) marks an
+        // accessor. Accessors get the flags of fs_define_accessor. When no
+        // compact shape can hold them, the result has id -1 and only
+        // describes the keys, as in fs_init_literal_site_slow.
+        fn fs_literal_layout(keys: I32Array, low: i32, high: i32) -> PropertyShape {
+            let count: i32 = len!(keys);
+            let next: Nullable<PropertyShape> = null;
+            if fs_compact_properties_enabled { next = fs_empty_property_shape; }
+            let attributes: Nullable<I32Array> = null;
+            let i: i32 = 0;
+            while i < count {
+                let flags: i32 = 7;
+                let marks: i32 = low;
+                if i > 31 { marks = high; }
+                if ((marks >> (i & 31)) & 1) != 0 {
+                    flags = PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_ENUMERABLE;
+                    if ref_test!(attributes, null) {
+                        let defaults: I32Array = [7; count];
+                        attributes = defaults;
+                    }
+                    let written: I32Array = attributes as I32Array;
+                    written[i] = flags;
+                }
+                if !ref_test!(next, null) { next = fs_property_transition_flags(next as PropertyShape, keys[i], flags); }
+                i += 1;
+            }
+            if !ref_test!(next, null) { return next as PropertyShape; }
+            return PropertyShape {
+                parent: null, key: keys[0], keys: keys, count: count, id: -1,
+                transition: null, attributes: attributes, filter: 0 as i64, index: null, names: null,
+            };
+        }
+
+        // An accessor property's value, from the functions a literal defines
+        // for its name (null for a half it lacks).
+        fn fs_literal_accessor(getter: anyref, setter: anyref) -> anyref {
+            let get: Nullable<Function> = null;
+            let set: Nullable<Function> = null;
+            if !ref_test!(getter, null) { get = getter as Function; }
+            if !ref_test!(setter, null) { set = setter as Function; }
+            return AccessorMethod { get: get, set: set };
         }
 
         fn fs_init_literal_site_slow(count: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> PropertyShape {
@@ -43969,6 +44024,10 @@ pub fn generate_module() -> WatModule {
         // the entries its environment has now. The call remains for a
         // binding in its TDZ, which throws, and for an exhausted call budget.
         // The receiver, realm and strictness cannot matter to such a body.
+        // A module's bindings are reached by name, so the proof cannot hold
+        // a place: bit 7 without bit 6 (call_protocol::NAMED_BINDING) says
+        // that the body returns such a binding, and fs_learn_getter stores
+        // the place once a call has found it.
         fn fs_call_getter(getter: Function, receiver: anyref) -> anyref {
             let binding: i32 = getter.builtin;
             if (binding & 96) == 96 {
@@ -43989,6 +44048,10 @@ pub fn generate_module() -> WatModule {
                         if !((bound as i31ref) == (4 as i31ref)) { return bound; }
                     }
                 }
+            }
+            // Bits 5 and 7 set, the rest of bits 6..27 clear.
+            if (binding & 268435424) == 160 {
+                if (getter.strict & 16) != 0 { return fs_learn_getter(getter, receiver); }
             }
             if ref_test!(receiver, Symbol) && !ref_test!(fs_symbol_description_getter, null) {
                 if getter == (fs_symbol_description_getter as Function) { return (receiver as Symbol).description; }
@@ -44013,6 +44076,72 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return call_function(getter, receiver, create_arguments_0(), null);
+        }
+
+        // The code index of a closure: call_protocol::install_getter_code
+        // gives this its body once `func` holds one. -1, which is no code
+        // index, in a module without code tables (nothing is marked there).
+        fn fs_function_code(function: Function) -> i32 { return -1; }
+
+        // Call a getter that returns one binding found by name, then keep
+        // the binding's place in the closure. Script can run during the call
+        // (a global's accessor) and call other such getters, or this code
+        // for another closure. An answer is still never another variable's:
+        // only the body with code C answers ~C, and always with its one
+        // site, whichever call of it answered. Nested getters can only
+        // overwrite the answer, and then nothing is learned this time. An
+        // exception skips the learning; the next learner starts over. The
+        // code is read again because the call may have promoted the closure.
+        fn fs_learn_getter(getter: Function, receiver: anyref) -> anyref {
+            let code: i32 = fs_function_code(getter);
+            fs_getter_read_code = code;
+            let value: anyref = call_function(getter, receiver, create_arguments_0(), null);
+            let answer: i32 = fs_getter_read_code;
+            fs_getter_read_code = -1;
+            // Code zero would encode its reply as -1, the idle marker
+            // installed after a nested getter. Never learn from that word.
+            if code > 0 && answer == -1 - code {
+                if fs_function_code(getter) == code && (getter.builtin & 268435424) == 160 {
+                    // ((hops + 1) << 16 | slot), 0 while unknown, negative
+                    // for a global or an import (module_variable_sites).
+                    let word: i32 = memory::<i32>[fs_getter_read_cell];
+                    if word != 0 {
+                        // Without a place the mark goes: ordinary calls.
+                        getter.builtin = (getter.builtin & -268435393) | fs_getter_place(getter.scope, word, fs_getter_read_name);
+                    }
+                }
+            }
+            return value;
+        }
+
+        // The place of `word` in fs_call_getter's encoding, if it is an
+        // ordinary binding of `name` seen from this scope, else 0. These are
+        // the checks of the site's own read (module_sites::WALK), so the
+        // closure's own scope confirms the place whoever filled the cell.
+        // The binding then stays there: module code is strict, so scopes
+        // below the global one only gain bindings, at the end. The global
+        // scope, which alone has no parent, is refused in every realm, and
+        // an import has boxed metadata.
+        fn fs_getter_place(scope: Scope, word: i32, name: i32) -> i32 {
+            let hops: i32 = (word >> 16) - 1;
+            let slot: i32 = word & 65535;
+            if hops < 0 || hops >= 64 || slot >= 16384 { return 0; }
+            let current: Nullable<Scope> = scope;
+            let depth: i32 = hops;
+            while depth != 0 {
+                current = (current as Scope).parent;
+                if ref_test!(current, null) { return 0; }
+                depth = depth - 1;
+            }
+            let environment: Scope = current as Scope;
+            if ref_test!(environment.parent, null) { return 0; }
+            if slot >= environment.size { return 0; }
+            let entries: EntriesArray = environment.entries;
+            let metadata: anyref = entries[slot * 2];
+            if ref_test!(metadata, null) { return 0; }
+            if !ref_test!(metadata, i31ref) { return 0; }
+            if fs_binding_key(metadata) != name { return 0; }
+            return 64 | (hops << 7) | (slot << 13);
         }
 
         fn fs_web_lazy_materialize(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {return null;}

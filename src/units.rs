@@ -2290,6 +2290,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update(b" tier0-cached-names-v2-linked-binding-slots\0");
         digest.update(b" tier0-flat-plan-capture-slots-v1\0");
         digest.update(b" tierup-held-free-names-v1\0");
+        digest.update(b" tierup-late-names-module-plan-slots-v1\0");
         digest.update(b" tier0-dynamic-enclosing-captures-v1\0");
         digest.update(b" deferred-target-timer-policy-v1\0");
         digest.update(threshold.to_le_bytes());
@@ -5130,9 +5131,12 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
 /// The keys of `names` that `translator` has given identifiers, without
 /// adding any.
 fn held_keys<'a>(translator: &WasmTranslator, names: impl Iterator<Item = &'a String>) -> BTreeSet<i32> {
-    names.filter_map(|name| translator.interner.get(name.as_str()))
-        .filter_map(|symbol| translator.identifiers_map.get(&(symbol.get() as i32)).copied())
-        .collect()
+    names.filter_map(|name| held_key(translator, name)).collect()
+}
+
+fn held_key(translator: &WasmTranslator, name: &str) -> Option<i32> {
+    let symbol = translator.interner.get(name)?;
+    translator.identifiers_map.get(&(symbol.get() as i32)).copied()
 }
 
 /// The spelling of a free name that the request's linked names lack, if
@@ -5374,14 +5378,16 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         }
         {
             translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(namespace)));
-            // Spell each free name from the request's linked names, then from
-            // the names this thread already holds (the runtime's own, which
-            // a program's names share: `s`, `DAY`). Only a key neither has
-            // stays unresolved, and only its references keep the by-name path.
+            // Spell each free name from the request's linked names, those
+            // linked since, then the names this thread already holds (the
+            // runtime's own, which a program's names share: `s`, `DAY`). Only
+            // a key none has stays unresolved, and only its references keep
+            // the by-name path.
             let spelled = script.nested.then(|| {
                 let mut spelled = crate::oxc_native::OuterNames { names: Vec::new(), unresolved: Vec::new() };
                 for (key, _) in program.free(id).iter() {
                     match store_name(&request.names, key)
+                        .or_else(|| request.late_names.get(&key).cloned())
                         .or_else(|| held_name(&translator.module, &request.names, key)) {
                         Some(name) => spelled.names.push(name),
                         None => spelled.unresolved.push(key),
@@ -5436,8 +5442,14 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 script.undefined_constant, script.module, reads, outer_names,
             )?.with_context(|| format!("oxc deferred function {id} (bytes {}..{}, preparation={preparation:?}) is unsupported",
                 function.candidate.start, function.candidate.end))?;
-            let table = program.free(id).iter()
-                .filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
+            let table = program.free(id).iter().filter_map(|(key, placed)| {
+                // The body names a late binding by its own copy of the text.
+                let key = match request.late_names.get(&key) {
+                    Some(name) => held_key(&translator, name)?,
+                    None => key,
+                };
+                Some((key, placed.get(key)?))
+            }).collect();
             if let Some(params) = request.param_feedback.get(&id)
                 && let Some(hint) = crate::param_feedback::function_hint(
                     params,
@@ -8391,6 +8403,7 @@ mod tests {
                     id_base: 0,
                     batch: program.function_batch(0).unwrap(),
                     names_key: (program.key, 1),
+                    late_names: Default::default(),
                     program,
                     names: std::sync::Arc::new(vec![(name, bytes.clone())]),
                     data_start: runtime.manifest.data_end + 512,
@@ -8557,6 +8570,7 @@ print('later lexical records ok');
                 // place the property names after the runtime's data.
                 names: Default::default(),
                 names_key: (u64::MAX, 0),
+                late_names: Default::default(),
                 data_start: runtime.manifest.data_end,
                 table_length: runtime.manifest.tables["$fs_js_code_table"].functions.len(),
             };
