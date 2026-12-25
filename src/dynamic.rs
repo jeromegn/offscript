@@ -1038,23 +1038,28 @@ fn module_variable_sites(module: &mut WatModule) {
            local.get $hops i32.const 32766 i32.lt_u i32.and
            i32.const 31 i32.shl i32.or i32.store
          end"));
-    // `get_variable(scope, name)`. An import binding's value is a
-    // `$ModuleImport`: the exporter's binding, read through the module
-    // runtime's scope read (its TDZ included).
-    crate::ecmascript::raw(module, "fs_module_read_at",
-        &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref), &locals,
-        &format!("block $slow
-           local.get $cell i32.load local.tee $cache i32.eqz br_if $slow
-           local.get $cache i32.const -1 i32.eq
-           if local.get $name call $fs_global_get return end
-           {walk}
-           local.get $uninitialized br_if $slow
-           local.get $value ref.test (ref $ModuleImport)
-           if local.get $current ref.as_non_null local.get $slot call $fs_scope_read return end
-           local.get $value return
-         end
-         local.get $scope local.get $name local.get $cell call $fs_module_site
-         local.get $scope local.get $name call $get_variable"));
+    // Both reads reuse a cell for the same binding, including live imports
+    // and TDZ checks. Only an unresolvable name behaves differently under
+    // typeof, so keep distinct fallback and global entry points.
+    for (entry, global, slow) in [
+        ("fs_module_read_at", "fs_global_get", "get_variable"),
+        ("fs_module_typeof_at", "fs_global_typeof", "get_variable_for_typeof"),
+    ] {
+        crate::ecmascript::raw(module, entry,
+            &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref), &locals,
+            &format!("block $slow
+               local.get $cell i32.load local.tee $cache i32.eqz br_if $slow
+               local.get $cache i32.const -1 i32.eq
+               if local.get $name call ${global} return end
+               {walk}
+               local.get $uninitialized br_if $slow
+               local.get $value ref.test (ref $ModuleImport)
+               if local.get $current ref.as_non_null local.get $slot call $fs_scope_read return end
+               local.get $value return
+             end
+             local.get $scope local.get $name local.get $cell call $fs_module_site
+             local.get $scope local.get $name call ${slow}"));
+    }
     // `fs_resolve_binding(scope, name)`: the Scope holding the binding.
     crate::ecmascript::raw(module, "fs_module_resolve_at",
         &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::ref_null("$Scope")), &locals,

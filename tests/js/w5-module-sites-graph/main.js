@@ -72,6 +72,26 @@ let twins = 0;
 for (let i = 0; i < 1000; i++) twins += touchOne() * 2 + (i % 3 === 0 ? touchTwo() : 0);
 log("twins " + twins + " " + boxOne.hits + " " + boxTwo.hits + " " + (boxOne !== boxTwo));
 
+// typeof shares the sites' cells: a live import, a TDZ, and a name that
+// another function binds, which here is global or nothing at all.
+function bindsElsewhere() { const boundElsewhere = 1; return () => typeof boundElsewhere; }
+function typeofElsewhere() { return typeof boundElsewhere; }
+function typeofPending() { return typeof typeofLater; }
+function typeofImports() { return typeof counter + typeof Shape + typeof lib; }
+function checkTypeof(elsewhere, later) {
+  for (let i = 0; i < 100; i++) {
+    const seen = [typeofElsewhere(), attempt(typeofPending), typeofImports(), bindsElsewhere()()].join();
+    if (seen !== elsewhere + "," + later + ",numberfunctionobject,number") throw new Error("typeof: " + seen);
+  }
+}
+checkTypeof("undefined", "ReferenceError");
+let typeofLater = "ready";
+checkTypeof("undefined", "string");
+globalThis.boundElsewhere = true;
+checkTypeof("boolean", "string");
+delete globalThis.boundElsewhere;
+checkTypeof("undefined", "string");
+
 // A collection may drop cached copies; reads still see the bindings.
 const before = [boxOne, frozen, Shape];
 collect();

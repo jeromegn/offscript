@@ -10582,38 +10582,34 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_proxy_get_method(handler: anyref, name: i32) -> Nullable<Function> {
-            let method: anyref = get_property_value(handler, name);
-            if is_null_or_undefined(method) { return null; }
-            if ref_test!(method, Function) { return method as Function; }
-            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
-        }
-        // fs_proxy_get_method for the get trap, which handlers often lack
-        // (a `{}` handler): the lookup answers a missing trap without the
-        // walk (fs_proxy_handler_read).
-        fn fs_proxy_get_trap(handler: anyref) -> Nullable<Function> {
-            let method: anyref = fs_proxy_handler_read(handler, data!("get"));
+            let method: anyref = fs_proxy_handler_read(handler, name);
             if is_null_or_undefined(method) { return null; }
             if ref_test!(method, Function) { return method as Function; }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
         }
 
-        // Get(handler, name) for a trap: a plain compact handler's own
-        // property, or, when it has none and inherits directly from
-        // %Object.prototype% without that name there either, undefined;
-        // otherwise the general read.
+        // `handler[name]`. Handlers are usually literals, or instances of a
+        // class that inherits its traps: plain compact Objects, read here
+        // level by level from their live maps and prototypes.
         fn fs_proxy_handler_read(handler: anyref, name: i32) -> anyref {
-            let slot: i32 = fs_plain_own_slot(handler, name);
-            if slot >= 0 { return fs_compact_value(handler as Object, slot, handler); }
-            if slot == -1 && !ref_test!(global_object_prototype, null) {
-                let parent: anyref = (handler as Object).own_prototype;
-                if ref_test!(parent, Object) {
-                    if (parent as Object) == (global_object_prototype as Object) {
-                        let inherited: anyref = fs_own_stored(parent as Object, name);
+            let level: anyref = handler;
+            let depth: i32 = 0;
+            while depth < 4 {
+                let slot: i32 = fs_plain_own_slot(level, name);
+                if slot >= 0 { return fs_compact_value(level as Object, slot, handler); }
+                if slot != -1 { break; }
+                level = (level as Object).own_prototype;
+                if is_null_or_undefined(level) { return null; }
+                if ref_test!(level, Object) && !ref_test!(global_object_prototype, null) {
+                    if (level as Object) == (global_object_prototype as Object) {
+                        let inherited: anyref = fs_own_stored(level as Object, name);
                         if ref_test!(inherited, Number) {
                             if (inherited as Number) == fs_inherited_miss { return null; }
                         }
+                        break;
                     }
                 }
+                depth += 1;
             }
             return get_property_value(handler, name);
         }
@@ -10647,7 +10643,7 @@ pub fn generate_module() -> WatModule {
             fs_proxy_require_active(record);
             let target: anyref = record.target;
             let handler: anyref = record.handler;
-            let trap: Nullable<Function> = fs_proxy_get_trap(handler);
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
             if ref_test!(trap, null) {
                 let slot: i32 = fs_plain_own_slot(target, name);
                 if slot >= 0 { return fs_compact_value(target as Object, slot, receiver); }
@@ -10666,7 +10662,7 @@ pub fn generate_module() -> WatModule {
             fs_proxy_require_active(record);
             let target: anyref = record.target;
             let handler: anyref = record.handler;
-            let trap: Nullable<Function> = fs_proxy_get_trap(handler);
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
             if ref_test!(trap, null) {
                 return fs_reflect_get(target, key, receiver);
             }
@@ -10680,7 +10676,12 @@ pub fn generate_module() -> WatModule {
             let target: anyref = record.target;
             let handler: anyref = record.handler;
             let result: anyref = call_function(trap, handler, create_arguments_3(target, key, receiver), null);
-            if name > 0 {
+            if ref_test!(key, String) {
+                // A caller that kept the key's String has no name yet. The
+                // trap has usually resolved it (`target[key]`) by now, and
+                // the String keeps the answer. A compact map holds no
+                // unresolved name, so 0 is absent there.
+                if name <= 0 { name = get_data_offset_str(key as String); }
                 let own_slot: i32 = fs_plain_own_slot(target, name);
                 if own_slot == -1 { return result; }
                 if own_slot >= 0 {
@@ -38481,6 +38482,12 @@ pub fn generate_module() -> WatModule {
                 if slot >= 0 { if !fs_binding_present(current_scope as Scope, slot, name) { slot = -1; } }
                 if slot < 0 {
                     current_scope = current_scope.parent;
+                    // As in get_variable_slow: from an inner scope, the global
+                    // scope answers through the global read cache. Its misses
+                    // come back with the global scope itself.
+                    if fs_lookup_cache_enabled && !ref_test!(current_scope, null) && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
+                        if (current_scope as Scope) == (global_scope as Scope) { return fs_global_typeof(name); }
+                    }
                     if ref_test!(current_scope, null) {
                         if !ref_test!(global_this, null) {
                             let typeof_property: Nullable<Property> = fs_global_object_property(name);
@@ -38522,7 +38529,7 @@ pub fn generate_module() -> WatModule {
                             if !ref_test!(value, AccessorMethod) { return value; }
                         } else { return fs_global_read_slot(scope, name, memory::<i32>[way + 4]); }
                     }
-                    return fs_global_read(scope, name);
+                    return fs_global_read(scope, name, 0);
                 }
             }
             return get_variable_slow(scope, name);
@@ -38600,12 +38607,29 @@ pub fn generate_module() -> WatModule {
                         if !ref_test!(value, AccessorMethod) { return value; }
                     } else { return fs_global_read_slot(global_scope as Scope, name, memory::<i32>[way + 4]); }
                 }
-                if !ref_test!(global_this, null) { return fs_global_read(global_scope as Scope, name); }
+                if !ref_test!(global_this, null) { return fs_global_read(global_scope as Scope, name, 0); }
             }
             return get_variable(global_scope as Scope, name);
         }
 
+        // fs_global_get for the operand of typeof: undefined when nothing
+        // binds the name. Data properties share its cache entries. A lexical
+        // binding takes fs_global_read, which also checks its TDZ.
         fn fs_global_typeof(name: i32) -> anyref {
+            if fs_lookup_cache_enabled {
+                let set: i32 = (name ^ (name >> 9)) & 255;
+                let way: i32 = fs_global_reads_offset + set * 32;
+                let at: i32 = set * 2;
+                if memory::<i32>[way] != name { way = way + 16; at = at + 1; }
+                if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch {
+                    let property: Nullable<Property> = fs_global_read_properties[at];
+                    if !ref_test!(property, null) {
+                        let value: anyref = property.value;
+                        if !ref_test!(value, AccessorMethod) { return value; }
+                    }
+                }
+                if !ref_test!(global_this, null) { return fs_global_read(global_scope as Scope, name, 1); }
+            }
             return get_variable_for_typeof(global_scope as Scope, name);
         }
 
@@ -38799,10 +38823,12 @@ pub fn generate_module() -> WatModule {
                     if (value as i31ref) != (4 as i31ref) { return value; }
                 }
             }
-            return fs_global_read(scope, name);
+            return fs_global_read(scope, name, 0);
         }
 
-        fn fs_global_read(scope: Scope, name: i32) -> anyref {
+        // A global read that missed the cache. `typeof_read`: a name that
+        // nothing binds is undefined rather than a ReferenceError.
+        fn fs_global_read(scope: Scope, name: i32, typeof_read: i32) -> anyref {
             let map: PropertyMap = (global_this as GlobalThis).properties;
             if name != 0 && ref_test!(map.shape, null) {
                 // The global index keeps a lexical binding ahead of an
@@ -38822,6 +38848,14 @@ pub fn generate_module() -> WatModule {
                             fs_global_read_fill(name, own_index, own_properties[own_index]);
                             return own_value;
                         }
+                    } else {
+                        // Neither the scope nor the global object holds the
+                        // name: only the prototype chain is left. Not cached,
+                        // since any object of that chain can change.
+                        let inherited: Nullable<Property> = fs_global_inherited_property(name);
+                        if !ref_test!(inherited, null) { return get_value_of_property(inherited, global_this); }
+                        if typeof_read { return null; }
+                        throw!(JSException, create_reference_error(name));
                     }
                 }
                 if slot >= 0 {
@@ -38865,6 +38899,7 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            if typeof_read { return get_variable_for_typeof(scope, name); }
             return get_variable_slow(scope, name);
         }
 
@@ -43273,15 +43308,19 @@ pub fn generate_module() -> WatModule {
         // altogether (fs_record_holder, fs_watch_chain). Anything else takes
         // the complete lookup, and the site does not try again for the shape.
         fn fs_read_inherited_fill(object: Object, shape_word: i32, name: i32, site: i32) -> anyref {
+            let current: anyref = object.own_prototype;
+            // Object.create(null) and { __proto__: null } have no chain: the
+            // caller's own miss is the answer. Leave the cell to receivers
+            // whose record it can hold.
+            if name > 0 && is_null_or_undefined(current) { return null; }
             memory::<i32>[site + 8] = shape_word;
             memory::<i32>[site + 20] = 0;
-            let current: anyref = object.own_prototype;
             let level: i32 = 1;
             // Whether every level so far is compact, with its shape id
             // recorded at site + 8 + level * 4 (levels 1 and 2).
             let compact_path: i32 = 1;
             while level <= 64 {
-                if ref_test!(current, null) {
+                if is_null_or_undefined(current) {
                     // No level has the name: undefined while the chain holds.
                     if level > 1 && fs_watch_chain(object, level - 1, 511 + level, name, site) { return null; }
                     break;
@@ -43583,6 +43622,9 @@ pub fn generate_module() -> WatModule {
                     current = array.own_prototype;
                     continue;
                 }
+                // A null [[Prototype]] can be a tagged i31. It ends the chain
+                // like an absent reference.
+                if is_null(current) { break; }
                 let property: Nullable<Property> = get_own_property(current, name);
                 if !ref_test!(property, null) { return get_value_of_property(property, target); }
                 // A dense element of an Array in the chain has no Property record, so the
@@ -44960,6 +45002,19 @@ pub fn generate_module() -> WatModule {
                     if fs_chain_has_no_interners(parent) { return null; }
                     current_string_lookup = ToString(prop_name);
                     return fs_get_property_value_walk(target, 0, parent, 0);
+                }
+            }
+            // A Proxy takes a String key as it is. Going through its name
+            // would hand the trap a new String, which must be hashed and
+            // compared again for each use of the same key.
+            if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
+                let keyed_proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
+                if !ref_test!(keyed_proxy, null) {
+                    let record: ProxyRecord = keyed_proxy as ProxyRecord;
+                    if ref_test!(prop_name, String) { return fs_proxy_get_with_record(record, prop_name, target); }
+                    let literal_name: i32 = get_data_offset_static_str(prop_name as StaticString);
+                    if literal_name > 0 { return fs_proxy_get_named(record, literal_name, target); }
+                    return fs_proxy_get_with_record(record, ToString(prop_name), target);
                 }
             }
             // The key expression has already run, but its ToPropertyKey

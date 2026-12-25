@@ -1,0 +1,26 @@
+absent: 0 0 0 true undefined
+layouts: 80
+added: own true
+deleted: undefined false
+undefined: undefined true
+getter: true true 2
+getter deleted: undefined 2
+dictionary: 0
+dictionary added: computed computed
+dictionary deleted: undefined
+inherited names: undefined undefined undefined undefined
+own __proto__: 5 null
+Object.prototype: inherited undefined undefined undefined
+Object.prototype restored: undefined undefined
+prototype: parent undefined
+prototype: parent undefined
+prototype: parent undefined
+chain: 0 0
+root: root root
+middle: middle
+extended: parent
+chain getter: true
+detached: undefined
+proxy: undefined undefined nope,true,nope,false
+others: undefined undefined undefined undefined 7 1 bare 0 undefined
+symbol: symbol undefined

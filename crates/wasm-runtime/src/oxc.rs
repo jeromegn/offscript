@@ -2714,15 +2714,20 @@ impl WasmTranslator {
             let read = W::call(helper.as_str());
             return vec![W::local_get("$scope"), self.module.data_address(key), read];
         }
-        if !typeof_
-            && self.with_depth == 0
+        // `typeof` resolves the name as any read does. Only the result for a
+        // name without a binding differs, which the helper supplies.
+        if self.with_depth == 0
             && sym != offscript_interner::Sym::ARGUMENTS
             && self
                 .nested_names
                 .as_ref()
                 .is_some_and(|names| !names.contains(&sym))
         {
-            return vec![self.module.data_address(key), W::call("$fs_global_get")];
+            return vec![self.module.data_address(key), W::call(if typeof_ {
+                "$fs_global_typeof"
+            } else {
+                "$fs_global_get"
+            })];
         }
         vec![
             W::local_get("$scope"),

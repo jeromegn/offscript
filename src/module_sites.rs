@@ -279,6 +279,9 @@ const LOCAL_REFERENCE_GET: &str = "$fs_local_module_reference_get_at";
 fn cached(name: &str, compound: bool) -> Option<&'static str> {
     Some(match name {
         "$get_variable" => LOCAL_READ,
+        // Never LOCAL_READ or a constant entry: their misses throw for a
+        // name without a binding.
+        "$get_variable_for_typeof" => "$fs_module_typeof_at",
         STABLE_READ => STABLE_READ,
         IMPORT_READ => IMPORT_READ,
         "$fs_resolve_binding" if compound => LOCAL_RESOLVE,

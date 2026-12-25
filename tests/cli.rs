@@ -3221,6 +3221,13 @@ fn node_http_response_framing_and_callbacks() {
     );
 }
 
+#[test]
+fn node_events_listener_tables_see_every_mutation() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("events.js"), include_str!("js/node-events-listener-table.js")).unwrap();
+    assert_eq!(success(dir.call(&["run", "--node", "events.js"])), "ok\n");
+}
+
 #[cfg(feature = "http")]
 #[test]
 fn node_http_one_step_end_matches_the_general_stream_path() {
