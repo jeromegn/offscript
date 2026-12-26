@@ -26,12 +26,19 @@ const ROW: usize = 3 * size_of::<(u32, u64, Vec<u32>)>() + 16;
 ///
 /// None if no peer is left, or if the counts would take too much memory. The
 /// counters themselves do not change; other threads may still be running them.
-pub(super) fn pooled(before: &Module, peers: &[Module]) -> Option<Snapshot> {
+pub(super) fn pooled<'a>(
+    before: &Module,
+    peers: impl ExactSizeIterator<Item = &'a Module>,
+) -> Option<Snapshot> {
     pooled_within(before, peers, BYTES)
 }
 
-fn pooled_within(before: &Module, peers: &[Module], limit: usize) -> Option<Snapshot> {
-    if peers.is_empty() {
+fn pooled_within<'a>(
+    before: &Module,
+    peers: impl ExactSizeIterator<Item = &'a Module>,
+    limit: usize,
+) -> Option<Snapshot> {
+    if peers.len() == 0 {
         return None;
     }
     // Decide from the index alone, before allocating or reading a counter.
@@ -220,7 +227,7 @@ mod tests {
         fixture.run(&modules[2], 0, 40);
         let live = modules.each_ref().map(counts);
 
-        let snapshot = pooled(&modules[0], &modules[1..]).unwrap();
+        let snapshot = pooled(&modules[0], modules[1..].iter()).unwrap();
         assert!(snapshot.hot);
         let feedback = snapshot.functions;
         assert_eq!(feedback.len(), 1, "the function that never ran is left out");
@@ -264,17 +271,17 @@ mod tests {
         for module in [&before, &peer, &loops, &longer] {
             fixture.run(module, 1, 50);
         }
-        assert!(pooled(&before, &[]).is_none());
+        assert!(pooled(&before, std::iter::empty()).is_none());
         for other in [&loops, &longer, &plain] {
-            assert!(pooled(&before, std::slice::from_ref(other)).is_none());
-            assert!(pooled(other, std::slice::from_ref(&before)).is_none());
+            assert!(pooled(&before, std::iter::once(other)).is_none());
+            assert!(pooled(other, std::iter::once(&before)).is_none());
         }
         // They do not spoil a peer that matches, nor add to its counts.
-        let expected = pooled(&before, std::slice::from_ref(&peer)).unwrap();
+        let expected = pooled(&before, std::iter::once(&peer)).unwrap();
         assert!(!expected.functions.is_empty());
         assert!(!expected.hot);
         assert_eq!(
-            pooled(&before, &[loops, peer, longer, plain]).unwrap(),
+            pooled(&before, [loops, peer, longer, plain].iter()).unwrap(),
             expected
         );
     }
@@ -286,7 +293,7 @@ mod tests {
         };
         let modules: [Module; 2] = fixture.load(UNIT);
         assert_eq!(
-            pooled(&modules[0], &modules[1..]),
+            pooled(&modules[0], modules[1..].iter()),
             Some(Snapshot {
                 functions: vec![],
                 hot: false
@@ -296,8 +303,8 @@ mod tests {
             .iter()
             .map(|(.., counts)| ROW + size_of_val(&counts[..]))
             .sum();
-        assert!(pooled_within(&modules[0], &modules[1..], needed).is_some());
-        assert!(pooled_within(&modules[0], &modules[1..], needed - 1).is_none());
+        assert!(pooled_within(&modules[0], modules[1..].iter(), needed).is_some());
+        assert!(pooled_within(&modules[0], modules[1..].iter(), needed - 1).is_none());
     }
 
     #[test]

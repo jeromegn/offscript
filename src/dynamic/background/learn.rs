@@ -360,24 +360,30 @@ impl Publish {
     /// Each tiered server creates its own Engine. Within that server the
     /// same Wasm can have several cache records, and the same record can
     /// change contents. Match the actual code, never just the record name.
-    fn peers(&self) -> Vec<Module> {
-        let candidates: Vec<_> = locked(&PROFILES)
+    fn peers(&self) -> Vec<Arc<Publish>> {
+        let mut candidates: Vec<_> = locked(&PROFILES)
             .iter()
             .filter(|(wasm, weak)| *wasm == self.wasm && !std::ptr::eq(weak.as_ptr(), self))
             .filter_map(|(_, weak)| weak.upgrade())
             .collect();
         // Drop upgraded references outside the lock. The last one may
         // unmap a module if its Store finished during the lookup.
-        let mut peers = Vec::new();
-        for peer in candidates {
-            if Engine::same(self.before.engine(), peer.before.engine())
-                && !Module::same(&self.before, &peer.before)
-                && !peers.iter().any(|m| Module::same(m, &peer.before))
+        // Keep the publishing handle as well as the counters. The worker
+        // that asks for a new layout first may have loaded the counted code
+        // from disk while another worker still has the original recording.
+        let mut keep = 0;
+        for index in 0..candidates.len() {
+            let module = &candidates[index].before;
+            if Engine::same(self.before.engine(), module.engine())
+                && !Module::same(&self.before, module)
+                && !candidates[..keep].iter().any(|p| Module::same(&p.before, module))
             {
-                peers.push(peer.before.clone());
+                candidates.swap(index, keep);
+                keep += 1;
             }
         }
-        peers
+        candidates.truncate(keep);
+        candidates
     }
 }
 
@@ -562,7 +568,8 @@ fn compile(publish: &Publish) -> Finish {
     }
     // Take a fresh snapshot on every check. Never accumulate a second
     // copy of counts already observed by an earlier cold check.
-    let pooled = feedback::pooled(before, &publish.peers());
+    let peers = publish.peers();
+    let pooled = feedback::pooled(before, peers.iter().map(|p| &p.before));
     let feedback = if let Some(snapshot) = pooled {
         if !snapshot.hot {
             return Finish::Cold;
@@ -579,6 +586,12 @@ fn compile(publish: &Publish) -> Finish {
         }
         None
     };
+    // Only a hot unit may consume a peer's recording. The Wasmtime
+    // boundary rechecks the engine and the full Wasm bytes before use.
+    let recording = recording.or_else(|| {
+        peers.iter().find_map(|p| locked(&p.permit.emission).take())
+    });
+    drop(peers);
     let start = verbose().then(Instant::now);
     let compiled = if let Some(recording) = &recording {
         recording
@@ -778,7 +791,9 @@ mod tests {
 
     fn engine() -> Engine {
         let mut config = crate::runtime_config();
-        config.offscript_accept_block_counters(true);
+        config
+            .offscript_accept_block_counters(true)
+            .compiler_inlining(wasmtime::Inlining::Yes);
         Engine::new(&config).unwrap()
     }
 
@@ -1069,11 +1084,25 @@ mod tests {
         assert_eq!(duplicate.peers().len(), 1);
         assert!(matches!(compile(&first), Finish::Cold));
         assert!(matches!(compile(&second), Finish::Cold));
+        // Give the other load an emission, as on a fresh promotion. Even
+        // if this worker won the race, it should not recompile from scratch.
+        #[cfg(target_arch = "x86_64")]
+        {
+            let trainer = OffscriptTrainer::new(&fixture.engine).unwrap();
+            let (_, recording) = trainer.precompile(&unit.wasm, 1 << 20).unwrap();
+            // Keep this fixture independent of other tests' recording budgets.
+            *locked(&second.permit.emission) = Some(Recording {
+                _space: Reservation(0),
+                created: Instant::now(),
+                code: recording.unwrap(),
+            });
+        }
         run(&mut b, two, 1);
         let Finish::Ready { module, kept: true } = compile(&first) else {
             panic!("the two loads together have a hot block");
         };
         assert!(module.offscript_block_counters().is_none());
+        assert!(locked(&second.permit.emission).is_none());
         drop((first, follower, duplicate));
         assert_eq!(live(fixture.budget).0, 1);
         assert!(second.peers().is_empty());
@@ -1102,7 +1131,7 @@ mod tests {
         let (_, peer) = fixture.counted(1);
         let second = fixture.publish(&unit.wasm, &peer);
         assert_eq!(first.peers().len(), 1);
-        assert!(Module::same(&first.peers()[0], &peer));
+        assert!(Module::same(&first.peers()[0].before, &peer));
         drop(second);
         assert!(first.peers().is_empty());
         assert_eq!(live(fixture.budget).0, 2);
