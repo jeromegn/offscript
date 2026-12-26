@@ -24,6 +24,35 @@ const STORED_PREFIX: &str = "runtime-";
 /// this many bytes remain after a write, least recently used removed first.
 pub(crate) const UNIT_BYTES: u64 = 512 << 20;
 const UNIT_PREFIX: &str = "unit-";
+const STAGING_PREFIX: &str = ".offscript-write-";
+
+/// A short process stamp and sequence distinguish simultaneous writers,
+/// even for the same key. Exclusive creation handles a collision as a miss.
+fn staging_name() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    let start = START.get_or_init(|| std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64);
+    let serial = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{STAGING_PREFIX}{:08x}{start:016x}{serial:016x}", std::process::id())
+}
+
+/// A killed compiler can leave a partial image. Check only our own staging
+/// names while scanning the private cache. A day of grace keeps concurrent
+/// publications out of the cleanup path, including a suspended compiler.
+fn retire_staging(directory: &OwnedFd, name: &std::ffi::CStr) {
+    let Some(token) = name.to_bytes().strip_prefix(STAGING_PREFIX.as_bytes()) else { return };
+    if token.len() != 40 || !token.iter().all(u8::is_ascii_hexdigit) { return; }
+    let Ok(stat) = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) else { return };
+    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return };
+    if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_nlink == 1
+        && stat.st_uid == rustix::process::geteuid().as_raw()
+        && (now.as_secs() as i64).saturating_sub(stat.st_mtime) >= 86_400
+    {
+        let _ = rustix::fs::unlinkat(directory, name, AtFlags::empty());
+    }
+}
 
 pub(crate) fn security_diagnostic(detail: impl std::fmt::Display) {
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -278,17 +307,9 @@ impl WriteBatch<'_> {
         ensure!(self.store.access != Access::ReadOnly, "precompiled directory is read-only");
         ensure!(stored(name), "invalid stored name");
         let directory = &self.store.directory;
-        // The final key can already approach NAME_MAX (source and TypeScript
-        // hint digests plus build/configuration tags). Do not append the PID
-        // to that whole name: an otherwise valid entry would silently fail to
-        // publish. Only the temporary basename is shortened; the final key,
-        // atomic rename and all record identity checks remain unchanged.
-        use sha2::Digest;
-        // Two workers can finish the same key at once.
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-        let temporary = format!(".{:x}.{}.{}.tmp", sha2::Sha256::digest(name.as_bytes()),
-            std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed));
+        // The final key can already approach NAME_MAX. Use an independent
+        // name for the temporary file, including when two workers race.
+        let temporary = staging_name();
         let fd = openat(
             directory,
             &temporary,
@@ -354,6 +375,7 @@ impl FileStore {
             let name = entry.file_name();
             let unit = name.to_bytes().starts_with(UNIT_PREFIX.as_bytes());
             if !unit && !name.to_bytes().starts_with(STORED_PREFIX.as_bytes()) {
+                if self.access == Access::Private { retire_staging(&self.directory, name); }
                 continue;
             }
             let stat = match rustix::fs::statat(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -495,6 +517,29 @@ mod tests {
             assert!(batch.write("invalid-name", b"ignored").is_err());
         }
         assert_eq!(count(), super::STORED_FILES);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cache_scan_retires_only_old_private_staging_files() {
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("runtime-staging-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileStore::in_root(&root).unwrap();
+        let dir = root.join("runtimes");
+        let stale = dir.join(super::staging_name());
+        let fresh = dir.join(super::staging_name());
+        let unrelated = dir.join(".offscript-write-not-a-temporary");
+        let link = dir.join(super::staging_name());
+        for file in [&stale, &unrelated] {
+            std::fs::File::create(file).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        }
+        std::fs::File::create(&fresh).unwrap();
+        std::os::unix::fs::symlink(&unrelated, &link).unwrap();
+        assert_eq!(store.scan_and_evict(false), Some((0, 0)));
+        assert!(!stale.exists());
+        assert!(fresh.exists() && unrelated.exists() && link.is_symlink());
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
