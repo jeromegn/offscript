@@ -1,0 +1,680 @@
+//! Property and method reads at hot sites of promoted bodies, tried in the
+//! body itself (`OFFSCRIPT_HOT_READS=1`, off by default while measured).
+//!
+//! A large body calls the runtime for every read outside a loop: Wasmtime
+//! inlines the unit's own entries into small bodies only. This pass gives a
+//! bounded number of those sites the hit path inline, and lets neighbouring
+//! reads of one receiver, methods included, share its decoding.
+//!
+//! Nothing about the program's objects is assumed at compile time. Every
+//! check compares the receiver with the site's live cell (lookups.rs), which
+//! the runtime alone fills. A check that fails runs the original read, once,
+//! with the original operands, and continues in this body:
+//!
+//! * An own read needs the receiver's shape word to equal all of word 24.
+//!   The runtime stores it only after proving `name` an own data property
+//!   (accessors store its negation, and the low halves of inherited and
+//!   primitive records are never those of a wide shape).
+//! * A method read takes an own slot too, or an inherited one under the
+//!   watched-prototype proof of `method_sites::watched_holder`: the receiver's
+//!   shape proves absence, and the holder's identity and the mutation epoch
+//!   prove the rest.
+//! * Only an Object without an internal value and with a compact shape
+//!   qualifies. Proxies, typed arrays, Arrays, functions, primitives, null
+//!   and dictionaries all run the original read.
+//!
+//! A decoded receiver is reused only while nothing can run JavaScript or
+//! change an object (`object_cse::can_cross`). The original read may do both,
+//! so a miss decodes the receiver again before the next site uses it.
+//!
+//! Sites are chosen from what the batch already knows: loops, parameters
+//! that only held ordinary objects (param_feedback.rs), callees that call
+//! feedback turned into a guarded direct call, and reads with neighbours to
+//! share with. Choices never depend on addresses, so a position-independent
+//! unit chooses like a bound one.
+use super::method_sites::watched_holder;
+use crate::allocator::flat_body;
+use crate::object_cse::can_cross;
+use crate::name_collections::{NameMap, NameSet};
+use jawsm::type_hints::{Fact, ValueKind};
+use std::collections::{BTreeMap, BTreeSet};
+use tarnik_ast::{Name, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
+
+/// Limits on expanded sites. A read costs 1, a method read 2 (its inline
+/// check is about twice as long).
+const FUNCTION_COST: usize = 24;
+const BATCH_COST: usize = 160;
+/// How far after a method read its guarded call may be: the arguments.
+const CALL_DISTANCE: usize = 64;
+
+const OBJECT: &str = "$fs_hot_object";
+const WORD: &str = "$fs_hot_word";
+const VALUE: &str = "$fs_hot_value";
+const TARGET: &str = "$fs_hot_target";
+const SHAPE: &str = "$fs_hot_shape";
+const HOLDER: &str = "$fs_hot_holder";
+const ANCHOR: &str = "$fs_hot_anchor";
+const PLAN: &str = "$fs_hot_plan";
+const DONE: &str = "$fs_hot_done";
+/// `watched_holder` leaves through this label.
+const MISS: &str = "$miss";
+const OTHER: &str = "$fs_hot_other";
+const DECODE: &str = "$fs_hot_decode";
+const COMPACT_MISS: &str = "$fs_read_compact_miss";
+/// No cell holds this in word 24, nor its low half a shape word in one: see
+/// `object_cse::INVALID_SHAPE`.
+const NO_SHAPE: i32 = i32::MIN;
+
+/// Sites that already try a hit inline. Their calls are the misses.
+const GUARDED: [&str; 5] = [
+    "$fs_cse_done", "$fs_split_done", "$fs_store_done", "$fs_method_result", DONE,
+];
+
+pub(crate) fn enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_HOT_READS").is_some_and(|v| v == "1"))
+}
+
+/// For every cache key of promoted code. Short: see `units::optimization_tag`.
+pub(crate) fn cache_tag() -> &'static str {
+    if enabled() { "-hr1" } else { "" }
+}
+
+/// Body name -> a bit for each parameter that only held ordinary objects, or
+/// those and null or undefined. Uses only the facts in
+/// `param_feedback::hint_tags`, which the batch's cache key records.
+pub(crate) type ObjectParams = BTreeMap<String, u8>;
+
+pub(crate) fn object_params(bodies: &BTreeMap<u32, String>, feedback: &crate::param_feedback::Snapshot) -> ObjectParams {
+    feedback.iter().filter_map(|(id, params)| {
+        let mask = params.iter().take(4).enumerate().fold(0u8, |mask, (at, param)| {
+            let object = matches!(param.fact(),
+                Some(Fact::Value(ValueKind::Object) | Fact::ValueOrNullish(ValueKind::Object)));
+            mask | u8::from(object) << at
+        });
+        (mask != 0).then(|| Some((bodies.get(id)?.clone(), mask))).flatten()
+    }).collect()
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stats {
+    pub functions: usize,
+    pub reads: usize,
+    pub methods: usize,
+    /// Sites that reuse the receiver an earlier one decoded.
+    pub shared: usize,
+}
+
+/// One read: `list[start..end]`, ending with its call.
+struct Site {
+    start: usize,
+    end: usize,
+    /// What moves the receiver from the stack to `source` (and to the call's
+    /// saved receiver) before the read.
+    saved: Vec<W>,
+    source: Name,
+    /// `source` is a local the body itself reads, not a copy made here.
+    named: bool,
+    method: bool,
+    /// Calls the runtime, so Wasmtime cannot inline the hit.
+    imported: bool,
+}
+
+struct Span {
+    sites: Vec<Site>,
+    score: usize,
+}
+
+impl Span {
+    fn cost(&self) -> usize {
+        self.sites.iter().map(|site| 1 + usize::from(site.method)).sum()
+    }
+}
+
+/// What selection reads about the function.
+struct Context<'a> {
+    function: &'a WatFunction,
+    objects: &'a NameSet,
+    /// Methods of Arrays and strings, which have entries of their own.
+    builtins: &'a BTreeSet<i32>,
+}
+
+fn site_at(list: &[W], call: usize, context: &Context<'_>) -> Option<Site> {
+    let W::Call(helper) = &list[call] else { return None };
+    let (method, imported) = match helper.as_str() {
+        "$fs_read_named_property_at" => (false, true),
+        super::LOCAL_READ => (false, false),
+        "$fs_read_method_at" => (true, true),
+        super::LOCAL_METHOD => (true, false),
+        _ => return None,
+    };
+    let name_at = call.checked_sub(2)?;
+    let name = list[name_at].data_identity()?;
+    list[call - 1].data_identity()?;
+    if method && context.builtins.contains(&name) { return None; }
+    let site = |start, saved, source: Name, named| Some(Site {
+        start, end: call + 1, saved, source, named, method, imported,
+    });
+    let known = |local: &Name| {
+        context.function.locals.get(local).is_some_and(|ty| *ty == T::Anyref)
+            || context.function.params.iter().any(|(name, ty)| name.as_ref() == Some(local) && *ty == T::Anyref)
+    };
+    match name_at.checked_sub(1).map(|at| &list[at]) {
+        Some(W::LocalGet(local)) if known(local) => site(name_at - 1, Vec::new(), local.clone(), true),
+        Some(W::LocalTee(copy)) if known(copy) => {
+            let set = W::local_set(copy.clone());
+            match name_at.checked_sub(2).map(|at| &list[at]) {
+                Some(value @ W::LocalGet(local)) if known(local) =>
+                    site(name_at - 2, vec![value.clone(), set], local.clone(), true),
+                // The tee overwrites the receiver. Even if its name matches
+                // the preceding read, its new value needs a fresh decode.
+                _ => site(name_at - 1, vec![set], copy.clone(), false),
+            }
+        }
+        // The receiver is an expression's value: `a.b.c`.
+        _ => site(name_at, vec![W::local_set(TARGET)], TARGET.into(), false),
+    }
+}
+
+/// Whether call feedback made the call of the method just read a guarded
+/// direct call.
+fn known_callee(rest: &[W]) -> bool {
+    let [W::LocalSet(callee), rest @ ..] = rest else { return false };
+    fn tests(instruction: &W, callee: &str) -> bool {
+        match instruction {
+            W::LocalGet(local) => local == callee,
+            W::Block { instructions, .. } => instructions.borrow().first().is_some_and(|w| tests(w, callee)),
+            _ => false,
+        }
+    }
+    for (at, instruction) in rest.iter().take(CALL_DISTANCE).enumerate() {
+        match instruction {
+            W::LocalSet(local) | W::LocalTee(local) if local == callee => return false,
+            W::Block { label, .. } if label == crate::spec_inline::DONE_LABEL && tests(instruction, callee) => return true,
+            W::LocalGet(local) if local == callee => {
+                // A recursive call compares the code through the scope as well.
+                if matches!(rest.get(at + 2), Some(W::Call(guard))
+                    if guard == "$fs_direct_target" || guard == "$fs_local_direct_target")
+                    || matches!(rest.get(at + 3), Some(W::Call(guard)) if guard == "$fs_is_same_code") { return true; }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The list's candidates, in order. Selection and rewriting both call this on
+/// the unchanged list, so a candidate's position identifies it.
+fn spans(list: &[W], looping: bool, context: &Context<'_>) -> Vec<Span> {
+    let mut groups: Vec<Vec<Site>> = Vec::new();
+    for call in 0..list.len() {
+        let Some(site) = site_at(list, call, context) else { continue };
+        if let Some(group) = groups.last_mut()
+            && let Some(last) = group.last()
+            && last.named && site.named && last.source == site.source
+            && last.end <= site.start
+            && list[last.end..site.start].iter().all(|w| can_cross(w, &site.source))
+        {
+            group.push(site);
+        } else {
+            groups.push(vec![site]);
+        }
+    }
+    groups.into_iter().filter_map(|sites| {
+        let imported = sites.iter().any(|site| site.imported);
+        let object = context.objects.contains(&sites[0].source);
+        let callee = sites.iter().any(|site| site.method && known_callee(&list[site.end..]));
+        // Wasmtime inlines a small body's own entries. Sharing pays there only
+        // for three reads or more (`object_cse::rewrite`).
+        let wanted = if imported { sites.len() >= 2 || looping || object || callee } else { sites.len() >= 3 };
+        let score = 8 * usize::from(looping) + 2 * (sites.len() - 1)
+            + 2 * usize::from(object) + 3 * usize::from(callee);
+        wanted.then_some(Span { sites, score })
+    }).collect()
+}
+
+/// The lists inside `instruction` worth visiting: not an existing guard's
+/// miss, and not an exception handler.
+fn nested(instruction: &W, mut f: impl FnMut(&mut Vec<W>, bool)) {
+    match instruction {
+        W::Block { label, .. } if GUARDED.iter().any(|guard| label == *guard) => {}
+        W::Try { try_block, .. } => f(&mut try_block.borrow_mut(), false),
+        W::Loop { .. } => crate::late_cleanup::for_each_list(instruction, |list| f(list, true)),
+        _ => crate::late_cleanup::for_each_list(instruction, |list| f(list, false)),
+    }
+}
+
+/// `(score, cost)` of every candidate, in the order `rewrite` meets them.
+fn survey(list: &[W], looping: bool, context: &Context<'_>, out: &mut Vec<(usize, usize)>) {
+    out.extend(spans(list, looping, context).iter().map(|span| (span.score, span.cost())));
+    for instruction in list {
+        nested(instruction, |list, inner| survey(list, looping || inner, context, out));
+    }
+}
+
+/// The best candidates within `limit`, earlier ones first among equals.
+fn select(candidates: &[(usize, usize)], limit: usize) -> (BTreeSet<usize>, usize) {
+    let mut order: Vec<_> = (0..candidates.len()).collect();
+    order.sort_by_key(|&at| std::cmp::Reverse(candidates[at].0));
+    let (mut chosen, mut spent) = (BTreeSet::new(), 0);
+    for at in order {
+        let cost = candidates[at].1;
+        if spent + cost <= limit {
+            spent += cost;
+            chosen.insert(at);
+        }
+    }
+    (chosen, spent)
+}
+
+fn raw(text: &str) -> W {
+    W::Identifier(flat_body(text))
+}
+
+/// Leaves the receiver in `OBJECT`, or branches to `exotic`. Ends with its
+/// shape on the stack.
+fn receiver(source: &str, exotic: &str) -> String {
+    format!("(block $fs_hot_cast (result (ref $Object))
+           local.get {source} br_on_cast $fs_hot_cast anyref (ref $Object)
+           drop br {exotic})
+         local.tee {OBJECT} struct.get $Object $value ref.is_null i32.eqz br_if {exotic}
+         local.get {OBJECT} struct.get $PropertyMap $shape br_on_null {exotic}")
+}
+
+/// The site's address stays an instruction: unit_addresses.rs rewrites it.
+fn cell(code: &mut Vec<W>, site: &W, load: &str) {
+    code.extend([site.clone(), W::Identifier(load.into())]);
+}
+
+/// With the receiver in `OBJECT` and its shape word in `WORD`: leave with the
+/// value, or fall out through `MISS`.
+fn check(code: &mut Vec<W>, method: bool, site: &W) {
+    if method {
+        code.push(W::local_get(WORD));
+        cell(code, site, "i32.load16_u offset=24");
+        code.extend([W::I32Ne, W::br_if(MISS)]);
+        cell(code, site, "i32.load offset=28");
+        code.push(W::local_set(PLAN));
+        cell(code, site, "i32.load16_s offset=26");
+        code.push(W::local_set(ANCHOR));
+        // A stale epoch takes the original read, which clears the record.
+        let watched = watched_holder(HOLDER, &format!("local.get {ANCHOR}"), &format!("local.get {PLAN}"), "br $miss");
+        code.push(raw(&format!(
+            "(block $held (result (ref $Object))
+               local.get {OBJECT} ref.as_non_null local.get {ANCHOR} i32.eqz br_if $held
+               struct.get $Object $own_prototype
+               (block $anchor (param anyref) (result (ref $Object))
+                 br_on_cast $anchor anyref (ref $Object) drop br $miss)
+               {watched})
+             struct.get $PropertyMap $values local.get {PLAN} i32.const 63 i32.and
+             array.get $PropertyValuesArray local.set {VALUE} br {DONE}")));
+    } else {
+        code.push(W::local_get(WORD));
+        cell(code, site, "i32.load offset=24");
+        code.extend([W::I32Ne, W::br_if(MISS)]);
+        own_slot(code, site);
+    }
+}
+
+fn own_slot(code: &mut Vec<W>, site: &W) {
+    code.extend([W::local_get(OBJECT), W::struct_get("$PropertyMap", "$values")]);
+    cell(code, site, "i32.load offset=28");
+    code.extend([W::array_get("$PropertyValuesArray"), W::local_set(VALUE), W::br(DONE)]);
+}
+
+fn finish(mut saved: Vec<W>, body: Vec<W>) -> Vec<W> {
+    saved.extend([W::block(DONE, Signature::default(), body), W::local_get(VALUE)]);
+    saved
+}
+
+/// The original read of `source`, its value in `VALUE`.
+fn original(list: &[W], site: &Site) -> [W; 5] {
+    let [name, cell, call] = &list[site.end - 3..site.end] else { unreachable!() };
+    [W::local_get(&site.source), name.clone(), cell.clone(), call.clone(), W::local_set(VALUE)]
+}
+
+/// A read with nothing to share: the receiver tests branch to the miss
+/// directly. An ordinary object of another shape skips the runtime's entry,
+/// which would decode it again, when `typed`.
+fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
+    let cell_address = &list[site.end - 2];
+    let mut hit = vec![raw(&format!("{} local.tee {SHAPE} struct.get $PropertyShape $id i32.const 1 i32.add local.set {WORD}",
+        receiver(&site.source, MISS)))];
+    if !site.method && typed {
+        let mut own = std::mem::take(&mut hit);
+        own.push(W::local_get(WORD));
+        cell(&mut own, cell_address, "i32.load offset=24");
+        own.extend([W::I32Ne, W::br_if(OTHER)]);
+        own_slot(&mut own, cell_address);
+        hit.extend([
+            W::block(OTHER, Signature::default(), own),
+            W::local_get(OBJECT), W::RefAsNonNull,
+            W::local_get(SHAPE), W::RefAsNonNull,
+            list[site.end - 3].clone(), cell_address.clone(),
+            W::call(COMPACT_MISS), W::local_set(VALUE), W::br(DONE),
+        ]);
+    } else {
+        check(&mut hit, site.method, cell_address);
+    }
+    let mut body = vec![W::block(MISS, Signature::default(), hit)];
+    body.extend(original(list, site));
+    finish(site.saved.clone(), body)
+}
+
+/// `OBJECT` and `WORD` for the span's sites; `NO_SHAPE` fails their checks.
+fn decode(source: &str) -> W {
+    raw(&format!(
+        "(block $fs_hot_decoded
+           (block $fs_hot_exotic
+             {} struct.get $PropertyShape $id i32.const 1 i32.add local.set {WORD}
+             br $fs_hot_decoded)
+           i32.const {NO_SHAPE} local.set {WORD})",
+        receiver(source, "$fs_hot_exotic")))
+}
+
+/// `decode` out of line, for the misses.
+fn decode_function() -> WatFunction {
+    let mut f = WatFunction::new(&DECODE[1..]);
+    f.add_param("$target", &T::Anyref);
+    f.results = vec![T::I32, T::ref_null("$Object")];
+    f.add_local_exact(OBJECT, T::ref_null("$Object"));
+    f.add_instruction(raw(&format!(
+        "(block $fs_hot_exotic
+           {} struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get {OBJECT} return)
+         i32.const {NO_SHAPE} ref.null $Object return",
+        receiver("$target", "$fs_hot_exotic"))));
+    f
+}
+
+fn shared(list: &[W], site: &Site, first: bool, last: bool) -> Vec<W> {
+    let mut hit = Vec::new();
+    check(&mut hit, site.method, &list[site.end - 2]);
+    let mut body = vec![W::block(MISS, Signature::default(), hit)];
+    body.extend(original(list, site));
+    if !last {
+        // The read may have run anything. A receiver that was never ordinary
+        // stays with the original reads.
+        body.extend([
+            W::local_get(WORD), W::I32Const(NO_SHAPE), W::I32Ne,
+            W::r#if(vec![
+                W::local_get(&site.source), W::call(DECODE),
+                W::local_set(OBJECT), W::local_set(WORD),
+            ], None),
+        ]);
+    }
+    let mut saved = site.saved.clone();
+    if first { saved.push(decode(&site.source)); }
+    finish(saved, body)
+}
+
+struct Rewriter<'a> {
+    context: Context<'a>,
+    chosen: BTreeSet<usize>,
+    typed: bool,
+    next: usize,
+    stats: Stats,
+}
+
+impl Rewriter<'_> {
+    fn rewrite(&mut self, list: &mut Vec<W>, looping: bool) {
+        let spans = spans(list, looping, &self.context);
+        let first = self.next;
+        self.next += spans.len();
+        // Nested lists before this one changes: expansions are not revisited.
+        for instruction in list.iter() {
+            nested(instruction, |list, inner| self.rewrite(list, looping || inner));
+        }
+        for (at, span) in spans.iter().enumerate().rev() {
+            if !self.chosen.contains(&(first + at)) { continue; }
+            let count = span.sites.len();
+            for (at, site) in span.sites.iter().enumerate().rev() {
+                let code = if count == 1 { single(list, site, self.typed) }
+                    else { shared(list, site, at == 0, at + 1 == count) };
+                list.splice(site.start..site.end, code);
+                if site.method { self.stats.methods += 1 } else { self.stats.reads += 1 }
+            }
+            self.stats.shared += count - 1;
+        }
+    }
+}
+
+/// The body a function was lowered from, if it is a JavaScript body.
+fn body_name(function: &str) -> Option<&str> {
+    function.strip_prefix("fs_scalar_body_").or_else(|| function.strip_prefix("fs_wide_body_"))
+}
+
+/// Locals that hold a parameter in `mask`: the argument, or its one copy.
+/// Only a hint, so writes inside raw text do not matter.
+fn object_locals(function: &WatFunction, mask: u8) -> NameSet {
+    let mut objects: NameSet = (0..4).filter(|at| mask & 1 << at != 0)
+        .map(|at| Name::from(format!("$fs_scalar_arg{at}"))).collect();
+    if objects.is_empty() { return objects; }
+    fn writes(list: &[W], counts: &mut NameMap<usize>) {
+        for instruction in list {
+            if let W::LocalSet(local) | W::LocalTee(local) = instruction {
+                *counts.entry(local.clone()).or_default() += 1;
+            }
+            crate::late_cleanup::for_each_list(instruction, |list| writes(list, counts));
+        }
+    }
+    let mut counts = Default::default();
+    let body = function.body.borrow();
+    writes(&body, &mut counts);
+    for pair in body.windows(2) {
+        if let [W::LocalGet(from), W::LocalSet(to)] = pair
+            && objects.contains(from) && counts.get(to) == Some(&1)
+        {
+            objects.insert(to.clone());
+        }
+    }
+    objects
+}
+
+/// Expand the chosen sites of a promoted batch's bodies. Runs after the
+/// passes that recognize a read by its call, and before those that only
+/// number or print the unit.
+pub(crate) fn run(module: &mut WatModule, params: &ObjectParams) -> Stats {
+    let mut builtins = super::method_name_set(module, super::ARRAY_METHOD_NAMES);
+    builtins.extend(super::method_name_set(module, super::EXTRA_STRING_METHOD_NAMES));
+    let typed = module.is_frozen(&COMPACT_MISS[1..]);
+    let mut remaining = BATCH_COST;
+    let mut stats = Stats::default();
+    for function in module.functions_mut() {
+        let Some(name) = body_name(&function.name) else { continue };
+        if remaining == 0 { break; }
+        let mask = params.get(name)
+            .or_else(|| params.get(name.strip_suffix("_numeric_return")?))
+            .copied().unwrap_or(0);
+        let objects = object_locals(function, mask);
+        let context = Context { function, objects: &objects, builtins: &builtins };
+        let mut candidates = Vec::new();
+        survey(&function.body.borrow(), false, &context, &mut candidates);
+        let (chosen, spent) = select(&candidates, FUNCTION_COST.min(remaining));
+        if chosen.is_empty() { continue; }
+        remaining -= spent;
+        let mut rewriter = Rewriter { context, chosen, typed, next: 0, stats: Stats::default() };
+        // Functions can share a nested list, and only this one gets the locals.
+        let mut body = tarnik_ast::deep_clone_instructions(&function.body.borrow());
+        rewriter.rewrite(&mut body, false);
+        let done = rewriter.stats;
+        function.set_body(body);
+        stats.functions += 1;
+        stats.reads += done.reads;
+        stats.methods += done.methods;
+        stats.shared += done.shared;
+        for (name, ty) in [
+            (OBJECT, T::ref_null("$Object")), (WORD, T::I32), (VALUE, T::Anyref), (TARGET, T::Anyref),
+            (SHAPE, T::ref_null("$PropertyShape")), (HOLDER, T::r#ref("$Object")), (ANCHOR, T::I32), (PLAN, T::I32),
+        ] {
+            function.add_local_exact(name, ty);
+        }
+    }
+    if stats.shared != 0 && module.get_function(&DECODE[1..]).is_none() {
+        module.add_function(decode_function());
+    }
+    if stats.functions != 0 && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!("offscript-hot-reads: functions {} reads {} methods {} shared {} cost {}",
+            stats.functions, stats.reads, stats.methods, stats.shared, BATCH_COST - remaining);
+    }
+    stats
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const READ: &str = "$fs_read_named_property_at";
+    const METHOD: &str = "$fs_read_method_at";
+
+    fn read(receiver: &str, site: i32, helper: &str) -> Vec<W> {
+        vec![W::local_get(receiver), W::I32Const(16), W::I32Const(site), W::call(helper)]
+    }
+
+    fn module(name: &str, body: Vec<W>) -> WatModule {
+        let mut f = WatFunction::new(name);
+        f.add_param("$fs_scalar_arg0", &T::Anyref);
+        for local in ["$a", "$b", "$receiver", "$callee"] { f.add_local_exact(local, T::Anyref); }
+        f.set_body(body);
+        let mut module = WatModule::new();
+        module.add_function(f);
+        module
+    }
+
+    fn run_body(body: Vec<W>) -> (Stats, String) {
+        let mut module = module("fs_scalar_body_f-1", body);
+        let stats = run(&mut module, &ObjectParams::new());
+        let text = module.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        (stats, text)
+    }
+
+    fn calls(text: &str, helper: &str) -> usize {
+        text.split_whitespace().filter(|word| *word == helper).count()
+    }
+
+    #[test]
+    fn neighbouring_reads_share_a_receiver_until_something_may_run() {
+        let pair = |between: Vec<W>| {
+            let mut body = read("$a", 32, READ);
+            body.push(W::local_set("$b"));
+            body.extend(between);
+            body.extend([W::local_get("$a"), W::local_tee("$receiver"), W::I32Const(16), W::I32Const(64), W::call(METHOD), W::drop()]);
+            run_body(body)
+        };
+        let (stats, text) = pair(vec![]);
+        assert_eq!(stats, Stats { functions: 1, reads: 1, methods: 1, shared: 1 });
+        // Each site keeps exactly one original read, and the first one's miss
+        // decodes the receiver again.
+        assert_eq!((calls(&text, READ), calls(&text, METHOD), calls(&text, DECODE)), (1, 1, 1));
+        for barrier in [
+            vec![W::call("$anything")],
+            vec![W::ref_null_any(), W::local_set("$a")],
+            vec![W::block("$block", Signature::default(), vec![])],
+            vec![W::Identifier("nop".into())],
+            read("$b", 96, "$fs_unit_split_at"),
+        ] {
+            assert_eq!(pair(barrier).0, Stats::default());
+        }
+    }
+
+    #[test]
+    fn tee_can_replace_the_receiver_between_reads() {
+        // The first result becomes the next receiver, as in (a = a.x).y.
+        let mut body = read("$a", 32, READ);
+        body.extend([W::local_tee("$a"), W::I32Const(20), W::I32Const(64), W::call(READ), W::drop()]);
+        let (stats, _) = run_body(vec![W::r#loop("$loop", body)]);
+        assert_eq!((stats.reads, stats.shared), (2, 0));
+    }
+
+    #[test]
+    fn only_hot_sites_expand() {
+        let mut once = read("$a", 32, READ);
+        once.push(W::drop());
+        assert_eq!(run_body(once.clone()).0, Stats::default());
+        assert_eq!(run_body(vec![W::r#loop("$loop", once.clone())]).0.reads, 1);
+        // Wasmtime inlines the unit's own entry.
+        let mut local = read("$a", 32, crate::lookups::LOCAL_READ);
+        local.push(W::drop());
+        assert_eq!(run_body(vec![W::r#loop("$loop", local)]).0, Stats::default());
+        // An existing guard's miss stays a call.
+        assert_eq!(run_body(vec![W::r#loop("$loop", vec![
+            W::block("$fs_cse_done", Signature::default(), once),
+        ])]).0, Stats::default());
+
+        // A parameter that only held objects, through the body's copy of it.
+        let mut body = vec![W::local_get("$fs_scalar_arg0"), W::local_set("$a")];
+        body.extend(read("$a", 32, READ));
+        let params = ObjectParams::from([("f-1".into(), 1)]);
+        assert_eq!(run(&mut module("fs_scalar_body_f-1", body.clone()), &params).reads, 1);
+        assert_eq!(run(&mut module("fs_scalar_body_f-1", body.clone()), &ObjectParams::new()), Stats::default());
+        assert_eq!(run(&mut module("fs_runtime_helper", body), &params), Stats::default());
+    }
+
+    #[test]
+    fn a_method_expands_when_feedback_guards_its_callee() {
+        let body = |tested: &str| {
+            let mut body = read("$a", 32, METHOD);
+            body.extend([W::local_set("$callee"), W::local_get(tested), W::I32Const(9), W::call("$fs_local_direct_target"), W::drop()]);
+            body
+        };
+        assert_eq!(run_body(body("$callee")).0.methods, 1);
+        assert_eq!(run_body(body("$b")).0, Stats::default());
+
+        let mut recursive = read("$a", 32, METHOD);
+        recursive.extend([W::local_set("$callee"), W::local_get("$callee"), W::local_get("$parentScope"),
+            W::I32Const(9), W::call("$fs_is_same_code"), W::drop()]);
+        assert_eq!(run_body(recursive).0.methods, 1);
+    }
+
+    #[test]
+    fn growth_is_bounded_and_prefers_loops() {
+        let mut body = Vec::new();
+        for at in 0..100 {
+            body.extend(read("$a", 32 * (2 * at + 1), READ));
+            body.push(W::drop());
+            body.extend(read("$a", 32 * (2 * at + 2), READ));
+            body.extend([W::drop(), W::call("$anything")]);
+        }
+        let mut hot = read("$b", 8000, METHOD);
+        hot.push(W::drop());
+        body.push(W::r#loop("$loop", hot));
+        let (stats, _) = run_body(body.clone());
+        assert_eq!((stats.reads, stats.methods), (FUNCTION_COST - 2, 1));
+
+        let mut many = WatModule::new();
+        for at in 0..20 {
+            let mut f = WatFunction::new(format!("fs_scalar_body_f-{at}"));
+            f.add_local_exact("$a", T::Anyref);
+            f.add_local_exact("$b", T::Anyref);
+            f.set_body(body[..body.len() - 1].to_vec());
+            many.add_function(f);
+        }
+        assert_eq!(run(&mut many, &ObjectParams::new()).reads, BATCH_COST);
+    }
+
+    /// A second function holding the same list must not get reads that use
+    /// locals only the first one has.
+    #[test]
+    fn a_shared_list_changes_in_one_function_only() {
+        let mut once = read("$a", 32, READ);
+        once.push(W::drop());
+        let body = vec![W::r#loop("$loop", once)];
+        let mut module = module("fs_scalar_body_f-1", body.clone());
+        let mut helper = WatFunction::new("fs_runtime_helper");
+        helper.add_param("$a", &T::Anyref);
+        helper.set_body(body);
+        module.add_function(helper);
+        assert_eq!(run(&mut module, &ObjectParams::new()).reads, 1);
+        assert!(!module.get_function("fs_runtime_helper").unwrap().to_string().contains("$fs_hot_"));
+    }
+
+    #[test]
+    fn an_expression_receiver_is_evaluated_once() {
+        let mut body = read("$a", 32, READ);
+        body.extend([W::I32Const(16), W::I32Const(64), W::call(READ), W::drop()]);
+        let (stats, text) = run_body(vec![W::r#loop("$loop", body)]);
+        assert_eq!((stats.reads, stats.shared), (2, 0));
+        assert_eq!(calls(&text, READ), 2);
+        assert_eq!(text.matches(&format!("local.set {TARGET}")).count(), 1);
+    }
+}

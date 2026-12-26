@@ -190,7 +190,7 @@ fn inline_read_at(list: &[W], start: usize, name_end: usize) -> Option<Access> {
 // A whitelist prevents calls, control-flow boundaries, opaque WAT, and
 // writes through aliases from crossing a span. A write to a different local
 // cannot replace this receiver or mutate its backing storage.
-fn can_cross(w: &W, receiver: &str) -> bool {
+pub(crate) fn can_cross(w: &W, receiver: &str) -> bool {
     match w {
         W::LocalSet(name) | W::LocalTee(name) => name != receiver,
         W::Nop

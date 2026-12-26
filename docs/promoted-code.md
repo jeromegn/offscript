@@ -1,0 +1,45 @@
+# Optimizing promoted functions
+
+Offscript starts a tiered program in the interpreter. As functions get hot,
+workers compile them in batches. These optimizations affect the generated
+batches and need no changes to application code.
+
+## Shared address bases
+
+Workers place each position-independent unit's data and function entries in
+two contiguous ranges. A unit imports one address per range and computes
+the others as offsets. This reduces the number of imports and the loads
+Cranelift can move to the start of a loop. Names can resolve to strings in
+other units, so they keep their own imports.
+
+This is enabled by default. Set `OFFSCRIPT_UNIT_ADDRESSES=0` for a comparison.
+
+## Experimental guards
+
+Two optional compiler switches trade extra native code for fewer calls to
+shared runtime helpers. Their effects depend on the workload.
+
+- `OFFSCRIPT_HOT_READS=1` tries property reads and method lookups in the
+  caller. Each read checks the live object shape against the runtime's cache.
+  Inherited methods also check the prototype identity and mutation epoch.
+  A miss uses the ordinary lookup once and continues in the same function.
+  Reads can share a receiver check until an operation could change the
+  receiver or run JavaScript. Each function has a budget of 24 and each
+  batch has 160. A property costs one and a method costs two.
+- `OFFSCRIPT_LATE_CALLS=1` lets a linked module call a function promoted in
+  a later batch through a guarded entry. Until installation the caller uses
+  the ordinary call path. The worker then fills a private cell in each
+  waiting instance without recompilation. A different target still takes the
+  ordinary path. This covers ordinary scalar calls. Out-of-batch arrows and
+  constructor-only targets are excluded.
+
+Each store tracks at most 1,024 waiting units and 8,192 target IDs, with at
+most 256 IDs per unit. Retiring a namespace drops its entries. Workers
+sharing compiled code bind their own cells independently.
+
+## Inspecting a run
+
+Use `OFFSCRIPT_TIER_STATS=1` to see how many addresses were rewritten,
+reads were expanded and delayed targets acquired callable entries. These
+are compilation and linking counts. A linked entry may execute rarely.
+Warm each configuration independently before timing it.

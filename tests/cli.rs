@@ -574,6 +574,30 @@ fn module_import_write_has_the_same_stack_in_every_tier() {
     }
 }
 
+/// Reads tried in promoted bodies (`OFFSCRIPT_HOT_READS=1`) behave like the
+/// runtime's own, whatever replaces the objects they were learned from.
+#[test]
+fn hot_read_guards_match_the_runtime_reads() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("hot-read-guards.mjs"), include_str!("js/hot-read-guards.js")).unwrap();
+    for flag in [None, Some("1")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
+        command.current_dir(&dir.0)
+            // Both runs share it, so the flag must be part of the cache keys.
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_TIERED_MODULES", "1")
+            .env("OFFSCRIPT_TIER_ASYNC", "0")
+            .env("OFFSCRIPT_TIER_THRESHOLD", "2")
+            .env("OFFSCRIPT_TIER_STATS", "1")
+            .env_remove("OFFSCRIPT_HOT_READS");
+        if let Some(flag) = flag { command.env("OFFSCRIPT_HOT_READS", flag); }
+        let output = command.args(["run", "--tiered", "hot-read-guards.mjs"]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), include_str!("js/hot-read-guards.stdout"), "{flag:?}");
+        assert_eq!(stderr.contains("offscript-hot-reads:"), flag.is_some(), "{stderr}");
+    }
+}
+
 #[test]
 fn compile_bundles_es_module_graphs_into_one_whole_module() {
     let dir = Directory::new();

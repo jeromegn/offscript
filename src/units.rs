@@ -5652,6 +5652,12 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);
+    if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
+        && crate::lookups::hot_reads::enabled()
+    {
+        let params = crate::lookups::hot_reads::object_params(&bodies, &request.param_feedback);
+        time("hot reads", || crate::lookups::hot_reads::run(&mut module, &params));
+    }
     crate::call_adapters::run(&mut module, false, table_length);
     let data_start = data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -6180,9 +6186,10 @@ fn unit_zero_fill(start: usize, length: usize, old_pages: &str, clip: bool) -> S
 /// NAME_MAX, so use the same short suffix for files and content hashes.
 pub(crate) fn optimization_tag() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TAG.get_or_init(|| format!("{}{}",
+    TAG.get_or_init(|| format!("{}{}{}",
         if crate::loop_invariants::enabled() { "" } else { "-nli" },
-        if crate::unit_addresses::enabled() { "" } else { "-nua" }))
+        if crate::unit_addresses::enabled() { "" } else { "-nua" },
+        crate::lookups::hot_reads::cache_tag()))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable, extended by the

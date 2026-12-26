@@ -1,0 +1,51 @@
+warm: T1:1,2 T1:1,2 1,2,3,4 T1:1,0 T1:1,1 T1:1,2 T1:1,2
+warm large: 1 2 3 4 4 ia T1:2,5 3 4 1 2 2 ic T1:4,11 1 2 3 4 4 ia T1:2,17 3 4 1 2 2 ic T1:4,23 1 2 3 4 4 ia T1:2,29 3 4 1 2 2 ic T1:4,35 1 2 3 4 4 ia T1:2,41 3 4 1 2 2 ic T1:4,47 undefined
+reordered: ownab ownab a,b,c,d owna0 owna1 owna2 owna2
+reordered large: a b c d d 4 ownb5 c d a b b 2 ownd11 a b c d d 4 ownb17 c d a b b 2 ownd23 a b c d d 4 ownb29 c d a b b 2 ownd35 a b c d d 4 ownb41 c d a b b 2 ownd47 undefined
+empty values: ownnullundefined ownnullundefined null,undefined,0, ownnull0 ownnull1 ownnull2 ownnull2
+empty values large: null undefined 0   4 ownundefined5 0  null undefined undefined 2 own11 null undefined 0   4 ownundefined17 0  null undefined undefined 2 own23 null undefined 0   4 ownundefined29 0  null undefined undefined 2 own35 null undefined 0   4 ownundefined41 0  null undefined undefined 2 own47 undefined
+no prototype: own12 own12 1,2,3,4 own10 own11 own12 own12
+no prototype large: 1 2 3 4 4 4 own25 3 4 1 2 2 2 own411 1 2 3 4 4 4 own217 3 4 1 2 2 2 own423 1 2 3 4 4 4 own229 3 4 1 2 2 2 own435 1 2 3 4 4 4 own241 3 4 1 2 2 2 own447 undefined
+dictionary: T4:4,5 T4:4,5 4,5,6,7 T4:4,0 T4:4,1 T4:4,2 T4:4,2
+dictionary large: 4 5 6 7 7 ia T4:5,5 6 7 4 5 5 ic T4:7,11 4 5 6 7 7 ia T4:5,17 6 7 4 5 5 ic T4:7,23 4 5 6 7 7 ia T4:5,29 6 7 4 5 5 ic T4:7,35 4 5 6 7 7 ia T4:5,41 6 7 4 5 5 ic T4:7,47 undefined
+getter deletes: got1,new,undefined,8
+getter installs getter: got2,second,7,8
+getter shadows method: shadowgot36
+getter moves prototype: movedgot46
+callee read first: T5:got5,late
+getter grows: got6 B13 7 8 8 ia T5:B6,5 7 8 got7 B13 B13 ic T5:8,11 got8 B13 7 8 8 ia T5:B8,17 7 8 got9 B13 B13 ic T5:8,23 got10 B13 7 8 8 ia T5:B10,29 7 8 got11 B13 B13 ic T5:8,35 got12 B13 7 8 8 ia T5:B12,41 7 8 got13 B13 B13 ic T5:8,47 undefined
+gets 13
+replaced: replaced2 replaced2 2,3,4,5 replaced2 replaced2 replaced2 replaced2
+replaced large: 2 3 4 5 5 ia replaced3 4 5 2 3 3 ic replaced5 2 3 4 5 5 ia replaced3 4 5 2 3 3 ic replaced5 2 3 4 5 5 ia replaced3 4 5 2 3 3 ic replaced5 2 3 4 5 5 ia replaced3 4 5 2 3 3 ic replaced5 undefined
+nearer: nearer2 nearer2 2,3,4,5 nearer2 nearer2 nearer2 nearer2
+nearer large: 2 3 4 5 5 ia nearer3 4 5 2 3 3 ic nearer5 2 3 4 5 5 ia nearer3 4 5 2 3 3 ic nearer5 2 3 4 5 5 ia nearer3 4 5 2 3 3 ic nearer5 2 3 4 5 5 ia nearer3 4 5 2 3 3 ic nearer5 undefined
+accessor: trueaccessor2 trueaccessor2 2,3,4,5 trueaccessor2 trueaccessor2 trueaccessor2 trueaccessor2
+accessor large: 2 3 4 5 5 ia trueaccessor3 4 5 2 3 3 ic trueaccessor5 2 3 4 5 5 ia trueaccessor3 4 5 2 3 3 ic trueaccessor5 2 3 4 5 5 ia trueaccessor3 4 5 2 3 3 ic trueaccessor5 2 3 4 5 5 ia trueaccessor3 4 5 2 3 3 ic trueaccessor5 undefined
+accessor reads 13
+missing: TypeError TypeError 2,3,4,5 TypeError
+missing large: 2 3 4 5 5 ia TypeError
+restored: T2:2,3 T2:2,3 2,3,4,5 T2:2,0 T2:2,1 T2:2,2 T2:2,2
+restored large: 2 3 4 5 5 ia T2:3,5 4 5 2 3 3 ic T2:5,11 2 3 4 5 5 ia T2:3,17 4 5 2 3 3 ic T2:5,23 2 3 4 5 5 ia T2:3,29 4 5 2 3 3 ic T2:5,35 2 3 4 5 5 ia T2:3,41 4 5 2 3 3 ic T2:5,47 undefined
+proxy: T7:7,8 T7:7,8 7,8,9,10 T7:7,0 T7:7,1 T7:7,2 T7:7,2
+proxy large: 7 8 9 10 10 ia T7:8,5 9 10 7 8 8 ic T7:10,11 7 8 9 10 10 ia T7:8,17 9 10 7 8 8 ic T7:10,23 7 8 9 10 10 ia T7:8,29 9 10 7 8 8 ic T7:10,35 7 8 9 10 10 ia T7:8,41 9 10 7 8 8 ic T7:10,47 undefined
+traps 93 run,a,b,tag,a,b,run,tag,a,b,c,d
+number: undefined:undefined,undefined undefined:undefined,undefined undefined,undefined,undefined,undefined undefined:undefined,0 undefined:undefined,1 undefined:undefined,2 undefined:undefined,2
+number large: undefined undefined undefined undefined undefined 4 undefined:undefined,5 undefined undefined undefined undefined undefined 2 undefined:undefined,11 undefined undefined undefined undefined undefined 4 undefined:undefined,17 undefined undefined undefined undefined undefined 2 undefined:undefined,23 undefined undefined undefined undefined undefined 4 undefined:undefined,29 undefined undefined undefined undefined undefined 2 undefined:undefined,35 undefined undefined undefined undefined undefined 4 undefined:undefined,41 undefined undefined undefined undefined undefined 2 undefined:undefined,47 undefined
+string: undefined:undefined,undefined undefined:undefined,undefined undefined,undefined,undefined,undefined undefined:undefined,0 undefined:undefined,1 undefined:undefined,2 undefined:undefined,2
+string large: undefined undefined undefined undefined undefined 4 undefined:undefined,5 undefined undefined undefined undefined undefined 2 undefined:undefined,11 undefined undefined undefined undefined undefined 4 undefined:undefined,17 undefined undefined undefined undefined undefined 2 undefined:undefined,23 undefined undefined undefined undefined undefined 4 undefined:undefined,29 undefined undefined undefined undefined undefined 2 undefined:undefined,35 undefined undefined undefined undefined undefined 4 undefined:undefined,41 undefined undefined undefined undefined undefined 2 undefined:undefined,47 undefined
+array: undefined:undefined,undefined undefined:undefined,undefined undefined,undefined,undefined,undefined undefined:undefined,0 undefined:undefined,1 undefined:undefined,2 undefined:undefined,2
+array large: undefined undefined undefined undefined undefined 4 undefined:undefined,5 undefined undefined undefined undefined undefined 2 undefined:undefined,11 undefined undefined undefined undefined undefined 4 undefined:undefined,17 undefined undefined undefined undefined undefined 2 undefined:undefined,23 undefined undefined undefined undefined undefined 4 undefined:undefined,29 undefined undefined undefined undefined undefined 2 undefined:undefined,35 undefined undefined undefined undefined undefined 4 undefined:undefined,41 undefined undefined undefined undefined undefined 2 undefined:undefined,47 undefined
+function: F:fa,undefined F:fa,undefined fa,undefined,undefined,undefined F:fa,0 F:fa,1 F:fa,2 F:fa,2
+function large: fa undefined undefined undefined undefined 4 F:undefined,5 undefined undefined fa undefined undefined 2 F:undefined,11 fa undefined undefined undefined undefined 4 F:undefined,17 undefined undefined fa undefined undefined 2 F:undefined,23 fa undefined undefined undefined undefined 4 F:undefined,29 undefined undefined fa undefined undefined 2 F:undefined,35 fa undefined undefined undefined undefined 4 F:undefined,41 undefined undefined fa undefined undefined 2 F:undefined,47 undefined
+map: M:ma,undefined M:ma,undefined ma,undefined,undefined,undefined M:ma,0 M:ma,1 M:ma,2 M:ma,2
+map large: ma undefined undefined undefined undefined 4 M:undefined,5 undefined undefined ma undefined undefined 2 M:undefined,11 ma undefined undefined undefined undefined 4 M:undefined,17 undefined undefined ma undefined undefined 2 M:undefined,23 ma undefined undefined undefined undefined 4 M:undefined,29 undefined undefined ma undefined undefined 2 M:undefined,35 ma undefined undefined undefined undefined 4 M:undefined,41 undefined undefined ma undefined undefined 2 M:undefined,47 undefined
+regexp: R:ra,undefined R:ra,undefined ra,undefined,undefined,undefined R:ra,0 R:ra,1 R:ra,2 R:ra,2
+regexp large: ra undefined undefined undefined undefined 4 R:undefined,5 undefined undefined ra undefined undefined 2 R:undefined,11 ra undefined undefined undefined undefined 4 R:undefined,17 undefined undefined ra undefined undefined 2 R:undefined,23 ra undefined undefined undefined undefined 4 R:undefined,29 undefined undefined ra undefined undefined 2 R:undefined,35 ra undefined undefined undefined undefined 4 R:undefined,41 undefined undefined ra undefined undefined 2 R:undefined,47 undefined
+view: TypeError TypeError undefined,undefined,undefined,undefined TypeError
+view large: undefined undefined undefined undefined undefined TypeError
+null: TypeError TypeError TypeError TypeError
+null large: TypeError
+undefined: TypeError TypeError TypeError TypeError
+undefined large: TypeError
+warm again: T9:9,10 T9:9,10 9,10,11,12 T9:9,0 T9:9,1 T9:9,2 T9:9,2
+warm again large: 9 10 11 12 12 ia T9:10,5 11 12 9 10 10 ic T9:12,11 9 10 11 12 12 ia T9:10,17 11 12 9 10 10 ic T9:12,23 9 10 11 12 12 ia T9:10,29 11 12 9 10 10 ic T9:12,35 9 10 11 12 12 ia T9:10,41 11 12 9 10 10 ic T9:12,47 undefined
