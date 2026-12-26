@@ -58,8 +58,9 @@ The process admits up to 768 units and 24 MiB of input Wasm for training.
 The registry holds weak references to those units. If the estimated
 counter snapshot exceeds 4 MiB, the compiler uses the local profile alone.
 One recompile can run at a time and one result can wait per store. Up to
-four compiler engines are cached and expire after inactivity. These bounds
-cover the work queue. Peak memory also includes counters, compiler scratch
+four compiler engines are cached. They expire after inactivity, and the last
+training worker to exit releases the cache. Peak memory also includes counters,
+compiler scratch
 space and both versions of the code during a swap.
 
 Recordings stay in memory and never enter the disk cache. The compiler
@@ -133,7 +134,8 @@ image replaces the counting image in one rename. Workers can finish on the
 old mapping, and the filesystem can reclaim it once the last user lets go.
 
 A single server can publish hundreds of units during startup. On Linux
-with ext4, XFS, Btrfs or tmpfs, Offscript uses one nonblocking inotify descriptor per process after repeated writes.
+with ext4, XFS, Btrfs or tmpfs, Offscript uses one nonblocking inotify
+descriptor per process after repeated writes.
 Idle compiler and HTTP workers release the watch. While active, it
 charges the full size of each incoming unit, even on replacement. At the
 limit it checks actual sizes and evicts in least recently used order. It can

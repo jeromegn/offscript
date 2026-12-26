@@ -9,8 +9,8 @@
 //! - `LIVE` limits the units in training, not those ever trained.
 //! - One layout compiles at a time in the process, whatever the worker count,
 //!   and at most one result waits per Store.
-//! - A released instance ends its job. Training engines end with the idle
-//!   compiler threads.
+//! - A released instance ends its job. The last training worker to exit
+//!   releases the entire compiler cache, even on immediate server shutdown.
 mod feedback;
 use crate::units::tier_up_cache::NativeImage;
 
@@ -74,9 +74,10 @@ static RECORDING_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 struct Reservation(usize);
 struct Recording {
-    _space: Reservation,
     created: Instant,
     code: OffscriptRecording,
+    // Drop the recording before returning its bytes to concurrent jobs.
+    _space: Reservation,
 }
 
 impl Reservation {
@@ -88,8 +89,8 @@ impl Reservation {
         // Let small concurrent compiles share the budget. A large unit
         // may use up to half, the rest take the ordinary compilation path.
         let want = wasm.saturating_mul(24).clamp(64 << 10, RECORDING_LIMIT / 2);
-        // Do not start recording with a tiny remainder. Even the smallest
-        // measured HTTP templates needed six bytes per byte of Wasm.
+        // Below four bytes per byte of Wasm even a typical compressed
+        // recording may not fit. Avoid spending CPU on a tiny remainder.
         let floor = wasm.saturating_mul(4).min(want);
         let reserve = || {
             RECORDING_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
@@ -188,9 +189,24 @@ struct Training {
     counting: Option<OffscriptTrainer>,
     used: Instant,
 }
-static TRAINING: Engines = Engines(Mutex::new(Vec::new()));
+// A server may stop before the idle timer runs. Let the threads that
+// actually used a trainer share ownership, never the process-wide registry.
+static TRAINING: Mutex<Weak<Engines>> = Mutex::new(Weak::new());
+
+thread_local! {
+    static WORKER_ENGINES: Arc<Engines> = Engines::shared(&TRAINING);
+}
 
 impl Engines {
+    fn shared(registry: &Mutex<Weak<Self>>) -> Arc<Self> {
+        let mut slot = locked(registry);
+        slot.upgrade().unwrap_or_else(|| {
+            let engines = Arc::new(Self(Mutex::new(Vec::new())));
+            *slot = Arc::downgrade(&engines);
+            engines
+        })
+    }
+
     fn counting(&self, standard: &Engine) -> Option<OffscriptTrainer> {
         let mut table = locked(&self.0);
         table.retain(|entry| entry.standard.upgrade().is_some());
@@ -238,7 +254,10 @@ impl Engines {
 /// A compiler pool ended after `idle` without work. Its last use of a
 /// training engine is at least as old, so no other timer is necessary.
 pub(super) fn expire(idle: Duration) {
-    TRAINING.expire(idle);
+    let active = locked(&TRAINING).upgrade();
+    if let Some(engines) = active {
+        engines.expire(idle);
+    }
     expire_recordings(idle);
 }
 
@@ -285,7 +304,7 @@ pub(super) fn instrument<'a>(engine: &'a Engine, wasm: &[u8]) -> Option<(NativeI
         return None;
     }
     let mut permit = LIVE.admit(wasm.len())?;
-    let trainer = TRAINING.counting(engine)?;
+    let trainer = WORKER_ENGINES.with(|engines| engines.counting(engine))?;
     let space = Reservation::new(wasm.len());
     let (image, emission) = NativeImage::counted(engine, &trainer, wasm, space.0)
         .map_err(|error| {
@@ -603,6 +622,10 @@ fn compile_layout(publish: &Publish, replay_only: bool) -> Finish {
     };
     // Another worker or process may have laid out exactly this Wasm.
     if let Some(module) = image.uncounted(before.engine(), publish.permit.counted) {
+        // Even a delayed or refused installation will reuse this layout.
+        // Release any recording now, before backing off for another attempt.
+        let unused = locked(&publish.permit.emission).take();
+        drop(unused);
         return Finish::Ready { module, kept: true };
     }
     // Take a fresh snapshot on every check. Never accumulate a second
@@ -929,6 +952,24 @@ mod tests {
     }
 
     #[test]
+    fn last_training_worker_releases_compilers_without_idle_expiry() {
+        let registry = Mutex::new(Weak::new());
+        let standard = engine();
+        let worker = Engines::shared(&registry);
+        let trainer = worker.counting(&standard).unwrap().engine().weak();
+        let peer = Engines::shared(&registry);
+        drop(worker);
+        assert!(Engine::same(
+            &trainer.upgrade().unwrap(),
+            peer.counting(&standard).unwrap().engine(),
+        ));
+        drop(peer);
+        assert!(trainer.upgrade().is_none());
+        assert!(locked(&registry).upgrade().is_none());
+        assert!(Engines::shared(&registry).counting(&standard).is_some());
+    }
+
+    #[test]
     fn each_engine_gets_its_own_training_engine_until_idle() {
         let table = Engines(Mutex::new(Vec::new()));
         let len = || locked(&table.0).len();
@@ -1187,6 +1228,17 @@ mod tests {
         drop((first, follower, duplicate));
         assert_eq!(live(fixture.budget).0, 1);
         assert!(second.peers().is_empty());
+        // A worker with its own recording can find an already trained file.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let trainer = OffscriptTrainer::new(&fixture.engine).unwrap();
+            let (_, recording) = trainer.precompile(&unit.wasm, 1 << 20).unwrap();
+            *locked(&second.permit.emission) = Some(Recording {
+                _space: Reservation(0),
+                created: Instant::now(),
+                code: recording.unwrap(),
+            });
+        }
         let Finish::Ready {
             module: reused,
             kept: true,
@@ -1195,6 +1247,7 @@ mod tests {
             panic!("the second worker should find the finished layout");
         };
         assert_eq!(module.text(), reused.text());
+        assert!(locked(&second.permit.emission).is_none());
         TEST_STORE.with(|dir| *dir.borrow_mut() = None);
     }
 
