@@ -1166,7 +1166,11 @@ fn take_requests<T: crate::embedding::Host>(
     let mut requests = Vec::new();
     let queue = state.background.as_mut().unwrap();
     queue.coalesce_expired_groups(finish);
-    let mut ready: Vec<_> = queue.pending.iter().enumerate().filter(|(_, p)| dispatchable(queue, finish)(p)).map(|(at, _)| at).collect();
+    // Construct once. On a Node listener this counts pending batches.
+    let mut ready: Vec<_> = {
+        let ready = dispatchable(queue, finish);
+        queue.pending.iter().enumerate().filter(|(_, p)| ready(p)).map(|(at, _)| at).collect()
+    };
     if queue.manual.is_some() { ready.sort_by_key(|at| std::cmp::Reverse(queue.pending[*at].heat)); }
     if queue.node_demand && ready.len() > limit {
         ready.sort_unstable_by_key(|&at| {
