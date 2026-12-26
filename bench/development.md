@@ -125,6 +125,48 @@ samples per route per launch and the combined medians. Each sample times
 per iteration includes the loop and its share of HTTP overhead. Use
 production framework traffic to measure application throughput and latency.
 
+### Calls, field reads and string building in promoted code
+
+[The server](tier2/promoted.mjs) processes 1,024 orders per request. The
+`/chain` handler sums invoice amounts through three small functions.
+`/fields` filters orders using several properties. The `/csv` handler
+assembles preformatted rows into a 36,312-byte response.
+
+```sh
+./scripts/agent-cargo.sh build --features http --bin offscript --bin http-bench
+python3 bench/tier2/promoted.py target/test262/offscript
+```
+
+[The driver](tier2/promoted.py) uses Node on PATH to produce reference
+responses. It starts one Offscript worker per launch with a fresh cache.
+It checks all three bodies 560 times, warms each route for 750 ms, then
+measures two seconds at 12 connections and checks the body again.
+The second pass reverses the launch order. JSON output includes individual
+samples and medians for requests per second and p99 latency.
+
+`off` disables the three new passes. The default enables guarded row
+assembly. `all` adds general string builders, call chain inlining and
+grouped field reads. Use `--modes off chain fields` for separate comparisons.
+See [promoted code](../docs/promoted-code.md) for the switches and limits.
+On Linux, add `--server-cpus 6,7 --client-cpus 4,5` to pin the processes
+to separate idle cores. Use `--seconds 5` to extend each measurement.
+
+For the optimized Linux build used to evaluate the passes, run the following
+from the same checkout. Precompiling the shared runtime leaves the application
+on its normal tiered path.
+
+```sh
+./scripts/agent-cargo.sh build --bin offscript --features probe-package-layout \
+  --config 'profile.test262.inherits="release"' --config profile.test262.lto=false \
+  --config profile.test262.codegen-units=128 --config profile.test262.opt-level=3 \
+  --config profile.test262.debug-assertions=false --config profile.test262.overflow-checks=false
+runtime=$(mktemp -d)
+target/test262/offscript precompile --config http --runtime script+host_fetch+node_compat \
+  --target baseline --out "$runtime"
+OFFSCRIPT_PRECOMPILED_DIR="$runtime" python3 bench/tier2/promoted.py target/test262/offscript \
+  --modes off default fields all --server-cpus 6,7 --client-cpus 4,5
+```
+
 ### Tier 0 interpreter, preparation, and page-load probes
 
 `bench/tier0/` holds 26 Python measurement and analysis scripts paired with `bench/probes/tier0_*.rs`, [bench/probes/visit_tiers.rs](probes/visit_tiers.rs), [bench/probes/page_tiers.rs](probes/page_tiers.rs), [scripts/tier0-profile.py](../scripts/tier0-profile.py) (DWARF `perf` sample attribution to Tier 0 JS), and two standalone reference crates (`bench/tier0/oxc/` for raw Oxc parsing and `bench/tier0/qjs-compile/` for QuickJS-NG compile-only timing). Text files `bench/tier0/*-test262-paths.txt` list historical Test262 path filters.

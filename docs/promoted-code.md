@@ -14,9 +14,14 @@ other units, so they keep their own imports.
 
 This is enabled by default. Set `OFFSCRIPT_UNIT_ADDRESSES=0` for a comparison.
 
+## Building strings
+
+A loop that appends rows after a string check can use a private buffer until
+the final read. See [how the compiler recognizes these loops](string-builders.md).
+
 ## Experimental guards
 
-Two optional compiler switches trade extra native code for fewer calls to
+Optional compiler switches trade extra native code for fewer calls to
 shared runtime helpers. Their effects depend on the workload.
 
 - `OFFSCRIPT_HOT_READS=1` tries property reads and method lookups in the
@@ -26,6 +31,10 @@ shared runtime helpers. Their effects depend on the workload.
   Reads can share a receiver check until an operation could change the
   receiver or run JavaScript. Each function has a budget of 24 and each
   batch has 160. A property costs one and a method costs two.
+- `OFFSCRIPT_SHAPE_OPT=1` checks a receiver's layout once for a group of
+  property reads. See [shared layout guards](shape-layouts.md).
+- `OFFSCRIPT_CHAIN_OPT=1` can inline small functions across promotion batches.
+  See [inlining across units](chain-inlining.md) for the limits and fallback.
 - `OFFSCRIPT_LATE_CALLS=1` lets a linked module call a function promoted in
   a later batch through a guarded entry. Until installation the caller uses
   the ordinary call path. The worker then fills a private cell in each
