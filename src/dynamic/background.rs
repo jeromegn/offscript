@@ -597,7 +597,7 @@ impl TierUpRequest {
         let entry = self.cache_entry(param_digest);
         // Stored with zero counts, so that a run too short to lay it out again
         // still saves its compiles.
-        let mapped = cache.store(&entry, self.full_tier(), param_digest, unit, &counted, self.groups.is_some());
+        let mapped = cache.store_counted(&entry, self.full_tier(), param_digest, unit, counted, self.groups.is_some());
         learn::stored(mapped.is_some());
         let mapped = mapped?;
         let publish = learn::Publish::register(cache, entry, self.full_tier(), param_digest, &unit.wasm, &mapped, permit);

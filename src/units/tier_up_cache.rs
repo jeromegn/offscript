@@ -229,6 +229,40 @@ pub(crate) struct Stored {
     native: [u8; 32],
 }
 
+/// Native bytes created by this process. Only Wasmtime's compiler and
+/// serializer can supply the bytes that we publish and map as code.
+pub(crate) struct NativeImage<'a> {
+    engine: &'a wasmtime::Engine,
+    bytes: Vec<u8>,
+    hash: [u8; 32],
+    counted: bool,
+}
+
+impl<'a> NativeImage<'a> {
+    fn new(engine: &'a wasmtime::Engine, bytes: Vec<u8>, counted: bool) -> Self {
+        Self { engine, hash: Sha256::digest(&bytes).into(), bytes, counted }
+    }
+
+    /// Publish the counting compiler's original, zero-count image. Loading
+    /// it into an anonymous mapping just to serialize it again would also
+    /// register all its types and unwind metadata twice.
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn counted(
+        engine: &'a wasmtime::Engine,
+        trainer: &wasmtime::OffscriptTrainer,
+        wasm: &[u8],
+        limit: usize,
+    ) -> wasmtime::Result<(Self, Option<wasmtime::OffscriptRecording>)> {
+        let (bytes, recording) = trainer.precompile(wasm, limit)?;
+        Ok((Self::new(engine, bytes, true), recording))
+    }
+
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn hash(&self) -> [u8; 32] {
+        self.hash
+    }
+}
+
 /// The first offset after every name in a snapshot (names are ordered by offset).
 pub(crate) fn names_end(names: &[(u32, Vec<u8>)]) -> u32 {
     names.last().map_or(0, |(at, _)| at.saturating_add(1))
@@ -552,7 +586,10 @@ impl Identity {
     /// The record's native code, if it no longer counts blocks. It replaces
     /// running code, so prove its content rather than trust the file name.
     #[cfg(feature = "adaptive-codegen")]
-    pub(crate) fn uncounted(&self, engine: &wasmtime::Engine, stored: &Stored) -> Option<wasmtime::Module> {
+    pub(crate) fn uncounted(&self, engine: &wasmtime::Engine, stored: &Stored, counted: Option<[u8; 32]>) -> Option<wasmtime::Module> {
+        // The record still names our own counting code. Never use this
+        // shortcut to accept a replacement: verify the new bytes below.
+        if counted == Some(stored.native) { return None; }
         let files = self.files.as_ref()?;
         let name = format!("{}-{}.cwasm", self.stem, hex(&stored.native));
         let module = verified_native(engine, files, &name, &stored.native)?;
@@ -567,19 +604,30 @@ impl Identity {
     /// while about half of a small batch's image is metadata that ordinary
     /// execution never reads.
     pub(crate) fn store(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module, remember_group: bool) -> Option<wasmtime::Module> {
-        let mapped = self.publish(entry, full, param_digest, unit, module, remember_group);
+        let image = self.files.as_ref().and_then(|_| module.serialize().ok())
+            .filter(|bytes| bytes.len() as u64 <= super::NATIVE_LIMIT)
+            .map(|bytes| NativeImage::new(module.engine(), bytes, module.offscript_block_counters().is_some()));
+        let mapped = image.and_then(|image| self.publish(entry, full, param_digest, unit, image, remember_group));
         if let Some(history) = &self.history {
             history.insert(&self.stem, self.source, entry, full, param_digest, unit, mapped.as_ref().unwrap_or(module));
         }
         mapped
     }
 
-    fn publish(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &crate::dynamic::ScriptUnit, module: &wasmtime::Module, remember_group: bool) -> Option<wasmtime::Module> {
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn store_counted(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, image: NativeImage<'_>, remember_group: bool) -> Option<wasmtime::Module> {
+        let mapped = self.publish(entry, full, param_digest, unit, image, remember_group)?;
+        if let Some(history) = &self.history {
+            history.insert(&self.stem, self.source, entry, full, param_digest, unit, &mapped);
+        }
+        Some(mapped)
+    }
+
+    fn publish(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &crate::dynamic::ScriptUnit, image: NativeImage<'_>, remember_group: bool) -> Option<wasmtime::Module> {
         let files = self.files.as_ref()?;
-        let native = module.serialize().ok()?;
+        let NativeImage { engine, bytes: native, hash, counted } = image;
         if native.len() as u64 > super::NATIVE_LIMIT { return None; }
         let metadata = unit.link_metadata().ok()?;
-        let hash: [u8; 32] = Sha256::digest(&native).into();
         let digest = self.record_digest(&entry.ids, full, param_digest);
         // Only a unit of several batches can be asked for in part. Every write
         // of its record keeps the profile: a later one must not make the name
@@ -596,11 +644,11 @@ impl Identity {
         drop(native);
         // Map before this batch enforces the cache bound: a later eviction
         // only unlinks the file, which leaves the mapping valid.
-        let mapped = super::map_native(module.engine(), files, &name);
+        let mapped = super::map_native(engine, files, &name);
         if writes.write(&self.record_named(&digest), &record).is_err() {
             // Instrumented code cannot be optimized without the Wasm and
             // metadata record. Let the caller compile ordinary code instead.
-            if module.offscript_block_counters().is_some() { return None; }
+            if counted { return None; }
             return mapped;
         }
         // A Node module can remember which hot batches shared this compile.

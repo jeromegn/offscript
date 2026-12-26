@@ -12,6 +12,7 @@
 //! - A released instance ends its job. Training engines end with the idle
 //!   compiler threads.
 mod feedback;
+use crate::units::tier_up_cache::NativeImage;
 
 use super::*;
 use sha2::{Digest, Sha256};
@@ -62,6 +63,7 @@ pub(super) struct Permit {
     budget: &'static Budget,
     bytes: usize,
     emission: Mutex<Option<Recording>>,
+    counted: Option<[u8; 32]>,
 }
 
 /// Unlike the Wasm budget, these are actual retained compiler bytes. Reserve
@@ -159,6 +161,7 @@ impl Budget {
             budget: self,
             bytes,
             emission: Mutex::new(None),
+            counted: None,
         })
     }
 }
@@ -272,7 +275,7 @@ pub(super) fn stored(ok: bool) {
 }
 
 /// The unit's counting code, or None to compile it normally.
-pub(super) fn instrument(engine: &Engine, wasm: &[u8]) -> Option<(Module, Permit)> {
+pub(super) fn instrument<'a>(engine: &'a Engine, wasm: &[u8]) -> Option<(NativeImage<'a>, Permit)> {
     // On other targets there are no counts, hence no layout: compile once.
     if !engine.offscript_supports_block_counters()
         || wasm.len() < 512
@@ -284,22 +287,14 @@ pub(super) fn instrument(engine: &Engine, wasm: &[u8]) -> Option<(Module, Permit
     let mut permit = LIVE.admit(wasm.len())?;
     let trainer = TRAINING.counting(engine)?;
     let space = Reservation::new(wasm.len());
-    let (data, emission) = trainer
-        .precompile(wasm, space.0)
+    let (image, emission) = NativeImage::counted(engine, &trainer, wasm, space.0)
         .map_err(|error| {
             if verbose() {
                 eprintln!("train compile {error:#}")
             }
         })
         .ok()?;
-    // SAFETY: only the bytes just compiled here are eligible.
-    let module = unsafe { Module::deserialize(engine, &data) }
-        .map_err(|error| {
-            if verbose() {
-                eprintln!("train load {error:#}")
-            }
-        })
-        .ok()?;
+    permit.counted = Some(image.hash());
     if verbose() {
         eprintln!(
             "layout record wasm={} bytes={} limit={}",
@@ -311,7 +306,7 @@ pub(super) fn instrument(engine: &Engine, wasm: &[u8]) -> Option<(Module, Permit
     if let Some(code) = emission {
         *permit.emission.get_mut().unwrap() = space.keep(code);
     }
-    Some((module, permit))
+    Some((image, permit))
 }
 
 /// The training permit bounds the number of live entries. Weak handles let
@@ -607,7 +602,7 @@ fn compile_layout(publish: &Publish, replay_only: bool) -> Finish {
         return Finish::Lost;
     };
     // Another worker or process may have laid out exactly this Wasm.
-    if let Some(module) = cache.uncounted(before.engine(), &stored) {
+    if let Some(module) = cache.uncounted(before.engine(), &stored, publish.permit.counted) {
         return Finish::Ready { module, kept: true };
     }
     // Take a fresh snapshot on every check. Never accumulate a second
@@ -1061,16 +1056,13 @@ mod tests {
             }
         }
 
-        /// A unit that returns `result`, and code of it that counts.
-        fn counted(&self, result: u32) -> (Arc<ScriptUnit>, Module) {
+        fn unit(&self, result: u32) -> Arc<ScriptUnit> {
             let wasm = wat::parse_str(format!(
                 "(module (func (export \"run\") (param i32) (result i32)
                 local.get 0 if (result i32) i32.const {result} else i32.const 2 end))"
             ))
             .unwrap();
-            let native = self.counting.precompile_module(&wasm).unwrap();
-            let module = unsafe { Module::deserialize(&self.engine, native) }.unwrap();
-            let unit = Arc::new(ScriptUnit {
+            Arc::new(ScriptUnit {
                 cache_ownership: None,
                 position_independent: true,
                 wasm,
@@ -1080,18 +1072,36 @@ mod tests {
                 table_length: 0,
                 names_digest: [0; 32],
                 dependencies: vec![],
-            });
+            })
+        }
+
+        fn counted(&self, result: u32) -> (Arc<ScriptUnit>, Module) {
+            let unit = self.unit(result);
+            let native = self.counting.precompile_module(&unit.wasm).unwrap();
+            let module = unsafe { Module::deserialize(&self.engine, native) }.unwrap();
             (unit, module)
         }
 
         /// Store a counted unit that returns `result`, as its first compile does.
         fn store(&self, result: u32) -> (Module, Arc<Publish>) {
-            let (unit, module) = self.counted(result);
+            let unit = self.unit(result);
+            let trainer = OffscriptTrainer::new(&self.engine).unwrap();
+            let (image, _) = NativeImage::counted(&self.engine, &trainer, &unit.wasm, 0).unwrap();
+            let mut permit = self.budget.admit(unit.wasm.len()).unwrap();
+            permit.counted = Some(image.hash());
             let mapped = self
                 .cache
-                .store(&self.entry(), true, [0; 32], &unit, &module, false)
+                .store_counted(&self.entry(), true, [0; 32], &unit, image, false)
                 .unwrap();
-            let publish = self.publish(&unit.wasm, &mapped);
+            let publish = Publish::register(
+                &self.cache,
+                self.entry(),
+                true,
+                [0; 32],
+                &unit.wasm,
+                &mapped,
+                permit,
+            );
             (mapped, publish)
         }
 
