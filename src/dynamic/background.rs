@@ -201,7 +201,8 @@ impl Window {
         // A first member dispatched alone can prevent reuse of an entire
         // stored unit. Give the outstanding plan lookup a few more crossings
         // to publish its result. Never wait on disk or hold a full queue.
-        if queue.node_demand && pending.origin == Origin::Demand && age < 16
+        if queue.node_demand && pending.origin == Origin::Demand
+            && age < if pending.batches.len() > 1 { PLAN_CROSSINGS } else { 16 }
             && queue.node_turns.wrapping_sub(pending.opened_turn) < 8
             && queue.groups.get(&pending.base).is_some_and(|slot| slot.get().is_none())
         {
@@ -225,6 +226,9 @@ fn unit_wait_shift(units: u8) -> u32 {
 }
 
 type ModuleGroups = Arc<OnceLock<DemandGroups>>;
+/// A mixed batch can miss several stored units at once. Give its plan more
+/// time to arrive without delaying singletons. Eight turns still end the wait.
+const PLAN_CROSSINGS: u64 = 128;
 const GROUP_NAMESPACES: usize = 128;
 /// A linked Node server can heat over a thousand functions before its
 /// compiler catches up. Dropping a batch resets its heat and can split a
@@ -262,6 +266,9 @@ pub(super) struct Queue {
     /// dispatch. No disk access or lock acquisition on a hot Node entry.
     groups: std::collections::HashMap<u32, ModuleGroups>,
     group_prefetches: usize,
+    /// Namespaces in `groups` whose plan has not been applied to the batches
+    /// that opened before it was read. Each is added once, with its slot.
+    unplanned: Vec<u32>,
     /// Demand units dispatched per linked Node module (`unit_wait_shift`).
     units: std::collections::HashMap<u32, u8>,
     /// The canonical names linked before the first tier-up installation, and
@@ -281,6 +288,108 @@ impl Queue {
         self.node_demand = !self.deterministic && self.manual.is_none() && self.workers.is_some();
         if self.node_demand {
             self.limit = self.limit.max(NODE_PENDING_BATCHES);
+        }
+    }
+
+    /// Batches that opened before their namespace's plan was read can mix its
+    /// groups, and then no stored unit matches them. Regroup them once, when
+    /// the plan arrives: later requests are grouped as they are queued, and a
+    /// group that expires must stay ungrouped.
+    fn apply_late_plans(&mut self) {
+        let mut at = 0;
+        while at < self.unplanned.len() {
+            let base = self.unplanned[at];
+            match self.groups.get(&base) {
+                Some(slot) if slot.get().is_none() => at += 1,
+                slot => {
+                    let slot = slot.cloned();
+                    self.unplanned.swap_remove(at);
+                    if let Some(plan) = slot.as_ref().and_then(|slot| slot.get()) {
+                        if !plan.is_empty() { self.regroup(base, plan); }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Queue the batches of `base`'s waiting tickets again under the rules of
+    /// `enqueue`. None of these tickets has left the queue. The queued batch
+    /// count and total heat stay the same, and no batch's wait starts over.
+    fn regroup(&mut self, base: u32, plan: &DemandGroups) {
+        let window = Window::get();
+        let limit = window.functions.min(self.limit);
+        let hint = |batch: u32| plan.find(batch).filter(|g| usize::from(g.count) <= limit);
+        let waiting = |p: &Pending| p.base == base && !p.dispatched && !p.cached && !p.cache_rejected
+            && p.origin == Origin::Demand;
+        let mut split = false;
+        // Tickets added below are grouped already.
+        for at in 0..self.pending.len() {
+            let p = &mut self.pending[at];
+            if !waiting(p) || p.group.is_some() || p.batches.len() < 2 { continue; }
+            let first = hint(p.batches[0]);
+            if p.batches[1..].iter().all(|&batch| hint(batch) == first) { continue; }
+            split = true;
+            let batches = std::mem::take(&mut p.batches);
+            // Heat is only known per ticket: share it evenly.
+            let count = batches.len() as u64;
+            let (share, extra) = (p.heat / count, p.heat % count);
+            // This ticket keeps the group of its first member.
+            p.group = first;
+            p.heat = 0;
+            p.bytes = 0;
+            let (program, store) = (p.program.clone(), p.ticket.store);
+            let (opened, opened_turn, opened_at) = (p.opened, p.opened_turn, p.opened_at);
+            for (i, batch) in batches.into_iter().enumerate() {
+                let group = hint(batch);
+                let heat = share + u64::from((i as u64) < extra);
+                let bytes = source_bytes(&program, batch);
+                if let Some(target) = self.pending.iter_mut()
+                    .find(|q| waiting(q) && q.group == group && !window.full(q))
+                {
+                    target.heat = target.heat.saturating_add(heat);
+                    target.bytes += bytes;
+                    target.batches.push(batch);
+                    if opened < target.opened {
+                        target.opened = opened;
+                        target.opened_turn = opened_turn;
+                        target.opened_at = opened_at;
+                    }
+                } else {
+                    self.serial += 1;
+                    self.pending.push(Pending {
+                        origin: Origin::Demand,
+                        heat,
+                        ticket: TierUpTicket { store, serial: self.serial },
+                        program: program.clone(),
+                        base,
+                        batches: vec![batch],
+                        group,
+                        opened_turn,
+                        dispatched: false,
+                        opened,
+                        bytes,
+                        opened_at,
+                        cached: false,
+                        cache_rejected: false,
+                    });
+                }
+            }
+        }
+        if !split { return; }
+        // Every member of a ticket can have joined others.
+        self.pending.retain(|p| !p.batches.is_empty());
+        // A full or already dispatched ticket can hold part of a group.
+        // Do not wait for members already queued on a different ticket.
+        let mut members = std::collections::HashMap::new();
+        for p in self.pending.iter().filter(|p| p.base == base) {
+            for group in p.batches.iter().copied().filter_map(hint) {
+                *members.entry(group).or_insert(0usize) += 1;
+            }
+        }
+        for p in &mut self.pending {
+            if waiting(p) && p.group.is_some_and(|g| members.get(&g).is_some_and(|&n| n > p.batches.len())) {
+                p.group = None;
+            }
         }
     }
 
@@ -525,10 +634,17 @@ impl TierUpRequest {
     fn prepare_worker_cache(&mut self, engine: &wasmtime::Engine) -> Option<String> {
         if !self.worker_cache || self.cache.is_some() { return None; }
         let module = self.is_module();
-        let mut cache = crate::units::tier_up_cache::Identity::new(
+        let Some(mut cache) = crate::units::tier_up_cache::Identity::new(
             engine, self.variant, self.options, &self.request.program, self.request.id_base,
             module.then(|| crate::units::tier_up_cache::names_end(&self.request.names)),
-        )?;
+        ) else {
+            // No worker can read a plan without a cache. Finish this lookup
+            // so later demand in this module need not wait for it.
+            if let Some(groups) = &self.groups {
+                groups.get_or_init(DemandGroups::default);
+            }
+            return None;
+        };
         #[cfg(feature = "adaptive-codegen")]
         if self.learn { cache.bind_learning(); }
         if module {
@@ -704,6 +820,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         caches: Default::default(),
         groups: Default::default(),
         group_prefetches: 0,
+        unplanned: Vec::new(),
         units: Default::default(),
         stable_names: None,
         acknowledge,
@@ -856,6 +973,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
                 crate::units::tier_up_cache::names_end(names))
         {
             queue.groups.insert(base, groups);
+            queue.unplanned.push(base);
             queue.group_prefetches += 1;
         }
         let snapshot = queue.groups.get(&base).and_then(|groups| groups.get());
@@ -1165,6 +1283,7 @@ fn take_requests<T: crate::embedding::Host>(
     let state = host.offscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
     let queue = state.background.as_mut().unwrap();
+    queue.apply_late_plans();
     queue.coalesce_expired_groups(finish);
     // Construct once. On a Node listener this counts pending batches.
     let mut ready: Vec<_> = {
@@ -1271,7 +1390,9 @@ fn take_requests<T: crate::embedding::Host>(
         }));
         let groups = if queue.node_demand && worker_cache && module && !pending.cache_rejected && pending.origin == Origin::Demand {
             if queue.groups.len() < GROUP_NAMESPACES {
-                Some(queue.groups.entry(pending.base).or_default().clone())
+                let slot = queue.groups.entry(pending.base);
+                if matches!(slot, std::collections::hash_map::Entry::Vacant(_)) { queue.unplanned.push(pending.base); }
+                Some(slot.or_default().clone())
             } else {
                 queue.groups.get(&pending.base).cloned()
             }
@@ -1501,6 +1622,7 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
     if let Some(queue)=store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().and_then(|s|s.background.as_mut()) {
         queue.caches.retain(|base,_|!dead.contains(base));
         queue.groups.retain(|base,_|!dead.contains(base));
+        queue.unplanned.retain(|base|!dead.contains(base));
         queue.units.retain(|base,_|!dead.contains(base));
     }
 }
@@ -2401,6 +2523,9 @@ mod tests {
         queue.node_turns = p.opened_turn.wrapping_add(8);
         assert!(Window::get().ready(p, queue));
         queue.node_turns = turns;
+        assert_eq!(p.batches.len(), 1);
+        queue.crossings = p.opened + 15;
+        assert!(!Window::get().ready(p, queue));
         queue.crossings = p.opened + 16;
         assert!(Window::get().ready(p, queue));
         queue.crossings = crossings;
@@ -2416,6 +2541,128 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].batches.len(), 2, "expired group rejoins ordinary work");
         assert_eq!(requests[0].functions(), 2, "no cold partner admitted");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_module_cache_unavailable_resolves_outstanding_plan() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() { return; }
+        let mut store = super::http::tests::modules(64, &[("entry.mjs",
+            "export function seed(n) { return n + 1; } globalThis.seed = seed;")], true);
+        crate::dynamic::configure_node_tiering(&mut store);
+        turn(&mut store, "seed(1); seed(2);");
+        let mut request = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+        let groups = request.groups.clone().expect("outstanding group lookup");
+        let engine = store.engine().clone();
+        TEST_STORE.with(|slot| {
+            // The store requires an absolute root and refuses a relative one.
+            let old = slot.replace(Some(("invalid-relative".into(), "esm".into())));
+            request.prepare_worker_cache(&engine);
+            slot.replace(old);
+        });
+        assert!(request.cache.is_none());
+        assert!(groups.get().is_some_and(DemandGroups::is_empty));
+    }
+
+    /// A batch that opened before the plan was read mixes two stored units
+    /// and a function without code. It splits when the plan arrives.
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_module_cache_splits_a_batch_that_opened_before_its_plan() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() || Window::get().functions < 5
+            || Window::get().bytes < 512 { return; }
+        let directory = cache_directory("node-late-plan");
+        const SOURCES: &[(&str, &str)] = &[("late.mjs", "
+            export function seed(n) { return n + 1; }
+            export function left(n) { return n + 2; }
+            export function right(n) { return n + 3; }
+            export function first(n) { return n + 4; }
+            export function second(n) { return n + 5; }
+            export function fresh(n) { return n + 6; }
+            globalThis.seed = seed; globalThis.left = left; globalThis.right = right;
+            globalThis.first = first; globalThis.second = second; globalThis.fresh = fresh;
+        ")];
+        let compile = |store: &mut wasmtime::Store<crate::host::Host>, mut request: TierUpRequest| {
+            let engine = store.engine().clone();
+            let result = crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                request.prepare_worker_cache(&engine);
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                result
+            }).unwrap();
+            let cached = result.cached;
+            assert!(install_tier_up(store, result).unwrap());
+            cached
+        };
+        // The first dispatch of a launch reads the plan.
+        let launch = || {
+            let mut store = super::http::tests::modules(64, SOURCES, true);
+            crate::dynamic::configure_node_tiering(&mut store);
+            // Retain the fixture's dispatch barrier, without speculative HTTP expansion.
+            store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+            turn(&mut store, "seed(1); seed(2);");
+            let seed = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            compile(&mut store, seed);
+            store
+        };
+        let mut store = launch();
+        for pair in ["left(1); left(2); right(1); right(2);", "first(1); first(2); second(1); second(2);"] {
+            turn(&mut store, pair);
+            let mut requests = take_tier_up_requests(&mut store).unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(!compile(&mut store, requests.remove(0)));
+        }
+
+        let mut store = launch();
+        // Hide the plan, as if its lookup were still running.
+        let queue = store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap();
+        assert_eq!(queue.unplanned.len(), 1);
+        let base = queue.unplanned[0];
+        let plan = queue.groups.insert(base, ModuleGroups::default()).unwrap();
+        assert!(plan.get().is_some());
+        turn(&mut store, "left(1); left(2); fresh(1); fresh(2); first(1); first(2); right(1); right(2);");
+        let queue = store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap();
+        queue.apply_late_plans();
+        assert_eq!(queue.unplanned, [base], "still waiting for the plan");
+        assert_eq!(queue.pending.len(), 1);
+        assert_eq!(queue.pending[0].batches.len(), 4);
+        let (ticket, opened) = (queue.pending[0].ticket, queue.pending[0].opened);
+        let crossings = queue.crossings;
+        queue.crossings = opened + PLAN_CROSSINGS - 1;
+        assert!(!Window::get().ready(&queue.pending[0], queue));
+        queue.crossings += 1;
+        assert!(Window::get().ready(&queue.pending[0], queue));
+        queue.crossings = crossings;
+        queue.groups.insert(base, plan);
+        // A partner that gets hot before the next dispatch opens its group.
+        turn(&mut store, "second(1); second(2);");
+        let queue = store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap();
+        assert_eq!(queue.pending.len(), 2);
+        let total = |queue: &Queue| queue.pending.iter().fold((0, 0), |(heat, bytes), p| (heat + p.heat, bytes + p.bytes));
+        let before = total(queue);
+        queue.apply_late_plans();
+        assert!(queue.unplanned.is_empty(), "applied once");
+        assert!(total(queue) == before);
+        assert_eq!(queue.pending.iter().map(|p| p.batches.len()).collect::<Vec<_>>(), [2, 2, 1]);
+        assert_eq!(queue.pending.iter().map(|p| p.group.map(|g| g.count)).collect::<Vec<_>>(), [Some(2), Some(2), None]);
+        assert!(queue.pending.iter().all(|p| p.opened == opened), "no wait starts over");
+        assert_eq!(queue.pending[0].ticket, ticket);
+        assert!(queue.pending[1].ticket != queue.pending[2].ticket);
+
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert_eq!(requests.len(), 3);
+        for request in requests {
+            let planned = request.functions() == 2;
+            assert_eq!(compile(&mut store, request), planned, "only the new function compiles");
+        }
+        turn(&mut store, "print([seed, left, right, first, second, fresh].map(f => f(1)).join());");
+        assert_eq!(store.data().stdout, b"2,3,4,5,6,7\n");
         let _ = std::fs::remove_dir_all(directory);
     }
 

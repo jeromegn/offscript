@@ -17,7 +17,7 @@ const MAX_GROUP: usize = 32;
 /// a 32-byte record name for each of at most 512 groups of two or more.
 const MAX_BYTES: u64 = 32 << 10;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct DemandGroup {
     index: u16,
     pub(crate) count: u8,
@@ -31,6 +31,10 @@ pub(crate) struct DemandGroup {
 pub(crate) struct DemandGroups(Box<[(u32, DemandGroup)]>);
 
 impl DemandGroups {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) fn find(&self, batch: u32) -> Option<DemandGroup> {
         let at = self.0.binary_search_by_key(&batch, |&(b, _)| b).ok()?;
         Some(self.0[at].1)
