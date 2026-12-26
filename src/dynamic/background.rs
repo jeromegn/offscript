@@ -73,6 +73,50 @@ fn node_heat_floor(bytes: usize) -> u32 {
     if bytes < 12 << 10 { 0 } else { (bytes / 2).min(16 << 10) as u32 }
 }
 
+/// A large closure and its enclosing function can cross their heat floors
+/// just a few calls apart. Compiling the enclosing function already emits
+/// the nested bodies. Give it a head start when both are hot, but only once:
+/// a closure created earlier can escape and still need its own native entry.
+fn hot_enclosing_function(
+    program: &crate::lazy::Program,
+    queue: &Queue,
+    base: u32,
+    id: u32,
+    directory: u32,
+    data: &[u8],
+    floor: u32,
+) -> bool {
+    let Some(local) = id.checked_sub(base) else { return false };
+    let Some(child) = program.function(local as usize) else { return false };
+    if !program.batch(child.batch as usize).is_some_and(|ids| ids.len() == 1) {
+        return false;
+    }
+    // Function ids normally follow source order. Keep this a bounded hint
+    // even on very large bundles. A missed parent just costs a compilation.
+    for index in (local.saturating_sub(16)..local).rev() {
+        let Some(parent) = program.function(index as usize) else { continue };
+        if parent.candidate.script != child.candidate.script
+            || parent.candidate.start >= child.candidate.start
+            || parent.candidate.end < child.candidate.end
+        {
+            continue;
+        }
+        if queue.pending.iter().any(|p| p.base == base && p.batches.contains(&parent.batch)) {
+            return true;
+        }
+        let slot = directory as usize + (base + index) as usize * 4;
+        let Ok(record) = read_u32(data, slot) else { continue };
+        if record == 0 { continue; }
+        let Ok(threshold) = read_u32(data, record as usize + 12) else { continue };
+        if threshold == 0 || threshold == u32::MAX { continue; }
+        let Ok(heat) = read_u32(data, record as usize + 8) else { continue };
+        if heat >= floor - floor / 16 && threshold.saturating_sub(heat) <= floor / 8 {
+            return true;
+        }
+    }
+    false
+}
+
 // Account for fixed per-batch overhead too. Favor groups of frequently
 // called small siblings over large cold functions when all workers are busy.
 fn node_priority(heat: u64, bytes: usize) -> u64 {
@@ -728,6 +772,14 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     };
     let state = caller.data().offscript().dynamic.as_ref().unwrap();
     let queue = state.background.as_ref().unwrap();
+    if floor != 0 && threshold == floor && queue.node_demand && replay.is_none()
+        && program.scripts.first().is_some_and(|s| s.module)
+        && hot_enclosing_function(program, queue, base, id, directory, memory.data(&*caller), floor)
+    {
+        let acknowledge = queue.acknowledge;
+        memory.write(&mut *caller, record as usize + 12, &(floor + floor / 8).to_le_bytes())?;
+        return Ok(Some(acknowledge));
+    }
     let prefetch = duplicate.is_none() && queue.node_demand && queue.group_prefetches < GROUP_NAMESPACES
         && !queue.groups.contains_key(&base) && program.batches() > 1
         && program.scripts.first().is_some_and(|s| s.module)
@@ -1769,6 +1821,40 @@ mod tests {
         assert_eq!(take_tier_up_totals(&mut store).installations, 1, "the raised threshold must stay reachable");
         turn(&mut store, "print(nodeLarge(41));");
         assert_eq!(store.data().stdout, b"4\n8\n42\n");
+    }
+
+    #[test]
+    fn node_demand_waits_once_for_a_hot_enclosing_function() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        let (mut store, runtime) = setup_base(Default::default());
+        let host = store.data_mut();
+        host.module_cache = Some(false);
+        host.module_lazy = Some(Arc::new(crate::lazy::LazyOptions {
+            tier_threshold: Some(2), batch_bytes: 1, ..Default::default()
+        }));
+        let source = format!("export function outer(n) {{
+            function inner(m) {{ /*{}*/ return n + m; }}
+            if (n === 1) globalThis.savedInner = inner;
+            return inner(3);
+        }}
+        globalThis.nodeOuter = outer;", "x".repeat(14 << 10));
+        host.module_loader = Some(Box::new(move |_, _, key, _| ModuleAnswer::Ready {
+            key: key.into(), url: key.into(), source: source.clone(),
+        }));
+        enable_background_tier_up_workers(&mut store, 8, 1, false, crate::units::script_module).unwrap();
+        crate::dynamic::configure_node_tiering(&mut store);
+        assert_eq!(embedding::import_module(&mut store, runtime, "nested.mjs").unwrap(), ModuleEntry::Evaluated);
+        store.data_mut().embedded.enable_lazy_profiling(true);
+        turn(&mut store, "for (var i=0; i<7500; i++) nodeOuter(i);");
+        finish_tier_up(&mut store).unwrap();
+        let first = take_tier_up_totals(&mut store);
+        assert_eq!(first.requests, 1, "only the enclosing body should be queued: {first:?}");
+        assert_eq!(first.installations, 1);
+        turn(&mut store, "print(nodeOuter(4)); for (var i=0; i<1500; i++) savedInner(i);");
+        finish_tier_up(&mut store).unwrap();
+        assert_eq!(take_tier_up_totals(&mut store).installations, 1, "the old closure still promotes");
+        turn(&mut store, "print(savedInner(40));");
+        assert_eq!(store.data().stdout, b"7\n41\n");
     }
 
     #[cfg(feature = "http")]
