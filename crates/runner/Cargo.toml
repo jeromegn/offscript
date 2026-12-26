@@ -30,7 +30,7 @@ http = [
 ]
 
 [dependencies]
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "c33289c5a28e49c47b128a253ceec6ec18f19c66", default-features = false, features = ["std", "runtime", "gc-copying", "threads", "stack-switching", "call-hook"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "3cb12adf47fdbbea98f24378e99ffe35cf15f9b3", default-features = false, features = ["std", "runtime", "gc-copying", "threads", "stack-switching", "call-hook"] }
 offscript-intl-host = { path = "../intl-host", features = ["compressed-data"], optional = true }
 offscript-crypto-host = { path = "../crypto-host", optional = true }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"], optional = true }
