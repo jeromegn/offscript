@@ -784,12 +784,13 @@ fn poll<T: crate::embedding::Host>(
 
 #[cfg(feature = "adaptive-codegen")]
 impl Workers {
-    /// Fresh promotions take priority. Take the job only after acquiring a
-    /// lease, so a busy pool never loses a pending measurement.
+    pub(super) fn promoting(&self) -> bool {
+        self.pool.as_ref().is_some_and(|pool| pool.outstanding > 0)
+    }
+
+    /// The caller admits only quick replays during promotion. Take the job
+    /// after acquiring a lease so a failed start never loses a measurement.
     pub(super) fn layout_job<F: FnOnce() + Send + 'static>(&mut self, take: impl FnOnce() -> F) {
-        if self.pool.as_ref().is_some_and(|pool| pool.outstanding > 0) {
-            return;
-        }
         let Ok(lease) = self.start() else { return };
         self.pool.as_ref().unwrap().compiler.spawn(&lease, take());
     }

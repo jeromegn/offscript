@@ -18,8 +18,8 @@ needs automatic promotion, a writable cache and sustained traffic.
 
 ## What changes while serving
 
-1. A promoted unit counts visits to its basic blocks. After 2,048 polling
-   turns a worker checks whether a block has run at least 512 times across
+1. A promoted unit counts visits to its basic blocks. Normally, after
+   2,048 polling turns a worker checks whether a block has run at least 512 times across
    matching workers. Cold units get progressively less frequent checks.
 2. A background compiler reads the original Wasm from the cache, checks
    its digest and orders the machine code using the measured counts.
@@ -27,7 +27,7 @@ needs automatic promotion, a writable cache and sustained traffic.
    promotion. It checks that the engine and Wasm match, then rebuilds
    the branches, relocation records and stack maps for the new order.
    Other targets and units without a recording recompile from Wasm.
-   Initial promotions take priority.
+   Full recompilations wait for initial promotions to finish.
 3. At a safe point between turns, Wasmtime can replace the native code
    while preserving closures, globals, tables and inline caches. A refused
    swap leaves the old code running. The server retries with backoff.
@@ -64,7 +64,10 @@ space and both versions of the code during a swap.
 
 Recordings stay in memory and never enter the disk cache. The compiler
 budgets up to 8 MiB per unit and 16 MiB per process, including a copy of
-the Wasm. A cold check keeps the recording for a later request mix.
+the Wasm. Once reservations reach 6 MiB, the server can check a recorded
+unit after 256 turns, even while initial promotions are pending. This
+frees space for new recordings. The same 512-visit threshold applies.
+A cold early check keeps the recording and the normal retry schedule.
 Workers in the same engine can reuse a recording for identical Wasm.
 It is released after the first hot rebuild, when the last job for the
 unit ends, or after ten seconds of compiler inactivity. A busy

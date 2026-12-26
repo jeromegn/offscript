@@ -24,8 +24,13 @@ use wasmtime::{Engine, EngineWeak, Module, OffscriptRecording, OffscriptTrainer}
 /// Wasm bytes and units that may be in training at once.
 const LIMIT: usize = 24 * 1024 * 1024;
 const UNITS: usize = 768;
-/// Turns until a unit is first examined. Each cold examination doubles them.
+/// Normal delay before examining a unit. Each cold examination doubles it.
 const WINDOW: u64 = 2048;
+/// A large server can fill the recording budget while still promoting
+/// functions. Leave room for another large reservation plus smaller
+/// concurrent jobs. Give each new recording at most one early check.
+const DRAIN_AT: usize = 6 << 20;
+const EARLY_WINDOW: u64 = WINDOW / 8;
 const COLD_AGES: u8 = 3;
 /// A unit is ready once one of its blocks ran this often.
 const HOT: u32 = 512;
@@ -376,7 +381,9 @@ impl Publish {
             let module = &candidates[index].before;
             if Engine::same(self.before.engine(), module.engine())
                 && !Module::same(&self.before, module)
-                && !candidates[..keep].iter().any(|p| Module::same(&p.before, module))
+                && !candidates[..keep]
+                    .iter()
+                    .any(|p| Module::same(&p.before, module))
             {
                 candidates.swap(index, keep);
                 keep += 1;
@@ -392,9 +399,13 @@ struct Job {
     publish: Arc<Publish>,
     age: u8,
     refused: u8,
+    examined: bool,
 }
 
 struct Running {
+    /// Preserve the ordinary sampling window and retry count if the
+    /// optional early check did not produce a layout.
+    original_due: Option<u64>,
     /// Stays here, so that a panicking worker cannot lose it.
     job: Job,
     result: Mutex<mpsc::Receiver<Finish>>,
@@ -416,6 +427,7 @@ enum Finish {
 #[derive(Default)]
 pub(super) struct Observe {
     turns: u64,
+    next_scan: u64,
     /// Sorted by the turn at which to examine each unit.
     collecting: VecDeque<(u64, Job)>,
     running: Option<Running>,
@@ -457,6 +469,7 @@ pub(super) fn track<T: crate::embedding::Host>(
             publish: publish.clone(),
             age: 0,
             refused: 0,
+            examined: false,
         },
         WINDOW,
     );
@@ -467,6 +480,32 @@ impl Observe {
         let due = self.turns + turns;
         let at = self.collecting.partition_point(|(turn, _)| *turn <= due);
         self.collecting.insert(at, (due, job));
+    }
+
+    /// With a promotion backlog, replay only a recorded unit. Never block
+    /// the request thread on a recorder or scan a cold queue every turn.
+    fn early_job(&mut self, reserved: usize) -> Option<usize> {
+        if reserved < DRAIN_AT || self.turns < self.next_scan {
+            return None;
+        }
+        let latest = self.turns + (WINDOW - EARLY_WINDOW);
+        let index = self
+            .collecting
+            .iter()
+            .take_while(|(due, _)| *due <= latest)
+            .position(|(_, job)| {
+                !job.examined
+                    && job
+                        .publish
+                        .permit
+                        .emission
+                        .try_lock()
+                        .is_ok_and(|r| r.is_some())
+            });
+        if index.is_none() {
+            self.next_scan = self.turns + RETRY;
+        }
+        index
     }
 
     /// Drop the jobs of released instances: they pin code and its program.
@@ -493,7 +532,14 @@ impl Observe {
             Err(mpsc::TryRecvError::Disconnected) => Finish::Lost,
             Ok(finish) => finish,
         };
-        let mut job = self.running.take().unwrap().job;
+        let running = self.running.take().unwrap();
+        let mut job = running.job;
+        if let Some(due) = running.original_due {
+            if matches!(finish, Finish::Cold | Finish::Busy) {
+                self.defer(job, due.saturating_sub(self.turns).max(RETRY));
+                return None;
+            }
+        }
         match finish {
             Finish::Ready { module, kept } => return Some((job, module, kept)),
             Finish::Cold if job.age < COLD_AGES => {
@@ -544,8 +590,9 @@ impl Drop for Slot {
     }
 }
 
-/// Run on a compiler worker.
-fn compile(publish: &Publish) -> Finish {
+/// Run on a compiler worker. An early check may not start a full
+/// compilation when its recording has expired or a peer took it.
+fn compile_layout(publish: &Publish, replay_only: bool) -> Finish {
     let before = &publish.before;
     let Some(_slot) = Slot::enter() else {
         return Finish::Busy;
@@ -587,10 +634,12 @@ fn compile(publish: &Publish) -> Finish {
     // Keep its bounded recording for the retries, until idle expiry or
     // until the last job releases it. Avoid locking two permits at once.
     let recording = locked(&publish.permit.emission).take();
-    let recording = recording.or_else(|| {
-        peers.iter().find_map(|p| locked(&p.permit.emission).take())
-    });
+    let recording =
+        recording.or_else(|| peers.iter().find_map(|p| locked(&p.permit.emission).take()));
     drop(peers);
+    if replay_only && recording.is_none() {
+        return Finish::Busy;
+    }
     let start = verbose().then(Instant::now);
     let compiled = if let Some(recording) = &recording {
         recording
@@ -744,21 +793,34 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
             queue.pending.len()
         );
     }
-    if learning.turns < due || !queue.pending.is_empty() || COMPILING.load(Ordering::Relaxed) {
-        return;
-    }
     let Some(workers) = &mut queue.workers else {
         return;
     };
+    if COMPILING.load(Ordering::Relaxed) {
+        return;
+    }
+    let early = learning.turns < due || !queue.pending.is_empty() || workers.promoting();
+    let index = if early {
+        let Some(index) = learning.early_job(RECORDING_BYTES.load(Ordering::Relaxed)) else {
+            return;
+        };
+        index
+    } else {
+        0
+    };
     workers.layout_job(|| {
-        let (_, job) = learning.collecting.pop_front().unwrap();
+        let (due, mut job) = learning.collecting.remove(index).unwrap();
+        job.examined = true;
         let publish = job.publish.clone();
         let (done, result) = mpsc::sync_channel(1);
         learning.running = Some(Running {
+            original_due: early.then_some(due),
             job,
             result: Mutex::new(result),
         });
-        move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile(&publish))) {
+        move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            compile_layout(&publish, early)
+        })) {
             // One result, one slot: never blocks, whether or not traffic resumes.
             Ok(finish) => {
                 let _ = done.send(finish);
@@ -777,6 +839,10 @@ mod tests {
     use super::*;
     use crate::runtime_cache::FileStore;
     use crate::units::tier_up_cache::{Entry, Identity};
+
+    fn compile(publish: &Publish) -> Finish {
+        compile_layout(publish, false)
+    }
 
     fn budget() -> &'static Budget {
         Box::leak(Box::new(Budget::new()))
@@ -1094,6 +1160,29 @@ mod tests {
                 created: Instant::now(),
                 code: recording.unwrap(),
             });
+            let mut obs = Observe::default();
+            for publish in [&first, &second] {
+                obs.defer(
+                    Job {
+                        instance: two,
+                        publish: publish.clone(),
+                        age: 0,
+                        refused: 0,
+                        examined: false,
+                    },
+                    WINDOW,
+                );
+            }
+            assert_eq!(obs.early_job(DRAIN_AT), None);
+            obs.turns = EARLY_WINDOW;
+            assert_eq!(obs.early_job(DRAIN_AT - 1), None);
+            assert_eq!(obs.early_job(DRAIN_AT), Some(1));
+            let guard = locked(&second.permit.emission);
+            assert_eq!(obs.early_job(DRAIN_AT), None);
+            drop(guard);
+            assert_eq!(obs.early_job(DRAIN_AT), None);
+            obs.turns += RETRY;
+            assert_eq!(obs.early_job(DRAIN_AT), Some(1));
         }
         assert!(matches!(compile(&second), Finish::Cold));
         #[cfg(target_arch = "x86_64")]
@@ -1162,6 +1251,8 @@ mod tests {
         let slot = Slot::enter().unwrap();
         assert!(matches!(compile(&publish), Finish::Busy));
         drop(slot);
+        // A recording could have expired while this job waited for a worker.
+        assert!(matches!(compile_layout(&publish, true), Finish::Busy));
         let Finish::Ready { module, kept: true } = compile(&publish) else {
             panic!("hot unit")
         };
@@ -1298,6 +1389,7 @@ mod tests {
             publish: fixture.publish(b"unit", &before),
             age: 0,
             refused: 0,
+            examined: false,
         };
         let start = |learning: &mut Observe, finish: Option<Finish>| {
             let (_, job) = learning.collecting.pop_front().unwrap();
@@ -1306,6 +1398,7 @@ mod tests {
                 done.send(finish).unwrap();
             }
             learning.running = Some(Running {
+                original_due: None,
                 job,
                 result: Mutex::new(result),
             });
@@ -1313,6 +1406,15 @@ mod tests {
         };
         let mut learning = Observe::default();
         learning.defer(job(), WINDOW);
+        start(&mut learning, Some(Finish::Cold));
+        let running = learning.running.as_mut().unwrap();
+        running.job.examined = true;
+        running.original_due = Some(WINDOW);
+        learning.turns = EARLY_WINDOW;
+        assert!(learning.collect().is_none());
+        assert_eq!(learning.collecting[0].0, WINDOW);
+        assert_eq!(learning.collecting[0].1.age, 0);
+        learning.turns = 0;
         for age in 1..=COLD_AGES {
             start(&mut learning, Some(Finish::Cold));
             assert!(learning.collect().is_none());
