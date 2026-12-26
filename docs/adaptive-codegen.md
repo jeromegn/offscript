@@ -23,7 +23,7 @@ needs automatic promotion, a writable cache and sustained traffic.
    matching workers. Cold units get progressively less frequent checks.
 2. A background compiler reads the original Wasm from the cache, checks
    its digest and orders the machine code using the measured counts.
-   On x86-64, the compiler can reuse the instructions it emitted during
+   On x86-64 and ARM64, the compiler can reuse instructions from
    promotion. It checks that the engine and Wasm match, then rebuilds
    the branches, relocation records and stack maps for the new order.
    Other targets and units without a recording recompile from Wasm.

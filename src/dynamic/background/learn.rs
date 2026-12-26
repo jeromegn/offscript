@@ -863,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn replay_lays_out_the_same_module_as_recompiling() {
         use wasmtime::{CodeBuilder, Inlining, Instance, Store};
         let mut config = crate::runtime_config();
@@ -1150,7 +1150,7 @@ mod tests {
         assert!(matches!(compile(&first), Finish::Cold));
         // Give the other load an emission, as on a fresh promotion. Even
         // if this worker won the race, it should not recompile from scratch.
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
             let trainer = OffscriptTrainer::new(&fixture.engine).unwrap();
             let (_, recording) = trainer.precompile(&unit.wasm, 1 << 20).unwrap();
@@ -1185,7 +1185,7 @@ mod tests {
             assert_eq!(obs.early_job(DRAIN_AT), Some(1));
         }
         assert!(matches!(compile(&second), Finish::Cold));
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         assert!(locked(&second.permit.emission).is_some());
         run(&mut b, two, 1);
         let Finish::Ready { module, kept: true } = compile(&first) else {
