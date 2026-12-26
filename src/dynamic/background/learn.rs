@@ -550,9 +550,6 @@ fn compile(publish: &Publish) -> Finish {
     let Some(_slot) = Slot::enter() else {
         return Finish::Busy;
     };
-    // A cold check ends retention too. Other workers and restarts still
-    // learn from these counters via the full compile if the unit warms up.
-    let recording = locked(&publish.permit.emission).take();
     let Some(cache) = publish.key.open() else {
         return Finish::Lost;
     };
@@ -586,8 +583,10 @@ fn compile(publish: &Publish) -> Finish {
         }
         None
     };
-    // Only a hot unit may consume a peer's recording. The Wasmtime
-    // boundary rechecks the engine and the full Wasm bytes before use.
+    // Mixed traffic can leave a fresh unit cold during its first window.
+    // Keep its bounded recording for the retries, until idle expiry or
+    // until the last job releases it. Avoid locking two permits at once.
+    let recording = locked(&publish.permit.emission).take();
     let recording = recording.or_else(|| {
         peers.iter().find_map(|p| locked(&p.permit.emission).take())
     });
@@ -1083,7 +1082,6 @@ mod tests {
         assert_eq!(follower.peers().len(), 1);
         assert_eq!(duplicate.peers().len(), 1);
         assert!(matches!(compile(&first), Finish::Cold));
-        assert!(matches!(compile(&second), Finish::Cold));
         // Give the other load an emission, as on a fresh promotion. Even
         // if this worker won the race, it should not recompile from scratch.
         #[cfg(target_arch = "x86_64")]
@@ -1097,6 +1095,9 @@ mod tests {
                 code: recording.unwrap(),
             });
         }
+        assert!(matches!(compile(&second), Finish::Cold));
+        #[cfg(target_arch = "x86_64")]
+        assert!(locked(&second.permit.emission).is_some());
         run(&mut b, two, 1);
         let Finish::Ready { module, kept: true } = compile(&first) else {
             panic!("the two loads together have a hot block");

@@ -64,8 +64,10 @@ space and both versions of the code during a swap.
 
 Recordings stay in memory and never enter the disk cache. The compiler
 budgets up to 8 MiB per unit and 16 MiB per process, including a copy of
-the Wasm. It drops each recording at the first layout check, when its
-unit is released, or after ten seconds of compiler inactivity. A busy
+the Wasm. A cold check keeps the recording for a later request mix.
+Workers in the same engine can reuse a recording for identical Wasm.
+It is released after the first hot rebuild, when the last job for the
+unit ends, or after ten seconds of compiler inactivity. A busy
 compiler also reclaims older recordings when space runs low. These limits
 exclude temporary compiler allocations and allocator overhead.
 
