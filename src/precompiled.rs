@@ -662,6 +662,31 @@ pub(crate) fn publish(
 }
 
 #[cfg(unix)]
+fn compile_artifact(
+    engine: &Engine,
+    wasm: &[u8],
+    quick: bool,
+    runtime: Option<(Profile, RuntimeTarget)>,
+) -> Result<Vec<u8>> {
+    #[cfg(all(
+        feature = "probe-package-layout",
+        not(feature = "embed-precompiled-runtimes")
+    ))]
+    if !quick
+        && let Some((profile, target)) = runtime
+        && let Some(native) = crate::runtime_layout::train(engine, profile, target, wasm)
+            .with_context(|| format!("training {profile:?} {}", target.describe()))?
+    {
+        return Ok(native);
+    }
+    let _ = runtime;
+    wasmtime::CodeBuilder::new(engine)
+        .wasm_binary(wasm, None)
+        .and_then(|builder| builder.offscript_quick(quick).compile_module_serialized())
+        .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+#[cfg(unix)]
 pub(crate) fn publish_module(
     engine: &Engine,
     files: &crate::runtime_cache::FileStore,
@@ -671,22 +696,7 @@ pub(crate) fn publish_module(
     quick: bool,
     runtime: Option<(Profile, RuntimeTarget)>,
 ) -> Result<()> {
-    let mut builder = wasmtime::CodeBuilder::new(engine);
-    builder
-        .wasm_binary(wasm, None)
-        .map_err(|e| anyhow::anyhow!("{e:#}"))?
-        .offscript_quick(quick);
-    #[cfg(all(
-        feature = "probe-package-layout",
-        not(feature = "embed-precompiled-runtimes")
-    ))]
-    if let Some((profile, target)) = runtime {
-        crate::runtime_layout::train(engine, profile, target, wasm, &mut builder)
-            .with_context(|| format!("training {profile:?} {}", target.describe()))?;
-    }
-    let native = builder
-        .compile_module_serialized()
-        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let native = compile_artifact(engine, wasm, quick, runtime)?;
     // A trained runtime has the same source and compatibility keys as an
     // untrained one. Give different machine code distinct extraction paths.
     let digest = crate::units::sha256(if runtime.is_some() {

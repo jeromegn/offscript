@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::time::{Duration, Instant};
-use wasmtime::{CodeBuilder, Engine, Module};
+use wasmtime::{Engine, Module, OffscriptTrainer};
 
 mod fetch;
 mod node;
@@ -38,31 +38,33 @@ fn workload(profile: Profile, target: RuntimeTarget) -> Option<Workload> {
     }
 }
 
+/// Build-time only. Capture one runtime at a time, falling back to the
+/// ordinary second compilation for larger runtimes and unsupported ISAs.
+const RECORDING_BYTES: usize = 64 << 20;
+
 pub(crate) fn train(
     engine: &Engine,
     profile: Profile,
     target: RuntimeTarget,
     wasm: &[u8],
-    builder: &mut CodeBuilder<'_>,
-) -> Result<()> {
+) -> Result<Option<Vec<u8>>> {
     let Some(exercise) = workload(profile, target) else {
-        return Ok(());
+        return Ok(None);
     };
     if std::env::var("OFFSCRIPT_PRECOMPILE_LAYOUT").as_deref() == Ok("0") {
-        return Ok(());
+        return Ok(None);
     }
 
-    let mut config = engine.config().clone();
-    config.offscript_accept_block_counters(true);
-    // SAFETY: this setting only inserts block increments. A single guest
-    // thread owns this private module until all counters have been read.
-    unsafe { config.cranelift_flag_enable("enable_block_counters") };
-    let counted = Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let trainer =
+        OffscriptTrainer::for_precompilation(engine).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let counted = trainer.engine();
     if !counted.offscript_supports_block_counters() {
         eprintln!("Runtime layout training unavailable on this target");
-        return Ok(());
+        return Ok(None);
     }
-    let measured = Module::new(&counted, wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let (measured, recording) = trainer
+        .compile(wasm, RECORDING_BYTES)
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     std::thread::scope(|scope| -> Result<()> {
         let worker = crate::host::guest_thread_builder()
             .name("offscript-training".into())
@@ -92,14 +94,23 @@ pub(crate) fn train(
         functions >= 500,
         "only {functions} functions ran often enough"
     );
-    builder
-        .offscript_block_layout(&measured)
-        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let native = if let Some(recording) = recording {
+        recording.precompile_layout(measured)
+    } else {
+        let mut builder = wasmtime::CodeBuilder::new(engine);
+        builder
+            .wasm_binary(wasm, None)
+            .and_then(|builder| builder.offscript_block_layout(&measured))
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        drop(measured);
+        builder.compile_module_serialized()
+    }
+    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     eprintln!(
         "Trained {profile:?} {} runtime layout on {functions} hot functions",
         target.describe()
     );
-    Ok(())
+    Ok(Some(native))
 }
 
 #[cfg(test)]
