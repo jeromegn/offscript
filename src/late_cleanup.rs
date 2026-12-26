@@ -1538,6 +1538,12 @@ fn cleanup(
     ].into_iter().all(|name| module.is_frozen(name));
     let loop_joins = ["fs_string_loop_append", "fs_string_loop_parts", "fs_string_loop_template", "fs_string_loop_finish"]
         .into_iter().all(|name| module.is_frozen(name) || module.get_function(name).is_some());
+    // Only units: the setting is part of their cache identity, and must not
+    // change the shared runtime they link against.
+    use crate::string_builders::Mode;
+    let builders = crate::string_builders::mode();
+    let bulk_strings = linked && joins && builders != Mode::Off
+        && crate::string_builders::HELPERS.iter().all(|name| module.is_frozen(name));
     let has_smi_inc = !linked
         && module.get_function("fs_is_small_integer").is_some()
         && module.get_function("fs_small_integer_value").is_some()
@@ -1615,6 +1621,8 @@ fn cleanup(
         stats.invariant_sites += invariants.sites;
         // Inspect loop accesses before object CSE emits opaque code.
         if is_prog && !within && loop_joins { crate::string_fusion::append_loops(function); }
+        // The loops above keep their specialized builders.
+        let bulk_accumulators = if is_prog && !within && bulk_strings { crate::string_builders::run(function, builders == Mode::All) } else { 0 };
         // Copies have their own limit and can still specialize after all
         // read sites are used. Linked units share the runtime's helpers.
         if can_copy && is_prog && has_gc_types {
@@ -1626,6 +1634,11 @@ fn cleanup(
             stats.receiver_reads += crate::object_cse::run_whole(function, budget);
         }
         if is_prog && joins { crate::string_fusion::run(function, chars); }
+        // After the field joins above exist.
+        if is_prog && bulk_strings {
+            let fields = if builders == Mode::All { crate::string_builders::flatten_fields(&mut function.body.borrow_mut()) } else { 0 };
+            crate::string_builders::report(&function.name, bulk_accumulators, fields);
+        }
         if linked_predicates || (can_branch_whole && is_prog) {
             branch_comparisons(&mut function.body.borrow_mut(), &mut branches, can_branch_whole && is_prog);
         }

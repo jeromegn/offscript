@@ -6209,14 +6209,15 @@ fn unit_zero_fill(start: usize, length: usize, old_pages: &str, clip: bool) -> S
 pub(crate) fn optimization_tag() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TAG.get_or_init(|| {
-        let flags = u8::from(crate::guard_stats::enabled())
-            | (u8::from(crate::call_feedback::natives()) << 1)
-            | (u8::from(crate::tier0::read_feedback::enabled()) << 2)
-            | (u8::from(crate::tier0::speculation::extend()) << 3)
-            | (u8::from(crate::tier0::speculation::fast_captures()) << 4)
-            | (u8::from(crate::tier0::speculation::scoped_regions()) << 5)
-            | (u8::from(crate::lookups::method_pair::enabled()) << 6)
-            | (u8::from(crate::call_protocol::cross_call_enabled()) << 7);
+        let flags = u16::from(crate::guard_stats::enabled())
+            | (u16::from(crate::call_feedback::natives()) << 1)
+            | (u16::from(crate::tier0::read_feedback::enabled()) << 2)
+            | (u16::from(crate::tier0::speculation::extend()) << 3)
+            | (u16::from(crate::tier0::speculation::fast_captures()) << 4)
+            | (u16::from(crate::tier0::speculation::scoped_regions()) << 5)
+            | (u16::from(crate::lookups::method_pair::enabled()) << 6)
+            | (u16::from(crate::call_protocol::cross_call_enabled()) << 7)
+            | ((crate::string_builders::mode() as u16) << 10);
         let mut tag = if flags == 0 { String::new() } else { format!("-f{flags:x}") };
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
         if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }

@@ -58,6 +58,7 @@ mod compact_properties;
 pub mod conformance;
 mod constant_numbers;
 mod constant_strings;
+mod string_builders;
 mod string_fusion;
 mod deno;
 mod dynamic;

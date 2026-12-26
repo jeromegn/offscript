@@ -598,6 +598,30 @@ fn hot_read_guards_match_the_runtime_reads() {
     }
 }
 
+#[test]
+fn guarded_rows_build_only_private_buffers_by_default() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("rows.mjs"), include_str!("js/string-bulk-builders.js")).unwrap();
+    // Use one cache so a wrong key also fails the rewrite assertions.
+    for mode in [Some("0"), None, Some("1")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_offscript"));
+        cmd.current_dir(&dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_TIERED_MODULES", "1")
+            .env("OFFSCRIPT_TIER_ASYNC", "0")
+            .env("OFFSCRIPT_TIER_THRESHOLD", "2")
+            .env("OFFSCRIPT_STRING_OPT_STATS", "1")
+            .env_remove("OFFSCRIPT_STRING_OPT");
+        if let Some(value) = mode { cmd.env("OFFSCRIPT_STRING_OPT", value); }
+        let output = cmd.args(["run", "--tiered", "rows.mjs"]).output().unwrap();
+        let log = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(success(output), include_str!("js/string-bulk-builders.stdout"));
+        let rewrote = |name: &str| log.lines().any(|line| line.starts_with("offscript-string-opt:") && line.contains(name));
+        assert_eq!(rewrote("exportRows"), mode != Some("0"), "{log}");
+        assert_eq!(rewrote("quiet"), mode == Some("1"), "{log}");
+    }
+}
+
 #[cfg(feature = "adaptive-codegen")]
 #[test]
 fn observed_native_calls_keep_the_scalar_fallback() {

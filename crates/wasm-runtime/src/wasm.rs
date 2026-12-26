@@ -35016,6 +35016,248 @@ pub fn generate_module() -> WatModule {
             return fs_string_loop_append(left, fs_string_concat_parts(a, b, c, d, e, count));
         }
 
+        // Bulk builders (src/string_builders.rs, OFFSCRIPT_STRING_OPT=1).
+        // Unlike the loop builders above, these absorb whole rows: flat
+        // strings and shallow ropes of up to 1,024 one-byte units. A chunk
+        // holds at most 4,096 units, so repeated copying stays bounded by
+        // the nesting of the loops. Wide or longer operands keep the
+        // ordinary concatenation.
+        //
+        // 0 all ASCII, 1 one-byte, 2 wide or too deep to walk recursively.
+        fn fs_string_bulk_kind(value: anyref) -> i32 {
+            if ref_test!(value, String) {
+                let data: anyref = (value as String).data;
+                if ref_test!(data, StringRope) {
+                    if ((data as StringRope).info >> 2) > 16 { return 2; }
+                }
+            }
+            return fs_text_kind(value);
+        }
+
+        // Copy the leaves of a one-byte string whose kind was just checked.
+        // Unlike flattening, this leaves the source as it is and allocates
+        // nothing. Returns the end of the written units.
+        fn fs_string_bulk_put(out: StringBytes, at: i32, value: anyref) -> i32 {
+            if ref_test!(value, String) {
+                let text: String = value as String;
+                let data: anyref = text.data;
+                if ref_test!(data, StringRope) {
+                    let pair: StringRope = data as StringRope;
+                    let middle: i32 = fs_string_bulk_put(out, at, pair.left);
+                    return fs_string_bulk_put(out, middle, pair.right);
+                }
+                let count: i32 = text.length;
+                fs_bytes_put(out, at, data as StringBytes, text.info & FS_STRING_START, count);
+                return at + count;
+            }
+            let literal: StaticString = value as StaticString;
+            let size: i32 = literal.length;
+            fs_string_narrow_from_memory(out, at, literal.offset, size);
+            return at + size;
+        }
+
+        // Room for `total` units and as many again, up to one full chunk.
+        fn fs_string_bulk_capacity(total: i32) -> i32 {
+            let capacity: i32 = 256;
+            while capacity < total * 2 && capacity < 4096 { capacity = capacity * 2; }
+            return capacity;
+        }
+
+        fn fs_string_bulk_seed(value: anyref, count: i32, kind: i32) -> RegexBuilder {
+            let bytes: StringBytes = [0; fs_string_bulk_capacity(count)];
+            fs_string_bulk_put(bytes, 0, value);
+            return RegexBuilder { data: bytes, length: count, ascii: kind == 0 };
+        }
+
+        // Every ordinary read of the accumulator passes through here. The
+        // compiler stores the result back, so no builder outlives its use.
+        // Hand over the buffer unless over a third of it is unused.
+        fn fs_string_bulk_finish(value: anyref) -> anyref {
+            if ref_test!(value, StringLoopChunks) {
+                let chunks: StringLoopChunks = value as StringLoopChunks;
+                return fs_concat_string_values(chunks.prefix, fs_string_bulk_finish(chunks.tail));
+            }
+            if !ref_test!(value, RegexBuilder) { return value; }
+            let builder: RegexBuilder = value as RegexBuilder;
+            let bytes: StringBytes = builder.data as StringBytes;
+            let length: i32 = builder.length;
+            let spare: i32 = len!(bytes) - length;
+            let info: i32 = 0;
+            if builder.ascii { info = FS_STRING_ASCII; }
+            if spare <= 32 || spare <= (length >> 1) {
+                if spare > 0 { info = info | FS_STRING_OWNER; }
+                return String { data: bytes, info: info, length: length };
+            }
+            let output: StringBytes = [0; length];
+            array_copy(StringBytes, StringBytes, output, 0, bytes, 0, length);
+            return String { data: output, info: info, length: length };
+        }
+
+        // `left + right` for a private accumulator, which may hold any
+        // JavaScript value or a builder. Convert `right` before changing the
+        // builder, so an exception leaves the previous value intact.
+        fn fs_string_bulk_append(left: anyref, right: anyref) -> anyref {
+            let tail: anyref = left;
+            if !ref_test!(left, RegexBuilder) {
+                if !ref_test!(left, StringLoopChunks) { return fs_string_bulk_start(left, right); }
+                tail = (left as StringLoopChunks).tail;
+            }
+            let builder: RegexBuilder = tail as RegexBuilder;
+            let bytes: StringBytes = builder.data as StringBytes;
+            let at: i32 = builder.length;
+            let capacity: i32 = len!(bytes);
+            let next: i32 = fs_try_append_narrow(bytes, at | (builder.ascii << 29), capacity, right);
+            if next >= 0 {
+                builder.ascii = next >> 29;
+                builder.length = next & FS_STRING_START;
+                return left;
+            }
+            right = fs_concat_operand(right);
+            let count: i32 = fs_regex_string_length(right);
+            if count == 0 { return left; }
+            let kind: i32 = 2;
+            if count <= 1024 { kind = fs_string_bulk_kind(right); }
+            if kind == 2 { return fs_concat_string_values(fs_string_bulk_finish(left), right); }
+            let end: i32 = at + count;
+            if end > 4096 {
+                // Reserve a full chunk of length budget here, so an append
+                // into the new tail can never pass the string limit.
+                let prefix: String = fs_string_bulk_finish(left) as String;
+                if prefix.length > 2147483647 - 4096 { return fs_concat_string_values(prefix, right); }
+                let seeded: RegexBuilder = fs_string_bulk_seed(right, count, kind);
+                return StringLoopChunks { prefix: prefix, tail: seeded };
+            }
+            if end > capacity {
+                let grown: StringBytes = [0; fs_string_bulk_capacity(end)];
+                array_copy(StringBytes, StringBytes, grown, 0, bytes, 0, at);
+                builder.data = grown;
+                bytes = grown;
+            }
+            fs_string_bulk_put(bytes, at, right);
+            if kind != 0 { builder.ascii = 0; }
+            builder.length = end;
+            return left;
+        }
+
+        // The accumulator is still an ordinary value. Short results keep
+        // the existing shared buffers. A builder starts past 64 units and
+        // copies its prefix, which may be visible through an alias.
+        fn fs_string_bulk_start(left: anyref, right: anyref) -> anyref {
+            if !ref_test!(left, String) && !ref_test!(left, StaticString) { return add(left, right); }
+            if !ref_test!(right, String) && !ref_test!(right, StaticString) { return add(left, right); }
+            let n: i32 = fs_regex_string_length(left);
+            let count: i32 = fs_regex_string_length(right);
+            if n == 0 || count == 0 || count > 1024 || n > 2147483647 - 4096 || n + count <= 64 {
+                return fs_concat_string_values(left, right);
+            }
+            let kind: i32 = fs_string_bulk_kind(right);
+            if kind == 2 { return fs_concat_string_values(left, right); }
+            if n > 1024 {
+                // Keep a long prefix by reference. A wide one probably
+                // continues with wide text, which a builder cannot hold.
+                if !ref_test!(left, String) || fs_text_kind(left) == 2 {
+                    return fs_concat_string_values(left, right);
+                }
+                let seeded: RegexBuilder = fs_string_bulk_seed(right, count, kind);
+                return StringLoopChunks { prefix: left as String, tail: seeded };
+            }
+            let prefix_kind: i32 = fs_string_bulk_kind(left);
+            if prefix_kind == 2 { return fs_concat_string_values(left, right); }
+            let total: i32 = n + count;
+            let bytes: StringBytes = [0; fs_string_bulk_capacity(total)];
+            fs_string_bulk_put(bytes, 0, left);
+            fs_string_bulk_put(bytes, n, right);
+            kind = kind | prefix_kind;
+            return RegexBuilder { data: bytes, length: total, ascii: kind == 0 };
+        }
+
+        // `left + a + b`, with up to four parts and the operands of
+        // fs_string_concat_parts, whose count includes the accumulator.
+        // Commit all parts together: a conversion or the length limit can
+        // throw after some of them.
+        fn fs_string_bulk_parts(left: anyref, a: anyref, b: anyref, c: anyref, d: anyref, count: i32) -> anyref {
+            let tail: anyref = left;
+            let open: i32 = ref_test!(left, RegexBuilder);
+            if ref_test!(left, StringLoopChunks) {
+                tail = (left as StringLoopChunks).tail;
+                open = 1;
+            }
+            if open {
+                let builder: RegexBuilder = tail as RegexBuilder;
+                let bytes: StringBytes = builder.data as StringBytes;
+                let cap: i32 = len!(bytes);
+                let end: i32 = fs_try_append_narrow(bytes, builder.length | (builder.ascii << 29), cap, a);
+                if end >= 0 { end = fs_try_append_narrow(bytes, end, cap, b); }
+                if count >= 4 && end >= 0 { end = fs_try_append_narrow(bytes, end, cap, c); }
+                if count == 5 && end >= 0 { end = fs_try_append_narrow(bytes, end, cap, d); }
+                if end >= 0 {
+                    builder.ascii = end >> 29;
+                    builder.length = end & FS_STRING_START;
+                    return left;
+                }
+            } else {
+                if !ref_test!(left, String) { return fs_string_concat_parts(left, a, b, c, d, count); }
+                if (left as String).length < 64 { return fs_string_concat_parts(left, a, b, c, d, count); }
+            }
+            a = fs_concat_operand(a);
+            b = fs_concat_operand(b);
+            if count == 3 { return fs_string_bulk_append(left, fs_concat_string_values(a, b)); }
+            c = fs_concat_operand(c);
+            if count == 5 { d = fs_concat_operand(d); }
+            return fs_string_bulk_append(left, fs_string_concat_parts(a, b, c, d, null, count - 1));
+        }
+
+        // The last join of an element: a prefix, a delimiter, its content,
+        // a literal, a name and a delimiter. When the result is of medium
+        // length, one exact array replaces two ropes, two slices and their
+        // headers. Operands that need a conversion are left untouched.
+        // Arguments are those of fs_string_private_fields.
+        fn fs_string_bulk_fields(a: anyref, b: anyref, middle: anyref, c: anyref, delimiters: i32) -> String {
+            while 1 {
+                if !ref_test!(b, String) { break; }
+                let size: i32 = (b as String).length;
+                if size < 32 || size > 1024 { break; }
+                if !ref_test!(middle, StaticString) && !ref_test!(middle, String) { break; }
+                if !ref_test!(c, StaticString) && !ref_test!(c, String) { break; }
+                let source: StringBytes = fs_empty_string_bytes;
+                let from: i32 = 0;
+                let length: i32 = 0;
+                if delimiters < 131072 && ref_test!(a, StringBytes) {
+                    source = a as StringBytes;
+                    length = source[63];
+                } else {
+                    if !ref_test!(a, String) { break; }
+                    let text: String = a as String;
+                    let info: i32 = text.info;
+                    if (info & FS_STRING_ASCII) == 0 { break; }
+                    length = text.length;
+                    if length > 1024 { break; }
+                    let data: anyref = text.data;
+                    if !ref_test!(data, StringBytes) { break; }
+                    source = data as StringBytes;
+                    from = info & FS_STRING_START;
+                }
+                let middle_length: i32 = fs_regex_string_length(middle);
+                let name_length: i32 = fs_regex_string_length(c);
+                if middle_length > 256 || name_length > 256 { break; }
+                let total: i32 = length + size + middle_length + name_length + 2;
+                // The prefix's own spare capacity usually holds these.
+                if total <= 64 { break; }
+                if fs_string_bulk_kind(b) != 0 { break; }
+                let out: StringBytes = [0; total];
+                fs_bytes_put(out, 0, source, from, length);
+                out[length] = delimiters;
+                let state: i32 = fs_string_bulk_put(out, length + 1, b) | FS_STRING_ASCII;
+                state = fs_try_append_narrow(out, state, total - 1, middle);
+                if state < 0 { break; }
+                state = fs_try_append_narrow(out, state, total - 1, c);
+                if state < 0 { break; }
+                out[total - 1] = delimiters >> 8;
+                return String { data: out, info: state & FS_STRING_ASCII, length: total };
+            }
+            return fs_string_private_fields(a, b, middle, c, delimiters) as String;
+        }
+
         // Direct binary rope node for two non-empty all-ASCII operands whose
         // combined length and rope depth are already known.
         fn fs_rope_pair_ascii_depth(left: anyref, right: anyref, total: i32, depth: i32) -> String {

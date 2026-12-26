@@ -8,9 +8,9 @@
 use crate::constant_strings::Delimiters;
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
-const PARTS: &str = "$fs_string_concat_parts";
+pub(crate) const PARTS: &str = "$fs_string_concat_parts";
 const MEASURED_TEMPLATE: &str = "$fs_template_concat_measured";
-const FIELDS: &str = "$fs_string_concat_fields";
+pub(crate) const FIELDS: &str = "$fs_string_concat_fields";
 const CHECKED: &str = "$fs_concat_checked_operand";
 
 fn ascii(chars: &Delimiters, w: &W) -> Option<i32> {
@@ -267,7 +267,7 @@ pub(crate) fn specialize(body: &mut Vec<W>) {
     }
 }
 
-fn unnamed_local(raw: &str) -> bool {
+pub(crate) fn unnamed_local(raw: &str) -> bool {
     raw.split("local.").skip(1).any(|op| {
         !op.split_whitespace().nth(1).is_some_and(|n| n.starts_with('$'))
     })
@@ -276,7 +276,7 @@ fn unnamed_local(raw: &str) -> bool {
 // Count the uses of a bounded set of assignment temporaries in one walk.
 // Raw inlined helpers can reference unrelated named locals, but never a
 // numeric local slot or one of the names participating in the rewrite.
-fn seed_uses(code: &[W], names: &[&str], counts: &mut [usize]) -> Option<()> {
+pub(crate) fn seed_uses(code: &[W], names: &[&str], counts: &mut [usize]) -> Option<()> {
     for w in code {
         match w {
             W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) => {
@@ -600,11 +600,6 @@ fn append_join(rhs: &[W], name: &str) -> Option<usize> {
         let inputs = match w {
             W::Call(op) if op == "$fs_string_concat2" && depth == 1 => return Some(i),
             W::Call(op) if op == PARTS && depth == 5 => return Some(i),
-            W::LocalGet(n) if n != name => 0,
-            W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) => 0,
-            W::LocalTee(n) if n != name => 1,
-            W::RefCast(_) | W::StructGet(_, _) | W::F64ConvertI32S | W::I64ReinterpretF64 => 1,
-            W::I32And | W::I64Shl | W::I64LtU | W::F64Add | W::F64Sub | W::F64Mul => 2,
             // A linked unit inlines ToInt32 for indexed reads. A Wasm
             // if consumes its condition, with no block inputs or results.
             W::If { .. } => {
@@ -614,25 +609,38 @@ fn append_join(rhs: &[W], name: &str) -> Option<usize> {
                 depth = depth.checked_sub(1)?;
                 continue;
             }
-            W::ArrayNewFixed(ty, count @ 2..=32) if ty == "$JSArgs" => usize::from(*count),
-            W::Call(op) => match op.as_str() {
-                "$fs_box_number" | "$fs_number_to_int32" | "$fs_add_empty_string"
-                | "$fs_concat_string" | "$fs_template_concat"
-                | "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool" => 1,
-                "$fs_string_concat2" | "$fs_get_numeric_index" | "$get_property_or_array_value"
-                | "$fs_unit_dense_key" | "$fs_unit_dense_key_boxed"
-                | "$fs_unit_dense_number" | "$fs_unit_dense_i32" | "$fs_unit_dense_u32"
-                | "$fs_read_named_property" | "$mod_op" => 2,
-                "$fs_read_named_property_at" | "$fs_unit_read_at" => 3,
-                MEASURED_TEMPLATE => 4,
-                PARTS => 6,
-                _ => return None,
-            },
-            _ => return None,
+            _ => value_inputs(w, name)?,
         };
         depth = depth.checked_sub(inputs)? + 1;
     }
     None
+}
+
+/// The operands of an instruction that pushes one value and cannot touch
+/// the local `name`, for the few that occur in an appended expression.
+pub(crate) fn value_inputs(w: &W, name: &str) -> Option<usize> {
+    Some(match w {
+        W::LocalGet(n) if n != name => 0,
+        W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) => 0,
+        W::LocalTee(n) if n != name => 1,
+        W::RefCast(_) | W::StructGet(_, _) | W::F64ConvertI32S | W::I64ReinterpretF64 => 1,
+        W::I32And | W::I64Shl | W::I64LtU | W::F64Add | W::F64Sub | W::F64Mul => 2,
+        W::ArrayNewFixed(ty, count @ 2..=32) if ty == "$JSArgs" => usize::from(*count),
+        W::Call(op) => match op.as_str() {
+            "$fs_box_number" | "$fs_number_to_int32" | "$fs_add_empty_string"
+            | "$fs_concat_string" | "$fs_template_concat"
+            | "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool" => 1,
+            "$fs_string_concat2" | "$fs_get_numeric_index" | "$get_property_or_array_value"
+            | "$fs_unit_dense_key" | "$fs_unit_dense_key_boxed"
+            | "$fs_unit_dense_number" | "$fs_unit_dense_i32" | "$fs_unit_dense_u32"
+            | "$fs_read_named_property" | "$mod_op" => 2,
+            "$fs_read_named_property_at" | "$fs_unit_read_at" => 3,
+            MEASURED_TEMPLATE => 4,
+            PARTS => 6,
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 fn collect_appends(
