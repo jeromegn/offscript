@@ -41,7 +41,7 @@ fn contains_code_reference(ty: &T) -> bool {
 /// units compiled against it look up (`lower`), computed once.
 pub(crate) struct RuntimeEntries {
     indices: HashMap<Name, i32>,
-    object_codes: [i32; OBJECT_METHODS.len()],
+    object_codes: ObjectCodes,
 }
 
 // The frontend only specializes calls to these built-ins. Keep this set
@@ -56,6 +56,28 @@ const OBJECT_METHODS: [(&str, &str); 7] = [
     ("$Object_propertyIsEnumerable", "propertyIsEnumerable"),
 ];
 
+/// The runtime's codes of `OBJECT_METHODS`, -1 where it has none. A copy lets
+/// the Store thread filter live feedback without the runtime's metadata.
+#[derive(Clone, Copy)]
+pub(crate) struct ObjectCodes([i32; OBJECT_METHODS.len()]);
+
+impl ObjectCodes {
+    fn method(&self, code: i32) -> Option<&'static str> {
+        self.0.iter().position(|&entry| entry == code && code >= 0)
+            .map(|index| OBJECT_METHODS[index].1)
+    }
+
+    /// Drop calls to built-ins that the frontend does not specialize: they
+    /// cannot affect a module's unit. Filters in place, without allocating.
+    pub(crate) fn retain_module_sites(&self, calls: &mut crate::call_feedback::Snapshot) {
+        calls.retain(|_, sites| {
+            sites.retain(|site| crate::call_feedback::native_code(site.target)
+                .is_none_or(|code| !site.construct && self.method(code).is_some()));
+            !sites.is_empty()
+        });
+    }
+}
+
 impl RuntimeEntries {
     pub(crate) fn get(&self, name: &str) -> Option<i32> {
         self.indices.get(tarnik_ast::NameText::new(name)).copied()
@@ -66,24 +88,17 @@ impl RuntimeEntries {
         for (index, name) in entries.enumerate() {
             indices.insert(Name::from(name.as_ref()), i32::try_from(index)?);
         }
-        let object_codes = OBJECT_METHODS.map(|(name, _)| {
+        let object_codes = ObjectCodes(OBJECT_METHODS.map(|(name, _)| {
             indices.get(tarnik_ast::NameText::new(name)).copied().unwrap_or(-1)
-        });
+        }));
         Ok(Self { indices, object_codes })
     }
 
     pub(crate) fn object_method(&self, code: i32) -> Option<&'static str> {
-        self.object_codes.iter().position(|&entry| entry == code && code >= 0)
-            .map(|index| OBJECT_METHODS[index].1)
+        self.object_codes.method(code)
     }
 
-    pub(crate) fn retain_module_sites(&self, calls: &mut crate::call_feedback::Snapshot) {
-        calls.retain(|_, sites| {
-            sites.retain(|site| crate::call_feedback::native_code(site.target)
-                .is_none_or(|code| !site.construct && self.object_method(code).is_some()));
-            !sites.is_empty()
-        });
-    }
+    pub(crate) fn object_codes(&self) -> ObjectCodes { self.object_codes }
 }
 
 /// Functions with the JS code signature, by `$name`: the module's own and
@@ -454,7 +469,7 @@ mod tests {
             (7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN),
                      Site { construct: true, ..site(0x8000_0001) }]),
         ]);
-        entries.retain_module_sites(&mut calls);
+        entries.object_codes().retain_module_sites(&mut calls);
         assert_eq!(calls, Snapshot::from([(7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN)])]));
     }
 

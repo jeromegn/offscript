@@ -170,8 +170,13 @@ pub(crate) struct Observed {
 impl Observed {
     /// On the Store thread. A function that never ran shares a placeholder
     /// without a site table: once opened by a duplicate, the word there is the
-    /// address of a body instead.
-    pub(crate) fn read(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32]) -> Self {
+    /// address of a body instead. `builtins` drops the calls that the worker
+    /// dropped before it named and compiled the unit; without it they remain,
+    /// and can only refuse the unit.
+    pub(crate) fn read(
+        data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32],
+        builtins: Option<&crate::function_tables::ObjectCodes>,
+    ) -> Self {
         let word = |at: usize| data.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap()));
         let ran: Vec<u32> = ids.iter().copied().filter(|&id| {
             word(directory + (base + id) as usize * 4).filter(|&record| record != 0)
@@ -179,8 +184,10 @@ impl Observed {
                 .is_some_and(|flags| flags & crate::tier0::deferred::FLAG == 0)
         }).collect();
         let mut saturated = Vec::new();
+        let mut calls = crate::call_feedback::snapshot_with_saturated(data, directory, base, program, &ran, &mut saturated);
+        if let Some(builtins) = builtins { builtins.retain_module_sites(&mut calls); }
         Self {
-            calls: crate::call_feedback::snapshot_with_saturated(data, directory, base, program, &ran, &mut saturated),
+            calls,
             saturated,
             params: crate::param_feedback::snapshot(data, directory, base, &ran),
         }

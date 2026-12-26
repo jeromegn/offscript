@@ -198,6 +198,15 @@ impl Window {
                 || queue.node_turns.wrapping_sub(pending.opened_turn) >= 768
                 || queue.node_idle_turns >= 128;
         }
+        // A first member dispatched alone can prevent reuse of an entire
+        // stored unit. Give the outstanding plan lookup a few more crossings
+        // to publish its result. Never wait on disk or hold a full queue.
+        if queue.node_demand && pending.origin == Origin::Demand && age < 16
+            && queue.node_turns.wrapping_sub(pending.opened_turn) < 8
+            && queue.groups.get(&pending.base).is_some_and(|slot| slot.get().is_none())
+        {
+            return false;
+        }
         // A module that keeps opening units is fragmenting: let each later one
         // gather more functions. Requests also bound the wait while other
         // modules keep resetting the idle count.
@@ -353,6 +362,9 @@ struct WholeUnit {
     /// The functions that the request did not include.
     others: Vec<u32>,
     profile: Arc<Profile>,
+    /// Built-ins whose calls the profile keeps. The Store must ignore the
+    /// others in live feedback too, but must not load metadata to know them.
+    builtins: Option<crate::function_tables::ObjectCodes>,
 }
 
 /// Native code prepared on a worker, ready to install on the Store thread.
@@ -476,11 +488,14 @@ impl TierUpRequest {
             ))
         } else { None };
         let others = group.ids.iter().copied().filter(|id| self.ids.binary_search(id).is_err()).collect();
+        // Only a whole unit needs this, so other cache hits load no metadata.
+        let builtins = crate::units::runtime_metadata(self.variant, self.options).ok()
+            .and_then(|runtime| Some(runtime.code_entries().ok()?.object_codes()));
         Some(CompiledTierUp {
             #[cfg(feature = "adaptive-codegen")]
             publish,
             ticket: self.ticket, unit, module, cached: true,
-            whole: Some(Box::new(WholeUnit { group, others, profile })) })
+            whole: Some(Box::new(WholeUnit { group, others, profile, builtins })) })
     }
 
     /// This batch's index entry for `param_digest`, the live observations' digest.
@@ -525,7 +540,7 @@ impl TierUpRequest {
                 && let Ok(runtime) = crate::units::runtime_metadata(self.variant, self.options)
                 && let Ok(entries) = runtime.code_entries()
             {
-                entries.retain_module_sites(calls);
+                entries.object_codes().retain_module_sites(calls);
             }
             cache.bind_module_batch(&self.request, &self.plans, self.groups.is_some() && self.batches.len() > 1);
             if let Some(groups) = &self.groups {
@@ -1517,7 +1532,7 @@ fn whole_unit_fits<T: crate::embedding::Host>(
     let hot: std::collections::HashSet<u32> = queue.pending.iter().filter(|p| p.base == base && p.ticket != ticket)
         .flat_map(|p| &p.batches).filter(|batch| whole.group.batches.contains(batch))
         .flat_map(|&batch| program.batch(batch as usize).unwrap().iter()).collect();
-    let seen = Observed::read(data, directory, base, program, &whole.others);
+    let seen = Observed::read(data, directory, base, program, &whole.others, whole.builtins.as_ref());
     if !whole.others.iter().all(|id| whole.profile.accepts(*id, hot.contains(id), &seen)) { return Ok(false); }
     let functions = program.functions();
     for (targets, name) in [(&whole.profile.calls, export_key!("func/fs_lazy_scalar_code")),
@@ -2370,6 +2385,22 @@ mod tests {
         for _ in 0..2 { poll_node_tier_up(&mut store).unwrap(); }
         let queue = store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap();
         assert_eq!(queue.pending.len(), 2);
+        // Model the first request racing an outstanding plan read.
+        let p = &queue.pending[0];
+        let slot = queue.groups.insert(p.base, ModuleGroups::default()).unwrap();
+        let turns = queue.node_turns;
+        let crossings = queue.crossings;
+        queue.crossings = p.opened + 2;
+        queue.node_turns = p.opened_turn.wrapping_add(2);
+        assert!(!Window::get().ready(p, queue));
+        assert!(dispatchable(queue, true)(p));
+        queue.node_turns = p.opened_turn.wrapping_add(8);
+        assert!(Window::get().ready(p, queue));
+        queue.node_turns = turns;
+        queue.crossings = p.opened + 16;
+        assert!(Window::get().ready(p, queue));
+        queue.crossings = crossings;
+        queue.groups.insert(p.base, slot);
         assert!(Window::get().ready(&queue.pending[0], queue));
         assert!(!Window::get().ready(&queue.pending[1], queue));
         let opened = queue.pending[1].opened_turn;
@@ -2394,9 +2425,10 @@ mod tests {
             || !crate::units::tier_up_cache::enabled() || Window::get().functions < 2
             || Window::get().bytes < 128 { return; }
         let directory = cache_directory("node-part-of-group");
+        // `left` calls a built-in that the frontend does not specialize.
         const SOURCES: &[(&str, &str)] = &[("part.mjs", "
             export function seed(n) { return n + 1; }
-            export function left(n) { return n + 2; }
+            export function left(n) { String(n); return n + 2; }
             export function right(n) { return n + 3; }
             globalThis.seed = seed; globalThis.left = left; globalThis.right = right;
         ")];
@@ -2426,15 +2458,17 @@ mod tests {
         };
 
         #[derive(Clone, Copy, PartialEq, Debug)]
-        enum Case { Cold, HotSince, OtherSince, Seen, Taken, Unproven, OtherParameters }
+        enum Case { Cold, HotSince, OtherSince, SeenSame, Seen, Taken, Unproven, OtherParameters }
         use Case::*;
-        for case in [Cold, HotSince, OtherSince, Seen, Taken, Unproven, OtherParameters] {
+        for case in [Cold, HotSince, OtherSince, SeenSame, Seen, Taken, Unproven, OtherParameters] {
             // Some cases store the part's own code, which would win.
             let _ = std::fs::remove_dir_all(&directory);
             let mut store = launch();
             turn(&mut store, "left(1); left(2); right(1); right(2);");
             let mut pair = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
             assert!(pair.whole.is_none() && pair.batches.len() == 2);
+            assert!(!crate::call_feedback::collecting() || pair.request.call_feedback.values().flatten()
+                .any(|site| crate::call_feedback::native_code(site.target).is_some()), "the fixture must record a built-in");
             let compiled = work(&mut store, &mut pair);
             assert!(!compiled.cached && install_tier_up(&mut store, compiled).unwrap());
 
@@ -2457,6 +2491,8 @@ mod tests {
             match case {
                 HotSince | Taken => turn(&mut store, "left(1); left(2);"),
                 OtherSince => turn(&mut store, "left('a'); left('b');"),
+                // Not hot yet, and its one call agrees with the code.
+                SeenSame => turn(&mut store, "left(1);"),
                 // Not hot yet, but its one call already rules the code out.
                 Seen => turn(&mut store, "left('a');"),
                 Unproven => {
