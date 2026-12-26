@@ -12,7 +12,7 @@
 //! must therefore `call` this function, never `return_call` it.
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
-/// Resumptions since the Store started, wrapping (`global/fs_tier0_deopts`).
+/// Region exits (resumptions and restarts) since the Store started, wrapping (`global/fs_tier0_deopts`).
 const COUNT: &str = "$fs_tier0_deopts";
 pub(super) fn install(module: &mut WatModule) {
     module.globals.insert(

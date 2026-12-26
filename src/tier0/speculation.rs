@@ -5,7 +5,8 @@
 //! order. Every step's pc is relative to the record and is a valid
 //! interpreter entry when the accumulator and registers hold their values
 //! from *before* the step. Property reads and operators can run user code, so
-//! a consumer resumes at the failing step and never restarts the body.
+//! ordinary regions resume at the failing step. A region with virtualized
+//! scope slots is effect-free and restarts the ordinary body instead.
 //!
 //! A plan holds no guest address. `Get` leaves its name at `record + pc + 1`
 //! and its mutable site at `record + pc + 5`, both read at run time. A named
@@ -31,8 +32,27 @@ pub(crate) fn extend() -> bool {
     *EXTEND.get_or_init(|| ADAPTIVE && std::env::var("OFFSCRIPT_SPEC_EXTEND").as_deref() == Ok("1"))
 }
 
+/// Keep these trials independent so that a worker and its compiler always
+/// agree on the assumptions recorded in a native unit, including on restart.
+pub(crate) fn fast_captures() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        extend() && std::env::var_os("OFFSCRIPT_SPEC_CAPTURES").is_some_and(|v| v == "1")
+    })
+}
+
+pub(crate) fn scoped_regions() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        extend() && std::env::var_os("OFFSCRIPT_SPEC_SCOPES").is_some_and(|v| v == "1")
+    })
+}
+
 /// Each environment between a closure and a binding costs one load.
 const MAX_HOPS: u16 = 8;
+
+/// Registers of an extended plan's function, with its Scope's bindings.
+const MAX_WINDOW: usize = 48;
 
 /// Everything else means a Scope, `arguments`, a constructor, suspension, a
 /// lexical receiver, a deferred or forwarded header, or a module root.
@@ -59,6 +79,11 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// Whether a miss starts the ordinary body instead of resuming.
+    pub fn restarts(&self) -> bool {
+        matches!(self.steps.first(), Some((_, Step::OwnScope)))
+    }
+
     /// The lazy ids of all inlined functions.
     pub fn targets(&self, out: &mut std::collections::BTreeSet<u32>) {
         let inline = self.inline.iter().map(|callee| &**callee);
@@ -198,6 +223,13 @@ pub(crate) enum Step {
     Exit {
         this: bool,
     },
+    /// First in the plan of a function with its own Scope, whose bindings are
+    /// registers here (`extended::scoped`). The interpreter could not go on
+    /// without the Scope, so a miss starts the ordinary body from its top.
+    OwnScope,
+    /// Miss if the accumulator is null or undefined, where destructuring
+    /// throws. The accumulator stays.
+    RequireObject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -247,7 +279,10 @@ impl Step {
         self.guarded()
             || matches!(
                 self,
-                Self::Captured { .. } | Self::ReadFrame(_) | Self::WriteFrame(_)
+                Self::Captured { .. }
+                    | Self::ReadFrame(_)
+                    | Self::WriteFrame(_)
+                    | Self::RequireObject
             )
     }
 
@@ -303,14 +338,14 @@ enum Kind {
 }
 
 #[derive(Clone, Copy)]
-struct Kinds {
-    registers: [Kind; MAX_REGISTERS as usize],
+struct Kinds<const N: usize = { MAX_REGISTERS as usize }> {
+    registers: [Kind; N],
     acc: Kind,
 }
 
-impl Kinds {
+impl<const N: usize> Kinds<N> {
     const UNKNOWN: Self = Self {
-        registers: [Kind::Any; MAX_REGISTERS as usize],
+        registers: [Kind::Any; N],
         acc: Kind::Any,
     };
 
@@ -334,6 +369,7 @@ impl Kinds {
             }
             Step::Element(object) if self.registers[object as usize] == Kind::Text => return false,
             Step::LooseNullish { .. } if self.acc != Kind::Nullish => return false,
+            Step::RequireObject if self.acc == Kind::Nullish => return false,
             Step::Load(i) | Step::ReadFrame(i) => self.acc = self.registers[i as usize],
             Step::Store(i) | Step::WriteFrame(i) => self.registers[i as usize] = self.acc,
             Step::Clear(i) => self.registers[i as usize] = Kind::Any,
@@ -342,7 +378,7 @@ impl Kinds {
             }
             Step::Undefined | Step::Null => self.acc = Kind::Nullish,
             Step::Text => self.acc = Kind::Text,
-            Step::Branch(..) | Step::Return => {}
+            Step::Branch(..) | Step::Return | Step::OwnScope | Step::RequireObject => {}
             _ => self.acc = Kind::Any,
         }
         true

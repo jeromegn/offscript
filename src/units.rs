@@ -6200,7 +6200,9 @@ pub(crate) fn optimization_tag() -> &'static str {
         let flags = u8::from(crate::guard_stats::enabled())
             | (u8::from(crate::call_feedback::natives()) << 1)
             | (u8::from(crate::tier0::read_feedback::enabled()) << 2)
-            | (u8::from(crate::tier0::speculation::extend()) << 3);
+            | (u8::from(crate::tier0::speculation::extend()) << 3)
+            | (u8::from(crate::tier0::speculation::fast_captures()) << 4)
+            | (u8::from(crate::tier0::speculation::scoped_regions()) << 5);
         let mut tag = if flags == 0 { String::new() } else { format!("-f{flags:x}") };
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
         if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }

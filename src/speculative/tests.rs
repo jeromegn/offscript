@@ -73,8 +73,8 @@ fn block_locals_leave_only_in_the_tdz() {
     assert_eq!(code.matches("br $spec_resume").count(), 1, "{code}");
 }
 
-/// Installed code, through the module tier-up queue. An exit is counted only
-/// by `fs_tier0_deopt`, which nothing but a region calls. No exits on the
+/// Installed code, through the module tier-up queue. Only region exits
+/// increment `fs_tier0_deopts`. No exits on the
 /// expected inputs and one on a miss thus prove that each body has a region
 /// and that it ran to its end before.
 #[cfg(feature = "adaptive-codegen")]
@@ -385,6 +385,58 @@ fn promoted_callees_stay_in_their_callers_regions() {
 }
 
 #[cfg(feature = "adaptive-codegen")]
+#[test]
+fn promoted_scopes_restart_with_the_original_arguments() {
+    if !speculation::scoped_regions()
+        || !crate::dynamic::tiered_modules()
+        || !crate::call_feedback::enabled()
+        || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0")
+    {
+        return;
+    }
+    // Unlike the script regression, a module always has unmapped arguments.
+    let expected = include_str!("../../tests/js/spec-local-scopes.stdout")
+        .replace("aliased: \"7/", "aliased: \"-10/");
+    promoted_regions(
+        concat!(
+            "function prepareRegions(cases) { globalThis.cases = cases; }\n",
+            include_str!("../../tests/js/spec-local-scopes.js")
+        ),
+        &[
+            "cases.area({x: '6', y: 4}) !== 24",
+            "cases.captured({x: '6'}, 3) !== 22",
+            "typeof cases.captured({x: -6}, 3) !== 'function'",
+            "cases.outside({x: '6', y: 4}) !== 22",
+            "cases.strict({x: '6', y: 4}) !== 2",
+        ],
+        &expected,
+    );
+}
+
+#[cfg(feature = "adaptive-codegen")]
+#[test]
+fn promoted_closures_always_read_live_bindings() {
+    if !speculation::fast_captures()
+        || !crate::dynamic::tiered_modules()
+        || !crate::call_feedback::enabled()
+        || std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0")
+    {
+        return;
+    }
+    promoted_regions(
+        concat!(
+            "function prepareRegions(cases) { globalThis.cases = cases; }\n",
+            include_str!("../../tests/js/spec-fast-closures.js")
+        ),
+        &[
+            "cases.line({price: '12', discount: 0.5, fee: 14}) !== 16",
+            "cases.weighted({price: 12, discount: 0.5, fee: '14'}) !== 85",
+        ],
+        include_str!("../../tests/js/spec-fast-closures.stdout"),
+    );
+}
+
+#[cfg(feature = "adaptive-codegen")]
 fn promoted_regions(source: &'static str, misses: &[&str], stdout: &str) {
     use crate::embedding::{self, ModuleAnswer, ModuleEntry};
     use crate::units::{Variant, testing};
@@ -445,6 +497,10 @@ fn promoted_regions(source: &'static str, misses: &[&str], stdout: &str) {
     // The callees of these regions were compiled in the same batch, after
     // the regions had looked for their code.
     turn(&mut store, "cases.hits(); cases.hits();");
+    assert_eq!(exits.get(&mut store).i32(), Some(0));
+    // A collection can discard cached binding positions between turns.
+    store.gc(None).unwrap();
+    turn(&mut store, "cases.hits();");
     assert_eq!(exits.get(&mut store).i32(), Some(0));
     for miss in misses {
         let before = exits.get(&mut store).i32().unwrap();

@@ -9,13 +9,21 @@
 //! A call site's cell names the callee. That is only a prediction: the emitted
 //! guard compares the live function's own source id or installed code. The
 //! callee therefore need not be compiled, only materialized as bytecode.
+//!
+//! `scoped` extends this to functions with their own Scope, whose regions
+//! start the ordinary body on a miss instead of resuming.
 use super::branches::branch;
 use super::{
-    Bit, HEADER, Kind, Kinds, MAX_PARAMETERS, MAX_REGISTERS, Op, Plan, RESUMABLE, Step, Unary,
-    guards, instruction, instructions, unsuitable_site, word,
+    Bit, HEADER, Kind, MAX_PARAMETERS, MAX_REGISTERS, Op, Plan, RESUMABLE, Step, Unary, guards,
+    instruction, instructions, unsuitable_site, word,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+mod scoped;
+
+// Only the extended decoder needs space for virtual bindings.
+type Kinds = super::Kinds<{ super::MAX_WINDOW }>;
 
 /// Steps of a whole region, and of one callee with its own callees.
 const MAX_STEPS: usize = 96;
@@ -209,6 +217,8 @@ pub(crate) struct Context<'a> {
     calls: &'a crate::call_feedback::Snapshot,
     /// Functions of this program that the call snapshot has validated.
     known: BTreeSet<u32>,
+    /// Whether functions with their own Scope qualify.
+    scoped: bool,
 }
 
 impl<'a> Context<'a> {
@@ -230,6 +240,7 @@ impl<'a> Context<'a> {
             base,
             calls,
             known,
+            scoped: super::scoped_regions(),
         }
     }
 
@@ -237,8 +248,17 @@ impl<'a> Context<'a> {
     pub fn plan(&self, id: u32) -> Result<Plan, Reason> {
         let plan = self.function(id, None, Kinds::UNKNOWN, MAX_STEPS, &mut Vec::new())?;
         let inlined = plan.extension.as_ref().is_some_and(|e| !e.is_empty());
-        if guards(&plan.steps) < 2 && !inlined {
+        // A region without the function's Scope also saves allocating it,
+        // which the ordinary body must do if a cold arm creates a closure.
+        let cold = |(_, op): &(u32, Step)| matches!(op, Step::Exit { .. });
+        let guards = guards(&plan.steps);
+        let unscoped = plan.restarts() && (guards >= 1 || plan.steps.iter().any(cold));
+        if guards < 2 && !inlined && !unscoped {
             return no("unprofitable");
+        }
+        // A miss that restarts builds no registers: its exit is one branch.
+        if plan.restarts() {
+            return Ok(plan);
         }
         let exits = plan
             .steps
@@ -283,11 +303,32 @@ impl<'a> Context<'a> {
         if receiver.is_none() && (threshold == 0 || threshold == u32::MAX) {
             return no("threshold");
         }
-        if flags & !RESUMABLE != 0 || field(28)? != 0 {
+        let own_scope = flags & !RESUMABLE != 0 || field(28)? != 0;
+        if own_scope && !(self.scoped && scoped::supported(flags)) {
             return no("flags");
         }
-        if !(1..=MAX_REGISTERS).contains(&registers) || parameters > MAX_PARAMETERS.min(registers) {
+        if !(1..=MAX_REGISTERS).contains(&registers)
+            || !own_scope && parameters > MAX_PARAMETERS.min(registers)
+        {
             return no("registers");
+        }
+        let mut path = Path {
+            kinds,
+            arm: false,
+            fresh: false,
+            reads: Vec::new(),
+        };
+        let (mut window, mut formals) = (registers as u16, parameters as u16);
+        let (mut scope, mut steps) = (None, Vec::new());
+        if own_scope {
+            let entry = scoped::enter(self.data, record, registers, parameters, flags)?;
+            (window, formals) = (entry.registers, entry.parameters);
+            (scope, steps) = (Some(entry.scope), entry.prologue);
+            // Extra arguments have no register, whatever their kinds.
+            path.kinds.registers[usize::from(formals)..].fill(Kind::Any);
+            if !steps.iter().all(|(_, step)| path.kinds.accept(step)) {
+                return no("operand");
+            }
         }
         let code = instructions(self.data, record).ok_or(Reason::Text("no-record"))?;
         stack.push(id);
@@ -303,9 +344,12 @@ impl<'a> Context<'a> {
                 Some(true) if flags & ARROW == 0 => Receiver::Passed,
                 Some(_) => Receiver::Unavailable,
             },
-            steps: Vec::new(),
+            scope,
+            budget: budget
+                .checked_sub(steps.len())
+                .ok_or(Reason::Text("steps"))?,
+            steps,
             callees: Vec::new(),
-            budget,
             forks: if receiver.is_none() {
                 MAX_FORKS
             } else {
@@ -314,15 +358,7 @@ impl<'a> Context<'a> {
             returns: false,
             stack,
         };
-        let result = decoder.path(
-            0,
-            Path {
-                kinds,
-                arm: false,
-                fresh: false,
-                reads: Vec::new(),
-            },
-        );
+        let result = decoder.path(0, path);
         let (steps, callees, returns) = (decoder.steps, decoder.callees, decoder.returns);
         stack.pop();
         result?;
@@ -330,8 +366,8 @@ impl<'a> Context<'a> {
             return no("no-return");
         }
         Ok(Plan {
-            registers: registers as u16,
-            parameters: parameters as u16,
+            registers: window,
+            parameters: formals,
             inline: None,
             steps,
             extension: Some(callees),
@@ -375,6 +411,8 @@ struct Decoder<'a, 'b> {
     id: u32,
     registers: u32,
     receiver: Receiver,
+    /// The function's own, if it has one.
+    scope: Option<scoped::OwnScope>,
     steps: Vec<(u32, Step)>,
     callees: Vec<(u32, Plan)>,
     budget: usize,
@@ -439,7 +477,8 @@ impl Decoder<'_, '_> {
             let (mut step, length) = match self.step(at, &path) {
                 Ok(decoded) => decoded,
                 Err(reason) => {
-                    if path.arm && self.unseen(at) {
+                    let creates = self.scope.is_some() && scoped::creates(byte);
+                    if path.arm && (creates || self.unseen(at)) {
                         if self.exit(at) {
                             return Ok(());
                         }
@@ -481,6 +520,14 @@ impl Decoder<'_, '_> {
 
     fn step(&mut self, at: usize, path: &Path) -> Result<(Step, usize), Reason> {
         let byte = self.code[at];
+        if let Some(scope) = &self.scope
+            && let Some(decoded) = scope.instruction(self.code, at)?
+        {
+            return Ok(decoded);
+        }
+        if self.context.scoped && self.is(at, Op::RequireObject) {
+            return Ok((Step::RequireObject, 1));
+        }
         if self.is(at, Op::Get) {
             return Ok((self.get(at)?, CELL + crate::lookups::SITE_BYTES));
         }
@@ -655,23 +702,28 @@ impl Decoder<'_, '_> {
                 Op::FeedbackConstruct,
             ]) && zero(8)
             || any(&[Op::ReadCached, Op::LeafBinding]) && zero(5)
+            || self.scope.is_some() && any(&[Op::WriteCached]) && zero(5)
             || any(&[Op::Get]) && zero(CELL + 24) && zero(CELL + 20)
     }
 
     /// Ends the path at `at` with an exit, if the interpreter can continue
-    /// from there. A callee's exit only makes the outermost call again.
+    /// from there. A callee's exit only makes the outermost call again, and
+    /// that of a function with its own Scope starts its ordinary body.
     fn exit(&mut self, at: usize) -> bool {
-        let this = match (self.receiver, self.reach(at)) {
-            (Receiver::Own, None) => return false,
-            (Receiver::Own, Some(reach)) => reach.this,
-            _ => false,
+        let this = if self.receiver != Receiver::Own || self.scope.is_some() {
+            false
+        } else if let Some(reach) = self.reach(at) {
+            reach.this
+        } else {
+            return false;
         };
         self.steps.push(((HEADER + at) as u32, Step::Exit { this }));
         true
     }
 
     /// Every instruction that can run after resuming at `at`, or None if one
-    /// of them needs more than a resumed activation has.
+    /// of them needs more than a resumed activation has. With its own Scope
+    /// the function never resumes, and this only finds arms that throw.
     fn reach(&self, at: usize) -> Option<Reach> {
         let mut reach = Reach {
             returns: false,
@@ -685,7 +737,10 @@ impl Decoder<'_, '_> {
                     return None;
                 }
                 let byte = *self.code.get(at)?;
-                let length = usize::from(LENGTHS[usize::from(byte)]);
+                let mut length = usize::from(LENGTHS[usize::from(byte)]);
+                if length == 0 && self.scope.is_some() {
+                    length = scoped::length(byte);
+                }
                 if length == 0 || at + length > self.code.len() {
                     return None;
                 }
@@ -705,11 +760,10 @@ impl Decoder<'_, '_> {
                 }
                 // The function's own Scope, which these bodies do not have.
                 let own = |op| self.is(at, op) && self.code[at + 5..at + 7] == [0xff; 2];
-                if own(Op::ReadSlot) || own(Op::WriteSlot) {
-                    return None;
-                }
-                // Without its tag the instruction names a function.
-                if self.is(at, Op::ApplyStringLiteral) && word(self.code, at + 5)? >> 31 == 0 {
+                // Without its tag the second instruction names a function.
+                let naming =
+                    self.is(at, Op::ApplyStringLiteral) && word(self.code, at + 5)? >> 31 == 0;
+                if self.scope.is_none() && (own(Op::ReadSlot) || own(Op::WriteSlot) || naming) {
                     return None;
                 }
                 reach.this |= self.is(at, Op::This);
@@ -727,6 +781,8 @@ pub(crate) struct Census {
     plans: usize,
     callees: usize,
     uninstalled: usize,
+    /// Functions whose own Scope a region or an inlined call leaves out.
+    unscoped: usize,
     exits: usize,
     reasons: BTreeMap<String, usize>,
 }
@@ -738,6 +794,7 @@ impl Census {
             plans: 0,
             callees: 0,
             uninstalled: 0,
+            unscoped: 0,
             exits: 0,
             reasons: BTreeMap::new(),
         }
@@ -751,6 +808,7 @@ impl Census {
     }
 
     fn count(&mut self, plan: &Plan, base: u32, installed: &BTreeSet<u32>) {
+        self.unscoped += usize::from(plan.restarts());
         let exits = plan.steps.iter();
         self.exits += exits
             .filter(|(_, op)| matches!(op, Step::Exit { .. }))
@@ -775,10 +833,11 @@ impl Census {
         let mut reasons: Vec<_> = self.reasons.iter().collect();
         reasons.sort_by_key(|&(_, count)| std::cmp::Reverse(*count));
         let mut line = format!(
-            "offscript-spec-extend: base {base} plans {} callees {} uninstalled {} exits {} rejected {}",
+            "offscript-spec-extend: base {base} plans {} callees {} uninstalled {} unscoped {} exits {} rejected {}",
             self.plans,
             self.callees,
             self.uninstalled,
+            self.unscoped,
             self.exits,
             self.reasons.values().sum::<usize>()
         );

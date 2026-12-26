@@ -1490,7 +1490,7 @@ fn install_eval_declarations(module: &mut WatModule) -> Result<()> {
 
 /// A declarative binding that `delete` may remove: one sloppy eval code
 /// created in a function's variable environment.
-const VARIABLE_DELETABLE: i32 = 0b1000_0000;
+pub(crate) const VARIABLE_DELETABLE: i32 = 0b1000_0000;
 
 /// Only split runtimes can publish names after a map has been populated.
 /// Keep the ordinary integer filter until the first local insert. A tagged

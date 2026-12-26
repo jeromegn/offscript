@@ -1,0 +1,19 @@
+uninitialized: 1
+hits: "16,85,36,78,3588,130"
+callee replaced: "-8/16" [capped]
+callees exchanged: "-125.5/16"
+replaced by an operand: 20 [price new]
+not a function: throws TypeError
+callee restored: 16
+assigned: "263/64"
+string: 162
+undefined: NaN
+null: 3
+bigint: throws TypeError
+converted: 85 [rate rate rate]
+number again: 85
+one environment: 4797
+environments in any order: "1300/39/1300"
+late binding: 156
+many environments: 1230000
+after them: "16,85,36,78,4797,156"

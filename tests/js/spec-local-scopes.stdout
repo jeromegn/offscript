@@ -1,0 +1,28 @@
+hits: "24,60,20,22,7,22,60,16,124,48,2,8"
+getters run once: 24 [x y]
+operands convert once: 24 [x y]
+strings: "184/128"
+bigints: 24n
+null pattern: throws TypeError
+undefined pattern: throws TypeError
+null parameter pattern: throws TypeError
+primitive pattern: NaN
+default used: "18/18/4"
+missing argument: NaN
+captured: "-14/4,-9/5,-14/4"
+captured converts: "-14/4,-9/5" [x]
+assigned parameter: "1831/22"
+separate closures: "3/11"
+outside changes: 34
+outside changes in a getter: 64 [x]
+uninitialized: throws ReferenceError
+aliased: "7/16/NaN"
+receiver: "25/26" [bias]
+no receiver: throws TypeError
+inlined converts: 48 [x x]
+inlined null: throws TypeError
+throws: throws RangeError
+cold cache: "8/8"
+exhausted: throws RangeError
+retired: "24"
+finally: "24,60,20,22,7,22,60,16,124,48,2,8"

@@ -12,6 +12,8 @@ mod numbers;
 mod predicates;
 mod properties;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::tier0::speculation::{self, Plan, Step, Test, candidate, extended, guards};
@@ -132,6 +134,7 @@ impl Batch<'_> {
         let stats = std::env::var_os("OFFSCRIPT_SPEC_STATS").is_some();
         let mut named = false;
         let mut extended = false;
+        let mut positions = BTreeSet::new();
         // The runtime's one canonical address of the name `length`. A site
         // with another spelling of it misses.
         let length = self
@@ -174,7 +177,12 @@ impl Batch<'_> {
             }
             let misses = format!("$spec_misses_{identity}");
             emit(f, identity, plan, &misses, length);
-            named |= captures::named(plan);
+            let has_named = captures::named(plan);
+            if has_named && plan.extension.is_some() && speculation::fast_captures() {
+                // Only the prepended region can reference proof cells.
+                captures::sites(&f.body.borrow()[..1], &mut positions);
+            }
+            named |= has_named;
             extended |= plan.extension.is_some();
             module.globals.insert(
                 misses.clone().into(),
@@ -216,10 +224,14 @@ impl Batch<'_> {
             );
         }
         if extended {
+            if speculation::scoped_regions() {
+                crate::guard_stats::install(module, &["scoped", "scoped_miss"]);
+            }
             inline::install(module);
         }
         if named {
             captures::install(module);
+            captures::declare(module, positions);
         }
     }
 }
@@ -247,6 +259,8 @@ struct State {
     /// type and one meaning, whichever arm sets it.
     next: u16,
     length: Option<i32>,
+    /// The region's function, in the names of globals of its own.
+    unit: u32,
 }
 
 impl State {
@@ -334,8 +348,11 @@ impl Value {
 fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str, length: Option<i32>) {
     f.add_local_exact("$spec_record", T::I32);
     f.add_local_exact("$spec_penalty", T::I32);
-    f.add_local_exact("$spec_pc", T::I32);
-    f.add_local_exact("$spec_regs", T::ref_null("$JSArgs"));
+    let restarts = plan.restarts();
+    if !restarts {
+        f.add_local_exact("$spec_pc", T::I32);
+        f.add_local_exact("$spec_regs", T::ref_null("$JSArgs"));
+    }
     f.add_local_exact("$spec_acc", T::Anyref);
     let mut regs = vec![Value::Undefined; plan.registers as usize];
     for i in 0..plan.parameters {
@@ -351,18 +368,22 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str, length: O
     let mut state = State {
         next: plan.steps.len() as u16,
         length,
+        unit: identity,
         ..State::default()
     };
     fast.extend(path(f, &mut state, plan, misses, 0, regs, Value::Undefined));
-    // The subset excludes arguments, rest parameters, suspension and eval.
-    // Formal values, including any assignments, are in the register window.
+    // The fast path cannot observe the arguments object. Formal values,
+    // including any assignments, are in the register window.
     // Eight consecutive misses retire a region. One hit repays only 1/8
     // of a miss, so a consistently failing arm interleaved with hits also
     // retires. The next activation enters the ordinary native body from
-    // the top. Never retry the current activation there.
+    // the top. Only a region with virtualized slots restarts this activation.
     use crate::guard_stats;
     let extended = plan.extension.is_some();
     if guard_stats::enabled() {
+        if restarts {
+            fast.splice(0..0, guard_stats::count("scoped"));
+        }
         fast.splice(
             0..0,
             guard_stats::count(if extended { "extended" } else { "region" }),
@@ -374,9 +395,21 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str, length: O
         W::i32_const(64),
         W::I32GeU,
         W::br_if("$spec_generic"),
-        W::block("$spec_resume", Default::default(), fast),
+        // Without a state to resume from, every miss leaves the whole path.
+        W::block(
+            if restarts {
+                "$spec_deopt"
+            } else {
+                "$spec_resume"
+            },
+            Default::default(),
+            fast,
+        ),
     ];
     if guard_stats::enabled() {
+        if restarts {
+            region.extend(guard_stats::count("scoped_miss"));
+        }
         region.extend(guard_stats::count(if extended {
             "extended_miss"
         } else {
@@ -388,6 +421,23 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str, length: O
         W::i32_const(8),
         W::I32Add,
         W::global_set(misses),
+    ]);
+    if restarts {
+        // Nothing the region did is observable, and it changed neither the
+        // parameters nor the scope: the ordinary body, which follows the
+        // block, starts as on any activation. Count the exit all the same.
+        region.extend([
+            W::global_get("$fs_tier0_deopts"),
+            W::i32_const(1),
+            W::I32Add,
+            W::global_set("$fs_tier0_deopts"),
+        ]);
+        f.body
+            .borrow_mut()
+            .insert(0, W::block("$spec_generic", Default::default(), region));
+        return;
+    }
+    region.extend([
         W::local_get("$spec_record"),
         W::local_get("$spec_pc"),
         W::local_get("$parentScope"),
@@ -538,6 +588,10 @@ fn path(
             break;
         }
         if matches!(op, Step::Exit { .. }) {
+            if plan.restarts() {
+                fast.push(W::br("$spec_deopt"));
+                break;
+            }
             snapshot_registers(&mut fast, before, &regs, plan, pc);
             break;
         }
@@ -547,8 +601,9 @@ fn path(
         if check.is_empty() {
             continue;
         }
-        if !op.exits() {
-            // A pure step needs no snapshot of the state before it.
+        if !op.exits() || plan.restarts() {
+            // A pure step needs no snapshot of the state before it. Neither
+            // does a restart: `$spec_deopt` is then the whole path's block.
             fast.append(&mut check);
             continue;
         }
@@ -621,8 +676,9 @@ fn operation(
         Step::Captured { hops, slot, named } => {
             let target = format!("$spec_v{n}");
             f.add_local_exact(target.clone(), T::Anyref);
+            let proven = plan.extension.is_some() && speculation::fast_captures();
             check.extend(captures::read(
-                f, state, frame, pc, hops, slot, named, &target,
+                f, state, frame, pc, hops, slot, named, proven, &target,
             ));
             acc = Value::Field(n);
         }
@@ -841,6 +897,15 @@ fn operation(
                 );
             }
         }
+        Step::OwnScope => {}
+        Step::RequireObject => match acc {
+            Value::Undefined | Value::Tag(2) => check.push(W::br("$spec_deopt")),
+            Value::Literal(_) | Value::Double(_) | Value::Boolean(_) | Value::Tag(_) => {}
+            _ => {
+                acc.boxed(check);
+                check.extend([W::call("$is_null_or_undefined"), W::br_if("$spec_deopt")]);
+            }
+        },
         Step::Branch(..) | Step::Return | Step::Exit { .. } => unreachable!(),
     }
     acc
