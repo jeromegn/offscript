@@ -901,7 +901,7 @@ impl Runtime {
         Ok(self.lookups.arities.get_or_init(|| crate::numeric_locals::RuntimeArities::new(&baseline.module)))
     }
 
-    fn code_entries(&self) -> Result<&crate::function_tables::RuntimeEntries> {
+    pub(crate) fn code_entries(&self) -> Result<&crate::function_tables::RuntimeEntries> {
         if let Some(entries) = self.lookups.code_entries.get() {
             return Ok(entries);
         }
@@ -5415,11 +5415,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 let entries = runtime.code_entries()?;
                 for site in sites.iter().filter(|site| !site.construct) {
                     let Some(code) = crate::call_feedback::native_code(site.target) else { continue };
-                    if let Some((_, method)) = [("$Object_create","create"), ("$Object_defineProperty","defineProperty"), ("$Object_defineProperties","defineProperties"),
-                        ("$Object_hasOwn","hasOwn"), ("$Object_getOwnPropertyDescriptor","getOwnPropertyDescriptor"),
-                        ("$Object_hasOwnProperty","hasOwnProperty"), ("$Object_propertyIsEnumerable","propertyIsEnumerable")]
-                        .into_iter().find(|(name,_)| entries.get(name) == Some(code))
-                    {
+                    if let Some(method) = entries.object_method(code) {
                         translator.object_intrinsic_sites.push((prefix + site.offset, method));
                     }
                 }

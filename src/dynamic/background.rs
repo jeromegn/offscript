@@ -473,6 +473,16 @@ impl TierUpRequest {
         #[cfg(feature = "adaptive-codegen")]
         if self.learn { cache.bind_learning(); }
         if module {
+            // Built-ins without frontend lowering cannot affect the unit.
+            // Drop those observations before naming *and* compiling it so a
+            // sibling that reached the threshold earlier can share the work.
+            let calls = &mut self.request.call_feedback;
+            if calls.values().flatten().any(|site| crate::call_feedback::native_code(site.target).is_some())
+                && let Ok(runtime) = crate::units::runtime_metadata(self.variant, self.options)
+                && let Ok(entries) = runtime.code_entries()
+            {
+                entries.retain_module_sites(calls);
+            }
             cache.bind_module_batch(&self.request, &self.plans, self.groups.is_some() && self.batches.len() > 1);
             if let Some(groups) = &self.groups {
                 groups.get_or_init(|| cache.demand_groups(self.request.program.batches()));

@@ -39,11 +39,26 @@ fn contains_code_reference(ty: &T) -> bool {
 
 /// A runtime's code-table entries by `$name`, with their indices: what the
 /// units compiled against it look up (`lower`), computed once.
-pub(crate) struct RuntimeEntries(HashMap<Name, i32>);
+pub(crate) struct RuntimeEntries {
+    indices: HashMap<Name, i32>,
+    object_codes: [i32; OBJECT_METHODS.len()],
+}
+
+// The frontend only specializes calls to these built-ins. Keep this set
+// shared with the worker that keys compiled modules by their call feedback.
+const OBJECT_METHODS: [(&str, &str); 7] = [
+    ("$Object_create", "create"),
+    ("$Object_defineProperty", "defineProperty"),
+    ("$Object_defineProperties", "defineProperties"),
+    ("$Object_hasOwn", "hasOwn"),
+    ("$Object_getOwnPropertyDescriptor", "getOwnPropertyDescriptor"),
+    ("$Object_hasOwnProperty", "hasOwnProperty"),
+    ("$Object_propertyIsEnumerable", "propertyIsEnumerable"),
+];
 
 impl RuntimeEntries {
     pub(crate) fn get(&self, name: &str) -> Option<i32> {
-        self.0.get(tarnik_ast::NameText::new(name)).copied()
+        self.indices.get(tarnik_ast::NameText::new(name)).copied()
     }
 
     pub(crate) fn new<N: AsRef<str>>(entries: impl ExactSizeIterator<Item = N>) -> Result<Self> {
@@ -51,7 +66,23 @@ impl RuntimeEntries {
         for (index, name) in entries.enumerate() {
             indices.insert(Name::from(name.as_ref()), i32::try_from(index)?);
         }
-        Ok(Self(indices))
+        let object_codes = OBJECT_METHODS.map(|(name, _)| {
+            indices.get(tarnik_ast::NameText::new(name)).copied().unwrap_or(-1)
+        });
+        Ok(Self { indices, object_codes })
+    }
+
+    pub(crate) fn object_method(&self, code: i32) -> Option<&'static str> {
+        self.object_codes.iter().position(|&entry| entry == code && code >= 0)
+            .map(|index| OBJECT_METHODS[index].1)
+    }
+
+    pub(crate) fn retain_module_sites(&self, calls: &mut crate::call_feedback::Snapshot) {
+        calls.retain(|_, sites| {
+            sites.retain(|site| crate::call_feedback::native_code(site.target)
+                .is_none_or(|code| !site.construct && self.object_method(code).is_some()));
+            !sites.is_empty()
+        });
     }
 }
 
@@ -177,7 +208,7 @@ fn code_reference_holders(module: &WatModule) -> Vec<tarnik_ast::Name> {
 /// the unit appends.
 pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, usize)>) -> Result<Stats> {
     let base = runtime.map(|(_, base)| base);
-    let runtime = runtime.map(|(RuntimeEntries(entries), _)| entries);
+    let runtime = runtime.map(|(table, _)| &table.indices);
     ensure!(
         module.function_tables.is_empty(),
         "existing function table before code lowering"
@@ -411,6 +442,21 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
 mod tests {
     use super::*;
     use tarnik_ast::Global;
+
+    #[test]
+    fn module_sites_keep_only_used_builtins_and_all_non_builtin_targets() {
+        use crate::call_feedback::{Site, Snapshot, WASM_SOURCE_MIN};
+        let entries = RuntimeEntries::new(["$other", "$Object_hasOwn"].into_iter()).unwrap();
+        assert_eq!(entries.object_method(1), Some("hasOwn"));
+        let site = |target| Site { target, offset: 5, construct: false };
+        let mut calls = Snapshot::from([
+            (5, vec![site(0x8000_0000)]),
+            (7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN),
+                     Site { construct: true, ..site(0x8000_0001) }]),
+        ]);
+        entries.retain_module_sites(&mut calls);
+        assert_eq!(calls, Snapshot::from([(7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN)])]));
+    }
 
     #[test]
     fn refuses_to_change_exposed_code_reference_abis() {
