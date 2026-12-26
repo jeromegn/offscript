@@ -1379,7 +1379,7 @@ mod tests {
         let exact = half.record_name(&[0], true, [0; 32]);
         let load = || {
             half.load_group(&fixture.engine, &exact, &pair.batches, &pair.ids, |facts| {
-                facts.serves(&request(&[0]), &[0])
+                facts.serves(&request(&[0]), &[0], &[])
             })
         };
 

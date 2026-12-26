@@ -5676,7 +5676,11 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     );
     let linking = format!("global.get $fs_unit_linked i32.eqz if {link} i32.const 1 global.set $fs_unit_linked end");
     let mut link_only = WatFunction::new("fs_dynamic_link");
-    link_only.add_instruction(W::Identifier(crate::allocator::flat_body(&linking)));
+    // Linking again binds call targets installed since (`background::late`).
+    let relinking = program.scripts.first().filter(|s| s.module && program.tiered)
+        .and_then(|_| crate::dynamic::rebind_late_calls(&module.unit_initializers))
+        .map(|rebind| format!("global.get $fs_unit_linked if {rebind} else {link} i32.const 1 global.set $fs_unit_linked end"));
+    link_only.add_instruction(W::Identifier(crate::allocator::flat_body(relinking.as_deref().unwrap_or(&linking))));
     module.add_function(link_only);
     let mut entry = WatFunction::new("fs_dynamic_run");
     entry.add_result(T::Anyref);

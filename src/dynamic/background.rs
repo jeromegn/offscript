@@ -7,8 +7,10 @@ pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cach
 #[cfg(feature = "http")]
 mod http;
 mod workers;
+mod late;
 #[cfg(feature = "adaptive-codegen")]
 mod learn;
+pub(crate) use late::rebind_late_calls;
 #[cfg(feature = "http")]
 pub(crate) use workers::{http_install_failed, poll_node_tier_up, promote_http_program};
 #[cfg(feature = "http")]
@@ -63,6 +65,8 @@ struct Pending {
     /// Demand ESM probes only after coalescing. Never probe a rejected batch
     /// again before compiling it against this Store's canonical names.
     cache_rejected: bool,
+    /// Call targets that were not installed at dispatch (`late`).
+    late: Vec<u32>,
 }
 
 // Large individual functions in bundled server modules can cost hundreds
@@ -281,6 +285,8 @@ pub(super) struct Queue {
     /// later run (`tier_up_cache`). A unit naming them carries its own copy,
     /// which linking resolves to the canonical one.
     stable_names: Option<(Arc<Vec<(u32, Vec<u8>)>>, u64)>,
+    /// Installed units whose call targets are still interpreted.
+    late: late::Callers,
 }
 
 impl Queue {
@@ -371,6 +377,7 @@ impl Queue {
                         opened_at,
                         cached: false,
                         cache_rejected: false,
+                        late: Vec::new(),
                     });
                 }
             }
@@ -576,8 +583,11 @@ impl TierUpRequest {
     /// that then compiles the hot part.
     fn load_group(&mut self, engine: &wasmtime::Engine, exact: &str) -> Option<CompiledTierUp> {
         let group = self.whole.take().filter(|_| self.cached)?;
+        // A still-cold target can be local to the cached group, even when
+        // the smaller request would have bound it later.
+        let inside = if late::enabled() { group.ids.as_slice() } else { &[] };
         let (unit, module, cache) = self.cache.as_ref()?.load_group(engine, exact, &group.batches, &group.ids,
-            |profile| profile.serves(&self.request, &self.ids))?;
+            |profile| profile.serves(&self.request, &self.ids, inside))?;
         let profile = cache.profile()?.clone();
         if tier_stats() {
             eprintln!("offscript-tier-up-cached: {}", serde_json::json!({
@@ -823,6 +833,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         unplanned: Vec::new(),
         units: Default::default(),
         stable_names: None,
+        late: Default::default(),
         acknowledge,
         pending: Vec::new(),
         #[cfg(feature = "http")]
@@ -963,6 +974,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             opened_at: tier_stats().then_some(entered),
             cached: true,
             cache_rejected: false,
+            late: Vec::new(),
         });
     } else if total < queue.limit {
         queue.node_idle_turns = 0;
@@ -1020,6 +1032,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
                 opened_at: tier_stats().then_some(entered),
                 cached: false,
                 cache_rejected: false,
+                late: Vec::new(),
             });
         }
     } else {
@@ -1303,7 +1316,7 @@ fn take_requests<T: crate::embedding::Host>(
         if started.is_some() { queue.totals.requests += added as u64; }
     }
     let queue_caches = &queue.caches;
-    for at in ready.into_iter().take(limit) {
+    for &at in ready.iter().take(limit) {
         let whole = whole_group(queue, &queue.pending[at]);
         let pending = &mut queue.pending[at];
         let mut ids = batch_ids(&pending.program, &pending.batches);
@@ -1433,6 +1446,11 @@ fn take_requests<T: crate::embedding::Host>(
             }
             None => None,
         };
+        // Name the callees that are still interpreted too, so that this code
+        // can bind to them once they are installed.
+        pending.late = if module && queue.manual.is_none() && late::enabled() {
+            late::targets(data, directory, pending.base, &pending.program, &ids, &call_feedback)
+        } else { Vec::new() };
         let late_names = late_names(data, later, names.len(), &pending.program, &ids)?;
         requests.push(TierUpRequest {
             plans,
@@ -1481,7 +1499,7 @@ fn take_requests<T: crate::embedding::Host>(
     let peek = runtime.get_cached_typed_func::<i32, i32>(&mut store, export_key!("func/fs_lazy_scalar_code")).ok();
     let construct_peek = requests.iter().any(|r| !r.request.compiled_construct_targets.is_empty())
         .then(|| runtime.get_cached_typed_func::<i32, i32>(&mut store, export_key!("func/fs_lazy_construct_scalar_code")).ok()).flatten();
-    for request in &mut requests {
+    for (request, at) in requests.iter_mut().zip(ready) {
         let diagnostic = tier_stats();
         let installed = diagnostic.then(|| request.request.compiled_call_targets.clone());
         let base = request.request.id_base;
@@ -1506,8 +1524,18 @@ fn take_requests<T: crate::embedding::Host>(
             }
         });
         let query_cpu = query_started.map(|start| thread_cpu_ms() - start);
+        // Neither proof query runs guest JavaScript or changes the queue.
+        // Borrow the pending list in place, once the Store calls have ended.
+        let late_count = if late::enabled() {
+            let queue = store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+            let pending = &queue.pending[at];
+            debug_assert!(pending.ticket == request.ticket);
+            request.request.compiled_call_targets.extend(pending.late.iter().copied());
+            pending.late.len()
+        } else { 0 };
         if let Some(installed) = installed {
             let mut counts = serde_json::Map::new();
+            counts.insert("late_targets".into(), serde_json::json!(late_count));
             for key in ["sites", "arrows", "outside_batch", "already_compiled", "outside_arrow", "outside_uncompiled", "outside_no_scalar", "outside_scalar_ready", "outside_construct_ready"] {
                 counts.insert(key.into(), serde_json::json!(0));
             }
@@ -1624,6 +1652,7 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
         queue.groups.retain(|base,_|!dead.contains(base));
         queue.unplanned.retain(|base|!dead.contains(base));
         queue.units.retain(|base,_|!dead.contains(base));
+        queue.late.retire(dead);
     }
 }
 
@@ -1661,12 +1690,22 @@ fn whole_unit_fits<T: crate::embedding::Host>(
     let seen = Observed::read(data, directory, base, program, &whole.others, whole.builtins.as_ref());
     if !whole.others.iter().all(|id| whole.profile.accepts(*id, hot.contains(id), &seen)) { return Ok(false); }
     let functions = program.functions();
-    for (targets, name) in [(&whole.profile.calls, export_key!("func/fs_lazy_scalar_code")),
-        (&whole.profile.constructs, export_key!("func/fs_lazy_construct_scalar_code"))] {
+    // Only a recorded, ordinary call to another unit can bind later.
+    // A target inside this group has no external entry to bind.
+    let later = if late::enabled() {
+        whole.profile.late_targets().filter(|&target| {
+            whole.group.ids.binary_search(&target).is_err()
+                && program.function(target as usize).is_some_and(|f| f.candidate.kind != jawsm::lazy::LazyKind::Arrow)
+                && late::waiting(data, directory, base, target)
+        }).take(late::TARGETS_PER_UNIT).collect::<std::collections::BTreeSet<_>>()
+    } else { Default::default() };
+    for (targets, name, bind_later) in [(&whole.profile.calls, export_key!("func/fs_lazy_scalar_code"), true),
+        (&whole.profile.constructs, export_key!("func/fs_lazy_construct_scalar_code"), false)] {
         if targets.is_empty() { continue; }
         let Ok(peek) = runtime.get_cached_typed_func::<i32, i32>(&mut *store, name) else { return Ok(false) };
         for &target in targets {
             if target as usize >= functions { return Ok(false); }
+            if bind_later && later.contains(&target) { continue; }
             let Some(index) = base.checked_add(target) else { return Ok(false) };
             if !peek.call(&mut *store, index as i32).is_ok_and(|code| code >= 0) { return Ok(false); }
         }
@@ -1767,7 +1806,9 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         .position(|p| p.ticket == compiled.ticket)
         .unwrap();
     let mut pending = queue.pending.remove(at);
+    let mut whole_profile = None;
     if let Some(whole) = compiled.whole {
+        if late::enabled() && module { whole_profile = Some(whole.profile); }
         // A member that got hot since the request has its code now.
         let batches = whole.group.batches;
         for other in queue.pending.iter_mut().filter(|p| p.base == base && !p.dispatched) {
@@ -1808,6 +1849,21 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             *batch,
             pending.program.batches(),
         );
+    }
+    if late::enabled() && module {
+        // Linking recorded the new unit last. Only follow this exact module.
+        let unit = store.data().offscript().dynamic.as_ref().unwrap().script_instances.last()
+            .map(|(instance, _, _)| *instance)
+            .filter(|instance| wasmtime::Module::same(instance.module(&store), &compiled.module));
+        let mut late = std::mem::take(&mut pending.late);
+        if let Some(profile) = whole_profile {
+            // The larger unit can also call targets never seen by its hot part.
+            let data = memory.data(&store);
+            late.clear();
+            late.extend(profile.calls.iter().copied().filter(|&id| late::waiting(data, directory, base, id))
+                .take(late::TARGETS_PER_UNIT));
+        }
+        late::installed(&mut store, runtime, memory, directory, base, unit, late)?;
     }
     if let Some(started) = started {
         let mid_turn = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? != 0;

@@ -295,6 +295,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
             cached: true,
             cache_rejected: false,
             heat: e.heat,
+            late: Vec::new(),
         });
         queue.manual.as_mut().unwrap().replay.push((
             CompiledTierUp {

@@ -119,6 +119,12 @@ impl Profile {
         Some(profile)
     }
 
+    /// Ordinary calls with an external scalar cell in this cache record.
+    pub(crate) fn late_targets(&self) -> impl Iterator<Item = u32> + '_ {
+        self.sites.iter().flat_map(|(_, sites)| sites).filter_map(|&(_, target, construct)|
+            (!construct && self.calls.binary_search(&target).is_ok()).then_some(target))
+    }
+
     fn sites(&self, id: u32) -> &[(u32, u32, bool)] {
         self.sites.binary_search_by_key(&id, |s| s.0).map_or(&[][..], |at| &self.sites[at].1[..])
     }
@@ -135,15 +141,15 @@ impl Profile {
     }
 
     /// Whether this code serves the functions `hot` of a request as well as
-    /// their own record would. Whether their callees are published was proven
-    /// for the request, so a difference means a direct call lost, or a unit
-    /// that the Store would refuse.
-    pub(crate) fn serves(&self, request: &crate::lazy::LazyRequest, hot: &[u32]) -> bool {
+    /// their own record would. A late target included in the larger unit
+    /// has a local body there, so it needs no external cell.
+    pub(crate) fn serves(&self, request: &crate::lazy::LazyRequest, hot: &[u32], inside: &[u32]) -> bool {
         self.full == request.program.batch_full_tier(request.batch)
             && self.policy == *crate::dynamic::script_compiler_policy()
             && hot.iter().all(|&id| self.exact(id, &request.call_feedback, &request.param_feedback)
                 && self.sites(id).iter().all(|&(_, target, construct)| {
-                    self.calls.binary_search(&target).is_ok() == request.compiled_call_targets.contains(&target)
+                    let external = request.compiled_call_targets.contains(&target) && inside.binary_search(&target).is_err();
+                    self.calls.binary_search(&target).is_ok() == external
                         && (!construct || self.constructs.binary_search(&target).is_ok()
                             == request.compiled_construct_targets.contains(&target))
                 }))
@@ -1053,7 +1059,7 @@ mod tests {
         assert!(Profile::decode(&bytes, &[1, 2]).is_none());
         let mut wrong = whole.clone();
         wrong.full = !whole.full;
-        assert!(!wrong.serves(&request, &[1]));
+        assert!(!wrong.serves(&request, &[1], &[]));
         wrong.sites.swap(0, 1);
         assert!(Profile::decode(&postcard::to_allocvec(&wrong).unwrap(), &[1, 2]).is_none());
 
@@ -1061,7 +1067,7 @@ mod tests {
         let mut seen = Observed { calls: [(2, request.call_feedback.remove(&2).unwrap())].into(),
             saturated: vec![], params: [(2, request.param_feedback.remove(&2).unwrap())].into() };
         request.compiled_call_targets = [9].into();
-        assert!(whole.serves(&request, &[1]));
+        assert!(whole.serves(&request, &[1], &[]));
         assert!(whole.accepts(2, false, &Observed::default()));
         assert!(whole.accepts(2, true, &seen) && whole.accepts(2, false, &seen));
 
@@ -1088,16 +1094,17 @@ mod tests {
 
         // Hot functions need exactly the facts that their own record names.
         request.compiled_call_targets = [3, 9].into();
-        assert!(!whole.serves(&request, &[1]), "a direct call would be lost");
+        assert!(whole.serves(&request, &[1], &[1, 2, 3]), "target 3 has a local body in this group");
+        assert!(!whole.serves(&request, &[1], &[]), "a direct call would be lost");
         request.compiled_call_targets.clear();
-        assert!(!whole.serves(&request, &[1]), "the Store would refuse it");
+        assert!(!whole.serves(&request, &[1], &[]), "the Store would refuse it");
         request.compiled_call_targets.insert(9);
         request.param_feedback.insert(1, kinds(KIND_STRING));
-        assert!(!whole.serves(&request, &[1]));
+        assert!(!whole.serves(&request, &[1], &[]));
         request.param_feedback.insert(1, kinds(KIND_SMALL_INT));
-        assert!(whole.serves(&request, &[1]));
+        assert!(whole.serves(&request, &[1], &[]));
         request.call_feedback.insert(1, vec![site(4, 9)]);
-        assert!(!whole.serves(&request, &[1]));
+        assert!(!whole.serves(&request, &[1], &[]));
         // A Wasm export's slot belongs to one Store.
         request.call_feedback.insert(1, vec![site(4, crate::call_feedback::WASM_SOURCE_MIN)]);
         assert!(Profile::new(&request, &Default::default()).is_none());

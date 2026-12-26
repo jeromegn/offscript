@@ -460,6 +460,7 @@ pub(super) fn enqueue_program<T: crate::embedding::Host>(
                     cache_rejected: false,
                     dispatched: false,
                     origin,
+                    late: Vec::new(),
                 });
                 namespaces += 1;
                 queue.pending.len() - 1
