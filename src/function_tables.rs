@@ -44,9 +44,11 @@ pub(crate) struct RuntimeEntries {
     object_codes: ObjectCodes,
 }
 
-// The frontend only specializes calls to these built-ins. Keep this set
-// shared with the worker that keys compiled modules by their call feedback.
-const OBJECT_METHODS: [(&str, &str); 7] = [
+// Built-ins with guarded call-site intrinsics worth selecting through an
+// alias. Keep this small since the Store copies these codes when checking
+// cached batches. The worker uses the same filter to key and compile them.
+const OBJECT_METHODS: [(&str, &str); 8] = [
+    ("$Array_isArray", "isArray"),
     ("$Object_create", "create"),
     ("$Object_defineProperty", "defineProperty"),
     ("$Object_defineProperties", "defineProperties"),
@@ -461,16 +463,20 @@ mod tests {
     #[test]
     fn module_sites_keep_only_used_builtins_and_all_non_builtin_targets() {
         use crate::call_feedback::{Site, Snapshot, WASM_SOURCE_MIN};
-        let entries = RuntimeEntries::new(["$other", "$Object_hasOwn"].into_iter()).unwrap();
+        let entries = RuntimeEntries::new(["$other", "$Object_hasOwn", "$Array_isArray"].into_iter()).unwrap();
         assert_eq!(entries.object_method(1), Some("hasOwn"));
+        assert_eq!(entries.object_method(2), Some("isArray"));
         let site = |target| Site { target, offset: 5, construct: false };
         let mut calls = Snapshot::from([
-            (5, vec![site(0x8000_0000)]),
+            (5, vec![site(0x8000_0000), site(0x8000_0002)]),
             (7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN),
                      Site { construct: true, ..site(0x8000_0001) }]),
         ]);
         entries.object_codes().retain_module_sites(&mut calls);
-        assert_eq!(calls, Snapshot::from([(7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN)])]));
+        assert_eq!(calls, Snapshot::from([
+            (5, vec![site(0x8000_0002)]),
+            (7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN)]),
+        ]));
     }
 
     #[test]
