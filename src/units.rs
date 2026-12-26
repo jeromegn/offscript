@@ -3180,20 +3180,75 @@ pub(crate) fn function_names(function: &WatFunction, out: &mut FunctionNames) {
 // the same spelling. Keep the full name census for types, but import only
 // actual calls, function references, table elements and function exports.
 pub(crate) fn function_references(list: &[W], out: &mut FunctionNames) {
+    visit_function_references(list, &mut |name, _| {
+        if !name.is_empty() && !out.contains(name) {
+            out.insert(name.to_owned());
+        }
+    });
+}
+
+/// Calls `visit` with each function `list` names and whether `ref.func` names
+/// it (rather than a call). Raw text whose `ref.func` operand cannot be told
+/// is visited with whatever follows it, or an empty name.
+fn visit_function_references(list: &[W], visit: &mut impl FnMut(&str, bool)) {
     for instruction in list {
         match instruction {
-            W::Call(name) | W::ReturnCall(name) | W::RefFunc(name) => { out.insert(name.to_string()); }
-            W::Log => { out.insert("$log".into()); }
+            W::Call(name) | W::ReturnCall(name) => visit(name, false),
+            W::RefFunc(name) => visit(name, true),
+            W::Log => visit("$log", false),
             W::Identifier(raw) => {
-                let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
+                let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')).filter(|word| !word.is_empty());
                 while let Some(word) = words.next() {
-                    if matches!(word, "call" | "return_call" | "ref.func") {
-                        if let Some(name) = words.next() { out.insert(name.to_string()); }
+                    match word {
+                        "call" | "return_call" => {
+                            if let Some(name) = words.next() { visit(name, false); }
+                        }
+                        "ref.func" => visit(words.next().unwrap_or_default(), true),
+                        // Such as a comment right after the instruction.
+                        _ if word.starts_with("ref.func") => visit("", true),
+                        _ => {}
                     }
                 }
             }
-            _ => crate::late_cleanup::for_each_list(instruction, |nested| function_references(nested, out)),
+            _ => crate::late_cleanup::for_each_list(instruction, |nested| visit_function_references(nested, visit)),
         }
+    }
+}
+
+/// The functions a unit uses, from one walk of its code.
+#[derive(Default)]
+struct FunctionUses {
+    /// Each function used, and whether a function body takes its address. Only
+    /// those need `elem declare`: initializers, element segments and exports
+    /// declare the functions they name themselves.
+    names: HashMap<String, bool, foldhash::fast::RandomState>,
+    /// A body has a `ref.func` whose operand is not a plain name.
+    opaque: bool,
+}
+
+impl FunctionUses {
+    fn add(&mut self, name: &str, taken: bool) {
+        match self.names.get_mut(name) {
+            Some(known) => *known |= taken,
+            None => { self.names.insert(name.to_owned(), taken); }
+        }
+    }
+
+    fn body(&mut self, list: &[W]) {
+        visit_function_references(list, &mut |name, taken| {
+            if taken && !self.opaque {
+                let plain = name.len() > 1 && name.starts_with('$')
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-./:<=>?@\\^_`|~".contains(&b));
+                self.opaque = !plain;
+            }
+            if !name.is_empty() {
+                self.add(name, taken);
+            }
+        });
+    }
+
+    fn initializer(&mut self, list: &[W]) {
+        visit_function_references(list, &mut |name, _| self.add(name, false));
     }
 }
 
@@ -3423,16 +3478,16 @@ fn print_unit<'m>(
         referenced.insert("$fs_test_phase".into());
         referenced.insert("$fs_test_exception".into());
     }
-    let mut function_uses = FunctionNames::default();
-    for function in &functions { function_references(&function.body.borrow(), &mut function_uses); }
+    let mut function_uses = FunctionUses::default();
+    for function in &functions { function_uses.body(&function.body.borrow()); }
     for global in module.globals.values().filter(|g| defined_globals.contains(&g.name)) {
-        function_references(&global.init, &mut function_uses);
+        function_uses.initializer(&global.init);
     }
     for table in module.function_tables.values() {
-        function_uses.extend(table.functions.iter().map(ToString::to_string));
+        for name in &table.functions { function_uses.add(name, false); }
     }
     for (_, kind, name) in &module.exports {
-        if kind == "func" { function_uses.insert(name.to_string()); }
+        if kind == "func" { function_uses.add(name, false); }
     }
     let mut imports = String::new();
     #[cfg(test)]
@@ -3445,6 +3500,11 @@ fn print_unit<'m>(
         "(import \"{namespace}\" \"memory\" (memory $memory {}))",
         manifest.memory_pages
     );
+    // Declaring a function gives it a slot in the instance's function
+    // references, so declare only those whose address a body takes. A unit
+    // numbered like an earlier version (src/layout.rs) declares every function
+    // it names: its placeholders are counted from that list.
+    let declare_all = function_uses.opaque || crate::layout::active();
     let mut declared = Vec::new();
     // Function and global imports, each in index order.
     let mut function_imports: Vec<(String, String)> = Vec::new();
@@ -3454,7 +3514,8 @@ fn print_unit<'m>(
         if matches!(name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             global_imports.push((name.clone(), format!("(import \"offscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
         }
-        if let Some(function) = manifest.functions.get(name).filter(|_| function_uses.contains(name)) {
+        let address_taken = function_uses.names.get(name);
+        if let Some(function) = manifest.functions.get(name).filter(|_| address_taken.is_some()) {
             if !defined_functions.contains(name) {
                 function_imports.push((name.clone(), format!(
                     "(import \"{namespace}\" \"func/{}\" {})\n",
@@ -3462,8 +3523,10 @@ fn print_unit<'m>(
                     function.import
                 )));
             }
-            declared.push(name.clone());
-        } else if defined_functions.contains(name) {
+            if declare_all || address_taken == Some(&true) {
+                declared.push(name.clone());
+            }
+        } else if defined_functions.contains(name) && (declare_all || address_taken == Some(&true)) {
             declared.push(name.clone());
         }
         if let Some(global) = manifest.globals.get(name) {
@@ -7827,6 +7890,79 @@ mod tests {
         for text in ["1 + 2", "a * b", "f() * 2", "x[1] * y", "'s' * 2", "2 ** 3", "a ** b", "/a*b/.test(s)", "function f(a) { return a * 3; }"] {
             assert!(!super::may_suspend(text), "{text}");
         }
+    }
+
+    #[test]
+    fn units_declare_only_functions_whose_address_is_taken() {
+        on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, Default::default())?;
+            let mut imported = runtime.manifest.functions.iter().map(|function| function.name)
+                .filter(|name| !matches!(*name, "$init" | "$fs_admit_set_shape"));
+            let (runtime_called, runtime_taken) = (imported.next().unwrap(), imported.next().unwrap());
+            let mut module = WatModule::new();
+            for name in ["called", "tail", "raw_called", "both", "nested", "raw_taken", "in_global", "in_table", "exported"] {
+                module.add_function(WatFunction::new(format!("declare_test_{name}")));
+            }
+            // The entry's exports name these two.
+            for name in ["fs_dynamic_run", "fs_dynamic_link"] {
+                module.add_function(WatFunction::new(name));
+            }
+            module.get_function_mut("fs_dynamic_run").unwrap().set_body(vec![
+                W::call("$declare_test_called"),
+                W::call("$declare_test_both"),
+                W::RefFunc("$declare_test_both".into()), W::Drop,
+                W::i32_const(1),
+                W::r#if(vec![W::RefFunc("$declare_test_nested".into()), W::Drop], None),
+                W::Identifier(format!("call $declare_test_raw_called (drop (ref.func $declare_test_raw_taken)) ref.func {runtime_taken} drop")),
+                W::Identifier(format!("unreachable call {runtime_called} unreachable")),
+            ]);
+            module.get_function_mut("fs_dynamic_link").unwrap().set_body(vec![W::ReturnCall("$declare_test_tail".into())]);
+            module.globals.insert("$declare_test_global".into(), Global {
+                name: "$declare_test_global".into(),
+                ty: T::r#ref("func"),
+                init: vec![W::RefFunc("$declare_test_in_global".into())],
+                mutable: false,
+            });
+            module.function_tables.insert("$declare_test_table".into(), tarnik_ast::StaticFunctionTable {
+                growable: false,
+                signature: "func".into(),
+                functions: vec!["$declare_test_in_table".into()],
+            });
+            module.add_export("declare_test", "func", "$declare_test_exported");
+            let print = |module: &WatModule| -> Result<(BTreeSet<String>, String)> {
+                let wat = print_unit(module, &runtime.manifest, &HashSet::new(), &Entry::Dynamic, true)?.wat.unwrap();
+                let mut declared = BTreeSet::new();
+                for line in wat.lines().filter(|line| line.starts_with("(elem declare")) {
+                    identifiers(line, &mut declared);
+                }
+                Ok((declared, wat))
+            };
+            let validate = |wat: &str| -> Result<()> {
+                wasmtime::Module::validate(testing::engine(), &wat::parse_str(wat)?).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                Ok(())
+            };
+            let (declared, wat) = print(&module)?;
+            let expected: BTreeSet<String> = ["$declare_test_both", "$declare_test_nested", "$declare_test_raw_taken", runtime_taken]
+                .into_iter().map(str::to_owned).collect();
+            assert_eq!(declared, expected);
+            validate(&wat)?;
+
+            // Units that record their layout keep the whole list.
+            let ((declared, wat), _) = crate::layout::session(None, || print(&module))?;
+            for name in ["$declare_test_called", "$declare_test_in_table", "$declare_test_raw_taken", runtime_called] {
+                assert!(declared.contains(name), "{name}");
+            }
+            validate(&wat)?;
+
+            // So does one with a `ref.func` the walk cannot follow.
+            for raw in ["ref.func 0 drop", "ref.func (; note ;) $declare_test_called drop", "ref.func;; note\n $declare_test_called drop"] {
+                module.get_function_mut("declare_test_exported").unwrap().set_body(vec![W::Identifier(raw.into())]);
+                let (declared, wat) = print(&module)?;
+                assert!(declared.contains("$declare_test_called") && declared.contains("$declare_test_tail"), "{raw}");
+                validate(&wat)?;
+            }
+            Ok(())
+        }).unwrap();
     }
 
     #[test]
