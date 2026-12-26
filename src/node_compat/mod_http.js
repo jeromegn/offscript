@@ -25,7 +25,10 @@ import { URL, urlToHttpOptions } from 'node:url';
 import process from 'node:process';
 
 const nextTick = process.nextTick;
-const { httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, finishHttpPacket } = __es.node_core.streams;
+const {
+  httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, finishHttpPacket,
+  writableDestroy, readableDestroy, destroyHttpWritable, destroyHttpReadable,
+} = __es.node_core.streams;
 const ArrayIsArray = Array.isArray;
 const ObjectKeys = Object.keys;
 const ObjectAssign = Object.assign;
@@ -151,9 +154,17 @@ function checkIsHttpToken(value) {
   return true;
 }
 
-// Inspect the descriptor before reading a possibly user-defined getter.
+// Whether the String methods used below are still the original ones. The token
+// proves that for the whole prototype without a lookup. An unrelated change can
+// invalidate it as well. Then inspect the descriptor before reading a possibly
+// user-defined getter.
 function nativeHeaderChars() {
-  return !lookupGetter.call(stringPrototype, 'charCodeAt') && stringPrototype.charCodeAt === charCodeAt;
+  return intact(coreEvents.stringHooks.token) ||
+    (!lookupGetter.call(stringPrototype, 'charCodeAt') && stringPrototype.charCodeAt === charCodeAt);
+}
+function nativeHeaderFolding() {
+  return intact(coreEvents.stringHooks.token) ||
+    (!lookupGetter.call(stringPrototype, 'toLowerCase') && stringPrototype.toLowerCase === toLowerCase);
 }
 
 // True when `value` has a character outside HTAB / SP..~ / obs-text (0x80-0xff).
@@ -191,9 +202,7 @@ function validateOutgoingHeader(name, value) {
     validateHeaderValue(name, value);
     if (key === undefined || !nativeHeaderChars()) return undefined;
   }
-  if (key !== name && (lookupGetter.call(stringPrototype, 'toLowerCase') ||
-      stringPrototype.toLowerCase !== toLowerCase)) return undefined;
-  return key;
+  return key === name || nativeHeaderFolding() ? key : undefined;
 }
 
 function validateHeaderValue(name, value) {
@@ -537,8 +546,14 @@ function collectHeaders(msg, raw, count, dest) {
   for (let i = 0; i + 1 < count; i += 2) {
     const add = msg._addHeaderLine;
     const field = raw[i], value = raw[i + 1];
-    if (add === addIncomingHeader) addIncomingLine(msg, field, value, dest);
-    else ReflectApply(add, msg, [field, value, dest]);
+    if (add === addIncomingHeader) {
+      const name = headerName && typeof field === 'string' ? headerName(field) : undefined;
+      const lower = name === undefined ? asciiLower(field) : name;
+      const join = msg.joinDuplicateHeaders;
+      const existing = dest[lower];
+      if (existing === undefined && lower !== 'set-cookie') dest[lower] = value;
+      else addRepeatedHeader(lower, value, dest, existing, join);
+    } else ReflectApply(add, msg, [field, value, dest]);
   }
 }
 
@@ -567,7 +582,11 @@ function addHeaderLine(field, value, dest, joinDuplicates) {
 }
 
 function addLowerHeaderLine(lower, value, dest, joinDuplicates) {
-  const existing = dest[lower];
+  addRepeatedHeader(lower, value, dest, dest[lower], joinDuplicates);
+}
+
+// `existing` is the current value of dest[lower].
+function addRepeatedHeader(lower, value, dest, existing, joinDuplicates) {
   if (lower === 'set-cookie') {
     if (existing === undefined) dest[lower] = [value];
     else existing.push(value);
@@ -844,6 +863,7 @@ for (const key of ['headers', 'headersDistinct', 'trailers', 'trailersDistinct']
 }
 const getIncomingHeaders = lookupGetter.call(IncomingMessage.prototype, 'headers');
 const addIncomingHeader = IncomingMessage.prototype._addHeaderLine;
+const requestDestroy = IncomingMessage.prototype._destroy;
 
 // ---------------------------------------------------------------------------
 // OutgoingMessage: a case-insensitive header map with original names.
@@ -1549,14 +1569,48 @@ class ClientRequest extends OutgoingMessage {
 // ServerResponse.
 const kSink = Symbol('kSink');
 
+// Destroys both messages of a finished exchange. Usually nothing is left to
+// abort, which needs none of the callbacks of the general path. Each message
+// still emits 'close' in its own tick.
 function resFinishNT(res) {
-  if (!res.destroyed) res.destroy();
+  if (!res.destroyed) {
+    const destroy = res.destroy;
+    if (destroy !== writableDestroy || !destroyHttpWritable(res, responseDestroy, releaseResponse)) {
+      ReflectApply(destroy, res, []);
+    }
+  }
   const req = res.req;
   if (req && !req.destroyed) {
     req[kQuiet] = true;
-    req.destroy();
+    const destroy = req.destroy;
+    if (destroy !== readableDestroy || !destroyHttpReadable(req, requestDestroy, releaseRequest)) {
+      ReflectApply(destroy, req, []);
+    }
   }
 }
+
+// What the two _destroy() methods do once the exchange has been released.
+function releaseRequest(req) {
+  return !req[kExchange] && req[kReader] === undefined;
+}
+function releaseResponse(res) {
+  const socket = res[kSocket];
+  if (res[kExchange] || res[kSink] !== null || res[kCtl] !== null || !socket || socket[kConnection] === 0) return false;
+  res[kChunks] = null;
+  releaseSocket(res, socket);
+  return true;
+}
+
+// Returns whether `res` still owned the socket. The next request on the same
+// connection may already do.
+function releaseSocket(res, socket) {
+  res[kSocket] = null;
+  if (socket[kOwner] !== res) return false;
+  socket[kOwner] = null;
+  socket._clearTimer();
+  return true;
+}
+
 function resOnFinish() {
   // A completed response must not expose a socket now serving another request.
   const socket = this[kSocket];
@@ -1784,15 +1838,7 @@ class _ServerResponseMethods {
     // Use the original socket even if the handler detached or replaced
     // res.socket. The host owns the underlying TCP connection.
     const socket = this[kSocket];
-    const owner = socket && socket[kOwner] === this;
-    if (socket) {
-      this[kSocket] = null;
-      // The next request on this connection may already own the socket.
-      if (owner) {
-        socket[kOwner] = null;
-        socket._clearTimer();
-      }
-    }
+    const owner = socket ? releaseSocket(this, socket) : false;
     cb(err);
     // A complete reply leaves its connection open for the next request.
     if (socket && (socket[kConnection] === 0 || (exchange && owner))) socket._close(!!err);
@@ -1802,6 +1848,7 @@ __es.node_core.streams.registerHttpFinal(_ServerResponseMethods.prototype._final
 inheritMethods(ServerResponse, OutgoingMessage, _ServerResponseMethods);
 
 const writeResponse = ServerResponse.prototype._write;
+const responseDestroy = ServerResponse.prototype._destroy;
 const bufferFrom = Buffer.from;
 const hasOwn = Object.hasOwn;
 const getPrototypeOf = Object.getPrototypeOf;

@@ -475,25 +475,69 @@ function destroy(err, cb) {
   return this;
 }
 
-function _destroy(self, err, cb) {
+function finishDestroy(self, err, cb) {
+  const r = self._readableState;
+  const w = self._writableState;
+  checkError(err, w, r);
+  if (w) w[kState] |= kClosed;
+  if (r) r[kState] |= kClosed;
+  if (typeof cb === 'function') cb(err);
+  if (err) nextTick(emitErrorCloseNT, self, err);
+  else nextTick(emitCloseNT, self);
+}
+
+// The HTTP path may already have read _destroy, even if it was undefined.
+function _destroy(self, err, cb, method) {
   let called = false;
   function onDestroy(err) {
     if (called) return;
     called = true;
-    const r = self._readableState;
-    const w = self._writableState;
-    checkError(err, w, r);
-    if (w) w[kState] |= kClosed;
-    if (r) r[kState] |= kClosed;
-    if (typeof cb === 'function') cb(err);
-    if (err) nextTick(emitErrorCloseNT, self, err);
-    else nextTick(emitCloseNT, self);
+    finishDestroy(self, err, cb);
   }
   try {
-    self._destroy(err || null, onDestroy);
+    if (arguments.length < 4) self._destroy(err || null, onDestroy);
+    else ReflectApply(method, self, [err || null, onDestroy]);
   } catch (err) {
     onDestroy(err);
   }
+}
+
+// destroy() for the messages of a finished node:http exchange, without an
+// error or a callback. `release` does the work of `method`, the built-in
+// _destroy(), or returns false and has no effect. A replaced method, or a
+// message that still holds something, takes the general path. Returns false,
+// with no effect, if destroy() itself has more to do.
+function destroyHttpWritable(stream, method, release) {
+  const state = stream._writableState;
+  if ((state[kState] & (kDestroyed | kConstructed | W_BUFFERED | W_ON_FINISHED)) !== kConstructed ||
+      stream._readableState !== undefined) return false;
+  destroyHttpMessage(stream, state, method, release);
+  return true;
+}
+
+function destroyHttpReadable(stream, method, release) {
+  const state = stream._readableState;
+  if ((state[kState] & (kDestroyed | kConstructed)) !== kConstructed ||
+      stream._writableState !== undefined) return false;
+  destroyHttpMessage(stream, state, method, release);
+  return true;
+}
+
+function destroyHttpMessage(stream, state, method, release) {
+  state[kState] |= kDestroyed;
+  let current;
+  try {
+    current = stream._destroy;
+    if (current === method && release(stream)) {
+      state[kState] |= kClosed;
+      nextTick(emitCloseNT, stream);
+      return;
+    }
+  } catch (err) {
+    finishDestroy(stream, err);
+    return;
+  }
+  _destroy(stream, null, undefined, current);
 }
 
 function emitErrorCloseNT(self, err) {
@@ -5918,6 +5962,8 @@ core.streams = {
   httpIncoming, httpOutgoing,
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
   writableEnd: Writable.prototype.end, canEndInOnePacket,
+  writableDestroy: Writable.prototype.destroy, readableDestroy: Readable.prototype.destroy,
+  destroyHttpWritable, destroyHttpReadable,
   WritableState, finishHttpPacket, kWritableState: kState, W_HTTP_INITIAL, W_HTTP_SENT,
   eos, destroyer, errorOrDestroy, addAbortSignal, pipelineImpl,
   isReadable, isWritable, isDestroyed, isNodeStream, isReadableNodeStream, isWritableNodeStream,

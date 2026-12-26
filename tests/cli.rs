@@ -3419,6 +3419,17 @@ fn node_http_disconnect_cancels_only_the_abandoned_request() {
 
 #[cfg(feature = "http")]
 #[test]
+fn node_http_exchange_teardown_matches_the_general_path() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("teardown.js"), include_str!("js/http_exchange_teardown.js")).unwrap();
+    assert_eq!(
+        success(dir.call(&["run", "--node", "teardown.js"])),
+        include_str!("js/http_exchange_teardown.stdout")
+    );
+}
+
+#[cfg(feature = "http")]
+#[test]
 fn node_http_reuses_connection_sockets_for_fetch() {
     let dir = Directory::new();
     fs::write(dir.0.join("sockets.js"), include_str!("js/node-http-connection-sockets.js")).unwrap();

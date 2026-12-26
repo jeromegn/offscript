@@ -479,6 +479,49 @@ impl RepresentationLength {
     }
 }
 
+/// Appends one field in place. `Builder::header` moves the whole response head
+/// for each call. Like it, keep an invalid field as an error for `body()`.
+fn append_field<V>(builder: &mut hyper::http::response::Builder, key: &str, value: V)
+where
+    hyper::header::HeaderValue: TryFrom<V>,
+{
+    let Some(fields) = builder.headers_mut() else {
+        return;
+    };
+    let added = match (
+        hyper::header::HeaderName::from_bytes(key.as_bytes()),
+        hyper::header::HeaderValue::try_from(value),
+    ) {
+        (Ok(key), Ok(value)) => fields.try_append(key, value).is_ok(),
+        _ => false,
+    };
+    if !added {
+        // An empty name is never valid.
+        *builder = std::mem::take(builder).header("", "");
+    }
+}
+
+/// Splits at the first occurrence of two ASCII bytes. Header lines are too
+/// short for the setup of a general substring search to pay off.
+fn split_pair(text: &str, pair: [u8; 2]) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    loop {
+        let at = from + bytes[from..].iter().position(|&b| b == pair[0])?;
+        if bytes.get(at + 1) == Some(&pair[1]) {
+            return Some((&text[..at], &text[at + 2..]));
+        }
+        from = at + 1;
+    }
+}
+
+fn split_line(text: &str) -> (&str, Option<&str>) {
+    match split_pair(text, *b"\r\n") {
+        Some((line, rest)) => (line, Some(rest)),
+        None => (text, None),
+    }
+}
+
 fn transport_header(key: &str) -> bool {
     [
         "transfer-encoding",
@@ -504,7 +547,7 @@ fn simple_headers(bytes: &[u8]) -> wasmtime::Result<ReplyHeaders> {
             .ok_or_else(|| wasmtime::format_err!("Invalid HTTP header"))?;
         let key = std::str::from_utf8(&bytes[..end])?;
         if !transport_header(key) {
-            builder = builder.header(key, &bytes[end + 1..]);
+            append_field(&mut builder, key, &bytes[end + 1..]);
         } else {
             length.observe(key, &bytes[end + 1..]);
         }
@@ -518,18 +561,20 @@ fn simple_headers(bytes: &[u8]) -> wasmtime::Result<ReplyHeaders> {
 fn head_block(bytes: &[u8]) -> wasmtime::Result<(u16, ReplyHeaders)> {
     let invalid = || wasmtime::format_err!("Invalid HTTP response head");
     let text = std::str::from_utf8(bytes)?;
-    let mut lines = text.strip_suffix("\r\n\r\n").ok_or_else(invalid)?.split("\r\n");
-    let (code, _) = lines
-        .next()
-        .and_then(|line| line.strip_prefix("HTTP/1.1 ")?.split_once(' '))
+    let (line, mut rest) = split_line(text.strip_suffix("\r\n\r\n").ok_or_else(invalid)?);
+    let (code, _) = line
+        .strip_prefix("HTTP/1.1 ")
+        .and_then(|line| line.split_once(' '))
         .ok_or_else(invalid)?;
     let status = hyper::StatusCode::from_bytes(code.as_bytes()).map_err(|_| invalid())?.as_u16();
     let mut builder = Response::builder();
     let mut length = RepresentationLength::default();
-    for line in lines {
-        let (key, value) = line.split_once(": ").ok_or_else(invalid)?;
+    while let Some(text) = rest {
+        let line;
+        (line, rest) = split_line(text);
+        let (key, value) = split_pair(line, *b": ").ok_or_else(invalid)?;
         if !transport_header(key) {
-            builder = builder.header(key, value);
+            append_field(&mut builder, key, value);
         } else {
             length.observe(key, value.as_bytes());
         }
@@ -556,7 +601,7 @@ impl<'de> serde::Deserialize<'de> for ReplyHeaders {
                 let mut length = RepresentationLength::default();
                 while let Some(Field(key, val)) = fields.next_element()? {
                     if !transport_header(&key) {
-                        builder = builder.header(key.as_ref(), val);
+                        append_field(&mut builder, &key, val);
                     } else {
                         length.observe(&key, val.as_bytes());
                     }
@@ -901,18 +946,25 @@ async fn request(
             pull: false,
         })
     });
-    let Ok(mut meta) = serde_json::to_vec(&(
-        parts.method.as_str(),
-        url,
-        headers,
-        peer.ip(),
-        peer.port(),
-        input.is_some(),
-        upgrade.is_some(),
-        tls,
-    )) else {
+    // Room for typical fields, so that the packet seldom has to grow.
+    let room = 128 + url.len() + 64 * parts.headers.len();
+    let mut meta = Vec::<u8>::with_capacity(room.min(MAX_META_BYTES));
+    let packet = serde_json::to_writer(
+        &mut meta,
+        &(
+            parts.method.as_str(),
+            url,
+            headers,
+            peer.ip(),
+            peer.port(),
+            input.is_some(),
+            upgrade.is_some(),
+            tls,
+        ),
+    );
+    if packet.is_err() {
         return error(400);
-    };
+    }
     if meta.len() > MAX_META_BYTES + extra {
         return error(431);
     }
@@ -1700,6 +1752,17 @@ fn node_http_head_block_matches_normal_headers() {
     ] {
         assert!(head_block(bad.as_bytes()).is_err(), "{bad:?}");
     }
+    // An invalid field rejects the reply, not the packet, and stays rejected.
+    for field in ["bad name: x", "x: a\rb", "x:y: z", ": x"] {
+        let packet = format!("HTTP/1.1 200 OK\r\nx-a: 1\r\n{field}\r\nx-b: 2\r\n\r\n");
+        let builder = head_block(packet.as_bytes()).unwrap().1.0;
+        assert!(builder.headers_ref().is_none(), "{field:?}");
+        assert!(builder.body(()).is_err(), "{field:?}");
+    }
+    let packet = "HTTP/1.1 200 OK\r\nx: \u{e9}: \u{20ac}\r\nX: 2\r\n\r\n";
+    let response = head_block(packet.as_bytes()).unwrap().1.0.body(()).unwrap();
+    let values: Vec<_> = response.headers().get_all("x").iter().map(|v| v.as_bytes()).collect();
+    assert_eq!(values, ["\u{e9}: \u{20ac}".as_bytes(), b"2".as_slice()]);
 }
 
 #[test]
