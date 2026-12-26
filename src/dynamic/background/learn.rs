@@ -595,14 +595,14 @@ fn compile_layout(publish: &Publish, replay_only: bool) -> Finish {
     let Some(cache) = publish.key.open() else {
         return Finish::Lost;
     };
-    let Some(stored) = cache
+    let Some((unit, image)) = cache
         .stored(&publish.entry.ids, publish.full, publish.param_digest)
-        .filter(|stored| Sha256::digest(&stored.unit.wasm).as_slice() == publish.wasm.as_slice())
+        .filter(|(unit, _)| Sha256::digest(&unit.wasm).as_slice() == publish.wasm.as_slice())
     else {
         return Finish::Lost;
     };
     // Another worker or process may have laid out exactly this Wasm.
-    if let Some(module) = cache.uncounted(before.engine(), &stored, publish.permit.counted) {
+    if let Some(module) = image.uncounted(before.engine(), publish.permit.counted) {
         return Finish::Ready { module, kept: true };
     }
     // Take a fresh snapshot on every check. Never accumulate a second
@@ -636,46 +636,27 @@ fn compile_layout(publish: &Publish, replay_only: bool) -> Finish {
         return Finish::Busy;
     }
     let start = verbose().then(Instant::now);
-    let compiled = if let Some(recording) = &recording {
-        recording
-            .code
-            .compile_layout(&stored.unit.wasm, before, feedback)
-    } else if let Some(counts) = feedback {
-        wasmtime::CodeBuilder::new(before.engine())
-            .wasm_binary(&stored.unit.wasm, None)
-            .and_then(|builder| builder.offscript_seed_layout(counts))
-            .and_then(|builder| builder.compile_module())
-    } else {
-        Module::new_with_block_layout(before.engine(), &stored.unit.wasm, before)
-    };
+    let compiled = NativeImage::learned(
+        &unit.wasm,
+        before,
+        recording.as_ref().map(|recording| &recording.code),
+        feedback,
+    );
     if let Some(start) = start {
         let (hits, misses) = recording
             .as_ref()
             .map_or((0, 0), |recording| recording.code.replay_counts());
         eprintln!(
             "layout compile wasm={} replay={hits} misses={misses} us={}",
-            stored.unit.wasm.len(),
+            unit.wasm.len(),
             start.elapsed().as_micros()
         );
     }
     drop(recording);
-    match compiled {
-        // The first store already recorded the unit's group. By now newer
-        // units may have changed the plan.
-        Ok(new) => match cache.store(
-            &publish.entry,
-            publish.full,
-            publish.param_digest,
-            &stored.unit,
-            &new,
-            false,
-        ) {
-            Some(module) => Finish::Ready { module, kept: true },
-            None => Finish::Ready {
-                module: new,
-                kept: false,
-            },
-        },
+    match compiled.and_then(|image| {
+        cache.store_layout(&publish.entry, publish.full, publish.param_digest, &unit, image)
+    }) {
+        Ok((module, kept)) => Finish::Ready { module, kept },
         Err(error) => {
             if verbose() {
                 eprintln!("relayout error {error:#}");
@@ -1349,13 +1330,14 @@ mod tests {
             })
         };
 
-        // Valid counted code for other Wasm, under this record's native name.
-        let native = stored(".cwasm").pop().unwrap();
-        let bytes = files.read(&native, 1 << 30).unwrap();
-        let other = fixture.counted(3).1.serialize().unwrap();
-        files.write(&native, &other).unwrap();
+        // A different native image with an intact link record is a miss.
+        let bytes = files.read(&name, 1 << 30).unwrap();
+        let mut damaged = fixture.counted(3).1.serialize().unwrap();
+        assert_eq!(damaged.len(), module.serialize().unwrap().len());
+        damaged.extend_from_slice(&bytes[damaged.len()..]);
+        files.write(&name, &damaged).unwrap();
         assert!(load().is_none(), "unproven code is a miss");
-        files.write(&native, &bytes).unwrap();
+        files.write(&name, &bytes).unwrap();
 
         let (loaded, before, cache) = load().unwrap();
         assert!(loaded.wasm == unit.wasm && before.offscript_block_counters().is_some());
@@ -1381,10 +1363,31 @@ mod tests {
 
         // The layout replaced that one record, and is still found in part.
         assert_eq!(stored(".tier"), [name]);
+        assert!(stored(".cwasm").is_empty());
         let (loaded, laid_out, cache) = load().unwrap();
         assert!(loaded.wasm == unit.wasm && laid_out.offscript_block_counters().is_none());
         assert_eq!(cache.profile(), compiled.profile());
         TEST_STORE.with(|dir| *dir.borrow_mut() = None);
+    }
+
+    #[test]
+    fn layout_survives_failed_cache_publication() {
+        let fixture = Fixture::new("unwritable");
+        let (unit, before) = fixture.counted(1);
+        let mut store = wasmtime::Store::new(&fixture.engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &before, &[]).unwrap();
+        run(&mut store, instance, HOT);
+        let image = NativeImage::learned(&unit.wasm, &before, None, None).unwrap();
+        let name = fixture.cache.record_name(&[0], true, [0; 32]);
+        // A directory at the destination makes the rename fail, even as root.
+        std::fs::create_dir(fixture.dir.join("runtimes").join(name)).unwrap();
+        let (module, kept) = fixture.cache.store_layout(
+            &fixture.entry(), true, [0; 32], &unit, image,
+        ).unwrap();
+        assert!(!kept);
+        assert!(module.offscript_block_counters().is_none());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        run(&mut store, instance, 2);
     }
 
     #[test]

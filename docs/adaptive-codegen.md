@@ -127,10 +127,15 @@ pauses. A custom heap utilization target skips automatic tuning.
 
 ## Native cache writes
 
-A single server can publish hundreds of Wasmtime modules and their learned
-layouts during startup. On Linux with ext4, XFS, Btrfs or tmpfs, Offscript
-uses one nonblocking inotify descriptor per process after repeated writes.
-It charges the full size of each incoming unit, even on replacement. At the
+Each promoted unit uses a single private `.tier` file. It contains the
+Wasmtime image followed by the Wasm and linking information. The learned
+image replaces the counting image in one rename. Workers can finish on the
+old mapping, and the filesystem can reclaim it once the last user lets go.
+
+A single server can publish hundreds of units during startup. On Linux
+with ext4, XFS, Btrfs or tmpfs, Offscript uses one nonblocking inotify descriptor per process after repeated writes.
+Idle compiler and HTTP workers release the watch. While active, it
+charges the full size of each incoming unit, even on replacement. At the
 limit it checks actual sizes and evicts in least recently used order. It can
 free up to 16 MiB of additional space from older units to amortize the scan.
 The limits remain 512 MiB for units and 128 files for shared runtimes.

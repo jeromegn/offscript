@@ -6088,6 +6088,9 @@ impl FileStore {
     pub(crate) fn write(&self, _: &str, _: &[u8]) -> Result<()> {
         Ok(())
     }
+    pub(crate) fn write_tier(&self, _: &str, _: &[u8], _: &[u8]) -> Result<std::fs::File> {
+        anyhow::bail!("tier cache unavailable")
+    }
     pub(crate) fn write_with(&self, _: &str, _: impl FnOnce(&mut std::fs::File) -> Result<()>) -> Result<()> {
         Ok(())
     }

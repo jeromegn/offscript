@@ -243,8 +243,38 @@ impl WriteBatch<'_> {
         })
     }
 
-    /// Publish only after the complete record is written successfully.
+    /// Publish a tier image and its link record in a single rename. Take
+    /// a read-only handle to our own inode before publishing. Reopening
+    /// the final name could pick up another writer's code for our metadata.
+    pub(crate) fn write_tier(&mut self, name: &str, native: &[u8], record: &[u8]) -> Result<File> {
+        let store = self.store;
+        ensure!(store.access == Access::Private, "tier code requires the private cache");
+        self.publish(name, |file, temporary| {
+            // Keep the same bounded writes as standalone native images.
+            for bytes in [native, record] {
+                for chunk in bytes.chunks(64 * 1024) {
+                    file.write_all(chunk)?;
+                }
+            }
+            let reader = openat(&store.directory, temporary,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+                Mode::empty())?;
+            let a = fstat(file)?;
+            let b = fstat(&reader)?;
+            ensure!(a.st_dev == b.st_dev && a.st_ino == b.st_ino
+                && b.st_nlink == 1 && b.st_mode & 0o777 == 0o600
+                && b.st_uid == rustix::process::geteuid().as_raw(),
+                "tier cache file changed during publication");
+            Ok(File::from(reader))
+        })
+    }
+
     fn write_with(&mut self, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+        self.publish(name, |file, _| write(file))
+    }
+
+    /// Publish only after the complete record is written successfully.
+    fn publish<T>(&mut self, name: &str, write: impl FnOnce(&mut File, &str) -> Result<T>) -> Result<T> {
         ensure!(self.store.access != Access::ReadOnly, "precompiled directory is read-only");
         ensure!(stored(name), "invalid stored name");
         let directory = &self.store.directory;
@@ -254,7 +284,11 @@ impl WriteBatch<'_> {
         // publish. Only the temporary basename is shortened; the final key,
         // atomic rename and all record identity checks remain unchanged.
         use sha2::Digest;
-        let temporary = format!(".{:x}.{}.tmp", sha2::Sha256::digest(name.as_bytes()), std::process::id());
+        // Two workers can finish the same key at once.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let temporary = format!(".{:x}.{}.{}.tmp", sha2::Sha256::digest(name.as_bytes()),
+            std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed));
         let fd = openat(
             directory,
             &temporary,
@@ -263,18 +297,18 @@ impl WriteBatch<'_> {
         )
         .context("create stored runtime file")?;
         let mut file = File::from(fd);
-        let written = write(&mut file);
+        let written = write(&mut file, &temporary);
         drop(file);
-        let renamed = written.and_then(|()| {
-            rustix::fs::renameat(directory, &temporary, directory, name)
-                .map_err(anyhow::Error::from)
+        let renamed = written.and_then(|result| {
+            rustix::fs::renameat(directory, &temporary, directory, name)?;
+            Ok(result)
         });
         if renamed.is_err() {
             let _ = rustix::fs::unlinkat(directory, &temporary, AtFlags::empty());
         }
-        renamed?;
+        let result = renamed?;
         self.changed = true;
-        Ok(())
+        Ok(result)
     }
 }
 
@@ -462,6 +496,33 @@ mod tests {
         }
         assert_eq!(count(), super::STORED_FILES);
         drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_tier_writers_keep_their_own_images() {
+        use std::io::Read;
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("runtime-tier-writers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileStore::in_root(&root).unwrap();
+        let start = std::sync::Barrier::new(4);
+        let name = "unit-other-writer.tier";
+        std::thread::scope(|scope| {
+            for byte in 1..=4 {
+                let (store, start) = (&store, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let result = store.batch().write_tier(name, &[byte; 65537], &[byte]);
+                    start.wait();
+                    let mut image = result.unwrap();
+                    let mut bytes = Vec::new();
+                    image.read_to_end(&mut bytes).unwrap();
+                    assert_eq!(bytes, vec![byte; 65538]);
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(root.join("runtimes")).unwrap().count(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 

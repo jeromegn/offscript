@@ -27,7 +27,7 @@ fn mappings() -> serde_json::Value {
         let fields: Vec<_> = line.split_whitespace().collect();
         if fields.first().is_some_and(|s| s.contains('-')) {
             let path = fields.get(5).copied().unwrap_or("");
-            kind = if path.ends_with(".cwasm") { "native-artifact" }
+            kind = if path.ends_with(".cwasm") || path.ends_with(".tier") { "native-artifact" }
                 else if path == executable { if fields.get(1).is_some_and(|s| s.contains('x')) { "host-code" } else { "host-data" } }
                 else if path.starts_with('/') { "other-file" }
                 else if path.starts_with("[stack") { "stack" }

@@ -20,7 +20,11 @@
 //! the worker may load the group's whole unit. Its record then carries what
 //! the name otherwise proves (`Profile`), and the Store checks it.
 //!
-//! Bounds. Records and native files share the private cache's 512 MiB
+//! Format. Each .tier file contains the native image followed by its
+//! checked link record and the record length as a little-endian u32.
+//! One rename replaces both, retiring the counting code after training.
+//!
+//! Bounds. Records and native images share the private cache's 512 MiB
 //! budget and its eviction (`runtime_cache::FileStore`). One index per
 //! program lists at most `INDEX_ENTRIES` batches; a record is at most
 //! `RECORD_LIMIT` bytes. Manual checkpoints optionally retain native modules
@@ -33,9 +37,10 @@ use std::sync::Arc;
 use super::{FileStore, Variant};
 use sha2::{Digest, Sha256};
 
-const MAGIC: &[u8; 8] = b"fstierU5";
+const MAGIC: &[u8; 8] = b"fstierU6";
 const INDEX_MAGIC: &[u8; 8] = b"fstierI6";
 const RECORD_LIMIT: u64 = 64 << 20;
+const FILE_LIMIT: u64 = super::NATIVE_LIMIT + RECORD_LIMIT + 4;
 const INDEX_LIMIT: u64 = 4 << 20;
 pub(crate) const INDEX_ENTRIES: usize = 4096;
 
@@ -222,11 +227,68 @@ impl LayoutKey {
     }
 }
 
-/// A batch's checked record, without its native code.
-#[cfg(feature = "adaptive-codegen")]
-pub(crate) struct Stored {
-    pub unit: Arc<crate::dynamic::ScriptUnit>,
-    native: [u8; 32],
+/// The same open file supplied the checked trailer and the native prefix.
+/// A concurrent rename cannot pair one writer's code with another's Wasm.
+pub(crate) struct CachedImage {
+    file: std::fs::File,
+    len: usize,
+    hash: [u8; 32],
+}
+
+impl CachedImage {
+    /// Read only the trailer. Neither a rejected group nor a layout job
+    /// seeing its own counting image needs to fault in the code.
+    fn read<'a>(files: &FileStore, name: &str, record: &'a mut Vec<u8>) -> Option<(Self, Record<'a>)> {
+        use std::io::{Read, Seek, SeekFrom};
+        let (mut file, size) = files.open_file(name, FILE_LIMIT)?;
+        let mut footer = [0; 4];
+        file.seek(SeekFrom::End(-4)).ok()?;
+        file.read_exact(&mut footer).ok()?;
+        let n = u64::from(u32::from_le_bytes(footer));
+        let prefix = size.checked_sub(n + 4)?;
+        if !(96..=RECORD_LIMIT).contains(&n) || !(1..=super::NATIVE_LIMIT).contains(&prefix) {
+            return None;
+        }
+        file.seek(SeekFrom::Start(prefix)).ok()?;
+        record.clear();
+        record.reserve_exact(n as usize);
+        if (&mut file).take(n).read_to_end(record).ok()? as u64 != n {
+            return None;
+        }
+        let (hash, fields) = decode_record(record, prefix)?;
+        Some((Self { file, len: prefix.try_into().ok()?, hash }, fields))
+    }
+
+    fn load(mut self, engine: &wasmtime::Engine) -> Option<wasmtime::Module> {
+        use std::io::{Read, Seek};
+        // Adaptive engines can replace running code. Bind replacements to
+        // the exact Wasm. Ordinary trusted loads keep demand paging.
+        if engine.offscript_supports_block_counters() {
+            self.file.rewind().ok()?;
+            let mut digest = Sha256::new();
+            let mut buffer = [0; 16 << 10];
+            let mut left = self.len;
+            while left > 0 {
+                let chunk = &mut buffer[..left.min(16 << 10)];
+                self.file.read_exact(chunk).ok()?;
+                digest.update(&*chunk);
+                left -= chunk.len();
+            }
+            if digest.finalize().as_slice() != self.hash { return None; }
+        }
+        // SAFETY: as for map_native, FileStore verified the private immutable
+        // file. The checked trailer binds the size of its native prefix.
+        unsafe { wasmtime::Module::deserialize_open_file_prefix(engine, self.file, self.len) }.ok()
+    }
+
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn uncounted(self, engine: &wasmtime::Engine, counted: Option<[u8; 32]>) -> Option<wasmtime::Module> {
+        // Never skip validation to accept a replacement. Bypass only our
+        // own counting image, which cannot be used as a replacement.
+        if counted == Some(self.hash) || !engine.offscript_supports_block_counters() { return None; }
+        let module = self.load(engine)?;
+        module.offscript_block_counters().is_none().then_some(module)
+    }
 }
 
 /// Native bytes created by this process. Only Wasmtime's compiler and
@@ -235,12 +297,11 @@ pub(crate) struct NativeImage<'a> {
     engine: &'a wasmtime::Engine,
     bytes: Vec<u8>,
     hash: [u8; 32],
-    counted: bool,
 }
 
 impl<'a> NativeImage<'a> {
-    fn new(engine: &'a wasmtime::Engine, bytes: Vec<u8>, counted: bool) -> Self {
-        Self { engine, hash: Sha256::digest(&bytes).into(), bytes, counted }
+    fn new(engine: &'a wasmtime::Engine, bytes: Vec<u8>) -> Self {
+        Self { engine, hash: Sha256::digest(&bytes).into(), bytes }
     }
 
     /// Publish the counting compiler's original, zero-count image. Loading
@@ -254,7 +315,31 @@ impl<'a> NativeImage<'a> {
         limit: usize,
     ) -> wasmtime::Result<(Self, Option<wasmtime::OffscriptRecording>)> {
         let (bytes, recording) = trainer.precompile(wasm, limit)?;
-        Ok((Self::new(engine, bytes, true), recording))
+        Ok((Self::new(engine, bytes), recording))
+    }
+
+    /// Rebuild a measured layout directly as its final serialized image.
+    /// The only bytes admitted here are generated by this engine.
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn learned(
+        wasm: &[u8],
+        before: &'a wasmtime::Module,
+        recording: Option<&wasmtime::OffscriptRecording>,
+        feedback: Option<Vec<(u32, u64, Vec<u32>)>>,
+    ) -> wasmtime::Result<Self> {
+        let engine = before.engine();
+        let bytes = if let Some(recording) = recording {
+            recording.compile_layout_serialized(wasm, before, feedback)?
+        } else {
+            let mut builder = wasmtime::CodeBuilder::new(engine);
+            builder.wasm_binary(wasm, None)?;
+            match feedback {
+                Some(counts) => builder.offscript_seed_layout(counts)?,
+                None => builder.offscript_block_layout(before)?,
+            };
+            builder.compile_module_serialized()?
+        };
+        Ok(Self::new(engine, bytes))
     }
 
     #[cfg(feature = "adaptive-codegen")]
@@ -511,10 +596,11 @@ impl Identity {
     ) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)> {
         if let Some(hit) = self.history.as_ref().and_then(|h| h.load(&self.stem, ids, full, param_digest, engine)) { return Some(hit); }
         let files = self.files.as_ref()?;
-        let bytes = files.read(&self.record_name(ids, full, param_digest), RECORD_LIMIT)?;
-        let (native, stored_ids, metadata, wasm, _) = decode_record(&bytes)?;
+        let mut bytes = Vec::new();
+        let (image, (stored_ids, metadata, wasm, _)) =
+            CachedImage::read(files, &self.record_name(ids, full, param_digest), &mut bytes)?;
         if stored_ids != ids { return None; }
-        let (unit, module) = self.restore(engine, files, &native, metadata, wasm)?;
+        let (unit, module) = Self::restore(engine, image, metadata, wasm)?;
         if let Some(history) = &self.history {
             let mut stored = history_entry();
             if stored.param_digest != param_digest { stored.param_tags = Box::default(); }
@@ -525,19 +611,12 @@ impl Identity {
     }
 
     /// A checked record's unit, with the native code it names.
-    fn restore(&self, engine: &wasmtime::Engine, files: &FileStore, native: &[u8; 32], metadata: &[u8], wasm: &[u8])
+    fn restore(engine: &wasmtime::Engine, image: CachedImage, metadata: &[u8], wasm: &[u8])
         -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)>
     {
         let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
         if !unit.position_independent { return None; }
-        let name = format!("{}-{}.cwasm", self.stem, hex(native));
-        // In adaptive engines a future replacement must correspond to this
-        // exact Wasm. Check the same open file that Wasmtime will map.
-        let module = if engine.offscript_supports_block_counters() {
-            verified_native(engine, files, &name, native)?
-        } else {
-            super::map_native(engine, files, &name)?
-        };
+        let module = image.load(engine)?;
         if unit.wasm.is_empty() && module.offscript_block_counters().is_some() { return None; }
         Some((Arc::new(unit), module))
     }
@@ -554,14 +633,15 @@ impl Identity {
     ) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module, Self)> {
         let files = self.files.as_ref()?;
         // Checked first: a new group has none, and this reads no contents.
-        if files.open_file(exact, RECORD_LIMIT).is_some() { return None; }
+        if files.open_file(exact, FILE_LIMIT).is_some() { return None; }
         let record = self.group_unit(files, batches)?;
-        let bytes = files.read(&self.record_named(&record), RECORD_LIMIT)?;
-        let (native, stored_ids, metadata, wasm, profile) = decode_record(&bytes)?;
+        let mut bytes = Vec::new();
+        let (image, (stored_ids, metadata, wasm, profile)) =
+            CachedImage::read(files, &self.record_named(&record), &mut bytes)?;
         if stored_ids != ids { return None; }
         let profile = Profile::decode(profile, ids)?;
         if !serves(&profile) { return None; }
-        let (unit, module) = self.restore(engine, files, &native, metadata, wasm)?;
+        let (unit, module) = Self::restore(engine, image, metadata, wasm)?;
         // Later writes of this unit must keep the name and facts just read, not
         // take those of the hot part.
         let bound = Self {
@@ -575,25 +655,15 @@ impl Identity {
     /// those of another worker. A unit in training reads them back here, so
     /// that it need not keep them in memory between requests.
     #[cfg(feature = "adaptive-codegen")]
-    pub(crate) fn stored(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> Option<Stored> {
-        let bytes = self.files.as_ref()?.read(&self.record_name(ids, full, param_digest), RECORD_LIMIT)?;
-        let (native, stored_ids, metadata, wasm, _) = decode_record(&bytes)?;
+    pub(crate) fn stored(&self, ids: &[u32], full: bool, param_digest: [u8; 32])
+        -> Option<(Arc<crate::dynamic::ScriptUnit>, CachedImage)>
+    {
+        let mut bytes = Vec::new();
+        let (image, (stored_ids, metadata, wasm, _)) =
+            CachedImage::read(self.files.as_ref()?, &self.record_name(ids, full, param_digest), &mut bytes)?;
         if stored_ids != ids || wasm.is_empty() { return None; }
         let unit = Arc::new(crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?);
-        Some(Stored { unit, native })
-    }
-
-    /// The record's native code, if it no longer counts blocks. It replaces
-    /// running code, so prove its content rather than trust the file name.
-    #[cfg(feature = "adaptive-codegen")]
-    pub(crate) fn uncounted(&self, engine: &wasmtime::Engine, stored: &Stored, counted: Option<[u8; 32]>) -> Option<wasmtime::Module> {
-        // The record still names our own counting code. Never use this
-        // shortcut to accept a replacement: verify the new bytes below.
-        if counted == Some(stored.native) { return None; }
-        let files = self.files.as_ref()?;
-        let name = format!("{}-{}.cwasm", self.stem, hex(&stored.native));
-        let module = verified_native(engine, files, &name, &stored.native)?;
-        module.offscript_block_counters().is_none().then_some(module)
+        Some((unit, image))
     }
 
     /// Store a freshly compiled batch, then list it in the program's index.
@@ -606,8 +676,8 @@ impl Identity {
     pub(crate) fn store(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module, remember_group: bool) -> Option<wasmtime::Module> {
         let image = self.files.as_ref().and_then(|_| module.serialize().ok())
             .filter(|bytes| bytes.len() as u64 <= super::NATIVE_LIMIT)
-            .map(|bytes| NativeImage::new(module.engine(), bytes, module.offscript_block_counters().is_some()));
-        let mapped = image.and_then(|image| self.publish(entry, full, param_digest, unit, image, remember_group));
+            .map(|bytes| NativeImage::new(module.engine(), bytes));
+        let mapped = image.and_then(|image| self.publish(entry, full, param_digest, unit, image, remember_group).ok());
         if let Some(history) = &self.history {
             history.insert(&self.stem, self.source, entry, full, param_digest, unit, mapped.as_ref().unwrap_or(module));
         }
@@ -616,49 +686,71 @@ impl Identity {
 
     #[cfg(feature = "adaptive-codegen")]
     pub(crate) fn store_counted(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, image: NativeImage<'_>, remember_group: bool) -> Option<wasmtime::Module> {
-        let mapped = self.publish(entry, full, param_digest, unit, image, remember_group)?;
+        let mapped = self.publish(entry, full, param_digest, unit, image, remember_group).ok()?;
         if let Some(history) = &self.history {
             history.insert(&self.stem, self.source, entry, full, param_digest, unit, &mapped);
         }
         Some(mapped)
     }
 
-    fn publish(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &crate::dynamic::ScriptUnit, image: NativeImage<'_>, remember_group: bool) -> Option<wasmtime::Module> {
-        let files = self.files.as_ref()?;
-        let NativeImage { engine, bytes: native, hash, counted } = image;
-        if native.len() as u64 > super::NATIVE_LIMIT { return None; }
-        let metadata = unit.link_metadata().ok()?;
+    /// Layout jobs have no in-memory history. Always allow installation
+    /// from the original bytes if publishing or mapping the new image fails.
+    #[cfg(feature = "adaptive-codegen")]
+    pub(crate) fn store_layout(
+        &self, entry: &Entry, full: bool, param_digest: [u8; 32],
+        unit: &crate::dynamic::ScriptUnit, image: NativeImage<'_>,
+    ) -> wasmtime::Result<(wasmtime::Module, bool)> {
+        let image = match self.publish(entry, full, param_digest, unit, image, false) {
+            Ok(module) => return Ok((module, true)),
+            Err(image) => image,
+        };
+        // SAFETY: NativeImage can only be constructed from trusted
+        // Wasmtime output and carries its originating execution engine.
+        let module = unsafe { wasmtime::Module::deserialize(image.engine, image.bytes)? };
+        Ok((module, false))
+    }
+
+    fn publish<'a>(
+        &self, entry: &Entry, full: bool, param_digest: [u8; 32],
+        unit: &crate::dynamic::ScriptUnit, image: NativeImage<'a>, remember_group: bool,
+    ) -> Result<wasmtime::Module, NativeImage<'a>> {
+        let Some(files) = self.files.as_ref() else { return Err(image); };
+        let len = image.bytes.len();
+        if len as u64 > super::NATIVE_LIMIT { return Err(image); }
+        let Ok(metadata) = unit.link_metadata() else { return Err(image); };
         let digest = self.record_digest(&entry.ids, full, param_digest);
         // Only a unit of several batches can be asked for in part. Every write
         // of its record keeps the profile: a later one must not make the name
         // that the plan already has useless.
         let profile = self.profile.as_ref().filter(|_| entry.batches.len() > 1)
             .and_then(|profile| postcard::to_allocvec(&**profile).ok()).unwrap_or_default();
-        let record = encode_record(&hash, &entry.ids, &metadata, &unit.wasm, &profile);
-        if record.len() as u64 > RECORD_LIMIT { return None; }
-        // The record names immutable native content: concurrent writers
-        // cannot pair one compile's code with another's link metadata.
+        let mut record = encode_record(&image.hash, len as u64, &entry.ids, &metadata, &unit.wasm, &profile);
+        if record.len() as u64 > RECORD_LIMIT { return Err(image); }
+        record.extend_from_slice(&(record.len() as u32).to_le_bytes());
+        let has_profile = !profile.is_empty();
+        drop(profile);
+        drop(metadata);
         let mut writes = files.batch();
-        let name = format!("{}-{}.cwasm", self.stem, hex(&hash));
-        writes.write(&name, &native).ok()?;
-        drop(native);
-        // Map before this batch enforces the cache bound: a later eviction
-        // only unlinks the file, which leaves the mapping valid.
-        let mapped = super::map_native(engine, files, &name);
-        if writes.write(&self.record_named(&digest), &record).is_err() {
-            // Instrumented code cannot be optimized without the Wasm and
-            // metadata record. Let the caller compile ordinary code instead.
-            if counted { return None; }
-            return mapped;
-        }
+        let Ok(file) = writes.write_tier(&self.record_named(&digest), &image.bytes, &record) else {
+            return Err(image);
+        };
+        drop(record);
+        // SAFETY: the file is our own immutable inode, opened before the
+        // rename. Only the complete image from Wasmtime is mapped as code.
+        let Ok(mapped) = (unsafe { wasmtime::Module::deserialize_open_file_prefix(image.engine, file, len) }) else {
+            return Err(image);
+        };
+        // The mapping now owns the code. Avoid retaining a second copy
+        // through index lock contention or cache eviction.
+        drop(image);
         // A Node module can remember which hot batches shared this compile.
         // Never add a module to the ordinary script replay index.
         if self.module_feedback.is_some() {
             if remember_group {
-                self.remember_group(files, &entry.batches, (!profile.is_empty()).then_some(digest),
+                self.remember_group(files, &entry.batches, has_profile.then_some(digest),
                     |name, bytes| { let _ = writes.write(name, bytes); });
             }
-            return mapped;
+            return Ok(mapped);
         }
         // Independent workers in this process must publish both index entries.
         // Writers in different processes can still race, costing a later miss.
@@ -669,35 +761,8 @@ impl Identity {
         index.push(entry.clone());
         if index.len() > INDEX_ENTRIES { index.drain(..index.len() - INDEX_ENTRIES); }
         let _ = writes.write(&self.index_name(), &encode_index(&index));
-        mapped
+        Ok(mapped)
     }
-}
-
-/// Hash the open image before it can supply a replacement. A concurrent
-/// cache publication by rename cannot change which file we deserialize.
-fn verified_native(
-    engine: &wasmtime::Engine,
-    files: &FileStore,
-    name: &str,
-    hash: &[u8; 32],
-) -> Option<wasmtime::Module> {
-    use std::io::{Read, Seek};
-    let (mut file, _) = files.open_file(name, super::NATIVE_LIMIT)?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 16 << 10];
-    loop {
-        match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => digest.update(&buffer[..count]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-    }
-    if digest.finalize().as_slice() != hash { return None; }
-    file.rewind().ok()?;
-    // SAFETY: as for map_native, FileStore checked private immutable cache
-    // ownership. The checked record also binds the exact content above.
-    unsafe { wasmtime::Module::deserialize_open_file(engine, file) }.ok()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -718,9 +783,10 @@ fn verified(bytes: &[u8]) -> Option<&[u8]> {
     (Sha256::digest(payload).as_slice() == check).then_some(payload)
 }
 
-fn encode_record(native: &[u8; 32], ids: &[u32], metadata: &[u8], wasm: &[u8], profile: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(88 + ids.len() * 4 + metadata.len() + wasm.len() + profile.len());
+fn encode_record(native: &[u8; 32], native_len: u64, ids: &[u32], metadata: &[u8], wasm: &[u8], profile: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(100 + ids.len() * 4 + metadata.len() + wasm.len() + profile.len());
     out.extend(MAGIC);
+    out.extend(native_len.to_le_bytes());
     out.extend(native);
     for value in [ids.len(), metadata.len(), wasm.len(), profile.len()] { out.extend((value as u32).to_le_bytes()); }
     for id in ids { out.extend(id.to_le_bytes()); }
@@ -730,19 +796,18 @@ fn encode_record(native: &[u8; 32], ids: &[u32], metadata: &[u8], wasm: &[u8], p
     checked(out)
 }
 
-/// Native content hash, function ids, link metadata, Wasm and encoded
-/// `Profile`, which is empty for a unit that cannot be asked for in part.
-type Record<'a> = ([u8; 32], Vec<u32>, &'a [u8], &'a [u8], &'a [u8]);
+/// Function ids, link metadata, Wasm and encoded profile.
+type Record<'a> = (Vec<u32>, &'a [u8], &'a [u8], &'a [u8]);
 
-fn decode_record(bytes: &[u8]) -> Option<Record<'_>> {
+fn decode_record(bytes: &[u8], prefix: u64) -> Option<([u8; 32], Record<'_>)> {
     let mut rest = verified(bytes)?;
     let mut take = |count: usize| -> Option<&[u8]> {
         let (head, tail) = rest.split_at_checked(count)?;
         rest = tail;
         Some(head)
     };
-    if take(8)? != MAGIC { return None; }
-    let native: [u8; 32] = take(32)?.try_into().ok()?;
+    if take(8)? != MAGIC || take(8)? != prefix.to_le_bytes() { return None; }
+    let native = take(32)?.try_into().ok()?;
     let mut word = || -> Option<usize> { Some(u32::from_le_bytes(take(4)?.try_into().ok()?) as usize) };
     let (count, metadata, wasm, profile) = (word()?, word()?, word()?, word()?);
     let mut take = |count: usize| -> Option<&[u8]> {
@@ -754,7 +819,7 @@ fn decode_record(bytes: &[u8]) -> Option<Record<'_>> {
     let metadata = take(metadata)?;
     let wasm = take(wasm)?;
     let profile = take(profile)?;
-    rest.is_empty().then_some((native, ids, metadata, wasm, profile))
+    rest.is_empty().then_some((native, (ids, metadata, wasm, profile)))
 }
 
 fn encode_index(entries: &[Entry]) -> Vec<u8> {
@@ -886,18 +951,42 @@ mod tests {
         let ordinary = wasmtime::Engine::new(crate::runtime_config().offscript_accept_block_counters(false)).unwrap();
         assert!(learning.load(&ordinary, &entry, true, [0; 32]).is_none(), "other processes refuse counted code");
 
-        // Valid counted code for other Wasm, under this record's native name.
-        let native: [u8; 32] = Sha256::digest(module.serialize().unwrap()).into();
-        let name = format!("{}-{}.cwasm", learning.stem, hex(&native));
-        learning.files.as_ref().unwrap().write(&name, &counted(3).1.serialize().unwrap()).unwrap();
-        assert!(super::super::map_native(&engine, learning.files.as_ref().unwrap(), &name).is_some());
+        // Other valid code cannot be paired with this record's Wasm.
+        let files = learning.files.as_ref().unwrap();
+        let name = learning.record_name(&entry.ids, true, [0; 32]);
+        let original = files.read(&name, FILE_LIMIT).unwrap();
+        let len = module.serialize().unwrap().len();
+        let mut wrong = counted(3).1.serialize().unwrap();
+        assert_eq!(wrong.len(), len);
+        assert_ne!(wrong, original[..len]);
+        // SAFETY: this is the unchanged serialized output of counted(3).
+        unsafe { wasmtime::Module::deserialize(&engine, &wrong) }.unwrap();
+        wrong.extend_from_slice(&original[len..]);
+        files.write(&name, &wrong).unwrap();
         assert!(learning.load(&engine, &entry, true, [0; 32]).is_none(), "unproven code is a miss");
+        for end in [0, 3, original.len() - 1] {
+            files.write(&name, &original[..end]).unwrap();
+            assert!(learning.load(&engine, &entry, true, [0; 32]).is_none());
+        }
+        for size in [0u32, 95, u32::MAX] {
+            let mut damaged = original.clone();
+            let footer = damaged.len() - 4;
+            damaged[footer..].copy_from_slice(&size.to_le_bytes());
+            files.write(&name, &damaged).unwrap();
+            assert!(learning.load(&engine, &entry, true, [0; 32]).is_none());
+        }
+        files.write(&name, &original).unwrap();
+        let (old, _) = CachedImage::read(files, &name, &mut Vec::new()).unwrap();
 
         // The laid-out module takes over the same record and stops counting.
         let laid_out = wasmtime::Module::new_with_block_layout(&engine, &unit.wasm, &module).unwrap();
         learning.store(&entry, true, [0; 32], &unit, &laid_out, false).unwrap();
         let (loaded, mapped) = learning.load(&engine, &entry, true, [0; 32]).unwrap();
         assert!(loaded.wasm == unit.wasm && mapped.offscript_block_counters().is_none());
+        // A layout job that opened the previous inode still sees its original
+        // counters even though the same name now holds different native code.
+        assert!(old.load(&engine).unwrap().offscript_block_counters().is_some());
+        assert_eq!(mapped.serialize().unwrap(), laid_out.serialize().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1016,15 +1105,16 @@ mod tests {
 
     #[test]
     fn records_and_index_round_trip_and_reject_corruption() {
-        let record = encode_record(&[7; 32], &[3, 5, 9], b"meta", b"\0asm", b"seen");
-        let (native, ids, metadata, wasm, profile) = decode_record(&record).unwrap();
+        let record = encode_record(&[7; 32], 443, &[3, 5, 9], b"meta", b"\0asm", b"seen");
+        let (native, (ids, metadata, wasm, profile)) = decode_record(&record, 443).unwrap();
+        assert!(decode_record(&record, 444).is_none());
         assert_eq!((native, ids, metadata, wasm, profile), ([7; 32], vec![3, 5, 9], &b"meta"[..], &b"\0asm"[..], &b"seen"[..]));
         for at in [0, 9, record.len() / 2, record.len() - 1] {
             let mut corrupt = record.clone();
             corrupt[at] ^= 1;
-            assert!(decode_record(&corrupt).is_none(), "corruption at {at}");
+            assert!(decode_record(&corrupt, 443).is_none(), "corruption at {at}");
         }
-        assert!(decode_record(&record[..record.len() - 1]).is_none());
+        assert!(decode_record(&record[..record.len() - 1], 443).is_none());
         let entries = vec![Entry { param_tags: Box::default(), heat: 1, ids: vec![1, 2], batches: vec![1, 2], param_digest: [0; 32] }, Entry { param_tags: Box::default(), heat: 1, ids: vec![4], batches: vec![4], param_digest: [2; 32] }];
         assert_eq!(decode_index(&encode_index(&entries)).unwrap(), entries);
         // A previous writer produced a valid checksum for its own version.
@@ -1035,9 +1125,10 @@ mod tests {
             checked(payload)
         };
         for (unit, index) in [(b"fstierU1", b"fstierI1"), (b"fstierU3", b"fstierI3"), (b"fstierU3", b"fstierI4"), (b"fstierU4", b"fstierI4")] {
-            assert!(decode_record(&legacy(&record, unit)).is_none());
+            assert!(decode_record(&legacy(&record, unit), 443).is_none());
             assert!(decode_index(&legacy(&encode_index(&entries), index)).is_none());
         }
+        assert!(decode_record(&legacy(&record, b"fstierU5"), 443).is_none());
         assert!(decode_index(&legacy(&encode_index(&entries), b"fstierI5")).is_none());
         let unsorted = vec![Entry { param_tags: Box::default(), heat: 1, ids: vec![2, 1], batches: vec![2, 1], param_digest: [0; 32] }];
         assert!(decode_index(&encode_index(&unsorted)).is_none());

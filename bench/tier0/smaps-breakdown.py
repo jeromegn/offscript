@@ -72,7 +72,7 @@ def classify(row, previous, executable, allocations):
         if 'x' in perms:
             return 'binary text'
         return 'binary data/RELRO' if row['offset'] and row.get('Anonymous', 0) else 'binary rodata'
-    if path.endswith('.cwasm'):
+    if path.removesuffix(' (deleted)').endswith(('.cwasm', '.tier')):
         if 'w' in perms:
             return 'Wasm linear memories (file image)'
         part = 'text' if 'x' in perms else 'rodata/metadata'
