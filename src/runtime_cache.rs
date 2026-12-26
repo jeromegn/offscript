@@ -3,6 +3,10 @@
 //! miss; writes are atomic; the number of stored files is bounded, and
 //! storing a build's entry retires those of older builds of the same
 //! executable.
+#[cfg(all(target_os = "linux", not(offscript_compact)))]
+#[path = "runtime_cache_watch.rs"]
+mod watch;
+
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -294,39 +298,72 @@ impl FileStore {
     }
 
     fn evict(&self) {
-        let Ok(directory) = rustix::fs::Dir::read_from(&self.directory) else {
+        #[cfg(all(target_os = "linux", not(offscript_compact)))]
+        if watch::within_limits(self) {
             return;
-        };
+        }
+        let _ = self.scan_and_evict(false);
+    }
+
+    /// Return conservative totals only after a complete scan. Still evict
+    /// what we can on a read error, just as when tracking is unavailable.
+    fn scan_and_evict(&self, make_room: bool) -> Option<(usize, u64)> {
+        let directory = rustix::fs::Dir::read_from(&self.directory).ok()?;
         let mut files = Vec::new();
         let mut units = Vec::new();
-        for entry in directory.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let unit = name.starts_with(UNIT_PREFIX);
-            if !unit && !name.starts_with(STORED_PREFIX) {
+        let mut complete = true;
+        for entry in directory {
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
+            let name = entry.file_name();
+            let unit = name.to_bytes().starts_with(UNIT_PREFIX.as_bytes());
+            if !unit && !name.to_bytes().starts_with(STORED_PREFIX.as_bytes()) {
                 continue;
             }
-            if let Ok(stat) =
-                rustix::fs::statat(&self.directory, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
-            {
-                let entry = ((stat.st_mtime, stat.st_mtime_nsec), name, stat.st_size as u64);
-                if unit { units.push(entry) } else { files.push(entry) }
-            }
+            let stat = match rustix::fs::statat(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            };
+            let entry = ((stat.st_mtime, stat.st_mtime_nsec), name.to_owned(), stat.st_size as u64);
+            if unit { units.push(entry) } else { files.push(entry) }
         }
-        files.sort();
+        let remove = |name: &std::ffi::CStr| {
+            matches!(
+                rustix::fs::unlinkat(&self.directory, name, AtFlags::empty()),
+                Ok(()) | Err(rustix::io::Errno::NOENT)
+            )
+        };
         if files.len() > STORED_FILES {
+            files.sort();
             for (_, name, _) in &files[..files.len() - STORED_FILES] {
-                let _ = rustix::fs::unlinkat(&self.directory, name.as_str(), AtFlags::empty());
+                complete &= remove(name);
             }
         }
-        units.sort();
-        let mut total: u64 = units.iter().map(|(_, _, size)| size).sum();
-        for (_, name, size) in &units {
-            if total <= UNIT_BYTES {
-                break;
+        // At the byte limit, making room for just one file would force
+        // another full scan on nearly every promotion. Reclaim at most
+        // 16 MiB extra, in LRU order, and spare recently published pairs.
+        let mut total = units.iter().fold(0u64, |sum, (_, _, size)| sum.saturating_add(*size));
+        let target = if make_room { UNIT_BYTES - (16 << 20) } else { UNIT_BYTES };
+        if total > target {
+            units.sort();
+            let &((newest, _), _, _) = units.last()?;
+            for &((seconds, _), ref name, size) in &units {
+                if total <= UNIT_BYTES
+                    && (total.saturating_sub(size) < target || newest.saturating_sub(seconds) < 60)
+                {
+                    break;
+                }
+                complete &= remove(name);
+                total = total.saturating_sub(size);
             }
-            let _ = rustix::fs::unlinkat(&self.directory, name.as_str(), AtFlags::empty());
-            total -= size;
         }
+        complete.then_some((files.len().min(STORED_FILES), total))
     }
 }
 

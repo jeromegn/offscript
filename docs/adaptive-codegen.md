@@ -124,3 +124,16 @@ Unreachable objects in that graph, including weak targets, may survive up to
 set of survivors, or host resource sentinels force a full trace. Set
 `OFFSCRIPT_GC_LOG=1` to compare `OFFSCRIPT_GC_TAIL` with `OFFSCRIPT_GC_FULL`
 pauses. A custom heap utilization target skips automatic tuning.
+
+## Native cache writes
+
+A single server can publish hundreds of Wasmtime modules and their learned
+layouts during startup. On Linux with ext4, XFS, Btrfs or tmpfs, Offscript
+uses one nonblocking inotify descriptor per process after repeated writes.
+It charges the full size of each incoming unit, even on replacement. At the
+limit it checks actual sizes and evicts in least recently used order. It can
+free up to 16 MiB of additional space from older units to amortize the scan.
+The limits remain 512 MiB for units and 128 files for shared runtimes.
+
+Missed notifications, an unfamiliar filesystem or a restricted environment
+fall back to directory scans. Cache hits and execution need no watcher.

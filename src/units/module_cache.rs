@@ -243,8 +243,10 @@ pub(crate) fn store(digest: &[u8; 32], unit: &Unit, module: &wasmtime::Module, f
         ensure!(code.as_ref().map_or(0, Vec::len) as u64 + encoded.len() as u64 <= crate::runtime_cache::UNIT_BYTES,
             "module pair exceeds the unit cache budget");
     }
-    if let Some(code) = code { files.write(&native, &code).map_err(ModuleCacheWriteError)?; }
-    Ok(files.write(&record, &encoded).map_err(ModuleCacheWriteError)?)
+    let mut writes = files.batch();
+    if let Some(code) = code { writes.write(&native, &code).map_err(ModuleCacheWriteError)?; }
+    writes.write(&record, &encoded).map_err(ModuleCacheWriteError)?;
+    Ok(())
 }
 
 fn eager_only_name(digest: &[u8; 32]) -> Option<String> {
