@@ -283,6 +283,10 @@ impl NodeServerProgram {
                 between_turn_target = Some(SERVER_TARGET);
             }
             if RetainedHeapTuning::applies(old, capacity) {
+                // Retain the compact startup graph between full collections.
+                // Wasmtime still traces it on explicit GC, under pressure,
+                // and whenever the heap contains host resource sentinels.
+                store.set_gc_tail_collections(true);
                 store.gc(None)?;
                 let (_, _, live, capacity, _, _) = store.gc_heap_quick_stats();
                 if let Some(tuning) = RetainedHeapTuning::new(live, capacity) {
@@ -290,6 +294,8 @@ impl NodeServerProgram {
                     store.set_gc_heap_growth_target(Some(tuning.growth_percent))?;
                     store.set_gc_nursery_size(tuning.nursery_bytes);
                     between_turn_target = Some(tuning.utilization_percent);
+                } else {
+                    store.set_gc_tail_collections(false);
                 }
             }
         }

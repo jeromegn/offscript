@@ -110,3 +110,17 @@ wasmtime-environ = { path = "../wasmtime-offscript-layout/crates/environ" }
   Scripts and sandbox stores retain their usual collector settings.
   Compare request p99 alongside collection pauses, throughput and resident
   memory. Shorter full collections can shift work to other requests.
+
+## Long-lived server heaps
+
+After loading a Node HTTP application, the default server sizes each worker’s
+heap from the objects still live. With at least 8 MiB live in a heap of at
+least 32 MiB, Wasmtime can leave that graph in place while collecting recent
+promotions. It records writes into the graph so references to newer objects
+stay valid. This costs one bit per 512 bytes of the retained graph.
+
+Unreachable objects in that graph, including weak targets, may survive up to
+16 such collections. An explicit full collection, heap pressure, a growing
+set of survivors, or host resource sentinels force a full trace. Set
+`OFFSCRIPT_GC_LOG=1` to compare `OFFSCRIPT_GC_TAIL` with `OFFSCRIPT_GC_FULL`
+pauses. A custom heap utilization target skips automatic tuning.
