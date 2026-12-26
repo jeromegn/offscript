@@ -5668,6 +5668,18 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         let params = crate::lookups::hot_reads::object_params(&bodies, &request.param_feedback);
         time("hot reads", || crate::lookups::hot_reads::promote(&mut module, &params, &bodies, reads));
     }
+    // Only join residual calls. A profiled direct call or specialized read
+    // takes precedence over combining two general dispatches.
+    if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
+        && crate::lookups::method_pair::enabled()
+    {
+        time("method pairs", || crate::lookups::method_pair::run(&mut module));
+    }
+    // Give the shared method helpers and loop callbacks first pick. Only
+    // rewrite promoted units, outside the live Tier 2 call-site numbering.
+    if counts && program.tiered && crate::call_protocol::cross_call_enabled() && !crate::tier2::enabled() {
+        time("cross calls", || crate::call_protocol::expand_cross_calls(&mut module));
+    }
     crate::call_adapters::run(&mut module, false, table_length);
     let data_start = data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -6202,7 +6214,9 @@ pub(crate) fn optimization_tag() -> &'static str {
             | (u8::from(crate::tier0::read_feedback::enabled()) << 2)
             | (u8::from(crate::tier0::speculation::extend()) << 3)
             | (u8::from(crate::tier0::speculation::fast_captures()) << 4)
-            | (u8::from(crate::tier0::speculation::scoped_regions()) << 5);
+            | (u8::from(crate::tier0::speculation::scoped_regions()) << 5)
+            | (u8::from(crate::lookups::method_pair::enabled()) << 6)
+            | (u8::from(crate::call_protocol::cross_call_enabled()) << 7);
         let mut tag = if flags == 0 { String::new() } else { format!("-f{flags:x}") };
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
         if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }

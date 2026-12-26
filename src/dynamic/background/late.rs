@@ -232,9 +232,15 @@ mod tests {
     #[cfg(feature = "http")]
     #[test]
     fn late_calls_bind_once_without_recompiling() {
+        run_child("late_calls_child", "OFFSCRIPT_LATE_CALLS");
+    }
+
+    #[cfg(feature = "http")]
+    fn run_child(test: &str, option: &str) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "dynamic::background::late::tests::late_calls_child", "--ignored", "--nocapture"])
-            .env("OFFSCRIPT_LATE_CALLS", "1").env("OFFSCRIPT_DIRECT_CALL_STATS", "1")
+            .args(["--exact", &format!("dynamic::background::late::tests::{test}"), "--ignored", "--nocapture"])
+            .env_remove("OFFSCRIPT_LATE_CALLS").env_remove("OFFSCRIPT_CROSS_CALL")
+            .env(option, "1").env("OFFSCRIPT_DIRECT_CALL_STATS", "1")
             .env_remove("OFFSCRIPT_DIRECT_CALLS").env_remove("OFFSCRIPT_TIER_THRESHOLD")
             .output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -324,5 +330,86 @@ mod tests {
         assert_eq!(waiting(&store), (1, 1));
         retire_namespaces(&mut store, &[base].into());
         assert_eq!(waiting(&store), (0, 0));
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn cross_calls_enter_the_live_callee_of_another_unit() {
+        run_child("cross_calls_child", "OFFSCRIPT_CROSS_CALL");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    #[ignore = "run by cross_calls_enter_the_live_callee_of_another_unit"]
+    fn cross_calls_child() {
+        use super::super::tests::turn;
+        type Store = wasmtime::Store<crate::host::Host>;
+        assert!(crate::call_protocol::cross_call_enabled() && crate::call_feedback::stats() && crate::dynamic::tiered_modules());
+        const SOURCES: &[(&str, &str)] = &[("cross.mjs", "
+            function callee(x) { return x + 1; }
+            function other(x) { return x * 10; }
+            function caller(f, x, go) { return go ? f(x) : 0; }
+            globalThis.callee = callee; globalThis.other = other; globalThis.caller = caller;
+        ")];
+        let request = |store: &mut Store| {
+            let mut requests = take_tier_up_requests(store).unwrap();
+            assert_eq!(requests.len(), 1);
+            requests.pop().unwrap()
+        };
+        // Whether the caller's scalar body (not its adapter) makes the table call.
+        let install = |store: &mut Store, request: TierUpRequest| {
+            let mut enters = false;
+            let compiled = request.compile(store.engine(), |engine, wasm, full| {
+                let wat = wasmprinter::print_bytes(wasm)?;
+                enters |= wat.split("\n  (func ").any(|body| body.lines().next().is_some_and(|name| name.contains("fs_scalar_body_caller"))
+                    && body.contains("call_indirect") && !body.contains("direct_target"));
+                crate::units::script_module(engine, wasm, full)
+            }).unwrap();
+            assert!(install_tier_up(store, compiled).unwrap());
+            enters
+        };
+        let hits = |store: &mut Store| {
+            let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+            runtime.get_global(&mut *store, "global/fs_feedback_hits").unwrap().get(&mut *store).i64().unwrap()
+        };
+        let heat_caller = "caller(callee, 1, true); caller(callee, 1, false);";
+        // Another function, a lexical receiver, a built-in, a throwing callee
+        // and a value that is not callable, all at the one site.
+        let mixed = "print(caller(callee, 7, true)); print(caller(other, 7, true));
+            print(caller(function () { return x => this.k + x; }.call({k: 100}), 7, true));
+            print(caller(Math.abs, -7, true));
+            try { caller(x => { throw new TypeError('t' + x); }, 7, true); } catch (e) { print(e.message); }
+            try { caller(1, 1, true); } catch (e) { print(e.constructor.name); }
+            print(caller(callee, 9, true));";
+        let expected = "8\n70\n107\n7\nt7\nTypeError\n10\n";
+
+        // The callee is installed: call feedback names it.
+        let mut store = super::super::http::tests::modules(64, SOURCES, false);
+        turn(&mut store, "callee(1); callee(2);");
+        let callee = request(&mut store);
+        install(&mut store, callee);
+        turn(&mut store, heat_caller);
+        let caller = request(&mut store);
+        assert_eq!(caller.request.compiled_call_targets.len(), 1);
+        assert!(install(&mut store, caller));
+        store.gc(None).unwrap();
+        let start = hits(&mut store);
+        turn(&mut store, "caller(callee, 0, true);");
+        assert_eq!(hits(&mut store), start + 1);
+        turn(&mut store, mixed);
+        assert!(hits(&mut store) >= start + 3, "the site still enters its first target");
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected);
+
+        // The caller is first: its site needs no target and no second link.
+        let mut store = super::super::http::tests::modules(64, SOURCES, false);
+        turn(&mut store, heat_caller);
+        let caller = request(&mut store);
+        assert!(caller.request.compiled_call_targets.is_empty());
+        assert!(install(&mut store, caller));
+        turn(&mut store, "print(caller(callee, 5, true)); print(caller(callee, 6, true));");
+        let callee = request(&mut store);
+        install(&mut store, callee);
+        turn(&mut store, mixed);
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), format!("6\n7\n{expected}"));
     }
 }

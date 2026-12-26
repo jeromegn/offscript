@@ -36,6 +36,9 @@ use tarnik_ast::{Name, NameText, WatInstruction as W, WatModule};
 
 use crate::type_hints::PROTOCOL_GLOBALS;
 
+mod cross_call;
+pub(crate) use cross_call::{enabled as cross_call_enabled, expand as expand_cross_calls};
+
 /// The marker bit in `Function.strict` (bits 0..4 are taken, 8..31 hold the
 /// realm tag; see `call_arguments::frontend`).
 pub(crate) const PLAIN: i32 = 32;
@@ -2653,6 +2656,7 @@ fn direct_calls(
     // Feedback-driven 2-target dispatches in this unit (POLY_FEEDBACK_PER_UNIT).
     let mut poly_feedback = 0usize;
     let mut native_sites = 0usize;
+    let mut cross_unit_sites = 0usize;
     let mut construct_sites = 0;
     let mut construct_protocol_sites = 0;
     let mut construct_external = BTreeSet::new();
@@ -2721,6 +2725,7 @@ fn direct_calls(
         let mut sites = 0;
         let mut poly_sites = 0usize;
         let native_start = native_sites;
+        let cross_unit_start = cross_unit_sites;
         let mut construct_state = false;
         let relocatable=module.unit_table_base.is_some();
         let own_module = caller_module(&name);
@@ -3088,6 +3093,24 @@ fn direct_calls(
                             Some((target.clone(), true, whole_script && reads_receiver))
                         })
                     } else { hinted };
+                    // An observed target in another unit: enter whatever the site
+                    // holds, without a guard on that one target. A split
+                    // number result and the intrinsics keep their own paths.
+                    if use_feedback && !construct && call == "$fs_call_scalar" && cross_call_enabled()
+                        && observed.is_some_and(|(code, _)| *code < 0)
+                    {
+                        let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
+                        generic.push(instruction.clone());
+                        let slots = arguments[2..].iter().flat_map(|operand| operand.iter().cloned());
+                        let code_list = cross_call::dispatch(&cross_call::FEEDBACK, arguments[0], arguments[1], slots, cross_call::Abi::Scalar, generic, census);
+                        let operands = original.iter().map(|operand| operand.len()).sum();
+                        caller_insns += crate::global_records::instruction_count(&code_list).saturating_sub(operands + 1);
+                        rewriter.replace_tail(operands, code_list);
+                        cross_unit_sites += 1;
+                        speculative += 1;
+                        sites += 1;
+                        return None;
+                    }
                     if let Some(((code, scalar), method, receiver_guard)) = target.as_ref().map(|(t, m, r)| ((&t.0, &t.1), *m, *r)) {
                         // The closure still has to carry both protocol marks:
                         // code identity alone does not prove its realm/flags.
@@ -3422,6 +3445,7 @@ fn direct_calls(
             function.add_local_exact(DIRECT_CALLEE, tarnik_ast::WasmType::ref_null("$Function"));
             function.add_local_exact(DIRECT_RESULT, tarnik_ast::WasmType::Anyref);
             function.add_local_exact(DIRECT_NUMBER, tarnik_ast::WasmType::F64);
+            if cross_unit_sites != cross_unit_start { cross_call::FEEDBACK.install(function); }
             if native_sites != native_start {
                 function.add_local_exact(NATIVE_THIS, tarnik_ast::WasmType::Anyref);
             }
@@ -3492,6 +3516,7 @@ fn direct_calls(
         install_construct_entry(module, &entry, code, &scalar);
     }
     if construct_guard { install_construct_guard(module); }
+    if cross_unit_sites != 0 { crate::guard_stats::install(module, &["external_hit", "external_miss"]); }
     if native_sites != 0 {
         crate::guard_stats::install(module, &["native_hit", "native_miss"]);
     }
@@ -3522,7 +3547,7 @@ fn direct_calls(
         module.unit_initializers.extend(crate::call_feedback::add_count("construct_protocol_sites", construct_protocol_sites));
     }
     if feedback.is_some() && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
-        eprintln!("offscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "native": native_sites, "poly2": poly_feedback, "external": external_sites, "construct": construct_sites, "construct_protocol": construct_protocol_sites,
+        eprintln!("offscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "native": native_sites, "poly2": poly_feedback, "external": external_sites, "cross_unit": cross_unit_sites, "construct": construct_sites, "construct_protocol": construct_protocol_sites,
             "already_static": static_sites, "no_scalar_or_plain_proof": no_scalar,
             "unmatched_or_wide_or_construct": supplied.saturating_sub(no_scalar + observed_sites),
             "operands_or_protocol": observed_sites.saturating_sub(static_sites + speculative + poly_feedback)}));
