@@ -35,7 +35,8 @@ const TARGETS: usize = 8192;
 
 pub(super) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_LATE_CALLS").as_deref() == Ok("1"))
+    // A chain's callees are often promoted after their caller.
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_LATE_CALLS").as_deref() == Ok("1") || crate::spec_inline::chain::enabled())
 }
 
 /// Whether `id` still runs in tier 0. An installed function has threshold 0,
@@ -47,8 +48,8 @@ pub(super) fn waiting(data: &[u8], directory: usize, base: u32, id: u32) -> bool
 }
 
 /// The ordinary call targets seen by `ids` (sorted) that are in neither this
-/// batch nor an installed one, sorted. An arrow never qualifies: its body
-/// must be in the batch to show that it ignores its receiver.
+/// batch nor an installed one, sorted. An arrow's body must be in the unit to
+/// show that it ignores its receiver, so it qualifies only as a possible clone.
 pub(super) fn targets(
     data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program,
     ids: &[u32], calls: &crate::call_feedback::Snapshot,
@@ -60,7 +61,7 @@ pub(super) fn targets(
         if !site.construct && target < 0x8000_0000 && ids.binary_search(&target).is_err()
             && waiting(data, directory, base, target)
             && program.function(target as usize)
-                .is_some_and(|f| f.candidate.kind != jawsm::lazy::LazyKind::Arrow)
+                .is_some_and(|f| f.candidate.kind != jawsm::lazy::LazyKind::Arrow || crate::spec_inline::chain::enabled())
         {
             seen.insert(target);
             if seen.len() == TARGETS_PER_UNIT { break; }
@@ -239,7 +240,7 @@ mod tests {
     fn run_child(test: &str, option: &str) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("dynamic::background::late::tests::{test}"), "--ignored", "--nocapture"])
-            .env_remove("OFFSCRIPT_LATE_CALLS").env_remove("OFFSCRIPT_CROSS_CALL")
+            .env_remove("OFFSCRIPT_LATE_CALLS").env_remove("OFFSCRIPT_CROSS_CALL").env_remove("OFFSCRIPT_CHAIN_OPT")
             .env(option, "1").env("OFFSCRIPT_DIRECT_CALL_STATS", "1")
             .env_remove("OFFSCRIPT_DIRECT_CALLS").env_remove("OFFSCRIPT_TIER_THRESHOLD")
             .output().unwrap();
@@ -411,5 +412,72 @@ mod tests {
         install(&mut store, callee);
         turn(&mut store, mixed);
         assert_eq!(String::from_utf8_lossy(&store.data().stdout), format!("6\n7\n{expected}"));
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn chains_inline_across_units_and_keep_live_bindings() {
+        run_child("chains_child", "OFFSCRIPT_CHAIN_OPT");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    #[ignore = "run by chains_inline_across_units_and_keep_live_bindings"]
+    fn chains_child() {
+        use super::super::tests::turn;
+        assert!(crate::spec_inline::chain::enabled() && enabled() && crate::dynamic::tiered_modules());
+        const SOURCES: &[(&str, &str)] = &[("chain.mjs", "
+            let bias = 1;
+            let step = leaf;
+            function leaf(o) { return o.v + bias; }
+            function mid(o) { return 3 + leaf(o) * 2; }
+            function top(o) { return mid(o) - 1; }
+            function twice(o) { return step(o) + step(o); }
+            Object.assign(globalThis, { leaf, mid, top, twice, setBias(v) { bias = v; }, setStep(f) { step = f; } });
+            globalThis.stackOf = () => { try { top(null); } catch (e) { return e.constructor.name + e.stack; } };
+        ")];
+        // Heat one caller at a time. The queue coalesces simultaneously
+        // ready functions even when the configured source batch is tiny.
+        let heat = [
+            "leaf({v: 1}); leaf({v: 2});",
+            "mid({v: 1}); mid({v: 2});",
+            "top({v: 1}); top({v: 2});",
+            "twice({v: 1}); twice({v: 2});",
+        ];
+        let verify = "print(top({ v: 4 }));
+            setBias(10); print(top({ v: 4 }));
+            setBias('x'); print(top({ v: 4 })); print(twice({ v: 4 }));
+            setBias(1); print(top({ v: 4 })); print(top({ a: 1, v: 4 })); print(top({}));
+            globalThis.reads = 0;
+            print(top({ get v() { reads++; return 4; } })); print(reads);
+            print(twice({ v: 1 }));
+            setStep(o => o.v * 100); print(twice({ v: 1 }));
+            setStep(1); try { twice({ v: 1 }); } catch (e) { print(e.constructor.name); }
+            setStep(leaf); print(twice({ v: 1 }));
+            print(stackOf() === firstStack);";
+        let expected = "12\n30\nNaN\n4x4x\n12\n12\nNaN\n12\n1\n4\n200\nTypeError\n4\ntrue\n";
+        let mut store = super::super::http::tests::modules(64, SOURCES, false);
+        turn(&mut store, "globalThis.firstStack = stackOf();");
+        let mut top = Vec::new();
+        for calls in heat {
+            turn(&mut store, calls);
+            for request in take_tier_up_requests(&mut store).unwrap() {
+                assert_eq!(request.functions(), 1);
+                let compiled = request.compile(store.engine(), |engine, wasm, full| {
+                    let wat = wasmprinter::print_bytes(wasm)?;
+                    top.extend(wat.split("\n  (func ").filter(|body| body.lines().next()
+                        .is_some_and(|name| name.contains("fs_scalar_body_top"))).map(str::to_owned));
+                    crate::units::script_module(engine, wasm, full)
+                }).unwrap();
+                assert!(install_tier_up(&mut store, compiled).unwrap());
+            }
+        }
+        let [top] = top.as_slice() else { panic!("`top` was promoted {} times", top.len()) };
+        // The addition is in `leaf`, two units away, and the product in `mid`.
+        assert!(top.contains("f64.mul") && top.contains("f64.add"), "{top}");
+        store.gc(None).unwrap();
+        // The second round runs with every cache of the first one filled.
+        for _ in 0..2 { turn(&mut store, verify); }
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected.repeat(2));
     }
 }

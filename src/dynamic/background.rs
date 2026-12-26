@@ -669,7 +669,11 @@ impl TierUpRequest {
             {
                 entries.object_codes().retain_module_sites(calls);
             }
-            cache.bind_module_batch(&self.request, &self.plans, &self.reads, self.groups.is_some() && self.batches.len() > 1);
+            // A group's profile describes its own functions only, not a
+            // clone's calls.
+            let own = !crate::spec_inline::chain::enabled()
+                || self.request.call_feedback.keys().all(|id| self.ids.binary_search(id).is_ok());
+            cache.bind_module_batch(&self.request, &self.plans, &self.reads, self.groups.is_some() && self.batches.len() > 1 && own);
             if let Some(groups) = &self.groups {
                 groups.get_or_init(|| cache.demand_groups(self.request.program.batches()));
             }
@@ -1342,7 +1346,7 @@ fn take_requests<T: crate::embedding::Host>(
             linked.dynamic_key.is_none().then(|| *linked.call_feedback_key
                 .get_or_insert_with(|| crate::param_feedback::source_hash(&script.text)))
         });
-        let call_feedback = if let Some((history, hash)) = history.zip(source_hash) {
+        let mut call_feedback = if let Some((history, hash)) = history.zip(source_hash) {
             let mut capture = crate::call_feedback::script::Capture::new(history.tracked_script_calls(hash));
             let batch = crate::call_feedback::snapshot_with_script(data, directory, pending.base, &pending.program, &ids, &mut capture);
             history.merge_script_calls(hash, capture.finish());
@@ -1388,8 +1392,6 @@ fn take_requests<T: crate::embedding::Host>(
             let header = read_u32(data, directory + (pending.base + target) as usize * 4).unwrap_or(0);
             header != 0 && read_u32(data, header as usize + 12).ok() == Some(0)
         };
-        let compiled_call_targets: std::collections::BTreeSet<u32> = call_feedback.values().flatten()
-            .map(|site| site.target).filter(installed).collect();
         // Module policy is pinned at link time and can also be withdrawn
         // by the host before dispatch. Generated code is never a module hit.
         let module = pending.program.scripts.first().is_some_and(|s| s.module);
@@ -1412,6 +1414,15 @@ fn take_requests<T: crate::embedding::Host>(
             }
         } else { None };
         let index = queue_caches.get(&pending.base).and_then(Option::as_ref);
+        // The calls of small callees in other units, so that this unit can
+        // inline through them.
+        let clones = if module && pending.origin == Origin::Demand && queue.manual.is_none() && index.is_none()
+            && pending.program.tiered && state.options.optimize_call_arguments && crate::spec_inline::chain::enabled()
+        {
+            crate::spec_inline::chain::extend(data, directory, pending.base, &pending.program, &ids, &mut call_feedback)
+        } else { Vec::new() };
+        let compiled_call_targets: std::collections::BTreeSet<u32> = call_feedback.values().flatten()
+            .map(|site| site.target).filter(installed).collect();
         // Train linked application modules only. A worker-owned namespace
         // keeps counted images out of the ordinary script and visit caches.
         #[cfg(feature = "adaptive-codegen")]
@@ -1457,7 +1468,9 @@ fn take_requests<T: crate::embedding::Host>(
         pending.late = if module && queue.manual.is_none() && late::enabled() {
             late::targets(data, directory, pending.base, &pending.program, &ids, &call_feedback)
         } else { Vec::new() };
-        let late_names = late_names(data, later, names.len(), &pending.program, &ids)?;
+        let late_names = if clones.is_empty() { late_names(data, later, names.len(), &pending.program, &ids)? } else {
+            late_names(data, later, names.len(), &pending.program, &[&ids[..], &clones[..]].concat())?
+        };
         requests.push(TierUpRequest {
             plans, reads,
             whole,
@@ -2319,6 +2332,27 @@ mod tests {
         turn(&mut store, "verify();");
         assert_eq!(String::from_utf8_lossy(&store.data().stdout),
             include_str!("../../tests/js/observed-reads.stdout"));
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn speculative_module_resumes_render_after_mutation() {
+        if !crate::dynamic::tiered_modules() { return; }
+        const SOURCES: &[(&str, &str)] = &[("render.mjs", concat!(
+            "function prepareRenderTest(r) { globalThis.renderer = r; }\n",
+            include_str!("../../tests/js/promoted-render.js")
+        ))];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        turn(&mut store, "renderer.warm();");
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert!(!requests.is_empty());
+        for request in requests {
+            let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        turn(&mut store, "renderer.verify();");
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout),
+            include_str!("../../tests/js/promoted-render.stdout"));
     }
 
     #[cfg(feature = "http")]

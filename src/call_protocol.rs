@@ -2555,12 +2555,21 @@ fn direct_calls(
         module.get_function(&scalar).filter(|body| body.params.len() <= 8)
             .map(|_| (name.trim_start_matches('$').to_owned(), (code, scalar)))
     }).collect();
-    if let Some(feedback) = feedback {
-        for target in feedback.values().flat_map(|sites| sites.values()) {
+    // Private copies of other units' functions, by code index: a site finds
+    // the published index of the function `id` instead. A copy that cannot be
+    // called directly leaves its sites the ordinary external target.
+    let mut clones = HashMap::<i32, i32>::new();
+    for target in feedback.into_iter().flat_map(|table| table.values()).flat_map(|sites| sites.values()) {
+        let Some(id) = target.clone_of else {
             let name = &target.body;
             if let Some(id) = name.strip_prefix("fs_external_body_").and_then(|v| v.parse::<i32>().ok()) {
                 feedback_targets.insert(name.clone(), (-id - 1, name.clone()));
             }
+            continue;
+        };
+        match feedback_targets.get(&target.body) {
+            Some((code, _)) if marks.contains_key(code) => { clones.insert(*code, id); }
+            _ => { feedback_targets.insert(target.body.clone(), (-id - 1, format!("fs_external_body_{id}"))); }
         }
     }
     let code_targets: HashMap<i32, String> = entries
@@ -2577,6 +2586,9 @@ fn direct_calls(
     if targets.is_empty() && module_direct_empty && wide_targets.is_empty() && methods.is_empty() && poly_targets.is_empty() && poly_methods.is_empty() && code_targets.is_empty() && feedback.is_none() && !native_wasm && !census {
         return;
     }
+    // Entries that let an inlined body read a module's bindings.
+    let chain_reads = !whole_script && feedback.is_some() && crate::spec_inline::chain::enabled();
+    if chain_reads { crate::spec_inline::chain::install_reads(module); }
     let numeric: BTreeSet<String> = if module.get_function(crate::numeric_returns::CALL).is_some() {
         targets.values().chain(methods.values()).chain(poly_targets.values().flatten()).chain(poly_methods.values().flatten()).chain(feedback_targets.values())
             .chain(module_direct.iter().flat_map(HashMap::values))
@@ -2647,6 +2659,9 @@ fn direct_calls(
             .filter_map(|code| code_targets.get(code).map(String::as_str))
             .collect();
         names.sort_by_key(|name| !inline_bodies.contains(name.as_str()));
+        if let Some(feedback) = feedback.filter(|_| crate::spec_inline::chain::enabled()) {
+            crate::spec_inline::chain::callees_first(&mut names, &inline_bodies, feedback);
+        }
     }
     let mut total = 0;
     // The signature of each `$fs_wasm_site_<index>` cache.
@@ -2675,6 +2690,8 @@ fn direct_calls(
     let mut local_guards = BTreeSet::new();
     let mut spec_inlined_total = 0usize;
     let mut feedback_inlined = 0;
+    // Sites that enter a clone, and those that inline it.
+    let mut chain_sites = [0usize; 2];
     // In large callers Wasmtime leaves the out-of-line identity check in
     // place. Expand a bounded number of dispatches where this call and its
     // GC safepoint would otherwise survive. Leave small callers to Wasmtime.
@@ -3052,7 +3069,7 @@ fn direct_calls(
                             let site = PolySite {
                                 module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
                                 relocatable, inline: in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS, marks, leaf_codes,
-                                numeric: &numeric, number_slots: &number_slots, split_result,
+                                numeric: &numeric, number_slots: &number_slots, split_result, clones: &clones,
                             };
                             let mut state = PolyState {
                                 caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites, caller_start,
@@ -3137,7 +3154,8 @@ fn direct_calls(
                         // need the lexical-this check.
                         let is_leaf = *code >= 0 && leaf_codes.contains(code);
                         let spec_inlined = (is_leaf && !protocol && !construct && scalar != name.as_str()
-                            && (in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS || crate::spec_inline::large_caller(caller_insns)))
+                            && (in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS || crate::spec_inline::large_caller(caller_insns)
+                                || use_feedback && crate::spec_inline::chain::enabled()))
                             .then(|| {
                                 let callee_fn = rewriter.module().get_function(scalar)?;
                                 crate::spec_inline::try_inline(rewriter.module(), callee_fn, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites)
@@ -3149,12 +3167,14 @@ fn direct_calls(
                             generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                             if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                             let mut fast = inlined.body;
+                            let cloned = clones.contains_key(code);
                             fast.push(W::br(crate::spec_inline::DONE_LABEL));
                             let mut direct = vec![W::block(
                                 crate::spec_inline::BAIL_LABEL,
                                 tarnik_ast::Signature::default(),
                                 fast,
                             )];
+                            if cloned && crate::guard_stats::enabled() { direct.extend(crate::guard_stats::count("chain_bail")); }
                             if whole_script && use_feedback {
                                 // A new eager edge must not change the callee's
                                 // stack frame when the evaluator bails out.
@@ -3183,7 +3203,12 @@ fn direct_calls(
                                     generic.splice(0..0, crate::call_feedback::increment("misses"));
                                 }
                             }
-                            let expected = if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
+                            if cloned {
+                                chain_sites[0] += 1;
+                                chain_sites[1] += 1;
+                                count_chain(&mut direct, &mut generic);
+                            }
+                            let expected = expected_code(*code, relocatable, &clones, &mut used_external);
                             let mut code_list = Vec::new();
                             code_list.push(inline_target(arguments[0], expected, agnostic, receiver_guard, check_budget, direct, generic));
                             if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
@@ -3338,7 +3363,7 @@ fn direct_calls(
                             }
                         }
                         let expected = if *code < 0 { W::global_get(format!("$fs_external_code_{}", -code - 1)) }
-                            else if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
+                            else { expected_code(*code, relocatable, &clones, &mut used_external) };
                         // A pure argument return cannot publish its frame. On
                         // overflow the original call still constructs the error.
                         let simple_operands = arguments[1..].iter().all(|operand| match *operand {
@@ -3354,6 +3379,10 @@ fn direct_calls(
                         if let Some(slot) = projected {
                             direct = arguments[2 + slot].to_vec();
                             direct.push(W::local_set(DIRECT_RESULT));
+                        }
+                        if clones.contains_key(code) {
+                            chain_sites[0] += 1;
+                            count_chain(&mut direct, &mut generic);
                         }
                         let mut code_list = Vec::new();
                         if inline {
@@ -3413,7 +3442,7 @@ fn direct_calls(
                             let site = PolySite {
                                 module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
                                 relocatable, inline: true, marks, leaf_codes, numeric: &numeric,
-                                number_slots: &number_slots, split_result,
+                                number_slots: &number_slots, split_result, clones: &clones,
                             };
                             let mut state = PolyState {
                                 caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites, caller_start,
@@ -3516,6 +3545,13 @@ fn direct_calls(
         install_construct_entry(module, &entry, code, &scalar);
     }
     if construct_guard { install_construct_guard(module); }
+    if chain_reads { crate::spec_inline::chain::drop_unused_reads(module); }
+    if !clones.is_empty() {
+        crate::guard_stats::install(module, &["chain_hit", "chain_bail", "chain_miss"]);
+        if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+            eprintln!("offscript-chain-sites: {}", serde_json::json!({"clones": clones.len(), "sites": chain_sites[0], "inlined": chain_sites[1]}));
+        }
+    }
     if cross_unit_sites != 0 { crate::guard_stats::install(module, &["external_hit", "external_miss"]); }
     if native_sites != 0 {
         crate::guard_stats::install(module, &["native_hit", "native_miss"]);
@@ -4245,6 +4281,30 @@ struct PolySite<'a> {
     numeric: &'a BTreeSet<String>,
     number_slots: &'a HashMap<String, u8>,
     split_result: &'static str,
+    clones: &'a HashMap<i32, i32>,
+}
+
+/// The code index a site must find to enter the body `code` of this unit: its
+/// own, or for a private copy (`spec_inline::chain`) the published index of
+/// the function it copies, which the unit initializer resolves (-1 until it
+/// has one, which no Function's code matches).
+fn expected_code(code: i32, relocatable: bool, clones: &HashMap<i32, i32>, used_external: &mut BTreeMap<i32, i64>) -> W {
+    if !clones.is_empty() && let Some(&id) = clones.get(&code) {
+        *used_external.entry(id).or_default() += 1;
+        W::global_get(format!("$fs_external_code_{id}"))
+    } else if relocatable {
+        W::global_get(format!("$fs_unit_code_{code}"))
+    } else {
+        W::i32_const(code)
+    }
+}
+
+/// Count both arms of a site that enters a clone (`OFFSCRIPT_GUARD_STATS`).
+fn count_chain(direct: &mut Vec<W>, generic: &mut Vec<W>) {
+    if crate::guard_stats::enabled() {
+        direct.splice(0..0, crate::guard_stats::count("chain_hit"));
+        generic.splice(0..0, crate::guard_stats::count("chain_miss"));
+    }
 }
 
 /// What the arms add to their caller and unit.
@@ -4286,11 +4346,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         return (W::global_get(global), false, false, direct);
     }
     let agnostic = site.marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
-    let expected = if site.relocatable {
-        W::global_get(format!("$fs_unit_code_{code}"))
-    } else {
-        W::i32_const(*code)
-    };
+    let expected = expected_code(*code, site.relocatable, site.clones, state.used_external);
     let is_leaf = site.leaf_codes.contains(code);
     let spec_inlined = (site.inline && is_leaf && scalar != site.caller)
         .then(|| {
@@ -5278,7 +5334,7 @@ mod tests {
     fn observed_natives_need_a_plain_agnostic_scalar_body() {
         use crate::call_feedback::{Bodies, Target, native_body};
         let sites: BTreeMap<u32, Target> = ["Plain", "Dispatches", "Strict", "Observes"].into_iter().zip(0i32..)
-            .map(|(name, at)| (at as u32, Target { body: native_body(at, name), construct: false, protocol: false, arrow: false })).collect();
+            .map(|(name, at)| (at as u32, Target { body: native_body(at, name), construct: false, protocol: false, arrow: false, clone_of: None })).collect();
         let feedback = Bodies::from([("caller-1".to_owned(), sites)]);
         let observers = BTreeSet::from(["$fs_scalar_body_Observes".to_owned()]);
         let context: BTreeSet<Box<str>> = ["$fs_scalar_body_Dispatches", "~$fs_scalar_body_Dispatches", "$fs_scalar_body_Strict"]

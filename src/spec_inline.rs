@@ -20,7 +20,9 @@
 //! 2. **No reordering across deferred operands:** Any arm that emits directly
 //!    into `out` (`W::LocalSet`, `W::Drop` of a non-pure value, `W::Return`,
 //!    `W::If`, `W::Block`, `W::Br`, `W::BrIf`) requires `stack.is_empty()` after
-//!    popping its own operands (rejecting with `None` otherwise).
+//!    popping its own operands (rejecting with `None` otherwise). With
+//!    `OFFSCRIPT_CHAIN_OPT`, `settle` first evaluates what remains into scratch
+//!    slots, in order; `W::Return` and `W::Br` still reject.
 //! 3. **No aliasing to mutable storage or guarded expressions:** Single-write
 //!    local aliasing in `W::LocalSet` is permitted ONLY for a pure, unguarded
 //!    read of an immutable caller local (`is_immutable_caller_local`), an
@@ -48,6 +50,7 @@ use tarnik_ast::{Name, Nullable, Signature, WasmType as T, WatFunction, WatInstr
 
 use crate::call_protocol::{DIRECT_CALLEE, DIRECT_NUMBER, DIRECT_RESULT};
 
+pub(crate) mod chain;
 mod primitive_exits;
 
 /// Maximum Wasm AST instructions in a callee scalar body (after prologue stripping)
@@ -377,7 +380,7 @@ fn scan_writes(
             {
                 return false;
             }
-            W::GlobalSet(name) if depth == 0 && !name.starts_with("$fs_new_site_") => return false,
+            W::GlobalSet(name) if depth == 0 && !name.starts_with("$fs_new_site_") && !diagnostic(name) => return false,
             W::Br(label) | W::BrIf(label) if label.parse::<u32>().is_ok() => return false,
             W::LocalSet(name) | W::LocalTee(name) => {
                 let entry = writes.entry(name.clone()).or_insert((0, 0));
@@ -408,6 +411,13 @@ fn scan_writes(
         }
     }
     true
+}
+
+/// A diagnostic counter of `guard_stats` or `call_feedback`. With
+/// `OFFSCRIPT_CHAIN_OPT` a nested site keeps its counters, so that counting
+/// does not change which chains are inlined.
+fn diagnostic(global: &str) -> bool {
+    chain::enabled() && (global.starts_with("$fs_guard_") || global.starts_with("$fs_feedback_"))
 }
 
 #[derive(Clone)]
@@ -885,18 +895,110 @@ impl<'a> Lowerer<'a> {
                 self.to_num(v)
             }
             's' | 'e' | 't' | 'l' => {
-                match stack.pop()? {
+                let other = stack.pop()?;
+                let mut code = self.to_num(stack.pop()?)?;
+                match other {
                     SVal::PairNull => {}
+                    // An inlined call stores its pair in two locals. Once
+                    // reloaded, the value half no longer carries PairNull.
+                    // Check the actual marker before using the f64 half.
+                    SVal::Any(ops) if repr != 't' && chain::enabled() => {
+                        code.extend(ops);
+                        code.push(W::ref_test(T::NullRef));
+                        code.extend(bail_if_zero());
+                    }
                     _ => return None,
                 }
-                let v = stack.pop()?;
-                self.to_num(v)
+                Some(code)
             }
             _ => None,
         }
     }
 
+    /// Evaluate the operands that are still deferred on `stack` into scratch
+    /// slots, in their order, so that `out` can take an operation that Wasm
+    /// evaluates after them. Without `OFFSCRIPT_CHAIN_OPT`, reject instead.
+    fn settle(&mut self, stack: &mut [SVal], out: &mut Vec<W>) -> Option<()> {
+        if stack.is_empty() {
+            return Some(());
+        }
+        if !chain::enabled() {
+            return None;
+        }
+        for value in stack {
+            let pure = match value {
+                SVal::SiteOp(_) | SVal::PairNull => true,
+                SVal::Num(ops) | SVal::Bool(ops) | SVal::I32(ops) | SVal::I31(ops) | SVal::Any(ops) => match ops.as_slice() {
+                    [W::LocalGet(local)] => is_immutable_caller_local(local),
+                    [W::F64Const(_) | W::I32Const(_) | W::RefNull(_)] => true,
+                    [W::GlobalGet(name)] => name.starts_with("$fs_constant_"),
+                    _ => false,
+                },
+                SVal::Ref(ty, ops) => ty == "$Scope"
+                    && *ops == [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")],
+            };
+            if pure {
+                continue;
+            }
+            *value = match std::mem::replace(value, SVal::PairNull) {
+                SVal::Num(ops) => {
+                    let slot = self.alloc_f64()?;
+                    out.extend(ops);
+                    out.push(W::local_set(&slot));
+                    SVal::Num(vec![W::local_get(&slot)])
+                }
+                kept @ (SVal::Bool(_) | SVal::I32(_)) => {
+                    let boolean = matches!(kept, SVal::Bool(_));
+                    let slot = self.alloc_i32()?;
+                    out.extend(self.to_i32(kept)?);
+                    out.push(W::local_set(&slot));
+                    let read = vec![W::local_get(&slot)];
+                    if boolean { SVal::Bool(read) } else { SVal::I32(read) }
+                }
+                SVal::Any(ops) => {
+                    let slot = self.alloc_any()?;
+                    out.extend(ops);
+                    out.push(W::local_set(&slot));
+                    SVal::Any(vec![W::local_get(&slot)])
+                }
+                SVal::I31(ops) => {
+                    let slot = self.alloc_any()?;
+                    out.extend(ops);
+                    out.push(W::local_set(&slot));
+                    SVal::I31(vec![W::local_get(&slot), W::ref_cast(T::r#ref("i31"))])
+                }
+                // A slot would lose the exact reference type.
+                SVal::Ref(..) | SVal::SiteOp(_) | SVal::PairNull => return None,
+            };
+        }
+        Some(())
+    }
+
+    /// A module binding's value from `reader` (`chain::install_reads`), whose
+    /// operands `[scope, name, cell]` are on `stack`. A binding it cannot read
+    /// without the runtime, or an uninitialized one, bails out.
+    fn module_read(&mut self, reader: &str, stack: &mut Vec<SVal>) -> Option<()> {
+        let (Some(SVal::SiteOp(cell)), Some(SVal::SiteOp(key))) = (stack.pop(), stack.pop()) else {
+            return None;
+        };
+        let SVal::Ref(ty, mut ops) = stack.pop()? else { return None; };
+        if ty != "$Scope" {
+            return None;
+        }
+        self.locals.val = true;
+        if !matches!(ops.last(), Some(W::RefAsNonNull)) {
+            ops.push(W::RefAsNonNull);
+        }
+        ops.extend([key, cell, W::call(reader)]);
+        ops.extend(chain::read_check(INL_VAL, BAIL_LABEL));
+        stack.push(SVal::Any(ops));
+        Some(())
+    }
+
     fn lower_call(&mut self, name: &str, stack: &mut Vec<SVal>) -> Option<()> {
+        if let Some(reader) = chain::reader(self.module, name) {
+            return self.module_read(&reader, stack);
+        }
         match predicate_name(name) {
             "$arguments_declared" => return Some(()),
             "$fs_box_number" | "$new_number" => {
@@ -1398,7 +1500,11 @@ impl<'a> Lowerer<'a> {
             return Some(());
         }
         // `$fs_pair_<op>_<r0><r1>_<value|split>` from addition_pairs.rs.
-        if let Some(rest) = name.strip_prefix("$fs_pair_") {
+        // Linked units localize these helpers before we see their bodies.
+        // Their numeric result and the slow-path guards are identical.
+        if let Some(rest) = name.strip_prefix("$fs_pair_").or_else(||
+            name.strip_prefix("$fs_local_fs_pair_").filter(|_| chain::enabled()))
+        {
             let (body, is_split) = if let Some(b) = rest.strip_suffix("_split") {
                 (b, true)
             } else if let Some(b) = rest.strip_suffix("_value") {
@@ -1456,6 +1562,26 @@ impl<'a> Lowerer<'a> {
                 && matches!(list.get(i + 1), Some(W::Drop))
             {
                 i += 2;
+                continue;
+            }
+            if let Some(count @ [W::GlobalGet(read), W::I64Const(_), W::I64Add, W::GlobalSet(written)]) = list.get(i..i + 4)
+                && read == written && diagnostic(read)
+            {
+                self.settle(&mut stack, out)?;
+                out.extend_from_slice(count);
+                i += 4;
+                continue;
+            }
+            // Re-inline an already lowered `module_read` (from a wrapper).
+            if let W::Call(reader) = &list[i]
+                && reader.starts_with(chain::READ_PREFIX)
+            {
+                let check = list.get(i + 1..i + 1 + chain::READ_CHECK)?;
+                if check != chain::read_check(INL_VAL, BAIL_LABEL) {
+                    return None;
+                }
+                self.module_read(reader, &mut stack)?;
+                i += 1 + chain::READ_CHECK;
                 continue;
             }
             // Per-site shaped object literal (`oxc_site_literal`), keeping the
@@ -1714,7 +1840,7 @@ impl<'a> Lowerer<'a> {
                                 _ => return None,
                             }
                         }
-                        return None;
+                        self.settle(&mut stack, out)?;
                     }
                     let (total_writes, nested_writes) = self.writes.get(local).copied().unwrap_or((0, 0));
                     // Single top-level assignment: alias ONLY pure, unguarded reads of
@@ -1878,6 +2004,7 @@ impl<'a> Lowerer<'a> {
                         || name == "$global_strict_mode"
                         || name == "$fs_call_budget"
                         || name.starts_with("$fs_unit_code_")
+                        || name.starts_with("$fs_external_code_") && chain::enabled()
                     {
                         stack.push(SVal::I32(vec![W::global_get(name)]));
                     } else {
@@ -2180,9 +2307,7 @@ impl<'a> Lowerer<'a> {
                         | SVal::I31(ops)
                         | SVal::Any(ops)
                         | SVal::Ref(_, ops) => {
-                            if !stack.is_empty() {
-                                return None;
-                            }
+                            self.settle(&mut stack, out)?;
                             out.extend(ops);
                             out.push(W::Drop);
                         }
@@ -2190,9 +2315,7 @@ impl<'a> Lowerer<'a> {
                 }
                 W::Call(callee) if callee == "$fs_object_pattern_require" => {
                     let val = stack.pop()?;
-                    if !stack.is_empty() {
-                        return None;
-                    }
+                    self.settle(&mut stack, out)?;
                     match val {
                         SVal::Num(ops) | SVal::Bool(ops) => {
                             out.extend(ops);
@@ -2235,9 +2358,7 @@ impl<'a> Lowerer<'a> {
                 }
                 W::If { then, r#else } => {
                     let cond = stack.pop()?;
-                    if !stack.is_empty() {
-                        return None;
-                    }
+                    self.settle(&mut stack, out)?;
                     let cond_ops = self.to_i32(cond)?;
                     let snap = self.snapshot();
                     let mut then_out = Vec::new();
@@ -2274,9 +2395,7 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 W::Block { label, instructions, .. } => {
-                    if !stack.is_empty() {
-                        return None;
-                    }
+                    self.settle(&mut stack, out)?;
                     let insns_ref = instructions.borrow();
                     // Recognize a nested spec-inlined `inline_target` block from a
                     // 1-level wrapper: redirect its target-miss and inner-bail exits
@@ -2384,9 +2503,7 @@ impl<'a> Lowerer<'a> {
                 }
                 W::BrIf(label) => {
                     let cond = stack.pop()?;
-                    if !stack.is_empty() {
-                        return None;
-                    }
+                    self.settle(&mut stack, out)?;
                     let renamed = self.label_map.get(label)?.clone();
                     out.extend(self.to_i32(cond)?);
                     out.push(W::br_if(renamed));

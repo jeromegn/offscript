@@ -375,6 +375,7 @@ pub(crate) fn bodies(source: &str, sites: &[&Site], sources: &jawsm::SourceTable
                         protocol: false,
                         // A span does not say; the receiver guard decides.
                         arrow: false,
+                        clone_of: None,
                     },
                 );
         }

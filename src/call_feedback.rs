@@ -146,6 +146,10 @@ pub(crate) struct Target {
     /// receiver (`bind_this`), so a guard on that bit never passes. It is a
     /// direct target only when its body does not read the receiver.
     pub arrow: bool,
+    /// `body` is this unit's private copy of a function of another unit
+    /// (`spec_inline::chain`), whose published code index the site must find.
+    /// Its namespace id.
+    pub clone_of: Option<i32>,
 }
 pub(crate) type Bodies = BTreeMap<String, BTreeMap<u32, Target>>;
 
@@ -299,7 +303,10 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
 pub(crate) fn external_entries(module: &mut tarnik_ast::WatModule, feedback: &Bodies) {
     use tarnik_ast::{WatInstruction as W, WasmType as T, Global};
     let ids: std::collections::BTreeSet<u32> = feedback.values().flat_map(|sites| sites.values())
-        .filter_map(|name| name.body.strip_prefix("fs_external_body_")?.parse().ok()).collect();
+        .filter_map(|name| match name.clone_of {
+            Some(id) => u32::try_from(id).ok(),
+            None => name.body.strip_prefix("fs_external_body_")?.parse().ok(),
+        }).collect();
     for id in ids {
         let global = format!("$fs_external_code_{id}");
         module.globals.insert(global.clone().into(), Global { name: global.into(), ty: T::I32, mutable: true, init: vec![W::i32_const(-1)] });

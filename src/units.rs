@@ -5336,6 +5336,12 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         .context("no room for differential table placement")?;
     let batch_ids = program.batch(request.batch as usize).context("lazy batch")?;
     let ids = background_ids.map(crate::lazy::BatchIds::Owned).unwrap_or(batch_ids);
+    // Small callees of other units, compiled here only to be inlined.
+    let clones = match (background_ids, profiles) {
+        (Some(ids), Some(_)) if placement == LazyPlacement::Bound && runtime.options.optimize_function_tables
+            && runtime.options.optimize_call_arguments => crate::spec_inline::chain::select(request, ids),
+        _ => Vec::new(),
+    };
     // Each function's text, wrapped to parse on its own, with the
     // strictness of the code around it.
     let manifest = &runtime.manifest;
@@ -5376,7 +5382,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     translator.web_features=if program.scripts.iter().any(|s|s.text.contains("WebAssembly")) {crate::web_platform::bit(crate::web_platform::Group::Wasm)} else {0};
     translator.direct_eval = true;
     translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
-    let mut installs = Vec::with_capacity(ids.len());
+    let mut installs = Vec::with_capacity(ids.len() + clones.len());
     let mut rewritten_feedback_headers = std::collections::BTreeSet::new();
     let mut outer = BTreeMap::new();
     let mut frame_roots = Vec::new();
@@ -5389,7 +5395,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         program.scripts.iter().map(|script| crate::oxc_module::module_names(&script.text, script.identity)).collect::<Vec<_>>()
     });
     let parsing = crate::timings::phase("lazy parse and lower");
-    for id in ids.iter() {
+    for id in ids.iter().chain(clones.iter().copied()) {
         let function = program.function(id as usize).context("lazy function")?;
         let script = &program.scripts[function.candidate.script as usize];
         let text = script
@@ -5546,7 +5552,12 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     // when its body is (the stub's closures then take the mark too).
     let count = i32::try_from(program.functions() + namespace as usize)?;
     let init = translator.function_stack.last_mut().context("lazy unit top level")?;
-    for (id, wat, strict, length) in &installs {
+    // The bodies to install. Clones follow them.
+    let installed = installs.len() - clones.len();
+    for (_, wat, strict, length) in &installs[installed..] {
+        init.add_instructions(crate::spec_inline::chain::creation(wat, *strict, *length));
+    }
+    for (id, wat, strict, length) in &installs[..installed] {
         init.add_instructions(vec![
             W::i32_const(i32::try_from(*id + namespace)?),
             W::local_get("$scope"),
@@ -5588,11 +5599,11 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         let body = bodies.get(id)?.clone();
         let sites = sites.iter().filter_map(|site| {
             let (at, target) = (&site.offset, &site.target);
-            if crate::call_feedback::wasm_source(*target) {return Some((*at,crate::call_feedback::Target {body:format!("fs_wasm_source_{target}"),construct:false,protocol:false,arrow:false}));}
+            if crate::call_feedback::wasm_source(*target) {return Some((*at,crate::call_feedback::Target {body:format!("fs_wasm_source_{target}"),construct:false,protocol:false,arrow:false,clone_of:None}));}
 
             if let Some(code) = crate::call_feedback::native_code(*target) {
                 let name = runtime.code_entries().ok()?.direct_native(code).filter(|_| !site.construct)?;
-                return Some((*at, crate::call_feedback::Target { body: crate::call_feedback::native_body(code, name), construct: false, protocol: false, arrow: false }));
+                return Some((*at, crate::call_feedback::Target { body: crate::call_feedback::native_body(code, name), construct: false, protocol: false, arrow: false, clone_of: None }));
             }
 
             // The scalar frontend supplies an arrow's lexical receiver, and
@@ -5601,14 +5612,16 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
             // receiver, which `call_protocol::direct_calls` checks; one from
             // another batch is not, because its body is not here to check.
             let arrow = program.function(*target as usize)?.candidate.kind == jawsm::lazy::LazyKind::Arrow;
-            let name = bodies.get(target).cloned().or_else(|| (!arrow && (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target)))
+            let clone = clones.binary_search(target).is_ok();
+            let name = bodies.get(target).filter(|_| !clone || !site.construct).cloned().or_else(|| (!arrow && (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target)))
                 .then(|| format!("fs_external_body_{}", namespace + target)))?;
-            Some((*at, crate::call_feedback::Target { body: name, construct: site.construct, protocol: site.construct && crate::call_feedback::constructs() && !request.compiled_call_targets.contains(target), arrow }))
+            Some((*at, crate::call_feedback::Target { body: name, construct: site.construct, protocol: site.construct && crate::call_feedback::constructs() && !request.compiled_call_targets.contains(target), arrow,
+                clone_of: (clone && !site.construct).then(|| (namespace + target) as i32) }))
         }).collect();
         Some((body, sites))
     }).collect();
     let constructors = (program.tiered && crate::call_feedback::enabled() && crate::call_feedback::constructs()).then(|| bodies.iter()
-        .filter(|(id, _)| program.function(**id as usize).is_some_and(|f| matches!(f.candidate.kind,
+        .filter(|(id, _)| clones.binary_search(id).is_err() && program.function(**id as usize).is_some_and(|f| matches!(f.candidate.kind,
             jawsm::lazy::LazyKind::Declaration | jawsm::lazy::LazyKind::Expression | jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor)))
         .map(|(_, name)| name.clone()).collect());
     let stats = time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, table_length,
@@ -5617,10 +5630,18 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     if crate::call_feedback::stats() {
         stats.log_calls("batch", program.scripts.iter().map(|script| &*script.text));
     }
-    if runtime.options.optimize_function_tables {
-        crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), table_length)?;
+    if !clones.is_empty() {
+        let names: Vec<_> = clones.iter().map(|id| bodies[id].clone()).collect();
+        let kept = crate::spec_inline::chain::finish(&mut module, &names);
+        if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+            eprintln!("offscript-chain-clones: {}", serde_json::json!({"base": namespace, "functions": installed, "clones": clones, "called": kept,
+                "source": clones.iter().filter_map(|&id| program.function_span(id as usize)).map(|(start, end)| end - start).sum::<u32>()}));
+        }
     }
-    if portable { crate::lazy::relocate_body_installs(&mut module, installs.len())?; }
+    if runtime.options.optimize_function_tables {
+        crate::lazy::compact_body_installs(&mut module, installed, program.tiered && crate::call_feedback::enabled(), table_length)?;
+    }
+    if portable { crate::lazy::relocate_body_installs(&mut module, installed)?; }
     // After every pass that recognizes generic global reads, as finish_unit.
     // Promoted code optimizes straight-line reads across calls too. Other
     // Full batches use the static loop heuristic; Quick batches stay generic.
@@ -5747,7 +5768,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         // These direct keys reach outer-binding lowering without an add_data
         // lookup. The first identifier-cache insertion otherwise resolves
         // through add_data; a unit fork starts with an empty identifier cache.
-        for id in ids.iter() {
+        for id in ids.iter().chain(clones.iter().copied()) {
             for (offset, _) in program.free(id).iter() {
                 if let Ok(offset) = usize::try_from(offset) { offsets.insert(offset); }
             }
@@ -6217,6 +6238,7 @@ pub(crate) fn optimization_tag() -> &'static str {
             | (u16::from(crate::tier0::speculation::scoped_regions()) << 5)
             | (u16::from(crate::lookups::method_pair::enabled()) << 6)
             | (u16::from(crate::call_protocol::cross_call_enabled()) << 7)
+            | (u16::from(crate::spec_inline::chain::enabled()) << 8)
             | ((crate::string_builders::mode() as u16) << 10);
         let mut tag = if flags == 0 { String::new() } else { format!("-f{flags:x}") };
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
