@@ -80,6 +80,7 @@ mod function_probe;
 mod function_splitting;
 mod local_slots;
 mod loop_invariants;
+mod unit_addresses;
 mod function_tables;
 #[cfg(test)]
 mod gc_fast_paths_tests;

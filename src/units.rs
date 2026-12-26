@@ -2270,6 +2270,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(b" constructor-guard-cold-exit-v1\0");
     digest.update(b" constructor-site-eligibility-v1\0");
     digest.update(b" scalar-bound-construction-v1\0");
+    digest.update(optimization_tag().as_bytes());
     digest.update(b" direct-agnostic-method-call-guard-v2\0");
     digest.update([u8::from(crate::call_feedback::script::enabled())]);
     digest.update([
@@ -5107,6 +5108,9 @@ fn compile_dynamic_unit(
         ))));
         module.add_function(entry);
     }
+    if relocatable && data_entry.is_none() && crate::unit_addresses::enabled() {
+        time("unit addresses", || crate::unit_addresses::run(&module, data_start, data_end, &names, request.table_length));
+    }
     let data_only = data_entry.is_some();
     let wasm = if let Some(wasm) = data_entry { wasm } else { emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?.1 };
     let mut wasm = if data_only { wasm } else {
@@ -5680,6 +5684,10 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
     if let Some(inspect) = inspect { inspect(&module)?; }
+    // After `inspect`, which compares each address with the fixed control's.
+    if module.unit_data_base.is_some() && crate::unit_addresses::enabled() {
+        time("unit addresses", || crate::unit_addresses::run(&module, data_start, data_end, &names, table_length));
+    }
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, runtime.baseline_globals()?, Entry::Dynamic))?;
     let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     // The batch's own bodies were created by the stubs of an earlier unit.
@@ -6164,6 +6172,15 @@ fn unit_zero_fill(start: usize, length: usize, old_pages: &str, clip: bool) -> S
         end")
 }
 
+/// Keep all native unit keys in sync. Filenames can be within 18 bytes of
+/// NAME_MAX, so use the same short suffix for files and content hashes.
+pub(crate) fn optimization_tag() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| format!("{}{}",
+        if crate::loop_invariants::enabled() { "" } else { "-nli" },
+        if crate::unit_addresses::enabled() { "" } else { "-nua" }))
+}
+
 /// `-p<path>-` and `-p<path>-b<build>` for this executable, extended by the
 /// settings that change what it compiles (Wasm names and eager frontend). `None` when units
 /// must not be cached: function probes change compiled code.
@@ -6179,7 +6196,7 @@ fn unit_tokens() -> Option<(String, String)> {
     let zero = if fresh_zero_enabled() { "-fresh-zero-v1" } else { "-full-zero-v1" };
     let leaf = crate::call_protocol::leaf_budget_cache_tag();
     let spec_inline = crate::spec_inline::cache_tag();
-    let invariants = crate::loop_invariants::cache_tag();
+    let invariants = optimization_tag();
     // Lazy artifact and batch identities already include the call-feedback
     // placement switch in their digests. Eager linked filenames also carry
     // source and type-hint digests, and must fit the filesystem name limit.

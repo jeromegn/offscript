@@ -483,7 +483,7 @@ impl Identity {
         // An unobserved sibling cannot distinguish which facts were enabled
         // when the stored batch was compiled.
         digest.update([crate::param_feedback::value_facts() as u8, crate::param_feedback::string_facts() as u8]);
-        digest.update(crate::loop_invariants::cache_tag().as_bytes());
+        digest.update(crate::units::optimization_tag().as_bytes());
         digest.update(super::engine_content_hash(engine).as_bytes());
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.

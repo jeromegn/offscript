@@ -40,11 +40,6 @@ fn stats() -> bool {
     *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_LOOP_INVARIANT_STATS").is_some())
 }
 
-/// Empty by default, so turning the pass off is what changes a cache key.
-pub(crate) fn cache_tag() -> &'static str {
-    if enabled() { "" } else { "-no-loop-invariants" }
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stats {
     /// Locals tested before a loop.
