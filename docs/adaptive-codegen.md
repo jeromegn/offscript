@@ -22,7 +22,11 @@ needs automatic promotion, a writable cache and sustained traffic.
    turns a worker checks whether a block has run at least 512 times across
    matching workers. Cold units get progressively less frequent checks.
 2. A background compiler reads the original Wasm from the cache, checks
-   its digest and compiles it again with the measured execution counts.
+   its digest and orders the machine code using the measured counts.
+   On x86-64, the compiler can reuse the instructions it emitted during
+   promotion. It checks that the engine and Wasm match, then rebuilds
+   the branches, relocation records and stack maps for the new order.
+   Other targets and units without a recording recompile from Wasm.
    Initial promotions take priority.
 3. At a safe point between turns, Wasmtime can replace the native code
    while preserving closures, globals, tables and inline caches. A refused
@@ -57,6 +61,18 @@ One recompile can run at a time and one result can wait per store. Up to
 four compiler engines are cached and expire after inactivity. These bounds
 cover the work queue. Peak memory also includes counters, compiler scratch
 space and both versions of the code during a swap.
+
+Recordings stay in memory and never enter the disk cache. The compiler
+budgets up to 8 MiB per unit and 16 MiB per process, including a copy of
+the Wasm. It drops each recording at the first layout check, when its
+unit is released, or after ten seconds of compiler inactivity. A busy
+compiler also reclaims older recordings when space runs low. These limits
+exclude temporary compiler allocations and allocator overhead.
+
+To measure the cost of recompilation, set `OFFSCRIPT_REPLAY=0` and use
+a fresh cache. With `OFFSCRIPT_TIER_STATS=1`, the `layout compile` log
+reports the number of functions replayed and any failed attempts.
+A recording that cannot be replayed falls back to ordinary compilation.
 
 The feature also extends [speculative regions](speculative-regions.md).
 Their guards resume the interpreter at the failed instruction, even during

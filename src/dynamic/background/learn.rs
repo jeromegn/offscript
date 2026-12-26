@@ -3,8 +3,9 @@
 //! Wasm again in the order the counts suggest, and the Store swaps it in.
 //!
 //! Bounds:
-//! - A job holds handles, never Wasm: the unit's checked cache record has it.
-//!   Without a record there is no counting, and nothing waits for traffic.
+//! - A job holds a handle to a checked cache record. Fresh compiles may
+//!   also retain machine blocks and the exact Wasm under a separate cap
+//!   until the first layout check. Cache hits use ordinary recompilation.
 //! - `LIVE` limits the units in training, not those ever trained.
 //! - One layout compiles at a time in the process, whatever the worker count,
 //!   and at most one result waits per Store.
@@ -18,7 +19,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, Weak, mpsc};
 use std::time::{Duration, Instant};
-use wasmtime::{Engine, EngineWeak, Module};
+use wasmtime::{Engine, EngineWeak, Module, OffscriptRecording, OffscriptTrainer};
 
 /// Wasm bytes and units that may be in training at once.
 const LIMIT: usize = 24 * 1024 * 1024;
@@ -55,6 +56,74 @@ static LIVE: Budget = Budget::new();
 pub(super) struct Permit {
     budget: &'static Budget,
     bytes: usize,
+    emission: Mutex<Option<Recording>>,
+}
+
+/// Unlike the Wasm budget, these are actual retained compiler bytes. Reserve
+/// before recording, then charge only the memory used. If space is scarce,
+/// expire old recordings or use ordinary compilation without waiting for space.
+const RECORDING_LIMIT: usize = 16 << 20;
+static RECORDING_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+struct Reservation(usize);
+struct Recording {
+    _space: Reservation,
+    created: Instant,
+    code: OffscriptRecording,
+}
+
+impl Reservation {
+    fn new(wasm: usize) -> Self {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_REPLAY").as_deref() != Ok("0")) {
+            return Self(0);
+        }
+        // Let small concurrent compiles share the budget. A large unit
+        // may use up to half, the rest take the ordinary compilation path.
+        let want = wasm.saturating_mul(24).clamp(64 << 10, RECORDING_LIMIT / 2);
+        // Do not start recording with a tiny remainder. Even the smallest
+        // measured HTTP templates needed six bytes per byte of Wasm.
+        let floor = wasm.saturating_mul(4).min(want);
+        let reserve = || {
+            RECORDING_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (RECORDING_LIMIT - used >= floor).then(|| (used + want).min(RECORDING_LIMIT))
+            })
+        };
+        let before = reserve().or_else(|_| {
+            // A busy pool need not reach idle. Reclaim old recordings on
+            // pressure, at most once per second across the compiler workers.
+            static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+            let mut last = locked(&LAST);
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+                return Err(0);
+            }
+            *last = Some(Instant::now());
+            drop(last);
+            expire_recordings(Duration::from_secs(10));
+            reserve()
+        });
+        Self(before.map_or(0, |used| want.min(RECORDING_LIMIT - used)))
+    }
+
+    fn keep(mut self, code: OffscriptRecording) -> Option<Recording> {
+        let bytes = code.retained_bytes();
+        let spare = self.0.checked_sub(bytes)?;
+        RECORDING_BYTES.fetch_sub(spare, Ordering::Relaxed);
+        self.0 = bytes;
+        Some(Recording {
+            _space: self,
+            created: Instant::now(),
+            code,
+        })
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            RECORDING_BYTES.fetch_sub(self.0, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Budget {
@@ -84,6 +153,7 @@ impl Budget {
         Some(Permit {
             budget: self,
             bytes,
+            emission: Mutex::new(None),
         })
     }
 }
@@ -107,13 +177,13 @@ struct Training {
     /// Weak: a table of compilers must not keep a finished worker's engine.
     standard: EngineWeak,
     /// None if it could not be created; do not try for every unit.
-    counting: Option<Engine>,
+    counting: Option<OffscriptTrainer>,
     used: Instant,
 }
 static TRAINING: Engines = Engines(Mutex::new(Vec::new()));
 
 impl Engines {
-    fn counting(&self, standard: &Engine) -> Option<Engine> {
+    fn counting(&self, standard: &Engine) -> Option<OffscriptTrainer> {
         let mut table = locked(&self.0);
         table.retain(|entry| entry.standard.upgrade().is_some());
         if let Some(entry) = table.iter_mut().find(|entry| {
@@ -129,12 +199,7 @@ impl Engines {
             let oldest = (0..table.len()).min_by_key(|&at| table[at].used).unwrap();
             table.swap_remove(oldest);
         }
-        let mut config = standard.config().clone();
-        // SAFETY: a compiler setting; loading checks the artifact's settings.
-        unsafe {
-            config.cranelift_flag_enable("enable_block_counters");
-        }
-        let counting = Engine::new(&config)
+        let counting = OffscriptTrainer::new(standard)
             .map_err(|error| {
                 if verbose() {
                     eprintln!("train engine {error:#}")
@@ -166,7 +231,28 @@ impl Engines {
 /// training engine is at least as old, so no other timer is necessary.
 pub(super) fn expire(idle: Duration) {
     TRAINING.expire(idle);
-    locked(&PROFILES).retain(|(_, profile)| profile.strong_count() != 0);
+    expire_recordings(idle);
+}
+
+fn expire_recordings(idle: Duration) {
+    if RECORDING_BYTES.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let jobs: Vec<_> = {
+        let mut profiles = locked(&PROFILES);
+        profiles.retain(|(_, profile)| profile.strong_count() != 0);
+        profiles
+            .iter()
+            .filter_map(|(_, weak)| weak.upgrade())
+            .collect()
+    };
+    // Avoid dropping modules or large records while holding the registry lock.
+    for job in jobs {
+        let mut slot = locked(&job.permit.emission);
+        if slot.as_ref().is_some_and(|r| r.created.elapsed() >= idle) {
+            slot.take();
+        }
+    }
 }
 
 static STORE_FAILED: AtomicU32 = AtomicU32::new(0);
@@ -190,10 +276,11 @@ pub(super) fn instrument(engine: &Engine, wasm: &[u8]) -> Option<(Module, Permit
     {
         return None;
     }
-    let permit = LIVE.admit(wasm.len())?;
-    let data = TRAINING
-        .counting(engine)?
-        .precompile_module(wasm)
+    let mut permit = LIVE.admit(wasm.len())?;
+    let trainer = TRAINING.counting(engine)?;
+    let space = Reservation::new(wasm.len());
+    let (data, emission) = trainer
+        .precompile(wasm, space.0)
         .map_err(|error| {
             if verbose() {
                 eprintln!("train compile {error:#}")
@@ -208,6 +295,17 @@ pub(super) fn instrument(engine: &Engine, wasm: &[u8]) -> Option<(Module, Permit
             }
         })
         .ok()?;
+    if verbose() {
+        eprintln!(
+            "layout record wasm={} bytes={} limit={}",
+            wasm.len(),
+            emission.as_ref().map_or(0, |e| e.retained_bytes()),
+            space.0
+        );
+    }
+    if let Some(code) = emission {
+        *permit.emission.get_mut().unwrap() = space.keep(code);
+    }
     Some((module, permit))
 }
 
@@ -226,7 +324,7 @@ pub(super) struct Publish {
     /// the record. Only this exact Wasm may replace the running code.
     wasm: [u8; 32],
     before: Module,
-    _permit: Permit,
+    permit: Permit,
 }
 
 impl Publish {
@@ -247,7 +345,7 @@ impl Publish {
             param_digest,
             wasm: Sha256::digest(wasm).into(),
             before: before.clone(),
-            _permit: permit,
+            permit,
         });
         let mut profiles = locked(&PROFILES);
         if profiles.len() == UNITS {
@@ -446,6 +544,9 @@ fn compile(publish: &Publish) -> Finish {
     let Some(_slot) = Slot::enter() else {
         return Finish::Busy;
     };
+    // A cold check ends retention too. Other workers and restarts still
+    // learn from these counters via the full compile if the unit warms up.
+    let recording = locked(&publish.permit.emission).take();
     let Some(cache) = publish.key.open() else {
         return Finish::Lost;
     };
@@ -462,14 +563,11 @@ fn compile(publish: &Publish) -> Finish {
     // Take a fresh snapshot on every check. Never accumulate a second
     // copy of counts already observed by an earlier cold check.
     let pooled = feedback::pooled(before, &publish.peers());
-    let compiled = if let Some(snapshot) = pooled {
+    let feedback = if let Some(snapshot) = pooled {
         if !snapshot.hot {
             return Finish::Cold;
         }
-        wasmtime::CodeBuilder::new(before.engine())
-            .wasm_binary(&stored.unit.wasm, None)
-            .and_then(|builder| builder.offscript_seed_layout(snapshot.functions))
-            .and_then(|builder| builder.compile_module())
+        Some(snapshot.functions)
     } else {
         let hot = before.offscript_block_counters().is_some_and(|counters| {
             counters
@@ -479,8 +577,32 @@ fn compile(publish: &Publish) -> Finish {
         if !hot {
             return Finish::Cold;
         }
+        None
+    };
+    let start = verbose().then(Instant::now);
+    let compiled = if let Some(recording) = &recording {
+        recording
+            .code
+            .compile_layout(&stored.unit.wasm, before, feedback)
+    } else if let Some(counts) = feedback {
+        wasmtime::CodeBuilder::new(before.engine())
+            .wasm_binary(&stored.unit.wasm, None)
+            .and_then(|builder| builder.offscript_seed_layout(counts))
+            .and_then(|builder| builder.compile_module())
+    } else {
         Module::new_with_block_layout(before.engine(), &stored.unit.wasm, before)
     };
+    if let Some(start) = start {
+        let (hits, misses) = recording
+            .as_ref()
+            .map_or((0, 0), |recording| recording.code.replay_counts());
+        eprintln!(
+            "layout compile wasm={} replay={hits} misses={misses} us={}",
+            stored.unit.wasm.len(),
+            start.elapsed().as_micros()
+        );
+    }
+    drop(recording);
     match compiled {
         // The first store already recorded the unit's group. By now newer
         // units may have changed the plan.
@@ -661,6 +783,70 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn replay_lays_out_the_same_module_as_recompiling() {
+        use wasmtime::{CodeBuilder, Inlining, Instance, Store};
+        let mut config = crate::runtime_config();
+        config
+            .offscript_accept_block_counters(true)
+            .compiler_inlining(Inlining::Yes);
+        let engine = Engine::new(&config).unwrap();
+        let trainer = OffscriptTrainer::new(&engine).unwrap();
+        let wasm = wat::parse_str(
+            r#"(module
+          (global $numerator (mut i32) (i32.const 0))
+          (func $init i32.const 33 global.set $numerator)
+          (start $init)
+          (func $divide (param i32) (result i32)
+             global.get $numerator local.get 0 i32.div_s)
+          (func (export "run") (param i32) (result i32)
+            (block $out (block $middle (block $first
+              local.get 0 br_table $first $middle $out $first $middle $out)
+              i32.const 4 return)
+              local.get 0 call $divide return)
+            i32.const 75 local.get 0 i32.add))"#,
+        )
+        .unwrap();
+        let (native, record) = trainer.precompile(&wasm, 64 << 10).unwrap();
+        let record = record.unwrap();
+        assert!(record.retained_bytes() <= 64 << 10);
+        assert!(trainer.precompile(&wasm, 1).unwrap().1.is_none());
+        // SAFETY: these bytes were just compiled by the engine's trainer.
+        let measured = unsafe { Module::deserialize(&engine, &native) }.unwrap();
+        assert!(record.compile_layout(&wasm[1..], &measured, None).is_err());
+        let other = Module::new(&Engine::new(&config).unwrap(), &wasm).unwrap();
+        assert!(record.compile_layout(&wasm, &other, Some(vec![])).is_err());
+
+        let mut store = Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &measured, &[]).unwrap();
+        let run = instance
+            .get_typed_func::<i32, i32>(&mut store, "run")
+            .unwrap();
+        for _ in 0..512 {
+            assert_eq!(run.call(&mut store, 4).unwrap(), 8);
+        }
+        let fast = record.compile_layout(&wasm, &measured, None).unwrap();
+        // Three user functions plus the generated module initializer.
+        assert_eq!(record.replay_counts(), (4, 0));
+        let full = CodeBuilder::new(&engine)
+            .wasm_binary(&wasm, None)
+            .unwrap()
+            .offscript_block_layout(&measured)
+            .unwrap()
+            .compile_module()
+            .unwrap();
+        assert!(fast.serialize().unwrap() == full.serialize().unwrap());
+        assert!(fast.offscript_block_counters().is_none());
+        let instance = Instance::new(&mut store, &fast, &[]).unwrap();
+        let run = instance
+            .get_typed_func::<i32, i32>(&mut store, "run")
+            .unwrap();
+        for (input, expected) in [(0, 4), (1, 33), (2, 77), (3, 4), (4, 8), (5, 80)] {
+            assert_eq!(run.call(&mut store, input).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn permits_bound_live_units_and_a_refusal_charges_nothing() {
         let bytes = budget();
         let held = bytes.admit(LIMIT - 10).unwrap();
@@ -692,8 +878,14 @@ mod tests {
         let len = || locked(&table.0).len();
         let (one, two) = (engine(), engine());
         let first = table.counting(&one).unwrap();
-        assert!(Engine::same(&first, &table.counting(&one).unwrap()));
-        assert!(!Engine::same(&first, &table.counting(&two).unwrap()));
+        assert!(Engine::same(
+            first.engine(),
+            table.counting(&one).unwrap().engine()
+        ));
+        assert!(!Engine::same(
+            first.engine(),
+            table.counting(&two).unwrap().engine()
+        ));
         assert_eq!(len(), 2);
         drop(two);
         table.counting(&one).unwrap();
@@ -725,7 +917,11 @@ mod tests {
     impl Fixture {
         fn new(name: &str) -> Self {
             let engine = engine();
-            let counting = Engines(Mutex::new(Vec::new())).counting(&engine).unwrap();
+            let counting = Engines(Mutex::new(Vec::new()))
+                .counting(&engine)
+                .unwrap()
+                .engine()
+                .clone();
             let options = Default::default();
             let snapshot = crate::dynamic::LazyScriptSnapshot::independent(
                 Variant::Script,
