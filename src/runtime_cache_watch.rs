@@ -89,10 +89,23 @@ impl Watch {
     }
 }
 
+static STATE: Mutex<(u8, Option<Watch>)> = Mutex::new((0, None));
+
+/// An idle server must not keep queueing other processes' publications.
+/// If a publisher currently owns the lock, leave its active watch alone.
+/// The next writer after a release starts with a full accounting scan.
+pub(crate) fn release() {
+    let Ok(mut state) = STATE.try_lock() else {
+        return;
+    };
+    let watch = state.1.take();
+    drop(state);
+    drop(watch);
+}
+
 /// At most one watcher per process, shared across workers and reopened
 /// FileStores. One-off script runs need no additional kernel resources.
 pub(super) fn within_limits(store: &FileStore) -> bool {
-    static STATE: Mutex<(u8, Option<Watch>)> = Mutex::new((0, None));
     let Ok(mut state) = STATE.lock() else {
         return false;
     };
@@ -112,23 +125,21 @@ fn enforce(store: &FileStore, slot: &mut Option<Watch>) -> bool {
         inode: stat.st_ino as u64,
         pid: std::process::id(),
     };
-    let mut watch = match slot.take() {
-        Some(mut active) if active.directory == directory => {
-            if active.update(store).is_none() {
-                return false;
-            }
-            if active.files <= STORED_FILES && active.bytes <= UNIT_BYTES {
-                *slot = Some(active);
-                return true;
-            }
-            active
+    let mut watch = if let Some(mut active) = slot.take()
+        && active.directory == directory
+        && active.update(store).is_some()
+    {
+        if active.files <= STORED_FILES && active.bytes <= UNIT_BYTES {
+            *slot = Some(active);
+            return true;
         }
-        _ => {
-            let Some(watch) = Watch::start(store, directory) else {
-                return false;
-            };
-            watch
-        }
+        active
+    } else {
+        // Replace a lost stream before scanning, so one scan suffices.
+        let Some(watch) = Watch::start(store, directory) else {
+            return false;
+        };
+        watch
     };
     if let Some((files, bytes)) = store.scan_and_evict(watch.bytes > UNIT_BYTES) {
         watch.files = files;
@@ -180,10 +191,19 @@ mod tests {
         // A file created in place is outside the cache publication protocol.
         // The event stream cannot be used again until the next complete scan.
         fs::write(dir.join("unit-c"), b"direct")?;
-        assert!(!enforce(&another, &mut slot));
-        assert!(slot.is_none());
+        assert!(enforce(&another, &mut slot));
+        assert!(slot.as_ref().unwrap().bytes <= UNIT_BYTES);
+        // Three events per publication exceed a single drain's 512-event
+        // budget. A fresh watch and scan must charge the final size once.
+        for _ in 0..200 {
+            publish("runtime-a", 1)?;
+        }
+        publish("unit-c", 64)?;
         assert!(enforce(&store, &mut slot));
-        assert!(slot.unwrap().bytes <= UNIT_BYTES);
+        let watch = slot.unwrap();
+        assert_eq!(watch.files, 1);
+        assert!(watch.bytes <= UNIT_BYTES);
+        assert_eq!(watch.bytes, 64 + u64::from(dir.join("unit-b").exists()));
         fs::remove_dir_all(root)?;
         Ok(())
     }

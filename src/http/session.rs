@@ -121,6 +121,8 @@ impl Session {
     }
 
     pub(crate) fn reclaim_idle_memory(&mut self) -> Result<()> {
+        #[cfg(all(target_os = "linux", not(offscript_compact)))]
+        crate::runtime_cache::watch::release();
         let start = Instant::now();
         let discarded = trim::reclaim_gc_memory(&mut self.store,
             trim::TrimLevel::Full, 64 * 1024)?;

@@ -267,6 +267,8 @@ impl Compiler {
                         let expired = state.running.take();
                         drop(state);
                         drop(expired);
+                        #[cfg(all(target_os = "linux", not(offscript_compact)))]
+                        crate::runtime_cache::watch::release();
                         #[cfg(feature = "adaptive-codegen")]
                         super::learn::expire(idle);
                         return;

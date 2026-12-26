@@ -5,7 +5,7 @@
 //! executable.
 #[cfg(all(target_os = "linux", not(offscript_compact)))]
 #[path = "runtime_cache_watch.rs"]
-mod watch;
+pub(crate) mod watch;
 
 use std::fs::File;
 use std::io::{Read, Write};
