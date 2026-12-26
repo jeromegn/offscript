@@ -691,7 +691,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
@@ -699,7 +699,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -707,7 +707,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -716,7 +716,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "serde",
  "serde_derive",
@@ -726,7 +726,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -741,6 +741,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "libm",
  "log",
+ "lz4_flex 0.13.1",
  "postcard",
  "pulley-interpreter",
  "regalloc2",
@@ -756,7 +757,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -768,12 +769,12 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-shared"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 
 [[package]]
 name = "cranelift-control"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "arbitrary",
 ]
@@ -781,7 +782,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -792,7 +793,7 @@ dependencies = [
 [[package]]
 name = "cranelift-frontend"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -804,12 +805,12 @@ dependencies = [
 [[package]]
 name = "cranelift-isle"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 
 [[package]]
 name = "cranelift-native"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -820,7 +821,7 @@ dependencies = [
 [[package]]
 name = "cranelift-srcgen"
 version = "0.137.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 
 [[package]]
 name = "crc-fast"
@@ -1838,7 +1839,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "iroh",
- "lz4_flex",
+ "lz4_flex 0.11.7",
  "mimalloc",
  "noq",
  "rapidhash",
@@ -3098,6 +3099,12 @@ checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
 dependencies = [
  "twox-hash",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ef0d4ed8669f8f8826eb00dc878084aa8f253506c4fd5e8f58f5bce72ddb97e"
 
 [[package]]
 name = "mac-addr"
@@ -4740,7 +4747,7 @@ dependencies = [
 [[package]]
 name = "pulley-interpreter"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -4751,7 +4758,7 @@ dependencies = [
 [[package]]
 name = "pulley-macros"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4979,9 +4986,9 @@ dependencies = [
 
 [[package]]
 name = "regalloc2"
-version = "0.15.2"
+version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "757712e8e61590d6d4f5d563483755538b5aa13467837a3b41cd9832509a7f85"
+checksum = "f96f9aafc8017a29aac9910047746450f7379d9e9bb9c7dae1cf6ff925aac4e0"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -5582,7 +5589,7 @@ dependencies = [
  "fs4",
  "futures",
  "log",
- "lz4_flex",
+ "lz4_flex 0.11.7",
  "memmap2",
  "object_store",
  "ouroboros",
@@ -6988,7 +6995,7 @@ dependencies = [
 [[package]]
 name = "wasmtime"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -7029,7 +7036,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-environ"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -7058,12 +7065,12 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-component-util"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 
 [[package]]
 name = "wasmtime-internal-core"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -7073,7 +7080,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-cranelift"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
@@ -7101,7 +7108,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-fiber"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cc",
  "libc",
@@ -7114,7 +7121,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-debug"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -7123,7 +7130,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -7133,7 +7140,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-unwinder"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -7144,7 +7151,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7154,7 +7161,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-winch"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-codegen",
  "gimli",
@@ -7278,7 +7285,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 [[package]]
 name = "winch-codegen"
 version = "50.0.0"
-source = "git+https://github.com/jeromegn/wasmtime.git?rev=c0fa1aa60b016225127d5943958e40105a99768f#c0fa1aa60b016225127d5943958e40105a99768f"
+source = "git+https://github.com/jeromegn/wasmtime.git?rev=c33289c5a28e49c47b128a253ceec6ec18f19c66#c33289c5a28e49c47b128a253ceec6ec18f19c66"
 dependencies = [
  "cranelift-assembler-x64",
  "cranelift-codegen",

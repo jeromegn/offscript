@@ -10,7 +10,7 @@ description = "Zero-legacy kvm-ioctls host VMM and AoT precompiler for Offscript
 [dependencies]
 offscript-unikernel-abi = { path = "../unikernel-abi" }
 offscript-intl-host = { path = "../intl-host" }
-wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "c0fa1aa60b016225127d5943958e40105a99768f", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat"] }
+wasmtime = { git = "https://github.com/jeromegn/wasmtime.git", rev = "c33289c5a28e49c47b128a253ceec6ec18f19c66", default-features = false, features = ["std", "runtime", "cranelift", "all-arch", "gc", "gc-copying", "wat"] }
 kvm-ioctls = "0.19"
 kvm-bindings = { version = "0.10", features = ["fam-wrappers"] }
 object = { version = "0.40", default-features = false, features = ["read_core", "elf"] }
