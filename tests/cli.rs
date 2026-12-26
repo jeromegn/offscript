@@ -622,6 +622,35 @@ fn guarded_rows_build_only_private_buffers_by_default() {
     }
 }
 
+/// Reads under a shared layout guard (`OFFSCRIPT_SHAPE_OPT=1`) behave like
+/// the runtime's own, alone and with the passes that expand what it leaves.
+#[test]
+fn shape_layout_guards_match_the_runtime_reads() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("shape-layouts.mjs"), include_str!("js/shape-layouts.js")).unwrap();
+    fs::write(dir.0.join("hot-read-guards.mjs"), include_str!("js/hot-read-guards.js")).unwrap();
+    for (shape, hot) in [("0", "0"), ("1", "0"), ("1", "1")] {
+        for (file, expected) in [
+            ("shape-layouts.mjs", include_str!("js/shape-layouts.stdout")),
+            ("hot-read-guards.mjs", include_str!("js/hot-read-guards.stdout")),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_offscript")).current_dir(&dir.0)
+                // Every run shares it, so the flags must be part of the cache keys.
+                .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+                .env("OFFSCRIPT_TIERED_MODULES", "1")
+                .env("OFFSCRIPT_TIER_ASYNC", "0")
+                .env("OFFSCRIPT_TIER_THRESHOLD", "2")
+                .env("OFFSCRIPT_TIER_STATS", "1")
+                .env("OFFSCRIPT_SHAPE_OPT", shape)
+                .env("OFFSCRIPT_HOT_READS", hot)
+                .args(["run", "--tiered", file]).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert_eq!(success(output), expected, "{file} shape {shape} hot {hot}");
+            assert_eq!(stderr.contains("offscript-shape-layouts:"), shape == "1", "{file}: {stderr}");
+        }
+    }
+}
+
 #[cfg(feature = "adaptive-codegen")]
 #[test]
 fn observed_native_calls_keep_the_scalar_fallback() {

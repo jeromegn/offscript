@@ -5678,6 +5678,13 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     }
     time("function splitting", || crate::function_splitting::split(&mut module))?;
     time("local slots", || crate::local_slots::run_final(&mut module));
+    // Run before ordinary cleanup groups straight-line reads. Only functions
+    // selected for a layout need a private copy of their instruction tree.
+    if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
+        && crate::lookups::shape_layout::enabled()
+    {
+        time("shape layouts", || crate::lookups::shape_layout::run(&mut module));
+    }
     time("late cleanup", || cleanup_unit(&mut module, &chars, runtime))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
@@ -6239,6 +6246,7 @@ pub(crate) fn optimization_tag() -> &'static str {
             | (u16::from(crate::lookups::method_pair::enabled()) << 6)
             | (u16::from(crate::call_protocol::cross_call_enabled()) << 7)
             | (u16::from(crate::spec_inline::chain::enabled()) << 8)
+            | (u16::from(crate::lookups::shape_layout::enabled()) << 9)
             | ((crate::string_builders::mode() as u16) << 10);
         let mut tag = if flags == 0 { String::new() } else { format!("-f{flags:x}") };
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }

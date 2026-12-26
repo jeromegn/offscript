@@ -68,8 +68,8 @@ const COMPACT_MISS: &str = "$fs_read_compact_miss";
 const NO_SHAPE: i32 = i32::MIN;
 
 /// Sites that already try a hit inline. Their calls are the misses.
-const GUARDED: [&str; 5] = [
-    "$fs_cse_done", "$fs_split_done", "$fs_store_done", "$fs_method_result", DONE,
+pub(super) const GUARDED: [&str; 6] = [
+    "$fs_cse_done", "$fs_split_done", "$fs_store_done", "$fs_method_result", DONE, super::shape_layout::DONE,
 ];
 
 pub(crate) fn enabled() -> bool {

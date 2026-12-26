@@ -2,6 +2,7 @@
 pub(crate) mod hot_reads;
 pub(crate) mod method_pair;
 mod method_sites;
+pub(crate) mod shape_layout;
 pub(crate) use method_sites::inline_loop_calls;
 pub(crate) use method_sites::{install_interpreter_leaf, interpreter_read};
 
