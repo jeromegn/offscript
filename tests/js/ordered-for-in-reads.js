@@ -63,6 +63,17 @@ function escape(obj) {
   }
   return callback() + "/" + total;
 }
+function captured(obj, change) {
+  const get = () => obj;
+  const replace = value => { obj = value; };
+  let result = "";
+  for (const k in obj) {
+    const value = obj[k];
+    result += value;
+    if (k === "a") change(get, replace);
+  }
+  return result;
+}
 function nested(obj) {
   let result = "";
   for (const name in obj) {
@@ -116,6 +127,8 @@ check(visit(fresh(), (o, k) => {
   if (k === "a") { for (let i=0; i < 96; i++) o["dynamic"+i] = i; o.b = 17; }
 }), "a:1,b:17,c:3,", "dictionary");
 for (let i=0; i<3; i++) {
+  check(captured(fresh(), (get, replace) => replace({b:7,c:8})), "178", "closure replaces source");
+  check(captured(fresh(), get => { get().b = 4; }), "143", "closure changes slot");
   check(escape(fresh()), "18/22", "captured source");
   check(nested({a:{x:1,skip:2,z:3}, b:{x:4,end:5,z:6}}),
         "a.x=1;a.z=3;b.x=4;", "nested cursor");

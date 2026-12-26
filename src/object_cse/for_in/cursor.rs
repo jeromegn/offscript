@@ -106,10 +106,13 @@ pub(super) fn detect(
     keys: &Name,
     len: &Name,
 ) -> Option<Cursor> {
-    // Require a direct local throughout the loop. A lazily captured
-    // receiver may need to reload its binding after a callback.
+    // A captured source can still be a direct Wasm local. Require the
+    // same unmodified local at snapshot creation and at the read. If a
+    // closure can replace it, lazy lowering emits a scope reload instead,
+    // which cannot match prefix(). Keep the key and fold output ordinary
+    // locals since the fold writes them without updating a captured scope.
     if source == key
-        || !binding(source)
+        || !(binding(source) || source.starts_with("$fs_lazy_v_"))
         || !binding(key)
         || !prefix(ops, source, key)
         || changed(ops, source)
