@@ -13,7 +13,7 @@ pub(crate) enum Test {
     Defined,
 }
 
-fn branch(byte: u8) -> Option<Test> {
+pub(super) fn branch(byte: u8) -> Option<Test> {
     Some(if byte == Op::JumpFalse.primary() {
         Test::False
     } else if byte == Op::JumpTrue.primary() {
@@ -56,6 +56,7 @@ pub(super) fn decode(
         registers: registers as u16,
         parameters: parameters as u16,
         inline: None,
+        extension: None,
         steps: steps.to_vec(),
     })
 }

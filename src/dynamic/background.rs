@@ -450,6 +450,7 @@ pub struct TierUpRequest {
     variant: Variant,
     options: crate::JavascriptOptions,
     plans: crate::speculative::Plans,
+    reads: crate::tier0::read_feedback::Snapshot,
     request: crate::lazy::LazyRequest,
     ids: Vec<u32>,
     batches: Vec<u32>,
@@ -609,7 +610,7 @@ impl TierUpRequest {
         let others = group.ids.iter().copied().filter(|id| self.ids.binary_search(id).is_err()).collect();
         // Only a whole unit needs this, so other cache hits load no metadata.
         let builtins = crate::units::runtime_metadata(self.variant, self.options).ok()
-            .and_then(|runtime| Some(runtime.code_entries().ok()?.object_codes()));
+            .and_then(|runtime| Some(runtime.code_entries().ok()?.object_codes().clone()));
         Some(CompiledTierUp {
             #[cfg(feature = "adaptive-codegen")]
             publish,
@@ -633,7 +634,7 @@ impl TierUpRequest {
         if self.portable {
             runtime.compile_visit_tier_up(&self.request, &self.ids)
         } else {
-            runtime.compile_background_tier_up(&self.request, &self.ids, self.cache.is_some(), &self.plans)
+            runtime.compile_background_tier_up(&self.request, &self.ids, self.cache.is_some(), &self.plans, &self.reads)
         }
     }
 
@@ -668,7 +669,7 @@ impl TierUpRequest {
             {
                 entries.object_codes().retain_module_sites(calls);
             }
-            cache.bind_module_batch(&self.request, &self.plans, self.groups.is_some() && self.batches.len() > 1);
+            cache.bind_module_batch(&self.request, &self.plans, &self.reads, self.groups.is_some() && self.batches.len() > 1);
             if let Some(groups) = &self.groups {
                 groups.get_or_init(|| cache.demand_groups(self.request.program.batches()));
             }
@@ -1433,8 +1434,13 @@ fn take_requests<T: crate::embedding::Host>(
         {
             crate::speculative::snapshot(data, directory, pending.base, &ids, &call_feedback, &compiled_call_targets)
         } else { Default::default() };
+        let reads = if module && pending.origin == Origin::Demand && queue.manual.is_none()
+            && index.is_none() && state.options.optimize_lookups && crate::tier0::read_feedback::enabled()
+        {
+            crate::tier0::read_feedback::snapshot(data, directory, pending.base, &ids)
+        } else { Default::default() };
         // A stored unit resumes no live bytecode, so it replaces no plan.
-        let whole = match whole.filter(|_| worker_cache && plans.is_empty()) {
+        let whole = match whole.filter(|_| worker_cache && plans.is_empty() && reads.is_empty()) {
             Some(batches) => {
                 let mut ids = batch_ids(&pending.program, &batches);
                 // An installed sibling rules out the whole unit. Check before
@@ -1453,7 +1459,7 @@ fn take_requests<T: crate::embedding::Host>(
         } else { Vec::new() };
         let late_names = late_names(data, later, names.len(), &pending.program, &ids)?;
         requests.push(TierUpRequest {
-            plans,
+            plans, reads,
             whole,
             replay_digest,
             ticket: pending.ticket,
@@ -2288,6 +2294,31 @@ mod tests {
             assert_eq!(store.data().stdout, b"x12\n");
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(feature = "adaptive-codegen")]
+    #[test]
+    fn speculative_module_observed_reads_recheck_the_live_receiver() {
+        use crate::tier0::read_feedback::{self, Hint};
+        if !crate::dynamic::tiered_modules() || !read_feedback::enabled() { return; }
+        const SOURCES: &[(&str, &str)] = &[("observed.mjs", concat!(
+            "function prepareReadTest(train, verify) { globalThis.train = train; globalThis.verify = verify; }\n",
+            include_str!("../../tests/js/observed-reads.js")
+        ))];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        turn(&mut store, "train();");
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        for hint in [Hint::Own, Hint::Inherited, Hint::Missing, Hint::Accessor] {
+            assert!(requests.iter().any(|r| r.reads.values().flatten().any(|s| s.1 == hint)),
+                "missing observation for {hint:?}");
+        }
+        for request in requests {
+            let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        turn(&mut store, "verify();");
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout),
+            include_str!("../../tests/js/observed-reads.stdout"));
     }
 
     #[cfg(feature = "http")]

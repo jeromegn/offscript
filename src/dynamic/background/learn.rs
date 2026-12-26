@@ -713,6 +713,9 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
             .iter()
             .any(|(instance, _, _)| *instance == job.instance)
             && Module::same(job.instance.module(&*store), &job.publish.before);
+        if known {
+            crate::guard_stats::report(store, job.instance);
+        }
         // SAFETY: `compile` checked that this is the instance's exact Wasm,
         // compiled for the engine of its module.
         let replaced =
@@ -1351,7 +1354,7 @@ mod tests {
         };
         let bound = |ids: &[u32]| {
             let mut cache = Fixture::identity(&fixture.dir, &fixture.engine, &fixture.program);
-            cache.bind_module_batch(&request(ids), &Default::default(), ids.len() > 1);
+            cache.bind_module_batch(&request(ids), &Default::default(), &Default::default(), ids.len() > 1);
             cache
         };
         let pair = Entry {

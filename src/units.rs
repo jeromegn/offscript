@@ -906,7 +906,11 @@ impl Runtime {
             return Ok(entries);
         }
         let functions = &self.manifest.tables.get("$fs_js_code_table").context("runtime code table")?.functions;
-        let entries = crate::function_tables::RuntimeEntries::new(functions.iter())?;
+        // The unit template predates scalar lowering. Only the final runtime
+        // manifest knows which built-ins have an exported scalar entry.
+        let entries = crate::function_tables::RuntimeEntries::new(functions.iter(), |name| {
+            self.manifest.functions.get(&format!("$fs_scalar_body_{name}")).is_some()
+        })?;
         Ok(self.lookups.code_entries.get_or_init(|| entries))
     }
 }
@@ -3347,7 +3351,7 @@ fn print_unit<'m>(
     };
     let namespace = manifest.namespace();
     let native_extension=module.get_function("fs_web_asm_bits").is_some_and(|f| !f.body.borrow().is_empty());
-    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with(crate::tier2::EXPORT_PREFIX) || native_extension && (
+    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with(crate::tier2::EXPORT_PREFIX) || name.starts_with(crate::guard_stats::PREFIX) || native_extension && (
         name.starts_with("func/fs_web_asm_") || name.starts_with("global/fs_web_asm_") || name.starts_with("tag/fs_web_asm_") || name=="tag/JSException"
         || matches!(name.as_str(),"func/fs_external_buffer"|"func/fs_external_detach"|"table/fs_external_table"))).collect();
     let runtime_types: HashMap<&str, &str> = manifest
@@ -5154,10 +5158,10 @@ impl Runtime {
     /// Compile a bound, live batch. For cached batches also record the
     /// canonical names whose offsets the code embeds.
     pub(crate) fn compile_background_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32],
-        track: bool, plans: &crate::speculative::Plans,
+        track: bool, plans: &crate::speculative::Plans, reads: &crate::tier0::read_feedback::Snapshot,
     ) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
         let compiled = compile_lazy_bodies(self, request, track, Some(ids), LazyPlacement::Bound,
-            (!plans.is_empty()).then_some(plans), None, None)?;
+            Some((plans, reads)), None, None)?;
         Ok((compiled.unit, compiled.dependencies))
     }
 
@@ -5315,7 +5319,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
 
 fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool,
     background_ids: Option<&[u32]>, placement: LazyPlacement,
-    plans: Option<&crate::speculative::Plans>,
+    profiles: Option<(&crate::speculative::Plans, &crate::tier0::read_feedback::Snapshot)>,
     policy: Option<&mut crate::lookups::CallerSizePolicy<'_>>,
     inspect: Option<&mut dyn FnMut(&WatModule) -> Result<()>>,
 ) -> Result<CompiledLazyUnit> {
@@ -5586,6 +5590,11 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
             let (at, target) = (&site.offset, &site.target);
             if crate::call_feedback::wasm_source(*target) {return Some((*at,crate::call_feedback::Target {body:format!("fs_wasm_source_{target}"),construct:false,protocol:false,arrow:false}));}
 
+            if let Some(code) = crate::call_feedback::native_code(*target) {
+                let name = runtime.code_entries().ok()?.direct_native(code).filter(|_| !site.construct)?;
+                return Some((*at, crate::call_feedback::Target { body: crate::call_feedback::native_body(code, name), construct: false, protocol: false, arrow: false }));
+            }
+
             // The scalar frontend supplies an arrow's lexical receiver, and
             // a guard on that bit rejects every arrow. An arrow compiled in
             // this batch is still a target when its body does not read the
@@ -5604,7 +5613,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         .map(|(_, name)| name.clone()).collect());
     let stats = time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, table_length,
         (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false, false,
-        plans.map(|plans| crate::speculative::Batch { plans, bodies: &bodies, namespace })))?;
+        profiles.map(|p| p.0).filter(|plans| !plans.is_empty()).map(|plans| crate::speculative::Batch { plans, bodies: &bodies, namespace })))?;
     if crate::call_feedback::stats() {
         stats.log_calls("batch", program.scripts.iter().map(|script| &*script.text));
     }
@@ -5652,11 +5661,12 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);
+    let reads = profiles.map(|p| p.1).filter(|reads| !reads.is_empty());
     if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
-        && crate::lookups::hot_reads::enabled()
+        && (crate::lookups::hot_reads::enabled() || reads.is_some())
     {
         let params = crate::lookups::hot_reads::object_params(&bodies, &request.param_feedback);
-        time("hot reads", || crate::lookups::hot_reads::run(&mut module, &params));
+        time("hot reads", || crate::lookups::hot_reads::promote(&mut module, &params, &bodies, reads));
     }
     crate::call_adapters::run(&mut module, false, table_length);
     let data_start = data_start as usize;
@@ -6186,10 +6196,17 @@ fn unit_zero_fill(start: usize, length: usize, old_pages: &str, clip: bool) -> S
 /// NAME_MAX, so use the same short suffix for files and content hashes.
 pub(crate) fn optimization_tag() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    TAG.get_or_init(|| format!("{}{}{}",
-        if crate::loop_invariants::enabled() { "" } else { "-nli" },
-        if crate::unit_addresses::enabled() { "" } else { "-nua" },
-        crate::lookups::hot_reads::cache_tag()))
+    TAG.get_or_init(|| {
+        let flags = u8::from(crate::guard_stats::enabled())
+            | (u8::from(crate::call_feedback::natives()) << 1)
+            | (u8::from(crate::tier0::read_feedback::enabled()) << 2)
+            | (u8::from(crate::tier0::speculation::extend()) << 3);
+        let mut tag = if flags == 0 { String::new() } else { format!("-f{flags:x}") };
+        if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
+        if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }
+        tag.push_str(crate::lookups::hot_reads::cache_tag());
+        tag
+    })
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable, extended by the

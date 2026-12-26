@@ -33,6 +33,8 @@
 //! share with. Choices never depend on addresses, so a position-independent
 //! unit chooses like a bound one.
 use super::method_sites::watched_holder;
+use crate::guard_stats;
+use crate::tier0::read_feedback::{Hint, Snapshot};
 use crate::allocator::flat_body;
 use crate::object_cse::can_cross;
 use crate::name_collections::{NameMap, NameSet};
@@ -118,6 +120,7 @@ struct Site {
     method: bool,
     /// Calls the runtime, so Wasmtime cannot inline the hit.
     imported: bool,
+    hint: Option<Hint>,
 }
 
 struct Span {
@@ -137,6 +140,8 @@ struct Context<'a> {
     objects: &'a NameSet,
     /// Methods of Arrays and strings, which have entries of their own.
     builtins: &'a BTreeSet<i32>,
+    reads: Option<&'a [(i32, Hint)]>,
+    accessors: bool,
 }
 
 fn site_at(list: &[W], call: usize, context: &Context<'_>) -> Option<Site> {
@@ -152,8 +157,21 @@ fn site_at(list: &[W], call: usize, context: &Context<'_>) -> Option<Site> {
     let name = list[name_at].data_identity()?;
     list[call - 1].data_identity()?;
     if method && context.builtins.contains(&name) { return None; }
+    // A shared name may have several source sites. Choose a path only
+    // when the observations agree. None of these hints is a proof.
+    let hint = context.reads.and_then(|reads| {
+        let at = reads.partition_point(|&(key, _)| key < name);
+        let &(key, kind) = reads.get(at)?;
+        if key != name || kind == Hint::Accessor && !context.accessors
+            || method && matches!(kind, Hint::Accessor | Hint::Missing)
+        {
+            return None;
+        }
+        reads[at..].iter().take_while(|r| r.0 == name)
+            .all(|r| r.1 == kind).then_some(kind)
+    });
     let site = |start, saved, source: Name, named| Some(Site {
-        start, end: call + 1, saved, source, named, method, imported,
+        start, end: call + 1, saved, source, named, method, imported, hint,
     });
     let known = |local: &Name| {
         context.function.locals.get(local).is_some_and(|ty| *ty == T::Anyref)
@@ -211,6 +229,8 @@ fn spans(list: &[W], looping: bool, context: &Context<'_>) -> Vec<Span> {
         let Some(site) = site_at(list, call, context) else { continue };
         if let Some(group) = groups.last_mut()
             && let Some(last) = group.last()
+            // A successful getter can invalidate *every* checked receiver.
+            && last.hint != Some(Hint::Accessor) && site.hint != Some(Hint::Accessor)
             && last.named && site.named && last.source == site.source
             && last.end <= site.start
             && list[last.end..site.start].iter().all(|w| can_cross(w, &site.source))
@@ -226,8 +246,18 @@ fn spans(list: &[W], looping: bool, context: &Context<'_>) -> Vec<Span> {
         let callee = sites.iter().any(|site| site.method && known_callee(&list[site.end..]));
         // Wasmtime inlines a small body's own entries. Sharing pays there only
         // for three reads or more (`object_cse::rewrite`).
-        let wanted = if imported { sites.len() >= 2 || looping || object || callee } else { sites.len() >= 3 };
-        let score = 8 * usize::from(looping) + 2 * (sites.len() - 1)
+        // Inline a previously observed imported read even if it stands
+        // alone. A local leaf already covers own data but its negative,
+        // accessor and prototype cases tail-call the generic runtime.
+        let observed = sites.iter().any(|s| match s.hint {
+            None => false,
+            Some(Hint::Own) => s.imported,
+            Some(Hint::Inherited) => !s.method || s.imported,
+            Some(Hint::Missing | Hint::Accessor) => true,
+        });
+        let wanted = observed || (context.reads.is_none() || enabled()) &&
+            if imported { sites.len() >= 2 || looping || object || callee } else { sites.len() >= 3 };
+        let score = 16 * usize::from(observed) + 8 * usize::from(looping) + 2 * (sites.len() - 1)
             + 2 * usize::from(object) + 3 * usize::from(callee);
         wanted.then_some(Span { sites, score })
     }).collect()
@@ -288,30 +318,54 @@ fn cell(code: &mut Vec<W>, site: &W, load: &str) {
 
 /// With the receiver in `OBJECT` and its shape word in `WORD`: leave with the
 /// value, or fall out through `MISS`.
-fn check(code: &mut Vec<W>, method: bool, site: &W) {
-    if method {
+fn check(code: &mut Vec<W>, read: &Site, site: &W, miss: &str) {
+    if read.hint == Some(Hint::Missing) {
+        // Like compact_negative_absence, restricted to the exact shape.
+        // Match the watched prototype and epoch as well. A stale entry
+        // returns to the complete lookup, including prototype getters.
+        code.push(site.clone());
+        code.push(raw(&format!("local.set {PLAN}
+            local.get {WORD} i32.const 0 i32.le_s br_if {miss}
+            local.get {PLAN} i32.load offset=8 local.get {WORD} i32.ne br_if {miss}
+            local.get {PLAN} i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if {miss}
+            local.get {PLAN} i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if {miss}
+            (block $proto (result (ref $Object))
+              local.get {OBJECT} struct.get $Object $own_prototype
+              br_on_cast $proto anyref (ref $Object) drop br {miss})
+            struct.get $PropertyMap $identity i32.const 1610612735 i32.and
+            local.get {PLAN} i32.load offset=12 i32.const 1073741824 i32.or i32.ne br_if {miss}
+            ref.null any local.set {VALUE} br {DONE}")));
+    } else if read.hint == Some(Hint::Accessor) {
+        // This site always stands alone. Call with the original receiver,
+        // use the live compact descriptor, and let exceptions propagate.
+        code.extend([W::I32Const(0), W::local_get(WORD), W::I32Sub]);
+        cell(code, site, "i32.load offset=24");
+        code.extend([W::I32Ne, W::br_if(miss), W::local_get(OBJECT), W::RefAsNonNull]);
+        cell(code, site, "i32.load offset=28");
+        code.extend([W::local_get(OBJECT), W::call("$fs_compact_value"), W::local_set(VALUE), W::br(DONE)]);
+    } else if read.hint == Some(Hint::Inherited) || read.method && read.hint != Some(Hint::Own) {
         code.push(W::local_get(WORD));
         cell(code, site, "i32.load16_u offset=24");
-        code.extend([W::I32Ne, W::br_if(MISS)]);
+        code.extend([W::I32Ne, W::br_if(miss)]);
         cell(code, site, "i32.load offset=28");
         code.push(W::local_set(PLAN));
         cell(code, site, "i32.load16_s offset=26");
         code.push(W::local_set(ANCHOR));
         // A stale epoch takes the original read, which clears the record.
-        let watched = watched_holder(HOLDER, &format!("local.get {ANCHOR}"), &format!("local.get {PLAN}"), "br $miss");
+        let watched = watched_holder(HOLDER, &format!("local.get {ANCHOR}"), &format!("local.get {PLAN}"), &format!("br {miss}"));
         code.push(raw(&format!(
             "(block $held (result (ref $Object))
                local.get {OBJECT} ref.as_non_null local.get {ANCHOR} i32.eqz br_if $held
                struct.get $Object $own_prototype
                (block $anchor (param anyref) (result (ref $Object))
-                 br_on_cast $anchor anyref (ref $Object) drop br $miss)
+                 br_on_cast $anchor anyref (ref $Object) drop br {miss})
                {watched})
              struct.get $PropertyMap $values local.get {PLAN} i32.const 63 i32.and
              array.get $PropertyValuesArray local.set {VALUE} br {DONE}")));
     } else {
         code.push(W::local_get(WORD));
         cell(code, site, "i32.load offset=24");
-        code.extend([W::I32Ne, W::br_if(MISS)]);
+        code.extend([W::I32Ne, W::br_if(miss)]);
         own_slot(code, site);
     }
 }
@@ -328,9 +382,10 @@ fn finish(mut saved: Vec<W>, body: Vec<W>) -> Vec<W> {
 }
 
 /// The original read of `source`, its value in `VALUE`.
-fn original(list: &[W], site: &Site) -> [W; 5] {
+fn fallback(body: &mut Vec<W>, list: &[W], site: &Site) {
     let [name, cell, call] = &list[site.end - 3..site.end] else { unreachable!() };
-    [W::local_get(&site.source), name.clone(), cell.clone(), call.clone(), W::local_set(VALUE)]
+    if guard_stats::enabled() { body.extend(guard_stats::count("read_miss")); }
+    body.extend([W::local_get(&site.source), name.clone(), cell.clone(), call.clone(), W::local_set(VALUE)]);
 }
 
 /// A read with nothing to share: the receiver tests branch to the miss
@@ -341,23 +396,20 @@ fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
     let mut hit = vec![raw(&format!("{} local.tee {SHAPE} struct.get $PropertyShape $id i32.const 1 i32.add local.set {WORD}",
         receiver(&site.source, MISS)))];
     if !site.method && typed {
-        let mut own = std::mem::take(&mut hit);
-        own.push(W::local_get(WORD));
-        cell(&mut own, cell_address, "i32.load offset=24");
-        own.extend([W::I32Ne, W::br_if(OTHER)]);
-        own_slot(&mut own, cell_address);
+        check(&mut hit, site, cell_address, OTHER);
+        hit = vec![W::block(OTHER, Signature::default(), hit)];
+        if guard_stats::enabled() { hit.extend(guard_stats::count("read_miss")); }
         hit.extend([
-            W::block(OTHER, Signature::default(), own),
             W::local_get(OBJECT), W::RefAsNonNull,
             W::local_get(SHAPE), W::RefAsNonNull,
             list[site.end - 3].clone(), cell_address.clone(),
             W::call(COMPACT_MISS), W::local_set(VALUE), W::br(DONE),
         ]);
     } else {
-        check(&mut hit, site.method, cell_address);
+        check(&mut hit, site, cell_address, MISS);
     }
     let mut body = vec![W::block(MISS, Signature::default(), hit)];
-    body.extend(original(list, site));
+    fallback(&mut body, list, site);
     finish(site.saved.clone(), body)
 }
 
@@ -389,9 +441,9 @@ fn decode_function() -> WatFunction {
 
 fn shared(list: &[W], site: &Site, first: bool, last: bool) -> Vec<W> {
     let mut hit = Vec::new();
-    check(&mut hit, site.method, &list[site.end - 2]);
+    check(&mut hit, site, &list[site.end - 2], MISS);
     let mut body = vec![W::block(MISS, Signature::default(), hit)];
-    body.extend(original(list, site));
+    fallback(&mut body, list, site);
     if !last {
         // The read may have run anything. A receiver that was never ordinary
         // stays with the original reads.
@@ -414,6 +466,7 @@ struct Rewriter<'a> {
     typed: bool,
     next: usize,
     stats: Stats,
+    emitted: [usize; 4],
 }
 
 impl Rewriter<'_> {
@@ -429,9 +482,13 @@ impl Rewriter<'_> {
             if !self.chosen.contains(&(first + at)) { continue; }
             let count = span.sites.len();
             for (at, site) in span.sites.iter().enumerate().rev() {
-                let code = if count == 1 { single(list, site, self.typed) }
+                let mut code = if count == 1 { single(list, site, self.typed) }
                     else { shared(list, site, at == 0, at + 1 == count) };
+                if guard_stats::enabled() {
+                    code.splice(0..0, guard_stats::count("read"));
+                }
                 list.splice(site.start..site.end, code);
+                if let Some(hint) = site.hint { self.emitted[hint as usize] += 1; }
                 if site.method { self.stats.methods += 1 } else { self.stats.reads += 1 }
             }
             self.stats.shared += count - 1;
@@ -474,7 +531,22 @@ fn object_locals(function: &WatFunction, mask: u8) -> NameSet {
 /// Expand the chosen sites of a promoted batch's bodies. Runs after the
 /// passes that recognize a read by its call, and before those that only
 /// number or print the unit.
-pub(crate) fn run(module: &mut WatModule, params: &ObjectParams) -> Stats {
+#[cfg(test)]
+fn run(module: &mut WatModule, params: &ObjectParams) -> Stats {
+    promote(module, params, &BTreeMap::new(), None)
+}
+
+pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BTreeMap<u32, String>,
+    profiles: Option<&Snapshot>) -> Stats {
+    let mut paths = BTreeMap::new();
+    let mut emitted = [0usize; 4];
+    if let Some(profiles) = profiles {
+        for (id, sites) in profiles {
+            let Some(body) = bodies.get(id) else { continue };
+            paths.insert(body.as_str(), sites.as_slice());
+        }
+    }
+    let accessors = module.is_frozen("fs_compact_value");
     let mut builtins = super::method_name_set(module, super::ARRAY_METHOD_NAMES);
     builtins.extend(super::method_name_set(module, super::EXTRA_STRING_METHOD_NAMES));
     let typed = module.is_frozen(&COMPACT_MISS[1..]);
@@ -487,17 +559,20 @@ pub(crate) fn run(module: &mut WatModule, params: &ObjectParams) -> Stats {
             .or_else(|| params.get(name.strip_suffix("_numeric_return")?))
             .copied().unwrap_or(0);
         let objects = object_locals(function, mask);
-        let context = Context { function, objects: &objects, builtins: &builtins };
+        let reads = paths.get(name).or_else(|| paths.get(name.strip_suffix("_numeric_return")?)).copied();
+        if reads.is_none() && profiles.is_some() && !enabled() { continue; }
+        let context = Context { function, objects: &objects, builtins: &builtins, reads, accessors };
         let mut candidates = Vec::new();
         survey(&function.body.borrow(), false, &context, &mut candidates);
         let (chosen, spent) = select(&candidates, FUNCTION_COST.min(remaining));
         if chosen.is_empty() { continue; }
         remaining -= spent;
-        let mut rewriter = Rewriter { context, chosen, typed, next: 0, stats: Stats::default() };
+        let mut rewriter = Rewriter { context, chosen, typed, next: 0, stats: Stats::default(), emitted: [0; 4] };
         // Functions can share a nested list, and only this one gets the locals.
         let mut body = tarnik_ast::deep_clone_instructions(&function.body.borrow());
         rewriter.rewrite(&mut body, false);
         let done = rewriter.stats;
+        for (total, n) in emitted.iter_mut().zip(rewriter.emitted) { *total += n; }
         function.set_body(body);
         stats.functions += 1;
         stats.reads += done.reads;
@@ -510,8 +585,13 @@ pub(crate) fn run(module: &mut WatModule, params: &ObjectParams) -> Stats {
             function.add_local_exact(name, ty);
         }
     }
+    if stats.functions != 0 { guard_stats::install(module, &["read", "read_miss"]); }
     if stats.shared != 0 && module.get_function(&DECODE[1..]).is_none() {
         module.add_function(decode_function());
+    }
+    if profiles.is_some() && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!("offscript-read-feedback: functions {} own {} inherited {} missing {} accessor {} expanded {}",
+            paths.len(), emitted[0], emitted[1], emitted[2], emitted[3], stats.reads + stats.methods);
     }
     if stats.functions != 0 && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!("offscript-hot-reads: functions {} reads {} methods {} shared {} cost {}",
@@ -550,6 +630,31 @@ mod tests {
 
     fn calls(text: &str, helper: &str) -> usize {
         text.split_whitespace().filter(|word| *word == helper).count()
+    }
+
+    #[test]
+    fn observed_read_specializes_the_live_path_only_when_sites_agree() {
+        let lower = |kinds: &[Hint]| {
+            let mut body = read("$a", 32, READ);
+            body.push(W::drop());
+            let mut module = module("fs_scalar_body_f-1", body);
+            let bodies = BTreeMap::from([(1, "f-1".to_string())]);
+            let rows = BTreeMap::from([(1, kinds.iter().map(|&h| (16, h)).collect())]);
+            let stats = promote(&mut module, &ObjectParams::new(), &bodies, Some(&rows));
+            let text = module.get_function("fs_scalar_body_f-1").unwrap().to_string();
+            assert_eq!(calls(&text, READ), 1);
+            (stats.reads, text)
+        };
+        let (own, own_body) = lower(&[Hint::Own, Hint::Own]);
+        assert_eq!(own, 1);
+        assert!(own_body.contains("$PropertyValuesArray"));
+        let (missing, missing_body) = lower(&[Hint::Missing]);
+        assert_eq!(missing, 1);
+        assert!(missing_body.contains("$fs_watch_epoch") && missing_body.contains("$identity"));
+        let (inherited, inherited_body) = lower(&[Hint::Inherited]);
+        assert_eq!(inherited, 1);
+        assert!(inherited_body.contains("$fs_watch_epoch") && inherited_body.contains("$PropertyValuesArray"));
+        assert_eq!(lower(&[Hint::Own, Hint::Missing]).0, 0);
     }
 
     #[test]

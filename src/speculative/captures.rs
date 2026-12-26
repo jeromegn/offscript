@@ -8,8 +8,8 @@
 //! Every miss leaves before the read, for the interpreter's read of the same
 //! instruction: it throws for an uninitialized binding, follows and fills an
 //! import's cached slot, and finds a binding that is not where the site said.
-use super::{Frame, Plan, Step};
-use tarnik_ast::{Name, WasmType as T, WatFunction, WatInstruction as W, WatModule};
+use super::{Frame, Plan, State, Step};
+use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// The binding at a slot, or the uninitialized marker if the slot does not
 /// hold an initialized binding of that name.
@@ -19,14 +19,21 @@ pub(super) fn named(plan: &Plan) -> bool {
     plan.steps
         .iter()
         .any(|(_, op)| matches!(op, Step::Captured { named: true, .. }))
-        || plan.inline.as_ref().is_some_and(|callee| named(&callee.1))
+        || plan
+            .inline
+            .iter()
+            .map(|callee| &callee.1)
+            .chain(plan.extension.iter().flatten().map(|(_, callee)| callee))
+            .any(named)
 }
 
 /// Leaves the binding in `target` and an empty stack, or branches to
 /// `$spec_deopt`. `pc` is the offset of the read from its record.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     f: &mut WatFunction,
-    frame: Frame,
+    state: &mut State,
+    frame: &Frame,
     pc: u32,
     hops: u16,
     slot: u16,
@@ -35,12 +42,11 @@ pub(super) fn read(
 ) -> Vec<W> {
     // A parent found by an earlier read stays valid for the whole region.
     let mut walk = String::new();
-    let mut scope = frame.scope.to_owned();
+    let mut scope = frame.scope.clone();
     for depth in 1..=hops {
         let parent = format!("$spec_parent{depth}_{}", &frame.scope[1..]);
-        let name = Name::from(parent.clone());
-        if !f.locals.contains_key(&name) {
-            f.add_local_exact(name, T::ref_null("$Scope"));
+        if state.first(&parent) {
+            f.add_local_exact(parent.clone(), T::ref_null("$Scope"));
             walk += &format!(
                 "local.get {scope} struct.get $Scope $parent br_on_null $spec_deopt
                  local.set {parent} "

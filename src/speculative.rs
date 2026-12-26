@@ -7,13 +7,15 @@
 
 mod captures;
 mod elements;
+mod inline;
+mod numbers;
 mod predicates;
 mod properties;
 #[cfg(test)]
 mod tests;
 
-use crate::tier0::speculation::{Plan, Step, Test, candidate, guards};
-use std::collections::BTreeMap;
+use crate::tier0::speculation::{self, Plan, Step, Test, candidate, extended, guards};
+use std::collections::{BTreeMap, BTreeSet};
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 pub(crate) type Plans = BTreeMap<u32, Plan>;
@@ -30,7 +32,10 @@ pub(crate) fn snapshot(
     if std::env::var("OFFSCRIPT_SPECULATE").as_deref() == Ok("0") {
         return plans;
     }
-    let mut remaining = 512;
+    let extend = speculation::extend();
+    let mut census = extended::Census::new(extend);
+    let context = extend.then(|| extended::Context::new(data, directory, base, calls));
+    let (mut remaining, limit) = if extend { (1024, 64) } else { (512, 32) };
     for &id in ids {
         let at = directory + (base + id) as usize * 4;
         let Some(header) = data.get(at..at + 4) else {
@@ -54,7 +59,31 @@ pub(crate) fn snapshot(
                 u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize,
             ))
         });
-        let Some(plan) = candidate(data, address, target) else {
+        let ordinary = candidate(data, address, target);
+        // An ordinary plan with a callee is already one region. Any other
+        // may assume less than the sites say, so ask for a wider one first.
+        if let Some(context) = &context
+            && ordinary.as_ref().is_none_or(|plan| plan.inline.is_none())
+        {
+            match context.plan(id) {
+                Ok(plan) => {
+                    let size = plan.size();
+                    if size > remaining {
+                        census.reject(&extended::Reason::Text("batch-budget"));
+                    } else {
+                        remaining -= size;
+                        census.accept(&plan, base, installed);
+                        plans.insert(id, plan);
+                        if remaining == 0 || plans.len() == limit {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                Err(reason) => census.reject(&reason),
+            }
+        }
+        let Some(plan) = ordinary else {
             continue;
         };
         // A binding is read once, so it saves nothing alone. Its exit counts,
@@ -81,10 +110,11 @@ pub(crate) fn snapshot(
         }
         remaining -= size;
         plans.insert(id, plan);
-        if remaining == 0 || plans.len() == 32 {
+        if remaining == 0 || plans.len() == limit {
             break;
         }
     }
+    census.print(base);
     plans
 }
 
@@ -101,6 +131,15 @@ impl Batch<'_> {
         // ordinary passes, which must see the potentially throwing cold call.
         let stats = std::env::var_os("OFFSCRIPT_SPEC_STATS").is_some();
         let mut named = false;
+        let mut extended = false;
+        // The runtime's one canonical address of the name `length`. A site
+        // with another spelling of it misses.
+        let length = self
+            .plans
+            .values()
+            .any(Plan::reads_length)
+            .then(|| numbers::length_key(module))
+            .flatten();
         for (&id, plan) in self.plans {
             let Some(name) = self.bodies.get(&id) else {
                 continue;
@@ -129,10 +168,14 @@ impl Batch<'_> {
             let identity = self.namespace + id;
             if stats {
                 eprintln!("offscript-speculate: {identity} {name} {:?}", plan.steps);
+                for (target, inner) in plan.extension.iter().flatten() {
+                    eprintln!("offscript-speculate-callee: {identity} {target} {inner:?}");
+                }
             }
             let misses = format!("$spec_misses_{identity}");
-            emit(f, identity, plan, &misses);
+            emit(f, identity, plan, &misses, length);
             named |= captures::named(plan);
+            extended |= plan.extension.is_some();
             module.globals.insert(
                 misses.clone().into(),
                 tarnik_ast::Global {
@@ -142,10 +185,12 @@ impl Batch<'_> {
                     init: vec![W::i32_const(0)],
                 },
             );
-            if let Some(target) = &plan.inline {
+            let mut targets = BTreeSet::new();
+            plan.targets(&mut targets);
+            for target in targets {
                 // Resolve the actual code index at link time, never on the
                 // compiler thread or from the Store that populated the cache.
-                let key = format!("$spec_code_{}", target.0);
+                let key = format!("$spec_code_{target}");
                 if !module.globals.contains_key(&key) {
                     module.globals.insert(
                         key.clone().into(),
@@ -157,12 +202,21 @@ impl Batch<'_> {
                         },
                     );
                     module.unit_initializers.extend([
-                        W::i32_const(target.0 as i32),
+                        W::i32_const(target as i32),
                         W::call("$fs_lazy_scalar_code"),
                         W::global_set(key),
                     ]);
                 }
             }
+        }
+        if !self.plans.is_empty() {
+            crate::guard_stats::install(
+                module,
+                &["region", "region_miss", "extended", "extended_miss"],
+            );
+        }
+        if extended {
+            inline::install(module);
         }
         if named {
             captures::install(module);
@@ -171,14 +225,35 @@ impl Batch<'_> {
 }
 
 /// Where a plan's own operands are: the caller's or its inlined callee's.
-#[derive(Clone, Copy)]
 struct Frame {
     /// The local holding the record's address.
-    record: &'static str,
+    record: String,
     /// The local holding the closure's scope, and a prefix for its parents.
-    scope: &'static str,
+    scope: String,
     /// The value number of the plan's first step.
     base: u16,
+    this: Value,
+    /// How many calls deep the operands are.
+    depth: i32,
+}
+
+/// What the code emitted so far on this path has established.
+#[derive(Clone, Default)]
+struct State {
+    /// Locals that hold a checked value. Every one was set by an instruction
+    /// that dominates the next one, so a sibling arm needs its own copy.
+    known: BTreeSet<String>,
+    /// The next free value number. Never reused, so that a local has one
+    /// type and one meaning, whichever arm sets it.
+    next: u16,
+    length: Option<i32>,
+}
+
+impl State {
+    /// Whether nothing on this path has set `local` yet. It has from now on.
+    fn first(&mut self, local: &str) -> bool {
+        self.known.insert(local.to_owned())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -223,7 +298,7 @@ impl Value {
         }
     }
 
-    fn numeric(self, f: &mut WatFunction, out: &mut Vec<W>) {
+    fn numeric(self, f: &mut WatFunction, state: &mut State, out: &mut Vec<W>) {
         match self {
             Self::Literal(x) => out.push(W::f64_const(x)),
             Self::Double(n) => out.push(W::local_get(format!("$spec_v{n}"))),
@@ -233,7 +308,7 @@ impl Value {
                     return;
                 };
                 let tmp = format!("$spec_n{id}");
-                if !f.locals.contains_key(tarnik_ast::NameText::new(&tmp)) {
+                if state.first(&tmp) {
                     f.add_local_exact(tmp.clone(), T::F64);
                     self.boxed(out);
                     // The engine's immediate integers are also $Numbers.
@@ -256,7 +331,7 @@ impl Value {
     }
 }
 
-fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
+fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str, length: Option<i32>) {
     f.add_local_exact("$spec_record", T::I32);
     f.add_local_exact("$spec_penalty", T::I32);
     f.add_local_exact("$spec_pc", T::I32);
@@ -273,20 +348,42 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
         W::I32Load(None),
         W::local_set("$spec_record"),
     ];
-    fast.extend(path(f, plan, misses, 0, regs, Value::Undefined));
+    let mut state = State {
+        next: plan.steps.len() as u16,
+        length,
+        ..State::default()
+    };
+    fast.extend(path(f, &mut state, plan, misses, 0, regs, Value::Undefined));
     // The subset excludes arguments, rest parameters, suspension and eval.
     // Formal values, including any assignments, are in the register window.
     // Eight consecutive misses retire a region. One hit repays only 1/8
     // of a miss, so a consistently failing arm interleaved with hits also
     // retires. The next activation enters the ordinary native body from
     // the top. Never retry the current activation there.
-    let region = vec![
+    use crate::guard_stats;
+    let extended = plan.extension.is_some();
+    if guard_stats::enabled() {
+        fast.splice(
+            0..0,
+            guard_stats::count(if extended { "extended" } else { "region" }),
+        );
+    }
+    let mut region = vec![
         W::global_get(misses),
         W::local_tee("$spec_penalty"),
         W::i32_const(64),
         W::I32GeU,
         W::br_if("$spec_generic"),
         W::block("$spec_resume", Default::default(), fast),
+    ];
+    if guard_stats::enabled() {
+        region.extend(guard_stats::count(if extended {
+            "extended_miss"
+        } else {
+            "region_miss"
+        }));
+    }
+    region.extend([
         W::local_get("$spec_penalty"),
         W::i32_const(8),
         W::I32Add,
@@ -296,7 +393,13 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
         W::local_get("$parentScope"),
         // A synthetic receiver use would block direct calls to arrows and
         // force sloppy receiver conversion even when the source ignores it.
-        if plan.steps.iter().any(|(_, op)| matches!(op, Step::This)) {
+        // An exit in a cold arm resumes code that the plan leaves out, so
+        // it says whether any of that reads the receiver.
+        if plan
+            .steps
+            .iter()
+            .any(|(_, op)| matches!(op, Step::This | Step::Exit { this: true }))
+        {
             W::local_get("$this")
         } else {
             W::ref_null_any()
@@ -309,7 +412,7 @@ fn emit(f: &mut WatFunction, identity: u32, plan: &Plan, misses: &str) {
         W::RefAsNonNull,
         W::call("$fs_tier0_deopt"),
         W::r#return(),
-    ];
+    ]);
     f.body
         .borrow_mut()
         .insert(0, W::block("$spec_generic", Default::default(), region));
@@ -377,6 +480,7 @@ impl Value {
 
 fn path(
     f: &mut WatFunction,
+    state: &mut State,
     plan: &Plan,
     misses: &str,
     start: usize,
@@ -385,18 +489,27 @@ fn path(
 ) -> Vec<W> {
     let mut fast = Vec::new();
     let frame = Frame {
-        record: "$spec_record",
-        scope: "$parentScope",
+        record: "$spec_record".into(),
+        scope: "$parentScope".into(),
         base: 0,
+        this: Value::This,
+        depth: 0,
     };
     for (n, &(pc, ref op)) in plan.steps.iter().enumerate().skip(start) {
         if let Step::Branch(test, other) = *op {
             // Scope, shape and unboxing caches are keyed by emitted locals.
             // Compile the jump in a fresh set so neither sibling can refer
             // to a check that only ran in the other. Each arm terminates.
+            // An extended plan starts it from the checks that dominate both.
             let mut jump = WatFunction::new("jump");
-            let taken = path(&mut jump, plan, misses, n + 1, regs.clone(), acc);
-            let fallthrough = path(f, plan, misses, other as usize, regs, acc);
+            let mut arm = if plan.extension.is_some() {
+                state.clone()
+            } else {
+                State::default()
+            };
+            let taken = path(&mut jump, &mut arm, plan, misses, n + 1, regs.clone(), acc);
+            state.next = state.next.max(arm.next);
+            let fallthrough = path(f, state, plan, misses, other as usize, regs, acc);
             f.locals.extend(jump.locals);
             acc.condition(test, &mut fast);
             fast.push(W::r#if(taken, Some(fallthrough)));
@@ -424,7 +537,13 @@ fn path(
             fast.push(W::r#return());
             break;
         }
-        acc = operation(f, &mut check, plan, &mut regs, acc, n, pc, op, frame);
+        if matches!(op, Step::Exit { .. }) {
+            snapshot_registers(&mut fast, before, &regs, plan, pc);
+            break;
+        }
+        acc = operation(
+            f, state, &mut check, plan, &mut regs, acc, n, pc, op, &frame,
+        );
         if check.is_empty() {
             continue;
         }
@@ -435,21 +554,26 @@ fn path(
         }
         check.push(W::br("$spec_ok"));
         let mut exit = vec![W::block("$spec_deopt", Default::default(), check)];
-        before.boxed(&mut exit);
-        exit.push(W::local_set("$spec_acc"));
-        for value in &regs {
-            value.boxed(&mut exit);
-        }
-        exit.extend([
-            W::ArrayNewFixed("$JSArgs".into(), plan.registers),
-            W::local_set("$spec_regs"),
-            W::i32_const(pc as i32),
-            W::local_set("$spec_pc"),
-            W::br("$spec_resume"),
-        ]);
+        snapshot_registers(&mut exit, before, &regs, plan, pc);
         fast.push(W::block("$spec_ok", Default::default(), exit));
     }
     fast
+}
+
+/// Leave for the interpreter at `pc`, whose instruction has not run.
+fn snapshot_registers(out: &mut Vec<W>, acc: Value, regs: &[Value], plan: &Plan, pc: u32) {
+    acc.boxed(out);
+    out.push(W::local_set("$spec_acc"));
+    for value in regs {
+        value.boxed(out);
+    }
+    out.extend([
+        W::ArrayNewFixed("$JSArgs".into(), plan.registers),
+        W::local_set("$spec_regs"),
+        W::i32_const(pc as i32),
+        W::local_set("$spec_pc"),
+        W::br("$spec_resume"),
+    ]);
 }
 
 // Each inner operation joins its caller's one guard region. A miss executes
@@ -459,6 +583,7 @@ fn path(
 #[allow(clippy::too_many_arguments)]
 fn operation(
     f: &mut WatFunction,
+    state: &mut State,
     check: &mut Vec<W>,
     plan: &Plan,
     regs: &mut [Value],
@@ -466,13 +591,13 @@ fn operation(
     n: u16,
     pc: u32,
     op: &Step,
-    frame: Frame,
+    frame: &Frame,
 ) -> Value {
     match *op {
         Step::Load(i) => acc = regs[i as usize],
         Step::Store(i) => regs[i as usize] = acc,
         Step::Clear(i) => regs[i as usize] = Value::Undefined,
-        Step::This => acc = Value::This,
+        Step::This => acc = frame.this,
         Step::Number(x) => acc = Value::Literal(x),
         Step::Undefined => acc = Value::Undefined,
         Step::Null => acc = Value::Tag(2),
@@ -481,7 +606,13 @@ fn operation(
         Step::Get => {
             acc.boxed(check);
             check.push(W::local_set("$spec_acc"));
-            check.extend(properties::get(f, pc, acc.receiver_id(), frame.record));
+            check.extend(properties::get(
+                f,
+                state,
+                pc,
+                acc.receiver_id(),
+                &frame.record,
+            ));
             let target = format!("$spec_v{n}");
             f.add_local_exact(target.clone(), T::Anyref);
             check.extend([W::local_get("$spec_acc"), W::local_set(target)]);
@@ -490,7 +621,9 @@ fn operation(
         Step::Captured { hops, slot, named } => {
             let target = format!("$spec_v{n}");
             f.add_local_exact(target.clone(), T::Anyref);
-            check.extend(captures::read(f, frame, pc, hops, slot, named, &target));
+            check.extend(captures::read(
+                f, state, frame, pc, hops, slot, named, &target,
+            ));
             acc = Value::Field(n);
         }
         // The first read dominates this one, or its miss left the region.
@@ -503,8 +636,8 @@ fn operation(
         | Step::LessEqual(i)
         | Step::Greater(i)
         | Step::GreaterEqual(i) => {
-            regs[i as usize].numeric(f, check);
-            acc.numeric(f, check);
+            regs[i as usize].numeric(f, state, check);
+            acc.numeric(f, state, check);
             let target = format!("$spec_v{n}");
             let comparison = match op {
                 Step::Less(_) => Some(W::F64Lt),
@@ -543,7 +676,7 @@ fn operation(
         Step::EqualText { length } => {
             acc.boxed(check);
             check.extend([
-                predicates::operand(frame.record, pc + 1),
+                predicates::operand(&frame.record, pc + 1),
                 W::i32_const(length as i32),
                 W::call("$fs_equal_literal"),
             ]);
@@ -559,7 +692,13 @@ fn operation(
             // The read is `Get`'s and is the only part that can miss.
             acc.boxed(check);
             check.push(W::local_set("$spec_acc"));
-            check.extend(properties::get(f, pc, acc.receiver_id(), frame.record));
+            check.extend(properties::get(
+                f,
+                state,
+                pc,
+                acc.receiver_id(),
+                &frame.record,
+            ));
             check.push(W::local_get("$spec_acc"));
             predicates::type_is(f, check, predicates::FUNCTION, false, n);
             acc = Value::Boolean(n);
@@ -573,8 +712,8 @@ fn operation(
             let target = format!("$spec_v{n}");
             f.add_local_exact(target.clone(), T::Anyref);
             check.extend([
-                predicates::operand(frame.record, pc + 1),
-                predicates::operand(frame.record, pc + 5),
+                predicates::operand(&frame.record, pc + 1),
+                predicates::operand(&frame.record, pc + 5),
                 W::call("$new_static_string"),
                 W::local_set(target),
             ]);
@@ -593,12 +732,36 @@ fn operation(
         Step::ReadFrame(i) => acc = regs[i as usize],
         Step::WriteFrame(i) => regs[i as usize] = acc,
         Step::Element(object) => {
-            elements::get(f, check, regs[object as usize], acc, n);
+            elements::get(f, state, check, regs[object as usize], acc, n);
             acc = Value::Field(n);
         }
         Step::ElementAt(key) => {
-            elements::get(f, check, acc, regs[key as usize], n);
+            elements::get(f, state, check, acc, regs[key as usize], n);
             acc = Value::Field(n);
+        }
+
+        Step::Inherited => {
+            let target = format!("$spec_v{n}");
+            f.add_local_exact(target.clone(), T::Anyref);
+            acc.boxed(check);
+            check.push(W::local_set("$spec_acc"));
+            properties::inherited(f, check, pc, &frame.record, &target);
+            acc = Value::Field(n);
+        }
+        Step::Length => {
+            numbers::length(f, state, check, acc, pc, &frame.record, n);
+            acc = Value::Double(n);
+        }
+        Step::Bits { op, register } => {
+            numbers::bits(f, state, check, op, regs[register as usize], acc, n);
+            acc = Value::Double(n);
+        }
+        Step::Unary(op) => {
+            numbers::unary(f, state, check, op, acc, n);
+            acc = Value::Double(n);
+        }
+        Step::Inline { .. } => {
+            acc = inline::call(f, state, check, plan, regs, n, op, frame);
         }
 
         Step::Call {
@@ -653,19 +816,32 @@ fn operation(
                 .copy_from_slice(&regs[first as usize..(first + count) as usize]);
             acc = Value::Undefined;
             let frame = Frame {
-                record: "$spec_inner",
-                scope: "$spec_callee_scope",
+                record: "$spec_inner".into(),
+                scope: "$spec_callee_scope".into(),
                 base: plan.steps.len() as u16,
+                this: Value::Undefined,
+                depth: 1,
             };
             for (index, (at, step)) in inner.steps.iter().enumerate() {
                 if matches!(step, Step::Return) {
                     break;
                 }
                 let slot = frame.base + index as u16;
-                acc = operation(f, check, inner, &mut window, acc, slot, *at, step, frame);
+                acc = operation(
+                    f,
+                    state,
+                    check,
+                    inner,
+                    &mut window,
+                    acc,
+                    slot,
+                    *at,
+                    step,
+                    &frame,
+                );
             }
         }
-        Step::Branch(..) | Step::Return => unreachable!(),
+        Step::Branch(..) | Step::Return | Step::Exit { .. } => unreachable!(),
     }
     acc
 }

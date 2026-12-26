@@ -13,6 +13,7 @@
 //! so a cached site is only a prediction for the closure that runs.
 use super::Op;
 mod branches;
+pub(crate) mod extended;
 pub(crate) use branches::Test;
 
 const HEADER: usize = 36;
@@ -22,6 +23,14 @@ const MAX_STEPS: usize = 64;
 /// Predicates, block-local bindings, literals and dense elements. Without them
 /// a region holds only property reads, bindings and arithmetic.
 const ADAPTIVE: bool = cfg!(feature = "adaptive-codegen");
+
+/// `OFFSCRIPT_SPEC_EXTEND=1`: also build the wider plans of `extended`. Read
+/// when a batch is planned, never by running code.
+pub(crate) fn extend() -> bool {
+    static EXTEND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EXTEND.get_or_init(|| ADAPTIVE && std::env::var("OFFSCRIPT_SPEC_EXTEND").as_deref() == Ok("1"))
+}
+
 /// Each environment between a closure and a binding costs one load.
 const MAX_HOPS: u16 = 8;
 
@@ -44,6 +53,42 @@ pub(crate) struct Plan {
     /// At most one non-recursive, pure, already compiled callee.
     pub inline: Option<Box<(u32, Plan)>>,
     pub steps: Vec<(u32, Step)>,
+    /// Present in an extended plan only: the callees its `Inline` steps name
+    /// by index, with their lazy ids. They need not be installed.
+    pub extension: Option<Vec<(u32, Plan)>>,
+}
+
+impl Plan {
+    /// The lazy ids of all inlined functions.
+    pub fn targets(&self, out: &mut std::collections::BTreeSet<u32>) {
+        let inline = self.inline.iter().map(|callee| &**callee);
+        for (id, plan) in inline.chain(self.extension.iter().flatten()) {
+            out.insert(*id);
+            plan.targets(out);
+        }
+    }
+
+    pub fn reads_length(&self) -> bool {
+        self.steps.iter().any(|(_, op)| matches!(op, Step::Length))
+            || self
+                .extension
+                .iter()
+                .flatten()
+                .any(|(_, plan)| plan.reads_length())
+    }
+
+    /// Emitted steps. A callee counts once for each call of it.
+    pub fn size(&self) -> usize {
+        self.steps
+            .iter()
+            .map(|(_, op)| match (op, &self.extension) {
+                (Step::Inline { target, .. }, Some(callees)) => {
+                    1 + callees[*target as usize].1.size()
+                }
+                _ => 1,
+            })
+            .sum()
+    }
 }
 
 // Plans are part of a cache key by variant index: append new steps.
@@ -127,6 +172,56 @@ pub(crate) enum Step {
     Element(u16),
     /// `accumulator[register]`.
     ElementAt(u16),
+    // The remaining steps occur in extended plans only.
+    /// A call of `extension[target]`. A miss anywhere in the callee makes
+    /// the call itself in the interpreter: no step has an effect to undo.
+    Inline {
+        callee: u16,
+        /// `u16::MAX` without one.
+        receiver: u16,
+        first: u16,
+        count: u16,
+        target: u16,
+    },
+    /// `Get` of a data property that a watched prototype holds.
+    Inherited,
+    /// `accumulator.length` of an Array or a string.
+    Length,
+    /// `register OP accumulator` on the int32 values of two Numbers.
+    Bits {
+        op: Bit,
+        register: u16,
+    },
+    Unary(Unary),
+    /// Always leaves: this arm had not run when the plan was made. `this`
+    /// says whether the instructions from here on read the receiver.
+    Exit {
+        this: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub(crate) enum Bit {
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Ushr,
+}
+
+/// Arithmetic on the accumulator, a Number.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub(crate) enum Unary {
+    Negate,
+    /// `+x` and the ToNumeric of `x++`, which return a Number as it is.
+    Same,
+    Increment,
+    Decrement,
+    /// `x | 0`.
+    Int32,
+    /// `x >>> 0`.
+    Uint32,
 }
 
 impl Step {
@@ -140,6 +235,10 @@ impl Step {
                 | Self::Element(_)
                 | Self::ElementAt(_)
                 | Self::Call { .. }
+                | Self::Inline { .. }
+                | Self::Inherited
+                | Self::Length
+                | Self::Unary(_)
         ) || self.arithmetic().is_some()
     }
 
@@ -160,6 +259,8 @@ impl Step {
                 | Self::MethodTest
                 | Self::Text
                 | Self::EqualText { .. }
+                | Self::Inherited
+                | Self::Length
                 | Self::Captured { named: true, .. }
         )
     }
@@ -174,7 +275,8 @@ impl Step {
             | Self::Less(i)
             | Self::LessEqual(i)
             | Self::Greater(i)
-            | Self::GreaterEqual(i) => Some(i),
+            | Self::GreaterEqual(i)
+            | Self::Bits { register: i, .. } => Some(i),
             _ => None,
         }
     }
@@ -221,7 +323,13 @@ impl Kinds {
             return false;
         }
         match *step {
-            Step::Get | Step::MethodTest | Step::ElementAt(_) if self.acc == Kind::Text => {
+            Step::Get
+            | Step::MethodTest
+            | Step::Inherited
+            | Step::Unary(_)
+            | Step::ElementAt(_)
+                if self.acc == Kind::Text =>
+            {
                 return false;
             }
             Step::Element(object) if self.registers[object as usize] == Kind::Text => return false,
@@ -269,7 +377,7 @@ fn word(data: &[u8], at: usize) -> Option<u32> {
     ))
 }
 
-/// The record's instructions, without its header or call-site table. The
+/// The record's instructions, without its header or auxiliary tables. The
 /// scope-key address at offset 24 ends both, even when there are no keys.
 fn instructions(data: &[u8], record: usize) -> Option<&[u8]> {
     let start = record.checked_add(HEADER)?;
@@ -282,7 +390,13 @@ fn instructions(data: &[u8], record: usize) -> Option<&[u8]> {
             .checked_add(12)?;
         end = end.checked_sub(table)?;
     }
-    data.get(start..end)
+    let code = data.get(start..end)?;
+    if super::read_feedback::enabled()
+        && let Some((instructions, _)) = super::read_feedback::split_directory(code)
+    {
+        return Some(instructions);
+    }
+    Some(code)
 }
 
 #[cfg(test)]
@@ -391,6 +505,7 @@ fn read_plan(
         if done {
             return profitable.then(|| Plan {
                 inline,
+                extension: None,
                 registers: registers as u16,
                 parameters: parameters as u16,
                 steps: steps[..=index].to_vec(),

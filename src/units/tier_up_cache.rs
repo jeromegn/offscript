@@ -516,7 +516,8 @@ impl Identity {
     /// call-site feedback used to generate direct calls and the two sets
     /// of scalar entry points proven available in the requesting Store.
     pub(crate) fn bind_module_batch(
-        &mut self, request: &crate::lazy::LazyRequest, plans: &crate::speculative::Plans, grouped: bool,
+        &mut self, request: &crate::lazy::LazyRequest, plans: &crate::speculative::Plans,
+        reads: &crate::tier0::read_feedback::Snapshot, grouped: bool,
     ) {
         let mut digest = Sha256::new();
         digest.update(b"offscript module tier-up v1\0");
@@ -543,9 +544,20 @@ impl Identity {
             digest.update(b"offscript-resume-v1");
             digest.update(postcard::to_allocvec(plans).expect("bounded plan"));
         }
+        if !reads.is_empty() {
+            digest.update(b"offscript-read-feedback-v1");
+            for (id, sites) in reads {
+                digest.update(id.to_le_bytes());
+                digest.update((sites.len() as u32).to_le_bytes());
+                for (name, path) in sites {
+                    digest.update(name.to_le_bytes());
+                    digest.update([*path as u8]);
+                }
+            }
+        }
         self.module_feedback = Some(digest.finalize().into());
         // Only grouped units can serve a later request for a subset.
-        self.profile = if grouped { Profile::new(request, plans).map(Arc::new) } else { None };
+        self.profile = if grouped && reads.is_empty() { Profile::new(request, plans).map(Arc::new) } else { None };
     }
 
     pub(crate) fn record_name(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> String {

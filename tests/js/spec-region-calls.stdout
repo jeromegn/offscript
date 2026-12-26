@@ -1,0 +1,38 @@
+hits: "7,16,10,10,20,24,30,16,24"
+both arms: "13/7"
+first callee converts: 7 [x]
+second callee converts: 13 [y]
+string operand: "34"
+bigint operand: throws TypeError
+getters run once: 7 [x y]
+callee replaced by an operand: 43 [x new]
+replaced callee: "10/49" [half half half]
+bound callee: "34/961"
+native callee: 5
+proxy callee: 16 [apply apply]
+no callee: throws TypeError
+class callee: throws TypeError
+nested converts: 16 [x x]
+other join: "-1/-1/s5"
+optional argument: "2/1"
+throws in callee: throws RangeError
+after the throw: 20
+cold arm: 407 [rare]
+cold arm converts: 407 [x rare y]
+cold arm without receiver: throws TypeError [rare]
+warm arm: 24
+other closure: 50
+binding converts: 20 [k k]
+uninitialized binding: throws ReferenceError
+closure restored: 30
+method: "16/24"
+method of another shape: 5
+method on a primitive: NaN
+own method: "10/12" [own own]
+arrow as method: "object6"
+subclass: "106/204" [far far]
+replaced method: "12/16" [sum sum]
+deleted method: throws TypeError
+no receiver: throws TypeError
+exhausted: throws RangeError
+after exhaustion: "7,16,10,10,20,24,30,16,24"

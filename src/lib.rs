@@ -104,6 +104,7 @@ mod hybrid;
 mod ir;
 mod javascript;
 mod global_records;
+mod guard_stats;
 mod late_cleanup;
 mod class_self;
 #[doc(hidden)]

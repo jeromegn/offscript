@@ -39,6 +39,23 @@ pub(crate) const FIRST_TARGET: u32 = 0x4000_0000;
 pub(crate) const SECOND_TARGET: u32 = 0x8000_0000;
 pub(crate) const PAIR_KEYS: u32 = FIRST_TARGET | SECOND_TARGET;
 
+/// Call an observed built-in's scalar body from a promoted site, behind a
+/// guard on the live callee (`call_protocol::native_direct_call`), instead of
+/// going through the runtime's shared dispatcher.
+pub(crate) fn natives() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(feature = "adaptive-codegen") && *ENABLED.get_or_init(||
+        std::env::var_os("OFFSCRIPT_NATIVE_FEEDBACK").is_some_and(|v| v == "1"))
+}
+
+/// A built-in target's name in `Bodies`: its runtime code index and name.
+const NATIVE_BODY: &str = "fs_native_code_";
+pub(crate) fn native_body(code: i32, name: &str) -> String { format!("{NATIVE_BODY}{code}_{name}") }
+pub(crate) fn native_target(body: &str) -> Option<(i32, &str)> {
+    let (code, name) = body.strip_prefix(NATIVE_BODY)?.split_once('_')?;
+    Some((code.parse().ok()?, name))
+}
+
 pub(crate) fn wasm_source(raw: u32) -> bool {
     raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 5
 }
@@ -306,6 +323,8 @@ mod tests {
             assert!(pair_address(raw).is_none(), "{raw:#x}");
         }
         assert_eq!(native_code(0x8000_1234), Some(0x1234));
+        assert_eq!(native_target(&native_body(0x1234, "Array_find")), Some((0x1234, "Array_find")));
+        assert_eq!(native_target("fs_external_body_12"), None);
         assert_eq!(PAIR_KEYS, 0xc000_0000, "two key bits above every real offset");
     }
 

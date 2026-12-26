@@ -29,6 +29,7 @@ mod islands;
 mod runtime;
 pub(crate) mod speculation;
 mod leaf_reads;
+pub(crate) mod read_feedback;
 pub(crate) mod profiling;
 pub(crate) mod linked;
 mod suspension;
@@ -4753,6 +4754,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         emitter.body.registers = emitter.body.registers.checked_add(1)?;
         if emitter.body.registers > 512 { *reason = "register limit"; return None; }
     }
+    read_feedback::append(&mut emitter.body);
     if emitter.body.code.len() > i32::MAX as usize { *reason = "bytecode address space"; return None; }
     emitter.finish_slots();
     emitter.body.compact();

@@ -1,0 +1,36 @@
+hits: "12,4,2,5,29,20,19,-7"
+own shadows inherited: 102
+own record in the same site: "102,102,12,12,102"
+shadowed on a prototype: 6
+inherited again: 4
+changed prototype value: 14
+inherited string: 16
+inherited undefined: NaN
+inherited getter: 6 [price]
+deleted: NaN
+restored: 12
+other prototype: 20
+null prototype: NaN
+proxy receiver: 12 [price count count]
+lengths: "-1,3,6,8,1"
+sparse length: 4294967294
+own length: "7/7/NaN"
+length getter: 3 [length]
+length converts: 3 [length]
+function and typed array: "1/4"
+array subclass: 2
+array proxy: 1 [length]
+String object: 2
+no length: throws TypeError
+string for the list: 3
+integers: "-1/2147483646/4294967294,7/3221225470/2147483647,-3/-3/4294967296,0/0/0,2055208960/-839909376/3735027712,132/49/33"
+bits convert in order: 29 [x y]
+mixed operands: "18/0"
+bigints: throws TypeError
+whole bigint: throws TypeError
+symbol: throws TypeError
+signs: "0/1/0"
+negative zero: -0
+signs convert in order: 1 [x y]
+plus on a bigint: throws TypeError
+finally: "12,4,2,5,29,20,19,-7"

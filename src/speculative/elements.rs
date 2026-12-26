@@ -4,12 +4,19 @@
 //! (src/tier0/runtime.rs). Holes, indices past the end, other receivers and
 //! keys that are not array indices miss, and the interpreter then does the
 //! complete read: it alone consults prototypes, getters and Proxies.
-use super::Value;
+use super::{State, Value};
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
 /// Leaves `object[key]` in the local of step `n`, or branches to
 /// `$spec_deopt`. Nothing is kept between reads but the key's f64.
-pub(super) fn get(f: &mut WatFunction, out: &mut Vec<W>, object: Value, key: Value, n: u16) {
+pub(super) fn get(
+    f: &mut WatFunction,
+    state: &mut State,
+    out: &mut Vec<W>,
+    object: Value,
+    key: Value,
+    n: u16,
+) {
     let target = format!("$spec_v{n}");
     for (name, ty) in [
         (target.as_str(), T::Anyref),
@@ -22,7 +29,7 @@ pub(super) fn get(f: &mut WatFunction, out: &mut Vec<W>, object: Value, key: Val
     }
     object.boxed(out);
     out.push(W::local_set("$spec_element_object"));
-    key.numeric(f, out);
+    key.numeric(f, state, out);
     // -0 is index 0. NaN, fractions and negative numbers do not convert back.
     // An element is any value but the empty marker, which is the i31 3 in
     // boxed elements and one NaN in unboxed ones.

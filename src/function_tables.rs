@@ -58,23 +58,57 @@ const OBJECT_METHODS: [(&str, &str); 8] = [
     ("$Object_propertyIsEnumerable", "propertyIsEnumerable"),
 ];
 
-/// The runtime's codes of `OBJECT_METHODS`, -1 where it has none. A copy lets
-/// the Store thread filter live feedback without the runtime's metadata.
-#[derive(Clone, Copy)]
-pub(crate) struct ObjectCodes([i32; OBJECT_METHODS.len()]);
+/// Built-ins whose scalar body a promoted site may call directly
+/// (`call_feedback::natives`). They have no call-site intrinsic, or are often
+/// called where the frontend cannot select one. A bounded list for the same
+/// reason as `OBJECT_METHODS`: every kept site is part of a batch's cache key.
+/// Entries the runtime lacks, or whose body needs the full call protocol, are
+/// harmless: `call_protocol::native_targets` checks each one.
+const DIRECT_NATIVES: [&str; 62] = [
+    "$Boolean_constructor", "$String_constructor", "$Number_constructor",
+    "$Number_isFinite", "$Number_isNaN", "$Number_isSafeInteger", "$Number_toString",
+    "$Global_isNaN", "$Global_parseInt",
+    "$Math_clz32", "$Math_round", "$Math_sign",
+    "$Array_at", "$Array_concat", "$Array_entries", "$Array_every", "$Array_fill",
+    "$Array_filter", "$Array_find", "$Array_findIndex", "$Array_flat", "$Array_flatMap",
+    "$Array_forEach", "$Array_includes", "$Array_indexOf", "$Array_join", "$Array_map",
+    "$Array_reduce", "$Array_reverse", "$Array_shift", "$Array_slice", "$Array_some",
+    "$Array_splice", "$Array_unshift", "$Array_values",
+    "$Map_entries", "$Map_forEach", "$Map_keys", "$Map_values", "$Set_forEach", "$Set_values",
+    "$Object_entries", "$Object_fromEntries", "$Object_getOwnPropertyNames",
+    "$Object_getPrototypeOf", "$Object_is", "$Object_keys", "$Object_setPrototypeOf",
+    "$Object_toString", "$Object_values",
+    "$Reflect_get", "$Reflect_has", "$Reflect_ownKeys",
+    "$RegExp_exec",
+    "$String_lastIndexOf", "$String_match", "$String_padStart", "$String_replace",
+    "$String_replaceAll", "$String_toLowerCase", "$String_toUpperCase", "$String_trim",
+];
+
+/// A copy lets the Store thread filter live feedback without the runtime's
+/// metadata. Only the opt-in path allocates a sorted, shared native index.
+#[derive(Clone)]
+pub(crate) struct ObjectCodes {
+    methods: [i32; OBJECT_METHODS.len()],
+    natives: Option<std::sync::Arc<[(i32, u8)]>>,
+}
 
 impl ObjectCodes {
     fn method(&self, code: i32) -> Option<&'static str> {
-        self.0.iter().position(|&entry| entry == code && code >= 0)
+        self.methods.iter().position(|&entry| entry == code && code >= 0)
             .map(|index| OBJECT_METHODS[index].1)
     }
 
-    /// Drop calls to built-ins that the frontend does not specialize: they
-    /// cannot affect a module's unit. Filters in place, without allocating.
+    fn native(&self, code: i32) -> Option<&'static str> {
+        let codes = self.natives.as_ref()?;
+        let at = codes.binary_search_by_key(&code, |pair| pair.0).ok()?;
+        Some(DIRECT_NATIVES[usize::from(codes[at].1)].trim_start_matches('$'))
+    }
+
+    /// Drop calls to built-ins that no pass specializes: they cannot affect a module's unit. Filters in place, without allocating.
     pub(crate) fn retain_module_sites(&self, calls: &mut crate::call_feedback::Snapshot) {
         calls.retain(|_, sites| {
             sites.retain(|site| crate::call_feedback::native_code(site.target)
-                .is_none_or(|code| !site.construct && self.method(code).is_some()));
+                .is_none_or(|code| !site.construct && (self.method(code).is_some() || self.native(code).is_some())));
             !sites.is_empty()
         });
     }
@@ -85,22 +119,39 @@ impl RuntimeEntries {
         self.indices.get(tarnik_ast::NameText::new(name)).copied()
     }
 
-    pub(crate) fn new<N: AsRef<str>>(entries: impl ExactSizeIterator<Item = N>) -> Result<Self> {
+    pub(crate) fn new<N: AsRef<str>>(entries: impl ExactSizeIterator<Item = N>, scalar: impl Fn(&str) -> bool) -> Result<Self> {
         let mut indices = HashMap::with_capacity(entries.len());
         for (index, name) in entries.enumerate() {
             indices.insert(Name::from(name.as_ref()), i32::try_from(index)?);
         }
-        let object_codes = ObjectCodes(OBJECT_METHODS.map(|(name, _)| {
-            indices.get(tarnik_ast::NameText::new(name)).copied().unwrap_or(-1)
-        }));
-        Ok(Self { indices, object_codes })
+        Ok(Self { object_codes: Self::codes(&indices, crate::call_feedback::natives(), scalar), indices })
+    }
+
+    fn codes(indices: &HashMap<Name, i32>, natives: bool, scalar: impl Fn(&str) -> bool) -> ObjectCodes {
+        let code = |name: &str| indices.get(tarnik_ast::NameText::new(name)).copied().unwrap_or(-1);
+        ObjectCodes {
+            methods: OBJECT_METHODS.map(|(name, _)| code(name)),
+            natives: natives.then(|| {
+                let mut codes: Vec<_> = DIRECT_NATIVES.iter().enumerate().filter_map(|(i, name)| {
+                    let entry = code(name);
+                    (entry >= 0 && scalar(&name[1..])).then_some((entry, i as u8))
+                }).collect();
+                codes.sort_unstable();
+                codes.into()
+            }),
+        }
     }
 
     pub(crate) fn object_method(&self, code: i32) -> Option<&'static str> {
         self.object_codes.method(code)
     }
 
-    pub(crate) fn object_codes(&self) -> ObjectCodes { self.object_codes }
+    /// The name (without `$`) of a built-in that sites may call directly.
+    pub(crate) fn direct_native(&self, code: i32) -> Option<&'static str> {
+        self.object_codes.native(code)
+    }
+
+    pub(crate) fn object_codes(&self) -> &ObjectCodes { &self.object_codes }
 }
 
 /// Functions with the JS code signature, by `$name`: the module's own and
@@ -463,7 +514,7 @@ mod tests {
     #[test]
     fn module_sites_keep_only_used_builtins_and_all_non_builtin_targets() {
         use crate::call_feedback::{Site, Snapshot, WASM_SOURCE_MIN};
-        let entries = RuntimeEntries::new(["$other", "$Object_hasOwn", "$Array_isArray"].into_iter()).unwrap();
+        let entries = RuntimeEntries::new(["$other", "$Object_hasOwn", "$Array_isArray"].into_iter(), |_| true).unwrap();
         assert_eq!(entries.object_method(1), Some("hasOwn"));
         assert_eq!(entries.object_method(2), Some("isArray"));
         let site = |target| Site { target, offset: 5, construct: false };
@@ -477,6 +528,28 @@ mod tests {
             (5, vec![site(0x8000_0002)]),
             (7, vec![site(0x8000_0001), site(22), site(WASM_SOURCE_MIN)]),
         ]));
+    }
+
+    #[test]
+    fn direct_natives_are_kept_only_when_enabled_and_never_as_constructors() {
+        use crate::call_feedback::{Site, Snapshot};
+        let entries = RuntimeEntries::new(["$other", "$Boolean_constructor", "$Array_isArray"].into_iter(), |_| true).unwrap();
+        let call = Site { target: 0x8000_0001, offset: 5, construct: false };
+        let calls = Snapshot::from([(5, vec![
+            call.clone(), Site { target: 0x8000_0000, ..call.clone() }, Site { construct: true, ..call.clone() },
+        ])]);
+        assert_eq!(RuntimeEntries::codes(&entries.indices, true, |_| false).native(1), None);
+        let retained = |enabled| {
+            let codes = RuntimeEntries::codes(&entries.indices, enabled, |_| true);
+            assert_eq!(codes.native(1), enabled.then_some("Boolean_constructor"));
+            assert_eq!(codes.native(-1), None, "a missing built-in matches no code");
+            assert_eq!(codes.native(2), None);
+            let mut calls = calls.clone();
+            codes.retain_module_sites(&mut calls);
+            calls
+        };
+        assert_eq!(retained(true), Snapshot::from([(5, vec![call.clone()])]));
+        assert!(retained(false).is_empty());
     }
 
     #[test]

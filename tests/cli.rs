@@ -598,6 +598,35 @@ fn hot_read_guards_match_the_runtime_reads() {
     }
 }
 
+#[cfg(feature = "adaptive-codegen")]
+#[test]
+fn observed_native_calls_keep_the_scalar_fallback() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("calls.mjs"), concat!(
+        "function makeSloppy() { return new Function('return this === globalThis'); }\n",
+        include_str!("js/native-feedback-calls.js")
+    )).unwrap();
+    for enabled in ["0", "1"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_offscript"))
+            .current_dir(&dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_TIERED_MODULES", "1")
+            .env("OFFSCRIPT_TIER_ASYNC", "0")
+            .env("OFFSCRIPT_TIER_THRESHOLD", "2")
+            .env("OFFSCRIPT_TIER_STATS", "1")
+            .env("OFFSCRIPT_DIRECT_CALLS", "1")
+            .env("OFFSCRIPT_NATIVE_FEEDBACK", enabled)
+            .args(["run", "--tiered", "calls.mjs"])
+            .output().unwrap();
+        let log = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(success(out), include_str!("js/native-feedback-calls.stdout"));
+        let native = log.lines().filter_map(|l| l.strip_prefix("offscript-direct-calls: "))
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["native"].as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(native > 0, enabled == "1", "{log}");
+    }
+}
+
 #[test]
 fn compile_bundles_es_module_graphs_into_one_whole_module() {
     let dir = Directory::new();

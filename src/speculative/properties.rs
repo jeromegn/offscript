@@ -7,7 +7,8 @@
 //! negated word, and the low halves of inherited and primitive records are
 //! disjoint from those of wide shape words, so comparing the whole word
 //! admits own data only. Shapes are immutable and their ids never reused.
-use tarnik_ast::{Name, WasmType as T, WatFunction, WatInstruction as W};
+use super::State;
+use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
 /// Opcode and name operand before the cell.
 const SITE: u32 = 5;
@@ -22,6 +23,7 @@ const SITE: u32 = 5;
 /// its reads. The first read must dominate every later read.
 pub(super) fn get(
     f: &mut WatFunction,
+    state: &mut State,
     pc: u32,
     known_receiver: Option<u16>,
     record: &str,
@@ -49,10 +51,9 @@ pub(super) fn get(
     };
     // The values array is stable with the shape, so a repeated read needs
     // neither the object nor its shape. A miss exits the entire region.
-    let word = Name::from(format!("$spec_prop_word_{id}"));
-    let values = Name::from(format!("$spec_prop_values_{id}"));
-    let repeated = f.locals.contains_key(&word);
-    let check = if repeated {
+    let word = format!("$spec_prop_word_{id}");
+    let values = format!("$spec_prop_values_{id}");
+    let check = if !state.first(&word) {
         String::new()
     } else {
         f.add_local_exact(word.clone(), T::I32);
@@ -68,6 +69,43 @@ pub(super) fn get(
          local.get {values} local.get {record} i32.load offset={slot_at}
          array.get $PropertyValuesArray local.set $spec_acc"
     ))
+}
+
+/// Moves an inherited data property of the receiver in `$spec_acc` to
+/// `target`, or branches to `$spec_deopt`.
+///
+/// The interpreter's own proof (src/lookups/method_sites.rs): the receiver's
+/// shape lacks the name, and the prototype's identity and the epoch of
+/// watched prototypes certify the holder's slot. The helper has no effects.
+/// It returns null for a stale record, and also for an undefined value, which
+/// the interpreter then reads.
+///
+/// The site is live, so the interpreter may since have made it an own record.
+/// Its anchor is then 0, like the identity of a prototype that has none yet,
+/// and the helper must not see it. Only an inherited word exceeds 16 bits and
+/// is positive; the helper itself excludes the own words of wide shapes.
+pub(super) fn inherited(
+    f: &mut WatFunction,
+    out: &mut Vec<W>,
+    pc: u32,
+    record: &str,
+    target: &str,
+) {
+    let shape_at = pc + SITE + 24;
+    f.add_local_exact("$spec_prop_object", T::r#ref("$Object"));
+    out.extend(raw(&format!(
+        "local.get {record} i32.load offset={shape_at} i32.const 65536 i32.lt_s br_if $spec_deopt
+         (block $spec_prop_case (result (ref $Object))
+           local.get $spec_acc br_on_cast $spec_prop_case anyref (ref $Object)
+           drop br $spec_deopt)
+         local.tee $spec_prop_object struct.get $Object $value
+         ref.is_null i32.eqz br_if $spec_deopt
+         local.get $spec_prop_object local.get {record} i32.const {pc} i32.add"
+    )));
+    out.push(W::call("$fs_tier0_peek_inherited"));
+    out.extend(raw(&format!(
+        "local.tee {target} ref.is_null br_if $spec_deopt"
+    )));
 }
 
 fn raw(body: &str) -> Vec<W> {
