@@ -679,6 +679,19 @@ fn compile_artifact(
     {
         return Ok(native);
     }
+    #[cfg(not(all(
+        feature = "probe-package-layout",
+        not(feature = "embed-precompiled-runtimes")
+    )))]
+    if !quick
+        && runtime.is_some()
+        && (std::env::var_os("OFFSCRIPT_LAYOUT_TRAIN_NODE").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("OFFSCRIPT_LAYOUT_OVERLAY").is_some_and(|v| !v.is_empty()))
+    {
+        anyhow::bail!(
+            "app-guided runtime layout training requires building offscript with --features probe-package-layout"
+        );
+    }
     let _ = runtime;
     wasmtime::CodeBuilder::new(engine)
         .wasm_binary(wasm, None)

@@ -2,6 +2,7 @@
 // It exercises common language, node:http and web APIs on synthetic data. It is
 // not a benchmark, and must not be tuned to one.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { Buffer, isAscii, isUtf8 } from 'node:buffer';
 import { createServer } from 'node:http';
 
 class Fault extends Error {
@@ -14,7 +15,11 @@ class Fault extends Error {
 }
 
 const scope = new AsyncLocalStorage();
+const tenantScope = new AsyncLocalStorage();
+const renderScope = new AsyncLocalStorage();
 const currentTrace = () => scope.getStore()?.trace ?? 'none';
+const currentContextTag = () =>
+  `${scope.getStore()?.trace ?? 'none'}:${tenantScope.getStore()?.tenant ?? 'public'}:${renderScope.getStore()?.pass ?? 0}`;
 
 // Escaped templates.
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -77,6 +82,70 @@ class Item {
 
 const items = Array.from({ length: 96 }, (_, i) => new Item(i + 1));
 const byId = new Map(items.map(item => [item.id, item]));
+
+// Polymorphic plain-object shapes, prototype chains, collections and proxies.
+class BaseRecord {
+  constructor(id, title, flags) {
+    this.kind = 'base';
+    this.id = id;
+    this.title = title;
+    this.flags = flags;
+  }
+  get summary() { return `${this.kind}:${this.id}:${this.title}`; }
+  describe(prefix) { return prefix + '#' + this.id + '=' + this.title; }
+}
+class TaggedRecord extends BaseRecord {
+  constructor(id, title, flags, badge) {
+    super(id, title, flags);
+    this.kind = 'tagged';
+    this.badge = badge;
+  }
+  describe(prefix) { return `${prefix}[${this.badge}]#${this.id}:${this.title}`; }
+}
+
+const catalogRecords = Array.from({ length: 24 }, (_, i) => {
+  const id = i + 1;
+  const flags = (id * 13) & 0x3f;
+  switch (i % 6) {
+    case 0: return { kind: 'doc', id, title: word(2), flags, meta: { rev: id }, describe(p) { return p + ':' + this.title; } };
+    case 1: return { kind: 'asset', id, label: word(2), weight: id * 3, note: pick(marks), flags, describe(p) { return p + ':' + this.label; } };
+    case 2: return { kind: 'route', id, path: '/' + word(2), status: 200, tags: [pick(areas), pick(marks)], flags, describe(p) { return p + ':' + this.path; } };
+    case 3: return { kind: 'metric', id, name: word(2), score: id * 7, active: (id & 1) === 1, flags, describe(p) { return p + ':' + this.name; } };
+    case 4: return new BaseRecord(id, word(2), flags);
+    default: return new TaggedRecord(id, word(2), flags, pick(areas));
+  }
+});
+
+// Small (3), medium (6 -> 4..7 indexed table), and larger (24) Maps and Sets.
+const smallMap = new Map([['north', 1], ['south', 2], ['east', 3]]);
+const smallSet = new Set(['alpha', 'beta', 'gamma']);
+const mediumMap = new Map([
+  ['slot_0', 10], ['slot_1', 20], ['slot_2', 30],
+  ['slot_3', 40], ['slot_4', 50], ['slot_5', 60],
+]);
+const mediumSet = new Set(['north', 'south', 'east', 'west', 'bulk', 'new']);
+const largeMap = new Map(catalogRecords.map(r => ['rec_' + r.id, r]));
+const largeSet = new Set(catalogRecords.map(r => 'rec_' + r.id));
+
+const scalarOps0 = [() => 1, () => 2, () => 3];
+const scalarOps1 = [x => x + 1, x => x * 2, x => (x ^ 5) & 0xff];
+const scalarOps2 = [(a, b) => a + b, (a, b) => (a | b) & 0x7f, (a, b) => a - b];
+const scalarOps3 = [(a, b, c) => a + b + c, (a, b, c) => ((a & b) | c) >>> 0, (a, b, c) => a * 2 + b - c];
+const polyAdd = (a, b) => a + b;
+const polyBitAnd = (a, b) => a & b;
+const checkHasOwn = Object.hasOwn;
+
+function combineSpread(...parts) {
+  let acc = 0;
+  for (const part of parts) acc = (acc + (part | 0)) & 0x7fffffff;
+  return acc;
+}
+
+function formatSpread(head, ...tail) {
+  return head + ':' + tail.join('/');
+}
+
+const invalidUtf8Sample = Uint8Array.from([0xff, 0xfe, 0x80]);
 
 // The same server through web-standard Request, Response, Headers and streams.
 const encoder = new TextEncoder();
@@ -241,6 +310,191 @@ const listing = ({ params, query }) => ({
   chunks: rowsAsText(whole(params.from, 1, 1, 96), whole(query.get('count'), 10, 1, 40)),
 });
 
+async function catalog({ params, query }) {
+  const start = whole(query.get('start'), 0, 0, 18);
+  const take = whole(query.get('take'), 6, 1, 12);
+  const slice = catalogRecords.slice(start, start + take);
+  const seed = whole(query.get('seed'), 3, 0, 31);
+
+  return renderScope.run({ pass: 1, group: params.group }, async () => {
+    const snap = AsyncLocalStorage.snapshot();
+    await Promise.resolve();
+    const ctxBefore = snap(() => currentContextTag());
+    const exited = renderScope.exit(() => renderScope.getStore() === undefined);
+    const ctxAfter = currentContextTag();
+
+    // Polymorphic shapes, absent-chain misses, prototype getters, in / hasOwn,
+    // enumerated + dynamic atomized string keys, method dispatch, scalar calls,
+    // spread calls, and bitmask/mixed '+' operators.
+    const dict = { keep_0: 1, keep_1: 2, drop_me: 3 };
+    delete dict.drop_me;
+    const nullMap = Object.create(null);
+    nullMap.alpha = 11;
+    nullMap.beta = 22;
+
+    let score = 0;
+    let keyChars = 0;
+    let presentHits = 0;
+    const described = [];
+    const argsNum = [seed, take, start + 1];
+
+    for (const rec of slice) {
+      // Polymorphic present & absent optional properties (fs_read_compact_miss).
+      const primary = rec.title ?? rec.label ?? rec.name ?? rec.path ?? '';
+      const absent = rec.deprecated ?? rec.redirect ?? rec.fallback ?? rec.alias ?? '';
+      const summary = rec.summary ?? '';
+      if ('note' in rec) presentHits++;
+      if ('deprecated' in rec) presentHits++;
+      if ('summary' in rec) presentHits++;
+      if (Object.hasOwn(rec, 'id')) presentHits++;
+      if (Object.hasOwn(rec, 'missingOpt')) presentHits++;
+      if (Object.prototype.hasOwnProperty.call(rec, 'flags')) presentHits++;
+      if (checkHasOwn(rec, 'id')) presentHits++;
+      if (rec.hasOwnProperty('kind')) presentHits++;
+
+      // Dynamic & enumerated string keys (fs_enumerated_name, $String.$length_box).
+      const copied = {};
+      for (const k in rec) {
+        keyChars += k.length;
+        const v = rec[k];
+        if (typeof v === 'string' || typeof v === 'number') copied[k] = v;
+      }
+      copied['dyn_' + (rec.id & 3)] = rec.id;
+      const ownKeys = Object.keys(copied);
+      for (const k of ownKeys) {
+        keyChars += k.length;
+        if (checkHasOwn(copied, k)) score += 1;
+      }
+      const dynHit = 'keep_' + (rec.id & 1);
+      const dynMiss = 'miss_' + rec.id;
+      score += (dict[dynHit] ?? 0) + (dict[dynMiss] ?? 0) + (nullMap[primary] ?? 0);
+
+      // Polymorphic method dispatch & 0/1/2/3-arg scalar callbacks + spread calls.
+      described.push(rec.describe(params.group));
+      const idx = rec.id % 3;
+      const a0 = scalarOps0[idx]();
+      const a1 = scalarOps1[idx](rec.flags);
+      const a2 = scalarOps2[idx](a1, seed);
+      const a3 = scalarOps3[idx](a0, a2, rec.id);
+      const spreadSum = combineSpread(...argsNum, a3);
+      const maskCheck = (polyBitAnd(rec.flags, 0x0f) | (seed & 0x07)) ^ (polyBitAnd(rec.active, 1) << 1);
+      const tagLen = polyAdd(polyAdd(primary, ':'), polyAdd(rec.id, score & 7)).length;
+      score += (spreadSum + maskCheck + tagLen + absent.length + summary.length) & 0xffff;
+    }
+
+    // Collections across small (3), medium (6 -> 4..7 indexed), and large (24) tables.
+    let colHits = 0;
+    const scratchMap = new Map([['k_0', 1], ['k_1', 2], ['k_2', 3], ['k_3', 4], ['k_4', 5]]);
+    const scratchSet = new Set(['s_0', 's_1', 's_2', 's_3', 's_4']);
+    for (let i = 0; i < 6; i++) {
+      const slotKey = 'slot_' + i;
+      const missKey = 'absent_' + i;
+      const recKey = 'rec_' + (1 + ((start + i) % 24));
+      if (smallMap.has(areas[i % 4])) colHits += smallMap.get(areas[i % 4]) ?? 0;
+      if (smallSet.has(i % 2 === 0 ? 'alpha' : 'missing')) colHits++;
+      if (mediumMap.has(slotKey)) colHits += mediumMap.get(slotKey);
+      if (mediumMap.has(missKey)) colHits++;
+      if (mediumSet.has(areas[i % 4])) colHits++;
+      if (mediumSet.has(missKey)) colHits++;
+      if (largeMap.has(recKey)) colHits += largeMap.get(recKey).id;
+      if (largeMap.has(missKey)) colHits++;
+      if (largeSet.has(recKey)) colHits++;
+      const sk = 'k_' + (i % 5);
+      scratchMap.set(sk, (scratchMap.get(sk) ?? 0) + 1);
+      if (scratchSet.has('s_' + (i % 5))) colHits++;
+    }
+    scratchMap.delete('k_4');
+    scratchSet.delete('s_4');
+
+    // Plain-target Proxy: both trapped (get/set/has/ownKeys) and trapless passthrough.
+    const reactiveTarget = { count: seed, label: params.group, active: true, depth: take };
+    let trapReads = 0;
+    let trapWrites = 0;
+    const reactive = new Proxy(reactiveTarget, {
+      get(target, key, receiver) { trapReads++; return Reflect.get(target, key, receiver); },
+      set(target, key, value, receiver) { trapWrites++; return Reflect.set(target, key, value, receiver); },
+      has(target, key) { return Reflect.has(target, key); },
+      ownKeys(target) { return Reflect.ownKeys(target); },
+    });
+    const passthrough = new Proxy({ count: seed + 1, label: params.group, depth: take }, {});
+    const dynField = 'coun' + 't';
+    reactive.count = reactive.count + 2;
+    reactive[dynField] = reactive[dynField] + 1;
+    passthrough.count = passthrough.count + 1;
+    const proxyChecks = [
+      'count' in reactive,
+      'missing' in reactive,
+      dynField in reactive,
+      'count' in passthrough,
+      'missing' in passthrough,
+      Reflect.has(reactive, 'label'),
+      Reflect.has(passthrough, 'depth'),
+    ];
+    const proxyKeys = Object.keys(reactive).length + Object.keys(passthrough).length;
+    const proxyCopy = { ...reactive, ...passthrough };
+
+    // Mixed '+' coercion, spread formatting, and Buffer checks (byteLength, indexOf, isUtf8, isAscii).
+    const mixedLine = formatSpread(params.group, ...described.slice(0, 3)) + ':' + score + '+' + colHits;
+    const buf = Buffer.from(mixedLine);
+    const asciiBuf = Buffer.from('plain-ascii-' + seed);
+    const sepAt = buf.indexOf(':');
+    const missAt = buf.indexOf('@@@');
+
+    return {
+      json: {
+        group: params.group,
+        ctxBefore,
+        exited,
+        ctxAfter,
+        score,
+        keyChars,
+        presentHits,
+        colHits,
+        proxy: {
+          count: proxyCopy.count,
+          trapReads,
+          trapWrites,
+          keys: proxyKeys,
+          checks: proxyChecks,
+        },
+        buffer: {
+          bytes: Buffer.byteLength(mixedLine),
+          sepAt,
+          missAt,
+          utf8Ok: isUtf8(buf),
+          utf8Bad: isUtf8(invalidUtf8Sample),
+          asciiOk: isAscii(asciiBuf),
+          asciiNo: isAscii(Buffer.from('café')),
+        },
+      },
+    };
+  });
+}
+
+async function streamPage({ params, query }) {
+  const count = whole(params.count, 16, 1, 80);
+  const wide = query.has('wide');
+  const tag = currentContextTag();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(`<!doctype html><html><body data-ctx="${escapeText(tag)}">`));
+      for (let i = 0; i < count; i++) {
+        const item = byId.get((i % items.length) + 1);
+        const pad = wide ? ' '.repeat(480) : '';
+        controller.enqueue(
+          encoder.encode(`<section data-id="${item.id}"><h2>${escapeText(item.label)}</h2><p>${item.price}${pad}</p></section>`),
+        );
+      }
+      controller.enqueue(encoder.encode('</body></html>'));
+      controller.close();
+    },
+  });
+  return {
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    stream: body,
+  };
+}
+
 const routes = [
   ['GET', '/shelves/:area', shelf],
   ['GET', '/compare/:ids', compare],
@@ -250,6 +504,8 @@ const routes = [
   ['POST', '/words', words],
   ['GET', '/listing/:from', listing],
   ['POST', '/relay/:channel', answer],
+  ['GET', '/catalog/:group', catalog],
+  ['GET', '/stream/:count', streamPage],
   ['GET', '/plan', () => ({ json: plan })],
 ];
 
@@ -364,6 +620,13 @@ async function send(ctx, reply) {
   const { res } = ctx;
   res.statusCode = reply.status ?? 200;
   for (const [name, value] of Object.entries(reply.headers ?? {})) res.setHeader(name, value);
+  if (reply.stream) {
+    await reply.stream.pipeTo(new WritableStream({
+      write(chunk) { res.write(chunk); },
+      close() { res.end(); },
+    }));
+    return;
+  }
   if (reply.chunks) {
     for await (const chunk of reply.chunks) res.write(chunk);
     return res.end();
@@ -385,15 +648,17 @@ async function send(ctx, reply) {
 const pipeline = compose([annotate, faults, negotiate, decode, route]);
 
 function dispatch(req, res) {
-  return scope.run({ trace: req.headers['x-trace'] ?? 'none' }, async () => {
-    const ctx = new Context(req, res);
-    try {
-      await send(ctx, await pipeline(ctx));
-    } catch {
-      if (!res.headersSent) res.statusCode = 500;
-      res.end();
-    }
-  });
+  return scope.run({ trace: req.headers['x-trace'] ?? 'none' }, () =>
+    tenantScope.run({ tenant: req.headers['accept-language'] ?? 'en' }, async () => {
+      const ctx = new Context(req, res);
+      try {
+        await send(ctx, await pipeline(ctx));
+      } catch {
+        if (!res.headersSent) res.statusCode = 500;
+        res.end();
+      }
+    }),
+  );
 }
 
 // The requests to replay, with the status each must get. Every kind has the
@@ -443,6 +708,10 @@ for (let i = 0; i < 16; i++) {
 
   add('POST', `/relay/${encodeURIComponent(say(2))}${i % 2 ? '?mode=direct' : ''}`, 202, 'application/json',
     JSON.stringify({ message: say(1 + draw(30)), repeat: 1 + draw(6), tags: many(i % 4, () => say(1)) }));
+
+  add('GET', `/catalog/${one(areas)}?start=${draw(12)}&take=${4 + draw(8)}&seed=${draw(30)}`);
+
+  add('GET', i % 4 === 0 ? `/stream/${64 + draw(16)}?wide=1` : `/stream/${12 + draw(16)}`);
 
   [() => add('GET', '/absent/' + i, 404), () => add('GET', '/shelves/north?count=zz', 422),
     () => add('GET', '/tally', 405), () => add('POST', '/tally', 400, 'application/json', '{"samples": [')][i % 4]();
