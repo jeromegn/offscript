@@ -713,6 +713,12 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     {
         crate::collections::install_atom_find(module);
     }
+    if !module.is_frozen("fs_collection_hash")
+        && module.get_function("fs_collection_hash").is_some()
+        && module.get_function("fs_string_hash_units").is_some()
+    {
+        crate::collections::install_atom_hash(module);
+    }
     if !module.is_frozen("fs_string_hash") {
         let function = module.get_function_mut("fs_string_hash").unwrap();
         function.add_local_exact("$fs_hash", T::I32);
@@ -727,11 +733,57 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             "#,
         )));
     }
+    // O(1) atom fast-path on `get_data_offset_str` and `fs_string_key_offset`:
+    // an already-atomized `$String` returns `i31.get_u >> 6` directly without
+    // calling `$fs_find_static_string`; unatomized strings tail-call it.
+    if !module.is_frozen("get_data_offset_str")
+        && let Some(function) = module.get_function_mut("get_data_offset_str")
+    {
+        function.body.borrow_mut().insert(
+            0,
+            W::Identifier(crate::allocator::flat_body(
+                r#"
+                block $no_hint (result anyref)
+                    local.get $str struct.get $String $length_box
+                    br_on_cast_fail $no_hint anyref (ref i31)
+                    i31.get_u i32.const 6 i32.shr_u return
+                end drop
+                global.get $fs_string_index_size
+                if
+                    local.get $str return_call $fs_find_static_string
+                end
+                "#,
+            )),
+        );
+    }
+    if !module.is_frozen("fs_string_key_offset")
+        && let Some(function) = module.get_function_mut("fs_string_key_offset")
+    {
+        function.add_local_exact("$fs_str", T::r#ref("$String"));
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            block $not_static (result anyref)
+                local.get $key br_on_cast_fail $not_static anyref (ref $StaticString)
+                return_call $get_data_offset_static_str
+            end
+            ref.cast (ref $String) local.tee $fs_str
+            struct.get $String $length_box
+            block $atom (param anyref) (result (ref i31))
+                br_on_cast $atom anyref (ref i31) drop
+                global.get $fs_string_index_size
+                if local.get $fs_str return_call $fs_find_static_string end
+                local.get $fs_str return_call $get_data_offset_str
+            end
+            i31.get_u i32.const 6 i32.shr_u
+            "#,
+        )));
+    }
     // Cache resolved canonical name offsets directly in `$String.$length_box`
     // as `(offset << 6) | 63` (compatible with every i31 hint consumer, which
-    // validates `slot < size && shape.keys[slot] == offset`) when `length_box`
-    // is still null. Also check the negative miss table inline before entering
-    // `fs_find_static_string_slow`.
+    // validates `slot < size && shape.keys[slot] == offset`), including strings
+    // that previously cached a boxed `$Number` length. Also check the negative
+    // miss table inline before entering `fs_find_static_string_slow`.
     if !module.is_frozen("fs_find_static_string") {
         let function = module.get_function_mut("fs_find_static_string").unwrap();
         function.add_local_exact("$fs_hash", T::I32);
@@ -767,11 +819,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                     global.get $fs_name_lookup_offsets local.get $fs_slot array.get $I32Array local.tee $fs_offset
                     i32.const 1 i32.sub i32.const 33554431 i32.lt_u
                     if
-                        local.get $str struct.get $String $length_box ref.is_null
-                        if
-                            local.get $str local.get $fs_offset i32.const 6 i32.shl i32.const 63 i32.or
-                            ref.i31 struct.set $String $length_box
-                        end
+                        local.get $str local.get $fs_offset i32.const 6 i32.shl i32.const 63 i32.or
+                        ref.i31 struct.set $String $length_box
                     end
                     local.get $fs_offset return
                 end
@@ -798,13 +847,297 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             local.get $str local.get $fs_hash local.get $fs_recent call $fs_find_static_string_slow local.tee $fs_offset
             i32.const 1 i32.sub i32.const 33554431 i32.lt_u
             if
-                local.get $str struct.get $String $length_box ref.is_null
-                if
-                    local.get $str local.get $fs_offset i32.const 6 i32.shl i32.const 63 i32.or
-                    ref.i31 struct.set $String $length_box
-                end
+                local.get $str local.get $fs_offset i32.const 6 i32.shl i32.const 63 i32.or
+                ref.i31 struct.set $String $length_box
             end
             local.get $fs_offset
+            "#,
+        )));
+    }
+    // Upgrade `fs_get_property_or_array_value_general` and `set_property_or_array_value`
+    // (installed earlier by `lookups::install_site_paths`) to consume and lazily
+    // upgrade `$String.$length_box` `(canonical_offset << 6) | slot_hint` atoms.
+    if !module.is_frozen("fs_get_property_or_array_value_general")
+        && module.get_function("fs_get_property_or_array_value_slow").is_some()
+        && let Some(function) = module.get_function_mut("fs_get_property_or_array_value_general")
+    {
+        for (local, ty) in [
+            ("$object", T::r#ref("$Object")),
+            ("$shape", T::r#ref("$PropertyShape")),
+            ("$prop", T::ref_null("$Property")),
+            ("$proto", T::Anyref),
+            ("$proto_obj", T::r#ref("$Object")),
+            ("$proof", T::r#ref("$I32Array")),
+            ("$keys", T::r#ref("$I32Array")),
+            ("$str", T::ref_null("$String")),
+            ("$key_offset", T::I32),
+            ("$hint", T::I32),
+            ("$slot", T::I32),
+            ("$size", T::I32),
+            ("$i", T::I32),
+        ] {
+            function.add_local_exact(local, ty);
+        }
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            block $slow
+              block $obj (result (ref $Object))
+                local.get $target br_on_cast $obj anyref (ref $Object)
+                drop br $slow
+              end
+              local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
+              block $have_key
+                block $not_string
+                  block $str_key (result (ref $String))
+                    local.get $prop_name br_on_cast $str_key anyref (ref $String)
+                    drop br $not_string
+                  end
+                  local.set $str
+                  block $no_atom (result anyref)
+                    local.get $str struct.get $String $length_box
+                    br_on_cast_fail $no_atom anyref (ref i31)
+                    i31.get_u local.tee $hint
+                    i32.const 6 i32.shr_u local.set $key_offset
+                    local.get $hint i32.const 63 i32.and local.set $slot
+                    block $hint_miss
+                      local.get $object struct.get $PropertyMap $shape br_on_null $hint_miss local.set $shape
+                      local.get $slot local.get $object struct.get $PropertyMap $size i32.ge_u br_if $hint_miss
+                      local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                      local.get $key_offset i32.ne br_if $hint_miss
+                      local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                      if
+                        local.get $object struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return
+                      end
+                      local.get $object local.get $slot local.get $target return_call $fs_compact_value
+                    end
+                    br $have_key
+                  end
+                  drop
+                  local.get $object struct.get $PropertyMap $shape ref.is_null
+                  local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz i32.and
+                  if
+                    local.get $object local.get $str ref.as_non_null
+                    call $fs_own_string_entry local.tee $prop
+                    ref.is_null i32.eqz
+                    if
+                      local.get $prop local.get $target return_call $get_value_of_property
+                    end
+                  end
+                  i32.const 63 local.set $slot
+                  local.get $str ref.as_non_null call $get_data_offset_str local.set $key_offset
+                  br $have_key
+                end
+                block $static_key (result (ref $StaticString))
+                  local.get $prop_name br_on_cast $static_key anyref (ref $StaticString)
+                  drop br $slow
+                end
+                call $get_data_offset_static_str local.set $key_offset
+              end
+              local.get $key_offset i32.const 0 i32.gt_s
+              if
+                block $dict
+                  local.get $object struct.get $PropertyMap $shape br_on_null $dict local.set $shape
+                  local.get $shape struct.get $PropertyShape $filter
+                  i64.const 1 local.get $key_offset i32.const -1028477387 i32.mul i32.const 26 i32.shr_u
+                  i64.extend_i32_u i64.shl i64.and i64.const 0 i64.ne
+                  if
+                    block $found_slot (result i32)
+                      local.get $object struct.get $PropertyMap $size local.set $size
+                      local.get $shape struct.get $PropertyShape $keys local.set $keys
+                      local.get $size i32.const 4 i32.le_u
+                      if
+                        local.get $size i32.const 0 i32.gt_u if local.get $keys i32.const 0 array.get $I32Array local.get $key_offset i32.eq if i32.const 0 br $found_slot end end
+                        local.get $size i32.const 1 i32.gt_u if local.get $keys i32.const 1 array.get $I32Array local.get $key_offset i32.eq if i32.const 1 br $found_slot end end
+                        local.get $size i32.const 2 i32.gt_u if local.get $keys i32.const 2 array.get $I32Array local.get $key_offset i32.eq if i32.const 2 br $found_slot end end
+                        local.get $size i32.const 3 i32.gt_u if local.get $keys i32.const 3 array.get $I32Array local.get $key_offset i32.eq if i32.const 3 br $found_slot end end
+                        i32.const -1 br $found_slot
+                      end
+                      global.get $fs_lookup_cache_enabled
+                      if
+                        global.get $fs_property_slots_offset
+                        local.get $key_offset local.get $key_offset i32.const 12 i32.shr_s i32.xor
+                        local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+                        i32.const 4095 i32.and i32.const 2 i32.shl i32.add
+                        i32.load local.tee $i
+                        local.get $size i32.lt_u
+                        if
+                          local.get $keys local.get $i array.get $I32Array local.get $key_offset i32.eq
+                          if local.get $i br $found_slot end
+                        end
+                      end
+                      local.get $shape local.get $size local.get $key_offset call $fs_compact_slot_search
+                    end
+                    local.tee $i i32.const 0 i32.ge_s
+                    if
+                      local.get $slot i32.const 63 i32.eq
+                      local.get $i i32.const 63 i32.lt_u i32.and
+                      local.get $str ref.is_null i32.eqz i32.and
+                      local.get $key_offset i32.const 1 i32.sub i32.const 33554431 i32.lt_u i32.and
+                      if
+                        local.get $str ref.as_non_null
+                        local.get $key_offset i32.const 6 i32.shl local.get $i i32.or ref.i31
+                        struct.set $String $length_box
+                      end
+                      local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                      if
+                        local.get $object struct.get $PropertyMap $values local.get $i array.get $PropertyValuesArray return
+                      end
+                      local.get $object local.get $i local.get $target return_call $fs_compact_value
+                    end
+                  end
+                  local.get $object struct.get $Object $own_prototype local.set $proto
+                  block $proto_miss
+                    block $proto_ok
+                      block $proto_plain (result (ref $Object))
+                        local.get $proto br_on_null $proto_ok
+                        br_on_cast $proto_plain (ref any) (ref $Object) drop br $proto_miss
+                      end
+                      local.set $proto_obj
+                      global.get $fs_terminal_misses br_on_null $proto_miss local.tee $proof
+                      local.get $key_offset local.get $key_offset i32.const 7 i32.shr_u i32.xor
+                      i32.const 255 i32.and i32.const 3 i32.mul local.tee $i
+                      array.get $I32Array local.get $key_offset i32.ne br_if $proto_miss
+                      local.get $proof local.get $i i32.const 1 i32.add array.get $I32Array
+                      local.get $proto_obj struct.get $Object $identity i32.const 536870911 i32.and i32.ne br_if $proto_miss
+                      local.get $proof local.get $i i32.const 2 i32.add array.get $I32Array
+                      global.get $fs_watch_epoch i32.ne br_if $proto_miss
+                    end
+                    ref.null any return
+                  end
+                  local.get $proto local.get $key_offset call $fs_chain_lacks
+                  if ref.null any return end
+                  local.get $target local.get $key_offset local.get $proto i32.const 0
+                  return_call $fs_get_property_value_walk
+                end
+                local.get $hint
+                local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz i32.and
+                if
+                  local.get $object local.get $str ref.as_non_null
+                  call $fs_own_string_entry local.tee $prop
+                  ref.is_null i32.eqz
+                  if
+                    local.get $prop local.get $target return_call $get_value_of_property
+                  end
+                end
+                local.get $object local.get $key_offset call $propertymap_get local.tee $prop
+                ref.is_null i32.eqz
+                if
+                  local.get $prop local.get $target return_call $get_value_of_property
+                end
+                local.get $object struct.get $Object $own_prototype local.tee $proto
+                local.get $key_offset call $fs_chain_lacks
+                if ref.null any return end
+                local.get $target local.get $key_offset local.get $proto i32.const 0
+                return_call $fs_get_property_value_walk
+              end
+              local.get $object struct.get $PropertyMap $shape ref.is_null i32.eqz
+              if
+                local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
+                if ref.null any return end
+              end
+            end
+            local.get $target local.get $prop_name
+            return_call $fs_get_property_or_array_value_slow
+            "#,
+        )));
+    }
+    if !module.is_frozen("set_property_or_array_value")
+        && module.get_function("set_property_or_array_value_general").is_some()
+        && let Some(function) = module.get_function_mut("set_property_or_array_value")
+    {
+        for (local, ty) in [
+            ("$object", T::r#ref("$Object")),
+            ("$shape", T::r#ref("$PropertyShape")),
+            ("$str", T::ref_null("$String")),
+            ("$key_offset", T::I32),
+            ("$hint", T::I32),
+            ("$slot", T::I32),
+            ("$symbol_key", T::r#ref("$Symbol")),
+        ] {
+            function.add_local_exact(local, ty);
+        }
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            block $general
+              block $other
+                block $obj (result (ref $Object))
+                  local.get $target br_on_cast $obj anyref (ref $Object) drop br $general
+                end
+                local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $other
+                local.get $object struct.get $PropertyMap $shape br_on_null $other local.set $shape
+                local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $other
+                local.get $value ref.test (ref $AccessorMethod) br_if $other
+                block $have_key
+                  block $not_string
+                    block $str_key (result (ref $String))
+                      local.get $prop_name br_on_cast $str_key anyref (ref $String) drop br $not_string
+                    end
+                    local.set $str
+                    block $no_atom (result anyref)
+                      local.get $str struct.get $String $length_box
+                      br_on_cast_fail $no_atom anyref (ref i31)
+                      i31.get_u local.tee $hint
+                      i32.const 6 i32.shr_u local.set $key_offset
+                      local.get $hint i32.const 63 i32.and local.tee $slot
+                      local.get $object struct.get $PropertyMap $size i32.lt_u
+                      if
+                        local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                        local.get $key_offset i32.eq
+                        if
+                          local.get $object struct.get $PropertyMap $values local.get $slot local.get $value
+                          array.set $PropertyValuesArray return
+                        end
+                      end
+                      br $have_key
+                    end
+                    drop
+                    i32.const 63 local.set $slot
+                    local.get $str ref.as_non_null call $get_data_offset_str
+                    local.tee $key_offset i32.const 0 i32.le_s br_if $other
+                    br $have_key
+                  end
+                  block $static_key (result (ref $StaticString))
+                    local.get $prop_name br_on_cast $static_key anyref (ref $StaticString) drop br $other
+                  end
+                  call $get_data_offset_static_str local.tee $key_offset i32.const 0 i32.le_s br_if $other
+                end
+                local.get $shape struct.get $PropertyShape $filter
+                i64.const 1 local.get $key_offset i32.const -1028477387 i32.mul i32.const 26 i32.shr_u
+                i64.extend_i32_u i64.shl i64.and i64.eqz
+                if
+                  local.get $object local.get $shape local.get $key_offset local.get $value
+                  call $fs_append_enumerated if return end
+                  br $other
+                end
+                global.get $fs_lookup_cache_enabled
+                if
+                  global.get $fs_property_slots_offset
+                  local.get $key_offset local.get $key_offset i32.const 12 i32.shr_s i32.xor
+                  local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+                  i32.const 4095 i32.and i32.const 2 i32.shl i32.add
+                  i32.load local.tee $slot
+                  local.get $object struct.get $PropertyMap $size i32.lt_u
+                  if
+                    local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                    local.get $key_offset i32.eq
+                    if
+                      local.get $object struct.get $PropertyMap $values local.get $slot local.get $value
+                      array.set $PropertyValuesArray return
+                    end
+                  end
+                end
+              end
+              block $symbol (result (ref $Symbol))
+                local.get $prop_name br_on_cast $symbol anyref (ref $Symbol) drop br $general
+              end
+              local.set $symbol_key
+              local.get $target local.get $symbol_key local.get $value
+              return_call $set_property_value_sym
+            end
+            local.get $target local.get $prop_name local.get $value
+            return_call $set_property_or_array_value_general
             "#,
         )));
     }

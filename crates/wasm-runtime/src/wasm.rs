@@ -10656,7 +10656,14 @@ pub fn generate_module() -> WatModule {
             let depth: i32 = 0;
             while depth < 4 {
                 let slot: i32 = fs_plain_own_slot(level, name);
-                if slot >= 0 { return fs_compact_value(level as Object, slot, handler); }
+                if slot >= 0 {
+                    let held: Object = level as Object;
+                    if ref_test!((held.shape as PropertyShape).attributes, null) {
+                        let values: PropertyValuesArray = held.values;
+                        return values[slot];
+                    }
+                    return fs_compact_value(held, slot, handler);
+                }
                 if slot != -1 { break; }
                 level = (level as Object).own_prototype;
                 if is_null_or_undefined(level) { return null; }
@@ -10732,18 +10739,26 @@ pub fn generate_module() -> WatModule {
         // property on a plain target has no invariant to check. For those
         // cases the shape or dictionary entry saves building a descriptor.
         fn fs_proxy_unconstrained(target: anyref, key: anyref, name: i32) -> i32 {
-            if !ref_test!(key, String) || !ref_test!(target, Object) { return 0; }
+            if !(ref_test!(key, String) || ref_test!(key, StaticString)) || !ref_test!(target, Object) { return 0; }
             let plain: Object = target as Object;
             if !ref_test!(plain.value, null) { return 0; }
-            // The trap may already have resolved the name on this String.
-            if name <= 0 { name = get_data_offset_str(key as String); }
             let map: PropertyMap = plain;
             if !ref_test!(map.shape, null) {
+                let shape: PropertyShape = map.shape as PropertyShape;
+                // Null attributes means every slot has default configurable
+                // data flags (7), and any absent slot is also unconstrained.
+                if ref_test!(shape.attributes, null) { return 1; }
+                if name <= 0 { name = fs_string_key_offset(key); }
                 let slot: i32 = fs_compact_slot(map, name);
                 if slot < 0 { return 1; }
-                return (fs_shape_flags(map.shape as PropertyShape, slot) & PROPERTY_CONFIGURABLE) != 0;
+                return (fs_shape_flags(shape, slot) & PROPERTY_CONFIGURABLE) != 0;
             }
-            if name == 0 { current_string_lookup = key as String; }
+            // The trap may already have resolved the name on this String.
+            if name <= 0 { name = fs_string_key_offset(key); }
+            if name == 0 {
+                if ref_test!(key, String) { current_string_lookup = key as String; }
+                else { current_string_lookup = convert_static_string_to_string(key as StaticString); }
+            }
             let held: Nullable<Property> = get_own_property(target, name);
             if ref_test!(held, null) { return 1; }
             return ((held as Property).flags & PROPERTY_CONFIGURABLE) != 0;
@@ -30029,15 +30044,34 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(value, StaticString) {
                     let literal: StaticString = value as StaticString;
                     n = literal.length;
-                    if n > 0 { fs_string_narrow_from_memory(bytes, at, literal.offset, n); }
+                    if n == 1 {
+                        bytes[at] = memory::<u16>[literal.offset];
+                    } else if n == 2 {
+                        let units: i32 = memory[literal.offset];
+                        bytes[at] = units;
+                        bytes[at + 1] = units >> 16;
+                    } else if n > 0 {
+                        fs_string_narrow_from_memory(bytes, at, literal.offset, n);
+                    }
                 } else {
                     let text: String = value as String;
                     n = text.length;
-                    let data: anyref = text.data;
-                    if ref_test!(data, StringBytes) {
-                        array_copy(StringBytes, StringBytes, bytes, at, data as StringBytes, text.info & FS_STRING_START, n);
-                    } else {
-                        fs_string_write(bytes, at, text, 0, n);
+                    if n > 0 {
+                        let data: anyref = text.data;
+                        if ref_test!(data, StringBytes) {
+                            let src: StringBytes = data as StringBytes;
+                            let from: i32 = text.info & FS_STRING_START;
+                            if n == 1 {
+                                bytes[at] = src[from];
+                            } else if n == 2 {
+                                bytes[at] = src[from];
+                                bytes[at + 1] = src[from + 1];
+                            } else {
+                                array_copy(StringBytes, StringBytes, bytes, at, src, from, n);
+                            }
+                        } else {
+                            fs_string_write(bytes, at, text, 0, n);
+                        }
                     }
                 }
                 at += n;
@@ -35324,8 +35358,38 @@ pub fn generate_module() -> WatModule {
                         if capacity > total { info = FS_STRING_OWNER; }
                         if kind == 0 { info = info | FS_STRING_ASCII; }
                         let output: StringBytes = [0; capacity];
-                        fs_put_narrow_leaf(output, 0, left_bytes, left_off, left_length);
-                        fs_put_narrow_leaf(output, left_length, right_bytes, right_off, right_length);
+                        if ref_test!(left_bytes, null) {
+                            if left_length == 1 { output[0] = memory::<u16>[left_off]; }
+                            else if left_length == 2 {
+                                let lu: i32 = memory[left_off];
+                                output[0] = lu;
+                                output[1] = lu >> 16;
+                            } else {
+                                fs_string_narrow_from_memory(output, 0, left_off, left_length);
+                            }
+                        } else if left_length <= 2 {
+                            let lb: StringBytes = left_bytes as StringBytes;
+                            output[0] = lb[left_off];
+                            if left_length == 2 { output[1] = lb[left_off + 1]; }
+                        } else {
+                            array_copy(StringBytes, StringBytes, output, 0, left_bytes as StringBytes, left_off, left_length);
+                        }
+                        if ref_test!(right_bytes, null) {
+                            if right_length == 1 { output[left_length] = memory::<u16>[right_off]; }
+                            else if right_length == 2 {
+                                let ru: i32 = memory[right_off];
+                                output[left_length] = ru;
+                                output[left_length + 1] = ru >> 16;
+                            } else {
+                                fs_string_narrow_from_memory(output, left_length, right_off, right_length);
+                            }
+                        } else if right_length <= 2 {
+                            let rb: StringBytes = right_bytes as StringBytes;
+                            output[left_length] = rb[right_off];
+                            if right_length == 2 { output[left_length + 1] = rb[right_off + 1]; }
+                        } else {
+                            array_copy(StringBytes, StringBytes, output, left_length, right_bytes as StringBytes, right_off, right_length);
+                        }
                         return String { data: output, info: info, length: total };
                     }
                 } else if total < 40 || unit_append {
@@ -35782,8 +35846,13 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                 }
-            } else if ref_test!(a, StaticString) && ref_test!(b, StaticString) {
-                return fs_string_concat_literal_prefix(a as StaticString, b as StaticString, 0);
+                if ref_test!(b, String) { return fs_string_concat_known(a, 1, b, 1); }
+                if ref_test!(b, StaticString) { return fs_string_concat_known(a, 1, b, 0); }
+            } else if ref_test!(a, StaticString) {
+                if ref_test!(b, StaticString) {
+                    return fs_string_concat_literal_prefix(a as StaticString, b as StaticString, 0);
+                }
+                if ref_test!(b, String) { return fs_string_concat_known(a, 0, b, 1); }
             }
             return fs_string_concat2_slow(a, b);
         }
@@ -43708,6 +43777,15 @@ pub fn generate_module() -> WatModule {
                     let values: PropertyValuesArray = map.values;
                     return fs_compact_value(map, slot, target);
                 }
+                // Absent on receiver: if this site already has a valid watched
+                // absence proof for this prototype (we only arrived here via a
+                // shape filter false positive), return undefined directly.
+                if memory::<i32>[site + 8] > 0 {
+                    let site_mode: i32 = memory::<i32>[site + 20];
+                    if site_mode >= 512 && site_mode < 1024 && fs_watched_chain_holds(object, site) {
+                        return null;
+                    }
+                }
                 // Inherited: another site may have recorded
                 // the chain for this shape and prototype.
                 let direct: anyref = fs_read_chain_direct(object, shape_word, name, site);
@@ -48114,15 +48192,25 @@ pub fn generate_module() -> WatModule {
         fn fs_compact_slot(map: PropertyMap, key: i32) -> i32 {
             if key <= 0 || ref_test!(map.shape, null) { return -1; }
             let shape: PropertyShape = map.shape as PropertyShape;
+            // Check the 64-bit absence filter first: avoids touching the shared
+            // 16 KiB slot cache and shape.keys on absent-property probes.
+            if (shape.filter & fs_property_key_bit(key)) == (0 as i64) { return -1; }
+            let size: i32 = map.size;
+            let keys: I32Array = shape.keys;
+            // Small compact shapes (<= 4 keys) scan directly without linear
+            // memory cache loads or polluting the shared slot table.
+            if size <= FS_SHAPE_INDEX_MIN {
+                if size > 0 && keys[0] == key { return 0; }
+                if size > 1 && keys[1] == key { return 1; }
+                if size > 2 && keys[2] == key { return 2; }
+                if size > 3 && keys[3] == key { return 3; }
+                return -1;
+            }
             if fs_lookup_cache_enabled {
                 let slot: i32 = memory::<i32>[fs_compact_slot_address(shape.id, key)];
-                if slot < map.size {
-                    let keys: I32Array = shape.keys;
-                    if keys[slot] == key { return slot; }
-                }
+                if slot < size && keys[slot] == key { return slot; }
             }
-            if (shape.filter & fs_property_key_bit(key)) == (0 as i64) { return -1; }
-            return fs_compact_slot_search(shape, map.size, key);
+            return fs_compact_slot_search(shape, size, key);
         }
 
         // Called after a failed hint and a positive filter test. Child
@@ -54230,10 +54318,13 @@ pub fn generate_module() -> WatModule {
 
         fn fs_string_hash_units(text: String) -> i32 {
             let length: i32 = text.length;
-            let data: anyref = fs_string_flat(text);
-            let from: i32 = text.info & FS_STRING_START;
+            let mut data: anyref = text.data;
             let mut hash: i32 = -2128831035;
             let i: i32 = 0;
+            if !ref_test!(data, StringBytes) {
+                if ref_test!(data, StringRope) { data = fs_string_flatten(text); }
+            }
+            let from: i32 = text.info & FS_STRING_START;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
                 while i <= length - 4 {
