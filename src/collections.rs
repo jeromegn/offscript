@@ -42,6 +42,12 @@ pub(crate) fn install_atom_find(m: &mut WatModule) {
     install_find(m, true);
 }
 
+/// Upgrade `fs_collection_hash` once `string_lengths` has added `$String.$hash`
+/// so cached dynamic-string hashes avoid calling `$fs_string_hash`.
+pub(crate) fn install_atom_hash(m: &mut WatModule) {
+    install_hash(m, true);
+}
+
 fn install_find(m: &mut WatModule, with_atoms: bool) {
     // The entry position whose key is SameValueZero to $key, or -1. The key
     // is classified once: numbers compare by value (any NaN equals any NaN,
@@ -276,51 +282,40 @@ fn install_find(m: &mut WatModule, with_atoms: bool) {
     );
 }
 
-pub fn install(translator: &mut WasmTranslator) -> Result<()> {
-    let m = &mut translator.module;
-    m.add_type(
-        "$CollectionBacking",
-        T::Struct(vec![StructField {
-            name: Some("$data".into()),
-            ty: T::Anyref,
-            mutable: false,
-        }]),
-    );
-    m.globals.insert(
-        "$fs_collection_identity".into(),
-        Global {
-            name: "$fs_collection_identity".into(),
-            ty: T::I32,
-            mutable: true,
-            init: vec![W::i32_const(0)],
-        },
-    );
-    // PropertyMap.identity shares its high bits with non-extensibility and
-    // the watched/intrinsic flags (vendor/jawsm/src/wasm.rs); object
-    // hashes use the low 29 bits and preserve all three flags when first assigned. The
-    // numbers are unique while they fit, which watched prototype chains
-    // rely on: past that, fs_watch_disable stops them.
+fn install_hash(m: &mut WatModule, with_string_hash_cache: bool) {
+    let string_hash_body = if with_string_hash_cache {
+        "local.tee $str struct.get $String $hash local.tee $hash br_if $mix
+          local.get $str local.get $str call $fs_string_hash_units local.tee $hash
+          struct.set $String $hash br $mix"
+    } else {
+        "call $fs_string_hash local.set $hash br $mix"
+    };
+    let mut locals = vec![
+        ("$hash", T::I32),
+        ("$i", T::I32),
+        ("$n", T::I32),
+        ("$pairs", T::I32),
+        ("$word", T::I32),
+        ("$offset", T::I32),
+        ("$digits", T::Ref("$I32Array".into(), Nullable::True)),
+        ("$map", T::r#ref("$PropertyMap")),
+        ("$bits", T::I64),
+        ("$number", T::F64),
+        ("$lit", T::r#ref("$StaticString")),
+        ("$big", T::r#ref("$BigInt")),
+        ("$sym", T::r#ref("$Symbol")),
+    ];
+    if with_string_hash_cache {
+        locals.push(("$str", T::r#ref("$String")));
+    }
     raw(
         m,
         "fs_collection_hash",
         &[("$key", T::Anyref)],
         T::I32,
-        &[
-            ("$hash", T::I32),
-            ("$i", T::I32),
-            ("$n", T::I32),
-            ("$pairs", T::I32),
-            ("$word", T::I32),
-            ("$offset", T::I32),
-            ("$digits", T::Ref("$I32Array".into(), Nullable::True)),
-            ("$map", T::r#ref("$PropertyMap")),
-            ("$bits", T::I64),
-            ("$number", T::F64),
-            ("$lit", T::r#ref("$StaticString")),
-            ("$big", T::r#ref("$BigInt")),
-            ("$sym", T::r#ref("$Symbol")),
-        ],
-        r#"
+        &locals,
+        &format!(
+            r#"
       block $mix
         block $other block $object (result (ref $Object))
           local.get $key br_on_cast $object anyref (ref $Object) drop br $other
@@ -333,7 +328,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         end
         block $not_string (param anyref) (result anyref)
           br_on_cast_fail $not_string anyref (ref $String)
-          call $fs_string_hash local.set $hash br $mix
+          {string_hash_body}
         end
         block $not_static (param anyref) (result anyref)
           br_on_cast_fail $not_static anyref (ref $StaticString)
@@ -400,8 +395,36 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
       end
       local.get $hash local.get $hash i32.const 16 i32.shr_u i32.xor i32.const -2048144789 i32.mul local.set $hash
       local.get $hash local.get $hash i32.const 13 i32.shr_u i32.xor
-    "#,
+    "#
+        ),
     );
+}
+
+pub fn install(translator: &mut WasmTranslator) -> Result<()> {
+    let m = &mut translator.module;
+    m.add_type(
+        "$CollectionBacking",
+        T::Struct(vec![StructField {
+            name: Some("$data".into()),
+            ty: T::Anyref,
+            mutable: false,
+        }]),
+    );
+    m.globals.insert(
+        "$fs_collection_identity".into(),
+        Global {
+            name: "$fs_collection_identity".into(),
+            ty: T::I32,
+            mutable: true,
+            init: vec![W::i32_const(0)],
+        },
+    );
+    // PropertyMap.identity shares its high bits with non-extensibility and
+    // the watched/intrinsic flags (vendor/jawsm/src/wasm.rs); object
+    // hashes use the low 29 bits and preserve all three flags when first assigned. The
+    // numbers are unique while they fit, which watched prototype chains
+    // rely on: past that, fs_watch_disable stops them.
+    install_hash(m, false);
     raw(
         m,
         "fs_collection_equal",
