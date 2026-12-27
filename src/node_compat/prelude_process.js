@@ -163,12 +163,22 @@
   function loadEnv() {
     envLoaded = true;
     const json = hostEnv !== null ? hostEnv() : null;
-    if (typeof json !== 'string' || json.length === 0) return;
-    const pairs = JSON.parse(json);
-    for (let i = 0; i < pairs.length; i++) {
-      const pair = pairs[i];
-      defineEnv(String(pair[0]), String(pair[1]));
+    if (typeof json === 'string' && json.length > 0) {
+      const pairs = JSON.parse(json);
+      for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
+        defineEnv(String(pair[0]), String(pair[1]));
+      }
     }
+    // Once populated, forward read/has/delete/keys/descriptor operations
+    // directly to `envStore` inside Wasm without JS trap re-entry. Keeping
+    // own `undefined` slots preserves `envHandler`'s compact shape and shadows
+    // any properties added to `Object.prototype`.
+    envHandler.get = undefined;
+    envHandler.has = undefined;
+    envHandler.deleteProperty = undefined;
+    envHandler.ownKeys = undefined;
+    envHandler.getOwnPropertyDescriptor = undefined;
   }
 
   function ERR_INVALID_OBJECT_DEFINE_PROPERTY(message) {

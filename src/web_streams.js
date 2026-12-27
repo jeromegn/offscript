@@ -44,20 +44,94 @@
       if (typeof value !== 'function') throw new TypeErrorCtor('Invalid size algorithm');
       return value;
     }
-    function queue() { return {head: null, tail: null, total: 0, count: 0}; }
+    function queue() { return {items: null, sizes: null, head: 0, tail: 0, total: 0, count: 0, unit: 1}; }
+    function compactQueue(q) {
+      const items = q.items, h = q.head, count = q.count, sizes = q.sizes;
+      if (q.tail > 256 && count * 4 <= q.tail) {
+        const next = [];
+        for (let i = 0; i < count; i++) defineIndex(next, i, items[h + i]);
+        q.items = next;
+        if (sizes !== null) {
+          const nextSizes = [];
+          for (let i = 0; i < count; i++) defineIndex(nextSizes, i, sizes[h + i]);
+          q.sizes = nextSizes;
+        }
+      } else {
+        for (let i = 0; i < count; i++) {
+          defineIndex(items, i, items[h + i]);
+          defineIndex(items, h + i, undefined);
+        }
+        if (sizes !== null) {
+          for (let i = 0; i < count; i++) {
+            defineIndex(sizes, i, sizes[h + i]);
+            defineIndex(sizes, h + i, 0);
+          }
+        }
+      }
+      q.head = 0; q.tail = count;
+    }
     function push(q, value, size) {
+      let items = q.items;
+      if (items === null) { items = []; q.items = items; }
+      const count = q.count;
+      if (count === 0) {
+        q.head = 0; q.tail = 1; q.count = 1; q.total = size; q.sizes = null; q.unit = size;
+        defineIndex(items, 0, value);
+        return;
+      }
+      const t = q.tail;
+      defineIndex(items, t, value);
+      let sizes = q.sizes;
+      if (sizes === null) {
+        if (size !== q.unit) {
+          sizes = []; q.sizes = sizes;
+          const u = q.unit;
+          for (let i = q.head; i < t; i++) defineIndex(sizes, i, u);
+          defineIndex(sizes, t, size);
+        }
+      } else {
+        defineIndex(sizes, t, size);
+      }
+      q.tail = t + 1; q.count = count + 1; q.total += size;
+    }
+    function peek(q) { return q.items[q.head]; }
+    function shift(q) {
+      const h = q.head, items = q.items;
+      const value = items[h];
+      defineIndex(items, h, undefined);
+      const sizes = q.sizes;
+      const sz = sizes === null ? q.unit : sizes[h];
+      if (sizes !== null) defineIndex(sizes, h, 0);
+      const count = q.count - 1;
+      q.count = count;
+      if (count === 0) {
+        q.head = 0; q.tail = 0; q.total = 0; q.sizes = null;
+        if (items.length > 64) q.items = null;
+      } else {
+        q.head = h + 1;
+        q.total -= sz;
+        if (q.total < 0) q.total = 0;
+        if (q.head >= 64 && q.head * 2 >= q.tail) compactQueue(q);
+      }
+      return value;
+    }
+    function clear(q) { q.items = null; q.sizes = null; q.head = 0; q.tail = 0; q.total = 0; q.count = 0; }
+    // Linked-list queue retained for byte-stream queues and BYOB pending descriptors
+    // (host_fetch.js reads pending.head.value and fillDescriptor mutates queue.head.size).
+    function nodeQueue() { return {head: null, tail: null, total: 0, count: 0}; }
+    function pushNode(q, value, size) {
       const node = {value: value, size: size, next: null};
       if (q.tail === null) q.head = node; else q.tail.next = node;
       q.tail = node; q.total += size; q.count++;
     }
-    function take(q) {
+    function takeNode(q) {
       const n = q.head; q.head = n.next; q.count--; q.total -= n.size;
       if (q.head === null) q.tail = null;
       if (q.total < 0) q.total = 0;
       return n;
     }
-    function shift(q) { return take(q).value; }
-    function clear(q) { q.head = null; q.tail = null; q.total = 0; q.count = 0; }
+    function shiftNode(q) { return takeNode(q).value; }
+    function clearNode(q) { q.head = null; q.tail = null; q.total = 0; q.count = 0; }
     function enqueueSized(c, chunk) {
       const size = c.size === undefined ? 1 : +call1(c.size, undefined, chunk);
       if (size !== size || size < 0 || size === Infinity) throw new RangeErrorCtor('Invalid chunk size');
@@ -71,38 +145,48 @@
       const record = {value: value, done: done};
       if (request.internal) fulfill(request.promise, record); else resolvePromise(request.promise, record);
     }
-    function clearReadableAlgorithms(c) { c.pull = undefined; c.cancel = undefined; c.source = undefined; c.size = undefined; c.fetchRelease = undefined; }
+    function clearReadableAlgorithms(c) {
+      c.pull = undefined; c.cancel = undefined; c.source = undefined; c.size = undefined;
+      c.fetchRelease = undefined; c.onPullOk = undefined; c.onPullErr = undefined;
+    }
     function readableClose(s) {
       s.status = 'closed';
-      if (s.reader === undefined) return;
-      const r = state(s.reader);
-      fulfill(r.closed, undefined);
+      const r = s.readerState;
+      if (r === undefined) return;
+      if (r.closed !== undefined) fulfill(r.closed, undefined);
+      else if (r.onClose !== undefined) r.onClose();
       if (r.kind === 'reader') while (r.requests.count) finishRead(shift(r.requests), undefined, true);
     }
     function readableError(s, e) {
       if (s.status !== 'readable') return;
       s.status = 'errored'; s.error = e;
       const c = s.c;
-      clear(c.queue); if (c.bytes) { invalidateBYOB(c); clear(c.pending); }
+      if (c.bytes) { clearNode(c.queue); invalidateBYOB(c); clearNode(c.pending); } else clear(c.queue);
       clearReadableAlgorithms(c);
-      if (s.reader !== undefined) {
-        const r = state(s.reader); rejectPromise(r.closed, e); handled(r.closed);
+      const r = s.readerState;
+      if (r !== undefined) {
+        if (r.closed !== undefined) { rejectPromise(r.closed, e); handled(r.closed); }
+        else if (r.onError !== undefined) r.onError(e);
         while (r.requests.count) failRead(shift(r.requests), e);
       }
     }
     function desired(c) { return c.stream.status === 'errored' ? null : c.stream.status === 'closed' ? 0 : c.hwm - c.queue.total; }
     function canEnqueue(c) { return !c.closeRequested && c.stream.status === 'readable'; }
     function pullIfNeeded(c) {
-      if (!canEnqueue(c) || !c.started) return;
-      const s = c.stream;
-      if (!(s.reader !== undefined && state(s.reader).requests.count > 0) && desired(c) <= 0) return;
+      if (c.pull === undefined || !canEnqueue(c) || !c.started) return;
+      const s = c.stream, r = s.readerState;
+      if (!(r !== undefined && r.requests.count > 0) && desired(c) <= 0) return;
       if (c.pulling) { c.pullAgain = true; return; }
       c.pulling = true;
+      if (c.onPullOk === undefined) {
+        c.onPullOk = function () {
+          c.pulling = false;
+          if (c.pullAgain) { c.pullAgain = false; pullIfNeeded(c); }
+        };
+        c.onPullErr = function (e) { readableError(s, e); };
+      }
       const p = invoke(c.pull, c.source, c.object, undefined, 1, c.internal);
-      react(p, function () {
-        c.pulling = false;
-        if (c.pullAgain) { c.pullAgain = false; pullIfNeeded(c); }
-      }, function (e) { readableError(s, e); });
+      react(p, c.onPullOk, c.onPullErr);
     }
     function defaultClose(c) {
       if (!canEnqueue(c)) throw new TypeErrorCtor('Stream cannot close');
@@ -110,36 +194,44 @@
       if (c.queue.count === 0) { clearReadableAlgorithms(c); readableClose(c.stream); }
     }
     function defaultEnqueue(c, chunk) {
-      if (!canEnqueue(c)) throw new TypeErrorCtor('Stream cannot enqueue');
       const s = c.stream;
-      if (s.reader !== undefined && state(s.reader).requests.count) {
-        finishRead(shift(state(s.reader).requests), chunk, false);
+      if (c.closeRequested || s.status !== 'readable') throw new TypeErrorCtor('Stream cannot enqueue');
+      const r = s.readerState;
+      if (r !== undefined && r.requests.count) {
+        finishRead(shift(r.requests), chunk, false);
+      } else if (c.size === undefined) {
+        const q = c.queue;
+        let items = q.items;
+        if (items === null) { items = []; q.items = items; }
+        const t = q.tail;
+        defineIndex(items, t, chunk);
+        q.tail = t + 1; q.count++; q.total++;
       } else {
         try { enqueueSized(c, chunk); } catch (e) { readableError(s, e); throw e; }
       }
-      pullIfNeeded(c);
+      if (c.pull !== undefined) pullIfNeeded(c);
     }
     function readableCancel(s, reason) {
       s.disturbed = true;
       if (s.status === 'closed') return resolved(undefined);
       if (s.status === 'errored') return rejected(s.error);
       readableClose(s);
-      if (s.reader !== undefined) {
-        const r = state(s.reader);
-        if (r.kind === 'byobReader') while (r.requests.count) finishRead(shift(r.requests), undefined, true);
+      const r = s.readerState;
+      if (r !== undefined && r.kind === 'byobReader') {
+        while (r.requests.count) finishRead(shift(r.requests), undefined, true);
       }
-      const c = s.c; clear(c.queue);
-      if (c.bytes) { invalidateBYOB(c); clear(c.pending); }
+      const c = s.c;
+      if (c.bytes) { clearNode(c.queue); invalidateBYOB(c); clearNode(c.pending); } else clear(c.queue);
       const p = invoke(c.cancel, c.source, reason, undefined, 1, c.internal);
       clearReadableAlgorithms(c);
-      return chain(p, function () {});
+      return chain(p, noop);
     }
     function setupReader(reader, stream, byob) {
       const s = state(stream, 'readable');
       if (s.reader !== undefined) throw new TypeErrorCtor('Stream is locked');
       if (byob && !s.c.bytes) throw new TypeErrorCtor('Stream is not a byte stream');
-      const r = bind(reader, {kind: byob ? 'byobReader' : 'reader', stream: s, requests: queue(), closed: newPromise()});
-      s.reader = reader;
+      const r = bind(reader, {kind: byob ? 'byobReader' : 'reader', stream: s, requests: queue(), closed: newPromise(), onClose: undefined, onError: undefined});
+      s.reader = reader; s.readerState = r;
       if (s.status === 'closed') fulfill(r.closed, undefined);
       else if (s.status === 'errored') { rejectPromise(r.closed, s.error); handled(r.closed); }
       return r;
@@ -153,8 +245,20 @@
       handled(r.closed);
       if (s.c.bytes) releaseBYOB(s.c);
       while (r.requests.count) failRead(shift(r.requests), e);
-      s.reader = undefined; r.stream = undefined;
+      s.reader = undefined; s.readerState = undefined; r.stream = undefined;
       if(s.c.fetchRelease!==undefined)call0(s.c.fetchRelease,undefined);
+    }
+    function releasePipeReader(r) {
+      const s = r.stream;
+      if (s === undefined) return;
+      if (s.c.bytes) releaseBYOB(s.c);
+      if (r.requests.count) {
+        const e = new TypeErrorCtor('Reader lock released');
+        while (r.requests.count) failRead(shift(r.requests), e);
+      }
+      s.reader = undefined; s.readerState = undefined; r.stream = undefined;
+      r.onClose = undefined; r.onError = undefined;
+      if (s.c.fetchRelease !== undefined) call0(s.c.fetchRelease, undefined);
     }
     function readDefault(r, internal = false, steps = undefined) {
       const p = steps === undefined ? newPromise() : undefined, request = {promise: p, internal: internal, steps: steps};
@@ -188,15 +292,21 @@
         const sizeFn = type === 'bytes' ? undefined : sizeAlgorithm(size);
         const highWaterMark = hwm(high, type === 'bytes' ? 0 : 1);
         if (type === 'bytes' && auto === 0) throw new TypeErrorCtor('autoAllocateChunkSize must be positive');
-        const s = bind(this, {kind: 'readable', status: 'readable', error: undefined, reader: undefined, disturbed: false, c: undefined});
-        const controller = create(type === 'bytes' ? ReadableByteStreamController.prototype : ReadableStreamDefaultController.prototype);
-        const c = bind(controller, {kind: type === 'bytes' ? 'byteController' : 'readableController', object: controller, stream: s,
-          bytes: type === 'bytes', internal: false, fetchRelease: undefined, queue: queue(), pending: queue(), byob: null, auto: auto,
+        const isBytes = type === 'bytes';
+        const s = bind(this, {kind: 'readable', status: 'readable', error: undefined, reader: undefined, readerState: undefined, disturbed: false, c: undefined});
+        const controller = create(isBytes ? ReadableByteStreamController.prototype : ReadableStreamDefaultController.prototype);
+        const c = bind(controller, {kind: isBytes ? 'byteController' : 'readableController', object: controller, stream: s,
+          bytes: isBytes, internal: false, fetchRelease: undefined, queue: isBytes ? nodeQueue() : queue(), pending: isBytes ? nodeQueue() : undefined, byob: null, auto: auto,
           hwm: highWaterMark, size: sizeFn, source: underlyingSource, pull: pull, cancel: cancel,
-          started: false, pulling: false, pullAgain: false, closeRequested: false});
+          started: false, pulling: false, pullAgain: false, closeRequested: false, onPullOk: undefined, onPullErr: undefined});
         s.c = c;
         const result = start === undefined ? undefined : call1(start, underlyingSource, controller);
-        react(promiseResolve(result), function () { c.started = true; pullIfNeeded(c); }, function (e) { readableError(s, e); });
+        if (result === undefined) {
+          if (c.pull === undefined || !canEnqueue(c)) c.started = true;
+          else react(RESOLVED_UNDEFINED, function () { c.started = true; pullIfNeeded(c); }, undefined);
+        } else {
+          react(promiseResolve(result), function () { c.started = true; pullIfNeeded(c); }, function (e) { readableError(s, e); });
+        }
       }
       get locked() { return state(this, 'readable').reader !== undefined; }
       cancel(reason = undefined) {
@@ -242,17 +352,17 @@
     function releaseBYOB(c) {
       if (c.pending.count) {
         const first = c.pending.head.value;
-        clear(c.pending); first.readerType = 'none'; push(c.pending, first, 0);
+        clearNode(c.pending); first.readerType = 'none'; pushNode(c.pending, first, 0);
       }
     }
     function descriptorView(d) { d.buffer = transferBuffer(d.buffer); return new d.C(d.buffer, d.offset, d.C === DataViewCtor ? d.filled : d.filled / d.element); }
     function commitPull(c, d) {
       if (d.readerType === 'none') return;
-      const r = state(c.stream.reader);
+      const r = c.stream.readerState;
       finishRead(shift(r.requests), descriptorView(d), c.stream.status === 'closed');
     }
     function cloneBytes(buffer, offset, length) { const copy = new Uint8(length); call2(typedSet, copy, new Uint8(buffer, offset, length), 0); return copy; }
-    function enqueueBytes(c, buffer, offset, length) { push(c.queue, {buffer: buffer, offset: offset, length: length}, length); }
+    function enqueueBytes(c, buffer, offset, length) { pushNode(c.queue, {buffer: buffer, offset: offset, length: length}, length); }
     function drainByteQueue(c) {
       if (c.queue.total === 0 && c.closeRequested) {
         if (c.pending.count && c.pending.head.value.filled % c.pending.head.value.element !== 0) {
@@ -273,7 +383,7 @@
         call2(typedSet, new Uint8(d.buffer, d.offset + d.filled, n), new Uint8(entry.buffer, entry.offset, n), 0);
         d.filled += n; entry.offset += n; entry.length -= n; toCopy -= n;
         c.queue.total -= n; c.queue.head.size -= n;
-        if (entry.length === 0) shift(c.queue);
+        if (entry.length === 0) shiftNode(c.queue);
       }
       return ready;
     }
@@ -281,9 +391,9 @@
       let head = null, tail = null;
       while (c.pending.count && c.queue.total > 0) {
         const d = c.pending.head.value;
-        if (d.readerType === 'none') { shift(c.pending); continue; }
+        if (d.readerType === 'none') { shiftNode(c.pending); continue; }
         if (!fillDescriptor(c, d)) break;
-        const node = take(c.pending); node.next = null; invalidateBYOB(c);
+        const node = takeNode(c.pending); node.next = null; invalidateBYOB(c);
         if (tail === null) head = node; else tail.next = node;
         tail = node;
       }
@@ -293,14 +403,14 @@
     function pullDefaultBytes(c, r, request) {
       const p = request.promise;
       if (c.queue.total > 0) {
-        const entry = shift(c.queue);
+        const entry = shiftNode(c.queue);
         const chunk = new Uint8(entry.buffer, entry.offset, entry.length);
         drainByteQueue(c); finishRead(request, chunk, false); return;
       }
       if (c.auto !== undefined) {
         let view;
         try { view = new Uint8(c.auto); } catch (e) { failRead(request, e); return; }
-        push(c.pending, {buffer: bytesOp(4, view), offset: 0, length: c.auto, bufferByteLength: c.auto, filled: 0, minimum: 1, element: 1, C: Uint8, readerType: 'default'}, 0);
+        pushNode(c.pending, {buffer: bytesOp(4, view), offset: 0, length: c.auto, bufferByteLength: c.auto, filled: 0, minimum: 1, element: 1, C: Uint8, readerType: 'default'}, 0);
       }
       push(r.requests, request, 0); pullIfNeeded(c);
     }
@@ -322,13 +432,13 @@
       info.bufferByteLength = bytesOp(1, info.buffer);
       const d = {buffer: transferBuffer(info.buffer), offset: info.offset, length: info.length, bufferByteLength: info.bufferByteLength, filled: 0, minimum: minimum * info.element, element: info.element, C: info.C, readerType: 'byob'};
       const c = s.c;
-      if (c.pending.count) { push(c.pending, d, 0); push(r.requests, request, 0); return p; }
+      if (c.pending.count) { pushNode(c.pending, d, 0); push(r.requests, request, 0); return p; }
       if (s.status === 'closed') { finishRead(request, descriptorView(d), true); return p; }
       if (c.queue.total > 0) {
         if (fillDescriptor(c, d)) { const value = descriptorView(d); drainByteQueue(c); finishRead(request, value, false); return p; }
         if (c.closeRequested) { const e = new TypeErrorCtor('Insufficient bytes at close'); readableError(s, e); failRead(request, e); return p; }
       }
-      push(c.pending, d, 0); push(r.requests, request, 0); pullIfNeeded(c); return p;
+      pushNode(c.pending, d, 0); push(r.requests, request, 0); pullIfNeeded(c); return p;
     }
     function byteClose(c) {
       if (!canEnqueue(c)) throw new TypeErrorCtor('Stream cannot close');
@@ -347,23 +457,23 @@
         const d = c.pending.head.value;
         d.buffer = transferBuffer(d.buffer); invalidateBYOB(c);
         if (d.readerType === 'none') {
-          shift(c.pending);
+          shiftNode(c.pending);
           if (d.filled) { const copy = cloneBytes(d.buffer, d.offset, d.filled); enqueueBytes(c, bytesOp(4, copy), 0, d.filled); }
         }
       }
-      if (s.reader !== undefined && state(s.reader).kind === 'reader') {
-        const r = state(s.reader);
+      const r = s.readerState;
+      if (r !== undefined && r.kind === 'reader') {
         while (r.requests.count && c.queue.total > 0) {
-          const entry = shift(c.queue); if (c.pending.count) shift(c.pending);
+          const entry = shiftNode(c.queue); if (c.pending.count) shiftNode(c.pending);
           finishRead(shift(r.requests), new Uint8(entry.buffer, entry.offset, entry.length), false);
         }
         if (r.requests.count) {
-          if (c.pending.count) shift(c.pending);
+          if (c.pending.count) shiftNode(c.pending);
           finishRead(shift(r.requests), new Uint8(buffer, info.offset, info.length), false);
         } else enqueueBytes(c, buffer, info.offset, info.length);
       } else {
         enqueueBytes(c, buffer, info.offset, info.length);
-        if (s.reader !== undefined) commitPulls(c, processPulls(c));
+        if (r !== undefined) commitPulls(c, processPulls(c));
       }
       pullIfNeeded(c);
     }
@@ -381,18 +491,18 @@
       }
       invalidateBYOB(c);
       if (c.stream.status === 'closed') {
-        if (d.readerType === 'none') shift(c.pending);
-        if (c.stream.reader !== undefined && state(c.stream.reader).kind === 'byobReader') {
-          const filled = c.pending.head; clear(c.pending); commitPulls(c, filled);
+        if (d.readerType === 'none') shiftNode(c.pending);
+        if (c.stream.readerState !== undefined && c.stream.readerState.kind === 'byobReader') {
+          const filled = c.pending.head; clearNode(c.pending); commitPulls(c, filled);
         }
       } else {
         d.filled += bytes;
         if (d.readerType === 'none') {
-          shift(c.pending);
+          shiftNode(c.pending);
           if (d.filled) { const copy = cloneBytes(d.buffer, d.offset, d.filled); enqueueBytes(c, bytesOp(4, copy), 0, d.filled); }
           commitPulls(c, processPulls(c));
         } else if (d.filled >= d.minimum) {
-          shift(c.pending);
+          shiftNode(c.pending);
           const remainder = d.filled % d.element;
           if (remainder) { const copy = cloneBytes(d.buffer, d.offset + d.filled - remainder, remainder); enqueueBytes(c, bytesOp(4, copy), 0, remainder); d.filled -= remainder; }
           const filled = processPulls(c); commitPull(c, d); commitPulls(c, filled);
@@ -597,8 +707,8 @@
     function updateBackpressure(s, backpressure) {
       if (s.backpressure === backpressure) return undefined;
       s.backpressure = backpressure;
-      if (s.writer === undefined) return undefined;
-      const w = state(s.writer);
+      const w = s.writerState;
+      if (w === undefined) return undefined;
       if (w.pipe) {
         if (!backpressure) { const wake = w.pipeWake; w.pipeWake = undefined; return wake; }
         return undefined;
@@ -608,7 +718,11 @@
     }
     function rejectCloseAndClosed(s) {
       if (s.closeRequest !== undefined) { rejectPromise(s.closeRequest, s.error); s.closeRequest = undefined; }
-      if (s.writer !== undefined) { const w = state(s.writer); rejectPromise(w.closed, s.error); handled(w.closed); }
+      const w = s.writerState;
+      if (w !== undefined) {
+        if (w.closed !== undefined) { rejectPromise(w.closed, s.error); handled(w.closed); }
+        else if (w.onError !== undefined) w.onError(s.error);
+      }
     }
     function finishErroring(s) {
       s.status = 'errored'; clear(s.c.queue);
@@ -626,9 +740,11 @@
     function startErroring(s, e) {
       if (s.status !== 'writable') return;
       s.status = 'erroring'; s.error = e;
-      if (s.writer !== undefined) { const w = state(s.writer);
+      const w = s.writerState;
+      if (w !== undefined && w.ready !== undefined) {
         if (promiseState(w.ready) === 0) rejectPromise(w.ready, e); else w.ready = rejected(e);
-        handled(w.ready); }
+        handled(w.ready);
+      }
       if (s.inFlightWrite === undefined && s.inFlightClose === undefined && s.c.started) finishErroring(s);
     }
     function dealRejection(s, e) {
@@ -646,12 +762,39 @@
       if (!wasErroring) startErroring(s, reason);
       return p;
     }
+    function runWritableClose(s, c) {
+      s.inFlightClose = s.closeRequest; s.closeRequest = undefined;
+      const p = invoke(c.close, c.sink, undefined, undefined, 0, c.internal); clearWritableAlgorithms(c);
+      react(p, function () {
+        fulfill(s.inFlightClose, undefined); s.inFlightClose = undefined;
+        if (s.status === 'erroring') {
+          s.error = undefined;
+          if (s.pendingAbort !== undefined) { fulfill(s.pendingAbort.promise, undefined); s.pendingAbort = undefined; }
+        }
+        s.status = 'closed';
+        const w = s.writerState;
+        if (w !== undefined) {
+          if (w.closed !== undefined) fulfill(w.closed, undefined);
+          else if (w.onClose !== undefined) w.onClose();
+        }
+      }, function (e) {
+        rejectPromise(s.inFlightClose, e); s.inFlightClose = undefined;
+        if (s.pendingAbort !== undefined) { rejectPromise(s.pendingAbort.promise, e); s.pendingAbort = undefined; }
+        dealRejection(s, e);
+      });
+    }
     function writableClose(s) {
       if (s.status === 'closed' || s.status === 'errored') return rejected(new TypeErrorCtor('Stream cannot close'));
       if (s.closeRequest !== undefined || s.inFlightClose !== undefined) return rejected(new TypeErrorCtor('Close already requested'));
       const p = newPromise(); s.closeRequest = p;
-      if (s.writer !== undefined && s.backpressure && s.status === 'writable') fulfill(state(s.writer).ready, undefined);
-      push(s.c.queue, INTERNAL, 0); advanceWritable(s.c); return p;
+      const w = s.writerState;
+      if (w !== undefined && s.backpressure && s.status === 'writable' && w.ready !== undefined) fulfill(w.ready, undefined);
+      const c = s.c;
+      if (c.started && s.inFlightWrite === undefined && s.inFlightClose === undefined && s.status === 'writable' && c.queue.count === 0) {
+        runWritableClose(s, c);
+        return p;
+      }
+      push(c.queue, INTERNAL, 0); advanceWritable(c); return p;
     }
     function ensureWriteHandlers(c) {
       if (c.onWriteOk !== undefined) return;
@@ -679,23 +822,10 @@
       if (!c.started || s.inFlightWrite !== undefined || s.inFlightClose !== undefined) return;
       if (s.status === 'erroring') { finishErroring(s); return; }
       if (s.status !== 'writable' || !c.queue.count) return;
-      const value = c.queue.head.value;
+      const value = peek(c.queue);
       if (value === INTERNAL) {
-        s.inFlightClose = s.closeRequest; s.closeRequest = undefined; shift(c.queue);
-        const p = invoke(c.close, c.sink, undefined, undefined, 0, c.internal); clearWritableAlgorithms(c);
-        react(p, function () {
-          fulfill(s.inFlightClose, undefined); s.inFlightClose = undefined;
-          if (s.status === 'erroring') {
-            s.error = undefined;
-            if (s.pendingAbort !== undefined) { fulfill(s.pendingAbort.promise, undefined); s.pendingAbort = undefined; }
-          }
-          s.status = 'closed';
-          if (s.writer !== undefined) fulfill(state(s.writer).closed, undefined);
-        }, function (e) {
-          rejectPromise(s.inFlightClose, e); s.inFlightClose = undefined;
-          if (s.pendingAbort !== undefined) { rejectPromise(s.pendingAbort.promise, e); s.pendingAbort = undefined; }
-          dealRejection(s, e);
-        });
+        shift(c.queue);
+        runWritableClose(s, c);
         return;
       }
       s.inFlightWrite = shift(s.writeRequests);
@@ -705,8 +835,8 @@
     function setupWriter(writer, stream) {
       const s = state(stream, 'writable');
       if (s.writer !== undefined) throw new TypeErrorCtor('Stream is locked');
-      const w = bind(writer, {kind: 'writer', stream: s, ready: newPromise(), closed: newPromise(), pipe: false, pipeWake: undefined});
-      s.writer = writer;
+      const w = bind(writer, {kind: 'writer', stream: s, ready: newPromise(), closed: newPromise(), pipe: false, pipeWake: undefined, onClose: undefined, onError: undefined});
+      s.writer = writer; s.writerState = w;
       if (s.status === 'writable') {
         if (!s.backpressure || s.closeRequest !== undefined || s.inFlightClose !== undefined) fulfill(w.ready, undefined);
       } else if (s.status === 'erroring') { rejectPromise(w.ready, s.error); handled(w.ready); }
@@ -715,13 +845,21 @@
       return w;
     }
     function releaseWriter(w) {
-      if (w.stream === undefined) return;
+      const s = w.stream;
+      if (s === undefined) return;
       w.pipe = false; w.pipeWake = undefined;
       const e = new TypeErrorCtor('Writer lock released');
       if (promiseState(w.ready) === 0) rejectPromise(w.ready, e); else w.ready = rejected(e);
       if (promiseState(w.closed) === 0) rejectPromise(w.closed, e); else w.closed = rejected(e);
       handled(w.ready); handled(w.closed);
-      w.stream.writer = undefined; w.stream = undefined;
+      s.writer = undefined; s.writerState = undefined; w.stream = undefined;
+    }
+    function releasePipeWriter(w) {
+      const s = w.stream;
+      if (s === undefined) return;
+      w.pipe = false; w.pipeWake = undefined;
+      w.onClose = undefined; w.onError = undefined;
+      s.writer = undefined; s.writerState = undefined; w.stream = undefined;
     }
     function pipeWriteChunk(w, chunk) {
       const s = w.stream;
@@ -787,7 +925,7 @@
         const type = member(sink, 'type'), write = callback(sink, 'write');
         if (type !== undefined) throw new RangeErrorCtor('Invalid sink type');
         const sizeFn = sizeAlgorithm(size), highWaterMark = hwm(high, 1);
-        const s = bind(this, {kind: 'writable', status: 'writable', error: undefined, writer: undefined,
+        const s = bind(this, {kind: 'writable', status: 'writable', error: undefined, writer: undefined, writerState: undefined,
           writeRequests: queue(), inFlightWrite: undefined, closeRequest: undefined, inFlightClose: undefined, pendingAbort: undefined,
           backpressure: highWaterMark <= 0, c: undefined});
         const controller = create(WritableStreamDefaultController.prototype);
@@ -796,7 +934,11 @@
           signal: abortOp(0, undefined, undefined), onWriteOk: undefined, onWriteErr: undefined});
         s.c = c;
         const result = start === undefined ? undefined : call1(start, underlyingSink, controller);
-        react(promiseResolve(result), function () { c.started = true; advanceWritable(c); }, function (e) { c.started = true; dealRejection(s, e); });
+        if (result === undefined) {
+          react(RESOLVED_UNDEFINED, function () { c.started = true; advanceWritable(c); }, undefined);
+        } else {
+          react(promiseResolve(result), function () { c.started = true; advanceWritable(c); }, function (e) { c.started = true; dealRejection(s, e); });
+        }
       }
       get locked() { return state(this, 'writable').writer !== undefined; }
       abort(reason = undefined) { try { const s = state(this, 'writable'); if (s.writer !== undefined) throw new TypeErrorCtor('Stream is locked'); return writableAbort(s, reason); } catch (e) { return rejected(e); } }
@@ -837,26 +979,27 @@
       get size() { state(this, 'countStrategy'); return countSize; }
     }
 
+    const DEFAULT_PIPE_OPTIONS = {preventAbort: false, preventCancel: false, preventClose: false, signal: undefined};
     function pipeOptions(options) {
+      if (options === undefined || options === null) return DEFAULT_PIPE_OPTIONS;
       const o = dictionary(options);
       const preventAbort = !!member(o, 'preventAbort'), preventCancel = !!member(o, 'preventCancel'), preventClose = !!member(o, 'preventClose');
       const signal = member(o, 'signal');
       if (signal !== undefined) abortOp(2, signal, undefined); // intrinsic brand check
       return {preventAbort, preventCancel, preventClose, signal};
     }
-    function pipeTo(source, destination, options) {
-      const s = state(source, 'readable'), d = state(destination, 'writable');
+    function pipeTo(s, d, options) {
       if (s.reader !== undefined || d.writer !== undefined) throw new TypeErrorCtor('Stream is locked');
-      const reader = new ReadableStreamDefaultReader(source), writer = new WritableStreamDefaultWriter(destination);
-      const r = state(reader), w = state(writer), result = newPromise();
-      s.disturbed = true;
-      w.pipe = d.c.hwm > 0;
-      let shuttingDown = false, finalized = false, lastWrite = RESOLVED_UNDEFINED, abortToken;
+      const r = {kind: 'reader', stream: s, requests: queue(), closed: undefined, onClose: undefined, onError: undefined};
+      const w = {kind: 'writer', stream: d, ready: undefined, closed: undefined, pipe: true, pipeWake: undefined, onClose: undefined, onError: undefined};
+      s.reader = r; s.readerState = r; s.disturbed = true;
+      d.writer = w; d.writerState = w;
+      const result = newPromise();
+      let shuttingDown = false, finalized = false, inRead = false, lastWrite = RESOLVED_UNDEFINED, abortToken;
       function finalize(error, failed) {
         if (finalized) return; finalized = true;
-        w.pipeWake = undefined; w.pipe = false;
         if (abortToken !== undefined) { abortOp(5, abortToken, undefined); abortToken = undefined; }
-        releaseWriter(w); releaseReader(r);
+        releasePipeWriter(w); releasePipeReader(r);
         if (failed) rejectPromise(result, error); else fulfill(result, undefined);
       }
       function waitWrites(next) {
@@ -911,12 +1054,23 @@
         if (d.closeRequest !== undefined || d.inFlightClose !== undefined || d.status === 'closed') { destClose(); return true; }
         return false;
       }
-      react(r.closed, function () {
-        // A last queued chunk closes the source before its read result is
-        // delivered. Permit that already-read chunk to reach the writer.
-        react(RESOLVED_UNDEFINED, function () { if (!shuttingDown) sourceClose(); });
-      }, sourceError);
-      react(w.closed, function () { if (!shuttingDown) destClose(); }, destError);
+      function deferredSourceClose() { if (!shuttingDown) sourceClose(); }
+      r.onClose = function () {
+        if (shuttingDown || inRead) return;
+        react(RESOLVED_UNDEFINED, deferredSourceClose);
+      };
+      r.onError = function (e) {
+        if (shuttingDown) return;
+        react(RESOLVED_UNDEFINED, function () { if (!shuttingDown) sourceError(e); });
+      };
+      w.onClose = function () {
+        if (shuttingDown) return;
+        react(RESOLVED_UNDEFINED, function () { if (!shuttingDown) destClose(); });
+      };
+      w.onError = function (e) {
+        if (shuttingDown) return;
+        react(RESOLVED_UNDEFINED, function () { if (!shuttingDown) destError(e); });
+      };
       function deliverChunk(value) {
         if (shuttingDown) return;
         lastWrite = pipeWriteChunk(w, value);
@@ -943,38 +1097,72 @@
               dc.size === undefined && dc.hwm >= 1) {
             const sig = options.signal;
             const sq = sc.queue;
+            const wf = dc.write, sink = dc.sink, dcObj = dc.object;
+            let startHead = sq.head, startItems = sq.items;
             let budget = 64;
+            inRead = true;
             while (budget-- > 0 && sq.count > 0) {
-              const node = sq.head;
-              const chunk = node.value;
-              sq.head = node.next;
-              if (sq.head === null) sq.tail = null;
-              sq.count--;
-              sq.total -= node.size;
-              if (sq.total < 0) sq.total = 0;
-              const closing = sc.closeRequested && sq.count === 0;
+              const h = sq.head, items = sq.items, sizes = sq.sizes;
+              if (items !== startItems) { startItems = items; startHead = h; }
+              const chunk = items[h];
+              const rem = sq.count - 1;
+              sq.count = rem;
+              if (rem === 0) {
+                sq.head = 0; sq.tail = 0; sq.total = 0; sq.sizes = null; sq.items = null;
+                startItems = null; startHead = 0;
+              } else {
+                sq.head = h + 1;
+                if (sizes === null && sq.unit === 1) {
+                  sq.total = rem;
+                } else {
+                  const sz = sizes === null ? sq.unit : sizes[h];
+                  if (sizes !== null) defineIndex(sizes, h, 0);
+                  sq.total -= sz;
+                  if (sq.total < 0) sq.total = 0;
+                }
+              }
+              const closing = sc.closeRequested && rem === 0;
               if (closing) { clearReadableAlgorithms(sc); readableClose(s); }
-              else if (sq.count === 0) pullIfNeeded(sc);
-              if (shuttingDown) return;
-              const wf = dc.write;
+              else if (rem === 0 && sc.pull !== undefined) pullIfNeeded(sc);
+              if (shuttingDown) {
+                if (startItems !== null && sq.items === startItems) {
+                  for (let k = startHead; k < sq.head; k++) defineIndex(startItems, k, undefined);
+                }
+                inRead = false; return;
+              }
               if (wf === undefined) {
                 if (closing || s.status !== 'readable') break;
-                if (sig !== undefined && abortOp(2, sig, undefined)) { abortPipe(); return; }
+                if (sig !== undefined && abortOp(2, sig, undefined)) {
+                  if (startItems !== null && sq.items === startItems) {
+                    for (let k = startHead; k < sq.head; k++) defineIndex(startItems, k, undefined);
+                  }
+                  inRead = false; abortPipe(); return;
+                }
                 continue;
               }
               d.inFlightWrite = INTERNAL;
               let val, threw = false, err;
-              try { val = call2(wf, dc.sink, chunk, dc.object); }
+              try { val = call2(wf, sink, chunk, dcObj); }
               catch (e) { threw = true; err = e; }
               if (!threw && (val === undefined || (isPromise(val) && promiseState(val) === 1)) &&
                   d.status === 'writable' && d.closeRequest === undefined &&
                   d.inFlightClose === undefined && w.stream === d && !shuttingDown) {
                 d.inFlightWrite = undefined;
                 if (closing || s.status !== 'readable') break;
-                if (sig !== undefined && abortOp(2, sig, undefined)) { abortPipe(); return; }
+                if (sig !== undefined && abortOp(2, sig, undefined)) {
+                  if (startItems !== null && sq.items === startItems) {
+                    for (let k = startHead; k < sq.head; k++) defineIndex(startItems, k, undefined);
+                  }
+                  inRead = false; abortPipe(); return;
+                }
                 continue;
               }
               // Slow fallback for pending Promise, thrown error, or sink-triggered erroring/close.
+              if (startItems !== null && sq.items === startItems) {
+                for (let k = startHead; k < sq.head; k++) defineIndex(startItems, k, undefined);
+              }
+              inRead = false;
+              if (sq.count > 0 && sq.head >= 64 && sq.head * 2 >= sq.tail) compactQueue(sq);
               push(dc.queue, chunk, 1);
               if (d.status === 'writable' && d.closeRequest === undefined && d.inFlightClose === undefined) {
                 updateBackpressure(d, dc.hwm - dc.queue.total <= 0);
@@ -987,15 +1175,22 @@
               if (!shuttingDown) loop();
               return;
             }
+            if (startItems !== null && sq.items === startItems) {
+              for (let k = startHead; k < sq.head; k++) defineIndex(startItems, k, undefined);
+            }
+            inRead = false;
+            if (sq.count > 0 && sq.head >= 64 && sq.head * 2 >= sq.tail) compactQueue(sq);
             if (!shuttingDown) {
-              if (s.status === 'readable' && sc.queue.count > 0) pullIfNeeded(sc);
+              if (s.status === 'readable' && sc.queue.count > 0 && sc.pull !== undefined) pullIfNeeded(sc);
               loop();
             }
             return;
           }
+          inRead = true;
           const chunk = shift(sc.queue);
           if (sc.closeRequested && !sc.queue.count) { clearReadableAlgorithms(sc); readableClose(s); }
           else pullIfNeeded(sc);
+          inRead = false;
           deliverChunk(chunk);
           return;
         }
@@ -1003,24 +1198,21 @@
       }
       function loop() {
         if (checkStates()) return;
-        if (w.pipe) {
-          if (d.backpressure) { w.pipeWake = onReady; return; }
-          react(RESOLVED_UNDEFINED, onReady, destError);
-          return;
-        }
-        react(w.ready, onReady, destError);
+        if (d.status === 'erroring') return;
+        if (d.backpressure) { w.pipeWake = onReady; return; }
+        react(RESOLVED_UNDEFINED, onReady);
       }
       loop(); return result;
     }
     define(ReadableStream.prototype, 'pipeTo', {value: {pipeTo(destination, options = undefined) {
-      try { state(this, 'readable'); state(destination, 'writable'); const o = pipeOptions(options); return pipeTo(this, destination, o); }
+      try { const s = state(this, 'readable'), d = state(destination, 'writable'); const o = pipeOptions(options); return pipeTo(s, d, o); }
       catch (e) { return rejected(e); }
     }}.pipeTo, writable: true, configurable: true, enumerable: true});
     define(ReadableStream.prototype, 'pipeThrough', {value: {pipeThrough(transform, options = undefined) {
-      state(this, 'readable'); const pair = dictionary(transform);
+      const s = state(this, 'readable'); const pair = dictionary(transform);
       const readable = member(pair, 'readable'); state(readable, 'readable');
-      const writable = member(pair, 'writable'); state(writable, 'writable');
-      const o = pipeOptions(options); handled(pipeTo(this, writable, o)); return readable;
+      const writable = member(pair, 'writable'); const d = state(writable, 'writable');
+      const o = pipeOptions(options); handled(pipeTo(s, d, o)); return readable;
     }}.pipeThrough, writable: true, configurable: true, enumerable: true});
 
     function transformBackpressure(s, value) {
@@ -1030,17 +1222,18 @@
     function clearTransform(s) { s.transform = undefined; s.flush = undefined; s.cancel = undefined; s.transformer = undefined; }
     function transformErrorWritable(s, e) {
       clearTransform(s);
-      const w = state(s.writable);
+      const w = s.writableState;
       if (w.status === 'writable') { clearWritableAlgorithms(w.c); startErroring(w, e); }
       if (s.backpressure) transformBackpressure(s, false);
     }
-    function transformError(s, e) { readableError(state(s.readable), e); transformErrorWritable(s, e); }
+    function transformError(s, e) { readableError(s.readableState, e); transformErrorWritable(s, e); }
     function transformEnqueue(s, chunk) {
-      const c = state(s.readable).c;
+      const c = s.readableState.c;
       if (!canEnqueue(c)) throw new TypeErrorCtor('Transform cannot enqueue');
       try { defaultEnqueue(c, chunk); }
-      catch (e) { transformErrorWritable(s, e); throw state(s.readable).error; }
-      const canPull = canEnqueue(c) && c.started && ((c.stream.reader !== undefined && state(c.stream.reader).requests.count > 0) || desired(c) > 0);
+      catch (e) { transformErrorWritable(s, e); throw s.readableState.error; }
+      const r = c.stream.readerState;
+      const canPull = canEnqueue(c) && c.started && ((r !== undefined && r.requests.count > 0) || desired(c) > 0);
       const backpressure = !canPull;
       if (backpressure !== s.backpressure) transformBackpressure(s, backpressure);
     }
@@ -1057,7 +1250,7 @@
       if (!s.backpressure) return performTransform(s, chunk);
       const p = newPromise();
       react(s.bpChange, function () {
-        const w = state(s.writable);
+        const w = s.writableState;
         if (w.status === 'erroring') { rejectPromise(p, w.error); return; }
         react(performTransform(s, chunk), function () { fulfill(p, undefined); }, function (e) { rejectPromise(p, e); });
       }, function (e) { rejectPromise(p, e); });
@@ -1068,17 +1261,17 @@
       const p = newPromise(); s.finish = p;
       const flush = invoke(s.flush, s.transformer, s.controller, undefined, 1); clearTransform(s);
       react(flush, function () {
-        const r = state(s.readable);
+        const r = s.readableState;
         if (r.status === 'errored') { rejectPromise(p, r.error); return; }
         if (canEnqueue(r.c)) defaultClose(r.c);
         fulfill(p, undefined);
-      }, function (e) { transformError(s, e); rejectPromise(p, state(s.readable).error); });
+      }, function (e) { transformError(s, e); rejectPromise(p, s.readableState.error); });
       return p;
     }
     function transformCancel(s, reason, fromReadable) {
       if (s.finish !== undefined) return s.finish;
       const p = newPromise(); s.finish = p;
-      const opposite = state(fromReadable ? s.writable : s.readable);
+      const opposite = fromReadable ? s.writableState : s.readableState;
       const cancel = invoke(s.cancel, s.transformer, reason, undefined, 1); clearTransform(s);
       react(cancel, function () {
         if (opposite.status === 'errored') { rejectPromise(p, opposite.error); return; }
@@ -1101,7 +1294,7 @@
         if (readableType !== undefined || writableType !== undefined) throw new RangeErrorCtor('Invalid transform type');
         const writableSize = sizeAlgorithm(wz), writableHWM = hwm(wh, 1);
         const readableSize = sizeAlgorithm(rz), readableHWM = hwm(rh, 0);
-        const s = bind(this, {kind: 'transform', readable: undefined, writable: undefined, controller: undefined,
+        const s = bind(this, {kind: 'transform', readable: undefined, readableState: undefined, writable: undefined, writableState: undefined, controller: undefined,
           transformer: transformer, transform: transform, flush: flush, cancel: cancel, backpressure: true, bpChange: newPromise(), finish: undefined});
         const startPromise = newPromise();
         s.writable = makeWritable({
@@ -1110,11 +1303,13 @@
           close() { return transformClose(s); },
           abort(reason) { return transformCancel(s, reason, false); }
         }, {highWaterMark: writableHWM, size: writableSize});
+        s.writableState = state(s.writable);
         s.readable = makeReadable({
           start() { return startPromise; },
           pull() { transformBackpressure(s, false); return s.bpChange; },
           cancel(reason) { return transformCancel(s, reason, true); }
         }, {highWaterMark: readableHWM, size: readableSize});
+        s.readableState = state(s.readable);
         const controller = create(TransformStreamDefaultController.prototype);
         bind(controller, {kind: 'transformController', stream: s}); s.controller = controller;
         const result = start === undefined ? undefined : call1(start, transformer, controller);
@@ -1125,11 +1320,11 @@
     }
     class TransformStreamDefaultController {
       constructor() { throw new TypeErrorCtor('Illegal constructor'); }
-      get desiredSize() { return desired(state(state(this, 'transformController').stream.readable).c); }
+      get desiredSize() { return desired(state(this, 'transformController').stream.readableState.c); }
       enqueue(chunk = undefined) { transformEnqueue(state(this, 'transformController').stream, chunk); }
       error(reason = undefined) { transformError(state(this, 'transformController').stream, reason); }
       terminate() {
-        const s = state(this, 'transformController').stream, c = state(s.readable).c;
+        const s = state(this, 'transformController').stream, c = s.readableState.c;
         if (canEnqueue(c)) defaultClose(c);
         transformErrorWritable(s, new TypeErrorCtor('Transform terminated'));
       }
@@ -1144,9 +1339,9 @@
       // The document is gone. Discard private read requests without invoking its
       // source, settling its promises or scheduling author reactions.
       s.disturbed=true; s.status='closed';
-      const c=s.c;clear(c.queue);if(c.bytes){invalidateBYOB(c);clear(c.pending)}
+      const c=s.c;if(c.bytes){clearNode(c.queue);invalidateBYOB(c);clearNode(c.pending)}else clear(c.queue);
       clearReadableAlgorithms(c);
-      if(s.reader!==undefined){const r=state(s.reader);clear(r.requests);r.stream=undefined;s.reader=undefined}
+      const r=s.readerState;if(r!==undefined){clear(r.requests);r.stream=undefined;s.reader=undefined;s.readerState=undefined}
     }
     function readFetch(reader,credit=undefined) {
       const r=state(reader);
@@ -1171,7 +1366,7 @@
                 respond(c, count, undefined);
                 // This controller is private. Completed auto-allocation
                 // descriptors have no public observer and need retain no bytes.
-                if (c.stream.status === 'closed') clear(c.pending);
+                if (c.stream.status === 'closed') clearNode(c.pending);
             });
           },
           cancel: action === undefined ? undefined : function (reason) { return invoke(action, undefined, reason, undefined, 1); }

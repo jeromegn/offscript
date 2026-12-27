@@ -464,6 +464,61 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_als_has", vec![T::I32], "local.get $a0 call $fs_node_als_has call $new_boolean"),
         ("node_als_enter", vec![T::I32, T::Anyref], "local.get $a0 local.get $a1 call $fs_node_als_enter"),
         ("node_als_delete", vec![T::I32], "local.get $a0 call $fs_node_als_delete"),
+        (
+            "node_is_uint8_array",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $Uint8ArrayRecord) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $Uint8ArrayRecord) struct.get $Uint8ArrayRecord $length_tracking i32.const 2046 i32.and i32.eqz else i32.const 0 end else i32.const 0 end call $new_boolean",
+        ),
+        (
+            "node_is_typed_array",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_is_uint8array call $new_boolean",
+        ),
+        (
+            "node_buf_subarray",
+            vec![T::Anyref; 4],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_node_buf_subarray",
+        ),
+        (
+            "node_buf_view",
+            vec![T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_node_buf_view",
+        ),
+        (
+            "node_buf_index_of",
+            vec![T::Anyref, T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_node_buf_index_of f64.convert_i32_s call $new_number",
+        ),
+        (
+            "node_buf_is_utf8",
+            vec![T::Anyref],
+            "local.get $a0 i32.const 1 call $fs_node_buf_validate f64.convert_i32_s call $new_number",
+        ),
+        (
+            "node_buf_is_ascii",
+            vec![T::Anyref],
+            "local.get $a0 i32.const 0 call $fs_node_buf_validate f64.convert_i32_s call $new_number",
+        ),
+        (
+            "node_utf8_byte_length",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_node_utf8_byte_length f64.convert_i32_s call $new_number",
+        ),
+        (
+            "node_buf_utf8_write",
+            vec![T::Anyref, T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_node_buf_utf8_write f64.convert_i32_s call $new_number",
+        ),
+        (
+            "node_buf_utf8_slice",
+            vec![T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_node_buf_utf8_slice",
+        ),
+        (
+            "node_buf_from_utf8",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_node_buf_from_utf8",
+        ),
         ("streams_register", vec![T::Anyref; 2], "local.get $a0 local.get $a1 call $ToInt32 call $fs_web_streams_register ref.null any"),
         ("streams_codec", vec![T::Anyref; 3], "local.get $a0 call $ToInt32 local.get $a1 local.get $a2 call $fs_web_streams_codec_op"),
         ("streams_bytes", vec![T::Anyref; 2], "local.get $a0 call $ToInt32 local.get $a1 call $fs_web_streams_bytes"),
@@ -814,6 +869,18 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     ) {
         if name.starts_with("compression") && m.get_function("fs_web_compression_op").is_none() { continue; }
         if name.starts_with("node_") && m.get_function("fs_node_text").is_none() { continue; }
+        if matches!(
+            name,
+            "node_buf_is_utf8"
+                | "node_buf_is_ascii"
+                | "node_utf8_byte_length"
+                | "node_buf_utf8_write"
+                | "node_buf_utf8_slice"
+                | "node_buf_from_utf8"
+        ) && m.get_function("fs_node_buf_validate").is_none()
+        {
+            continue;
+        }
         if name == "node_crypto_uuid" && m.get_function("fs_web_crypto_random_uuid").is_none() { continue; }
         if name.starts_with("node_crypto_key_") && m.get_function("fs_web_crypto_algorithm_op").is_none() { continue; }
         if name.starts_with("crypto_") && m.get_function("fs_web_crypto_algorithm_register").is_none() { continue; }

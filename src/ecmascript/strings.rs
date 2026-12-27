@@ -543,6 +543,7 @@ pub(crate) fn install(module: &mut WatModule) {
             i32.const 0
         "#,
         );
+        install_node_buffer_helpers(module);
     }
     raw(
         module,
@@ -574,5 +575,1116 @@ pub(crate) fn install(module: &mut WatModule) {
         end end
         local.get $text local.get $start local.get $end call $fs_http_string_slice
     "#,
+    );
+}
+
+fn install_node_buffer_helpers(module: &mut WatModule) {
+    // Clamp a Buffer.prototype.subarray index (Number or undefined); returns -1
+    // for non-Number objects so JS runs full ToNumber coercion.
+    raw(
+        module,
+        "fs_node_buf_clamp",
+        &[("$arg", T::Anyref), ("$src_len", T::I32), ("$default_val", T::I32)],
+        Some(T::I32),
+        &[("$v", T::F64)],
+        r#"
+        local.get $arg ref.is_null if local.get $default_val return end
+        local.get $arg ref.test (ref $Number) i32.eqz if i32.const -1 return end
+        local.get $arg ref.cast (ref $Number) struct.get $Number $value f64.trunc local.tee $v
+        local.get $v f64.ne
+        local.get $v f64.const 0 f64.eq i32.or
+        if i32.const 0 return end
+        local.get $v f64.const 0 f64.lt
+        if
+            local.get $v local.get $src_len f64.convert_i32_u f64.add local.tee $v
+            f64.const 0 f64.gt
+            if local.get $v i32.trunc_sat_f64_s return end
+            i32.const 0 return
+        end
+        local.get $v local.get $src_len f64.convert_i32_u f64.lt
+        if local.get $v i32.trunc_sat_f64_s return end
+        local.get $src_len
+        "#,
+    );
+
+    raw(
+        module,
+        "fs_node_buf_subarray",
+        &[
+            ("$buf", T::Anyref),
+            ("$start_arg", T::Anyref),
+            ("$end_arg", T::Anyref),
+            ("$proto", T::Anyref),
+        ],
+        Some(T::Anyref),
+        &[
+            ("$view", T::ref_null("$Uint8ArrayRecord")),
+            ("$owner", T::ref_null("$ArrayBufferRecord")),
+            ("$src_len", T::I32),
+            ("$start", T::I32),
+            ("$end", T::I32),
+        ],
+        r#"
+        local.get $buf ref.test (ref $Object) i32.eqz if ref.null any return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.test (ref $Uint8ArrayRecord) i32.eqz if ref.null any return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.cast (ref $Uint8ArrayRecord) local.tee $view
+        struct.get $Uint8ArrayRecord $length_tracking i32.const 2046 i32.and if ref.null any return end
+        local.get $view struct.get $Uint8ArrayRecord $owner local.tee $owner ref.is_null if ref.null any return end
+        local.get $owner struct.get $ArrayBufferRecord $detached
+        local.get $owner struct.get $ArrayBufferRecord $resizable i32.or if ref.null any return end
+        local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $src_len
+        local.get $start_arg local.get $src_len i32.const 0 call $fs_node_buf_clamp local.tee $start
+        i32.const 0 i32.lt_s if ref.null any return end
+        local.get $end_arg local.get $src_len local.get $src_len call $fs_node_buf_clamp local.tee $end
+        i32.const 0 i32.lt_s if ref.null any return end
+        local.get $view struct.get $Uint8ArrayRecord $buffer
+        local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $start i32.add
+        local.get $end local.get $start i32.sub i32.const 0 local.get $end local.get $start i32.gt_s select
+        i32.const 0 local.get $proto
+        call $fs_uint8array_wrap
+        "#,
+    );
+
+    raw(
+        module,
+        "fs_node_buf_view",
+        &[("$buf", T::Anyref), ("$start", T::I32), ("$length", T::I32)],
+        Some(T::Anyref),
+        &[
+            ("$view", T::ref_null("$Uint8ArrayRecord")),
+            ("$owner", T::ref_null("$ArrayBufferRecord")),
+            ("$src_len", T::I32),
+        ],
+        r#"
+        local.get $buf ref.test (ref $Object) i32.eqz if ref.null any return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.test (ref $Uint8ArrayRecord) i32.eqz if ref.null any return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.cast (ref $Uint8ArrayRecord) local.tee $view
+        struct.get $Uint8ArrayRecord $length_tracking i32.const 2046 i32.and if ref.null any return end
+        local.get $view struct.get $Uint8ArrayRecord $owner local.tee $owner ref.is_null if ref.null any return end
+        local.get $owner struct.get $ArrayBufferRecord $detached
+        local.get $owner struct.get $ArrayBufferRecord $resizable i32.or if ref.null any return end
+        local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $src_len
+        local.get $start i32.const 0 i32.lt_s
+        local.get $length i32.const 0 i32.lt_s i32.or
+        local.get $start local.get $src_len i32.gt_u i32.or
+        if ref.null any return end
+        local.get $length local.get $src_len local.get $start i32.sub i32.gt_u
+        if ref.null any return end
+        local.get $view struct.get $Uint8ArrayRecord $buffer
+        local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $start i32.add
+        local.get $length i32.const 0 global.get $global_uint8array_prototype
+        call $fs_uint8array_wrap
+        "#,
+    );
+
+    // 16-byte SIMD memchr over linear memory for large (>= 64 KiB) Buffers.
+    raw(
+        module,
+        "fs_node_memchr_linear",
+        &[
+            ("$base", T::I32),
+            ("$first", T::I32),
+            ("$from", T::I32),
+            ("$stop", T::I32),
+        ],
+        Some(T::I32),
+        &[("$mask", T::I32)],
+        r#"
+        block $tail
+            loop $wide
+                local.get $stop local.get $from i32.sub i32.const 16 i32.lt_u br_if $tail
+                local.get $base local.get $from i32.add v128.load align=1
+                local.get $first i8x16.splat i8x16.eq i8x16.bitmask local.tee $mask
+                if
+                    local.get $from local.get $mask i32.ctz i32.add return
+                end
+                local.get $from i32.const 16 i32.add local.set $from
+                br $wide
+            end
+        end
+        block $done
+            loop $bytes
+                local.get $from local.get $stop i32.ge_u br_if $done
+                local.get $base local.get $from i32.add i32.load8_u local.get $first i32.eq
+                if local.get $from return end
+                local.get $from i32.const 1 i32.add local.set $from
+                br $bytes
+            end
+        end
+        i32.const -1
+        "#,
+    );
+
+    // Byte / slice / ASCII-string search directly over Uint8Array backing storage.
+    // 4 parameters keep calls on the allocation-free scalar-4 path:
+    // flags bit 0 = forward, bit 1 = even (UCS-2), bits 2..9 = byte (when needle is null).
+    // Returns >= 0 match index, -1 not found, or -2 for JS fallback.
+    raw(
+        module,
+        "fs_node_buf_index_of",
+        &[
+            ("$hay", T::Anyref),
+            ("$needle", T::Anyref),
+            ("$start", T::I32),
+            ("$flags", T::I32),
+        ],
+        Some(T::I32),
+        &[
+            ("$forward", T::I32),
+            ("$even", T::I32),
+            ("$nlen", T::I32),
+            ("$hview", T::ref_null("$Uint8ArrayRecord")),
+            ("$howner", T::ref_null("$ArrayBufferRecord")),
+            ("$hstorage", T::Anyref),
+            ("$hbytes", T::ref_null("$ArrayBufferBytes")),
+            ("$hoff", T::I32),
+            ("$haddr", T::I32),
+            ("$hlen", T::I32),
+            ("$nview", T::ref_null("$Uint8ArrayRecord")),
+            ("$nowner", T::ref_null("$ArrayBufferRecord")),
+            ("$nstorage", T::Anyref),
+            ("$nbytes", T::ref_null("$ArrayBufferBytes")),
+            ("$noff", T::I32),
+            ("$naddr", T::I32),
+            ("$nstep", T::I32),
+            ("$text", T::ref_null("$String")),
+            ("$lit", T::ref_null("$StaticString")),
+            ("$first", T::I32),
+            ("$last_b", T::I32),
+            ("$last", T::I32),
+            ("$i", T::I32),
+            ("$hit", T::I32),
+            ("$j", T::I32),
+            ("$step", T::I32),
+            ("$hb", T::I32),
+            ("$nb", T::I32),
+        ],
+        r#"
+        local.get $flags i32.const 1 i32.and local.set $forward
+        local.get $flags i32.const 2 i32.and local.set $even
+        local.get $hay ref.test (ref $Object) i32.eqz if i32.const -2 return end
+        local.get $hay ref.cast (ref $Object) struct.get $Object $value
+        ref.test (ref $Uint8ArrayRecord) i32.eqz if i32.const -2 return end
+        local.get $hay ref.cast (ref $Object) struct.get $Object $value
+        ref.cast (ref $Uint8ArrayRecord) local.tee $hview
+        struct.get $Uint8ArrayRecord $length_tracking i32.const 2046 i32.and if i32.const -2 return end
+        local.get $hview struct.get $Uint8ArrayRecord $owner local.tee $howner ref.is_null if i32.const -2 return end
+        local.get $howner struct.get $ArrayBufferRecord $detached if i32.const -1 return end
+        local.get $howner struct.get $ArrayBufferRecord $resizable
+        if (result i32)
+            local.get $hview ref.as_non_null local.get $howner ref.as_non_null call $fs_uint8array_length_for
+        else
+            local.get $hview struct.get $Uint8ArrayRecord $byte_length
+        end
+        local.tee $hlen i32.const 0 i32.le_s if i32.const -1 return end
+        local.get $hview struct.get $Uint8ArrayRecord $byte_offset local.set $hoff
+        i32.const -1 local.set $haddr
+        local.get $howner struct.get $ArrayBufferRecord $storage local.tee $hstorage
+        ref.test (ref $ArrayBufferBytes)
+        if
+            local.get $hstorage ref.cast (ref $ArrayBufferBytes) local.set $hbytes
+        else
+            local.get $hstorage ref.test (ref $LinearBytes) i32.eqz if i32.const -2 return end
+            local.get $hstorage ref.cast (ref $LinearBytes) struct.get $LinearBytes $address
+            local.get $hoff i32.add local.set $haddr
+        end
+
+        local.get $needle ref.is_null
+        if
+            local.get $flags i32.const 2 i32.shr_u i32.const 255 i32.and local.set $first
+            local.get $forward
+            if
+                local.get $start i32.const 0 i32.lt_s if i32.const 0 local.set $start end
+                local.get $start local.get $hlen i32.ge_s if i32.const -1 return end
+                local.get $haddr i32.const 0 i32.lt_s
+                if
+                    local.get $hbytes ref.cast (ref $StringBytes) local.get $first
+                    local.get $hoff local.get $start i32.add
+                    local.get $hoff local.get $hlen i32.add
+                    call $fs_units_index_of_u8 local.tee $hit
+                    i32.const 0 i32.lt_s if i32.const -1 return end
+                    local.get $hit local.get $hoff i32.sub return
+                end
+                local.get $haddr local.get $first local.get $start local.get $hlen
+                call $fs_node_memchr_linear return
+            end
+            local.get $start local.get $hlen i32.const 1 i32.sub
+            local.get $start local.get $hlen i32.lt_s select local.set $i
+            local.get $haddr i32.const 0 i32.lt_s
+            if
+                block $rev_gc_done loop $rev_gc
+                    local.get $i i32.const 0 i32.lt_s br_if $rev_gc_done
+                    local.get $hbytes local.get $hoff local.get $i i32.add array.get_u $ArrayBufferBytes
+                    local.get $first i32.eq if local.get $i return end
+                    local.get $i i32.const 1 i32.sub local.set $i br $rev_gc
+                end end
+                i32.const -1 return
+            end
+            block $rev_lin_done loop $rev_lin
+                local.get $i i32.const 0 i32.lt_s br_if $rev_lin_done
+                local.get $haddr local.get $i i32.add i32.load8_u
+                local.get $first i32.eq if local.get $i return end
+                local.get $i i32.const 1 i32.sub local.set $i br $rev_lin
+            end end
+            i32.const -1 return
+        end
+
+        i32.const -1 local.set $naddr
+        i32.const 1 local.set $nstep
+        local.get $needle ref.test (ref $StaticString)
+        if
+            local.get $even if i32.const -2 return end
+            local.get $needle ref.cast (ref $StaticString) local.tee $lit
+            struct.get $StaticString $length local.tee $nlen i32.const 0 i32.le_s if i32.const -2 return end
+            local.get $lit struct.get $StaticString $offset local.tee $naddr
+            local.get $nlen call $fs_static_memory_kind if i32.const -2 return end
+            i32.const 2 local.set $nstep
+        else
+            local.get $needle ref.test (ref $String)
+            if
+                local.get $even if i32.const -2 return end
+                local.get $needle ref.cast (ref $String) local.tee $text
+                struct.get $String $data local.tee $nstorage
+                ref.test (ref $StringBytes) i32.eqz if i32.const -2 return end
+                local.get $text struct.get $String $length local.tee $nlen i32.const 0 i32.le_s if i32.const -2 return end
+                local.get $text struct.get $String $info i32.const 536870911 i32.and local.set $noff
+                local.get $nstorage ref.cast (ref $ArrayBufferBytes) local.set $nbytes
+                local.get $text struct.get $String $info i32.const 536870912 i32.and i32.eqz
+                if
+                    i32.const 0 local.set $j
+                    block $ascii_ok loop $ascii_chk
+                        local.get $j local.get $nlen i32.ge_u br_if $ascii_ok
+                        local.get $nbytes local.get $noff local.get $j i32.add array.get_u $ArrayBufferBytes
+                        i32.const 128 i32.ge_u if i32.const -2 return end
+                        local.get $j i32.const 1 i32.add local.set $j br $ascii_chk
+                    end end
+                    local.get $text local.get $text struct.get $String $info i32.const 536870912 i32.or struct.set $String $info
+                end
+            else
+                local.get $needle ref.test (ref $Object) i32.eqz if i32.const -2 return end
+                local.get $needle ref.cast (ref $Object) struct.get $Object $value
+                ref.test (ref $Uint8ArrayRecord) i32.eqz if i32.const -2 return end
+                local.get $needle ref.cast (ref $Object) struct.get $Object $value
+                ref.cast (ref $Uint8ArrayRecord) local.tee $nview
+                struct.get $Uint8ArrayRecord $length_tracking i32.const 2046 i32.and if i32.const -2 return end
+                local.get $nview struct.get $Uint8ArrayRecord $owner local.tee $nowner ref.is_null if i32.const -2 return end
+                local.get $nowner struct.get $ArrayBufferRecord $detached if i32.const -1 return end
+                local.get $nowner struct.get $ArrayBufferRecord $resizable
+                if (result i32)
+                    local.get $nview ref.as_non_null local.get $nowner ref.as_non_null call $fs_uint8array_length_for
+                else
+                    local.get $nview struct.get $Uint8ArrayRecord $byte_length
+                end
+                local.set $nlen
+                local.get $even if local.get $nlen i32.const -2 i32.and local.set $nlen end
+                local.get $nlen i32.const 0 i32.le_s if i32.const -1 return end
+                local.get $nview struct.get $Uint8ArrayRecord $byte_offset local.set $noff
+                local.get $nowner struct.get $ArrayBufferRecord $storage local.tee $nstorage
+                ref.test (ref $ArrayBufferBytes)
+                if
+                    local.get $nstorage ref.cast (ref $ArrayBufferBytes) local.set $nbytes
+                else
+                    local.get $nstorage ref.test (ref $LinearBytes) i32.eqz if i32.const -2 return end
+                    local.get $nstorage ref.cast (ref $LinearBytes) struct.get $LinearBytes $address
+                    local.get $noff i32.add local.set $naddr
+                end
+            end
+        end
+
+        local.get $nlen local.get $hlen i32.gt_s if i32.const -1 return end
+        local.get $hlen local.get $nlen i32.sub local.set $last
+        local.get $naddr i32.const 0 i32.lt_s
+        if
+            local.get $nbytes local.get $noff array.get_u $ArrayBufferBytes local.set $first
+            local.get $nbytes local.get $noff local.get $nlen i32.add i32.const 1 i32.sub array.get_u $ArrayBufferBytes local.set $last_b
+        else
+            local.get $naddr i32.load8_u local.set $first
+            local.get $naddr local.get $nlen i32.const 1 i32.sub local.get $nstep i32.mul i32.add i32.load8_u local.set $last_b
+        end
+
+        local.get $forward local.get $haddr i32.const 0 i32.lt_s i32.and local.get $naddr i32.const 0 i32.lt_s i32.and
+        if
+            local.get $start i32.const 0 i32.lt_s if i32.const 0 local.set $start end
+            local.get $start local.set $i
+            block $gc_done loop $gc_fwd
+                local.get $i local.get $last i32.gt_s br_if $gc_done
+                local.get $hbytes ref.cast (ref $StringBytes) local.get $first
+                local.get $hoff local.get $i i32.add
+                local.get $hoff local.get $last i32.add i32.const 1 i32.add
+                call $fs_units_index_of_u8 local.tee $hit
+                i32.const 0 i32.lt_s br_if $gc_done
+                local.get $hit local.get $hoff i32.sub local.set $i
+                block $gc_next
+                    local.get $even if local.get $i i32.const 1 i32.and br_if $gc_next end
+                    local.get $nlen i32.const 1 i32.eq if local.get $i return end
+                    local.get $hbytes local.get $hit local.get $nlen i32.add i32.const 1 i32.sub array.get_u $ArrayBufferBytes
+                    local.get $last_b i32.ne br_if $gc_next
+                    i32.const 1 local.set $j
+                    block $gc_match loop $gc_cmp
+                        local.get $j local.get $nlen i32.const 1 i32.sub i32.ge_u br_if $gc_match
+                        local.get $hbytes local.get $hit local.get $j i32.add array.get_u $ArrayBufferBytes
+                        local.get $nbytes local.get $noff local.get $j i32.add array.get_u $ArrayBufferBytes
+                        i32.ne br_if $gc_next
+                        local.get $j i32.const 1 i32.add local.set $j br $gc_cmp
+                    end end
+                    local.get $i return
+                end
+                local.get $i i32.const 1 i32.add local.set $i
+                br $gc_fwd
+            end end
+            i32.const -1 return
+        end
+
+        local.get $forward
+        if
+            local.get $start i32.const 0 i32.lt_s if i32.const 0 local.set $start end
+            local.get $start local.set $i
+            block $fwd_done loop $fwd
+                local.get $i local.get $last i32.gt_s br_if $fwd_done
+                local.get $haddr i32.const 0 i32.lt_s
+                if
+                    local.get $hbytes ref.cast (ref $StringBytes) local.get $first
+                    local.get $hoff local.get $i i32.add
+                    local.get $hoff local.get $last i32.add i32.const 1 i32.add
+                    call $fs_units_index_of_u8 local.tee $hit
+                    i32.const 0 i32.lt_s br_if $fwd_done
+                    local.get $hit local.get $hoff i32.sub local.set $i
+                else
+                    local.get $haddr local.get $first local.get $i local.get $last i32.const 1 i32.add
+                    call $fs_node_memchr_linear local.tee $i
+                    i32.const 0 i32.lt_s br_if $fwd_done
+                end
+                block $fwd_next
+                    local.get $even if local.get $i i32.const 1 i32.and br_if $fwd_next end
+                    local.get $nlen i32.const 1 i32.eq if local.get $i return end
+                    local.get $haddr i32.const 0 i32.lt_s
+                    if (result i32)
+                        local.get $hbytes local.get $hoff local.get $i i32.add local.get $nlen i32.add i32.const 1 i32.sub array.get_u $ArrayBufferBytes
+                    else
+                        local.get $haddr local.get $i i32.add local.get $nlen i32.add i32.const 1 i32.sub i32.load8_u
+                    end
+                    local.get $last_b i32.ne br_if $fwd_next
+                    i32.const 1 local.set $j
+                    block $fwd_match loop $fwd_cmp
+                        local.get $j local.get $nlen i32.const 1 i32.sub i32.ge_u br_if $fwd_match
+                        local.get $haddr i32.const 0 i32.lt_s
+                        if (result i32)
+                            local.get $hbytes local.get $hoff local.get $i i32.add local.get $j i32.add array.get_u $ArrayBufferBytes
+                        else
+                            local.get $haddr local.get $i i32.add local.get $j i32.add i32.load8_u
+                        end
+                        local.set $hb
+                        local.get $naddr i32.const 0 i32.lt_s
+                        if (result i32)
+                            local.get $nbytes local.get $noff local.get $j i32.add array.get_u $ArrayBufferBytes
+                        else
+                            local.get $naddr local.get $j local.get $nstep i32.mul i32.add i32.load8_u
+                        end
+                        local.set $nb
+                        local.get $hb local.get $nb i32.ne br_if $fwd_next
+                        local.get $j i32.const 1 i32.add local.set $j br $fwd_cmp
+                    end end
+                    local.get $i return
+                end
+                local.get $i i32.const 1 i32.add local.set $i
+                br $fwd
+            end end
+            i32.const -1 return
+        end
+
+        local.get $start local.get $last local.get $start local.get $last i32.le_s select local.set $i
+        i32.const 1 local.set $step
+        local.get $even if
+            local.get $i i32.const -2 i32.and local.set $i
+            i32.const 2 local.set $step
+        end
+        block $bwd_done loop $bwd
+            local.get $i i32.const 0 i32.lt_s br_if $bwd_done
+            block $bwd_next
+                local.get $haddr i32.const 0 i32.lt_s
+                if (result i32)
+                    local.get $hbytes local.get $hoff local.get $i i32.add array.get_u $ArrayBufferBytes
+                else
+                    local.get $haddr local.get $i i32.add i32.load8_u
+                end
+                local.get $first i32.ne br_if $bwd_next
+                local.get $nlen i32.const 1 i32.eq if local.get $i return end
+                local.get $haddr i32.const 0 i32.lt_s
+                if (result i32)
+                    local.get $hbytes local.get $hoff local.get $i i32.add local.get $nlen i32.add i32.const 1 i32.sub array.get_u $ArrayBufferBytes
+                else
+                    local.get $haddr local.get $i i32.add local.get $nlen i32.add i32.const 1 i32.sub i32.load8_u
+                end
+                local.get $last_b i32.ne br_if $bwd_next
+                i32.const 1 local.set $j
+                block $bwd_match loop $bwd_cmp
+                    local.get $j local.get $nlen i32.const 1 i32.sub i32.ge_u br_if $bwd_match
+                    local.get $haddr i32.const 0 i32.lt_s
+                    if (result i32)
+                        local.get $hbytes local.get $hoff local.get $i i32.add local.get $j i32.add array.get_u $ArrayBufferBytes
+                    else
+                        local.get $haddr local.get $i i32.add local.get $j i32.add i32.load8_u
+                    end
+                    local.set $hb
+                    local.get $naddr i32.const 0 i32.lt_s
+                    if (result i32)
+                        local.get $nbytes local.get $noff local.get $j i32.add array.get_u $ArrayBufferBytes
+                    else
+                        local.get $naddr local.get $j local.get $nstep i32.mul i32.add i32.load8_u
+                    end
+                    local.set $nb
+                    local.get $hb local.get $nb i32.ne br_if $bwd_next
+                    local.get $j i32.const 1 i32.add local.set $j br $bwd_cmp
+                end end
+                local.get $i return
+            end
+            local.get $i local.get $step i32.sub local.set $i
+            br $bwd
+        end end
+        i32.const -1
+        "#,
+    );
+
+    if module.get_function("fs_codec_encode").is_none()
+        || module.get_function("fs_codec_decode_utf8").is_none()
+        || module.get_function("fs_codec_encoded_length").is_none()
+    {
+        return;
+    }
+
+    // Validate ASCII (utf8=0) or RFC 3629 UTF-8 (utf8=1) directly over TypedArray,
+    // ArrayBuffer, or SharedArrayBuffer storage without allocating wrapper views.
+    // Returns 1 (true), 0 (false), or -1 (invalid argument type).
+    raw(
+        module,
+        "fs_node_buf_validate",
+        &[("$input", T::Anyref), ("$utf8", T::I32)],
+        Some(T::I32),
+        &[
+            ("$val", T::Anyref),
+            ("$view", T::ref_null("$Uint8ArrayRecord")),
+            ("$owner", T::ref_null("$ArrayBufferRecord")),
+            ("$srec", T::ref_null("$SharedArrayBufferRecord")),
+            ("$storage", T::Anyref),
+            ("$bytes", T::ref_null("$ArrayBufferBytes")),
+            ("$offset", T::I32),
+            ("$address", T::I32),
+            ("$length", T::I32),
+            ("$size", T::I32),
+            ("$shift", T::I32),
+            ("$at", T::I32),
+            ("$end", T::I32),
+            ("$b0", T::I32),
+            ("$b1", T::I32),
+            ("$b2", T::I32),
+            ("$b3", T::I32),
+        ],
+        r#"
+        local.get $input ref.test (ref $Object) i32.eqz if i32.const -1 return end
+        local.get $input ref.cast (ref $Object) struct.get $Object $value local.set $val
+        i32.const -1 local.set $address
+        local.get $val ref.test (ref $Uint8ArrayRecord)
+        if
+            local.get $val ref.cast (ref $Uint8ArrayRecord) local.tee $view
+            struct.get $Uint8ArrayRecord $length_tracking i32.const 8 i32.and if i32.const -1 return end
+            local.get $view struct.get $Uint8ArrayRecord $byte_offset local.set $offset
+            local.get $view struct.get $Uint8ArrayRecord $owner local.tee $owner ref.is_null i32.eqz
+            if
+                local.get $owner struct.get $ArrayBufferRecord $detached if i32.const 1 return end
+                local.get $owner struct.get $ArrayBufferRecord $resizable
+                if
+                    local.get $owner ref.as_non_null call $fs_buffer_byte_length local.set $size
+                    local.get $offset local.get $size i32.gt_u if i32.const 1 return end
+                    local.get $view struct.get $Uint8ArrayRecord $length_tracking i32.const 1 i32.and
+                    if
+                        local.get $view struct.get $Uint8ArrayRecord $length_tracking i32.const 12 i32.shr_u i32.const 3 i32.and local.set $shift
+                        local.get $size local.get $offset i32.sub local.get $shift i32.shr_u local.get $shift i32.shl local.set $length
+                    else
+                        local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
+                        local.get $size local.get $offset i32.sub i32.gt_u if i32.const 1 return end
+                    end
+                else
+                    local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $length
+                end
+                local.get $length i32.const 0 i32.le_s if i32.const 1 return end
+                local.get $owner struct.get $ArrayBufferRecord $storage local.set $storage
+            else
+                local.get $view struct.get $Uint8ArrayRecord $buffer call $fs_shared_record local.tee $srec
+                ref.as_non_null call $fs_shared_byte_length local.set $size
+                local.get $offset local.get $size i32.gt_u if i32.const 1 return end
+                local.get $view struct.get $Uint8ArrayRecord $length_tracking i32.const 1 i32.and
+                if
+                    local.get $view struct.get $Uint8ArrayRecord $length_tracking i32.const 12 i32.shr_u i32.const 3 i32.and local.set $shift
+                    local.get $size local.get $offset i32.sub local.get $shift i32.shr_u local.get $shift i32.shl local.set $length
+                else
+                    local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $length
+                    local.get $size local.get $offset i32.sub i32.gt_u if i32.const 1 return end
+                end
+                local.get $length i32.const 0 i32.le_s if i32.const 1 return end
+                local.get $length array.new_default $ArrayBufferBytes local.set $bytes
+                local.get $srec struct.get $SharedArrayBufferRecord $growable i32.const -256 i32.and
+                local.get $bytes ref.as_non_null i32.const 0
+                local.get $srec struct.get $SharedArrayBufferRecord $base local.get $offset i32.add
+                local.get $length call $fs_shared_copy
+                i32.const 0 local.set $offset
+                local.get $bytes local.set $storage
+            end
+        else
+            local.get $val ref.test (ref $ArrayBufferRecord)
+            if
+                local.get $val ref.cast (ref $ArrayBufferRecord) local.tee $owner
+                struct.get $ArrayBufferRecord $detached if i32.const 1 return end
+                local.get $owner ref.as_non_null call $fs_buffer_byte_length local.tee $length
+                i32.const 0 i32.le_s if i32.const 1 return end
+                local.get $owner struct.get $ArrayBufferRecord $storage local.set $storage
+            else
+                local.get $val ref.test (ref $SharedArrayBufferRecord) i32.eqz if i32.const -1 return end
+                local.get $val ref.cast (ref $SharedArrayBufferRecord) local.tee $srec
+                ref.as_non_null call $fs_shared_byte_length local.tee $length
+                i32.const 0 i32.le_s if i32.const 1 return end
+                local.get $length array.new_default $ArrayBufferBytes local.set $bytes
+                local.get $srec struct.get $SharedArrayBufferRecord $growable i32.const -256 i32.and
+                local.get $bytes ref.as_non_null i32.const 0
+                local.get $srec struct.get $SharedArrayBufferRecord $base
+                local.get $length call $fs_shared_copy
+                local.get $bytes local.set $storage
+            end
+        end
+
+        local.get $storage ref.test (ref $ArrayBufferBytes)
+        if
+            local.get $storage ref.cast (ref $ArrayBufferBytes) local.set $bytes
+        else
+            local.get $storage ref.test (ref $LinearBytes)
+            if
+                local.get $storage ref.cast (ref $LinearBytes) struct.get $LinearBytes $address
+                local.get $offset i32.add local.set $address
+            else
+                local.get $storage ref.test (ref $ExternalBytes)
+                if
+                    local.get $length array.new_default $ArrayBufferBytes local.set $bytes
+                    local.get $storage ref.cast (ref $ExternalBytes) struct.get $ExternalBytes $base
+                    local.get $bytes ref.as_non_null i32.const 0 local.get $offset local.get $length
+                    call $fs_external_call_read
+                    i32.const 0 local.set $offset
+                else
+                    local.get $storage local.get $offset local.get $length call $fs_codec_wide_bytes local.set $bytes
+                    i32.const 0 local.set $offset
+                end
+            end
+        end
+
+        local.get $address i32.const 0 i32.ge_s
+        if
+            local.get $address local.get $length call $fs_codec_ascii_memory local.tee $at
+            local.get $length i32.eq if i32.const 1 return end
+            local.get $utf8 i32.eqz if i32.const 0 return end
+            block $lin_ok loop $lin_loop
+                local.get $at local.get $length i32.ge_u br_if $lin_ok
+                local.get $address local.get $at i32.add i32.load8_u local.tee $b0
+                i32.const 128 i32.lt_u
+                if
+                    local.get $at i32.const 1 i32.add local.set $at
+                    local.get $length local.get $at i32.sub i32.const 16 i32.ge_u
+                    if
+                        local.get $address local.get $at i32.add i32.load8_u i32.const 128 i32.lt_u
+                        if
+                            local.get $address local.get $at i32.add local.get $length local.get $at i32.sub
+                            call $fs_codec_ascii_memory local.get $at i32.add local.set $at
+                        end
+                    end
+                    br $lin_loop
+                end
+                local.get $b0 i32.const 194 i32.ge_u local.get $b0 i32.const 223 i32.le_u i32.and
+                if
+                    local.get $at i32.const 1 i32.add local.get $length i32.ge_u if i32.const 0 return end
+                    local.get $address local.get $at i32.add i32.load8_u offset=1 i32.const 192 i32.and i32.const 128 i32.ne if i32.const 0 return end
+                    local.get $at i32.const 2 i32.add local.set $at br $lin_loop
+                end
+                local.get $b0 i32.const 224 i32.ge_u local.get $b0 i32.const 239 i32.le_u i32.and
+                if
+                    local.get $at i32.const 2 i32.add local.get $length i32.ge_u if i32.const 0 return end
+                    local.get $address local.get $at i32.add i32.load8_u offset=1 local.set $b1
+                    local.get $address local.get $at i32.add i32.load8_u offset=2 local.set $b2
+                    local.get $b1 i32.const 192 i32.and i32.const 128 i32.ne
+                    local.get $b2 i32.const 192 i32.and i32.const 128 i32.ne i32.or
+                    local.get $b0 i32.const 224 i32.eq local.get $b1 i32.const 160 i32.lt_u i32.and i32.or
+                    local.get $b0 i32.const 237 i32.eq local.get $b1 i32.const 160 i32.ge_u i32.and i32.or
+                    if i32.const 0 return end
+                    local.get $at i32.const 3 i32.add local.set $at br $lin_loop
+                end
+                local.get $b0 i32.const 240 i32.ge_u local.get $b0 i32.const 244 i32.le_u i32.and
+                if
+                    local.get $at i32.const 3 i32.add local.get $length i32.ge_u if i32.const 0 return end
+                    local.get $address local.get $at i32.add i32.load8_u offset=1 local.set $b1
+                    local.get $address local.get $at i32.add i32.load8_u offset=2 local.set $b2
+                    local.get $address local.get $at i32.add i32.load8_u offset=3 local.set $b3
+                    local.get $b1 i32.const 192 i32.and i32.const 128 i32.ne
+                    local.get $b2 i32.const 192 i32.and i32.const 128 i32.ne i32.or
+                    local.get $b3 i32.const 192 i32.and i32.const 128 i32.ne i32.or
+                    local.get $b0 i32.const 240 i32.eq local.get $b1 i32.const 144 i32.lt_u i32.and i32.or
+                    local.get $b0 i32.const 244 i32.eq local.get $b1 i32.const 144 i32.ge_u i32.and i32.or
+                    if i32.const 0 return end
+                    local.get $at i32.const 4 i32.add local.set $at br $lin_loop
+                end
+                i32.const 0 return
+            end end
+            i32.const 1 return
+        end
+
+        local.get $bytes ref.as_non_null local.get $offset i32.const 0 local.get $length
+        call $fs_codec_ascii_gc local.tee $at
+        local.get $length i32.eq if i32.const 1 return end
+        local.get $utf8 i32.eqz if i32.const 0 return end
+        local.get $offset local.get $length i32.add local.set $end
+        local.get $offset local.get $at i32.add local.set $at
+        block $gc_ok loop $gc_loop
+            local.get $at local.get $end i32.ge_u br_if $gc_ok
+            local.get $bytes local.get $at array.get_u $ArrayBufferBytes local.tee $b0
+            i32.const 128 i32.lt_u
+            if
+                local.get $at i32.const 1 i32.add local.set $at
+                local.get $end local.get $at i32.sub i32.const 16 i32.ge_u
+                if
+                    local.get $bytes local.get $at array.get_u $ArrayBufferBytes i32.const 128 i32.lt_u
+                    if
+                        local.get $bytes ref.as_non_null local.get $at i32.const 0 local.get $end local.get $at i32.sub
+                        call $fs_codec_ascii_gc local.get $at i32.add local.set $at
+                    end
+                end
+                br $gc_loop
+            end
+            local.get $b0 i32.const 194 i32.ge_u local.get $b0 i32.const 223 i32.le_u i32.and
+            if
+                local.get $at i32.const 1 i32.add local.get $end i32.ge_u if i32.const 0 return end
+                local.get $bytes local.get $at i32.const 1 i32.add array.get_u $ArrayBufferBytes
+                i32.const 192 i32.and i32.const 128 i32.ne if i32.const 0 return end
+                local.get $at i32.const 2 i32.add local.set $at br $gc_loop
+            end
+            local.get $b0 i32.const 224 i32.ge_u local.get $b0 i32.const 239 i32.le_u i32.and
+            if
+                local.get $at i32.const 2 i32.add local.get $end i32.ge_u if i32.const 0 return end
+                local.get $bytes local.get $at i32.const 1 i32.add array.get_u $ArrayBufferBytes local.set $b1
+                local.get $bytes local.get $at i32.const 2 i32.add array.get_u $ArrayBufferBytes local.set $b2
+                local.get $b1 i32.const 192 i32.and i32.const 128 i32.ne
+                local.get $b2 i32.const 192 i32.and i32.const 128 i32.ne i32.or
+                local.get $b0 i32.const 224 i32.eq local.get $b1 i32.const 160 i32.lt_u i32.and i32.or
+                local.get $b0 i32.const 237 i32.eq local.get $b1 i32.const 160 i32.ge_u i32.and i32.or
+                if i32.const 0 return end
+                local.get $at i32.const 3 i32.add local.set $at br $gc_loop
+            end
+            local.get $b0 i32.const 240 i32.ge_u local.get $b0 i32.const 244 i32.le_u i32.and
+            if
+                local.get $at i32.const 3 i32.add local.get $end i32.ge_u if i32.const 0 return end
+                local.get $bytes local.get $at i32.const 1 i32.add array.get_u $ArrayBufferBytes local.set $b1
+                local.get $bytes local.get $at i32.const 2 i32.add array.get_u $ArrayBufferBytes local.set $b2
+                local.get $bytes local.get $at i32.const 3 i32.add array.get_u $ArrayBufferBytes local.set $b3
+                local.get $b1 i32.const 192 i32.and i32.const 128 i32.ne
+                local.get $b2 i32.const 192 i32.and i32.const 128 i32.ne i32.or
+                local.get $b3 i32.const 192 i32.and i32.const 128 i32.ne i32.or
+                local.get $b0 i32.const 240 i32.eq local.get $b1 i32.const 144 i32.lt_u i32.and i32.or
+                local.get $b0 i32.const 244 i32.eq local.get $b1 i32.const 144 i32.ge_u i32.and i32.or
+                if i32.const 0 return end
+                local.get $at i32.const 4 i32.add local.set $at br $gc_loop
+            end
+            i32.const 0 return
+        end end
+        i32.const 1
+        "#,
+    );
+
+    // Exact UTF-8 byte length across StaticString, flat narrow/wide String, and ropes.
+    raw(
+        module,
+        "fs_node_utf8_byte_length",
+        &[("$str", T::Anyref)],
+        Some(T::I32),
+        &[
+            ("$lit", T::ref_null("$StaticString")),
+            ("$text", T::ref_null("$String")),
+            ("$data", T::Anyref),
+            ("$bytes", T::ref_null("$ArrayBufferBytes")),
+            ("$len", T::I32),
+            ("$ptr", T::I32),
+            ("$end", T::I32),
+            ("$kind", T::I32),
+            ("$i", T::I32),
+            ("$extra", T::I32),
+            ("$c", T::I32),
+        ],
+        r#"
+        local.get $str ref.test (ref $StaticString)
+        if
+            local.get $str ref.cast (ref $StaticString) local.tee $lit
+            struct.get $StaticString $length local.tee $len i32.eqz if i32.const 0 return end
+            local.get $lit struct.get $StaticString $offset local.tee $ptr
+            local.get $len call $fs_static_memory_kind local.tee $kind
+            i32.eqz if local.get $len return end
+            local.get $kind i32.const 1 i32.eq
+            if
+                local.get $ptr local.get $len i32.const 1 i32.shl i32.add local.set $end
+                block $lat_done loop $lat_loop
+                    local.get $ptr local.get $end i32.ge_u br_if $lat_done
+                    local.get $extra local.get $ptr i32.load16_u i32.const 128 i32.ge_u i32.add local.set $extra
+                    local.get $ptr i32.const 2 i32.add local.set $ptr br $lat_loop
+                end end
+                local.get $len local.get $extra i32.add return
+            end
+            block $wide_done loop $wide_loop
+                local.get $i local.get $len i32.ge_u br_if $wide_done
+                local.get $ptr local.get $i i32.const 1 i32.shl i32.add i32.load16_u local.tee $c
+                i32.const 128 i32.ge_u
+                if
+                    local.get $c i32.const 2048 i32.lt_u
+                    if
+                        local.get $extra i32.const 1 i32.add local.set $extra
+                    else
+                        local.get $extra i32.const 2 i32.add local.set $extra
+                        local.get $c i32.const 64512 i32.and i32.const 55296 i32.eq
+                        local.get $i i32.const 1 i32.add local.get $len i32.lt_u i32.and
+                        if
+                            local.get $ptr local.get $i i32.const 1 i32.add i32.const 1 i32.shl i32.add i32.load16_u
+                            i32.const 64512 i32.and i32.const 56320 i32.eq
+                            if local.get $i i32.const 1 i32.add local.set $i end
+                        end
+                    end
+                end
+                local.get $i i32.const 1 i32.add local.set $i br $wide_loop
+            end end
+            local.get $len local.get $extra i32.add return
+        end
+        local.get $str ref.cast (ref $String) local.tee $text
+        struct.get $String $length local.tee $len i32.eqz if i32.const 0 return end
+        local.get $text struct.get $String $info i32.const 536870912 i32.and
+        if local.get $len return end
+        local.get $text struct.get $String $data local.tee $data
+        ref.test (ref $StringBytes)
+        if
+            local.get $data ref.cast (ref $ArrayBufferBytes) local.set $bytes
+            local.get $text struct.get $String $info i32.const 536870911 i32.and local.tee $i
+            local.get $len i32.add local.set $end
+            block $sb_done loop $sb_loop
+                local.get $i local.get $end i32.ge_u br_if $sb_done
+                local.get $bytes ref.as_non_null local.get $i i32.const 0 local.get $end local.get $i i32.sub
+                call $fs_codec_ascii_gc local.get $i i32.add local.tee $i
+                local.get $end i32.ge_u br_if $sb_done
+                local.get $extra i32.const 1 i32.add local.set $extra
+                local.get $i i32.const 1 i32.add local.set $i br $sb_loop
+            end end
+            local.get $extra i32.eqz
+            if local.get $text local.get $text struct.get $String $info i32.const 536870912 i32.or struct.set $String $info end
+            local.get $len local.get $extra i32.add return
+        end
+        local.get $text ref.as_non_null call $fs_codec_encoded_length
+        "#,
+    );
+
+    // Zero-view-allocation UTF-8 write directly into a Buffer/Uint8Array range.
+    // Returns bytes written >= 0, or -1 for JS fallback (SAB/External/non-Uint8Array).
+    raw(
+        module,
+        "fs_node_buf_utf8_write",
+        &[
+            ("$buf", T::Anyref),
+            ("$str", T::Anyref),
+            ("$offset", T::I32),
+            ("$length", T::I32),
+        ],
+        Some(T::I32),
+        &[
+            ("$view", T::ref_null("$Uint8ArrayRecord")),
+            ("$owner", T::ref_null("$ArrayBufferRecord")),
+            ("$storage", T::Anyref),
+            ("$lit", T::ref_null("$StaticString")),
+            ("$text", T::ref_null("$String")),
+            ("$data", T::Anyref),
+            ("$rope", T::ref_null("$StringRope")),
+            ("$live", T::I32),
+            ("$dest", T::I32),
+            ("$slen", T::I32),
+            ("$n", T::I32),
+            ("$ptr", T::I32),
+            ("$addr", T::I32),
+            ("$k", T::I32),
+            ("$w0", T::I32),
+            ("$w1", T::I32),
+            ("$counts", T::I64),
+        ],
+        r#"
+        local.get $length i32.const 0 i32.le_s if i32.const 0 return end
+        local.get $buf ref.test (ref $Object) i32.eqz if i32.const -1 return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.test (ref $Uint8ArrayRecord) i32.eqz if i32.const -1 return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.cast (ref $Uint8ArrayRecord) local.tee $view
+        struct.get $Uint8ArrayRecord $length_tracking i32.const 2046 i32.and if i32.const -1 return end
+        local.get $view struct.get $Uint8ArrayRecord $owner local.tee $owner ref.is_null if i32.const -1 return end
+        local.get $owner struct.get $ArrayBufferRecord $detached if i32.const 0 return end
+        local.get $owner struct.get $ArrayBufferRecord $storage ref.test (ref $ExternalBytes) if i32.const -1 return end
+        local.get $owner struct.get $ArrayBufferRecord $resizable
+        if (result i32)
+            local.get $view ref.as_non_null local.get $owner ref.as_non_null call $fs_uint8array_length_for
+        else
+            local.get $view struct.get $Uint8ArrayRecord $byte_length
+        end
+        local.set $live
+        local.get $offset i32.const 0 i32.lt_s
+        local.get $offset local.get $live i32.gt_s i32.or
+        if i32.const 0 return end
+        local.get $length local.get $live local.get $offset i32.sub i32.gt_s
+        if local.get $live local.get $offset i32.sub local.set $length end
+        local.get $length i32.const 0 i32.le_s if i32.const 0 return end
+        local.get $view ref.as_non_null local.get $owner ref.as_non_null call $fs_view_storage local.set $storage
+        local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $offset i32.add local.set $dest
+
+        local.get $str ref.test (ref $StaticString)
+        if
+            local.get $str ref.cast (ref $StaticString) local.tee $lit
+            struct.get $StaticString $length local.tee $slen i32.eqz if i32.const 0 return end
+            local.get $lit struct.get $StaticString $offset local.tee $ptr
+            local.get $slen call $fs_static_memory_kind i32.eqz
+            if
+                local.get $slen local.get $length local.get $slen local.get $length i32.le_s select local.set $n
+                local.get $storage ref.test (ref $ArrayBufferBytes)
+                if
+                    local.get $storage ref.cast (ref $StringBytes) local.get $dest local.get $ptr local.get $n
+                    call $fs_string_narrow_from_memory
+                    local.get $n return
+                end
+                local.get $storage ref.cast (ref $LinearBytes) struct.get $LinearBytes $address
+                local.get $dest i32.add local.set $addr
+                block $lit4_done loop $lit4
+                    local.get $k i32.const 4 i32.add local.get $n i32.gt_s br_if $lit4_done
+                    local.get $ptr local.get $k i32.const 1 i32.shl i32.add i32.load local.set $w0
+                    local.get $ptr local.get $k i32.const 1 i32.shl i32.add i32.load offset=4 local.set $w1
+                    local.get $addr local.get $k i32.add
+                    local.get $w0 local.get $w0 i32.const 8 i32.shr_u i32.or i32.const 65535 i32.and
+                    local.get $w1 local.get $w1 i32.const 8 i32.shr_u i32.or i32.const 16 i32.shl i32.or
+                    i32.store align=1
+                    local.get $k i32.const 4 i32.add local.set $k br $lit4
+                end end
+                block $lit1_done loop $lit1
+                    local.get $k local.get $n i32.ge_s br_if $lit1_done
+                    local.get $addr local.get $k i32.add
+                    local.get $ptr local.get $k i32.const 1 i32.shl i32.add i32.load16_u
+                    i32.store8
+                    local.get $k i32.const 1 i32.add local.set $k br $lit1
+                end end
+                local.get $n return
+            end
+            local.get $lit ref.as_non_null call $convert_static_string_to_string local.set $text
+        else
+            local.get $str ref.cast (ref $String) local.set $text
+        end
+
+        local.get $text struct.get $String $length local.tee $slen i32.eqz if i32.const 0 return end
+        local.get $text struct.get $String $data local.set $data
+        local.get $text struct.get $String $info i32.const 536870912 i32.and
+        local.get $data ref.test (ref $StringBytes) i32.and
+        if
+            local.get $slen local.get $length local.get $slen local.get $length i32.le_s select local.set $n
+            local.get $storage local.get $dest local.get $data ref.cast (ref $StringBytes)
+            local.get $text struct.get $String $info i32.const 536870911 i32.and local.get $n
+            call $fs_codec_copy_ascii
+            local.get $n return
+        end
+        local.get $data ref.test (ref $StringRope) i32.eqz
+        if
+            local.get $text ref.as_non_null call $fs_string_flat local.set $data
+            local.get $text struct.get $String $info i32.const 536870912 i32.and i32.eqz
+            local.get $data ref.test (ref $StringBytes) i32.and
+            if
+                local.get $data ref.cast (ref $ArrayBufferBytes)
+                local.get $text ref.as_non_null call $fs_string_start i32.const 0 local.get $slen
+                call $fs_codec_ascii_gc local.get $slen i32.eq
+                if
+                    local.get $text local.get $text struct.get $String $info i32.const 536870912 i32.or struct.set $String $info
+                    local.get $slen local.get $length local.get $slen local.get $length i32.le_s select local.set $n
+                    local.get $storage local.get $dest local.get $data ref.cast (ref $StringBytes)
+                    local.get $text struct.get $String $info i32.const 536870911 i32.and local.get $n
+                    call $fs_codec_copy_ascii
+                    local.get $n return
+                end
+            end
+        else
+            local.get $length local.get $slen i32.gt_s local.get $slen i32.const 4096 i32.le_s i32.and
+            if
+                local.get $data ref.cast (ref $StringRope) local.tee $rope
+                struct.get $StringRope $info i32.const 1 i32.and
+                local.get $rope struct.get $StringRope $info i32.const 2 i32.shr_u i32.const 64 i32.le_u i32.and
+                if
+                    local.get $text ref.as_non_null local.get $storage local.get $dest local.get $length
+                    call $fs_codec_encode_mixed_into local.tee $counts
+                    i64.const 0 i64.ne if local.get $counts i32.wrap_i64 return end
+                end
+            end
+        end
+        local.get $text ref.as_non_null local.get $storage local.get $dest local.get $length
+        call $fs_codec_encode i32.wrap_i64
+        "#,
+    );
+
+    // Zero-view-allocation UTF-8 decode directly from a Buffer/Uint8Array range.
+    // Returns decoded String, or null for JS fallback (SAB/External/detached).
+    raw(
+        module,
+        "fs_node_buf_utf8_slice",
+        &[("$buf", T::Anyref), ("$start", T::I32), ("$end", T::I32)],
+        Some(T::Anyref),
+        &[
+            ("$view", T::ref_null("$Uint8ArrayRecord")),
+            ("$owner", T::ref_null("$ArrayBufferRecord")),
+            ("$storage", T::Anyref),
+            ("$bytes", T::ref_null("$ArrayBufferBytes")),
+            ("$out", T::ref_null("$StringBytes")),
+            ("$live", T::I32),
+            ("$off", T::I32),
+            ("$len", T::I32),
+            ("$addr", T::I32),
+        ],
+        r#"
+        local.get $end local.get $start i32.le_s if call $create_empty_string return end
+        local.get $buf ref.test (ref $Object) i32.eqz if ref.null any return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.test (ref $Uint8ArrayRecord) i32.eqz if ref.null any return end
+        local.get $buf ref.cast (ref $Object) struct.get $Object $value
+        ref.cast (ref $Uint8ArrayRecord) local.tee $view
+        struct.get $Uint8ArrayRecord $length_tracking i32.const 2046 i32.and if ref.null any return end
+        local.get $view struct.get $Uint8ArrayRecord $owner local.tee $owner ref.is_null if ref.null any return end
+        local.get $owner struct.get $ArrayBufferRecord $detached if ref.null any return end
+        local.get $owner struct.get $ArrayBufferRecord $storage ref.test (ref $ExternalBytes) if ref.null any return end
+        local.get $owner struct.get $ArrayBufferRecord $resizable
+        if (result i32)
+            local.get $view ref.as_non_null local.get $owner ref.as_non_null call $fs_uint8array_length_for
+        else
+            local.get $view struct.get $Uint8ArrayRecord $byte_length
+        end
+        local.set $live
+        local.get $start i32.const 0 i32.lt_s local.get $end local.get $live i32.gt_s i32.or
+        if ref.null any return end
+        local.get $view ref.as_non_null local.get $owner ref.as_non_null call $fs_view_storage local.set $storage
+        local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $start i32.add local.set $off
+        local.get $end local.get $start i32.sub local.set $len
+
+        local.get $storage ref.test (ref $ArrayBufferBytes)
+        if
+            local.get $storage ref.cast (ref $ArrayBufferBytes) local.tee $bytes
+            ref.as_non_null local.get $off i32.const 0 local.get $len call $fs_codec_ascii_gc local.get $len i32.eq
+            if
+                local.get $len array.new_default $StringBytes local.tee $out
+                i32.const 0 local.get $bytes local.get $off local.get $len
+                array.copy $StringBytes $ArrayBufferBytes
+                local.get $out local.get $len i32.const 1 call $fs_string_wrap return
+            end
+        else
+            local.get $storage ref.test (ref $LinearBytes)
+            if
+                local.get $storage ref.cast (ref $LinearBytes) struct.get $LinearBytes $address
+                local.get $off i32.add local.tee $addr
+                local.get $len call $fs_codec_ascii_memory local.get $len i32.eq
+                if
+                    local.get $len array.new_default $StringBytes local.tee $out
+                    ref.as_non_null i32.const 0 local.get $addr local.get $len call $fs_codec_copy_from_memory
+                    local.get $out local.get $len i32.const 1 call $fs_string_wrap return
+                end
+            end
+        end
+
+        i32.const 0 i32.const 0 i32.const 1 i32.const 0 i32.const 0 i32.const 0 i32.const 0 i32.const 0
+        i32.const 128 i32.const 191 i32.const -1 i32.const 0 ref.null any ref.null any
+        struct.new $FsCodecDecoder
+        local.get $storage local.get $off local.get $len i32.const 0
+        call $fs_codec_decode_utf8
+        "#,
+    );
+
+    // Single-allocation Buffer.from(str, 'utf8') returning a FastBuffer directly.
+    raw(
+        module,
+        "fs_node_buf_from_utf8",
+        &[("$str", T::Anyref), ("$proto", T::Anyref)],
+        Some(T::Anyref),
+        &[
+            ("$lit", T::ref_null("$StaticString")),
+            ("$text", T::ref_null("$String")),
+            ("$ab", T::ref_null("$Object")),
+            ("$storage", T::Anyref),
+            ("$len", T::I32),
+            ("$ptr", T::I32),
+            ("$addr", T::I32),
+            ("$k", T::I32),
+            ("$w0", T::I32),
+            ("$w1", T::I32),
+        ],
+        r#"
+        local.get $str ref.test (ref $StaticString)
+        if
+            local.get $str ref.cast (ref $StaticString) local.tee $lit
+            struct.get $StaticString $length local.tee $len i32.eqz
+            if
+                i32.const 0 i32.const 0 call $fs_typedarray_new_buffer
+                i32.const 0 i32.const 0 i32.const 0 local.get $proto
+                call $fs_uint8array_wrap return
+            end
+            local.get $lit struct.get $StaticString $offset local.tee $ptr
+            local.get $len call $fs_static_memory_kind i32.eqz
+            if
+                local.get $len i32.const 0 call $fs_typedarray_new_buffer local.tee $ab
+                struct.get $Object $value ref.cast (ref $ArrayBufferRecord) struct.get $ArrayBufferRecord $storage
+                local.tee $storage ref.test (ref $ArrayBufferBytes)
+                if
+                    local.get $storage ref.cast (ref $StringBytes) i32.const 0 local.get $ptr local.get $len
+                    call $fs_string_narrow_from_memory
+                else
+                    local.get $storage ref.cast (ref $LinearBytes) struct.get $LinearBytes $address local.set $addr
+                    block $fl4_done loop $fl4
+                        local.get $k i32.const 4 i32.add local.get $len i32.gt_s br_if $fl4_done
+                        local.get $ptr local.get $k i32.const 1 i32.shl i32.add i32.load local.set $w0
+                        local.get $ptr local.get $k i32.const 1 i32.shl i32.add i32.load offset=4 local.set $w1
+                        local.get $addr local.get $k i32.add
+                        local.get $w0 local.get $w0 i32.const 8 i32.shr_u i32.or i32.const 65535 i32.and
+                        local.get $w1 local.get $w1 i32.const 8 i32.shr_u i32.or i32.const 16 i32.shl i32.or
+                        i32.store align=1
+                        local.get $k i32.const 4 i32.add local.set $k br $fl4
+                    end end
+                    block $fl1_done loop $fl1
+                        local.get $k local.get $len i32.ge_s br_if $fl1_done
+                        local.get $addr local.get $k i32.add
+                        local.get $ptr local.get $k i32.const 1 i32.shl i32.add i32.load16_u
+                        i32.store8
+                        local.get $k i32.const 1 i32.add local.set $k br $fl1
+                    end end
+                end
+                local.get $ab ref.as_non_null i32.const 0 local.get $len i32.const 0 local.get $proto
+                call $fs_uint8array_wrap return
+            end
+            local.get $lit ref.as_non_null call $convert_static_string_to_string local.set $text
+        else
+            local.get $str ref.cast (ref $String) local.set $text
+        end
+        local.get $text call $fs_node_utf8_byte_length local.set $len
+        local.get $len i32.const 0 call $fs_typedarray_new_buffer local.set $ab
+        local.get $len i32.const 0 i32.gt_s
+        if
+            local.get $ab struct.get $Object $value ref.cast (ref $ArrayBufferRecord) struct.get $ArrayBufferRecord $storage local.set $storage
+            local.get $text struct.get $String $info i32.const 536870912 i32.and
+            local.get $text struct.get $String $data ref.test (ref $StringBytes) i32.and
+            if
+                local.get $storage i32.const 0
+                local.get $text struct.get $String $data ref.cast (ref $StringBytes)
+                local.get $text struct.get $String $info i32.const 536870911 i32.and local.get $len
+                call $fs_codec_copy_ascii
+            else
+                local.get $text ref.as_non_null local.get $storage i32.const 0 local.get $len
+                call $fs_codec_encode drop
+            end
+        end
+        local.get $ab ref.as_non_null i32.const 0 local.get $len i32.const 0 local.get $proto
+        call $fs_uint8array_wrap
+        "#,
     );
 }

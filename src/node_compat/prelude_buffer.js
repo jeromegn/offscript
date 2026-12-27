@@ -36,17 +36,33 @@
   const littleEndian = new U8(new Uint16Array([1]).buffer)[0] === 1;
   const SAB = typeof SharedArrayBuffer === 'function' ? SharedArrayBuffer : null;
 
-  function isUint8Array(value) {
+  const nativeIsUint8Array = typeof __es.node_is_uint8_array === 'function' ? __es.node_is_uint8_array : null;
+  const nativeIsTypedArray = typeof __es.node_is_typed_array === 'function' ? __es.node_is_typed_array : null;
+  const nativeBufSubarray = typeof __es.node_buf_subarray === 'function' ? __es.node_buf_subarray : null;
+  const nativeBufView = typeof __es.node_buf_view === 'function' ? __es.node_buf_view : null;
+  const nativeBufIndexOf = typeof __es.node_buf_index_of === 'function' ? __es.node_buf_index_of : null;
+  const nativeBufIsUtf8 = typeof __es.node_buf_is_utf8 === 'function' ? __es.node_buf_is_utf8 : null;
+  const nativeBufIsAscii = typeof __es.node_buf_is_ascii === 'function' ? __es.node_buf_is_ascii : null;
+  const nativeUtf8ByteLength = typeof __es.node_utf8_byte_length === 'function' ? __es.node_utf8_byte_length : null;
+  const nativeBufUtf8Write = typeof __es.node_buf_utf8_write === 'function' ? __es.node_buf_utf8_write : null;
+  const nativeBufUtf8Slice = typeof __es.node_buf_utf8_slice === 'function' ? __es.node_buf_utf8_slice : null;
+  const nativeBufFromUtf8 = typeof __es.node_buf_from_utf8 === 'function' ? __es.node_buf_from_utf8 : null;
+
+  const isUint8Array = nativeIsUint8Array !== null ? nativeIsUint8Array : function isUint8Array(value) {
     return getTypedArrayTag.call(value) === 'Uint8Array';
-  }
-  function isTypedArray(value) {
+  };
+  const isTypedArray = nativeIsTypedArray !== null ? nativeIsTypedArray : function isTypedArray(value) {
     return getTypedArrayTag.call(value) !== undefined;
-  }
+  };
   function isAnyArrayBuffer(value) {
     return value instanceof ArrayBuffer || (SAB !== null && value instanceof SAB);
   }
   // A plain Uint8Array over part of `buf`, without species lookup.
   function view(buf, start, length) {
+    if (nativeBufView !== null) {
+      const v = nativeBufView(buf, start, length);
+      if (v !== undefined) return v;
+    }
     return new U8(buf.buffer, buf.byteOffset + start, length);
   }
 
@@ -72,6 +88,7 @@
   class FastBuffer extends U8 {
     constructor(bufferOrLength, byteOffset, length) { super(bufferOrLength, byteOffset, length); }
   }
+  const FastBufferProto = FastBuffer.prototype;
 
   function Buffer(arg, encodingOrOffset, length) {
     if (typeof arg === 'number') {
@@ -107,6 +124,7 @@
   // by encoding 4K-unit chunks into a fixed scratch buffer.
   let lengthScratch = null;
   function utf8Length(str) {
+    if (nativeUtf8ByteLength !== null) return nativeUtf8ByteLength(str);
     const n = str.length;
     if (n < 256) return utf8LengthSmall(str);
     if (lengthScratch === null) lengthScratch = new U8(3 * 4097);
@@ -256,6 +274,10 @@
 
   function utf8Slice(buf, start, end) {
     if (end <= start) return '';
+    if (nativeBufUtf8Slice !== null) {
+      const s = nativeBufUtf8Slice(buf, start, end);
+      if (s !== undefined) return s;
+    }
     return decoder8().decode(view(buf, start, end - start));
   }
 
@@ -293,6 +315,10 @@
 
   function utf8Write(buf, str, offset, length) {
     if (length <= 0 || str.length === 0) return 0;
+    if (nativeBufUtf8Write !== null) {
+      const n = nativeBufUtf8Write(buf, str, offset, length);
+      if (n >= 0) return n;
+    }
     return encoder().encodeInto(str, view(buf, offset, length)).written;
   }
 
@@ -360,10 +386,15 @@
   }
 
   function wrap(u8) {
+    if (nativeBufSubarray !== null) {
+      const b = nativeBufSubarray(u8, undefined, undefined, FastBufferProto);
+      if (b !== undefined) return b;
+    }
     return new FastBuffer(u8.buffer, u8.byteOffset, u8.length);
   }
 
   function fromUtf8(str) {
+    if (nativeBufFromUtf8 !== null) return nativeBufFromUtf8(str, FastBufferProto);
     return wrap(encoder().encode(str));
   }
   function fromLatin1(str) {
@@ -453,15 +484,13 @@
   // ---------------------------------------------------------------------------
   // Static methods.
   function fromString(string, encoding) {
-    let ops;
-    if (typeof encoding !== 'string' || encoding.length === 0) {
+    if (typeof encoding !== 'string' || encoding.length === 0 || encoding === 'utf8' || encoding === 'utf-8') {
       if (string.length === 0) return new FastBuffer();
-      ops = encodingOps.utf8;
-    } else {
-      ops = getEncodingOps(encoding);
-      if (ops === undefined) throw ERR_UNKNOWN_ENCODING(encoding);
-      if (string.length === 0) return new FastBuffer();
+      return fromUtf8(string);
     }
+    const ops = getEncodingOps(encoding);
+    if (ops === undefined) throw ERR_UNKNOWN_ENCODING(encoding);
+    if (string.length === 0) return new FastBuffer();
     return ops.fromString(string);
   }
 
@@ -636,7 +665,7 @@
     }
     const len = string.length;
     if (len === 0) return 0;
-    if (!encoding || encoding === 'utf8') return utf8Length(string);
+    if (!encoding || encoding === 'utf8' || encoding === 'utf-8') return utf8Length(string);
     if (encoding === 'ascii' || encoding === 'latin1') return len;
     const ops = getEncodingOps(encoding);
     if (ops === undefined) return utf8Length(string);
@@ -758,7 +787,7 @@
     if (end === undefined || end > len) end = len;
     else end = MathTrunc(end) || 0;
     if (end <= start) return '';
-    if (encoding === undefined) return utf8Slice(this, start, end);
+    if (encoding === undefined || encoding === 'utf8' || encoding === 'utf-8') return utf8Slice(this, start, end);
     const ops = getEncodingOps(encoding);
     if (ops === undefined) throw ERR_UNKNOWN_ENCODING(encoding);
     return ops.slice(this, start, end);
@@ -812,6 +841,10 @@
 
   // Byte search; `even` restricts matches to 16-bit unit boundaries (UTF-16LE).
   function searchBytes(hay, needle, nlen, start, forward, even) {
+    if (nativeBufIndexOf !== null) {
+      const idx = nativeBufIndexOf(hay, needle, start, (forward ? 1 : 0) | (even ? 2 : 0));
+      if (idx !== -2) return idx;
+    }
     const hlen = hay.length;
     const first = needle[0];
     const last = hlen - nlen;
@@ -868,13 +901,27 @@
       const len = buffer.length;
       const opt = indexOfOffset(len, byteOffset, 1, dir);
       if (opt <= -1 || len === 0) return -1;
-      return dir ? u8IndexOf.call(buffer, (val >>> 0) & 0xff, opt) : u8LastIndexOf.call(buffer, (val >>> 0) & 0xff, opt);
+      const b = (val >>> 0) & 0xff;
+      if (nativeBufIndexOf !== null) {
+        const idx = nativeBufIndexOf(buffer, undefined, opt, (b << 2) | (dir ? 1 : 0));
+        if (idx !== -2) return idx;
+      }
+      return dir ? u8IndexOf.call(buffer, b, opt) : u8LastIndexOf.call(buffer, b, opt);
     }
 
     const ops = encoding === undefined ? encodingOps.utf8 : getEncodingOps(encoding);
     if (typeof val === 'string') {
       if (ops === undefined) throw ERR_UNKNOWN_ENCODING(encoding);
-      const needle = val.length === 0 ? new U8(0) : ops.fromString(val);
+      const vlen = val.length;
+      if (vlen === 0) return indexOfOffset(buffer.length, byteOffset, 0, dir);
+      if (nativeBufIndexOf !== null && (ops === encodingOps.utf8 || ops === encodingOps.latin1 || ops === encodingOps.ascii)) {
+        const hlen = buffer.length;
+        const opt = indexOfOffset(hlen, byteOffset, vlen, dir);
+        if (hlen === 0 || opt <= -1 || (dir && vlen + opt > hlen) || vlen > hlen) return -1;
+        const idx = nativeBufIndexOf(buffer, val, opt, dir ? 1 : 0);
+        if (idx !== -2) return idx;
+      }
+      const needle = ops.fromString(val);
       return indexOfBytes(buffer, needle, byteOffset, ops === encodingOps.ucs2, dir);
     }
     if (isUint8Array(val)) {
@@ -993,7 +1040,7 @@
       }
     }
     checkString(string);
-    if (!encoding || encoding === 'utf8') return utf8Write(this, string, offset, length);
+    if (!encoding || encoding === 'utf8' || encoding === 'utf-8') return utf8Write(this, string, offset, length);
     const ops = getEncodingOps(encoding);
     if (ops === undefined) throw ERR_UNKNOWN_ENCODING(encoding);
     return ops.write(this, string, offset, length);
@@ -1018,6 +1065,10 @@
   }
 
   proto.subarray = function subarray(start, end) {
+    if (nativeBufSubarray !== null) {
+      const out = nativeBufSubarray(this, start, end, FastBufferProto);
+      if (out !== undefined) return out;
+    }
     const srcLength = this.length;
     start = adjustOffset(start, srcLength);
     end = end !== undefined ? adjustOffset(end, srcLength) : srcLength;
@@ -1482,12 +1533,17 @@
 
   function toBytes(input, name) {
     if (isUint8Array(input)) return input;
-    if (ArrayBuffer.isView(input)) return new U8(input.buffer, input.byteOffset, input.byteLength);
+    if (isTypedArray(input)) return new U8(input.buffer, input.byteOffset, input.byteLength);
     if (isAnyArrayBuffer(input)) return new U8(input);
     throw ERR_INVALID_ARG_TYPE(name, ['ArrayBuffer', 'Buffer', 'TypedArray'], input);
   }
 
   function isUtf8(input) {
+    if (nativeBufIsUtf8 !== null) {
+      const res = nativeBufIsUtf8(input);
+      if (res >= 0) return res !== 0;
+      throw ERR_INVALID_ARG_TYPE('input', ['ArrayBuffer', 'Buffer', 'TypedArray'], input);
+    }
     const b = toBytes(input, 'input');
     const n = b.length;
     let i = 0;
@@ -1513,6 +1569,11 @@
   }
 
   function isAscii(input) {
+    if (nativeBufIsAscii !== null) {
+      const res = nativeBufIsAscii(input);
+      if (res >= 0) return res !== 0;
+      throw ERR_INVALID_ARG_TYPE('input', ['ArrayBuffer', 'Buffer', 'TypedArray'], input);
+    }
     const b = toBytes(input, 'input');
     for (let i = 0, n = b.length; i < n; i++) if (b[i] > 0x7f) return false;
     return true;

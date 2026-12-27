@@ -2980,8 +2980,9 @@ const W_HTTP_FAST_MASK = W_WRITING | W_CORKED | W_ENDING | kDestroyed | kErrored
   kObjectMode | W_BUFFERED | W_NEED_DRAIN | kConstructed;
 
 function canFastHttpWrite(state) {
-  if ((state[kState] & W_HTTP_FAST_MASK) !== kConstructed || state.length !== 0) return false;
-  state[kState] &= ~W_SYNC;
+  const flags = state[kState];
+  if ((flags & W_HTTP_FAST_MASK) !== kConstructed || state.length !== 0) return false;
+  if ((flags & W_SYNC) !== 0) state[kState] = flags & ~W_SYNC;
   return true;
 }
 
@@ -5974,6 +5975,7 @@ core.streams = {
   writableDestroy: Writable.prototype.destroy, readableDestroy: Readable.prototype.destroy,
   destroyHttpWritable, destroyHttpReadable,
   WritableState, finishHttpPacket, kWritableState: kState, W_HTTP_INITIAL, W_HTTP_SENT,
+  W_HTTP_FAST_MASK, kHttpConstructed: kConstructed, W_HTTP_SYNC: W_SYNC,
   eos, destroyer, errorOrDestroy, addAbortSignal, pipelineImpl,
   isReadable, isWritable, isDestroyed, isNodeStream, isReadableNodeStream, isWritableNodeStream,
   isReadableEnded, isWritableEnded, isReadableFinished, isWritableFinished, isDisturbed, isErrored,

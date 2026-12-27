@@ -604,14 +604,6 @@ pub fn generate_module() -> WatModule {
             get: mut Nullable<Function>,
             set: mut Nullable<Function>,
         }
-        // A pinned intrinsic accessor of %TypedArray%.prototype or
-        // DataView.prototype (fs_view_accessor_intact): the holder's compact
-        // shape when pinned, the accessor's slot in it, and the accessor.
-        struct ViewAccessorPin {
-            shape: PropertyShape,
-            slot: i32,
-            accessor: AccessorMethod,
-        }
 
         // The [[ErrorData]] of an error that captured stack frames: the host's
         // handle for them until the text of the stack is first read, then the
@@ -780,6 +772,7 @@ pub fn generate_module() -> WatModule {
             next_index: i32,
             next: Function,
             pin_epoch: mut i32,
+            next_pin_epoch: mut i32,
         }
         // Per-realm epoch validation for the Promise protector cells.
         struct PromisePinState {
@@ -787,6 +780,32 @@ pub fn generate_module() -> WatModule {
             ctor_epoch: mut i32,
             then_epoch: mut i32,
             species_epoch: mut i32,
+        }
+        // A pinned intrinsic accessor of %TypedArray%.prototype or
+        // DataView.prototype (fs_view_accessor_intact): the holder, its compact
+        // shape when pinned, the accessor's slot, the accessor, and pin epoch.
+        struct ViewAccessorPin {
+            holder: Object,
+            shape: PropertyShape,
+            slot: i32,
+            accessor: AccessorMethod,
+            pin_epoch: mut i32,
+        }
+        // Per-realm epoch validation for %TypedArray%.prototype.length.
+        struct TypedArrayLengthPin {
+            map: Object,
+            pin_epoch: mut i32,
+        }
+        // Per-realm epoch validation for a concrete TypedArray kind's species.
+        struct TypedArraySpeciesKindPin {
+            prototype: Object,
+            pin_epoch: mut i32,
+        }
+        // Per-realm epoch validation for %RegExp.prototype% and RegExp symbol cells.
+        struct RegExpPinState {
+            prototype: Object,
+            proto_epoch: mut i32,
+            sym_epochs: I32Array,
         }
 
         // Arguments keep a private snapshot of the call buffer until an
@@ -1375,6 +1394,16 @@ pub fn generate_module() -> WatModule {
         static mut fs_typedarray_length_index: i32 = 0;
         static mut fs_typedarray_length_pinned_getter: Nullable<Function> = null;
         static mut fs_typedarray_length_off: i32 = 0;
+        static mut fs_typedarray_length_pin_state: Nullable<TypedArrayLengthPin> = null;
+        static mut fs_typedarray_species_kind_pins: AnyrefArray = [];
+        // Direct-mapped (shape_id, key_offset) -> slot cache for plain compact
+        // proxy handlers and their prototype chain (64 slots * 3 i32s, no GC
+        // roots). PropertyShape is immutable for a given positive shape.id.
+        static mut fs_proxy_slot_cache: I32Array = [];
+        // Bounded direct-mapped cache of canonical name offset -> atomized
+        // String (256 slots, <= 64 UTF-16 units per entry; verified via
+        // String.length_box i31 tag). Per-realm reference global.
+        static mut fs_name_text_cache: StringArray = [];
         // The intrinsic getters of the view accessors that
         // fs_view_accessor_read answers (by id, fs_view_accessor_id), and
         // their pins (ViewAccessorPin or null), both per realm set-up.
@@ -3767,9 +3796,19 @@ pub fn generate_module() -> WatModule {
         fn fs_array_species_is_default(object: anyref) -> i32 {
             if !ref_test!(object, Array) { return 0; }
             let array: Array = object as Array;
-            if ref_test!(global_array_prototype, null) { return 0; }
             if !ref_test!(array.own_prototype, Object) { return 0; }
-            if !((array.own_prototype as Object) == (global_array_prototype as Object)) { return 0; }
+            let own_proto: Object = array.own_prototype as Object;
+            if ref_test!(array.properties, null) {
+                let pinned: Nullable<ArraySpeciesPins> = fs_array_species_pins;
+                if !ref_test!(pinned, null) {
+                    let pins: ArraySpeciesPins = pinned as ArraySpeciesPins;
+                    if pins.pin_epoch == fs_pin_epoch && own_proto == pins.prototype {
+                        return 1;
+                    }
+                }
+            }
+            if ref_test!(global_array_prototype, null) { return 0; }
+            if !(own_proto == (global_array_prototype as Object)) { return 0; }
             // Arrays without a property map have no own "constructor" to observe.
             if !ref_test!(array.properties, null) && !ref_test!(get_own_property(object, data!("constructor")), null) { return 0; }
             if fs_array_species_intact() { return 1; }
@@ -4605,12 +4644,15 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_array_iteration_method(scope: Scope, this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, meta: anyref, mode: i32) -> anyref {
-            fs_require_call(meta);
+            if !ref_test!(meta, null) { fs_require_call(meta); }
             let callback: anyref = arg0;
-            if fs_array_no_tail(this) && ref_test!(callback, Function) {
-                // map and filter create their result with ArraySpeciesCreate.
-                if (mode != 1 && mode != 2) || fs_array_species_is_default(this) {
-                    return fs_array_iterate(this as Array, callback, arg1, mode);
+            if ref_test!(this, Array) && ref_test!(callback, Function) {
+                let array: Array = this as Array;
+                if array.sparse_tail == 0 {
+                    // map and filter create their result with ArraySpeciesCreate.
+                    if (mode != 1 && mode != 2) || fs_array_species_is_default(this) {
+                        return fs_array_iterate(array, callback, arg1, mode);
+                    }
                 }
             }
             return fs_array_generic_args(scope, this, count, arg0, arg1, arg2);
@@ -10642,30 +10684,56 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_proxy_get_method(handler: anyref, name: i32) -> Nullable<Function> {
-            let method: anyref = fs_proxy_handler_read(handler, name);
-            if is_null_or_undefined(method) { return null; }
-            if ref_test!(method, Function) { return method as Function; }
-            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
-        }
-
-        // `handler[name]`. Handlers are usually literals, or instances of a
-        // class that inherits its traps: plain compact Objects, read here
-        // level by level from their live maps and prototypes.
-        fn fs_proxy_handler_read(handler: anyref, name: i32) -> anyref {
-            let level: anyref = handler;
-            let depth: i32 = 0;
+            let mut method: anyref = null;
+            let mut resolved: i32 = 0;
+            let mut level: anyref = handler;
+            let mut depth: i32 = 0;
+            let mut cache: I32Array = fs_proxy_slot_cache;
+            if len!(cache) != 192 {
+                cache = [0; 192];
+                fs_proxy_slot_cache = cache;
+            }
             while depth < 4 {
-                let slot: i32 = fs_plain_own_slot(level, name);
-                if slot >= 0 {
-                    let held: Object = level as Object;
-                    if ref_test!((held.shape as PropertyShape).attributes, null) {
-                        let values: PropertyValuesArray = held.values;
-                        return values[slot];
+                if !ref_test!(level, Object) { break; }
+                let held: Object = level as Object;
+                if !ref_test!(held.value, null) { break; }
+                let shape_opt: Nullable<PropertyShape> = held.shape;
+                if ref_test!(shape_opt, null) { break; }
+                let shape: PropertyShape = shape_opt as PropertyShape;
+                let sid: i32 = shape.id;
+                let mut slot: i32 = -2;
+                if sid == 0 {
+                    slot = -1;
+                } else {
+                    let at: i32 = (((sid * 131) ^ (name >> 1) ^ (name >> 7)) & 63) * 3;
+                    if cache[at] == sid && cache[at + 1] == name {
+                        slot = cache[at + 2];
+                        if slot >= 0 {
+                            let values: PropertyValuesArray = held.values;
+                            method = values[slot];
+                            resolved = 1;
+                            break;
+                        }
+                    } else {
+                        let map: PropertyMap = held;
+                        slot = fs_compact_slot(map, name);
+                        if slot >= 0 {
+                            if (fs_shape_flags(shape, slot) & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                cache[at] = sid; cache[at + 1] = name; cache[at + 2] = slot;
+                                let values: PropertyValuesArray = held.values;
+                                method = values[slot];
+                            } else {
+                                method = fs_compact_value(held, slot, handler);
+                            }
+                            resolved = 1;
+                            break;
+                        } else if slot == -1 {
+                            cache[at] = sid; cache[at + 1] = name; cache[at + 2] = -1;
+                        }
                     }
-                    return fs_compact_value(held, slot, handler);
                 }
                 if slot != -1 { break; }
-                level = (level as Object).own_prototype;
+                level = held.own_prototype;
                 if is_null_or_undefined(level) { return null; }
                 if ref_test!(level, Object) && !ref_test!(global_object_prototype, null) {
                     if (level as Object) == (global_object_prototype as Object) {
@@ -10678,7 +10746,12 @@ pub fn generate_module() -> WatModule {
                 }
                 depth += 1;
             }
-            return get_property_value(handler, name);
+            if resolved == 0 {
+                method = get_property_value(handler, name);
+            }
+            if is_null_or_undefined(method) { return null; }
+            if ref_test!(method, Function) { return method as Function; }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
         }
 
         fn fs_proxy_target_own_descriptor(target: anyref, key: anyref) -> anyref {
@@ -10707,9 +10780,9 @@ pub fn generate_module() -> WatModule {
         // fs_proxy_get_with_record, without turning the name into a string
         // and back when the target is a plain compact Object.
         fn fs_proxy_get_named(record: ProxyRecord, name: i32, receiver: anyref) -> anyref {
-            fs_proxy_require_active(record);
-            let target: anyref = record.target;
             let handler: anyref = record.handler;
+            if ref_test!(handler, null) { fs_proxy_require_active(record); }
+            let target: anyref = record.target;
             let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
             if ref_test!(trap, null) {
                 let slot: i32 = fs_plain_own_slot(target, name);
@@ -10726,9 +10799,9 @@ pub fn generate_module() -> WatModule {
             return fs_proxy_get_trapped(record, trap as Function, fs_name_text(name), name, receiver);
         }
         fn fs_proxy_get_with_record(record: ProxyRecord, key: anyref, receiver: anyref) -> anyref {
-            fs_proxy_require_active(record);
-            let target: anyref = record.target;
             let handler: anyref = record.handler;
+            if ref_test!(handler, null) { fs_proxy_require_active(record); }
+            let target: anyref = record.target;
             let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
             if ref_test!(trap, null) {
                 return fs_reflect_get(target, key, receiver);
@@ -10768,6 +10841,12 @@ pub fn generate_module() -> WatModule {
             let target: anyref = record.target;
             let handler: anyref = record.handler;
             let result: anyref = call_function(trap, handler, create_arguments_3(target, key, receiver), null);
+            if ref_test!(target, Object) && (ref_test!(key, String) || ref_test!(key, StaticString)) {
+                let plain: Object = target as Object;
+                if ref_test!(plain.value, null) && !ref_test!(plain.shape, null) {
+                    if ref_test!((plain.shape as PropertyShape).attributes, null) { return result; }
+                }
+            }
             if fs_proxy_unconstrained(target, key, name) { return result; }
             let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
             if is_null_or_undefined(target_descriptor) { return result; }
@@ -10793,15 +10872,21 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_proxy_set_with_record(record: ProxyRecord, key: anyref, value: anyref, receiver: anyref) -> i32 {
-            fs_proxy_require_active(record);
-            let target: anyref = record.target;
             let handler: anyref = record.handler;
+            if ref_test!(handler, null) { fs_proxy_require_active(record); }
+            let target: anyref = record.target;
             let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("set"));
             if ref_test!(trap, null) {
                 return fs_reflect_set(target, key, value, receiver);
             }
             let trap_result: anyref = call_function(trap as Function, handler, create_arguments_4(target, key, value, receiver), null);
             if !is_true(ToBoolean(trap_result)) { return 0; }
+            if ref_test!(target, Object) && (ref_test!(key, String) || ref_test!(key, StaticString)) {
+                let plain: Object = target as Object;
+                if ref_test!(plain.value, null) && !ref_test!(plain.shape, null) {
+                    if ref_test!((plain.shape as PropertyShape).attributes, null) { return 1; }
+                }
+            }
             if fs_proxy_unconstrained(target, key, 0) { return 1; }
             let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
             if is_null_or_undefined(target_descriptor) { return 1; }
@@ -10891,9 +10976,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_proxy_has_with_record(record: ProxyRecord, key: anyref) -> i32 {
-            fs_proxy_require_active(record);
-            let target: anyref = record.target;
             let handler: anyref = record.handler;
+            if ref_test!(handler, null) { fs_proxy_require_active(record); }
+            let target: anyref = record.target;
             let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("has"));
             if ref_test!(trap, null) { return fs_has_property_key(target, key); }
             let result: i32 = is_true(ToBoolean(call_function(trap as Function, handler, create_arguments_2(target, key), null)));
@@ -11643,8 +11728,18 @@ pub fn generate_module() -> WatModule {
         // The record is not a JavaScript value; do not let it escape.
         fn fs_loop_iterator(target: anyref) -> anyref {
             if ref_test!(target, Array) {
-                if fs_array_iterates_plainly(target as Array) {
-                    return ArrayIteratorRecord { target: target, next_index: 0.0, kind: 1, prototype: global_array_iterator_prototype };
+                let arr: Array = target as Array;
+                if arr.sparse_tail == 0 && ref_test!(arr.properties, null) && ref_test!(arr.own_prototype, Object) {
+                    let pinned: Nullable<ArrayIterationPins> = fs_array_iteration_pins;
+                    if !ref_test!(pinned, null) {
+                        let pins: ArrayIterationPins = pinned as ArrayIterationPins;
+                        if pins.pin_epoch == fs_pin_epoch && (arr.own_prototype as Object) == pins.prototype {
+                            return ArrayIteratorRecord { target: target, next_index: 0.0, kind: 1, prototype: pins.iterator_prototype };
+                        }
+                    }
+                    if fs_array_iterates_plainly(arr) {
+                        return ArrayIteratorRecord { target: target, next_index: 0.0, kind: 1, prototype: global_array_iterator_prototype };
+                    }
                 }
             }
             return get_iterator(target);
@@ -11665,6 +11760,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(pinned, null) {
                         let pins: ArrayIterationPins = pinned as ArrayIterationPins;
                         if (object.own_prototype as Object) == pins.iterator_prototype {
+                            if pins.next_pin_epoch == fs_pin_epoch { return pins.next; }
                             if fs_array_next_intact(pins) { return pins.next; }
                         }
                     } else if !ref_test!(global_array_iterator_prototype, null) {
@@ -11681,7 +11777,7 @@ pub fn generate_module() -> WatModule {
         // Once we have an iterator, reading next no longer depends on
         // Array.prototype[@@iterator]. Reuse just this part of the guard.
         fn fs_array_next_intact(pins: ArrayIterationPins) -> i32 {
-            if pins.pin_epoch == fs_pin_epoch { return 1; }
+            if pins.next_pin_epoch == fs_pin_epoch { return 1; }
             let map: PropertyMap = pins.iterator_prototype;
             if pins.next_index >= map.size || !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
@@ -11691,7 +11787,14 @@ pub fn generate_module() -> WatModule {
             if !((entry as Property) == cell) { return 0; }
             let next: anyref = cell.value;
             if !ref_test!(next, Function) { return 0; }
-            return (next as Function) == pins.next;
+            if (next as Function) == pins.next {
+                if fs_pin_epoch > 0 {
+                    cell.flags = cell.flags | PROPERTY_PINNED;
+                    pins.next_pin_epoch = fs_pin_epoch;
+                }
+                return 1;
+            }
+            return 0;
         }
 
         // Whether GetIterator(array) is CreateArrayIterator(array, values)
@@ -11744,6 +11847,7 @@ pub fn generate_module() -> WatModule {
                                             let next_cell: Property = pins.next_cell;
                                             next_cell.flags = next_cell.flags | PROPERTY_PINNED;
                                             pins.pin_epoch = fs_pin_epoch;
+                                            pins.next_pin_epoch = fs_pin_epoch;
                                         }
                                         return 1;
                                     }
@@ -11771,12 +11875,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_array_iterator_chain_lacks_return(own_prototype: anyref) -> i32 {
-            if fs_watch_epoch <= 0 || ref_test!(global_array_iterator_prototype, null) || !ref_test!(own_prototype, Object) { return 0; }
+            if !ref_test!(own_prototype, Object) { return 0; }
+            if fs_array_return_epoch == fs_watch_epoch && fs_array_return_epoch > 0 && !ref_test!(fs_array_return_checked, null) {
+                if (own_prototype as Object) == (fs_array_return_checked as Object) { return 1; }
+            }
+            if fs_watch_epoch <= 0 || ref_test!(global_array_iterator_prototype, null) { return 0; }
             let prototype: Object = global_array_iterator_prototype as Object;
             if !((own_prototype as Object) == prototype) { return 0; }
-            if fs_array_return_epoch == fs_watch_epoch && !ref_test!(fs_array_return_checked, null) {
-                if (fs_array_return_checked as Object) == prototype { return 1; }
-            }
             if !fs_plain_chain_lacks(prototype, data!("return")) { return 0; }
             let current: anyref = prototype;
             while !ref_test!(current, null) {
@@ -11835,6 +11940,7 @@ pub fn generate_module() -> WatModule {
                 next_index: next_index,
                 next: global_array_iterator_next as Function,
                 pin_epoch: 0,
+                next_pin_epoch: 0,
             };
             fs_array_iteration_off = 0;
             return fs_array_iteration_intact();
@@ -11968,9 +12074,13 @@ pub fn generate_module() -> WatModule {
         fn fs_iterator_close_inner(iterator: anyref) {
             if ref_test!(iterator, ArrayIteratorRecord) {
                 let record: ArrayIteratorRecord = iterator as ArrayIteratorRecord;
-                if fs_array_iterator_chain_lacks_return(record.prototype) { return; }
+                let proto: anyref = record.prototype;
+                if fs_array_return_epoch == fs_watch_epoch && fs_array_return_epoch > 0 && !ref_test!(fs_array_return_checked, null) && ref_test!(proto, Object) {
+                    if (proto as Object) == (fs_array_return_checked as Object) { return; }
+                }
+                if fs_array_iterator_chain_lacks_return(proto) { return; }
                 let object: Object = create_object();
-                object.own_prototype = record.prototype;
+                object.own_prototype = proto;
                 object.value = record;
                 fs_iterator_close_inner(object);
                 return;
@@ -14267,6 +14377,11 @@ pub fn generate_module() -> WatModule {
         // %TypedArray%.prototype is not the pinned one: its reads take the
         // general lookup.
         fn fs_typedarray_length_intact(intrinsic: Object) -> i32 {
+            let state: Nullable<TypedArrayLengthPin> = fs_typedarray_length_pin_state;
+            if !ref_test!(state, null) {
+                let s: TypedArrayLengthPin = state as TypedArrayLengthPin;
+                if s.pin_epoch == fs_pin_epoch && intrinsic == s.map { return 1; }
+            }
             let pinned: Nullable<Object> = fs_typedarray_length_map;
             if ref_test!(pinned, null) {
                 if fs_typedarray_length_off != 0 { return 0; }
@@ -14281,6 +14396,8 @@ pub fn generate_module() -> WatModule {
                     if (map.shape as PropertyShape) == (pinned_shape as PropertyShape) {
                         let values: PropertyValuesArray = map.values;
                         accessor_value = values[fs_typedarray_length_index];
+                    } else if fs_typedarray_length_pin(intrinsic) {
+                        return 1;
                     }
                 }
             } else if fs_typedarray_length_index < map.size && ref_test!(map.shape, null) {
@@ -14294,9 +14411,24 @@ pub fn generate_module() -> WatModule {
             if ref_test!(accessor_value, AccessorMethod) {
                 let getter: anyref = (accessor_value as AccessorMethod).get;
                 if ref_test!(getter, Function) {
-                    if (getter as Function) == (fs_typedarray_length_pinned_getter as Function) { return 1; }
+                    if (getter as Function) == (fs_typedarray_length_pinned_getter as Function) {
+                        if !ref_test!(state, null) && fs_pin_epoch > 0 {
+                            if !ref_test!(map.shape, null) {
+                                if fs_pin_compact_map(map) != 0 {
+                                    fs_typedarray_length_shape = map.shape;
+                                    (state as TypedArrayLengthPin).pin_epoch = fs_pin_epoch;
+                                }
+                            } else if !ref_test!(fs_typedarray_length_cell, null) {
+                                let cell: Property = fs_typedarray_length_cell as Property;
+                                cell.flags = cell.flags | PROPERTY_PINNED;
+                                (state as TypedArrayLengthPin).pin_epoch = fs_pin_epoch;
+                            }
+                        }
+                        return 1;
+                    }
                 }
             }
+            fs_typedarray_length_pin_state = null;
             fs_typedarray_length_map = null;
             fs_typedarray_length_shape = null;
             fs_typedarray_length_cell = null;
@@ -14308,10 +14440,9 @@ pub fn generate_module() -> WatModule {
         // a fixed-length typed array (not a DataView) over an attached
         // non-resizable ordinary buffer, whose map and whose ordinary direct
         // prototype's map have no `length` by their key filters, and whose
-        // prototype's prototype is the pinned compact %TypedArray%.prototype
-        // with its shape and the pinned accessor unchanged. -1 otherwise:
-        // fs_typedarray_intrinsic_length then decides (and turns the
-        // protector off on a change).
+        // prototype's prototype is the pinned %TypedArray%.prototype in the
+        // current pin epoch. -1 otherwise: fs_typedarray_intrinsic_length then
+        // decides (and refreshes or turns the protector off on a change).
         fn fs_typedarray_length_fast(object: Object, view: Uint8ArrayRecord) -> i32 {
             let flags: i32 = view.length_tracking;
             if flags & 9 != 0 { return -1; }
@@ -14328,21 +14459,10 @@ pub fn generate_module() -> WatModule {
                 if (direct.key_filter & fs_typedarray_length_map_bit) != 0 { return -1; }
             } else if ((direct_shape as PropertyShape).filter & fs_typedarray_length_shape_bit) != (0 as i64) { return -1; }
             let shared: anyref = direct.own_prototype;
-            let pinned_shape: Nullable<PropertyShape> = fs_typedarray_length_shape;
-            if ref_test!(pinned_shape, null) || !ref_test!(shared, Object) { return -1; }
-            let intrinsic: Object = shared as Object;
-            if !(intrinsic == (fs_typedarray_length_map as Object)) { return -1; }
-            let intrinsic_shape: Nullable<PropertyShape> = intrinsic.shape;
-            if ref_test!(intrinsic_shape, null) { return -1; }
-            if !((intrinsic_shape as PropertyShape) == (pinned_shape as PropertyShape)) { return -1; }
-            let values: PropertyValuesArray = intrinsic.values;
-            let accessor_value: anyref = values[fs_typedarray_length_index];
-            if !ref_test!(accessor_value, AccessorMethod) { return -1; }
-            let accessor: AccessorMethod = accessor_value as AccessorMethod;
-            if !(accessor == (fs_typedarray_length_accessor as AccessorMethod)) { return -1; }
-            let getter: anyref = accessor.get;
-            if !ref_test!(getter, Function) { return -1; }
-            if !((getter as Function) == (fs_typedarray_length_pinned_getter as Function)) { return -1; }
+            let state: Nullable<TypedArrayLengthPin> = fs_typedarray_length_pin_state;
+            if ref_test!(state, null) || !ref_test!(shared, Object) { return -1; }
+            let s: TypedArrayLengthPin = state as TypedArrayLengthPin;
+            if s.pin_epoch != fs_pin_epoch || !((shared as Object) == s.map) { return -1; }
             let owner: Nullable<ArrayBufferRecord> = view.owner;
             if ref_test!(owner, null) { return -1; }
             let buffer: ArrayBufferRecord = owner as ArrayBufferRecord;
@@ -14392,6 +14512,17 @@ pub fn generate_module() -> WatModule {
             let getter: anyref = (accessor_value as AccessorMethod).get;
             if !ref_test!(getter, Function) { return 0; }
             if !((getter as Function) == (fs_typedarray_length_getter as Function)) { return 0; }
+            let mut epoch: i32 = 0;
+            if !ref_test!(pinned_shape, null) {
+                if fs_pin_compact_map(map) != 0 {
+                    pinned_shape = map.shape;
+                    epoch = fs_pin_epoch;
+                }
+            } else if !ref_test!(pinned_cell, null) && fs_pin_epoch > 0 {
+                let cell: Property = pinned_cell as Property;
+                cell.flags = cell.flags | PROPERTY_PINNED;
+                epoch = fs_pin_epoch;
+            }
             // Every pinned value is set together, after every check.
             fs_typedarray_length_shape = pinned_shape;
             fs_typedarray_length_cell = pinned_cell;
@@ -14401,6 +14532,7 @@ pub fn generate_module() -> WatModule {
             fs_typedarray_length_map = intrinsic;
             fs_typedarray_length_index = index;
             fs_typedarray_length_pinned_getter = getter as Function;
+            fs_typedarray_length_pin_state = TypedArrayLengthPin { map: intrinsic, pin_epoch: epoch };
             fs_typedarray_length_off = 0;
             return 1;
         }
@@ -16762,9 +16894,20 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(this, Object) { return 0; }
             let view: Object = this as Object;
             if view.size != 0 { return 0; }
+            let own_proto: anyref = view.own_prototype;
+            if !ref_test!(own_proto, Object) { return 0; }
+            if kind >= 0 && kind < len!(fs_typedarray_species_kind_pins) {
+                let entry: anyref = fs_typedarray_species_kind_pins[kind];
+                if !ref_test!(entry, null) {
+                    let pin: TypedArraySpeciesKindPin = entry as TypedArraySpeciesKindPin;
+                    if pin.pin_epoch == fs_pin_epoch && (own_proto as Object) == pin.prototype {
+                        return 1;
+                    }
+                }
+            }
             let prototype: anyref = fs_typedarray_prototype_for_kind(kind);
-            if !ref_test!(prototype, Object) || !ref_test!(view.own_prototype, Object) { return 0; }
-            if !((view.own_prototype as Object) == (prototype as Object)) { return 0; }
+            if !ref_test!(prototype, Object) { return 0; }
+            if !((own_proto as Object) == (prototype as Object)) { return 0; }
             let kind_map: PropertyMap = prototype as Object;
             if ref_test!(kind_map.shape, null) { return 0; }
             let slot: i32 = fs_compact_slot(kind_map, data!("constructor"));
@@ -16784,7 +16927,20 @@ pub fn generate_module() -> WatModule {
             }
             if !ref_test!(constructor.own_prototype, Function) || ref_test!(fs_typedarray_constructor, null) { return 0; }
             if !((constructor.own_prototype as Function) == (fs_typedarray_constructor as Function)) { return 0; }
-            return fs_typedarray_species_intact();
+            if !fs_typedarray_species_intact() { return 0; }
+            if kind >= 0 && kind < 12 && fs_pin_epoch > 0 && fs_watch_epoch > 0 {
+                let ctor_map: PropertyMap = fs_function_properties(constructor);
+                if fs_watch_map(ctor_map) != 0 && fs_pin_compact_map(ctor_map) != 0 && fs_pin_compact_map(kind_map) != 0 {
+                    if len!(fs_typedarray_species_kind_pins) < 12 {
+                        fs_typedarray_species_kind_pins = [null; 12];
+                    }
+                    fs_typedarray_species_kind_pins[kind] = TypedArraySpeciesKindPin {
+                        prototype: prototype as Object,
+                        pin_epoch: fs_pin_epoch,
+                    };
+                }
+            }
+            return 1;
         }
 
         // The typed-array species protector: 1 while %TypedArray%'s @@species
@@ -20942,7 +21098,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(pin.global_object, null) { return 0; }
             return fs_node_map_pinnable(pin.map);
         }
-        fn fs_node_shape_pinned(shape: PropertyShape) -> i32 {
+        fn fs_shape_pinned(shape: PropertyShape) -> i32 {
             if ref_test!(shape.attributes, null) { return 0; }
             let attributes: I32Array = shape.attributes as I32Array;
             let size: i32 = shape.count & 127;
@@ -20957,7 +21113,7 @@ pub fn generate_module() -> WatModule {
         // when the shape table is full. Its own id and attributes make each
         // cached or inlined store miss; slots, keys and filter are unchanged.
         // The transition table keeps it, so equal layouts share one sibling.
-        fn fs_node_pinned_shape(shape: PropertyShape) -> Nullable<PropertyShape> {
+        fn fs_pinned_shape(shape: PropertyShape) -> Nullable<PropertyShape> {
             let parent: PropertyShape = shape.parent as PropertyShape;
             let count: i32 = shape.count | (PROPERTY_PINNED << 7);
             let hints: PropertyShapes = fs_property_shape_hints;
@@ -20968,7 +21124,7 @@ pub fn generate_module() -> WatModule {
                 let candidate: PropertyShape = hints[slot] as PropertyShape;
                 // The same parent means the same earlier names and attributes.
                 if (candidate.parent as PropertyShape) == parent && candidate.key == shape.key && candidate.count == count {
-                    if fs_node_shape_pinned(candidate) { return candidate; }
+                    if fs_shape_pinned(candidate) { return candidate; }
                 }
                 slot = (slot + 1) & mask;
             }
@@ -20998,6 +21154,27 @@ pub fn generate_module() -> WatModule {
             fs_property_shape_count += 1;
             fs_property_shape_words = fs_property_shape_words + capacity;
             return pinned;
+        }
+        // Pin every slot of a compact PropertyMap via its sibling pinned shape.
+        // Returns 1 when every existing slot carries PROPERTY_PINNED (or map is
+        // empty / dictionary), 0 if fs_pin_epoch is exhausted or shape table is full.
+        fn fs_pin_compact_map(map: PropertyMap) -> i32 {
+            if fs_pin_epoch <= 0 { return 0; }
+            if !ref_test!(map.shape, null) && map.size != 0 {
+                let shape: PropertyShape = map.shape as PropertyShape;
+                if !fs_shape_pinned(shape) {
+                    let next: Nullable<PropertyShape> = fs_pinned_shape(shape);
+                    if ref_test!(next, null) { return 0; }
+                    map.shape = next;
+                }
+            }
+            return 1;
+        }
+        fn fs_node_shape_pinned(shape: PropertyShape) -> i32 {
+            return fs_shape_pinned(shape);
+        }
+        fn fs_node_pinned_shape(shape: PropertyShape) -> Nullable<PropertyShape> {
+            return fs_pinned_shape(shape);
         }
         // Returns 0 on failure, 1 on success without reshape, 2 on success with reshape.
         fn fs_node_pin_whole(pins: FSNodePins) -> i32 {
@@ -21839,7 +22016,19 @@ pub fn generate_module() -> WatModule {
 
         // SpeciesConstructor(promise, %Promise%) is %Promise%, unobservably.
         fn fs_promise_species_fast(object: Object) -> i32 {
-            if !fs_promise_plain(object) { return 0; }
+            if fs_promise_protector == 0 || object.size != 0 { return 0; }
+            let prototype: anyref = object.own_prototype;
+            if !ref_test!(prototype, Object) { return 0; }
+            let proto: Object = prototype as Object;
+            let state: Nullable<PromisePinState> = fs_promise_pin_state;
+            if !ref_test!(state, null) {
+                let s: PromisePinState = state as PromisePinState;
+                let epoch: i32 = fs_pin_epoch;
+                if proto == s.prototype && s.ctor_epoch == epoch && s.species_epoch == epoch {
+                    return 1;
+                }
+            }
+            if !(proto == (promise_prototype as Object)) { return 0; }
             if !fs_promise_constructor_intact() { return 0; }
             return fs_promise_species_intact();
         }
@@ -24799,6 +24988,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_regexp_symbol_indices: anyref = null;
         static mut fs_regexp_constructor_cell: anyref = null;
         static mut fs_regexp_constructor_index: i32 = 0;
+        static mut fs_regexp_pin_state: Nullable<RegExpPinState> = null;
         // What the engine's four subject buffers hold, created on first use:
         // per buffer, the String copied into it (null for a literal) and its
         // flat units (null for a literal) in fs_regex_held_refs[2b], [2b + 1],
@@ -28182,6 +28372,11 @@ pub fn generate_module() -> WatModule {
         fn fs_regexp_protect(prototype: Object) {
             fs_regexp_protector = 0;
             fs_regexp_prototype_shape = null;
+            fs_regexp_pin_state = RegExpPinState {
+                prototype: prototype,
+                proto_epoch: 0,
+                sym_epochs: [0; 6],
+            };
             let map: PropertyMap = prototype;
             if !ref_test!(map.shape, null) {
                 let shape: PropertyShape = map.shape as PropertyShape;
@@ -28261,6 +28456,13 @@ pub fn generate_module() -> WatModule {
         // change under the same shape, so compare it on every call.
         fn fs_regexp_prototype_intact(count: i32) -> i32 {
             if fs_regexp_protector == 0 { return 0; }
+            let state: Nullable<RegExpPinState> = fs_regexp_pin_state;
+            if !ref_test!(state, null) {
+                let s: RegExpPinState = state as RegExpPinState;
+                if s.proto_epoch == fs_pin_epoch && (fs_regexp_prototype as Object) == s.prototype {
+                    return 1;
+                }
+            }
             let map: PropertyMap = (fs_regexp_prototype as Object);
             let pinned_shape: Nullable<PropertyShape> = fs_regexp_prototype_shape;
             if !ref_test!(pinned_shape, null) {
@@ -28270,7 +28472,17 @@ pub fn generate_module() -> WatModule {
                 // fs_regexp_protect requires exec in slot 1.
                 let exec_val: anyref = map_values[1];
                 if !ref_test!(exec_val, Function) { return 0; }
-                return (exec_val as Function) == (fs_regexp_exec as Function);
+                if !((exec_val as Function) == (fs_regexp_exec as Function)) { return 0; }
+                if !ref_test!(state, null) && fs_pin_epoch > 0 {
+                    let s: RegExpPinState = state as RegExpPinState;
+                    if (fs_regexp_prototype as Object) == s.prototype {
+                        if fs_pin_compact_map(map) != 0 {
+                            fs_regexp_prototype_shape = map.shape;
+                            s.proto_epoch = fs_pin_epoch;
+                        }
+                    }
+                }
+                return 1;
             }
             if !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
@@ -28429,6 +28641,14 @@ pub fn generate_module() -> WatModule {
         // map with its original method (or, for @@species, getter).
         fn fs_regexp_symbol_intact(index: i32) -> i32 {
             if fs_regexp_symbol_protector == 0 { return 0; }
+            let state: Nullable<RegExpPinState> = fs_regexp_pin_state;
+            if !ref_test!(state, null) {
+                let s: RegExpPinState = state as RegExpPinState;
+                let epochs: I32Array = s.sym_epochs;
+                if epochs[index] == fs_pin_epoch && (fs_regexp_prototype as Object) == s.prototype {
+                    return 1;
+                }
+            }
             let maps: AnyrefArray = fs_regexp_symbol_maps as AnyrefArray;
             let map: PropertyMap = maps[index] as PropertyMap;
             let interner: Nullable<Interner> = fs_map_interner(map);
@@ -28448,19 +28668,30 @@ pub fn generate_module() -> WatModule {
             if !(cell == (cells[index] as Property)) { return 0; }
             let values: AnyrefArray = fs_regexp_symbol_values as AnyrefArray;
             let value: anyref = cell.value;
+            let mut ok: i32 = 0;
             if index < 5 {
-                if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
-                if !ref_test!(value, Function) { return 0; }
-                return (value as Function) == (values[index] as Function);
+                if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 && ref_test!(value, Function) {
+                    ok = (value as Function) == (values[index] as Function);
+                }
+            } else if (cell.flags & PROPERTY_IS_GETTER) != 0 && ref_test!(value, AccessorMethod) {
+                let accessor: AccessorMethod = value as AccessorMethod;
+                if accessor == (values[index] as AccessorMethod) {
+                    let getter: Nullable<Function> = accessor.get;
+                    if !ref_test!(getter, null) {
+                        let getters: AnyrefArray = fs_regexp_symbol_getters as AnyrefArray;
+                        ok = (getter as Function) == (getters[index] as Function);
+                    }
+                }
             }
-            if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
-            if !ref_test!(value, AccessorMethod) { return 0; }
-            let accessor: AccessorMethod = value as AccessorMethod;
-            if !(accessor == (values[index] as AccessorMethod)) { return 0; }
-            let getter: Nullable<Function> = accessor.get;
-            if ref_test!(getter, null) { return 0; }
-            let getters: AnyrefArray = fs_regexp_symbol_getters as AnyrefArray;
-            return (getter as Function) == (getters[index] as Function);
+            if ok != 0 && fs_pin_epoch > 0 && !ref_test!(state, null) {
+                let s: RegExpPinState = state as RegExpPinState;
+                if (fs_regexp_prototype as Object) == s.prototype {
+                    cell.flags = cell.flags | PROPERTY_PINNED;
+                    let epochs: I32Array = s.sym_epochs;
+                    epochs[index] = fs_pin_epoch;
+                }
+            }
+            return ok;
         }
 
         // Whether `value` has symbol-keyed own properties.
@@ -43261,7 +43492,7 @@ pub fn generate_module() -> WatModule {
             if key < 0 {
                 return get_interned_string_by_key(fs_map_interner(propertymap), key);
             }
-
+            if key > 0 { return fs_name_text(key); }
             return offset_to_string(key);
         }
 
@@ -44348,21 +44579,28 @@ pub fn generate_module() -> WatModule {
         // the general lookup).
         fn fs_view_accessor_intact(holder: Object, id: i32) -> i32 {
             let pinned: anyref = fs_view_pins[id];
-            let shape: Nullable<PropertyShape> = holder.shape;
-            if ref_test!(shape, null) { return 0; }
             if !ref_test!(pinned, null) {
                 let pin: ViewAccessorPin = pinned as ViewAccessorPin;
-                if (shape as PropertyShape) == pin.shape {
+                if pin.pin_epoch == fs_pin_epoch && pin.holder == holder { return 1; }
+                let shape: Nullable<PropertyShape> = holder.shape;
+                if !ref_test!(shape, null) && (shape as PropertyShape) == pin.shape {
                     let values: PropertyValuesArray = holder.values;
                     let current: anyref = values[pin.slot];
                     if ref_test!(current, AccessorMethod) {
                         let accessor: AccessorMethod = current as AccessorMethod;
                         if accessor == pin.accessor && ref_test!(accessor.get, Function) {
-                            if (accessor.get as Function) == (fs_view_getters[id] as Function) { return 1; }
+                            if (accessor.get as Function) == (fs_view_getters[id] as Function) {
+                                if fs_pin_epoch > 0 && fs_shape_pinned(shape as PropertyShape) {
+                                    pin.pin_epoch = fs_pin_epoch;
+                                }
+                                return 1;
+                            }
                         }
                     }
                 }
             }
+            let shape: Nullable<PropertyShape> = holder.shape;
+            if ref_test!(shape, null) { return 0; }
             fs_view_pins[id] = null;
             let holder_map: PropertyMap = holder;
             let slot: i32 = fs_compact_slot(holder_map, fs_view_accessor_name(id));
@@ -44374,7 +44612,17 @@ pub fn generate_module() -> WatModule {
             let getter: anyref = (value as AccessorMethod).get;
             if !ref_test!(getter, Function) || ref_test!(fs_view_getters[id], null) { return 0; }
             if !((getter as Function) == (fs_view_getters[id] as Function)) { return 0; }
-            fs_view_pins[id] = ViewAccessorPin { shape: shape as PropertyShape, slot: slot, accessor: value as AccessorMethod };
+            let mut epoch: i32 = 0;
+            if fs_pin_compact_map(holder_map) != 0 {
+                epoch = fs_pin_epoch;
+            }
+            fs_view_pins[id] = ViewAccessorPin {
+                holder: holder,
+                shape: holder.shape as PropertyShape,
+                slot: slot,
+                accessor: value as AccessorMethod,
+                pin_epoch: epoch,
+            };
             return 1;
         }
         // A view accessor's value without its getter call, for a typed
@@ -54317,33 +54565,35 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_string_hash_units(text: String) -> i32 {
-            let length: i32 = text.length;
             let mut data: anyref = text.data;
             let mut hash: i32 = -2128831035;
-            let i: i32 = 0;
             if !ref_test!(data, StringBytes) {
                 if ref_test!(data, StringRope) { data = fs_string_flatten(text); }
-            }
-            let from: i32 = text.info & FS_STRING_START;
-            if ref_test!(data, StringBytes) {
-                let bytes: StringBytes = data as StringBytes;
-                while i <= length - 4 {
-                    hash = (hash ^ bytes[from + i]) * 16777619;
-                    hash = (hash ^ bytes[from + i + 1]) * 16777619;
-                    hash = (hash ^ bytes[from + i + 2]) * 16777619;
-                    hash = (hash ^ bytes[from + i + 3]) * 16777619;
-                    i += 4;
+                if !ref_test!(data, StringBytes) {
+                    let mut at: i32 = text.info & FS_STRING_START;
+                    let end: i32 = at + text.length;
+                    let chars: StringChars = data as StringChars;
+                    while at < end {
+                        hash = (hash ^ chars[at]) * 16777619;
+                        at += 1;
+                    }
+                    return hash;
                 }
-                while i < length {
-                    hash = (hash ^ bytes[from + i]) * 16777619;
-                    i += 1;
-                }
-                return hash;
             }
-            let chars: StringChars = data as StringChars;
-            while i < length {
-                hash = (hash ^ chars[from + i]) * 16777619;
-                i += 1;
+            let bytes: StringBytes = data as StringBytes;
+            let mut at: i32 = text.info & FS_STRING_START;
+            let end: i32 = at + text.length;
+            let end4: i32 = end - 4;
+            while at <= end4 {
+                hash = (hash ^ bytes[at]) * 16777619;
+                hash = (hash ^ bytes[at + 1]) * 16777619;
+                hash = (hash ^ bytes[at + 2]) * 16777619;
+                hash = (hash ^ bytes[at + 3]) * 16777619;
+                at += 4;
+            }
+            while at < end {
+                hash = (hash ^ bytes[at]) * 16777619;
+                at += 1;
             }
             return hash;
         }
