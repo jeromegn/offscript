@@ -733,6 +733,64 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             "#,
         )));
     }
+    // Direct-mapped 256-slot `$StringArray` cache for `fs_name_text(name)`,
+    // verified in O(1) via `$String.$length_box` `(offset << 6) | slot_hint`.
+    // Eliminates repeated `$offset_to_string` calls and `$String` allocations
+    // on trapped `Proxy` named reads/writes and property enumeration.
+    if !module.is_frozen("fs_name_text")
+        && module.globals.contains_key("$fs_name_text_cache")
+        && let Some(function) = module.get_function_mut("fs_name_text")
+    {
+        function.add_local_exact("$cache", T::r#ref("$StringArray"));
+        function.add_local_exact("$text", T::r#ref("$String"));
+        function.add_local_exact("$found", T::ref_null("$String"));
+        function.add_local_exact("$slot", T::I32);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            local.get $name i32.eqz
+            if global.get $current_string_lookup return end
+            local.get $name i32.const 1 i32.sub i32.const 33554431 i32.lt_u
+            if
+                local.get $name i32.const 1 i32.shr_u i32.const -1640531535 i32.mul
+                i32.const 24 i32.shr_u local.set $slot
+                global.get $fs_name_text_cache local.tee $cache array.len i32.const 256 i32.eq
+                if
+                    block $miss
+                        local.get $cache local.get $slot array.get $StringArray br_on_null $miss local.tee $text
+                        struct.get $String $length_box
+                        block $atom (param anyref) (result (ref i31))
+                            br_on_cast $atom anyref (ref i31) drop br $miss
+                        end
+                        i31.get_u i32.const 6 i32.shr_u local.get $name i32.ne br_if $miss
+                        local.get $text return
+                    end
+                end
+                local.get $name call $offset_to_string local.tee $found
+                ref.is_null i32.eqz
+                if
+                    local.get $found ref.as_non_null local.tee $text
+                    struct.get $String $length i32.const 64 i32.le_u
+                    if
+                        local.get $text struct.get $String $length_box ref.test (ref i31) i32.eqz
+                        if
+                            local.get $text local.get $name i32.const 6 i32.shl i32.const 63 i32.or ref.i31
+                            struct.set $String $length_box
+                        end
+                        local.get $cache array.len i32.const 256 i32.ne
+                        if
+                            ref.null $String i32.const 256 array.new $StringArray local.tee $cache
+                            global.set $fs_name_text_cache
+                        end
+                        local.get $cache local.get $slot local.get $text array.set $StringArray
+                    end
+                end
+                local.get $found return
+            end
+            local.get $name return_call $offset_to_string
+            "#,
+        )));
+    }
     // O(1) atom fast-path on `get_data_offset_str` and `fs_string_key_offset`:
     // an already-atomized `$String` returns `i31.get_u >> 6` directly without
     // calling `$fs_find_static_string`; unatomized strings tail-call it.
