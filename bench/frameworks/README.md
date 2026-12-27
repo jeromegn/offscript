@@ -75,3 +75,27 @@ and lower latency are better.
 - `paced_rss_mib` measures process resident memory from Linux `VmRSS` immediately
   after each paced window. It includes file-backed code. Peak compilation memory
   and startup latency are outside this measurement.
+
+## Profile calls per request
+
+On Linux with hardware branch recording, choose the user-space event for
+retired near returns from `perf list`. This example uses AMD Zen 4. Sampling
+a different kind of event gives the wrong scale.
+
+```sh
+python3 bench/frameworks/run.py --app nuxt --server-cpus 2,3 --client-cpus 0,1 \
+  --offscript target/test262/offscript --profile-calls ex_ret_near_ret:u > calls.jsonl
+jq '.windows[] | select(.phase == "profile") |
+    {route, returns_per_request, top: (.calls_per_request | to_entries[:15])}' calls.jsonl
+```
+
+After the usual warm-up, this mode records the Offscript worker for one
+five-second saturated window per route. It replaces timing runs. Use a
+separate invocation without profiling to compare throughput and latency.
+
+`perf` samples every 20,011 returns. The runner scales the distribution of
+recent call targets by the estimated returns per completed request. Calls
+through a tail jump are absent. Small counts are noisy. `[unmapped]` includes
+native code outside the Wasm symbol map. These estimates include the load
+generator’s setup and metrics probes. Use them to find repeated work and
+check CPU samples before assuming a frequent function is expensive.

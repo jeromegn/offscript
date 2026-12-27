@@ -87,13 +87,17 @@ def measure(args, app, runtime, cache):
     cmd = [executable, entry]
     if runtime == "offscript":
         cmd = [executable, "serve", entry, "--listen", address, "--workers", "1"]
+    if args.profile_calls:
+        env["OFFSCRIPT_PERF_MAP"] = "1"
     windows = []
     server = subprocess.Popen(["taskset", "-c", args.server_cpus, *cmd], cwd=cwd, env=env,
                               stdout=sys.stderr, stdin=subprocess.DEVNULL, start_new_session=True)
     try:
         verify(server, port, "/", "FirstHTML", starting=True)
         verify(server, port, "/api/greet", "FirstJSON")
-        plan = ["warm"] + ["paced"] * args.windows + ["saturated"] * args.windows
+        plan = ["warm", "profile"] if args.profile_calls else (
+            ["warm"] + ["paced"] * args.windows + ["saturated"] * args.windows
+        )
         for i, phase in enumerate(plan):
             for r, route in enumerate(ROUTES):
                 seconds = warm[r] if phase == "warm" else duration if phase == "paced" else 5
@@ -104,8 +108,14 @@ def measure(args, app, runtime, cache):
                     probe = [sys.executable, HERE / "pace.py", port, path, seconds, rates[r]]
                 else:
                     probe = [args.generator, f"http://{address}", path, seconds, 16]
-                result = subprocess.check_output(["taskset", "-c", args.client_cpus, *map(str, probe)],
-                                                 text=True, timeout=seconds + 45)
+                command = ["taskset", "-c", args.client_cpus, *map(str, probe)]
+                if phase == "profile":
+                    from calls import record
+                    counts = record(server.pid, args.profile_calls, cache, command, seconds + 45)
+                    verify(server, port, route, f"AfterProfile{r}")
+                    windows.append(dict(route=route, phase=phase, **counts))
+                    continue
+                result = subprocess.check_output(command, text=True, timeout=seconds + 45)
                 sample = json.loads(result)
                 verify(server, port, route, f"After{i}Route{r}")
                 windows.append(dict(route=route, phase=phase, rss_kib=rss(server.pid),
@@ -152,11 +162,18 @@ def main():
     parser.add_argument("--server-cpus", type=cpus, required=True)
     parser.add_argument("--client-cpus", type=cpus, required=True)
     parser.add_argument("--windows", type=int, default=3)
+    parser.add_argument("--profile-calls", metavar="RETURN_EVENT",
+                        help="sample Offscript worker calls after warm-up using a perf near-return event")
     parser.add_argument("--smoke", action="store_true", help="one short window per phase for wiring checks")
     parser.add_argument("--generator", default="target/test262/http-bench")
     parser.add_argument("--offscript", default="offscript")
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
+    if args.profile_calls:
+        if args.runtime and args.runtime != ["offscript"]:
+            parser.error("--profile-calls requires one Offscript process per app")
+        args.runtime = ["offscript"]
+        binary("perf")
     if args.windows < 1:
         parser.error("expected at least one window")
     if set(args.server_cpus.split(",")) & set(args.client_cpus.split(",")):
@@ -168,7 +185,9 @@ def main():
         for runtime in args.runtime or ["offscript", "node"]:
             with TemporaryDirectory(prefix="offscript-framework-") as cache:
                 result = measure(args, app, runtime, cache)
-                print(json.dumps({**result, "summary": summary(result)}), flush=True)
+                if not args.profile_calls:
+                    result["summary"] = summary(result)
+                print(json.dumps(result), flush=True)
 
 
 if __name__ == "__main__":

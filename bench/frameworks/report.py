@@ -21,6 +21,8 @@ def read_pairs(paths):
         for line in path.read_text().splitlines():
             run = json.loads(line)
             app, runtime = run["app"], run["runtime"]
+            if any(w["phase"] == "profile" for w in run["windows"]):
+                raise ValueError(f"cannot use a call profile as a timing run in {path}")
             if app not in APPS or runtime not in ("offscript", "node") or run["smoke"]:
                 raise ValueError(f"expected a production run, got {app} {runtime} in {path}")
             pair = pairs.setdefault(app, {})
