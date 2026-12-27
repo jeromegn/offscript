@@ -1360,7 +1360,8 @@ impl GuardContext<'_, '_, '_> {
                         if out.len() >= 2
                             && matches!(
                                 &out[out.len() - 2..],
-                                [W::I32Const(_) | W::GlobalGet(_), W::I32Const(len)] if *len >= 0
+                                [W::I32Const(_) | W::GlobalGet(_), W::I32Const(len)]
+                                    if *len == 0 || (*len > 0 && callee != "$fs_local_fs_equal_literal")
                             ) =>
                     {
                         if self.allow_expand(in_loop) {

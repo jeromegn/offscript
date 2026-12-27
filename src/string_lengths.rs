@@ -311,8 +311,9 @@ const TERMINAL_PROOF: &str = "block $allowed
 // established, two non-owning views can share the smaller backing array.
 // The payload stays immutable and neither wrapper can retain a larger array.
 fn flat_string_equality(module: &mut WatModule) {
-    // Most probes compare the same primitive, different lengths or two
-    // already-hashed table keys. They need no backing-array temporaries.
+    // Most probes compare the same primitive, different lengths, two atomized
+    // canonical names, or two already-hashed table keys. They need no
+    // backing-array temporaries.
     crate::ecmascript::raw(module, "fs_string_equals",
         &[("$first", T::r#ref("$String")), ("$second", T::r#ref("$String"))],
         Some(T::I32), &[("$length", T::I32), ("$hash", T::I32), ("$other", T::I32)],
@@ -320,6 +321,12 @@ fn flat_string_equality(module: &mut WatModule) {
          local.get $first struct.get $String $length local.tee $length
          local.get $second struct.get $String $length i32.ne if i32.const 0 return end
          local.get $length i32.eqz if i32.const 1 return end
+         block $no_atoms (result anyref)
+           local.get $first struct.get $String $length_box br_on_cast_fail $no_atoms anyref (ref i31)
+           i31.get_u i32.const 6 i32.shr_u local.set $hash
+           local.get $second struct.get $String $length_box br_on_cast_fail $no_atoms anyref (ref i31)
+           i31.get_u i32.const 6 i32.shr_u local.get $hash i32.eq return
+         end drop
          local.get $first struct.get $String $hash local.tee $hash
          if local.get $second struct.get $String $hash local.tee $other
             if local.get $hash local.get $other i32.ne if i32.const 0 return end end end
@@ -344,20 +351,70 @@ fn flat_string_equality(module: &mut WatModule) {
             local.get $left_start local.get $right_start i32.eq
             if
                 local.get {left} local.get {right} ref.eq if i32.const 1 return end
-                local.get $left_start local.set $at
-                local.get $left_start local.get $length i32.add local.set $end
-                loop $same_{kind}
-                    local.get {left} local.get $at array.get_u {ty}
-                    local.get {right} local.get $at array.get_u {ty} i32.ne if i32.const 0 return end
-                    local.get $at i32.const 1 i32.add local.tee $at local.get $end i32.lt_u br_if $same_{kind}
+                local.get {left} local.get $left_start array.get_u {ty}
+                local.get {right} local.get $left_start array.get_u {ty} i32.ne if i32.const 0 return end
+                local.get $length i32.const 1 i32.gt_u
+                if
+                    local.get $left_start local.get $length i32.add i32.const 1 i32.sub local.set $end
+                    local.get {left} local.get $end array.get_u {ty}
+                    local.get {right} local.get $end array.get_u {ty} i32.ne if i32.const 0 return end
+                    local.get $length i32.const 2 i32.gt_u
+                    if
+                        local.get $left_start i32.const 1 i32.add local.set $at
+                        block $same4_done_{kind} loop $same4_{kind}
+                            local.get $at i32.const 4 i32.add local.get $end i32.gt_u br_if $same4_done_{kind}
+                            local.get {left} local.get $at array.get_u {ty}
+                            local.get {right} local.get $at array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {left} local.get $at i32.const 1 i32.add array.get_u {ty}
+                            local.get {right} local.get $at i32.const 1 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {left} local.get $at i32.const 2 i32.add array.get_u {ty}
+                            local.get {right} local.get $at i32.const 2 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {left} local.get $at i32.const 3 i32.add array.get_u {ty}
+                            local.get {right} local.get $at i32.const 3 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get $at i32.const 4 i32.add local.set $at br $same4_{kind}
+                        end end
+                        block $same_done_{kind} loop $same_{kind}
+                            local.get $at local.get $end i32.ge_u br_if $same_done_{kind}
+                            local.get {left} local.get $at array.get_u {ty}
+                            local.get {right} local.get $at array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get $at i32.const 1 i32.add local.set $at br $same_{kind}
+                        end end
+                    end
                 end
             else
-                local.get $left_start local.get $length i32.add local.set $end
-                loop $shifted_{kind}
-                    local.get {left} local.get $left_start array.get_u {ty}
-                    local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
-                    local.get $right_start i32.const 1 i32.add local.set $right_start
-                    local.get $left_start i32.const 1 i32.add local.tee $left_start local.get $end i32.lt_u br_if $shifted_{kind}
+                local.get {left} local.get $left_start array.get_u {ty}
+                local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
+                local.get $length i32.const 1 i32.gt_u
+                if
+                    local.get $left_start local.get $length i32.add i32.const 1 i32.sub local.set $end
+                    local.get {left} local.get $end array.get_u {ty}
+                    local.get {right} local.get $right_start local.get $length i32.add i32.const 1 i32.sub array.get_u {ty}
+                    i32.ne if i32.const 0 return end
+                    local.get $length i32.const 2 i32.gt_u
+                    if
+                        local.get $left_start i32.const 1 i32.add local.set $left_start
+                        local.get $right_start i32.const 1 i32.add local.set $right_start
+                        block $shifted4_done_{kind} loop $shifted4_{kind}
+                            local.get $left_start i32.const 4 i32.add local.get $end i32.gt_u br_if $shifted4_done_{kind}
+                            local.get {left} local.get $left_start array.get_u {ty}
+                            local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {left} local.get $left_start i32.const 1 i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start i32.const 1 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {left} local.get $left_start i32.const 2 i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start i32.const 2 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {left} local.get $left_start i32.const 3 i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start i32.const 3 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get $left_start i32.const 4 i32.add local.set $left_start
+                            local.get $right_start i32.const 4 i32.add local.set $right_start br $shifted4_{kind}
+                        end end
+                        block $shifted_done_{kind} loop $shifted_{kind}
+                            local.get $left_start local.get $end i32.ge_u br_if $shifted_done_{kind}
+                            local.get {left} local.get $left_start array.get_u {ty}
+                            local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get $right_start i32.const 1 i32.add local.set $right_start
+                            local.get $left_start i32.const 1 i32.add local.set $left_start br $shifted_{kind}
+                        end end
+                    end
                 end
             end
             local.get $length i32.const 4 i32.ge_u
@@ -477,6 +534,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         function.add_local_exact("$text", T::ref_null("$String"));
         function.add_local_exact("$fresh", T::r#ref("$String"));
         function.add_local_exact("$tag", T::I32);
+        function.add_local_exact("$existing", T::I32);
         function.body.borrow_mut().clear();
         function.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
             local.get $map local.get $key call $get_property_name local.set $text
@@ -492,7 +550,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                             block $boxed (param (ref any)) (result (ref i31))
                                 br_on_cast $boxed (ref any) (ref i31) drop br $set_in_place
                             end
-                            i31.get_u local.get $tag i32.eq br_if $done
+                            i31.get_u local.tee $existing local.get $tag i32.eq br_if $done
+                            local.get $existing local.get $key i32.const 6 i32.shl i32.const 63 i32.or i32.eq br_if $set_in_place
                             local.get $fresh struct.get $String $data
                             local.get $fresh struct.get $String $info
                             local.get $fresh struct.get $String $length
@@ -624,9 +683,35 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              local.get $length i32.const 0 i32.le_s if i32.const 1 return end
              local.get $first i32.load16_u local.get $second i32.load16_u i32.eq");
         flat_string_equality(module);
+        let canonical_only = module.get_function("fs_equal_remaining").is_none()
+            && module.get_function("fs_tier0_apply_string_literal").is_none();
         crate::ecmascript::raw(module, "fs_equal_literal",
             &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)], Some(T::I32),
-            &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))], EQUAL_LITERAL);
+            &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))],
+            if canonical_only { EQUAL_LITERAL_CANONICAL } else { EQUAL_LITERAL });
+        if !module.is_frozen("compare_string_and_static_string")
+            && module.get_function("compare_string_and_static_string").is_some()
+        {
+            crate::ecmascript::raw(module, "compare_string_and_static_string",
+                &[("$str", T::r#ref("$String")), ("$static_str", T::r#ref("$StaticString"))],
+                Some(T::I32), &[("$length", T::I32), ("$offset", T::I32)],
+                "local.get $static_str struct.get $StaticString $length local.tee $length
+                 local.get $str struct.get $String $length i32.ne if i32.const 0 return end
+                 local.get $length i32.eqz if i32.const 1 return end
+                 local.get $static_str struct.get $StaticString $offset local.set $offset
+                 block $fallback (result anyref)
+                   local.get $str struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
+                   i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq if i32.const 1 return end
+                   ref.null any
+                 end drop
+                 local.get $str local.get $offset local.get $length return_call $fs_string_units_equal_memory");
+        }
+    }
+    if !module.is_frozen("fs_collection_find")
+        && module.get_function("fs_collection_find").is_some()
+        && module.get_function("fs_collection_equal").is_some()
+    {
+        crate::collections::install_atom_find(module);
     }
     if !module.is_frozen("fs_string_hash") {
         let function = module.get_function_mut("fs_string_hash").unwrap();
@@ -729,6 +814,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
 const EQUAL_LITERAL: &str = "block $other (result anyref)
                 local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
                 struct.get $String $length local.get $length i32.ne if i32.const 0 return end
+                local.get $length i32.eqz if i32.const 1 return end
                 block $fallback (result anyref)
                     local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
                     i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq if i32.const 1 return end
@@ -743,23 +829,61 @@ const EQUAL_LITERAL: &str = "block $other (result anyref)
                 local.get $literal struct.get $StaticString $offset local.get $offset local.get $length return_call $fs_memory_equals
             end drop i32.const 0";
 
-/// The optimized String layout carries a canonical name hint for enumeration
-/// keys. A positive match is sufficient; equal text can occur at two offsets.
+/// In a whole module without tier-0 raw eval literals or `fs_equal_remaining`,
+/// every non-empty `fs_equal_literal` offset is a unique canonical name offset,
+/// so an atomized `$String` decides both equality and inequality in O(1).
+const EQUAL_LITERAL_CANONICAL: &str = "block $other (result anyref)
+                local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
+                struct.get $String $length local.get $length i32.ne if i32.const 0 return end
+                local.get $length i32.eqz if i32.const 1 return end
+                block $fallback (result anyref)
+                    local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
+                    i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq return
+                end drop local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
+            end drop
+            block $not_string (result anyref)
+                local.get $value br_on_cast_fail $not_string anyref (ref $StaticString) local.tee $literal
+                struct.get $StaticString $length local.get $length i32.ne if i32.const 0 return end
+                local.get $literal struct.get $StaticString $offset local.get $offset i32.eq
+                local.get $length i32.eqz i32.or if i32.const 1 return end
+                local.get $literal struct.get $StaticString $offset local.get $offset local.get $length return_call $fs_memory_equals
+            end drop i32.const 0";
+
+/// Unit-local `fs_equal_literal`: compiled Wasm literal comparisons always pass
+/// a canonical name offset for `$length > 0`, so an atomized `$String` decides
+/// both equality and inequality locally in O(1). Length mismatches, non-strings,
+/// exact `$StaticString` matches, and first-unit `$StaticString` mismatches also
+/// settle locally without crossing into the runtime.
 pub(crate) fn equal_literal() -> tarnik_ast::WatFunction {
     let mut f = tarnik_ast::WatFunction::new("fs_equal_literal");
     for (name, ty) in [("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)] {
         f.add_param(name, &ty);
     }
     f.add_result(T::I32);
+    f.add_local_exact("$text", T::r#ref("$String"));
+    f.add_local_exact("$literal", T::r#ref("$StaticString"));
     f.add_instruction(W::Identifier(crate::allocator::flat_body(
         "block $other (result anyref)
-           local.get $value br_on_cast_fail $other anyref (ref $String)
-           struct.get $String $length_box
-           br_on_cast_fail $other anyref (ref i31)
-           i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq
-           if i32.const 1 return end ref.null any
+           local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
+           struct.get $String $length local.get $length i32.ne if i32.const 0 return end
+           local.get $length i32.eqz if i32.const 1 return end
+           block $no_atom (result anyref)
+             local.get $text struct.get $String $length_box
+             br_on_cast_fail $no_atom anyref (ref i31)
+             i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq return
+           end drop
+           local.get $text local.get $offset local.get $length return_call $fs_literal_rest
+         end
+         block $not_static (param anyref) (result anyref)
+           br_on_cast_fail $not_static anyref (ref $StaticString) local.tee $literal
+           struct.get $StaticString $length local.get $length i32.ne if i32.const 0 return end
+           local.get $literal struct.get $StaticString $offset local.get $offset i32.eq
+           local.get $length i32.eqz i32.or if i32.const 1 return end
+           local.get $literal struct.get $StaticString $offset i32.load16_u align=1
+           local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
+           local.get $literal local.get $offset local.get $length return_call $fs_literal_rest
          end drop
-         local.get $value local.get $offset local.get $length return_call $fs_literal_rest",
+         i32.const 0",
     )));
     f
 }

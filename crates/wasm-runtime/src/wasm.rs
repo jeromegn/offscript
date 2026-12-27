@@ -33829,22 +33829,69 @@ pub fn generate_module() -> WatModule {
         fn fs_json_put_string(value: anyref) {
             if ref_test!(value, StaticString) {
                 let literal: StaticString = value as StaticString;
-                let address: i32 = literal.offset;
-                let stop: i32 = address + literal.length * 2;
-                fs_json_put(34);
-                while address < stop {
-                    let unit: i32 = memory::<u16>[address];
+                let start: i32 = literal.offset;
+                let slen: i32 = literal.length;
+                let stop: i32 = start + slen * 2;
+                let scan: i32 = start;
+                let sbits: i32 = 0;
+                while scan < stop {
+                    let code: i32 = memory::<u16>[scan];
+                    if code < 32 || code == 34 || code == 92 || (code >= 55296 && code <= 57343) { break; }
+                    sbits = sbits | code;
+                    scan += 2;
+                }
+                let plain_len: i32 = (scan - start) >> 1;
+                fs_json_reserve(slen + 2, sbits >= 256);
+                if sbits >= 128 { fs_json_out_ascii = 0; }
+                let pos: i32 = fs_json_out_length;
+                if fs_json_out_wide {
+                    let wide_dst: StringChars = fs_json_out_chars;
+                    wide_dst[pos] = 34;
+                    if plain_len > 0 {
+                        fs_string_units_from_memory(wide_dst, pos + 1, start, plain_len);
+                    }
+                    if scan == stop {
+                        wide_dst[pos + 1 + plain_len] = 34;
+                        fs_json_out_length = pos + 2 + plain_len;
+                        return;
+                    }
+                } else {
+                    let byte_dst: StringBytes = fs_json_out_bytes;
+                    byte_dst[pos] = 34;
+                    if plain_len <= 4 {
+                        if plain_len >= 1 {
+                            byte_dst[pos + 1] = memory::<u16>[start];
+                            if plain_len >= 2 {
+                                byte_dst[pos + 2] = memory::<u16>[start + 2];
+                                if plain_len >= 3 {
+                                    byte_dst[pos + 3] = memory::<u16>[start + 4];
+                                    if plain_len == 4 { byte_dst[pos + 4] = memory::<u16>[start + 6]; }
+                                }
+                            }
+                        }
+                    } else {
+                        fs_string_narrow_from_memory(byte_dst, pos + 1, start, plain_len);
+                    }
+                    if scan == stop {
+                        byte_dst[pos + 1 + plain_len] = 34;
+                        fs_json_out_length = pos + 2 + plain_len;
+                        return;
+                    }
+                }
+                fs_json_out_length = pos + 1 + plain_len;
+                while scan < stop {
+                    let unit: i32 = memory::<u16>[scan];
                     if unit < 32 || unit == 34 || unit == 92 {
                         fs_json_put_escape(unit);
                     } else if unit >= 55296 && unit <= 57343 {
                         let following: i32 = 0;
-                        if address + 2 < stop { following = memory::<u16>[address + 2]; }
-                        fs_json_put_surrogate(unit, address + 2 < stop, following);
-                        if fs_json_paired { address += 2; }
+                        if scan + 2 < stop { following = memory::<u16>[scan + 2]; }
+                        fs_json_put_surrogate(unit, scan + 2 < stop, following);
+                        if fs_json_paired { scan += 2; }
                     } else {
                         fs_json_put_unit(unit);
                     }
-                    address += 2;
+                    scan += 2;
                 }
                 fs_json_put(34);
                 return;
@@ -33871,6 +33918,11 @@ pub fn generate_module() -> WatModule {
                     out_chars[length] = 34;
                     let k: i32 = 0;
                     while k < plain { out_chars[length + 1 + k] = bytes[from + k]; k += 1; }
+                    if i == end {
+                        out_chars[length + 1 + plain] = 34;
+                        fs_json_out_length = length + 2 + plain;
+                        return;
+                    }
                 } else {
                     let out_bytes: StringBytes = fs_json_out_bytes;
                     out_bytes[length] = 34;
@@ -33879,6 +33931,11 @@ pub fn generate_module() -> WatModule {
                         while m < plain { out_bytes[length + 1 + m] = bytes[from + m]; m += 1; }
                     } else {
                         array_copy(StringBytes, StringBytes, out_bytes, length + 1, bytes, from, plain);
+                    }
+                    if i == end {
+                        out_bytes[length + 1 + plain] = 34;
+                        fs_json_out_length = length + 2 + plain;
+                        return;
                     }
                 }
                 fs_json_out_length = length + 1 + plain;
@@ -33907,11 +33964,21 @@ pub fn generate_module() -> WatModule {
                 let wide_out: StringChars = fs_json_out_chars;
                 wide_out[at] = 34;
                 array_copy(StringChars, StringChars, wide_out, at + 1, chars, from, run);
+                if i == end {
+                    wide_out[at + 1 + run] = 34;
+                    fs_json_out_length = at + 2 + run;
+                    return;
+                }
             } else {
                 let narrow_out: StringBytes = fs_json_out_bytes;
                 narrow_out[at] = 34;
                 let n: i32 = 0;
                 while n < run { narrow_out[at + 1 + n] = chars[from + n]; n += 1; }
+                if i == end {
+                    narrow_out[at + 1 + run] = 34;
+                    fs_json_out_length = at + 2 + run;
+                    return;
+                }
             }
             fs_json_out_length = at + 1 + run;
             while i < end {
@@ -41069,8 +41136,8 @@ pub fn generate_module() -> WatModule {
         }
 
         // Capacities are 2^k - 1 entries, which fill their arrays' 16-byte
-        // allocation units; a table of 15 entries or more has an index of
-        // (capacity + 1) / 2 buckets.
+        // allocation units; tables of 7 entries get 16 buckets and tables of
+        // 15 entries or more get (capacity + 1) / 2 buckets.
         fn fs_collection_capacity(table: CollectionTable) -> i32 {
             let entries: AnyrefArray = table.entries;
             return len!(entries) >> (1 - (table.flags & 1));
@@ -41090,8 +41157,9 @@ pub fn generate_module() -> WatModule {
             if capacity > 0 { entries = [null; capacity * stride]; }
             let index: I32Array = fs_empty_i32_array;
             let buckets: i32 = 0;
-            if capacity >= 15 {
+            if capacity >= 7 {
                 buckets = (capacity + 1) >> 1;
+                if capacity == 7 { buckets = 16; }
                 let none: i32 = -1;
                 index = [none; buckets + capacity];
             }
@@ -54055,21 +54123,28 @@ pub fn generate_module() -> WatModule {
         // The caller already established that this many immutable UTF-16
         // units are present on both sides. Ropes retain their original length.
         fn fs_string_units_equal_memory(text: String, offset: i32, length: i32) -> i32 {
+            if length == 0 { return 1; }
             let data: anyref = text.data;
             let from: i32 = text.info & FS_STRING_START;
-            let i: i32 = 0;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
                 if length == 1 { return memory::<u16>[offset] == bytes[from]; }
-                // Two units per step: one 32-bit load of memory against
-                // two bytes.
-                let pairs: i32 = length & -2;
-                while i < pairs {
+                if memory::<i32>[offset] != (bytes[from] | (bytes[from + 1] << 16)) { return 0; }
+                if length == 2 { return 1; }
+                let last: i32 = length - 2;
+                if memory::<i32>[offset + last * 2] != (bytes[from + last] | (bytes[from + last + 1] << 16)) { return 0; }
+                if length <= 4 { return 1; }
+                // Interior pairs unrolled 4 units (2 i32 loads) per iteration.
+                let i: i32 = 2;
+                let end4: i32 = last - 2;
+                while i < end4 {
+                    if memory::<i32>[offset + i * 2] != (bytes[from + i] | (bytes[from + i + 1] << 16)) { return 0; }
+                    if memory::<i32>[offset + (i + 2) * 2] != (bytes[from + i + 2] | (bytes[from + i + 3] << 16)) { return 0; }
+                    i += 4;
+                }
+                while i < last {
                     if memory::<i32>[offset + i * 2] != (bytes[from + i] | (bytes[from + i + 1] << 16)) { return 0; }
                     i += 2;
-                }
-                if i < length {
-                    if memory::<u16>[offset + i * 2] != bytes[from + i] { return 0; }
                 }
                 return 1;
             }
@@ -54079,13 +54154,21 @@ pub fn generate_module() -> WatModule {
             }
             let chars: StringChars = data as StringChars;
             if length == 1 { return memory::<u16>[offset] == chars[from]; }
-            let pairs: i32 = length & -2;
-            while i < pairs {
-                if memory::<i32>[offset + i * 2] != (chars[from + i] | (chars[from + i + 1] << 16)) { return 0; }
-                i += 2;
+            if memory::<i32>[offset] != (chars[from] | (chars[from + 1] << 16)) { return 0; }
+            if length == 2 { return 1; }
+            let clast: i32 = length - 2;
+            if memory::<i32>[offset + clast * 2] != (chars[from + clast] | (chars[from + clast + 1] << 16)) { return 0; }
+            if length <= 4 { return 1; }
+            let ci: i32 = 2;
+            let cend4: i32 = clast - 2;
+            while ci < cend4 {
+                if memory::<i32>[offset + ci * 2] != (chars[from + ci] | (chars[from + ci + 1] << 16)) { return 0; }
+                if memory::<i32>[offset + (ci + 2) * 2] != (chars[from + ci + 2] | (chars[from + ci + 3] << 16)) { return 0; }
+                ci += 4;
             }
-            if i < length {
-                if memory::<u16>[offset + i * 2] != chars[from + i] { return 0; }
+            while ci < clast {
+                if memory::<i32>[offset + ci * 2] != (chars[from + ci] | (chars[from + ci + 1] << 16)) { return 0; }
+                ci += 2;
             }
             return 1;
         }

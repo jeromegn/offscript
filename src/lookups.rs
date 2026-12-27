@@ -64,6 +64,11 @@ fn reverse_lookup(module: &mut WatModule, units: bool) -> Result<()> {
             },
         );
     }
+    let stamp_atom = matches!(
+        module.get_type_by_name("$String"),
+        Some(WasmType::Struct(fields))
+            if fields.iter().any(|field| field.name.as_deref() == Some("length_box"))
+    );
     let f = module
         .get_function_mut("offset_to_string")
         .context("missing reverse name lookup")?;
@@ -87,6 +92,19 @@ fn reverse_lookup(module: &mut WatModule, units: bool) -> Result<()> {
             local.get $target_offset global.get $fs_unit_data_start i32.ge_u
             if global.get $fs_unit_names local.set $fs_table end
         end"
+    } else {
+        ""
+    };
+    let stamp = if stamp_atom {
+        "local.get $target_offset i32.const 1 i32.sub i32.const 33554431 i32.lt_u
+         if
+             local.get $result ref.as_non_null struct.get $String $length_box ref.is_null
+             if
+                 local.get $result ref.as_non_null
+                 local.get $target_offset i32.const 6 i32.shl i32.const 63 i32.or ref.i31
+                 struct.set $String $length_box
+             end
+         end"
     } else {
         ""
     };
@@ -142,6 +160,7 @@ fn reverse_lookup(module: &mut WatModule, units: bool) -> Result<()> {
         local.get $target_offset i32.ne if ref.null $String return end
         local.get $fs_entry i32.load offset=4 local.set $fs_length
         local.get $target_offset local.get $fs_length call $fs_memory_utf16_string local.set $result
+        {stamp}
         local.get $fs_length i32.const 64 i32.le_u
         if
             global.get $fs_name_cache_values ref.is_null

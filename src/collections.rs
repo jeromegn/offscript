@@ -36,6 +36,246 @@ fn utf16(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
+/// Upgrade `fs_collection_find` once `string_lengths` has added `$String.$length_box`
+/// so canonical-name atoms resolve `$String`/`$StaticString` probes in O(1).
+pub(crate) fn install_atom_find(m: &mut WatModule) {
+    install_find(m, true);
+}
+
+fn install_find(m: &mut WatModule, with_atoms: bool) {
+    // The entry position whose key is SameValueZero to $key, or -1. The key
+    // is classified once: numbers compare by value (any NaN equals any NaN,
+    // +0 equals -0), strings by their code units, BigInts by digits, and
+    // everything else by identity. Deleted entries hold 3i31, which matches
+    // no key. Tables of up to 3 entries have no index: the same loops then
+    // visit the positions in order ($buckets is 0).
+    let candidate = "local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate";
+    let advance = "local.get $buckets if (result i32)
+                     local.get $index local.get $buckets local.get $i i32.add array.get $I32Array
+                   else
+                     i32.const -1 local.get $i i32.const 1 i32.add local.tee $i
+                     local.get $i local.get $used i32.ge_u select
+                   end
+                   local.tee $i i32.const 0 i32.lt_s br_if $absent";
+    let probe = |compare: &str| {
+        format!(
+            "block $absent loop $chain
+               {compare}
+               {advance}
+               {candidate}
+               br $chain
+             end end
+             i32.const -1 return"
+        )
+    };
+    // The entry before the loop already checked ref.eq on the first candidate.
+    // Subsequent chain entries check ref.eq right after advancing.
+    let probe_eq = |compare: &str| {
+        format!(
+            "block $absent loop $chain
+               {compare}
+               {advance}
+               {candidate}
+               local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
+               if local.get $i return end
+               br $chain
+             end end
+             i32.const -1 return"
+        )
+    };
+    let identity = format!(
+        "block $absent loop $chain
+           {advance}
+           {candidate}
+           local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
+           if local.get $i return end
+           br $chain
+         end end
+         i32.const -1 return"
+    );
+    let numbers = probe(
+        "block $next
+           block $other_number (result (ref $Number))
+             local.get $candidate br_on_cast $other_number anyref (ref $Number) drop br $next
+           end
+           struct.get $Number $value local.tee $value local.get $number f64.eq
+           if local.get $i return end
+           local.get $nan local.get $value local.get $value f64.ne i32.and
+           if local.get $i return end
+         end",
+    );
+    let key_atom_extract = if with_atoms {
+        "block $no_key_atom (result anyref)
+           local.get $key_string struct.get $String $length_box
+           br_on_cast_fail $no_key_atom anyref (ref i31)
+           i31.get_u i32.const 6 i32.shr_u local.set $key_atom ref.null any
+         end drop"
+    } else {
+        ""
+    };
+    let str_vs_str_atom = if with_atoms {
+        "local.get $key_atom if
+           block $other_no_atom (result anyref)
+             local.get $other_string struct.get $String $length_box
+             br_on_cast_fail $other_no_atom anyref (ref i31)
+             i31.get_u i32.const 6 i32.shr_u local.get $key_atom i32.eq
+             if local.get $i return end
+             br $next
+           end drop
+         end"
+    } else {
+        ""
+    };
+    let str_vs_static_atom = if with_atoms {
+        "local.get $key_atom if
+           local.get $other_literal struct.get $StaticString $offset local.get $key_atom i32.eq
+           if local.get $i return end
+         end"
+    } else {
+        ""
+    };
+    let static_vs_str_atom = if with_atoms {
+        "local.get $offset i32.const 0 i32.gt_s if
+           block $str_no_atom (result anyref)
+             local.get $other_string struct.get $String $length_box
+             br_on_cast_fail $str_no_atom anyref (ref i31)
+             i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq
+             if local.get $i return end
+             ref.null any
+           end drop
+         end"
+    } else {
+        ""
+    };
+    // Lengths and canonical name atoms decide most string probes without a call.
+    let strings = probe_eq(&format!(
+        "block $next
+           block $literal (result anyref)
+             local.get $candidate br_on_cast_fail $literal anyref (ref $String)
+             local.tee $other_string struct.get $String $length local.get $length i32.ne br_if $next
+             local.get $length i32.eqz if local.get $i return end
+             {str_vs_str_atom}
+             local.get $other_string local.get $key_string call $fs_string_equals
+             if local.get $i return end
+             br $next
+           end
+           block $static (param anyref) (result (ref $StaticString))
+             br_on_cast $static anyref (ref $StaticString) drop br $next
+           end
+           local.tee $other_literal struct.get $StaticString $length local.get $length i32.ne br_if $next
+           local.get $length i32.eqz if local.get $i return end
+           {str_vs_static_atom}
+           local.get $key_string local.get $other_literal struct.get $StaticString $offset
+           local.get $length call $fs_string_units_equal_memory
+           if local.get $i return end
+         end"
+    ));
+    let literals = probe_eq(&format!(
+        "block $next
+           block $dynamic (result anyref)
+             local.get $candidate br_on_cast_fail $dynamic anyref (ref $StaticString)
+             local.tee $other_literal struct.get $StaticString $length local.get $length i32.ne br_if $next
+             local.get $other_literal struct.get $StaticString $offset local.get $offset i32.eq
+             local.get $length i32.eqz i32.or
+             if local.get $i return end
+             local.get $other_literal struct.get $StaticString $offset i32.load16_u align=1
+             local.get $offset i32.load16_u align=1 i32.ne br_if $next
+             local.get $other_literal struct.get $StaticString $offset local.get $offset
+             local.get $length call $fs_memory_equals
+             if local.get $i return end
+             br $next
+           end
+           block $string (param anyref) (result (ref $String))
+             br_on_cast $string anyref (ref $String) drop br $next
+           end
+           local.tee $other_string struct.get $String $length local.get $length i32.ne br_if $next
+           local.get $length i32.eqz if local.get $i return end
+           {static_vs_str_atom}
+           local.get $other_string local.get $offset local.get $length call $fs_string_units_equal_memory
+           if local.get $i return end
+         end"
+    ));
+    let bigints = probe(
+        "local.get $candidate ref.test (ref $BigInt) if
+           local.get $candidate local.get $key call $fs_collection_equal
+           if local.get $i return end
+         end",
+    );
+    let mut locals = vec![
+        ("$entries", T::r#ref("$AnyrefArray")),
+        ("$index", T::r#ref("$I32Array")),
+        ("$stride", T::I32),
+        ("$i", T::I32),
+        ("$used", T::I32),
+        ("$length", T::I32),
+        ("$offset", T::I32),
+        ("$nan", T::I32),
+        ("$buckets", T::I32),
+        ("$candidate", T::Anyref),
+        ("$key_string", T::r#ref("$String")),
+        ("$other_string", T::r#ref("$String")),
+        ("$key_literal", T::r#ref("$StaticString")),
+        ("$other_literal", T::r#ref("$StaticString")),
+        ("$same", T::Ref("eq".into(), Nullable::True)),
+        ("$number", T::F64),
+        ("$value", T::F64),
+    ];
+    if with_atoms {
+        locals.push(("$key_atom", T::I32));
+    }
+    raw(
+        m,
+        "fs_collection_find",
+        &[
+            ("$table", T::r#ref("$CollectionTable")),
+            ("$key", T::Anyref),
+            ("$hash", T::I32),
+        ],
+        T::I32,
+        &locals,
+        &format!(
+            r#"
+      local.get $table struct.get $CollectionTable $entries local.set $entries
+      local.get $table struct.get $CollectionTable $index local.set $index
+      i32.const 2 local.get $table struct.get $CollectionTable $flags i32.const 1 i32.and i32.sub local.set $stride
+      local.get $index array.len if
+        local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
+        local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.tee $i
+        i32.const 0 i32.lt_s if i32.const -1 return end
+      else
+        local.get $table struct.get $CollectionTable $used local.tee $used i32.eqz if i32.const -1 return end
+      end
+      local.get $key ref.cast (ref null eq) local.set $same
+      {candidate}
+      local.get $candidate ref.cast (ref null eq) local.get $same ref.eq if local.get $i return end
+      block $identity
+        local.get $key ref.test (ref $Object) br_if $identity
+        block $not_string (result anyref)
+          local.get $key br_on_cast_fail $not_string anyref (ref $String)
+          local.tee $key_string struct.get $String $length local.set $length
+          {key_atom_extract}
+          {strings}
+        end drop
+        block $not_literal (result anyref)
+          local.get $key br_on_cast_fail $not_literal anyref (ref $StaticString)
+          local.tee $key_literal struct.get $StaticString $length local.set $length
+          local.get $key_literal struct.get $StaticString $offset local.set $offset
+          {literals}
+        end drop
+        block $not_number (result anyref)
+          local.get $key br_on_cast_fail $not_number anyref (ref $Number)
+          struct.get $Number $value local.tee $number
+          local.get $number f64.ne local.set $nan
+          {numbers}
+        end drop
+        local.get $key ref.test (ref $BigInt) if {bigints} end
+      end
+      {identity}
+    "#
+        ),
+    );
+}
+
 pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     let m = &mut translator.module;
     m.add_type(
@@ -69,13 +309,16 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             ("$hash", T::I32),
             ("$i", T::I32),
             ("$n", T::I32),
-            ("$code", T::I32),
+            ("$pairs", T::I32),
+            ("$word", T::I32),
             ("$offset", T::I32),
-            ("$static", T::I32),
             ("$digits", T::Ref("$I32Array".into(), Nullable::True)),
             ("$map", T::r#ref("$PropertyMap")),
             ("$bits", T::I64),
             ("$number", T::F64),
+            ("$lit", T::r#ref("$StaticString")),
+            ("$big", T::r#ref("$BigInt")),
+            ("$sym", T::r#ref("$Symbol")),
         ],
         r#"
       block $mix
@@ -83,64 +326,77 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
           local.get $key br_on_cast $object anyref (ref $Object) drop br $other
         end struct.get $PropertyMap $identity i32.const 536870911 i32.and
         local.tee $hash br_if $mix end
-      local.get $key ref.is_null if i32.const 7 return end
-      local.get $key ref.test (ref i31) if local.get $key ref.cast (ref i31) i31.get_s i32.const 11 i32.add return end
-      local.get $key ref.test (ref $Number) if
-        local.get $key ref.cast (ref $Number) struct.get $Number $value local.tee $number
-        i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $number f64.eq if
-          local.get $i local.get $i i32.const 16 i32.shr_u i32.xor i32.const -1640531527 i32.mul return
+        local.get $key ref.is_null if i32.const 7 return end
+        block $not_i31 (result anyref)
+          local.get $key br_on_cast_fail $not_i31 anyref (ref i31)
+          i31.get_s i32.const 11 i32.add return
         end
-        local.get $number local.get $number f64.ne if i32.const 2143289344 return end
-        local.get $number i64.reinterpret_f64 local.tee $bits i32.wrap_i64
-        local.get $bits i64.const 32 i64.shr_u i32.wrap_i64 i32.xor local.set $hash
-      else
-        local.get $key ref.test (ref $String) local.get $key ref.test (ref $StaticString) i32.or if
-          local.get $key ref.test (ref $String) if
-            local.get $key ref.cast (ref $String) call $fs_string_hash local.set $hash
-          else
-            local.get $key ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $offset
-            local.get $key ref.cast (ref $StaticString) struct.get $StaticString $length local.set $n
-            i32.const -2128831035 local.set $hash
-            block $end loop $chars
-              local.get $i local.get $n i32.ge_u br_if $end
-              local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u
-              local.get $hash i32.xor i32.const 16777619 i32.mul local.set $hash
-              local.get $i i32.const 1 i32.add local.set $i br $chars
-            end end
-          end
-        else
-          local.get $key ref.test (ref $BigInt) if
-            local.get $key ref.cast (ref $BigInt) struct.get $BigInt $digits local.tee $digits array.len local.set $n
-            local.get $key ref.cast (ref $BigInt) struct.get $BigInt $negative local.set $hash
-            block $big_end loop $big
-              local.get $i local.get $n i32.ge_u br_if $big_end
-              local.get $hash local.get $digits local.get $i array.get $I32Array i32.xor i32.const 16777619 i32.mul local.set $hash
-              local.get $i i32.const 1 i32.add local.set $i br $big
-            end end
-          else
-            local.get $key ref.test (ref $Symbol) if
-              local.get $key ref.cast (ref $Symbol) struct.get $Symbol $identity local.set $hash
-              local.get $hash i32.eqz if
-                global.get $fs_collection_identity i32.const 1 i32.add local.tee $hash i32.eqz if i32.const 1 local.set $hash end
-                local.get $hash i32.const 536870910 i32.ge_u if call $fs_watch_disable end
-                local.get $hash global.set $fs_collection_identity
-                local.get $key ref.cast (ref $Symbol) local.get $hash struct.set $Symbol $identity
-              end
-            else
-              local.get $key call $fs_ensure_propertymap ref.as_non_null local.tee $map
-              struct.get $PropertyMap $identity i32.const 536870911 i32.and local.set $hash
-              local.get $hash i32.eqz if
-                global.get $fs_collection_identity i32.const 1 i32.add i32.const 536870911 i32.and
-                local.tee $hash i32.eqz if i32.const 1 local.set $hash end
-                local.get $hash i32.const 536870910 i32.ge_u if call $fs_watch_disable end
-                local.get $hash global.set $fs_collection_identity
-                local.get $map local.get $map struct.get $PropertyMap $identity
-                i32.const -536870912 i32.and local.get $hash i32.or struct.set $PropertyMap $identity
-              end
-            end
-          end
+        block $not_string (param anyref) (result anyref)
+          br_on_cast_fail $not_string anyref (ref $String)
+          call $fs_string_hash local.set $hash br $mix
         end
-      end
+        block $not_static (param anyref) (result anyref)
+          br_on_cast_fail $not_static anyref (ref $StaticString)
+          local.tee $lit struct.get $StaticString $offset local.set $offset
+          local.get $lit struct.get $StaticString $length local.set $n
+          i32.const -2128831035 local.set $hash
+          local.get $n i32.const -2 i32.and local.set $pairs
+          block $pairs_done loop $pair_loop
+            local.get $i local.get $pairs i32.ge_u br_if $pairs_done
+            local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load align=1 local.tee $word
+            i32.const 65535 i32.and local.get $hash i32.xor i32.const 16777619 i32.mul
+            local.get $word i32.const 16 i32.shr_u i32.xor i32.const 16777619 i32.mul local.set $hash
+            local.get $i i32.const 2 i32.add local.set $i br $pair_loop
+          end end
+          local.get $i local.get $n i32.lt_u if
+            local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u align=1
+            local.get $hash i32.xor i32.const 16777619 i32.mul local.set $hash
+          end
+          br $mix
+        end
+        block $not_number (param anyref) (result anyref)
+          br_on_cast_fail $not_number anyref (ref $Number)
+          struct.get $Number $value local.tee $number
+          i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $number f64.eq if
+            local.get $i local.get $i i32.const 16 i32.shr_u i32.xor i32.const -1640531527 i32.mul return
+          end
+          local.get $number local.get $number f64.ne if i32.const 2143289344 return end
+          local.get $number i64.reinterpret_f64 local.tee $bits i32.wrap_i64
+          local.get $bits i64.const 32 i64.shr_u i32.wrap_i64 i32.xor local.set $hash
+          br $mix
+        end
+        block $not_bigint (param anyref) (result anyref)
+          br_on_cast_fail $not_bigint anyref (ref $BigInt)
+          local.tee $big struct.get $BigInt $digits local.tee $digits array.len local.set $n
+          local.get $big struct.get $BigInt $negative local.set $hash
+          block $big_end loop $big
+            local.get $i local.get $n i32.ge_u br_if $big_end
+            local.get $hash local.get $digits local.get $i array.get $I32Array i32.xor i32.const 16777619 i32.mul local.set $hash
+            local.get $i i32.const 1 i32.add local.set $i br $big
+          end end
+          br $mix
+        end
+        block $not_symbol (param anyref) (result anyref)
+          br_on_cast_fail $not_symbol anyref (ref $Symbol)
+          local.tee $sym struct.get $Symbol $identity local.set $hash
+          local.get $hash i32.eqz if
+            global.get $fs_collection_identity i32.const 1 i32.add local.tee $hash i32.eqz if i32.const 1 local.set $hash end
+            local.get $hash i32.const 536870910 i32.ge_u if call $fs_watch_disable end
+            local.get $hash global.set $fs_collection_identity
+            local.get $sym local.get $hash struct.set $Symbol $identity
+          end
+          br $mix
+        end
+        call $fs_ensure_propertymap ref.as_non_null local.tee $map
+        struct.get $PropertyMap $identity i32.const 536870911 i32.and local.set $hash
+        local.get $hash i32.eqz if
+          global.get $fs_collection_identity i32.const 1 i32.add i32.const 536870911 i32.and
+          local.tee $hash i32.eqz if i32.const 1 local.set $hash end
+          local.get $hash i32.const 536870910 i32.ge_u if call $fs_watch_disable end
+          local.get $hash global.set $fs_collection_identity
+          local.get $map local.get $map struct.get $PropertyMap $identity
+          i32.const -536870912 i32.and local.get $hash i32.or struct.set $PropertyMap $identity
+        end
       end
       local.get $hash local.get $hash i32.const 16 i32.shr_u i32.xor i32.const -2048144789 i32.mul local.set $hash
       local.get $hash local.get $hash i32.const 13 i32.shr_u i32.xor
@@ -196,170 +452,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
            i32.const 0 end
          return_call $fs_collection_find",
     );
-    // The entry position whose key is SameValueZero to $key, or -1. The key
-    // is classified once: numbers compare by value (any NaN equals any NaN,
-    // +0 equals -0), strings by their code units, BigInts by digits, and
-    // everything else by identity. Deleted entries hold 3i31, which matches
-    // no key. Tables of up to 7 entries have no index: the same loops then
-    // visit the positions in order ($buckets is 0).
-    let candidate = "local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate";
-    let advance = "local.get $buckets if (result i32)
-                     local.get $index local.get $buckets local.get $i i32.add array.get $I32Array
-                   else
-                     i32.const -1 local.get $i i32.const 1 i32.add local.tee $i
-                     local.get $i local.get $used i32.ge_u select
-                   end
-                   local.tee $i i32.const 0 i32.lt_s br_if $absent";
-    let probe = |compare: &str| {
-        format!(
-            "block $absent loop $chain
-               {compare}
-               {advance}
-               {candidate}
-               br $chain
-             end end
-             i32.const -1 return"
-        )
-    };
-    let identity = format!(
-        "block $absent loop $chain
-           {advance}
-           {candidate}
-           local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
-           if local.get $i return end
-           br $chain
-         end end
-         i32.const -1 return"
-    );
-    let numbers = probe(
-        "block $next
-           block $other_number (result (ref $Number))
-             local.get $candidate br_on_cast $other_number anyref (ref $Number) drop br $next
-           end
-           struct.get $Number $value local.tee $value local.get $number f64.eq
-           if local.get $i return end
-           local.get $nan local.get $value local.get $value f64.ne i32.and
-           if local.get $i return end
-         end",
-    );
-    // Lengths decide most string mismatches without a call.
-    let strings = probe(
-        "local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
-         if local.get $i return end
-         block $next
-           block $literal (result anyref)
-             local.get $candidate br_on_cast_fail $literal anyref (ref $String)
-             local.tee $other_string struct.get $String $length local.get $length i32.ne br_if $next
-             local.get $other_string local.get $key_string call $fs_string_equals
-             if local.get $i return end
-             br $next
-           end
-           block $static (param anyref) (result (ref $StaticString))
-             br_on_cast $static anyref (ref $StaticString) drop br $next
-           end
-           local.tee $other_literal struct.get $StaticString $length local.get $length i32.ne br_if $next
-           local.get $key_string local.get $other_literal struct.get $StaticString $offset
-           local.get $length call $fs_string_units_equal_memory
-           if local.get $i return end
-         end",
-    );
-    let literals = probe(
-        "local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
-         if local.get $i return end
-         block $next
-           block $dynamic (result anyref)
-             local.get $candidate br_on_cast_fail $dynamic anyref (ref $StaticString)
-             local.tee $other_literal struct.get $StaticString $length local.get $length i32.ne br_if $next
-             local.get $other_literal struct.get $StaticString $offset local.get $offset i32.eq
-             if local.get $i return end
-             local.get $other_literal struct.get $StaticString $offset local.get $offset
-             local.get $length call $fs_memory_equals
-             if local.get $i return end
-             br $next
-           end
-           block $string (param anyref) (result (ref $String))
-             br_on_cast $string anyref (ref $String) drop br $next
-           end
-           local.tee $other_string struct.get $String $length local.get $length i32.ne br_if $next
-           local.get $other_string local.get $offset local.get $length call $fs_string_units_equal_memory
-           if local.get $i return end
-         end",
-    );
-    let bigints = probe(
-        "local.get $candidate ref.test (ref $BigInt) if
-           local.get $candidate local.get $key call $fs_collection_equal
-           if local.get $i return end
-         end",
-    );
-    raw(
-        m,
-        "fs_collection_find",
-        &[
-            ("$table", T::r#ref("$CollectionTable")),
-            ("$key", T::Anyref),
-            ("$hash", T::I32),
-        ],
-        T::I32,
-        &[
-            ("$entries", T::r#ref("$AnyrefArray")),
-            ("$index", T::r#ref("$I32Array")),
-            ("$stride", T::I32),
-            ("$i", T::I32),
-            ("$used", T::I32),
-            ("$length", T::I32),
-            ("$offset", T::I32),
-            ("$nan", T::I32),
-            ("$buckets", T::I32),
-            ("$candidate", T::Anyref),
-            ("$key_string", T::r#ref("$String")),
-            ("$other_string", T::r#ref("$String")),
-            ("$key_literal", T::r#ref("$StaticString")),
-            ("$other_literal", T::r#ref("$StaticString")),
-            ("$same", T::Ref("eq".into(), Nullable::True)),
-            ("$number", T::F64),
-            ("$value", T::F64),
-        ],
-        &format!(
-            r#"
-      local.get $table struct.get $CollectionTable $entries local.set $entries
-      local.get $table struct.get $CollectionTable $index local.set $index
-      i32.const 2 local.get $table struct.get $CollectionTable $flags i32.const 1 i32.and i32.sub local.set $stride
-      local.get $key ref.cast (ref null eq) local.set $same
-      local.get $table struct.get $CollectionTable $used local.set $used
-      local.get $index array.len if
-        local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
-        local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.set $i
-      else
-        local.get $used i32.eqz if i32.const -1 return end
-      end
-      local.get $i i32.const 0 i32.lt_s if i32.const -1 return end
-      {candidate}
-      block $not_number (result anyref)
-        local.get $key br_on_cast_fail $not_number anyref (ref $Number)
-        struct.get $Number $value local.tee $number
-        local.get $number f64.ne local.set $nan
-        {numbers}
-      end drop
-      local.get $candidate ref.cast (ref null eq) local.get $same ref.eq if local.get $i return end
-      block $identity
-        local.get $key ref.test (ref $Object) br_if $identity
-        block $not_string (result anyref)
-          local.get $key br_on_cast_fail $not_string anyref (ref $String)
-          local.tee $key_string struct.get $String $length local.set $length
-          {strings}
-        end drop
-        block $not_literal (result anyref)
-          local.get $key br_on_cast_fail $not_literal anyref (ref $StaticString)
-          local.tee $key_literal struct.get $StaticString $length local.set $length
-          local.get $key_literal struct.get $StaticString $offset local.set $offset
-          {literals}
-        end drop
-        local.get $key ref.test (ref $BigInt) if {bigints} end
-      end
-      {identity}
-    "#
-        ),
-    );
+    install_find(m, false);
     raw(
         m,
         "fs_collection_bind",
