@@ -154,16 +154,15 @@ function checkIsHttpToken(value) {
   return true;
 }
 
-// Whether the String methods used below are still the original ones. The token
-// proves that for the whole prototype without a lookup. An unrelated change can
-// invalidate it as well. Then inspect the descriptor before reading a possibly
-// user-defined getter.
+// Whether the String methods used below are still the original ones. Checking
+// the single needed property via node_matches avoids scanning all ~60 methods
+// of String.prototype on every setHeader() call, without ever invoking getters.
 function nativeHeaderChars() {
-  return intact(coreEvents.stringHooks.token) ||
+  return (matches && matches(stringPrototype, 'charCodeAt', charCodeAt)) ||
     (!lookupGetter.call(stringPrototype, 'charCodeAt') && stringPrototype.charCodeAt === charCodeAt);
 }
 function nativeHeaderFolding() {
-  return intact(coreEvents.stringHooks.token) ||
+  return (matches && matches(stringPrototype, 'toLowerCase', toLowerCase)) ||
     (!lookupGetter.call(stringPrototype, 'toLowerCase') && stringPrototype.toLowerCase === toLowerCase);
 }
 
@@ -529,11 +528,12 @@ export { defaultHttpAgent as globalAgent };
 // ---------------------------------------------------------------------------
 // IncomingMessage.
 const kReader = Symbol('kReader');
-const kPulling = Symbol('kPulling');
+const kReqFlags = Symbol('kReqFlags');
+const R_PULLING = 1;
+const R_NO_BODY = 2;
+const R_QUIET = 4;
 const kOnRead = Symbol('kOnRead');
 const kOnReadError = Symbol('kOnReadError');
-const kNoBody = Symbol('kNoBody');
-const kQuiet = Symbol('kQuiet');
 const kExchange = Symbol('kExchange');
 const kHeaders = Symbol('kHeaders');
 const kHeadersCount = Symbol('kHeadersCount');
@@ -600,7 +600,7 @@ function addRepeatedHeader(lower, value, dest, existing, joinDuplicates) {
 }
 
 function webRead(msg, result) {
-  msg[kPulling] = false;
+  if (msg[kReqFlags]) msg[kReqFlags] &= ~R_PULLING;
   if (msg.destroyed) return;
   if (result.done) {
     msg[kReader] = undefined;
@@ -618,7 +618,7 @@ function webRead(msg, result) {
 }
 
 function webReadError(msg, error) {
-  msg[kPulling] = false;
+  if (msg[kReqFlags]) msg[kReqFlags] &= ~R_PULLING;
   msg[kReader] = undefined;
   if (msg.destroyed) return;
   const err = connResetException('aborted');
@@ -642,16 +642,7 @@ function inheritMethods(Ctor, Super, MethodsClass) {
 }
 
 function initIncoming(msg, count) {
-  msg[kHeaders] = null;
   msg[kHeadersCount] = count;
-  msg[kTrailers] = null;
-  msg[kTrailersCount] = 0;
-  msg[kReader] = undefined;
-  msg[kPulling] = false;
-  msg[kNoBody] = false;
-  msg[kQuiet] = false;
-  msg[kOnRead] = undefined;
-  msg[kOnReadError] = undefined;
 }
 
 // ES5-callable constructor so both `class X extends IncomingMessage` and
@@ -721,7 +712,8 @@ class _IncomingMessageMethods {
     if (this[kTrailersDistinct]) return this[kTrailersDistinct];
     const dest = this[kTrailersDistinct] = { __proto__: null };
     const raw = this.rawTrailers;
-    for (let i = 0; i < this[kTrailersCount]; i += 2)
+    const count = this[kTrailersCount] || 0;
+    for (let i = 0; i < count; i += 2)
       this._addHeaderLineDistinct(raw[i], raw[i + 1], dest);
     return this[kTrailersDistinct];
   }
@@ -781,7 +773,7 @@ class _IncomingMessageMethods {
   // Body from a WHATWG ReadableStream (or none for null).
   _setWebBody(stream) {
     if (stream === null || stream === undefined) {
-      this[kNoBody] = true;
+      this[kReqFlags] |= R_NO_BODY;
       return;
     }
     this[kReader] = stream.getReader();
@@ -791,7 +783,7 @@ class _IncomingMessageMethods {
   }
 
   _read() {
-    if (this[kPulling]) return;
+    if (this[kReqFlags] & R_PULLING) return;
     const exchange = this[kExchange];
     if (exchange) {
       if (this.destroyed || this.complete) return;
@@ -801,7 +793,7 @@ class _IncomingMessageMethods {
         exchange.first = null;
         listenerData(this, first);
       } else if (exchange.streamingInput) {
-        this[kPulling] = true;
+        this[kReqFlags] |= R_PULLING;
         if (listenerOp(34, exchange, null) === -1) exchange.res.destroy();
       } else {
         this.complete = true;
@@ -811,14 +803,14 @@ class _IncomingMessageMethods {
     }
     const reader = this[kReader];
     if (reader === undefined) {
-      if (this[kNoBody] && !this.complete) {
+      if ((this[kReqFlags] & R_NO_BODY) && !this.complete) {
         this.complete = true;
         this.push(null);
       }
       return;
     }
     this._consuming = true;
-    this[kPulling] = true;
+    this[kReqFlags] |= R_PULLING;
     let p;
     try {
       p = reader.read();
@@ -840,7 +832,7 @@ class _IncomingMessageMethods {
       this[kReader] = undefined;
       try { reader.cancel(err).then(noop, noop); } catch {}
     }
-    if (!this[kQuiet] && (!this.readableEnded || !this.complete)) {
+    if (!(this[kReqFlags] & R_QUIET) && (!this.readableEnded || !this.complete)) {
       this.aborted = true;
       this.emit('aborted');
     }
@@ -872,8 +864,9 @@ const kChunks = Symbol('kChunks');
 const kChunkBytes = Symbol('kChunkBytes');
 const kCtl = Symbol('kCtl');
 const kPendingCb = Symbol('kPendingCb');
-const kStreaming = Symbol('kStreaming');
-const kEnding = Symbol('kEnding');
+const kResFlags = Symbol('kResFlags');
+const O_STREAMING = 1;
+const O_ENDING = 2;
 
 function headerEntries(msg) {
   let headers = msg[kOutHeaders];
@@ -888,21 +881,21 @@ function makeBodyStream(msg) {
     start(controller) { msg[kCtl] = controller; },
     pull() {
       const cb = msg[kPendingCb];
-      if (cb !== null) { msg[kPendingCb] = null; cb(); }
+      if (cb != null) { msg[kPendingCb] = null; cb(); }
     },
     cancel(reason) {
       msg[kCtl] = null;
       const cb = msg[kPendingCb];
       msg[kPendingCb] = null;
       msg._bodyCanceled(reason);
-      if (cb !== null) cb();
+      if (cb != null) cb();
     },
   }, { highWaterMark: 65536, size(chunk) { return chunk.byteLength; } });
 }
 
 function enqueueBody(msg, bytes, cb) {
   const ctl = msg[kCtl];
-  if (ctl === null) { cb(); return; }
+  if (ctl == null) { cb(); return; }
   try {
     ctl.enqueue(bytes);
   } catch {
@@ -915,24 +908,19 @@ function enqueueBody(msg, bytes, cb) {
 
 function closeBody(msg, error) {
   const ctl = msg[kCtl];
-  if (ctl === null) return;
+  if (ctl == null) return;
   msg[kCtl] = null;
   try {
     if (error === undefined) ctl.close();
     else ctl.error(error);
   } catch {}
   const cb = msg[kPendingCb];
-  if (cb !== null) { msg[kPendingCb] = null; cb(); }
+  if (cb != null) { msg[kPendingCb] = null; cb(); }
 }
 
 function initOutgoing(msg) {
   msg[kOutHeaders] = null;
-  msg[kChunks] = null;
-  msg[kChunkBytes] = 0;
-  msg[kCtl] = null;
-  msg[kPendingCb] = null;
-  msg[kStreaming] = false;
-  msg[kEnding] = false;
+  msg[kResFlags] = 0;
 }
 
 function OutgoingMessage() {
@@ -1123,8 +1111,8 @@ class _OutgoingMessageMethods {
   }
 
   end(chunk, encoding, callback) {
-    if (typeof chunk === 'string' && (encoding === undefined || typeof encoding === 'function') &&
-        endInOneStep(this, chunk)) {
+    if ((chunk === undefined || typeof chunk === 'string') && (encoding === undefined || typeof encoding === 'function') &&
+        endInOneStep(this, chunk === undefined ? '' : chunk)) {
       releaseExchange(this[kExchange]);
       finishHttpPacket(this, encoding === undefined ? callback : encoding);
       return this;
@@ -1139,7 +1127,7 @@ class _OutgoingMessageMethods {
       return this;
     }
     if (!this._header && !this.destroyed) this._implicitHeader();
-    this[kEnding] = true;
+    this[kResFlags] |= O_ENDING;
     if (chunk !== null && chunk !== undefined) {
       if (typeof chunk === 'string' && encoding === undefined && this[kExchange] &&
           endListenerString(this, chunk)) chunk = null;
@@ -1152,12 +1140,12 @@ class _OutgoingMessageMethods {
     const bytes = toBytes(chunk, encoding);
     if (bytes.byteLength === 0 || !this._hasBody) { cb(); return; }
     if (this.socket) this.socket.bytesWritten += bytes.byteLength;
-    if (this[kStreaming]) {
+    if (this[kResFlags] & O_STREAMING) {
       enqueueBody(this, bytes, cb);
       return;
     }
     let chunks = this[kChunks];
-    if (chunks === null) chunks = this[kChunks] = [];
+    if (!chunks) { chunks = this[kChunks] = []; this[kChunkBytes] = 0; }
     chunks.push(bytes);
     this[kChunkBytes] += bytes.byteLength;
     cb();
@@ -1166,10 +1154,11 @@ class _OutgoingMessageMethods {
   // The buffered body (null when empty), released from the message.
   _takeBody() {
     const chunks = this[kChunks];
+    if (!chunks) return null;
     const total = this[kChunkBytes];
     this[kChunks] = null;
     this[kChunkBytes] = 0;
-    if (chunks === null || total === 0) return null;
+    if (total === 0) return null;
     if (chunks.length === 1) return chunks[0];
     return Buffer.concat(chunks, total);
   }
@@ -1177,10 +1166,11 @@ class _OutgoingMessageMethods {
   // Moves buffered chunks into the streaming body.
   _drainBufferedIntoStream() {
     const chunks = this[kChunks];
+    if (!chunks) return;
     this[kChunks] = null;
     this[kChunkBytes] = 0;
     const ctl = this[kCtl];
-    if (chunks === null || ctl === null) return;
+    if (ctl == null) return;
     for (let i = 0; i < chunks.length; i++) ctl.enqueue(chunks[i]);
   }
 
@@ -1435,12 +1425,12 @@ class ClientRequest extends OutgoingMessage {
       // fetch() sends no body for GET/HEAD; later writes are dropped.
       if (method === 'GET' || method === 'HEAD') {
         this._hasBody = false;
-        this[kChunks] = null;
+        if (this[kChunks]) this[kChunks] = null;
         this._dispatch(null, false);
       }
       return;
     }
-    this[kStreaming] = true;
+    this[kResFlags] |= O_STREAMING;
     const stream = makeBodyStream(this);
     this._drainBufferedIntoStream();
     this._dispatch(stream, true);
@@ -1451,7 +1441,7 @@ class ClientRequest extends OutgoingMessage {
   }
 
   _final(cb) {
-    if (this[kStreaming]) {
+    if (this[kResFlags] & O_STREAMING) {
       closeBody(this);
       cb();
       return;
@@ -1556,7 +1546,7 @@ class ClientRequest extends OutgoingMessage {
       if (!res.destroyed) res.destroy(connResetException('aborted'));
     }
     closeBody(this, err || undefined);
-    this[kChunks] = null;
+    if (this[kChunks]) this[kChunks] = null;
     this[kAbort] = null;
     socket[kOwner] = null;
     if (!this[kDone] || err) socket._close(!!err);
@@ -1581,7 +1571,7 @@ function resFinishNT(res) {
   }
   const req = res.req;
   if (req && !req.destroyed) {
-    req[kQuiet] = true;
+    req[kReqFlags] |= R_QUIET;
     const destroy = req.destroy;
     if (destroy !== readableDestroy || !destroyHttpReadable(req, requestDestroy, releaseRequest)) {
       ReflectApply(destroy, req, []);
@@ -1595,8 +1585,8 @@ function releaseRequest(req) {
 }
 function releaseResponse(res) {
   const socket = res[kSocket];
-  if (res[kExchange] || res[kSink] !== null || res[kCtl] !== null || !socket || socket[kConnection] === 0) return false;
-  res[kChunks] = null;
+  if (res[kExchange] || res[kSink] != null || res[kCtl] != null || !socket || socket[kConnection] === 0) return false;
+  if (res[kChunks]) res[kChunks] = null;
   releaseSocket(res, socket);
   return true;
 }
@@ -1662,7 +1652,6 @@ function ServerResponse(req) {
   this._expect_continue = false;
   if (req && req.method === 'HEAD') this._hasBody = false;
   if (req && req.socket) this.socket = req.socket;
-  this[kSink] = null;
   this.on('finish', resOnFinish);
 }
 
@@ -1671,10 +1660,10 @@ function ServerResponse(req) {
 function sendResponse(res) {
   const exchange = res[kExchange];
   if (exchange) {
-    if (res[kStreaming]) listenerOp(37, exchange, null);
+    if (res[kResFlags] & O_STREAMING) listenerOp(37, exchange, null);
     else listenerCall(31, [exchange.ticket, res.statusCode, res._webHeaderList(false)], exchange.output);
     releaseExchange(exchange);
-  } else if (res[kStreaming]) closeBody(res);
+  } else if (res[kResFlags] & O_STREAMING) closeBody(res);
   else res._settle(res._hasBody ? res._takeBody() : null);
 }
 
@@ -1732,7 +1721,7 @@ class _ServerResponseMethods {
   }
 
   write(chunk, encoding, callback) {
-    if (!this[kStreaming] && !this[kEnding] && (this[kSink] !== null || this[kExchange]) && !this.destroyed) {
+    if (!(this[kResFlags] & (O_STREAMING | O_ENDING)) && (this[kSink] != null || this[kExchange]) && !this.destroyed) {
       if (!this._header) this._implicitHeader();
       this._startBodyStream();
     }
@@ -1743,8 +1732,8 @@ class _ServerResponseMethods {
   _startBodyStream() {
     const exchange = this[kExchange];
     if (exchange) {
-      if (!this[kStreaming] && !this.destroyed && this._hasBody) {
-        this[kStreaming] = true;
+      if (!(this[kResFlags] & O_STREAMING) && !this.destroyed && this._hasBody) {
+        this[kResFlags] |= O_STREAMING;
         if (listenerCall(35, [exchange.ticket, this.statusCode, this._webHeaderList(false)], null) === -1) {
           this.destroy();
         }
@@ -1752,9 +1741,9 @@ class _ServerResponseMethods {
       return;
     }
     const sink = this[kSink];
-    if (sink === null || this[kStreaming] || this.destroyed) return;
+    if (sink == null || (this[kResFlags] & O_STREAMING) || this.destroyed) return;
     if (!this._hasBody || typeof globalThis.ReadableStream !== 'function') return;
-    this[kStreaming] = true;
+    this[kResFlags] |= O_STREAMING;
     const stream = makeBodyStream(this);
     this._drainBufferedIntoStream();
     this._settle(stream);
@@ -1772,12 +1761,12 @@ class _ServerResponseMethods {
     if (bytes.byteLength === 0 || !this._hasBody) { cb(); return; }
     if (this.socket) this.socket.bytesWritten += bytes.byteLength;
     // A single end(data) fits in the completion packet in the common case.
-    if (!this[kStreaming] && this[kEnding] && bytes.byteLength <= listenerChunkSize) {
+    if (this[kResFlags] === O_ENDING && bytes.byteLength <= listenerChunkSize) {
       exchange.output = bytes;
       cb();
       return;
     }
-    if (!this[kStreaming]) {
+    if (!(this[kResFlags] & O_STREAMING)) {
       this._startBodyStream();
       if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
     }
@@ -1795,8 +1784,8 @@ class _ServerResponseMethods {
   // Builds the Web Response for `body` and settles handleFetch().
   _settle(body) {
     const sink = this[kSink];
-    if (sink === null) {
-      this[kChunks] = null;
+    if (sink == null) {
+      if (this[kChunks]) this[kChunks] = null;
       return;
     }
     this[kSink] = null;
@@ -1811,7 +1800,7 @@ class _ServerResponseMethods {
     } catch (error) {
       sink.reject(error);
       // A rejected streaming head has no consumer to cancel it or drain writes.
-      if (this[kStreaming]) nextTick(resFinishNT, this);
+      if (this[kResFlags] & O_STREAMING) nextTick(resFinishNT, this);
       return;
     }
     sink.resolve(response);
@@ -1821,7 +1810,7 @@ class _ServerResponseMethods {
     const exchange = this[kExchange];
     if (exchange) {
       if (releaseExchange(exchange)) {
-        if (this[kStreaming]) listenerOp(38, exchange, null);
+        if (this[kResFlags] & O_STREAMING) listenerOp(38, exchange, null);
         else listenerCall(31, [exchange.ticket, 500, []], null);
       }
       const failure = err || connResetException('aborted');
@@ -1829,12 +1818,12 @@ class _ServerResponseMethods {
       if (exchange.onwrite) exchange.onwrite(failure);
     }
     const sink = this[kSink];
-    if (sink !== null) {
+    if (sink != null) {
       this[kSink] = null;
       sink.reject(err || connResetException('The response was destroyed before it was sent'));
     }
     closeBody(this, err || undefined);
-    this[kChunks] = null;
+    if (this[kChunks]) this[kChunks] = null;
     // Use the original socket even if the handler detached or replaced
     // res.socket. The host owns the underlying TCP connection.
     const socket = this[kSocket];
@@ -1857,7 +1846,7 @@ const lookupSetter = Object.prototype.__lookupSetter__;
 function endListenerString(res, chunk) {
   // At most three UTF-8 bytes per UTF-16 code unit. Larger strings go
   // through _write so encoding is still paid only once, even at the limit.
-  if (chunk.length * 3 > listenerChunkSize || res[kStreaming]) return false;
+  if (chunk.length * 3 > listenerChunkSize || (res[kResFlags] & O_STREAMING)) return false;
   const exchange = res[kExchange];
   // A user-provided getter must run exactly once, with writableLength set.
   // Keep the original prototype and check for accessors before reading it.
@@ -1947,8 +1936,8 @@ function prepareEnd() {
     ['ticket', 'initialWrite'],
     ['HTTP/1.1 ', ServerResponse.prototype, states, originalStreams.W_HTTP_INITIAL, originalStreams.W_HTTP_SENT,
       STATUS_CODES, '200', 'date', 'Date', coreEvents.global, originalDate, statusOK, 'prefinish',
-      'JSON', coreEvents.originalJSON],
-    [kOutHeaders, kStreaming, kEnding, kSocket, kExchange, originalStreams.kWritableState],
+      'JSON', coreEvents.originalJSON, O_ENDING, 1],
+    [kOutHeaders, kResFlags, kSocket, kExchange, originalStreams.kWritableState],
   ]) || null;
   return endPlan !== null;
 }
@@ -2193,6 +2182,7 @@ const kListener = Symbol('kListener');
 const kRef = Symbol('kRef');
 const startListener = typeof __es.node_tcp_start === 'function' ? __es.node_tcp_start : null;
 const controlListener = typeof __es.node_fs_call === 'function' ? __es.node_fs_call : null;
+const httpCtl = typeof __es.node_http_ctl === 'function' ? __es.node_http_ctl : null;
 let listenEncoder, listenDecoder;
 function listenerCall(op, metadata, body) {
   return controlListener(op, listenEncoder.encode(JSON.stringify(metadata)), body);
@@ -2202,13 +2192,16 @@ function listenerCall(op, metadata, body) {
 // queue owns later writes and applies its usual highWaterMark/drain rules.
 const listenerChunkSize = 64 * 1024;
 function listenerOp(op, exchange, bytes) {
+  if (httpCtl && (op === 34 || op === 36 || op === 37 || op === 38)) {
+    return httpCtl(op, exchange.ticket, bytes);
+  }
   let meta = exchange.idBytes;
   if (!meta) meta = exchange.idBytes = listenEncoder.encode(String(exchange.ticket));
   return controlListener(op, meta, bytes);
 }
 
 function listenerData(req, bytes) {
-  req[kPulling] = false;
+  if (req[kReqFlags]) req[kReqFlags] &= ~R_PULLING;
   if (req.destroyed) return;
   if (req.socket) {
     req.socket.bytesRead += bytes.byteLength;
@@ -2279,7 +2272,7 @@ function listenerRequest(server, socket, parsed) {
     // Preserve eager population for an already-observed or replaced map
     // (e.g. a subclass that initialized its own headers). The normal
     // constructor can keep the original raw array even on hook fallback.
-    if (adopt && req[kHeaders] === null && lookupGetter.call(req, 'headers') === getIncomingHeaders) {
+    if (adopt && req[kHeaders] == null && lookupGetter.call(req, 'headers') === getIncomingHeaders) {
       req[kHeadersCount] = headers.length;
       return req;
     }
@@ -2317,7 +2310,7 @@ function listenerEvent(exchange, event, bytes) {
     listenerData(exchange.req, bytes);
   } else if (event === 'end' && !exchange.req.destroyed) {
     const req = exchange.req;
-    req[kPulling] = false;
+    if (req[kReqFlags]) req[kReqFlags] &= ~R_PULLING;
     req.complete = true;
     req.push(null);
   }
@@ -2456,7 +2449,8 @@ function simpleEnd(chunk) {
 // the user's listener nor a connection event is replayed.
 function materialize(state) {
   if (!state.full) {
-    const packet = JSON.parse(listenDecoder.decode(listenerCall(45, state.ticket, null)));
+    const raw = listenerCall(45, state.ticket, null);
+    const packet = (decodePacket && decodePacket(raw)) || JSON.parse(listenDecoder.decode(raw));
     const live = connections.get(packet[8]);
     const socket = live || listenerSocket(state.server, packet);
     state.full = openExchange(state.server, state.pending, state.ticket, packet, null, socket);
@@ -2581,7 +2575,6 @@ function buildExchange(values, pending, address, live) {
   originalStreams.setPrototypeOf(res, ServerResponse.prototype);
   originalStreams.initHttpWritable(res, resOnFinish);
   initOutgoing(res);
-  res[kSink] = null;
   res[kSocket] = socket;
   socket[kOwner] = res;
   const exchange = {
@@ -2597,6 +2590,7 @@ function buildExchange(values, pending, address, live) {
 // a template exchange and has no effect unless it returns the copy. A later
 // request on a connection links the live socket (src/ecmascript/node_http_open.rs).
 const openPacket = __es.node_http_open;
+const decodePacket = __es.node_http_decode;
 
 // Pin what the ordinary constructors read, and let the engine find the
 // markers. Application code can run after dispatchListener() checked the hooks
@@ -2608,9 +2602,7 @@ function prepareOpen(server, pending, address, packet) {
   if (openPacket === undefined || ++address.wait < address.retry) return;
   address.wait = 0;
   if (address.retry < 1024) address.retry *= 2;
-  if (!intact(address.token) || !matches(coreEvents.global, 'JSON', coreEvents.originalJSON) ||
-      !matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse) ||
-      !standardListener(server, address, packet)) return;
+  if (!intact(address.token) || !standardListener(server, address, packet)) return;
   const marks = [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}];
   const exchange = buildExchange(marks, pending, address.value, undefined);
   const { req, res } = exchange;
@@ -2626,10 +2618,10 @@ function prepareOpen(server, pending, address, packet) {
       IncomingMessage, 'prototype', IncomingMessage.prototype,
       OutgoingMessage, 'prototype', OutgoingMessage.prototype,
       ServerResponse, 'prototype', ServerResponse.prototype, Socket.prototype,
-      listenDecoder, coreEvents.originalDecoder.prototype, 'decode', address.value, 'address', 'port'],
+      address.value, 'address', 'port'],
     // Only the listed properties of these matter.
     [stringPrototype, 'includes', 'charCodeAt', coreEvents.originalObject, 'create', 'getPrototypeOf',
-      coreEvents.global, 'Object', 'JSON', coreEvents.originalJSON, 'parse',
+      coreEvents.global, 'Object',
       server, kAddress, kIncomingMessage, kServerResponse, 'joinDuplicateHeaders'],
     // OPEN leaves out the second and seventh of these for a live socket.
     [exchange, socket, req, res, reading, writing, socket._events, req._events, res._events,
@@ -2688,10 +2680,11 @@ function dispatchListener(server, pending, ticket, meta, body, address) {
       listenerEvent(exchange, size === 7 ? 'drain' : size === 6 ? 'data' : 'end', body);
       return;
     }
+    const decoded = decodePacket ? decodePacket(meta) : null;
     const nativePacket = !exchange && address && intact(address.token) &&
-      matches(coreEvents.global, 'JSON', coreEvents.originalJSON) &&
-      matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse);
-    const packet = JSON.parse(listenDecoder.decode(meta));
+      (decoded != null || (matches(coreEvents.global, 'JSON', coreEvents.originalJSON) &&
+        matches(coreEvents.originalJSON, 'parse', coreEvents.originalJSONParse)));
+    const packet = decoded != null ? decoded : JSON.parse(listenDecoder.decode(meta));
     if (exchange) {
       if (exchange.upgrade) dispatchUpgradeEvent(exchange, packet, body);
       else listenerEvent(exchange, packet, body);
@@ -2792,7 +2785,7 @@ class Server extends EventEmitter {
         listenDecoder = new TextDecoder();
       }
       plan = simplePlan(this);
-      const settings = { host, port, simple_requests: !!plan, encrypted: !!this.encrypted, flat_headers: true, connections: true };
+      const settings = { host, port, simple_requests: !!plan, encrypted: !!this.encrypted, flat_headers: true, connections: true, binary_requests: true };
       if (settings.encrypted && this._tlsOptions) {
         const tls = this._tlsOptions;
         if (tls.requestCert) throw makeNodeError(Error, 'ENOTSUP', 'TLS client authentication is not supported');

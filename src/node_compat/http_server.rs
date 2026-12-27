@@ -10,6 +10,7 @@ use http_body_util::Full;
 use hyper::{
     Request, Response,
     body::{Body, Frame, Incoming, SizeHint},
+    http::request::Parts,
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -237,6 +238,14 @@ pub(super) struct Servers {
     // its lightweight dispatch guards no longer hold. Never keep it over
     // a microtask checkpoint or until the response arrives.
     simple_meta: Option<SimpleMeta>,
+    // Bounded 1-entry cache for the current second's formatted Date header
+    // value, avoiding per-response HeaderValue allocation on op 48.
+    cached_date: Option<CachedDate>,
+}
+struct CachedDate {
+    bytes: [u8; 32],
+    len: u8,
+    value: hyper::header::HeaderValue,
 }
 struct SimpleMeta {
     rid: u32,
@@ -287,6 +296,7 @@ struct Listener {
     flat_headers: bool,
     simple_requests: bool,
     connections: bool,
+    binary_requests: bool,
     tls: Option<ServerTls>,
     socket: Option<std::net::TcpListener>,
     active: Option<TcpListener>,
@@ -347,6 +357,8 @@ struct Listen {
     simple_requests: bool,
     #[serde(default)]
     connections: bool,
+    #[serde(default)]
+    binary_requests: bool,
 }
 
 pub(super) fn listen<T: Host>(
@@ -437,6 +449,7 @@ pub(super) fn listen<T: Host>(
             flat_headers: opts.flat_headers,
             simple_requests: opts.simple_requests,
             connections: opts.connections,
+            binary_requests: opts.binary_requests,
             tls,
             socket,
             active: None,
@@ -479,6 +492,48 @@ impl RepresentationLength {
     }
 }
 
+/// Fast static HeaderName lookup for frequent response headers, falling back
+/// to `HeaderName::from_bytes` for everything else.
+fn parse_header_name(key: &str) -> Result<hyper::header::HeaderName, hyper::header::InvalidHeaderName> {
+    use hyper::header;
+    match key.len() {
+        4 => {
+            if key.eq_ignore_ascii_case("date") {
+                return Ok(header::DATE);
+            }
+            if key.eq_ignore_ascii_case("etag") {
+                return Ok(header::ETAG);
+            }
+            if key.eq_ignore_ascii_case("vary") {
+                return Ok(header::VARY);
+            }
+        }
+        8 if key.eq_ignore_ascii_case("location") => return Ok(header::LOCATION),
+        10 if key.eq_ignore_ascii_case("set-cookie") => return Ok(header::SET_COOKIE),
+        12 if key.eq_ignore_ascii_case("content-type") => return Ok(header::CONTENT_TYPE),
+        13 if key.eq_ignore_ascii_case("cache-control") => return Ok(header::CACHE_CONTROL),
+        16 if key.eq_ignore_ascii_case("content-encoding") => return Ok(header::CONTENT_ENCODING),
+        _ => {}
+    }
+    header::HeaderName::from_bytes(key.as_bytes())
+}
+
+fn static_header_value_bytes(value: &[u8]) -> Option<hyper::header::HeaderValue> {
+    use hyper::header::HeaderValue;
+    match value {
+        b"application/json" => Some(HeaderValue::from_static("application/json")),
+        b"application/json; charset=utf-8" => {
+            Some(HeaderValue::from_static("application/json; charset=utf-8"))
+        }
+        b"text/plain" => Some(HeaderValue::from_static("text/plain")),
+        b"text/plain; charset=utf-8" => {
+            Some(HeaderValue::from_static("text/plain; charset=utf-8"))
+        }
+        b"text/html; charset=utf-8" => Some(HeaderValue::from_static("text/html; charset=utf-8")),
+        _ => None,
+    }
+}
+
 /// Appends one field in place. `Builder::header` moves the whole response head
 /// for each call. Like it, keep an invalid field as an error for `body()`.
 fn append_field<V>(builder: &mut hyper::http::response::Builder, key: &str, value: V)
@@ -489,7 +544,7 @@ where
         return;
     };
     let added = match (
-        hyper::header::HeaderName::from_bytes(key.as_bytes()),
+        parse_header_name(key),
         hyper::header::HeaderValue::try_from(value),
     ) {
         (Ok(key), Ok(value)) => fields.try_append(key, value).is_ok(),
@@ -501,38 +556,59 @@ where
     }
 }
 
-/// Splits at the first occurrence of two ASCII bytes. Header lines are too
-/// short for the setup of a general substring search to pay off.
-fn split_pair(text: &str, pair: [u8; 2]) -> Option<(&str, &str)> {
-    let bytes = text.as_bytes();
-    let mut from = 0;
-    loop {
-        let at = from + bytes[from..].iter().position(|&b| b == pair[0])?;
-        if bytes.get(at + 1) == Some(&pair[1]) {
-            return Some((&text[..at], &text[at + 2..]));
+fn append_field_cached(
+    builder: &mut hyper::http::response::Builder,
+    key: &str,
+    value: &str,
+    cached_date: &mut Option<CachedDate>,
+) {
+    let Some(fields) = builder.headers_mut() else {
+        return;
+    };
+    let Ok(name) = parse_header_name(key) else {
+        *builder = std::mem::take(builder).header("", "");
+        return;
+    };
+    let header_value = if name == hyper::header::DATE && value.len() <= 32 {
+        let raw = value.as_bytes();
+        if let Some(cached) = cached_date.as_ref()
+            && &cached.bytes[..cached.len as usize] == raw
+        {
+            Ok(cached.value.clone())
+        } else {
+            hyper::header::HeaderValue::try_from(value).map(|v| {
+                let mut bytes = [0u8; 32];
+                bytes[..raw.len()].copy_from_slice(raw);
+                *cached_date = Some(CachedDate {
+                    bytes,
+                    len: raw.len() as u8,
+                    value: v.clone(),
+                });
+                v
+            })
         }
-        from = at + 1;
-    }
-}
-
-fn split_line(text: &str) -> (&str, Option<&str>) {
-    match split_pair(text, *b"\r\n") {
-        Some((line, rest)) => (line, Some(rest)),
-        None => (text, None),
+    } else if let Some(v) = static_header_value_bytes(value.as_bytes()) {
+        Ok(v)
+    } else {
+        hyper::header::HeaderValue::try_from(value)
+    };
+    let added = match header_value {
+        Ok(value) => fields.try_append(name, value).is_ok(),
+        Err(_) => false,
+    };
+    if !added {
+        *builder = std::mem::take(builder).header("", "");
     }
 }
 
 fn transport_header(key: &str) -> bool {
-    [
-        "transfer-encoding",
-        "connection",
-        "keep-alive",
-        "upgrade",
-        "content-length",
-        "trailer",
-    ]
-    .iter()
-    .any(|name| key.eq_ignore_ascii_case(name))
+    match key.len() {
+        7 => key.eq_ignore_ascii_case("upgrade") || key.eq_ignore_ascii_case("trailer"),
+        10 => key.eq_ignore_ascii_case("connection") || key.eq_ignore_ascii_case("keep-alive"),
+        14 => key.eq_ignore_ascii_case("content-length"),
+        17 => key.eq_ignore_ascii_case("transfer-encoding"),
+        _ => false,
+    }
 }
 
 // A single optional field. A validated HTTP token cannot contain ':'.
@@ -558,25 +634,111 @@ fn simple_headers(bytes: &[u8]) -> wasmtime::Result<ReplyHeaders> {
 // A whole HTTP/1.1 head, which is also the guest's `res._header`. The guest
 // sends only validated names and values, and refuses a reason phrase with a
 // control character, so a line break always ends a field.
+#[cfg(test)]
 fn head_block(bytes: &[u8]) -> wasmtime::Result<(u16, ReplyHeaders)> {
+    head_block_cached(bytes, &mut None)
+}
+
+#[inline]
+fn split_crlf(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let mut from = 0;
+    while let Some(rel) = memchr::memchr(b'\r', &bytes[from..]) {
+        let at = from + rel;
+        if bytes.get(at + 1) == Some(&b'\n') {
+            return (&bytes[..at], Some(&bytes[at + 2..]));
+        }
+        from = at + 1;
+    }
+    (bytes, None)
+}
+
+#[inline]
+fn split_colon_space(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut from = 0;
+    while let Some(rel) = memchr::memchr(b':', &line[from..]) {
+        let at = from + rel;
+        if line.get(at + 1) == Some(&b' ') {
+            return Some((&line[..at], &line[at + 2..]));
+        }
+        from = at + 1;
+    }
+    None
+}
+
+fn head_block_cached(
+    bytes: &[u8],
+    cached_date: &mut Option<CachedDate>,
+) -> wasmtime::Result<(u16, ReplyHeaders)> {
     let invalid = || wasmtime::format_err!("Invalid HTTP response head");
-    let text = std::str::from_utf8(bytes)?;
-    let (line, mut rest) = split_line(text.strip_suffix("\r\n\r\n").ok_or_else(invalid)?);
-    let (code, _) = line
-        .strip_prefix("HTTP/1.1 ")
-        .and_then(|line| line.split_once(' '))
-        .ok_or_else(invalid)?;
-    let status = hyper::StatusCode::from_bytes(code.as_bytes()).map_err(|_| invalid())?.as_u16();
+    let body = bytes.strip_suffix(b"\r\n\r\n").ok_or_else(invalid)?;
+    let (head_line, mut rest) = split_crlf(body);
+    if head_line.len() < 13 || &head_line[..9] != b"HTTP/1.1 " || head_line[12] != b' ' {
+        return Err(invalid());
+    }
+    let (d0, d1, d2) = (head_line[9], head_line[10], head_line[11]);
+    if !d0.is_ascii_digit() || !d1.is_ascii_digit() || !d2.is_ascii_digit() {
+        return Err(invalid());
+    }
+    let status = u16::from(d0 - b'0') * 100 + u16::from(d1 - b'0') * 10 + u16::from(d2 - b'0');
+    if status < 100 {
+        return Err(invalid());
+    }
+    if !head_line[13..].is_ascii() {
+        let _ = std::str::from_utf8(&head_line[13..])?;
+    }
     let mut builder = Response::builder();
+    if let Some(fields) = builder.headers_mut() {
+        fields.reserve(4);
+    }
     let mut length = RepresentationLength::default();
-    while let Some(text) = rest {
+    while let Some(rem) = rest {
         let line;
-        (line, rest) = split_line(text);
-        let (key, value) = split_pair(line, *b": ").ok_or_else(invalid)?;
+        (line, rest) = split_crlf(rem);
+        let (key_bytes, val_bytes) = split_colon_space(line).ok_or_else(invalid)?;
+        if key_bytes == b"Date" && val_bytes.len() <= 32 && val_bytes.is_ascii() {
+            if let Some(fields) = builder.headers_mut() {
+                let header_value = if let Some(cached) = cached_date.as_ref()
+                    && &cached.bytes[..cached.len as usize] == val_bytes
+                {
+                    Ok(cached.value.clone())
+                } else {
+                    hyper::header::HeaderValue::from_bytes(val_bytes).map(|v| {
+                        let mut buf = [0u8; 32];
+                        buf[..val_bytes.len()].copy_from_slice(val_bytes);
+                        *cached_date = Some(CachedDate {
+                            bytes: buf,
+                            len: val_bytes.len() as u8,
+                            value: v.clone(),
+                        });
+                        v
+                    })
+                };
+                let added = match header_value {
+                    Ok(v) => fields.try_append(hyper::header::DATE, v).is_ok(),
+                    Err(_) => false,
+                };
+                if !added {
+                    builder = std::mem::take(&mut builder).header("", "");
+                }
+            }
+            continue;
+        }
+        if key_bytes == b"content-type"
+            && let Some(v) = static_header_value_bytes(val_bytes)
+        {
+            if let Some(fields) = builder.headers_mut()
+                && fields.try_append(hyper::header::CONTENT_TYPE, v).is_err()
+            {
+                builder = std::mem::take(&mut builder).header("", "");
+            }
+            continue;
+        }
+        let key = std::str::from_utf8(key_bytes)?;
+        let value = std::str::from_utf8(val_bytes)?;
         if !transport_header(key) {
-            append_field(&mut builder, key, value);
+            append_field_cached(&mut builder, key, value, cached_date);
         } else {
-            length.observe(key, value.as_bytes());
+            length.observe(key, val_bytes);
         }
     }
     Ok((status, ReplyHeaders(builder, length)))
@@ -621,13 +783,17 @@ pub(super) fn reply<T: Host>(
     off: i32,
     len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
-    let enabled = caller
+    let (enabled, mut cached_date) = match caller
         .data_mut()
         .offscript_mut()
         .node_state_mut()
         .io
         .listeners
-        .is_some();
+        .as_mut()
+    {
+        Some(servers) => (true, if op == 48 { servers.cached_date.take() } else { None }),
+        None => (false, None),
+    };
     // Operations 46 and 48 use a fresh, zero-offset header packet and transmit
     // the ticket in the otherwise unused offset. The ordinary HTTP host
     // adds Date unless the application supplied one.
@@ -637,7 +803,7 @@ pub(super) fn reply<T: Host>(
             if op == 46 {
                 Ok((start as u32, 200, simple_headers(bytes)?))
             } else if op == 48 {
-                let (status, headers) = head_block(bytes)?;
+                let (status, headers) = head_block_cached(bytes, &mut cached_date)?;
                 Ok((start as u32, status, headers))
             } else {
                 Ok(serde_json::from_slice(bytes)?)
@@ -648,17 +814,71 @@ pub(super) fn reply<T: Host>(
     let (Some(head), Some(servers)) = (decoded, io.listeners.as_mut()) else {
         return fail_i31(caller, "EACCES", "Listener unavailable");
     };
+    if op == 48 {
+        servers.cached_date = cached_date;
+    }
     let (rid, status, ReplyHeaders(builder, length)) = head?;
-    let Some(request) = servers.pending.get_mut(&rid) else {
+    if op == 35 {
+        let Some(request) = servers.pending.get_mut(&rid) else {
+            return fail_i31(caller, "EPIPE", "HTTP response closed");
+        };
+        if !matches!(request.reply, Output::Head(_)) {
+            return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
+        }
+        let mut builder = builder.status(status);
+        // After rejecting an upgrade the peer may already have sent protocol
+        // bytes. Keep the transport's Connection field first and force close.
+        if request.upgrade.is_some()
+            && let Some(fields) = builder.headers_mut()
+        {
+            let guest = std::mem::take(fields);
+            fields.insert(
+                hyper::header::CONNECTION,
+                hyper::header::HeaderValue::from_static("close"),
+            );
+            fields.extend(guest);
+        }
+        if (200..600).contains(&status) && builder.headers_ref().is_some() {
+            let (stream, body) = Stream::open(request.timeout);
+            let Output::Head(tx) = std::mem::replace(&mut request.reply, Output::Stream(stream))
+            else {
+                unreachable!()
+            };
+            request.upgrade = None;
+            if tx.send(builder.body(body)?).is_err() {
+                return fail_i31(caller, "EPIPE", "HTTP response closed");
+            }
+            return Ok(None);
+        }
+        let Pending { listener, .. } = servers.retire(rid).unwrap();
+        if servers.can_release(listener) {
+            io.sockets.remove(&listener);
+        }
+        return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
+    }
+    // Single-shot reply (op 31, 46, 48): remove directly in one BTreeMap
+    // lookup when still in Output::Head, avoiding get_mut + remove.
+    let std::collections::btree_map::Entry::Occupied(entry) = servers.pending.entry(rid) else {
         return fail_i31(caller, "EPIPE", "HTTP response closed");
     };
-    if !matches!(request.reply, Output::Head(_)) {
+    if !matches!(entry.get().reply, Output::Head(_)) {
         return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
     }
+    let Pending {
+        listener,
+        head_request,
+        reply: Output::Head(tx),
+        upgrade,
+        ..
+    } = entry.remove()
+    else {
+        unreachable!()
+    };
+    if servers.can_release(listener) {
+        io.sockets.remove(&listener);
+    }
     let mut builder = builder.status(status);
-    // After rejecting an upgrade the peer may already have sent protocol
-    // bytes. Keep the transport's Connection field first and force close.
-    if request.upgrade.is_some()
+    if upgrade.is_some()
         && let Some(fields) = builder.headers_mut()
     {
         let guest = std::mem::take(fields);
@@ -668,62 +888,33 @@ pub(super) fn reply<T: Host>(
         );
         fields.extend(guest);
     }
-    if op == 35 && (200..600).contains(&status) && builder.headers_ref().is_some() {
-        let (stream, body) = Stream::open(request.timeout);
-        let Output::Head(tx) = std::mem::replace(&mut request.reply, Output::Stream(stream)) else {
-            unreachable!()
-        };
-        request.upgrade = None;
-        if tx.send(builder.body(body)?).is_err() {
-            return fail_i31(caller, "EPIPE", "HTTP response closed");
+    if !tx.is_closed() && (200..600).contains(&status) && builder.headers_ref().is_some() {
+        let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+        // Hyper writes this field as given and sends no body after it. A
+        // 204 or 205 has no representation. If the guest passed a body
+        // anyway, Hyper knows its length.
+        if head_request
+            && bytes.is_empty()
+            && !matches!(status, 204 | 205)
+            && let RepresentationLength::Valid(length) = length
+        {
+            builder = builder.header(hyper::header::CONTENT_LENGTH, length);
         }
-    } else {
-        let Pending {
-            listener,
-            head_request,
-            reply: Output::Head(tx),
-            ..
-        } = servers.retire(rid).unwrap()
-        else {
-            unreachable!()
-        };
-        if servers.can_release(listener) {
-            io.sockets.remove(&listener);
-        }
-        if op == 35 {
-            return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
-        }
-        if !tx.is_closed() && (200..600).contains(&status) && builder.headers_ref().is_some() {
-            let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
-            // Hyper writes this field as given and sends no body after it. A
-            // 204 or 205 has no representation. If the guest passed a body
-            // anyway, Hyper knows its length.
-            if head_request
-                && bytes.is_empty()
-                && !matches!(status, 204 | 205)
-                && let RepresentationLength::Valid(length) = length
-            {
-                builder = builder.header(hyper::header::CONTENT_LENGTH, length);
-            }
-            let _ = tx.send(builder.body(ReplyBody::full(Bytes::from(bytes)))?);
-        }
+        let _ = tx.send(builder.body(ReplyBody::full(Bytes::from(bytes)))?);
     }
     Ok(None)
 }
 
-pub(super) fn control<T: Host>(
+/// Fast zero-JSON control path for integer request tickets (ops 34, 36, 37, 38).
+pub(super) fn control_rid<T: Host>(
     caller: &mut Caller<'_, T>,
     op: i32,
-    meta: &[u8],
+    rid: u32,
     data: Option<Rooted<AnyRef>>,
     off: i32,
     len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
-    if (40..=44).contains(&op) {
-        return upgrade::control(caller, op, meta, data, off, len);
-    }
     if op == 36 {
-        let rid: u32 = serde_json::from_slice(meta)?;
         let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
         let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
         if let Some(Pending {
@@ -742,6 +933,50 @@ pub(super) fn control<T: Host>(
             }
         }
         return fail_i31(caller, "EPIPE", "HTTP response closed");
+    }
+    let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+    let Some(servers) = io.listeners.as_mut() else {
+        return fail_i31(caller, "EACCES", "Listener unavailable");
+    };
+    match op {
+        34 => {
+            if let Some(input) = servers.pending.get_mut(&rid).and_then(|p| p.input.as_mut()) {
+                input.pull = true;
+            } else {
+                return fail_i31(caller, "EPIPE", "HTTP request closed");
+            }
+        }
+        37 | 38 => {
+            if let Some(request) = servers.retire(rid) {
+                if servers.can_release(request.listener) {
+                    io.sockets.remove(&request.listener);
+                }
+                if op == 37
+                    && let Output::Stream(stream) = request.reply
+                {
+                    let _ = stream.frames.try_send(None);
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(None)
+}
+
+pub(super) fn control<T: Host>(
+    caller: &mut Caller<'_, T>,
+    op: i32,
+    meta: &[u8],
+    data: Option<Rooted<AnyRef>>,
+    off: i32,
+    len: i32,
+) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    if (40..=44).contains(&op) {
+        return upgrade::control(caller, op, meta, data, off, len);
+    }
+    if matches!(op, 34 | 36 | 37 | 38) {
+        let rid: u32 = serde_json::from_slice(meta)?;
+        return control_rid(caller, op, rid, data, off, len);
     }
     let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
     let Some(servers) = io.listeners.as_mut() else {
@@ -777,27 +1012,6 @@ pub(super) fn control<T: Host>(
                 server.referenced = referenced;
             }
         }
-        34 => {
-            let rid: u32 = serde_json::from_slice(meta)?;
-            if let Some(input) = servers.pending.get_mut(&rid).and_then(|p| p.input.as_mut()) {
-                input.pull = true;
-            } else {
-                return fail_i31(caller, "EPIPE", "HTTP request closed");
-            }
-        }
-        37 | 38 => {
-            let rid: u32 = serde_json::from_slice(meta)?;
-            if let Some(request) = servers.retire(rid) {
-                if servers.can_release(request.listener) {
-                    io.sockets.remove(&request.listener);
-                }
-                if op == 37
-                    && let Output::Stream(stream) = request.reply
-                {
-                    let _ = stream.frames.try_send(None);
-                }
-            }
-        }
         49 => {
             // Hyper closes an idle connection at once. Otherwise it sends the
             // reply it already has, and then closes.
@@ -820,7 +1034,7 @@ struct Event {
     link: Option<Arc<Link>>,
     meta: Vec<u8>,
     head_request: bool,
-    simple: Option<hyper::http::uri::PathAndQuery>,
+    simple: Option<Box<str>>,
     body: Bytes,
     input: Option<Box<Input>>,
     upgrade: Option<Box<upgrade::State>>,
@@ -836,13 +1050,151 @@ fn error(code: u16) -> Reply {
 }
 
 // A previously compiled Node guest still expects an absolute URL and
-// nested header pairs. New listeners opt into the rawHeaders layout.
+// nested header pairs. New listeners opt into the rawHeaders layout and
+// compact binary request packets.
 #[derive(Clone, Copy)]
 struct RequestTarget {
     id: TcpId,
     flat_headers: bool,
     simple_requests: bool,
     connections: bool,
+    binary_requests: bool,
+}
+
+const BINARY_REQUEST_TAG: u8 = 0x01;
+
+fn method_code(method: &hyper::Method) -> u8 {
+    match *method {
+        hyper::Method::GET => 1,
+        hyper::Method::POST => 2,
+        hyper::Method::HEAD => 3,
+        hyper::Method::PUT => 4,
+        hyper::Method::DELETE => 5,
+        hyper::Method::OPTIONS => 6,
+        hyper::Method::PATCH => 7,
+        _ => 0,
+    }
+}
+
+fn format_ip(ip: std::net::IpAddr, buf: &mut [u8; 45]) -> usize {
+    use std::io::Write;
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let mut at = 0;
+            for (i, &octet) in octets.iter().enumerate() {
+                if i != 0 {
+                    buf[at] = b'.';
+                    at += 1;
+                }
+                if octet >= 100 {
+                    buf[at] = b'0' + octet / 100;
+                    buf[at + 1] = b'0' + (octet / 10) % 10;
+                    buf[at + 2] = b'0' + octet % 10;
+                    at += 3;
+                } else if octet >= 10 {
+                    buf[at] = b'0' + octet / 10;
+                    buf[at + 1] = b'0' + octet % 10;
+                    at += 2;
+                } else {
+                    buf[at] = b'0' + octet;
+                    at += 1;
+                }
+            }
+            at
+        }
+        std::net::IpAddr::V6(v6) => {
+            let mut out = &mut buf[..];
+            write!(&mut out, "{v6}").expect("format IPv6 to stack buffer");
+            45 - out.len()
+        }
+    }
+}
+
+/// Binary wire format (leading byte `0x01`) for plain ASCII origin-form
+/// HTTP/1.1 requests with connections enabled. Eliminates host `serde_json`
+/// serialization and guest `$fs_json_parse` on every request.
+///
+/// Layout (18-byte fixed header, all integers little-endian):
+/// `[0]`: `0x01` tag
+/// `[1]`: flags: bits 0..3 method code (1..7 common, 0 custom), bit 3 has_input, bit 4 is_ipv6
+/// `[2..4]`: peer port (`u16`)
+/// `[4..6]`: header pair count (`u16`)
+/// `[6..8]`: url byte length (`u16`)
+/// `[8..16]`: connection ID (`u64`)
+/// `[16]`: peer IP byte length (`u8`)
+/// `[17]`: custom method byte length (`u8`, 0 when method_code != 0)
+/// Followed by: `method_bytes`, `ip_bytes`, `url_bytes`, and `header_count`
+/// pairs of `(key_len: u16, key_bytes, val_len: u16, val_bytes)`.
+#[allow(clippy::result_large_err)]
+fn encode_binary_request(
+    peer: SocketAddr,
+    parts: &Parts,
+    url: &str,
+    add_host: bool,
+    has_input: bool,
+    conn_id: u64,
+) -> Result<(Vec<u8>, bool), Reply> {
+    let code = method_code(&parts.method);
+    let method_bytes = if code == 0 {
+        parts.method.as_str().as_bytes()
+    } else {
+        &[]
+    };
+    let mut ip_buf = [0u8; 45];
+    let ip_len = format_ip(peer.ip(), &mut ip_buf);
+    let header_count = parts.headers.len() + usize::from(add_host);
+    if header_count > u16::MAX as usize {
+        return Err(error(431));
+    }
+    let mut total = 18 + method_bytes.len() + ip_len + url.len();
+    for (key, value) in &parts.headers {
+        let Ok(val) = value.to_str() else {
+            return Err(error(400));
+        };
+        let klen = key.as_str().len();
+        let vlen = val.len();
+        if klen > u16::MAX as usize || vlen > u16::MAX as usize {
+            return Err(error(431));
+        }
+        total += 4 + klen + vlen;
+    }
+    let extra = if add_host { 4 + 4 + 9 } else { 0 };
+    total += extra;
+    // Exclude connection ID (8 bytes) and synthetic host from client metadata limit.
+    if total - 8 > MAX_META_BYTES + extra {
+        return Err(error(431));
+    }
+    let large = total > REUSED_HEAD;
+    let mut meta = Vec::with_capacity(total);
+    let flags = code | (u8::from(has_input) << 3) | (u8::from(peer.is_ipv6()) << 4);
+    meta.push(BINARY_REQUEST_TAG);
+    meta.push(flags);
+    meta.extend_from_slice(&peer.port().to_le_bytes());
+    meta.extend_from_slice(&(header_count as u16).to_le_bytes());
+    meta.extend_from_slice(&(url.len() as u16).to_le_bytes());
+    meta.extend_from_slice(&conn_id.to_le_bytes());
+    meta.push(ip_len as u8);
+    meta.push(method_bytes.len() as u8);
+    meta.extend_from_slice(method_bytes);
+    meta.extend_from_slice(&ip_buf[..ip_len]);
+    meta.extend_from_slice(url.as_bytes());
+    for (key, value) in &parts.headers {
+        let k = key.as_str().as_bytes();
+        let v = value.as_bytes();
+        meta.extend_from_slice(&(k.len() as u16).to_le_bytes());
+        meta.extend_from_slice(k);
+        meta.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        meta.extend_from_slice(v);
+    }
+    if add_host {
+        meta.extend_from_slice(&4u16.to_le_bytes());
+        meta.extend_from_slice(b"host");
+        meta.extend_from_slice(&9u16.to_le_bytes());
+        meta.extend_from_slice(b"localhost");
+    }
+    debug_assert_eq!(meta.len(), total);
+    Ok((meta, large))
 }
 
 struct RequestHeaders<'a> {
@@ -877,62 +1229,109 @@ impl serde::Serialize for RequestHeaders<'_> {
     }
 }
 
-async fn request(
+// Metadata of a request whose read buffer the connection may keep. A larger
+// head grew the buffer, which should not last as long as the connection.
+const REUSED_HEAD: usize = 16 << 10;
+
+/// A request in the driver's queue.
+struct Submitted {
+    reply: oneshot::Receiver<Reply>,
+    large: bool,
+}
+
+/// A request with a body. Its first frame can only be polled in the task.
+struct Upload {
+    parts: Parts,
+    body: Incoming,
+    tx: mpsc::Sender<Event>,
+    tls: Option<Arc<PeerTls>>,
+    link: Arc<Link>,
+}
+
+enum Exchange {
+    Submitted(Result<Submitted, Reply>, Option<Box<Parts>>),
+    Upload(Box<Upload>),
+}
+
+/// Call this in Hyper's service function, not in the future it returns. The
+/// headers share the connection's read buffer. Hyper prepares its next read
+/// before it first polls that future, and allocates a new buffer if a header
+/// is still alive. So a request without a body is queued here, and its headers
+/// are gone on return.
+fn request(
     target: RequestTarget,
     peer: SocketAddr,
     mut req: Request<Incoming>,
     tx: &mpsc::Sender<Event>,
     timeout: Duration,
-    tls: Option<&PeerTls>,
-    link: Arc<Link>,
-) -> Reply {
+    tls: Option<&Arc<PeerTls>>,
+    link: &Arc<Link>,
+) -> impl Future<Output = Reply> + use<> {
     let upgrade = upgrade::prepare(&mut req);
-    let (parts, mut body) = req.into_parts();
-    let host = parts.headers.get(hyper::header::HOST);
-    let authority = host.and_then(|v| v.to_str().ok()).unwrap_or("localhost");
-    if authority.contains('@') || authority.parse::<hyper::http::uri::Authority>().is_err() {
-        return error(400);
+    let (parts, body) = req.into_parts();
+    let exchange = if !valid_host(&parts.headers) {
+        Exchange::Submitted(Err(error(400)), Some(Box::new(parts)))
+    } else if body.is_end_stream() {
+        let tls = tls.map(|tls| &**tls);
+        let result = submit(target, peer, &parts, Bytes::new(), None, upgrade, tx, timeout, tls, link);
+        // Hyper then replaces the buffer of a large or refused head, as it
+        // would for any head that is still alive.
+        let keep = result.as_ref().map_or(true, |request| request.large);
+        Exchange::Submitted(result, keep.then(|| Box::new(parts)))
+    } else {
+        Exchange::Upload(Box::new(Upload {
+            parts,
+            body,
+            tx: tx.clone(),
+            tls: tls.cloned(),
+            link: link.clone(),
+        }))
+    };
+    async move {
+        let result = match exchange {
+            Exchange::Submitted(result, head) => {
+                drop(head);
+                result
+            }
+            Exchange::Upload(upload) => submit_upload(target, peer, *upload, timeout).await,
+        };
+        match result {
+            Ok(request) => request.reply.await.unwrap_or_else(|_| error(500)),
+            Err(reply) => reply,
+        }
     }
-    let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-    // Only origin-form paths can be used directly by IncomingMessage.
-    // Preserve the existing conversion for other targets such as OPTIONS *.
-    let flat = target.flat_headers && path.starts_with('/');
-    let add_host = flat && host.is_none();
-    let absolute;
-    let url = if flat {
-        path
-    } else {
-        let scheme = if tls.is_some() { "https" } else { "http" };
-        absolute = format!("{scheme}://{authority}{path}");
-        &absolute
-    };
-    // The flat packet doubles as rawHeaders. Supply the existing fallback
-    // here so a listener needn't decode all headers just to find Host.
-    // Don't charge this synthetic pair against the client's metadata limit.
-    let extra = if add_host {
-        r#""host","localhost""#.len() + usize::from(!parts.headers.is_empty())
-    } else {
-        0
-    };
-    let headers = RequestHeaders {
-        fields: &parts.headers,
-        flat,
-        append_host: add_host,
-    };
+}
+
+fn valid_host(headers: &hyper::HeaderMap) -> bool {
+    let authority = host_or_default(headers);
+    !authority.contains('@') && authority.parse::<hyper::http::uri::Authority>().is_ok()
+}
+
+fn host_or_default(headers: &hyper::HeaderMap) -> &str {
+    let host = headers.get(hyper::header::HOST);
+    host.and_then(|v| v.to_str().ok()).unwrap_or("localhost")
+}
+
+#[allow(clippy::result_large_err)]
+async fn submit_upload(
+    target: RequestTarget,
+    peer: SocketAddr,
+    upload: Upload,
+    timeout: Duration,
+) -> Result<Submitted, Reply> {
+    let Upload { parts, mut body, tx, tls, link } = upload;
     // Fold a ready first frame into the request event, but never wait for
     // the peer's upload before letting JS see the headers.
     let mut first = Bytes::new();
-    let mut more = !body.is_end_stream();
-    if more {
-        match std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut body).poll_frame(cx))).await {
-            Poll::Ready(Some(Ok(frame))) => {
-                first = frame.into_data().unwrap_or_default();
-                more = !body.is_end_stream();
-            }
-            Poll::Ready(Some(Err(_))) => return error(400),
-            Poll::Ready(None) => more = false,
-            Poll::Pending => {}
+    let mut more = true;
+    match std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut body).poll_frame(cx))).await {
+        Poll::Ready(Some(Ok(frame))) => {
+            first = frame.into_data().unwrap_or_default();
+            more = !body.is_end_stream();
         }
+        Poll::Ready(Some(Err(_))) => return Err(error(400)),
+        Poll::Ready(None) => more = false,
+        Poll::Pending => {}
     }
     let tail = if first.len() > MAX_DELIVER_CHUNK {
         first.split_off(MAX_DELIVER_CHUNK)
@@ -946,36 +1345,95 @@ async fn request(
             pull: false,
         })
     });
-    // Room for typical fields, so that the packet seldom has to grow.
-    let room = 128 + url.len() + 64 * parts.headers.len();
-    let mut meta = Vec::<u8>::with_capacity(room.min(MAX_META_BYTES));
-    let packet = serde_json::to_writer(
-        &mut meta,
-        &(
-            parts.method.as_str(),
-            url,
-            headers,
-            peer.ip(),
-            peer.port(),
-            input.is_some(),
-            upgrade.is_some(),
-            tls,
-        ),
-    );
-    if packet.is_err() {
-        return error(400);
-    }
-    if meta.len() > MAX_META_BYTES + extra {
-        return error(431);
-    }
-    // The connection ID is the last item. It is not the client's metadata,
-    // so it does not count toward the limit either.
-    if target.connections {
-        meta.pop();
-        meta.push(b',');
-        serde_json::to_writer(&mut meta, &link.id).expect("write connection ID to Vec");
-        meta.push(b']');
-    }
+    submit(target, peer, &parts, first, input, None, &tx, timeout, tls.as_deref(), &link)
+}
+
+/// Encode the request's metadata and queue it for the driver. Nothing here
+/// keeps a reference to the head's bytes.
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
+fn submit(
+    target: RequestTarget,
+    peer: SocketAddr,
+    parts: &Parts,
+    first: Bytes,
+    input: Option<Box<Input>>,
+    upgrade: Option<Box<upgrade::State>>,
+    tx: &mpsc::Sender<Event>,
+    timeout: Duration,
+    tls: Option<&PeerTls>,
+    link: &Arc<Link>,
+) -> Result<Submitted, Reply> {
+    let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    // Only origin-form paths can be used directly by IncomingMessage.
+    // Preserve the existing conversion for other targets such as OPTIONS *.
+    let flat = target.flat_headers && path.starts_with('/');
+    let add_host = flat && !parts.headers.contains_key(hyper::header::HOST);
+    let absolute;
+    let url = if flat {
+        path
+    } else {
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        absolute = format!("{scheme}://{}{path}", host_or_default(&parts.headers));
+        &absolute
+    };
+    let (meta, large) = if target.binary_requests
+        && target.connections
+        && flat
+        && upgrade.is_none()
+        && tls.is_none()
+        && path.is_ascii()
+        && parts.method.as_str().is_ascii()
+        && url.len() <= u16::MAX as usize
+        && parts.method.as_str().len() <= u8::MAX as usize
+    {
+        encode_binary_request(peer, parts, url, add_host, input.is_some(), link.id)?
+    } else {
+        // The flat packet doubles as rawHeaders. Supply the existing fallback
+        // here so a listener needn't decode all headers just to find Host.
+        // Don't charge this synthetic pair against the client's metadata limit.
+        let extra = if add_host {
+            r#""host","localhost""#.len() + usize::from(!parts.headers.is_empty())
+        } else {
+            0
+        };
+        let headers = RequestHeaders {
+            fields: &parts.headers,
+            flat,
+            append_host: add_host,
+        };
+        // Room for typical fields, so that the packet seldom has to grow.
+        let room = 128 + url.len() + 64 * parts.headers.len();
+        let mut meta = Vec::<u8>::with_capacity(room.min(MAX_META_BYTES));
+        let packet = serde_json::to_writer(
+            &mut meta,
+            &(
+                parts.method.as_str(),
+                url,
+                headers,
+                peer.ip(),
+                peer.port(),
+                input.is_some(),
+                upgrade.is_some(),
+                tls,
+            ),
+        );
+        if packet.is_err() {
+            return Err(error(400));
+        }
+        if meta.len() > MAX_META_BYTES + extra {
+            return Err(error(431));
+        }
+        let large = meta.len() > REUSED_HEAD;
+        // The connection ID is the last item. It is not the client's metadata,
+        // so it does not count toward the limit either.
+        if target.connections {
+            meta.pop();
+            meta.push(b',');
+            serde_json::to_writer(&mut meta, &link.id).expect("write connection ID to Vec");
+            meta.push(b']');
+        }
+        (meta, large)
+    };
     let head_request = parts.method == hyper::Method::HEAD;
     // Keep all header validation and the metadata limit identical. Only
     // the plain bodyless origin form can omit the normal guest packet.
@@ -987,19 +1445,16 @@ async fn request(
         && path.is_ascii()
         && (head_request || parts.method == hyper::Method::GET)
     {
-        parts.uri.path_and_query().cloned()
+        // A copy, since the URI also shares the connection's read buffer.
+        parts.uri.path_and_query().map(|target| Box::<str>::from(target.as_str()))
     } else {
         None
     };
-    // Hyper's URI and header values can share the connection read buffer.
-    // Once the packet owns their content, release them even if the handler
-    // awaits a slow upstream request before sending its first reply.
-    drop(parts);
     let (reply, rx) = oneshot::channel();
     if tx
         .try_send(Event {
             listener: target.id,
-            link: target.connections.then_some(link),
+            link: target.connections.then(|| link.clone()),
             meta,
             head_request,
             simple,
@@ -1011,9 +1466,9 @@ async fn request(
         })
         .is_err()
     {
-        return error(503);
+        return Err(error(503));
     }
-    rx.await.unwrap_or_else(|_| error(500))
+    Ok(Submitted { reply: rx, large })
 }
 
 async fn connection(
@@ -1028,14 +1483,9 @@ async fn connection(
     let Some(guard) = LinkGuard::new(ended) else { return };
     let link = guard.link().clone();
     let serve = service_fn(move |req| {
-        let tx = tx.clone();
-        let tls = tls.clone();
-        let link = link.clone();
+        let reply = request(target, peer, req, &tx, TIMEOUT, tls.as_ref(), &link);
         async move {
-            let reply = tokio::time::timeout(
-                TIMEOUT,
-                request(target, peer, req, &tx, TIMEOUT, tls.as_deref(), link),
-            )
+            let reply = tokio::time::timeout(TIMEOUT, reply)
             .await
             // Finish cancellation before another request can use this socket.
             .unwrap_or_else(|_| {
@@ -1093,6 +1543,7 @@ async fn accept(listening: &mut BTreeMap<u64, Listener>) -> std::io::Result<Acce
                         flat_headers: listener.flat_headers,
                         simple_requests: listener.simple_requests,
                         connections: listener.connections,
+                        binary_requests: listener.binary_requests,
                     },
                     listener.shutdown.subscribe(),
                     listener.tls.clone(),
@@ -1205,15 +1656,16 @@ impl Client {
         self.closed.clone()
     }
 
-    pub(crate) async fn request(
+    /// Call this directly in Hyper's service function: see `request`.
+    pub(crate) fn request(
         &self,
         peer: SocketAddr,
         req: Request<Incoming>,
         timeout: Duration,
-        tls: Option<&PeerTls>,
-        link: Arc<Link>,
-    ) -> Reply {
-        request(self.listener, peer, req, &self.tx, timeout, tls, link).await
+        tls: Option<&Arc<PeerTls>>,
+        link: &Arc<Link>,
+    ) -> impl Future<Output = Reply> + use<> {
+        request(self.listener, peer, req, &self.tx, timeout, tls, link)
     }
 }
 
@@ -1355,6 +1807,7 @@ pub(crate) fn captured(
         flat_headers: listener.flat_headers,
         simple_requests: listener.simple_requests,
         connections: listener.connections,
+        binary_requests: listener.binary_requests,
     };
     let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
     // Tokio allocates queue storage in blocks as requests arrive. Admission
@@ -1702,7 +2155,7 @@ impl Driver {
                     &mut *store,
                     event.listener,
                     *rid as i32,
-                    Some(target.as_str().as_bytes()),
+                    Some(target.as_bytes()),
                     event.head_request.then_some(&[]),
                     false,
                 );
@@ -1791,6 +2244,88 @@ fn node_http_collects_between_turns_only_after_heap_growth() {
     assert!(!policy.due(stats(6 * MIB, 24, 60, 3)));
     assert!(policy.due(stats(6 * MIB, 24, 90, 3)));
     assert!(!policy.due((0, 0, 0, 0, 0, 0)));
+}
+
+/// Hyper looks for a closed peer as soon as it has called the service. A header
+/// alive at that point costs a new read buffer for each request.
+#[tokio::test]
+async fn node_http_requests_without_a_body_reuse_the_read_buffer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadBuf};
+
+    // Records where Hyper asks for each read to be placed.
+    struct Watched(DuplexStream, Arc<std::sync::Mutex<Vec<usize>>>);
+    impl AsyncRead for Watched {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let at = buf.initialize_unfilled().as_ptr() as usize;
+            self.1.lock().unwrap().push(at);
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+    impl AsyncWrite for Watched {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, bytes)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    let (mut peer, near) = tokio::io::duplex(64 << 10);
+    let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (tx, mut rx) = mpsc::channel::<Event>(1);
+    let (ended, _ended) = mpsc::unbounded_channel();
+    let guard = LinkGuard::new(ended).unwrap();
+    let link = guard.link().clone();
+    let target = RequestTarget {
+        id: TcpId(1),
+        flat_headers: true,
+        simple_requests: true,
+        connections: true,
+        binary_requests: false,
+    };
+    let address = SocketAddr::from(([127, 0, 0, 1], 1));
+    let serve = service_fn(move |req| {
+        let reply = request(target, address, req, &tx, TIMEOUT, None, &link);
+        async move { Ok::<_, Infallible>(reply.await) }
+    });
+    let conn = hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(Watched(near, reads.clone())), serve);
+    let driver = async {
+        while let Some(event) = rx.recv().await {
+            assert_eq!(event.simple.as_deref(), Some("/a?b"));
+            assert!(event.meta.starts_with(br#"["GET","/a?b",["host","x","x-a","1"],"#));
+            let _ = event.tx.send(Response::new(ReplyBody::empty()));
+        }
+    };
+    let client = async {
+        for _ in 0..4 {
+            peer.write_all(b"GET /a?b HTTP/1.1\r\nHost: x\r\nX-A: 1\r\n\r\n").await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert_ne!(peer.read_buf(&mut head).await.unwrap(), 0);
+            }
+            assert!(head.starts_with(b"HTTP/1.1 200 "));
+        }
+    };
+    tokio::select! {
+        _ = conn => panic!("the connection ended"),
+        () = driver => panic!("the queue closed"),
+        () = client => {}
+    }
+    let reads = reads.lock().unwrap();
+    assert!(reads.len() >= 8, "{reads:?}");
+    assert!(reads.iter().all(|at| *at == reads[0]), "{reads:?}");
 }
 
 #[test]
@@ -1928,4 +2463,49 @@ fn node_http_head_states_one_plain_length() {
     assert_eq!(block("X: 1\r\nContent-Length: 42\r\n"), Some(42));
     assert_eq!(block("Content-Length: 42\r\ncontent-length: 42\r\n"), None);
     assert_eq!(block(""), None);
+}
+
+#[test]
+fn node_http_binary_request_packet_encodes_headers_and_validates() {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/greet?name=Alice")
+        .header("host", "127.0.0.1:8080")
+        .header("x-custom", "hello \"world\"")
+        .body(())
+        .unwrap();
+    let (parts, _) = req.into_parts();
+    let peer = SocketAddr::from(([127, 0, 0, 1], 54321));
+    let (meta, large) = encode_binary_request(peer, &parts, "/api/greet?name=Alice", false, true, 42)
+        .ok()
+        .unwrap();
+    assert!(!large);
+    assert_eq!(meta[0], BINARY_REQUEST_TAG);
+    // POST = 2, has_input = bit 3 (8), ipv4 = 0 -> 10
+    assert_eq!(meta[1], 2 | 8);
+    assert_eq!(u16::from_le_bytes([meta[2], meta[3]]), 54321);
+    assert_eq!(u16::from_le_bytes([meta[4], meta[5]]), 2);
+    assert_eq!(u16::from_le_bytes([meta[6], meta[7]]), "/api/greet?name=Alice".len() as u16);
+    assert_eq!(u64::from_le_bytes(meta[8..16].try_into().unwrap()), 42);
+    assert_eq!(meta[16], 9); // "127.0.0.1"
+    assert_eq!(meta[17], 0); // common method code
+    assert_eq!(&meta[18..27], b"127.0.0.1");
+    assert_eq!(&meta[27..48], b"/api/greet?name=Alice");
+
+    // IPv6 + custom method + synthetic host fallback.
+    req = Request::builder()
+        .method("MKCOL")
+        .uri("/dir")
+        .body(())
+        .unwrap();
+    let (parts, _) = req.into_parts();
+    let peer6 = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 8080));
+    let (meta, _) = encode_binary_request(peer6, &parts, "/dir", true, false, 7).ok().unwrap();
+    assert_eq!(meta[1], 0 | 16); // custom method 0, ipv6 bit 4
+    assert_eq!(u16::from_le_bytes([meta[4], meta[5]]), 1); // synthetic host
+    assert_eq!(meta[16], 3); // "::1"
+    assert_eq!(meta[17], 5); // "MKCOL"
+    assert_eq!(&meta[18..23], b"MKCOL");
+    assert_eq!(&meta[23..26], b"::1");
+    assert_eq!(&meta[26..30], b"/dir");
 }

@@ -98,10 +98,8 @@ async fn serve(program: &NodeServerProgram, clock: &AtomicU64) -> Result<()> {
         hyper::server::conn::http1::Builder::new().serve_connection(
             TokioIo::new(near),
             service_fn(move |request| {
-                let (client, link) = (client.clone(), link.clone());
-                async move {
-                    Ok::<_, Infallible>(client.request(PEER, request, LIMIT, None, link).await)
-                }
+                let reply = client.request(PEER, request, LIMIT, None, &link);
+                async move { Ok::<_, Infallible>(reply.await) }
             }),
         );
     let (sender, requests) = hyper::client::conn::http1::handshake(TokioIo::new(far)).await?;

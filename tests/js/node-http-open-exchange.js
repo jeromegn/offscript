@@ -144,8 +144,6 @@ async function run() {
       ['state setter', stream.Writable.WritableState.prototype, 'writelen', accessor],
       ['object setter', Object.prototype, 'httpVersion', accessor],
       ['Function.prototype.call', Function.prototype, 'call', counting(Function.prototype.call)],
-      ['JSON.parse', JSON, 'parse', counting(JSON.parse)],
-      ['TextDecoder.decode', TextDecoder.prototype, 'decode', counting(TextDecoder.prototype.decode)],
       ['Object.create', Object, 'create', counting(Object.create)],
       ['emit', EventEmitter.prototype, 'emit', counting(EventEmitter.prototype.emit)],
     ]) {
@@ -172,6 +170,28 @@ async function run() {
       check(label + ' called', first.opened > 0, true);
       check(label + ' calls', first.opened, second.opened);
       check(label + ' objects', first.text, second.text);
+    }
+    // Binary HTTP/1.1 request packets bypass JSON.parse and TextDecoder.decode
+    // on both native and ordinary paths.
+    for (const [label, object, key] of [
+      ['JSON.parse', JSON, 'parse'],
+      ['TextDecoder.decode', TextDecoder.prototype, 'decode'],
+    ]) {
+      const original = object[key];
+      const fresh = await listen(false);
+      try {
+        await send(fresh);
+        await send(fresh);
+        for (const [mode, server] of [['native', fresh], ['ordinary', ordinary]]) {
+          let opened;
+          server.prependOnceListener('request', () => { opened = calls; });
+          await patched(object, key, counting(original), async () => {
+            calls = 0;
+            await send(server);
+          });
+          check(label + ' bypassed on ' + mode, opened, 0);
+        }
+      } finally { fresh.close(); }
     }
     // EventEmitter.init reads the capture flag from the current prototype.
     const emitterPrototype = EventEmitter.prototype, renewed = await listen(false);

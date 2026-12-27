@@ -446,6 +446,169 @@ const PLAN: &str = r#"
     ref.null any
 "#;
 
+// Unwrap a raw ArrayBufferBytes or a full-length zero-offset TypedArray view.
+const BYTES: &str = r#"
+    local.get $meta ref.test (ref $ArrayBufferBytes) if
+        local.get $meta ref.cast (ref $ArrayBufferBytes) return
+    end
+    block $no
+        local.get $meta call $fs_node_input
+        local.tee $raw ref.test (ref $ArrayBufferBytes) i32.eqz br_if $no
+        global.get $fs_node_view_offset br_if $no
+        local.get $raw ref.cast (ref $ArrayBufferBytes) local.tee $bytes
+        array.len global.get $fs_node_view_length i32.ne br_if $no
+        local.get $bytes return
+    end
+    ref.null $ArrayBufferBytes
+"#;
+
+// An ASCII String over bytes[offset .. offset + length]. When `copy` is 0
+// (packet <= 4 KiB), share the packet's byte array as a non-owning view
+// (FS_STRING_ASCII | offset, FS_STRING_OWNER = 0). Otherwise copy into an
+// exact-sized StringBytes so a small slice cannot retain a large header packet.
+const SLICE: &str = r#"
+    local.get $copy if
+        local.get $length array.new_default $StringBytes local.tee $out
+        i32.const 0 local.get $bytes local.get $offset local.get $length
+        array.copy $StringBytes $ArrayBufferBytes
+        local.get $out i32.const 536870912 local.get $length struct.new $String return
+    end
+    local.get $bytes local.get $offset i32.const 536870912 i32.or local.get $length struct.new $String
+"#;
+
+const U16: &str = r#"
+    local.get $bytes local.get $offset array.get_u $ArrayBufferBytes
+    local.get $bytes local.get $offset i32.const 1 i32.add array.get_u $ArrayBufferBytes
+    i32.const 8 i32.shl i32.or
+"#;
+
+const U64: &str = r#"
+    local.get $bytes local.get $offset array.get_u $ArrayBufferBytes i64.extend_i32_u
+    local.get $bytes local.get $offset i32.const 1 i32.add array.get_u $ArrayBufferBytes i64.extend_i32_u i64.const 8 i64.shl i64.or
+    local.get $bytes local.get $offset i32.const 2 i32.add array.get_u $ArrayBufferBytes i64.extend_i32_u i64.const 16 i64.shl i64.or
+    local.get $bytes local.get $offset i32.const 3 i32.add array.get_u $ArrayBufferBytes i64.extend_i32_u i64.const 24 i64.shl i64.or
+    local.get $bytes local.get $offset i32.const 4 i32.add array.get_u $ArrayBufferBytes i64.extend_i32_u i64.const 32 i64.shl i64.or
+    local.get $bytes local.get $offset i32.const 5 i32.add array.get_u $ArrayBufferBytes i64.extend_i32_u i64.const 40 i64.shl i64.or
+    local.get $bytes local.get $offset i32.const 6 i32.add array.get_u $ArrayBufferBytes i64.extend_i32_u i64.const 48 i64.shl i64.or
+    local.get $bytes local.get $offset i32.const 7 i32.add array.get_u $ArrayBufferBytes i64.extend_i32_u i64.const 56 i64.shl i64.or
+"#;
+
+// Decode `count` (key_len, key, val_len, val) pairs into a flat rawHeaders Array.
+const HEADERS: &str = r#"
+    block $bad
+        local.get $count i32.const 1 i32.shl local.tee $total
+        if (result (ref $AnyrefArray))
+            local.get $total array.new_default $AnyrefArray
+        else
+            global.get $fs_empty_array_elements
+        end
+        local.set $items
+        i32.const 0 local.set $i
+        block $done
+            loop $pair
+                local.get $i local.get $total i32.ge_u br_if $done
+                local.get $cursor i32.const 2 i32.add local.get $size i32.gt_u br_if $bad
+                local.get $bytes local.get $cursor array.get_u $ArrayBufferBytes
+                local.get $bytes local.get $cursor i32.const 1 i32.add array.get_u $ArrayBufferBytes
+                i32.const 8 i32.shl i32.or local.set $len
+                local.get $cursor i32.const 2 i32.add local.tee $cursor
+                local.get $len i32.add local.get $size i32.gt_u br_if $bad
+                local.get $items local.get $i
+                local.get $copy if (result (ref $String))
+                    local.get $bytes local.get $cursor local.get $len i32.const 1 call $fs_node_open_slice
+                else
+                    local.get $bytes local.get $cursor i32.const 536870912 i32.or local.get $len struct.new $String
+                end
+                array.set $AnyrefArray
+                local.get $cursor local.get $len i32.add local.set $cursor
+
+                local.get $cursor i32.const 2 i32.add local.get $size i32.gt_u br_if $bad
+                local.get $bytes local.get $cursor array.get_u $ArrayBufferBytes
+                local.get $bytes local.get $cursor i32.const 1 i32.add array.get_u $ArrayBufferBytes
+                i32.const 8 i32.shl i32.or local.set $len
+                local.get $cursor i32.const 2 i32.add local.tee $cursor
+                local.get $len i32.add local.get $size i32.gt_u br_if $bad
+                local.get $items local.get $i i32.const 1 i32.add
+                local.get $copy if (result (ref $String))
+                    local.get $bytes local.get $cursor local.get $len i32.const 1 call $fs_node_open_slice
+                else
+                    local.get $bytes local.get $cursor i32.const 536870912 i32.or local.get $len struct.new $String
+                end
+                array.set $AnyrefArray
+                local.get $cursor local.get $len i32.add local.set $cursor
+
+                local.get $i i32.const 2 i32.add local.set $i
+                br $pair
+            end
+        end
+        local.get $cursor local.get $size i32.ne br_if $bad
+        local.get $items local.get $total i32.const 1 ref.null $PropertyMap
+        global.get $global_array_prototype ref.null $F64Array i32.const 0
+        struct.new $Array return
+    end
+    ref.null $Array
+"#;
+
+// Decode a binary request packet (tag 0x01) into the 9-element packet array
+// expected by mod_http.js's ordinary path, or null for any other payload.
+const DECODE: &str = r#"
+    block $no
+        local.get $meta call $fs_node_open_bytes br_on_null $no local.set $bytes
+        local.get $bytes array.len local.tee $size i32.const 18 i32.lt_u br_if $no
+        local.get $bytes i32.const 0 array.get_u $ArrayBufferBytes i32.const 1 i32.ne br_if $no
+        local.get $bytes i32.const 1 array.get_u $ArrayBufferBytes local.set $flags
+        local.get $bytes i32.const 4 call $fs_node_open_u16 local.set $hcount
+        local.get $bytes i32.const 6 call $fs_node_open_u16 local.set $ulen
+        local.get $bytes i32.const 16 array.get_u $ArrayBufferBytes local.set $iplen
+        local.get $bytes i32.const 17 array.get_u $ArrayBufferBytes local.set $mlen
+        i32.const 18 local.get $mlen i32.add local.get $iplen i32.add local.tee $cursor
+        local.get $ulen i32.add local.get $size i32.gt_u br_if $no
+        local.get $size i32.const 4096 i32.gt_u local.set $copy
+        local.get $bytes local.get $cursor local.get $ulen i32.add local.get $size local.get $hcount local.get $copy
+        call $fs_node_open_headers br_on_null $no local.set $headers
+        i32.const 9 array.new_default $AnyrefArray local.set $items
+        ;; 0: method
+        local.get $items i32.const 0
+        local.get $flags i32.const 7 i32.and local.tee $code if (result (ref $String))
+            local.get $code call $fs_node_http_method
+        else
+            local.get $mlen i32.eqz br_if $no
+            local.get $bytes i32.const 18 local.get $mlen local.get $copy call $fs_node_open_slice
+        end
+        array.set $AnyrefArray
+        ;; 1: url
+        local.get $items i32.const 1
+        local.get $bytes local.get $cursor local.get $ulen local.get $copy call $fs_node_open_slice
+        array.set $AnyrefArray
+        ;; 2: rawHeaders
+        local.get $items i32.const 2 local.get $headers array.set $AnyrefArray
+        ;; 3: remoteAddress
+        local.get $items i32.const 3
+        local.get $bytes i32.const 18 local.get $mlen i32.add local.get $iplen local.get $copy call $fs_node_open_slice
+        array.set $AnyrefArray
+        ;; 4: remotePort
+        local.get $items i32.const 4
+        local.get $bytes i32.const 2 call $fs_node_open_u16 f64.convert_i32_u call $new_number
+        array.set $AnyrefArray
+        ;; 5: hasInput
+        local.get $items i32.const 5
+        local.get $flags i32.const 3 i32.shr_u i32.const 1 i32.and ref.i31
+        array.set $AnyrefArray
+        ;; 6: hasUpgrade = false
+        local.get $items i32.const 6 i32.const 0 ref.i31 array.set $AnyrefArray
+        ;; 7: tls = null
+        local.get $items i32.const 7 i32.const 2 ref.i31 array.set $AnyrefArray
+        ;; 8: connId
+        local.get $items i32.const 8
+        local.get $bytes i32.const 8 call $fs_node_open_u64 f64.convert_i64_u call $new_number
+        array.set $AnyrefArray
+        local.get $items i32.const 9 i32.const 1 ref.null $PropertyMap
+        global.get $global_array_prototype ref.null $F64Array i32.const 0
+        struct.new $Array return
+    end
+    i32.const 2 ref.i31
+"#;
+
 // The exchange object, false when a hook changed (make a new plan), or
 // undefined to use the ordinary path. Nothing has happened in either case.
 // `sockets` is the Map of live sockets by connection ID.
@@ -457,88 +620,89 @@ const OPEN: &str = r#"
     block $no
     block $other (result anyref)
         local.get $plan_ref br_on_cast_fail $other anyref (ref $FSNodeOpenPlan) local.set $plan
-        ;; A request packet is a JSON array. Later events are strings.
-        local.get $meta call $fs_node_input br_on_cast_fail $other anyref (ref $ArrayBufferBytes) local.set $bytes
-        global.get $fs_node_view_offset br_if $no
-        global.get $fs_node_view_length local.tee $size local.get $bytes array.len i32.ne br_if $no
-        local.get $size i32.eqz br_if $no
-        local.get $bytes i32.const 0 array.get_u $ArrayBufferBytes i32.const 91 i32.ne br_if $no
-        local.get $bytes i32.const 0 i32.const 0 local.get $size call $fs_codec_ascii_gc local.get $size i32.ne br_if $no
+        local.get $meta call $fs_node_open_bytes br_on_null $no local.set $bytes
+        local.get $bytes array.len local.tee $size i32.const 18 i32.lt_u br_if $no
+        ;; Binary request packets begin with 0x01; JSON/upgrade/TLS fall back to JS.
+        local.get $bytes i32.const 0 array.get_u $ArrayBufferBytes i32.const 1 i32.ne br_if $no
 
         local.get $plan call $fs_node_open_intact i32.eqz if i32.const 0 ref.i31 return end
 
-        ;; The host made this array for one delivery, so a string can keep it.
-        local.get $bytes local.get $size call $fs_string_from_ascii_bytes i32.const 0 call $fs_json_parse
-        br_on_cast_fail $other anyref (ref $Array) local.tee $packet struct.get $Array $length i32.const 9 i32.ne br_if $no
-        local.get $packet struct.get $Array $numbers ref.is_null i32.eqz br_if $no
-        local.get $packet struct.get $Array $array local.set $items
-        ;; Upgrades and TLS metadata.
-        local.get $items i32.const 6 array.get $AnyrefArray i32.const 0 call $fs_node_end_immediate i32.eqz br_if $no
-        local.get $items i32.const 7 array.get $AnyrefArray i32.const 2 call $fs_node_end_immediate i32.eqz br_if $no
-        local.get $items i32.const 2 array.get $AnyrefArray br_on_cast_fail $other anyref (ref $Array) local.set $headers
+        local.get $bytes i32.const 1 array.get_u $ArrayBufferBytes local.set $flags
+        local.get $bytes i32.const 4 call $fs_node_open_u16 local.set $hcount
+        local.get $bytes i32.const 6 call $fs_node_open_u16 local.set $ulen
+        local.get $bytes i32.const 16 array.get_u $ArrayBufferBytes local.set $iplen
+        local.get $bytes i32.const 17 array.get_u $ArrayBufferBytes local.set $mlen
+        i32.const 18 local.get $mlen i32.add local.get $iplen i32.add local.tee $cursor
+        local.get $ulen i32.add local.get $size i32.gt_u br_if $no
         ;; Only an origin-form target has the flat header layout.
-        local.get $items i32.const 1 array.get $AnyrefArray call $fs_node_end_ascii br_on_null $no local.tee $text
-        struct.get $String $length i32.eqz br_if $no
-        local.get $text struct.get $String $data ref.cast (ref $StringBytes) local.get $text call $fs_string_start
-        array.get_u $StringBytes i32.const 47 i32.ne br_if $no
+        local.get $ulen i32.eqz br_if $no
+        local.get $bytes local.get $cursor array.get_u $ArrayBufferBytes i32.const 47 i32.ne br_if $no
 
-        i32.const 12 array.new_default $AnyrefArray local.set $inputs
-        local.get $inputs i32.const 0 local.get $items i32.const 0 i32.const 5 array.copy $AnyrefArray $AnyrefArray
-        local.get $inputs i32.const 8 local.get $items i32.const 5 array.get $AnyrefArray array.set $AnyrefArray
-        local.get $inputs i32.const 6 local.get $headers struct.get $Array $length f64.convert_i32_s call $new_number
-        array.set $AnyrefArray
-        local.get $inputs i32.const 10 local.get $ticket array.set $AnyrefArray
-        local.get $inputs i32.const 11 local.get $items i32.const 8 array.get $AnyrefArray array.set $AnyrefArray
+        ;; Bound retention: only slice directly when the packet is <= 4 KiB.
+        local.get $size i32.const 4096 i32.gt_u local.set $copy
 
-        ;; An address with a colon is IPv6.
-        local.get $items i32.const 3 array.get $AnyrefArray call $fs_node_end_ascii br_on_null $no local.tee $text
-        struct.get $String $data ref.cast (ref $StringBytes) local.set $chars
-        local.get $text call $fs_string_start local.tee $index
-        local.get $text struct.get $String $length i32.add local.set $size
-        i32.const 0 local.set $flag
-        block $scanned
-            loop $scan
-                local.get $index local.get $size i32.ge_u br_if $scanned
-                local.get $chars local.get $index array.get_u $StringBytes i32.const 58 i32.eq local.tee $flag br_if $scanned
-                local.get $index i32.const 1 i32.add local.set $index
-                br $scan
-            end
-        end
-        local.get $inputs i32.const 5
-        local.get $plan struct.get $FSNodeOpenPlan $families local.get $flag array.get $AnyrefArray array.set $AnyrefArray
-
-        local.get $items i32.const 0 array.get $AnyrefArray call $fs_node_end_ascii br_on_null $no local.set $text
-        i32.const 1 local.set $flag
-        local.get $text struct.get $String $length i32.const 4 i32.eq if
-            local.get $text struct.get $String $data ref.cast (ref $StringBytes) local.set $chars
-            local.get $text call $fs_string_start local.set $index
-            ;; 'HEAD', little-endian.
-            local.get $chars local.get $index array.get_u $StringBytes
-            local.get $chars local.get $index i32.const 1 i32.add array.get_u $StringBytes i32.const 8 i32.shl i32.or
-            local.get $chars local.get $index i32.const 2 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
-            local.get $chars local.get $index i32.const 3 i32.add array.get_u $StringBytes i32.const 24 i32.shl i32.or
-            i32.const 1145128264 i32.ne local.set $flag
-        end
-        local.get $inputs i32.const 7 local.get $flag ref.i31 array.set $AnyrefArray
-
-        local.get $inputs i32.const 9 i32.const 2 ref.i31 array.set $AnyrefArray
-
-        ;; The live socket of this connection, read without Map.prototype.
-        ;; Object 1 is then that socket, and its event table, 6, is not needed.
+        ;; Look up the live socket BEFORE building socket-only metadata.
+        ;; Object 1 is that socket, and its event table (6) is skipped.
+        local.get $bytes i32.const 8 call $fs_node_open_u64 f64.convert_i64_u call $new_number local.set $conn_id
         local.get $sockets br_on_cast_fail $other anyref (ref $Object)
         struct.get $Object $value br_on_cast_fail $other anyref (ref $CollectionTable) local.tee $table
-        local.get $items i32.const 8 array.get $AnyrefArray br_on_cast_fail $other anyref (ref $Number)
-        call $fs_collection_lookup local.set $size
+        local.get $conn_id call $fs_collection_lookup local.set $slot
         i32.const 0 local.set $kept
         local.get $plan struct.get $FSNodeOpenPlan $nodes local.set $nodes
         local.get $nodes array.len array.new_default $AnyrefArray local.set $fresh
-        local.get $size i32.const 0 i32.ge_s if
+        local.get $slot i32.const 0 i32.ge_s if
             local.get $fresh i32.const 1
             local.get $table struct.get $CollectionTable $entries
-            local.get $size i32.const 1 i32.shl i32.const 1 i32.or array.get $AnyrefArray
+            local.get $slot i32.const 1 i32.shl i32.const 1 i32.or array.get $AnyrefArray
             br_on_cast_fail $other anyref (ref $Object) array.set $AnyrefArray
             i32.const 66 local.set $kept
         end
+
+        ;; Parse headers right after url into a fresh rawHeaders Array.
+        local.get $bytes local.get $cursor local.get $ulen i32.add local.get $size local.get $hcount local.get $copy
+        call $fs_node_open_headers br_on_null $no local.set $headers
+
+        i32.const 12 array.new_default $AnyrefArray local.set $inputs
+        ;; 0: method (shared immutable String for codes 1..7, slice for custom 0).
+        local.get $inputs i32.const 0
+        local.get $flags i32.const 7 i32.and local.tee $flag if (result (ref $String))
+            local.get $flag call $fs_node_http_method
+        else
+            local.get $mlen i32.eqz br_if $no
+            local.get $bytes i32.const 18 local.get $mlen local.get $copy call $fs_node_open_slice
+        end
+        array.set $AnyrefArray
+        ;; 1: url
+        local.get $inputs i32.const 1
+        local.get $bytes local.get $cursor local.get $ulen local.get $copy call $fs_node_open_slice
+        array.set $AnyrefArray
+        ;; 2: rawHeaders
+        local.get $inputs i32.const 2 local.get $headers array.set $AnyrefArray
+        ;; 3, 4, 5, 11: peer IP, port, family, connection ID — unused on keep-alive!
+        local.get $kept i32.eqz if
+            local.get $inputs i32.const 3
+            local.get $bytes i32.const 18 local.get $mlen i32.add local.get $iplen local.get $copy call $fs_node_open_slice
+            array.set $AnyrefArray
+            local.get $inputs i32.const 4
+            local.get $bytes i32.const 2 call $fs_node_open_u16 f64.convert_i32_u call $new_number
+            array.set $AnyrefArray
+            local.get $inputs i32.const 5
+            local.get $plan struct.get $FSNodeOpenPlan $families
+            local.get $flags i32.const 4 i32.shr_u i32.const 1 i32.and array.get $AnyrefArray
+            array.set $AnyrefArray
+            local.get $inputs i32.const 11 local.get $conn_id array.set $AnyrefArray
+        end
+        ;; 6: rawHeaders.length
+        local.get $inputs i32.const 6 local.get $hcount i32.const 1 i32.shl f64.convert_i32_u call $new_number
+        array.set $AnyrefArray
+        ;; 7: not HEAD (method code 3 is HEAD)
+        local.get $inputs i32.const 7 local.get $flag i32.const 3 i32.ne ref.i31 array.set $AnyrefArray
+        ;; 8: body follows (has_input bit)
+        local.get $inputs i32.const 8 local.get $flags i32.const 3 i32.shr_u i32.const 1 i32.and ref.i31 array.set $AnyrefArray
+        ;; 9: first bytes = null
+        local.get $inputs i32.const 9 i32.const 2 ref.i31 array.set $AnyrefArray
+        ;; 10: ticket
+        local.get $inputs i32.const 10 local.get $ticket array.set $AnyrefArray
 
         ;; Fresh objects. None of these allocations can run JavaScript.
         i32.const 0 local.set $index
@@ -550,10 +714,10 @@ const OPEN: &str = r#"
                 local.get $fresh local.get $index i32.const 0 call $fs_create_number_array array.set $AnyrefArray
             else
                 local.get $maybe ref.as_non_null local.tee $object struct.get $Object $values local.tee $values array.len local.tee $size if
-                    local.get $size array.new_default $PropertyValuesArray local.set $copy
-                    local.get $copy i32.const 0 local.get $values i32.const 0 local.get $size
+                    local.get $size array.new_default $PropertyValuesArray local.set $copy_vals
+                    local.get $copy_vals i32.const 0 local.get $values i32.const 0 local.get $size
                     array.copy $PropertyValuesArray $PropertyValuesArray
-                    local.get $copy local.set $values
+                    local.get $copy_vals local.set $values
                 end
                 ref.null any local.set $state
                 local.get $node struct.get $FSNodeOpenNode $cold local.tee $shared ref.is_null i32.eqz if
@@ -595,8 +759,8 @@ const OPEN: &str = r#"
         i32.const 0 local.set $index
         loop $links
             block $linked
-            local.get $kept local.get $patches local.get $index array.get $I32Array i32.shr_u i32.const 1 i32.and br_if $linked
-            local.get $fresh local.get $patches local.get $index array.get $I32Array array.get $AnyrefArray
+            local.get $kept local.get $patches local.get $index array.get $I32Array local.tee $slot i32.shr_u i32.const 1 i32.and br_if $linked
+            local.get $fresh local.get $slot array.get $AnyrefArray
             ref.cast (ref $Object) local.set $object
             local.get $patches local.get $index i32.const 2 i32.add array.get $I32Array local.tee $size i32.const 0 i32.lt_s
             if (result anyref)
@@ -769,6 +933,86 @@ pub(crate) fn install(module: &mut WatModule) {
     );
     raw(
         module,
+        "fs_node_open_bytes",
+        &[("$meta", T::Anyref)],
+        Some(T::ref_null("$ArrayBufferBytes")),
+        &[
+            ("$raw", T::Anyref),
+            ("$bytes", T::r#ref("$ArrayBufferBytes")),
+        ],
+        BYTES,
+    );
+    raw(
+        module,
+        "fs_node_open_slice",
+        &[
+            ("$bytes", T::r#ref("$ArrayBufferBytes")),
+            ("$offset", T::I32),
+            ("$length", T::I32),
+            ("$copy", T::I32),
+        ],
+        Some(T::r#ref("$String")),
+        &[("$out", T::r#ref("$StringBytes"))],
+        SLICE,
+    );
+    raw(
+        module,
+        "fs_node_open_u16",
+        &[("$bytes", T::r#ref("$ArrayBufferBytes")), ("$offset", T::I32)],
+        Some(T::I32),
+        &[],
+        U16,
+    );
+    raw(
+        module,
+        "fs_node_open_u64",
+        &[("$bytes", T::r#ref("$ArrayBufferBytes")), ("$offset", T::I32)],
+        Some(T::I64),
+        &[],
+        U64,
+    );
+    raw(
+        module,
+        "fs_node_open_headers",
+        &[
+            ("$bytes", T::r#ref("$ArrayBufferBytes")),
+            ("$cursor", T::I32),
+            ("$size", T::I32),
+            ("$count", T::I32),
+            ("$copy", T::I32),
+        ],
+        Some(T::ref_null("$Array")),
+        &[
+            ("$total", T::I32),
+            ("$i", T::I32),
+            ("$len", T::I32),
+            ("$items", any.clone()),
+        ],
+        HEADERS,
+    );
+    raw(
+        module,
+        "fs_node_http_decode",
+        &[("$meta", T::Anyref)],
+        Some(T::Anyref),
+        &[
+            ("$bytes", T::r#ref("$ArrayBufferBytes")),
+            ("$headers", array.clone()),
+            ("$items", any.clone()),
+            ("$size", T::I32),
+            ("$flags", T::I32),
+            ("$hcount", T::I32),
+            ("$ulen", T::I32),
+            ("$iplen", T::I32),
+            ("$mlen", T::I32),
+            ("$cursor", T::I32),
+            ("$copy", T::I32),
+            ("$code", T::I32),
+        ],
+        DECODE,
+    );
+    raw(
+        module,
         "fs_node_http_open",
         &[
             ("$plan_ref", T::Anyref),
@@ -780,11 +1024,8 @@ pub(crate) fn install(module: &mut WatModule) {
         &[
             ("$plan", T::r#ref("$FSNodeOpenPlan")),
             ("$bytes", T::r#ref("$ArrayBufferBytes")),
-            ("$chars", T::r#ref("$StringBytes")),
-            ("$packet", array.clone()),
             ("$headers", array),
-            ("$text", T::r#ref("$String")),
-            ("$items", any.clone()),
+            ("$conn_id", T::r#ref("$Number")),
             ("$inputs", any.clone()),
             ("$fresh", any),
             ("$nodes", nodes),
@@ -792,7 +1033,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$maybe", T::ref_null("$Object")),
             ("$object", object),
             ("$values", values.clone()),
-            ("$copy", values),
+            ("$copy_vals", values),
             ("$shared", cold),
             ("$cold", T::r#ref("$Interner")),
             ("$from", symbols.clone()),
@@ -805,6 +1046,14 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$size", T::I32),
             ("$index", T::I32),
             ("$flag", T::I32),
+            ("$flags", T::I32),
+            ("$hcount", T::I32),
+            ("$ulen", T::I32),
+            ("$iplen", T::I32),
+            ("$mlen", T::I32),
+            ("$cursor", T::I32),
+            ("$copy", T::I32),
+            ("$slot", T::I32),
             ("$table", T::r#ref("$CollectionTable")),
             ("$kept", T::I32),
         ],

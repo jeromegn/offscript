@@ -417,15 +417,15 @@ async function testWarmHttpInvalidation() {
     }
     await load();
 
-    // 4. Mutate JSON.parse in place (exercises FSNodeOpenPlan pinned global/JSON).
-    const origParse = JSON.parse;
-    let parseSeen = 0;
+    // 4. Mutate Object.create in place (exercises FSNodeOpenPlan pinned global/Object).
+    const origCreate = Object.create;
+    let createSeen = 0;
     try {
-      JSON.parse = function (...args) { parseSeen++; return origParse.apply(this, args); };
+      Object.create = function (...args) { createSeen++; return origCreate.apply(this, args); };
       await load();
-      check(parseSeen > 0, true, 'JSON.parse observed');
+      check(createSeen > 0, true, 'Object.create observed');
     } finally {
-      JSON.parse = origParse;
+      Object.create = origCreate;
     }
     await load();
 

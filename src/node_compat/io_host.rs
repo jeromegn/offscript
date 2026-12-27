@@ -183,12 +183,17 @@ const FS_OP_REALPATH: i32 = 9;
 const FS_OP_DNS_LOOKUP: i32 = 20;
 
 type OptBytes = Option<Rooted<ArrayRef>>;
-type TcpDeliver = TypedFunc<(Rooted<AnyRef>, i32, OptBytes, OptBytes), ()>;
+type OptAny = Option<Rooted<AnyRef>>;
+
+enum DeliverFn {
+    Any(TypedFunc<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>),
+    Bytes(TypedFunc<(Rooted<AnyRef>, i32, OptBytes, OptBytes), ()>),
+}
 
 struct TcpBridge {
     runtime: Instance,
-    deliver: TcpDeliver,
-    bytes: ArrayRefPre,
+    deliver: DeliverFn,
+    bytes: Arc<ArrayRefPre>,
 }
 
 struct TcpEntry {
@@ -200,7 +205,7 @@ struct TcpEntry {
 /// Per-Store state for virtual TCP/TLS, DNS, and FS (`NodeState::io`).
 #[derive(Default)]
 pub(crate) struct IoState {
-    bytes: Option<ArrayRefPre>,
+    bytes: Option<Arc<ArrayRefPre>>,
     bridge: Option<Arc<TcpBridge>>,
     sockets: BTreeMap<TcpId, TcpEntry>,
     #[cfg(any(feature = "http", offscript_compact))]
@@ -321,15 +326,9 @@ pub(crate) fn alloc_guest_bytes<T: Host>(
         .node_state_mut()
         .io
         .bytes
-        .take()
+        .clone()
         .ok_or_else(|| wasmtime::format_err!("Node.js I/O allocator not bound"))?;
     let result = ArrayRef::new_from_i8_slice(&mut *caller, &allocator, data);
-    caller
-        .data_mut()
-        .offscript_mut()
-        .node_state_mut()
-        .io
-        .bytes = Some(allocator);
     Ok(Some(result?.into()))
 }
 
@@ -343,15 +342,32 @@ fn tcp_bridge<T: Host>(caller: &mut Caller<'_, T>) -> wasmtime::Result<Arc<TcpBr
     let func = runtime
         .get_cached_func(&mut *caller, export_key!("offscript.node.tcp_deliver"))
         .ok_or_else(|| wasmtime::format_err!("missing offscript.node.tcp_deliver export"))?;
-    let ty = func
-        .ty(&*caller)
-        .param(3)
-        .and_then(|p| p.unwrap_ref().heap_type().as_concrete_array().cloned())
-        .ok_or_else(|| wasmtime::format_err!("invalid offscript.node.tcp_deliver signature"))?;
+    let (deliver, bytes) =
+        if let Ok(typed) = func.typed::<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>(&*caller) {
+            let bytes = caller
+                .data_mut()
+                .offscript_mut()
+                .node_state_mut()
+                .io
+                .bytes
+                .clone()
+                .ok_or_else(|| wasmtime::format_err!("Node.js I/O allocator not bound"))?;
+            (DeliverFn::Any(typed), bytes)
+        } else {
+            let ty = func
+                .ty(&*caller)
+                .param(3)
+                .and_then(|p| p.unwrap_ref().heap_type().as_concrete_array().cloned())
+                .ok_or_else(|| {
+                    wasmtime::format_err!("invalid offscript.node.tcp_deliver signature")
+                })?;
+            let bytes = Arc::new(ArrayRefPre::new(&mut *caller, ty));
+            (DeliverFn::Bytes(func.typed(&*caller)?), bytes)
+        };
     let bridge = Arc::new(TcpBridge {
         runtime,
-        deliver: func.typed(&*caller)?,
-        bytes: ArrayRefPre::new(&mut *caller, ty),
+        deliver,
+        bytes,
     });
     caller.data_mut().offscript_mut().node_state_mut().io.bridge = Some(bridge.clone());
     Ok(bridge)
@@ -406,7 +422,7 @@ fn io_bind<T: Host>(mut caller: Caller<'_, T>, bytes: Option<Rooted<AnyRef>>) ->
         .and_then(|value| value.as_array(&caller).ok().flatten())
         .ok_or_else(|| wasmtime::format_err!("Node.js I/O bind expects byte array"))?;
     let ty = array.ty(&caller)?;
-    let allocator = ArrayRefPre::new(&mut caller, ty);
+    let allocator = Arc::new(ArrayRefPre::new(&mut caller, ty));
     caller.data_mut().offscript_mut().node_state_mut().io.bytes = Some(allocator);
     Ok(())
 }
@@ -595,6 +611,17 @@ fn fs_call<T: Host>(
             &mut caller,
             op,
             (meta, meta_off, meta_len),
+            data,
+            data_off,
+            data_len,
+        );
+    }
+    #[cfg(any(feature = "http", offscript_compact))]
+    if matches!(op, 34 | 36 | 37 | 38) && meta.is_none() && meta_len == 0 && meta_off > 0 {
+        return http_server::control_rid(
+            &mut caller,
+            op,
+            meta_off as u32,
             data,
             data_off,
             data_len,
@@ -813,7 +840,19 @@ fn deliver_event<T: Host>(
             node.io.sockets.remove(&id);
         }
     }
-    if let Err(err) = bridge.deliver.call(&mut s, (callback, event, meta_arr, bytes_arr)) {
+    let result = match &bridge.deliver {
+        DeliverFn::Any(deliver) => deliver.call(
+            &mut s,
+            (
+                callback,
+                event,
+                meta_arr.map(Into::into),
+                bytes_arr.map(Into::into),
+            ),
+        ),
+        DeliverFn::Bytes(deliver) => deliver.call(&mut s, (callback, event, meta_arr, bytes_arr)),
+    };
+    if let Err(err) = result {
         let removed = s
             .data_mut()
             .offscript_mut()

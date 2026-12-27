@@ -3257,6 +3257,7 @@ pub fn generate_module() -> WatModule {
                 // The global object's records were replaced: the global read
                 // cache and the program's records take the new ones.
                 if fs_is_global_property_map(map) { fs_global_read_epoch += 1; }
+                if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             }
             let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
             if !ref_test!(cold_interner_state, null) {
@@ -20374,6 +20375,12 @@ pub fn generate_module() -> WatModule {
             let data_storage: anyref = fs_node_input(data);
             return fs_node_wrap_host_result(fs_node_host_fs_call(op, meta_storage, meta_offset, meta_length, data_storage, fs_node_view_offset, fs_node_view_length));
         }
+        // Integer-ticket HTTP listener control (ops 34, 36, 37, 38) without
+        // JSON-encoding the request ID or allocating a metadata Uint8Array.
+        fn fs_node_http_ctl(op: i32, rid: i32, data: anyref) -> anyref {
+            let data_storage: anyref = fs_node_input(data);
+            return fs_node_wrap_host_result(fs_node_host_fs_call(op, null, rid, 0, data_storage, fs_node_view_offset, fs_node_view_length));
+        }
         // Check lengths before ToString copies a large static literal.
         fn fs_node_http_string(value: anyref, limit: i32) -> i32 {
             if ref_test!(value, String) { return (value as String).length <= limit; }
@@ -20419,32 +20426,68 @@ pub fn generate_module() -> WatModule {
             fs_node_host_fs_call(46, meta, ticket, length, data, offset, size);
             return 1;
         }
-        // Share the two immutable method strings across requests in this store.
+        // Share immutable HTTP method strings across requests in this store.
         static mut fs_node_http_get: anyref = null;
         static mut fs_node_http_head: anyref = null;
+        static mut fs_node_http_methods: Nullable<AnyrefArray> = null;
+        fn fs_node_http_method(code: i32) -> String {
+            let table: Nullable<AnyrefArray> = fs_node_http_methods;
+            if ref_test!(table, null) {
+                let arr: AnyrefArray = [
+                    create_string_from_array(""),
+                    create_string_from_array("GET"),
+                    create_string_from_array("POST"),
+                    create_string_from_array("HEAD"),
+                    create_string_from_array("PUT"),
+                    create_string_from_array("DELETE"),
+                    create_string_from_array("OPTIONS"),
+                    create_string_from_array("PATCH")
+                ];
+                fs_node_http_methods = arr;
+                return arr[code] as String;
+            }
+            return (table as AnyrefArray)[code] as String;
+        }
         // Host-to-guest virtual TCP/TLS event delivery (exported as
-        // "offscript.node.tcp_deliver" when node_compat is enabled).
-        fn fs_node_tcp_deliver(callback: anyref, event: i32, meta: Nullable<ArrayBufferBytes>, bytes: Nullable<ArrayBufferBytes>) {
+        // "offscript.node.tcp_deliver" when node_compat is enabled). Abstract
+        // anyref parameters avoid Wasmtime's per-call concrete array type check.
+        fn fs_node_tcp_deliver(callback: anyref, event: i32, meta: anyref, bytes: anyref) {
             let saved: anyref = fs_node_async_frame;
             fs_node_async_frame = null;
             let m: anyref = null;
             let b: anyref = null;
-            if !ref_test!(meta, null) && len!(meta as ArrayBufferBytes) > 0 && (meta as ArrayBufferBytes)[0] == 47 {
-                // Opted-in listeners receive an ASCII origin target instead
-                // of a JSON document. The fresh array becomes string storage.
-                let path: ArrayBufferBytes = meta as ArrayBufferBytes;
-                m = fs_string_from_ascii_bytes(path, len!(path));
-                if ref_test!(bytes, null) {
-                    if ref_test!(fs_node_http_get, null) { fs_node_http_get = create_string_from_array("GET"); }
-                    b = fs_node_http_get;
-                } else {
-                    if ref_test!(fs_node_http_head, null) { fs_node_http_head = create_string_from_array("HEAD"); }
-                    b = fs_node_http_head;
+            if ref_test!(meta, ArrayBufferBytes) {
+                let arr: ArrayBufferBytes = meta as ArrayBufferBytes;
+                if len!(arr) > 0 {
+                    let tag: i32 = arr[0];
+                    if tag == 47 {
+                        // Opted-in listeners receive an ASCII origin target instead
+                        // of a JSON document. The fresh array becomes string storage.
+                        m = fs_string_from_ascii_bytes(arr, len!(arr));
+                        if ref_test!(bytes, null) {
+                            if ref_test!(fs_node_http_get, null) { fs_node_http_get = create_string_from_array("GET"); }
+                            b = fs_node_http_get;
+                        } else {
+                            if ref_test!(fs_node_http_head, null) { fs_node_http_head = create_string_from_array("HEAD"); }
+                            b = fs_node_http_head;
+                        }
+                        call_function(callback, null, create_arguments_3(new_number(event as f64), m, b), null);
+                        fs_node_async_frame = saved;
+                        return;
+                    }
+                    if tag == 1 {
+                        // Binary HTTP request packet: hand the raw byte array straight
+                        // to mod_http.js without allocating ArrayBuffer/Uint8Array wrappers.
+                        m = arr;
+                        b = fs_node_wrap_host_result(bytes);
+                        call_function(callback, null, create_arguments_3(new_number(event as f64), m, b), null);
+                        fs_node_async_frame = saved;
+                        return;
+                    }
                 }
-            } else {
-                m = fs_node_wrap_host_result(meta);
-                b = fs_node_wrap_host_result(bytes);
             }
+            m = fs_node_wrap_host_result(meta);
+            b = fs_node_wrap_host_result(bytes);
             call_function(callback, null, create_arguments_3(new_number(event as f64), m, b), null);
             fs_node_async_frame = saved;
         }
@@ -21292,6 +21335,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_node_http_open_plan(config: anyref) -> anyref { return null; }
         fn fs_node_http_open(plan_ref: anyref, ticket: anyref, meta: anyref, sockets: anyref) -> anyref { return null; }
+        fn fs_node_http_decode(meta: anyref) -> anyref { return null; }
 
         // Two arguments require absence. A third requires the exact own data
         // value, including an explicitly supplied undefined. Never invoke a getter.
@@ -48997,7 +49041,10 @@ pub fn generate_module() -> WatModule {
                 // Preserve its physical key and the dictionary index on replacement.
                 key = existing.key;
                 if (existing.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
-                if existing == value { return key; }
+                if existing == value {
+                    if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
+                    return key;
+                }
             }
             let stored: Property = value;
             if value.key == 0 {
@@ -49011,6 +49058,7 @@ pub fn generate_module() -> WatModule {
             if slot < size {
                 entries[slot] = stored;
                 if fs_is_global_property_map(map) { fs_global_read_replace(key, stored); }
+                if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
                 return key;
             }
 

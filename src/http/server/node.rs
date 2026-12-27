@@ -17,16 +17,39 @@ impl Worker {
         &self.hub.shards[self.index]
     }
 
-    async fn handle(
+    /// Queues the request before returning. `Client::request` has the reason.
+    fn handle(
         self: Rc<Self>,
         peer: SocketAddr,
         req: Request<Incoming>,
-        tls: Option<Arc<PeerTls>>,
-        link: Arc<Link>,
-    ) -> Result<Response<NodeBody>, Infallible> {
+        tls: Option<&Arc<PeerTls>>,
+        link: &Arc<Link>,
+    ) -> impl Future<Output = Result<Response<NodeBody>, Infallible>> + use<> {
+        let admitted = match self.admit(&req) {
+            // The future comes first: when both are dropped, the reply's
+            // receiver goes before the permit.
+            Ok(permit) => {
+                Ok((self.client.request(peer, req, self.hub.timeout, tls, link), permit))
+            }
+            // Its head may be large. Keep it as `request` keeps a refused one.
+            Err(response) => Err((response, Box::new(req))),
+        };
+        async move {
+            Ok(match admitted {
+                Ok((reply, permit)) => self.finish(reply, permit).await,
+                Err((response, refused)) => {
+                    drop(refused);
+                    response
+                }
+            })
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn admit(self: &Rc<Self>, req: &Request<Incoming>) -> Result<Permit, Response<NodeBody>> {
         let hub = &self.hub;
         if hub.metrics && req.uri().path() == "/__offscript/metrics" {
-            return Ok(Response::builder()
+            return Err(Response::builder()
                 .header("content-type", "application/json")
                 .body(NodeBody {
                     body: ReplyBody::full(serde_json::to_vec(&hub.snapshot()).unwrap().into()),
@@ -35,20 +58,22 @@ impl Worker {
                 .unwrap());
         }
         if hub.stopping.load(Ordering::Relaxed) || !hub.try_admit(1) {
-            return Ok(plain(503, b"Busy".as_slice()));
+            return Err(plain(503, b"Busy".as_slice()));
         }
-        // Dropping the request future on disconnect or timeout also drops its
-        // reply receiver. The driver wakes and aborts exactly that ticket.
         let permit = Permit(self.clone());
         self.shard().active.fetch_add(1, Ordering::Relaxed);
         self.shard().stats.requests.fetch_add(1, Ordering::Relaxed);
-        let response = match tokio::time::timeout(
-            hub.timeout,
-            self.client
-                .request(peer, req, hub.timeout, tls.as_deref(), link),
-        )
-        .await
-        {
+        Ok(permit)
+    }
+
+    async fn finish(
+        &self,
+        reply: impl Future<Output = Response<ReplyBody>>,
+        permit: Permit,
+    ) -> Response<NodeBody> {
+        // Dropping the request future on disconnect or timeout also drops its
+        // reply receiver. The driver wakes and aborts exactly that ticket.
+        let response = match tokio::time::timeout(self.hub.timeout, reply).await {
             Ok(response) => response,
             // The driver cancels the old ticket asynchronously. Do not let
             // another request adopt its socket while cancellation is pending.
@@ -62,10 +87,10 @@ impl Worker {
             self.shard().stats.errors.fetch_add(1, Ordering::Relaxed);
         }
         self.shard().stats.completed.fetch_add(1, Ordering::Relaxed);
-        Ok(response.map(|body| NodeBody {
+        response.map(|body| NodeBody {
             body,
             _permit: Some(permit),
-        }))
+        })
     }
 }
 
@@ -136,7 +161,7 @@ async fn connection(
     let conn = builder
         .serve_connection(
             TokioIo::new(stream),
-            service_fn(move |req| worker.clone().handle(peer, req, tls.clone(), link.clone())),
+            service_fn(move |req| worker.clone().handle(peer, req, tls.as_ref(), &link)),
         )
         .with_upgrades();
     tokio::pin!(conn);
