@@ -2976,6 +2976,15 @@ Writable.prototype._write = function (chunk, encoding, cb) {
 
 Writable.prototype._writev = null;
 
+const W_HTTP_FAST_MASK = W_WRITING | W_CORKED | W_ENDING | kDestroyed | kErrored |
+  kObjectMode | W_BUFFERED | W_NEED_DRAIN | kConstructed;
+
+function canFastHttpWrite(state) {
+  if ((state[kState] & W_HTTP_FAST_MASK) !== kConstructed || state.length !== 0) return false;
+  state[kState] &= ~W_SYNC;
+  return true;
+}
+
 // For a listener's one-packet response, the host accepts the entire write
 // synchronously. Only a pristine byte stream using the default UTF-8 codec
 // can skip the write queue. W_SYNC is cleared after the very first write.
@@ -5961,7 +5970,7 @@ core.streams = {
   ReadableState, connectHttpWritable, initHttpReadable, initHttpWritable, initHttpSocket: initHttpEvents, setPrototypeOf, registerHttpFinal,
   httpIncoming, httpOutgoing,
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
-  writableEnd: Writable.prototype.end, canEndInOnePacket,
+  writableEnd: Writable.prototype.end, canEndInOnePacket, canFastHttpWrite,
   writableDestroy: Writable.prototype.destroy, readableDestroy: Readable.prototype.destroy,
   destroyHttpWritable, destroyHttpReadable,
   WritableState, finishHttpPacket, kWritableState: kState, W_HTTP_INITIAL, W_HTTP_SENT,

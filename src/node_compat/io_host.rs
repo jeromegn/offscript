@@ -606,6 +606,16 @@ fn fs_call<T: Host>(
         );
     }
     #[cfg(any(feature = "http", offscript_compact))]
+    if op == 50 && meta.is_none() && meta_len == 0 && meta_off > 0 {
+        return http_server::reply_stream_head(
+            &mut caller,
+            meta_off as u32,
+            data,
+            data_off,
+            data_len,
+        );
+    }
+    #[cfg(any(feature = "http", offscript_compact))]
     if matches!(op, 31 | 35 | 46 | 48) {
         return http_server::reply(
             &mut caller,
@@ -617,7 +627,7 @@ fn fs_call<T: Host>(
         );
     }
     #[cfg(any(feature = "http", offscript_compact))]
-    if matches!(op, 34 | 36 | 37 | 38) && meta.is_none() && meta_len == 0 && meta_off > 0 {
+    if matches!(op, 34 | 36 | 37 | 38 | 39) && meta.is_none() && meta_len == 0 && meta_off > 0 {
         return http_server::control_rid(
             &mut caller,
             op,
@@ -629,7 +639,7 @@ fn fs_call<T: Host>(
     }
     let meta_bytes = read_guest_bytes(&mut caller, meta, meta_off, meta_len, MAX_META_BYTES)?;
     #[cfg(any(feature = "http", offscript_compact))]
-    if matches!(op, 30..=38 | 40..=45 | 49) {
+    if matches!(op, 30..=39 | 40..=45 | 49) {
         return http_server::control(&mut caller, op, &meta_bytes, data, data_off, data_len);
     }
     let realm = current_realm(&mut caller);
