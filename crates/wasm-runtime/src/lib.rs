@@ -666,6 +666,17 @@ pub struct WasmTranslator {
     /// Read helpers for resolved module references, even when an unrelated scope
     /// shadows the binding name.
     pub module_reads: HashMap<oxc_syntax::reference::ReferenceId, &'static str>,
+    /// References to top-level `const`s with a numeric constant initializer:
+    /// the declaration's order among them, and its value. Only for functions
+    /// with `module_symbols`, whose masks they fold into. A folded mask still
+    /// checks that they are initialized (docs/symbol-flags.md).
+    pub module_numbers: HashMap<oxc_syntax::reference::ReferenceId, (u32, f64)>,
+    /// References to top-level `const`s initialized by `Symbol(...)` or
+    /// `Symbol.for(...)`. This only selects sites: the helpers they call test
+    /// the key and the receiver (docs/symbol-flags.md).
+    pub module_symbols: HashSet<oxc_syntax::reference::ReferenceId>,
+    /// The `SYMBOL_*` helpers those sites call, for src/symbol_flags.rs.
+    pub module_symbol_helpers: u8,
     /// Read helpers and disposable value globals of private eager module bindings.
     pub module_vars: std::collections::BTreeMap<i32, (String, String)>,
     /// Those of `global_lexical_names` declared `const`: once initialized,
@@ -864,6 +875,20 @@ pub const SITE_MARKER: i32 = 0x7A00_0000;
 /// The offset of a marker that only ends the preceding calls' site.
 pub const SITE_RESET: i32 = 0x00FF_FFFF;
 
+/// Bits of `WasmTranslator::module_symbol_helpers`, and the helpers'
+/// contracts. `(target, key) -> anyref`: the value of `target[key]`.
+pub const SYMBOL_READ: u8 = 1;
+/// `(target, key) -> anyref`: the own `$Property` if it is writable and holds
+/// a Number, else the value of `target[key]`. Never JavaScript-visible: only
+/// an update helper takes it.
+pub const SYMBOL_CELL: u8 = 2;
+/// `(value, mask) -> i32`: `value & mask`.
+pub const SYMBOL_TEST: u8 = 4;
+/// `(target, key, cell, mask) -> anyref`: store and return the new value.
+pub const SYMBOL_AND: u8 = 8;
+pub const SYMBOL_OR: u8 = 16;
+pub const SYMBOL_XOR: u8 = 32;
+
 /// Whether call sites are marked (`OFFSCRIPT_CALL_SITES=0` turns it off,
 /// for comparing generated code).
 pub fn site_markers() -> bool {
@@ -930,6 +955,9 @@ impl WasmTranslator {
             module_counters: Default::default(),
             module_constants: Default::default(),
             module_reads: Default::default(),
+            module_numbers: Default::default(),
+            module_symbols: Default::default(),
+            module_symbol_helpers: 0,
             module_vars: Default::default(),
             global_const_names: Default::default(),
             function_hints: HashMap::new(),

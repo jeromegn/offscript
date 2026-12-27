@@ -127,6 +127,7 @@ mod linear_buffers;
 pub mod load_timings;
 mod lookups;
 mod module_sites;
+mod symbol_flags;
 mod lower;
 mod native_runtime;
 pub mod modules;

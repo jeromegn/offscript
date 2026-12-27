@@ -19,6 +19,13 @@ This is enabled by default. Set `OFFSCRIPT_UNIT_ADDRESSES=0` for a comparison.
 A loop that appends rows after a string check can use a private buffer until
 the final read. See [how the compiler recognizes these loops](string-builders.md).
 
+## Properties named by a module's symbols
+
+Reads and flag updates such as `state[kState] |= kEnded` skip the generic
+computed access when a top-level `const` of the module holds the symbol. This
+is enabled by default. Set `OFFSCRIPT_SYMBOL_FLAGS=0` for a comparison. See
+[symbol flags](symbol-flags.md).
+
 ## Experimental guards
 
 Optional compiler switches trade extra native code for fewer calls to

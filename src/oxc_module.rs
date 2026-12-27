@@ -617,6 +617,91 @@ pub(crate) struct ModuleNames {
     stable_reads: Box<[u32]>,
     import_reads: Box<[u32]>,
     aliases: Box<[(u32, &'static str)]>,
+    /// `symbol_reads`; empty unless `symbol_flags::enabled`.
+    symbols: Box<[u32]>,
+    /// `numeric_reads`; empty without `symbols`.
+    numbers: Box<[(u32, (u32, f64))]>,
+}
+
+/// References kept per module by `symbol_reads` and `numeric_reads` each
+/// (8 and 32 KiB). The rest are ordinary reads.
+const SYMBOL_READS: usize = 2048;
+
+fn reference_symbol(id: &IdentifierReference<'_>, scoping: &oxc_semantic::Scoping) -> Option<oxc_syntax::symbol::SymbolId> {
+    id.reference_id.get().and_then(|id| scoping.get_reference(id).symbol_id())
+}
+
+/// The names and initializers of a module's top-level `const`s.
+fn constant_initializers<'a, 'b>(program: &'b Program<'a>) -> impl Iterator<Item = (oxc_syntax::symbol::SymbolId, &'b Expression<'a>)> {
+    program.body.iter().filter_map(|statement| match statement {
+        Statement::VariableDeclaration(declaration) => Some(declaration),
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::VariableDeclaration(declaration) => Some(declaration),
+            _ => None,
+        },
+        _ => None,
+    }).filter(|declaration| declaration.kind == VariableDeclarationKind::Const)
+        .flat_map(|declaration| &declaration.declarations)
+        .filter_map(|declarator| match (&declarator.id, &declarator.init) {
+            (BindingPattern::BindingIdentifier(binding), Some(init)) => Some((binding.symbol_id.get()?, init)),
+            _ => None,
+        })
+}
+
+/// What `select` returns for the references of a program, by position.
+fn selected_reads<T>(program: &Program<'_>, select: impl Fn(&IdentifierReference<'_>) -> Option<T>) -> Vec<(u32, T)> {
+    struct Reads<F, T> { select: F, found: Vec<(u32, T)> }
+    impl<'a, T, F: Fn(&IdentifierReference<'_>) -> Option<T>> Visit<'a> for Reads<F, T> {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if let Some(value) = (self.select)(id) { self.found.push((id.span.start, value)); }
+        }
+    }
+    let mut reads = Reads { select, found: Vec::new() };
+    reads.visit_program(program);
+    let mut found = reads.found;
+    found.sort_unstable_by_key(|&(at, _)| at);
+    found.truncate(SYMBOL_READS);
+    found
+}
+
+/// The references to top-level `const`s initialized by a call of the global
+/// `Symbol` or `Symbol.for`, resolved by symbol, so a shadowing binding's have
+/// no entry. A program can replace either function, so this proves nothing
+/// about the value. A module without such a `const` costs only a look at its
+/// top-level statements.
+fn symbol_reads(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> Vec<u32> {
+    let global = |e: &Expression<'_>| matches!(e, Expression::Identifier(id)
+        if id.name == "Symbol" && reference_symbol(id, scoping).is_none());
+    let symbols: std::collections::HashSet<_> = constant_initializers(program).filter(|(_, init)| {
+        let Expression::CallExpression(call) = init else { return false };
+        match &call.callee {
+            Expression::StaticMemberExpression(member) => member.property.name == "for" && global(&member.object),
+            callee => global(callee),
+        }
+    }).map(|(symbol, _)| symbol).collect();
+    if symbols.is_empty() { return Vec::new(); }
+    selected_reads(program, |id| reference_symbol(id, scoping).filter(|symbol| symbols.contains(symbol)).map(|_| ()))
+        .into_iter().map(|(at, ())| at).collect()
+}
+
+/// The references to top-level `const`s whose initializer is a numeric
+/// constant, which may use earlier ones: position, the declaration's order
+/// among them, and value. They are resolved as in `symbol_reads`, whose masks
+/// they are for. The caller has ruled out direct eval.
+fn numeric_reads(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> Vec<(u32, (u32, f64))> {
+    let mut values = std::collections::HashMap::<oxc_syntax::symbol::SymbolId, (u32, f64)>::new();
+    for (binding, init) in constant_initializers(program) {
+        // One that uses a later constant throws, and is not in `values`.
+        let value = jawsm::oxc::numeric_constant(init, &mut 64, &|id| {
+            reference_symbol(id, scoping).and_then(|symbol| values.get(&symbol)).map(|&(_, value)| value)
+        });
+        if let Some(value) = value.filter(|value| value.is_finite()) {
+            let order = values.len() as u32;
+            values.insert(binding, (order, value));
+        }
+    }
+    if values.is_empty() { return Vec::new(); }
+    selected_reads(program, |id| reference_symbol(id, scoping).and_then(|symbol| values.get(&symbol)).copied())
 }
 
 impl ModuleNames {
@@ -641,6 +726,10 @@ impl ModuleNames {
         struct Reads<'s> {
             target: &'s mut std::collections::HashMap<oxc_syntax::reference::ReferenceId, &'static str>,
             sites: [&'s [u32]; 2],
+            target_numbers: &'s mut std::collections::HashMap<oxc_syntax::reference::ReferenceId, (u32, f64)>,
+            numbers: &'s [(u32, (u32, f64))],
+            target_symbols: &'s mut std::collections::HashSet<oxc_syntax::reference::ReferenceId>,
+            symbols: &'s [u32],
             start: u32,
             prefix: u32,
         }
@@ -654,18 +743,34 @@ impl ModuleNames {
                         break;
                     }
                 }
+                if let Ok(index) = self.numbers.binary_search_by_key(&at, |&(at, _)| at) {
+                    self.target_numbers.insert(reference, self.numbers[index].1);
+                }
+                if self.symbols.binary_search(&at).is_ok() { self.target_symbols.insert(reference); }
             }
         }
         let sites = [&*self.stable_reads, &*self.import_reads].map(|sites| {
             &sites[sites.partition_point(|&at| at < span.start)..sites.partition_point(|&at| at < span.end)]
         });
-        if sites.iter().all(|sites| sites.is_empty()) { return; }
+        let symbols = &self.symbols[self.symbols.partition_point(|&at| at < span.start)
+            ..self.symbols.partition_point(|&at| at < span.end)];
+        // Numbers matter only as the mask of a symbol's property.
+        let numbers: &[(u32, (u32, f64))] = if symbols.is_empty() { &[] } else {
+            &self.numbers[self.numbers.partition_point(|&(at, _)| at < span.start)
+                ..self.numbers.partition_point(|&(at, _)| at < span.end)]
+        };
+        if symbols.is_empty() && sites.iter().all(|sites| sites.is_empty()) { return; }
         for (sites, reader) in sites.into_iter().zip([STABLE_READ, IMPORT_READ]) {
             if !sites.is_empty() {
                 crate::module_sites::install_module_read(&mut translator.module, reader);
             }
         }
-        let mut reads = Reads { target: &mut translator.module_reads, sites, start: span.start, prefix };
+        let mut reads = Reads {
+            target: &mut translator.module_reads, sites,
+            target_numbers: &mut translator.module_numbers, numbers,
+            target_symbols: &mut translator.module_symbols, symbols,
+            start: span.start, prefix,
+        };
         reads.visit_formal_parameters(native.params);
         if let Some(body) = native.body { reads.visit_function_body(body); }
         if let Some(expression) = native.expression { reads.visit_expression(expression); }
@@ -740,11 +845,15 @@ pub(crate) fn module_names(source: &str, identity: (u64, u32)) -> std::sync::Arc
         }
         let mut aliases = linked_alias_sites(&parsed.program, scoping);
         aliases.truncate(512);
+        let symbols = if crate::symbol_flags::enabled() { symbol_reads(&parsed.program, scoping) } else { Vec::new() };
+        let numbers = if symbols.is_empty() { Vec::new() } else { numeric_reads(&parsed.program, scoping) };
         ModuleNames {
             constants, imports,
             stable_reads: positions.stable.into_boxed_slice(),
             import_reads: positions.imports.into_boxed_slice(),
             aliases: aliases.into_boxed_slice(),
+            numbers: numbers.into_boxed_slice(),
+            symbols: symbols.into_boxed_slice(),
         }
     }));
     let mut guard = MODULE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
@@ -1366,6 +1475,54 @@ mod tests {
         let dynamic = format!("{source} eval('value = 3');");
         let names = super::module_names(&dynamic, jawsm::script_identity(&dynamic));
         assert!(names.stable_reads.is_empty() && names.import_reads.is_empty() && names.aliases.is_empty());
+    }
+
+    #[test]
+    fn numeric_reads_follow_symbols_and_declaration_order() {
+        let source = r#"
+            const A = 1 << 3, B = A | 0x10;
+            export const NEG = -0, WRAP = 2 ** 3, BIG = 4294967297 | 0, HIGH = 1 << 31, U = -1 >>> 0;
+            const early = later + 1, later = 5, obj = {}, inf = 1 / 0;
+            let mutable = 1;
+            { const A = 99; use(A); }
+            function f(B) { return B | A; }
+            function g() { return ~B & later & NEG & BIG & HIGH & U & inf & early & mutable & WRAP; }"#;
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs()).parse();
+        let checked = crate::early_errors::semantics(Default::default()).build(&parsed.program);
+        let reads = super::numeric_reads(&parsed.program, checked.semantic.scoping());
+        let body = source.find("function f").unwrap() as u32;
+        let found: Vec<_> = reads.iter().filter(|&&(at, _)| at > body)
+            .map(|&(at, (order, value))| {
+                let name: String = source[at as usize..].chars().take_while(|c| c.is_alphanumeric()).collect();
+                (name, order, value.to_bits())
+            }).collect();
+        let expected = [("A", 0, 8.0), ("B", 1, 24.0), ("later", 6, 5.0), ("NEG", 2, -0.0),
+            ("BIG", 3, 1.0), ("HIGH", 4, -2147483648.0), ("U", 5, 4294967295.0)];
+        assert_eq!(found, expected.map(|(name, order, value): (&str, u32, f64)| (name.to_owned(), order, value.to_bits())));
+        // Before them, B's initializer reads the outer A and `early` reads
+        // `later`; the block's A is another binding.
+        assert_eq!(reads.iter().filter(|&&(at, _)| at < body).count(), 2);
+    }
+
+    #[test]
+    fn symbol_reads_follow_bindings_of_global_symbol_calls() {
+        let source = r#"
+            const kA = Symbol('a'), kB = Symbol.for('b'), kC = make('c'), kD = Symbol;
+            export const kE = Symbol();
+            let kF = Symbol('f');
+            function f(o, kB) { return o[kA] | o[kB] | o[kC] | o[kD] | o[kE] | o[kF]; }
+            { const kA = 1; use(kA); }"#;
+        let positions = |source: &str| {
+            let arena = oxc_allocator::Allocator::default();
+            let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs()).parse();
+            let checked = crate::early_errors::semantics(Default::default()).build(&parsed.program);
+            super::symbol_reads(&parsed.program, checked.semantic.scoping())
+        };
+        let at = |s: &str| source.find(s).unwrap() as u32 + 2;
+        assert_eq!(positions(source), [at("o[kA]"), at("o[kE]")]);
+        // The module's own `Symbol` is not the global.
+        assert!(positions(&format!("{source} function Symbol() {{}}")).is_empty());
     }
 
     fn run(directory: &std::path::Path, files: &[(&str, &str)]) -> crate::conformance::Outcome {

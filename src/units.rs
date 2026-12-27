@@ -6251,6 +6251,7 @@ pub(crate) fn optimization_tag() -> &'static str {
         let mut tag = if flags == 0 { String::new() } else { format!("-f{flags:x}") };
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
         if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }
+        if !crate::symbol_flags::enabled() { tag.push_str("-nsf"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
         tag
     })

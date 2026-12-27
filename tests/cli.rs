@@ -651,6 +651,45 @@ fn shape_layout_guards_match_the_runtime_reads() {
     }
 }
 
+#[test]
+fn symbol_flags_match_generic_properties() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("flags.mjs"), include_str!("js/symbol-flags.js")).unwrap();
+    fs::write(dir.0.join("main.mjs"), "import { early } from './user.mjs';\n\
+        export function test(state) { return state[kState] & (kOne | kTwo | kFour); }\n\
+        export const kState = Symbol('state'), kOne = 1 << 0, kTwo = 1 << 1, kFour = 1 << 2;\n\
+        const late = [];\n\
+        for (let i = 0; i < 20; i++) late.push(test({ [kState]: 13 }));\n\
+        console.log(early, [...new Set(late)].join());\n").unwrap();
+    fs::write(dir.0.join("user.mjs"), "import { test } from './main.mjs';\n\
+        const seen = new Set();\n\
+        for (let i = 0; i < 20; i++) {\n\
+          try { seen.add(test({})); } catch (error) { seen.add(error.name + ' ' + /k[A-Z]\\w+/.exec(error.message)[0]); }\n\
+        }\n\
+        export const early = [...seen].join();\n").unwrap();
+    for flag in [None, Some("0")] {
+        for (file, expected) in [
+            ("flags.mjs", include_str!("js/symbol-flags.stdout")),
+            ("main.mjs", "ReferenceError kState 5\n"),
+        ] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
+            command.current_dir(&dir.0)
+                // Every run shares it, so the flag must be part of the cache keys.
+                .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+                .env("OFFSCRIPT_TIERED_MODULES", "1")
+                .env("OFFSCRIPT_TIER_ASYNC", "0")
+                .env("OFFSCRIPT_TIER_THRESHOLD", "2")
+                .env("OFFSCRIPT_TIER_STATS", "1")
+                .env_remove("OFFSCRIPT_SYMBOL_FLAGS");
+            if let Some(flag) = flag { command.env("OFFSCRIPT_SYMBOL_FLAGS", flag); }
+            let output = command.args(["run", "--tiered", file]).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert_eq!(success(output), expected, "{file} {flag:?}");
+            assert_eq!(stderr.contains("offscript-symbol-flags:"), flag.is_none(), "{file} {flag:?}: {stderr}");
+        }
+    }
+}
+
 #[cfg(feature = "adaptive-codegen")]
 #[test]
 fn observed_native_calls_keep_the_scalar_fallback() {

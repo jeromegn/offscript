@@ -313,7 +313,16 @@ pub(crate) fn translate(
             translator.oxc_class_self = previous_class_self;
             translator.module_code = previous_module;
             // Reference IDs restart at zero for the next wrapper in the batch.
-            if module_names.is_some() { translator.module_reads.clear(); }
+            if module_names.is_some() {
+                translator.module_reads.clear();
+                translator.module_numbers.clear();
+                translator.module_symbols.clear();
+                let symbol_helpers = std::mem::take(&mut translator.module_symbol_helpers);
+                crate::symbol_flags::install(&mut translator.module, symbol_helpers);
+                if symbol_helpers != 0 && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+                    eprintln!("offscript-symbol-flags: {}", serde_json::json!({"function": name, "helpers": symbol_helpers}));
+                }
+            }
             if matches!(
                 function.candidate.kind,
                 jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor

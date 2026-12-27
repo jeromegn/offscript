@@ -848,6 +848,85 @@ fn prelude_arithmetic(expr: &Expression<'_>, lookup: fn(&str) -> Option<crate::P
     }
 }
 
+/// ECMAScript ToInt32.
+fn to_int32(value: f64) -> i32 {
+    // The remainder is exact and below 2^32 in magnitude; NaN casts to 0.
+    (value.trunc() % 4_294_967_296.0) as i64 as i32
+}
+
+/// The value of an expression of number literals and the identifiers `value`
+/// knows. Only operators that are exact on IEEE doubles: evaluating it can
+/// have no effect but an identifier's TDZ check. `nodes` bounds the walk.
+pub fn numeric_constant(
+    e: &Expression<'_>,
+    nodes: &mut u32,
+    value: &dyn Fn(&IdentifierReference<'_>) -> Option<f64>,
+) -> Option<f64> {
+    *nodes = nodes.checked_sub(1)?;
+    Some(match e.get_inner_expression() {
+        Expression::NumericLiteral(n) => n.value,
+        Expression::Identifier(id) => value(id)?,
+        Expression::UnaryExpression(e) => {
+            if !matches!(e.operator, U::UnaryNegation | U::UnaryPlus | U::BitwiseNot) {
+                return None;
+            }
+            let n = numeric_constant(&e.argument, nodes, value)?;
+            match e.operator {
+                U::UnaryNegation => -n,
+                U::UnaryPlus => n,
+                _ => f64::from(!to_int32(n)),
+            }
+        }
+        Expression::BinaryExpression(e) => {
+            if !matches!(e.operator, B::Addition | B::Subtraction
+                | B::BitwiseAnd | B::BitwiseOR | B::BitwiseXOR | B::ShiftLeft | B::ShiftRight | B::ShiftRightZeroFill) {
+                return None;
+            }
+            // The right side first: a long chain leans left, and one that is
+            // not constant usually shows it here.
+            let right = numeric_constant(&e.right, nodes, value)?;
+            let left = numeric_constant(&e.left, nodes, value)?;
+            let (a, b) = (to_int32(left), to_int32(right));
+            let count = b as u32 & 31;
+            match e.operator {
+                B::Addition => left + right,
+                B::Subtraction => left - right,
+                B::BitwiseAnd => f64::from(a & b),
+                B::BitwiseOR => f64::from(a | b),
+                B::BitwiseXOR => f64::from(a ^ b),
+                B::ShiftLeft => f64::from(a << count),
+                B::ShiftRight => f64::from(a >> count),
+                B::ShiftRightZeroFill => f64::from(a as u32 >> count),
+                _ => unreachable!(),
+            }
+        }
+        _ => return None,
+    })
+}
+
+type ModuleNumbers = std::collections::HashMap<oxc_syntax::reference::ReferenceId, (u32, f64)>;
+
+/// The identifiers of a `numeric_constant` whose TDZ check can fail when it is
+/// reached, in evaluation order. A module's top level runs its declarations in
+/// order and numeric initializers cannot throw, so an identifier declared
+/// before one already read is initialized.
+fn checked_reads<'a, 'b>(e: &'b Expression<'a>, numbers: &ModuleNumbers, reads: &mut Vec<(u32, &'b Expression<'a>)>) {
+    match e.get_inner_expression() {
+        inner @ Expression::Identifier(id) => {
+            let order = id.reference_id.get().and_then(|id| numbers.get(&id)).map(|&(order, _)| order);
+            if let Some(order) = order {
+                if reads.last().map_or(true, |&(last, _)| last < order) { reads.push((order, inner)); }
+            }
+        }
+        Expression::UnaryExpression(e) => checked_reads(&e.argument, numbers, reads),
+        Expression::BinaryExpression(e) => {
+            checked_reads(&e.left, numbers, reads);
+            checked_reads(&e.right, numbers, reads);
+        }
+        _ => {}
+    }
+}
+
 fn binary(op: B) -> Option<&'static str> {
     Some(match op {
         B::Addition => "$add",
@@ -2442,6 +2521,122 @@ impl WasmTranslator {
         }
         code
     }
+    /// The value of a numeric constant expression, and the TDZ checks of the
+    /// module constants it uses. The checks run no JavaScript and leave
+    /// nothing on the stack.
+    fn oxc_checked_number(&mut self, e: &Expression<'_>) -> Option<(InstructionsList, f64)> {
+        if self.with_depth != 0 { return None; }
+        let mut reads = Vec::new();
+        let value = {
+            let numbers = &self.module_numbers;
+            let value = numeric_constant(e, &mut 64, &|id| {
+                id.reference_id.get().and_then(|id| numbers.get(&id)).map(|&(_, value)| value)
+            })?;
+            checked_reads(e, numbers, &mut reads);
+            value
+        };
+        if !value.is_finite() { return None; }
+        let mut code = Vec::with_capacity(4 * reads.len());
+        for (_, read) in &reads {
+            let read = self.oxc_expression(read);
+            // A read by name, which the binding passes and module_sites know.
+            if !matches!(read.as_slice(), [W::LocalGet(_), key, W::Call(_)] if key.data_identity().is_some()) {
+                return None;
+            }
+            code.extend(read);
+            code.push(W::Drop);
+        }
+        Some((code, value))
+    }
+
+    /// Whether `object[key]` is a read or update by a module's own symbol
+    /// (`module_symbols`, docs/symbol-flags.md).
+    fn oxc_symbol_key(&self, object: &Expression<'_>, key: &Expression<'_>) -> bool {
+        !self.module_symbols.is_empty() && self.with_depth == 0
+            && !matches!(object, Expression::Super(_)) && !actual_identifier(object)
+            && matches!(key.get_inner_expression(), Expression::Identifier(id)
+                if id.reference_id.get().is_some_and(|id| self.module_symbols.contains(&id)))
+    }
+
+    /// The `object[symbol]` and mask of `object[symbol] & mask`.
+    fn oxc_symbol_mask<'a, 'b>(&self, e: &'b Expression<'a>) -> Option<(&'b Expression<'a>, &'b Expression<'a>)> {
+        // A coroutine snapshots locals only, not the operand stack.
+        if self.module_symbols.is_empty() || self.oxc_suspends() { return None; }
+        let Expression::BinaryExpression(e) = e.get_inner_expression() else { return None };
+        if e.operator != B::BitwiseAnd { return None; }
+        let Expression::ComputedMemberExpression(member) = e.left.get_inner_expression() else { return None };
+        (!member.optional && self.oxc_symbol_key(&member.object, &member.expression)).then_some((&e.left, &e.right))
+    }
+
+    /// `object[symbol] & mask` with a constant mask, as an i32.
+    fn oxc_symbol_test(&mut self, e: &Expression<'_>) -> Option<InstructionsList> {
+        let (read, mask) = self.oxc_symbol_mask(e)?;
+        let (checks, mask) = self.oxc_checked_number(mask)?;
+        let mut code = self.oxc_expression(read);
+        code.extend(checks);
+        code.extend([W::i32_const(to_int32(mask)), W::call("$fs_symbol_test")]);
+        self.module_symbol_helpers |= crate::SYMBOL_TEST;
+        Some(code)
+    }
+
+    /// `(object[symbol] & mask) === constant` and the other equalities. Both
+    /// sides are Numbers, or the `&` throws, so strictness does not matter.
+    fn oxc_symbol_comparison(&mut self, e: &BinaryExpression<'_>) -> Option<InstructionsList> {
+        let equal = match e.operator {
+            B::StrictEquality | B::Equality => true,
+            B::StrictInequality | B::Inequality => false,
+            _ => return None,
+        };
+        // Before translating the constant, which most comparisons do not need.
+        self.oxc_symbol_mask(&e.left)?;
+        let (checks, value) = self.oxc_checked_number(&e.right)?;
+        let expected = value as i32;
+        if f64::from(expected) != value { return None; }
+        let mut code = self.oxc_symbol_test(&e.left)?;
+        code.extend(checks);
+        if expected == 0 && equal {
+            code.push(W::I32Eqz);
+        } else {
+            code.extend([W::i32_const(expected), if equal { W::I32Eq } else { W::I32Ne }]);
+        }
+        code.push(W::ref_i31());
+        Some(code)
+    }
+
+    /// `object[symbol] |= mask`, and `&=` and `^=`, with a constant mask. The
+    /// receiver and key are evaluated once, for the read, the store and
+    /// whatever either does in the runtime.
+    fn oxc_symbol_update(&mut self, e: &AssignmentExpression<'_>) -> Option<InstructionsList> {
+        if self.module_symbols.is_empty() || self.oxc_suspends() { return None; }
+        let (helper, call) = match e.operator {
+            A::BitwiseAnd => (crate::SYMBOL_AND, "$fs_symbol_and"),
+            A::BitwiseOR => (crate::SYMBOL_OR, "$fs_symbol_or"),
+            A::BitwiseXOR => (crate::SYMBOL_XOR, "$fs_symbol_xor"),
+            _ => return None,
+        };
+        let AssignmentTarget::ComputedMemberExpression(member) = &e.left else { return None };
+        if member.optional || !self.oxc_symbol_key(&member.object, &member.expression) { return None; }
+        let (checks, mask) = self.oxc_checked_number(&e.right)?;
+        let receiver = self.current_function().add_local("$receiver", WasmType::Anyref);
+        let key = self.current_function().add_local("$key", WasmType::Anyref);
+        let mut code = self.oxc_expression(&member.object);
+        code.push(W::local_set(&receiver));
+        code.extend(self.oxc_expression(&member.expression));
+        code.extend([
+            W::local_set(&key),
+            // Only if the global `Symbol` was replaced: convert the key once.
+            W::local_get(&key), W::ref_test(WasmType::r#ref("$Symbol")), W::I32Eqz,
+            W::r#if(vec![W::local_get(&receiver), W::local_get(&key),
+                W::call("$fs_reference_key"), W::local_set(&key)], None),
+            W::local_get(&receiver), W::local_get(&key),
+            W::local_get(&receiver), W::local_get(&key), W::call("$fs_symbol_cell"),
+        ]);
+        code.extend(checks);
+        code.extend([W::i32_const(to_int32(mask)), W::call(call)]);
+        self.module_symbol_helpers |= crate::SYMBOL_CELL | helper;
+        Some(code)
+    }
+
     fn oxc_named_expression(&mut self, e: &Expression<'_>, name: Option<&str>) -> InstructionsList {
         if let Expression::ClassExpression(c) = e.get_inner_expression() {
             return self.oxc_class(c, name);
@@ -6366,6 +6561,11 @@ impl WasmTranslator {
             },
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             original @ Expression::BinaryExpression(e) => {
+                if let Some(mut code) = self.oxc_symbol_test(original) {
+                    code.extend([W::F64ConvertI32S, W::call("$new_number")]);
+                    return code;
+                }
+                if let Some(code) = self.oxc_symbol_comparison(e) { return code; }
                 if e.operator == B::In && self.optimize_scalar_arguments {
                     if let Expression::StringLiteral(text) = e.left.get_inner_expression() {
                         if let Some(key) = text.value.as_str().filter(|s| !s.is_empty()) {
@@ -6581,7 +6781,12 @@ impl WasmTranslator {
             Expression::ComputedMemberExpression(e) => {
                 if let Some(name) = constant_key(&e.expression) { return self.oxc_named_read(&e.object, name); }
                 let mut c = self.oxc_pair(&e.object, &e.expression);
-                c.push(W::call(if self.oxc_is_enumerated_key(&e.expression) { "$fs_read_enumerated" } else { "$get_property_or_array_value" }));
+                c.push(W::call(if self.oxc_is_enumerated_key(&e.expression) {
+                    "$fs_read_enumerated"
+                } else if self.oxc_symbol_key(&e.object, &e.expression) {
+                    self.module_symbol_helpers |= crate::SYMBOL_READ;
+                    "$fs_symbol_read"
+                } else { "$get_property_or_array_value" }));
                 c
             }
             Expression::UpdateExpression(e) => self.oxc_update(e, true),
@@ -6605,6 +6810,7 @@ impl WasmTranslator {
                     code.extend([W::local_get(&result), W::ref_null_any(), W::local_set(&result)]);
                     return code;
                 }
+                if let Some(code) = self.oxc_symbol_update(e) { return code; }
 
                 let value = self
                     .current_function()
