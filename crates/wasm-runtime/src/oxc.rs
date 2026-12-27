@@ -2737,6 +2737,9 @@ impl WasmTranslator {
         }
         for id in names {
             let key = self.oxc_binding_key(id.name.as_str());
+            if key >= crate::RENAMED_TAG {
+                continue;
+            }
             let value = self
                 .current_function()
                 .add_local("$iteration_copy", WasmType::Anyref);
@@ -2797,45 +2800,26 @@ impl WasmTranslator {
         declared: Vec<(&BindingIdentifier<'_>, VariableDeclarationKind)>,
         block: bool,
     ) -> (InstructionsList, bool) {
-        let names: Vec<_> = declared
-            .iter()
-            .map(|(id, _)| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())))
-            .collect();
-        let localized = self.localize_lexicals
+        let can_rename = self.localize_lexicals
             && self
                 .lexical_functions
                 .last()
-                .is_some_and(|f| f.allow_renames)
-            && names.iter().zip(&declared).all(|(name, (id, _))| {
-                name.sym() != offscript_interner::Sym::ARGUMENTS
-                    && !self.oxc_captured.contains(&id.span.start)
-                    && {
-                        // The runtime decodes this diagnostic name from the
-                        // tagged binding key. Only fixed addresses fit there.
-                        let original = self.add_symbol(name.sym());
-                        original <= crate::RENAMED_ORIGINAL_MASK
-                            && self.module.unit_data_base.is_none_or(|base| (original as usize) < base)
-                    }
-                    && self
-                        .lexical_functions
-                        .last()
-                        .unwrap()
-                        .renames
-                        .get(&name.sym())
-                        .copied()
-                        .unwrap_or(0)
-                        < crate::RENAMED_LIMIT
-            });
-        let keys = if localized {
-            self.push_lexical_renames(&names)
-        } else {
-            self.push_lexical_shadows(names.iter().cloned());
-            names
-                .iter()
-                .map(|name| self.add_symbol(name.sym()))
-                .collect()
-        };
-        let scope = block && !localized && !names.is_empty();
+                .is_some_and(|f| f.allow_renames);
+        let mut remaining = crate::RENAMED_MAX_IDS.saturating_sub(self.next_renamed_id);
+        let mut plan = Vec::with_capacity(declared.len());
+        for (id, _) in &declared {
+            let name = crate::Identifier::new(self.interner.get_or_intern(id.name.as_str()));
+            let localize = can_rename
+                && remaining > 0
+                && name.sym() != offscript_interner::Sym::ARGUMENTS
+                && !self.oxc_captured.contains(&id.span.start);
+            if localize {
+                remaining -= 1;
+            }
+            plan.push((name, localize));
+        }
+        let keys = self.push_lexical_frame(&plan);
+        let scope = block && plan.iter().any(|(_, localize)| !*localize);
         let mut code = Vec::new();
         if scope {
             code.extend([
@@ -2844,7 +2828,7 @@ impl WasmTranslator {
                 W::local_set("$scope"),
             ]);
         }
-        for ((_, kind), key) in declared.iter().zip(keys) {
+        for (((_, kind), (_, localize)), key) in declared.iter().zip(&plan).zip(keys) {
             code.extend([
                 W::local_get("$scope"),
                 self.module.data_address(key),
@@ -2856,7 +2840,7 @@ impl WasmTranslator {
                     }
                     .to_i32(),
                 ),
-                W::call(if localized {
+                W::call(if *localize {
                     "$fs_predeclare_local_lexical"
                 } else {
                     "$fs_predeclare_lexical"

@@ -492,9 +492,11 @@ fn drop_if_no_use(mut instructions: InstructionsList, will_use_return: bool) -> 
     instructions
 }
 
-/// Renamed lexical keys (see `push_lexical_renames`) are
-/// RENAMED_TAG | ordinal << RENAMED_ORIGINAL_BITS | original data offset:
-/// above every data offset and below the runtime interner's negative keys.
+/// Renamed lexical keys (see `push_lexical_frame`) are
+/// `RENAMED_TAG | seq` where `seq` is a per-translator monotonic counter in
+/// `1..RENAMED_MAX_IDS`: above every data offset and below the runtime
+/// interner's negative keys. The original name's data offset is recorded in
+/// `WasmTranslator::localized_lexicals`.
 /// Label prefix of the block around a class self-reference read
 /// (`oxc::Metadata::class_self`); src/class_self.rs rewrites or unwraps it.
 pub const CLASS_SELF_PREFIX: &str = "$fs_class_self_";
@@ -503,7 +505,7 @@ pub const CLASS_SELF_LOCAL: &str = "$fs_class_self";
 pub const RENAMED_TAG: i32 = 1 << 30;
 pub const RENAMED_ORIGINAL_BITS: u32 = 21;
 pub const RENAMED_ORIGINAL_MASK: i32 = (1 << RENAMED_ORIGINAL_BITS) - 1;
-const RENAMED_LIMIT: u32 = 1 << (30 - RENAMED_ORIGINAL_BITS);
+pub(crate) const RENAMED_MAX_IDS: u32 = 1 << 29;
 
 /// Lexical renaming state of one function boundary.
 struct LexicalFunction {
@@ -511,8 +513,6 @@ struct LexicalFunction {
     depth: usize,
     /// Whether bindings inside it may be renamed.
     allow_renames: bool,
-    /// Renames so far per name, the ordinal of the next renamed key.
-    renames: HashMap<Sym, u32>,
 }
 
 /// Function bodies with at least this many instructions keep each top-level
@@ -702,6 +702,8 @@ pub struct WasmTranslator {
     /// Renamed binding key -> original key, for the binding optimizer and
     /// error messages.
     pub localized_lexicals: std::collections::BTreeMap<i32, i32>,
+    /// Next synthetic sequence number for renamed lexical keys (`1..RENAMED_MAX_IDS`).
+    next_renamed_id: u32,
     /// Lexical scopes of the code being translated, innermost last: each
     /// maps its bound names to renamed keys, or to None when its bindings
     /// keep their environment and merely shadow outer renames.
@@ -967,6 +969,7 @@ impl WasmTranslator {
             localize_lexicals: false,
             native_async_locals: false,
             localized_lexicals: Default::default(),
+            next_renamed_id: 1,
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
             oxc_eager_metadata: None,
@@ -1175,7 +1178,6 @@ impl WasmTranslator {
         self.lexical_functions.push(LexicalFunction {
             depth: self.lexical_frames.len(),
             allow_renames,
-            renames: HashMap::new(),
         });
     }
 
@@ -2269,28 +2271,29 @@ impl WasmTranslator {
             .push(names.into_iter().map(|name| (name.sym(), None)).collect());
     }
 
-    /// Push a frame renaming each of `names` to a key no source string has,
-    /// recorded for the binding optimizer; returns the keys in order.
+    /// Push one lexical scope frame where each entry is either renamed to a
+    /// fresh synthetic key (`localize == true`) or shadowed to its original
+    /// data key (`localize == false`), returning the binding keys in order.
     ///
-    /// A key is RENAMED_TAG plus the binding's ordinal among same-named
-    /// renames in its function, shifted above the original name's data
-    /// offset (see create_reference_error). No data is added, so other
-    /// strings keep the offsets they would have without renaming. Keys are
-    /// unique within a function; across functions they may repeat, which is
-    /// harmless since a renamed binding is only named inside its function,
-    /// after its block entry has created it.
-    pub(crate) fn push_lexical_renames(&mut self, names: &[impl IdentifierName]) -> Vec<i32> {
-        let mut frame = Vec::new();
-        let mut keys = Vec::new();
-        for name in names {
+    /// Synthetic keys are `RENAMED_TAG | seq`, independent of the original
+    /// name's data offset (which may live in a relocatable unit's data range).
+    /// No data is added, and `localized_lexicals` maps each synthetic key back
+    /// to its original name offset for `lexical_locals::promote`.
+    pub(crate) fn push_lexical_frame(&mut self, names: &[(Identifier, bool)]) -> Vec<i32> {
+        let mut frame = Vec::with_capacity(names.len());
+        let mut keys = Vec::with_capacity(names.len());
+        for &(name, localize) in names {
             let original = self.add_symbol(name.sym());
-            let function = self.lexical_functions.last_mut().unwrap();
-            let ordinal = function.renames.entry(name.sym()).or_default();
-            let key = RENAMED_TAG | ((*ordinal as i32) << RENAMED_ORIGINAL_BITS) | original;
-            *ordinal += 1;
-            self.localized_lexicals.insert(key, original);
-            frame.push((name.sym(), Some(key)));
-            keys.push(key);
+            if localize {
+                let key = RENAMED_TAG | (self.next_renamed_id as i32);
+                self.next_renamed_id += 1;
+                self.localized_lexicals.insert(key, original);
+                frame.push((name.sym(), Some(key)));
+                keys.push(key);
+            } else {
+                frame.push((name.sym(), None));
+                keys.push(original);
+            }
         }
         self.lexical_frames.push(frame);
         keys

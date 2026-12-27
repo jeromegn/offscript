@@ -330,6 +330,8 @@ pub(crate) struct Analysis {
     pub shared_references: BTreeSet<usize>,
     /// Scope value and initialized-binding facts at every `$new_function` site.
     func_facts: Vec<(Value, Facts)>,
+    /// Scope values at `$new_function` sites without a static `RefFunc` target.
+    unknown_function_values: Vec<Value>,
     /// Nodes passed directly as `$parentScope` to a static field initializer.
     direct_child_nodes: BTreeSet<usize>,
 }
@@ -402,6 +404,7 @@ struct Walker<'m> {
     /// directly into an immediately following `$new_scope` (per-iteration loop copy).
     pending_parent: Option<Value>,
     func_facts: Vec<(Value, Facts)>,
+    unknown_function_values: Vec<Value>,
     direct_child_nodes: BTreeSet<usize>,
 }
 
@@ -920,6 +923,8 @@ impl Walker<'_> {
                 if let Some(child) = &summary.function {
                     let entry = self.children.entry(child.clone()).or_insert_with(bottom);
                     join(entry, &value);
+                } else {
+                    self.unknown_function_values.push(value.clone());
                 }
                 self.func_facts.push((value.clone(), self.facts.clone()));
                 Kind::Function
@@ -1096,6 +1101,7 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
         consumed: BTreeSet::new(),
         pending_parent: None,
         func_facts: Vec::new(),
+        unknown_function_values: Vec::new(),
         direct_child_nodes: BTreeSet::new(),
     };
     let body = function.body.clone();
@@ -1117,6 +1123,7 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
         walker.consumed.clear();
         walker.pending_parent = None;
         walker.func_facts.clear();
+        walker.unknown_function_values.clear();
         walker.direct_child_nodes.clear();
         walker.facts = Some(BTreeSet::new());
         walker.walk(&body, bottom());
@@ -1163,6 +1170,7 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
                 static_references: BTreeSet::new(),
                 shared_references: shared,
                 func_facts: walker.func_facts,
+                unknown_function_values: walker.unknown_function_values,
                 direct_child_nodes: walker.direct_child_nodes,
             };
             analysis.layout()?;
@@ -1320,44 +1328,81 @@ impl Analysis {
         node.slots = node.layout.iter().enumerate().map(|(slot, binding)| (binding.id, slot)).collect();
     }
 
-    /// Drop a whole unobserved scope, keeping its bindings in checked
-    /// locals. This also works for an entry scope whose remaining slots
-    /// are all lexical, after parameter and var promotion.
-    fn localize_nodes(&mut self, lexical_root: bool) {
+    /// Move individual uncaptured bindings out of each non-opaque scope node
+    /// into checked Wasm locals. When all bindings of a node become locals,
+    /// `elide` drops the scope allocation altogether.
+    ///
+    /// `child_captures` maps each child function name in `self.children` to
+    /// `Some(free_ids)` when the child and its descendants are fully analyzed
+    /// (not opaque), or `None` when the child is opaque or unknown.
+    fn localize_nodes(
+        &mut self,
+        lexical_root: bool,
+        child_captures: &BTreeMap<String, Option<BTreeSet<i32>>>,
+    ) {
         const MAX_NODE_LOCALS: usize = 64;
         if self.ops.iter().any(|op| op.value.is_none()) {
             return;
         }
-        // Mark every node reachable from any closure or runtime `Keep` / `BodyVar` op.
-        let mut observed = BTreeSet::new();
-        let mut mark_ancestors = |value: &Value| -> bool {
-            let Some(nodes) = value else { return false };
-            let mut stack: Vec<usize> = nodes.iter().copied().collect();
+        // Precompute ancestor closure for every node; bail out if any parent is unknown.
+        let mut reachable: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.nodes.len()];
+        for n in 1..self.nodes.len() {
+            let mut stack = vec![n];
             while let Some(node) = stack.pop() {
-                if node == OUTER || !observed.insert(node) {
+                if node == OUTER || !reachable[n].insert(node) {
                     continue;
                 }
                 match &self.nodes[node].parent {
                     Some(parents) => stack.extend(parents.iter().copied()),
-                    None => return false,
+                    None => return,
+                }
+            }
+        }
+        let mut opaque_nodes = BTreeSet::new();
+        let mut captured_in: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); self.nodes.len()];
+        let mark_opaque = |value: &Value, opaque_nodes: &mut BTreeSet<usize>| -> bool {
+            let Some(nodes) = value else { return false };
+            for &node in nodes {
+                if node != OUTER {
+                    opaque_nodes.extend(reachable[node].iter().copied());
                 }
             }
             true
         };
-        for value in self.children.values() {
-            if !mark_ancestors(value) {
+        for op in &self.ops {
+            if matches!(op.kind, Kind::Keep | Kind::BodyVar) && !mark_opaque(&op.value, &mut opaque_nodes) {
                 return;
             }
         }
-        for op in &self.ops {
-            if matches!(op.kind, Kind::Function | Kind::Keep | Kind::BodyVar) && !mark_ancestors(&op.value) {
+        for value in &self.unknown_function_values {
+            if !mark_opaque(value, &mut opaque_nodes) {
                 return;
+            }
+        }
+        for (child, value) in &self.children {
+            let Some(nodes) = value else { return };
+            match child_captures.get(child).and_then(|free| free.as_ref()) {
+                Some(free) => {
+                    for &node in nodes {
+                        if node != OUTER {
+                            for &anc in &reachable[node] {
+                                captured_in[anc].extend(free.iter().copied());
+                            }
+                        }
+                    }
+                }
+                None => {
+                    if !mark_opaque(value, &mut opaque_nodes) {
+                        return;
+                    }
+                }
             }
         }
 
         for n in 1..self.nodes.len() {
-            if (Some(n) == self.root && !lexical_root)
-                || observed.contains(&n)
+            let is_root = Some(n) == self.root;
+            if (is_root && !lexical_root)
+                || opaque_nodes.contains(&n)
                 || self.nodes[n].layout.is_empty()
                 || !self.nodes[n].late.is_empty()
                 || self.nodes[n].appended
@@ -1365,16 +1410,27 @@ impl Analysis {
             {
                 continue;
             }
-            if self.node_locals.len() + self.nodes[n].layout.len() > MAX_NODE_LOCALS {
+            let remaining = MAX_NODE_LOCALS.saturating_sub(self.node_locals.len());
+            if remaining == 0 {
+                break;
+            }
+            let mut candidates: BTreeSet<i32> = self.nodes[n]
+                .layout
+                .iter()
+                .filter(|b| {
+                    b.id != ARGUMENTS
+                        && writable(b)
+                        && !captured_in[n].contains(&b.id)
+                        && (!is_root || matches!(b.flags, VARIABLE_LET | VARIABLE_CONST))
+                })
+                .map(|b| b.id)
+                .collect();
+            if candidates.is_empty() {
                 continue;
             }
-            if self.nodes[n].layout.iter().any(|b| b.id == ARGUMENTS || !writable(b)) {
-                continue;
-            }
-            let mut ok = true;
-            'ops: for (index, op) in self.ops.iter().enumerate() {
+            for (index, op) in self.ops.iter().enumerate() {
                 let Some(id) = op.id else { continue };
-                if !self.nodes[n].slots.contains_key(&id) {
+                if !candidates.contains(&id) {
                     continue;
                 }
                 let nodes = op.value.as_ref().unwrap();
@@ -1383,6 +1439,12 @@ impl Analysis {
                 for &m in nodes {
                     match self.resolve_exact(&single(m), id) {
                         ExactResolved::Slot { node, .. } if node == n => hits_n = true,
+                        ExactResolved::Dynamic { .. } | ExactResolved::Unknown
+                            if m != OUTER && reachable[m].contains(&n) =>
+                        {
+                            hits_n = true;
+                            hits_other = true;
+                        }
                         _ => hits_other = true,
                     }
                 }
@@ -1390,12 +1452,12 @@ impl Analysis {
                     continue;
                 }
                 // Reject if any op can mix `n` with another node (e.g. loop
-                // first/per-iteration copies or try/catch scope joins).
+                // first/per-iteration copies or try/catch scope joins) or
+                // dynamically reach `n`.
                 if hits_other {
-                    ok = false;
-                    break 'ops;
+                    candidates.remove(&id);
+                    continue;
                 }
-                let _binding = self.nodes[n].layout[self.nodes[n].slots[&id]];
                 let supported = match op.kind {
                     Kind::Read | Kind::Typeof | Kind::Write => true,
                     Kind::Resolve => self.static_references.contains(&index),
@@ -1409,17 +1471,34 @@ impl Analysis {
                     _ => false,
                 };
                 if !supported {
-                    ok = false;
-                    break 'ops;
+                    candidates.remove(&id);
                 }
             }
-            if !ok {
+            if candidates.is_empty() {
                 continue;
             }
+            let localized_ids: BTreeSet<i32> = self.nodes[n]
+                .layout
+                .iter()
+                .map(|b| b.id)
+                .filter(|id| candidates.contains(id))
+                .take(remaining)
+                .collect();
+            let mut kept = Vec::with_capacity(self.nodes[n].layout.len() - localized_ids.len());
             for binding in self.nodes[n].layout.drain(..) {
-                self.node_locals.insert((n, binding.id), binding);
+                if localized_ids.contains(&binding.id) {
+                    self.node_locals.insert((n, binding.id), binding);
+                } else {
+                    kept.push(binding);
+                }
             }
-            self.nodes[n].slots.clear();
+            self.nodes[n].layout = kept;
+            self.nodes[n].slots = self.nodes[n]
+                .layout
+                .iter()
+                .enumerate()
+                .map(|(slot, binding)| (binding.id, slot))
+                .collect();
         }
     }
 
@@ -1561,9 +1640,13 @@ impl Analysis {
 
     /// Environments with no binding are not created. An `extract_parent_scope`
     /// must leave either only created or only skipped nodes.
-    pub(crate) fn elide(&mut self, lexical_root: bool) {
+    pub(crate) fn elide(
+        &mut self,
+        lexical_root: bool,
+        child_captures: &BTreeMap<String, Option<BTreeSet<i32>>>,
+    ) {
         self.clear_proven_tdz();
-        self.localize_nodes(lexical_root);
+        self.localize_nodes(lexical_root, child_captures);
         for node in self.nodes.iter_mut().skip(1) {
             node.elided = node.layout.is_empty() && node.late.is_empty() && !node.appended && !node.pinned;
         }

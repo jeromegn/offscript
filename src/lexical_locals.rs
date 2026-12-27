@@ -27,8 +27,9 @@ const READ: &str = "$fs_lexical_read";
 const WRITE: &str = "$fs_lexical_write";
 const CONST_WRITE: &str = "$fs_const_write";
 
-fn local(id: i32) -> String {
-    format!("$fs_lexical_{id}")
+fn local(original: i32, id: i32) -> String {
+    let seq = id & !jawsm::RENAMED_TAG;
+    format!("$fs_lexical_{original}_{seq}")
 }
 
 /// The mentions of one renamed key in one function.
@@ -109,22 +110,34 @@ pub(crate) fn promote(
             promoted.entry((*function).to_owned()).or_default().insert(*id, kind);
         }
     }
+    let unit_data_range = module.unit_data_base.map(|base| (base, module.data_offset));
     let names: Vec<_> = promoted.keys().map(String::as_str).collect();
-    for local_stats in crate::parallel::functions(module, &names, |module, name| {
-        rewrite(module, name, &promoted[name], renamed)
+    let mut used_names = BTreeSet::new();
+    for (local_stats, names_used) in crate::parallel::functions(module, &names, |module, name| {
+        rewrite(module, name, &promoted[name], renamed, unit_data_range)
     }) {
         stats.bindings += local_stats.bindings;
         stats.checked += local_stats.checked;
         stats.elided += local_stats.elided;
+        used_names.extend(names_used);
+    }
+    for original in used_names {
+        let _ = module.data_address(original);
     }
     stats
 }
 
-fn rewrite(module: &mut WatModule, name: &str, ids: &BTreeMap<i32, i32>, renamed: &BTreeMap<i32, i32>) -> Stats {
+fn rewrite(
+    module: &mut WatModule,
+    name: &str,
+    ids: &BTreeMap<i32, i32>,
+    renamed: &BTreeMap<i32, i32>,
+    unit_data_range: Option<(usize, usize)>,
+) -> (Stats, BTreeSet<i32>) {
     let mut stats = Stats::default();
     let function = module.get_function_mut(name).unwrap();
     for id in ids.keys() {
-        function.add_local_exact(local(*id), WasmType::Anyref);
+        function.add_local_exact(local(renamed[id], *id), WasmType::Anyref);
     }
     let body = module.get_function(name).unwrap().body.clone();
     tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
@@ -143,16 +156,24 @@ fn rewrite(module: &mut WatModule, name: &str, ids: &BTreeMap<i32, i32>, renamed
         };
         let Some(kind) = ids.get(id) else { return Some(instruction) };
         let (id, original) = (*id, renamed[id]);
-        let check = |helper: &str| vec![W::local_get(local(id)), W::i32_const(original), W::call(helper)];
+        let local_name = local(original, id);
+        let name_operand = if unit_data_range.is_some_and(|(base, end)| {
+            original >= 0 && (original as usize) >= base && (original as usize) < end
+        }) {
+            W::global_get(format!("$fs_unit_data_{original}"))
+        } else {
+            W::i32_const(original)
+        };
+        let check = |helper: &str| vec![W::local_get(&local_name), name_operand.clone(), W::call(helper)];
         let code = match target.as_str() {
             "$fs_predeclare_local_lexical" => {
-                vec![W::i32_const(UNINITIALIZED), W::ref_i31(), W::local_set(local(id))]
+                vec![W::i32_const(UNINITIALIZED), W::ref_i31(), W::local_set(&local_name)]
             }
-            "$declare_variable" => [args[2].to_vec(), vec![W::local_set(local(id))]].concat(),
+            "$declare_variable" => [args[2].to_vec(), vec![W::local_set(&local_name)]].concat(),
             "$get_variable" | "$get_variable_for_typeof" | "$fs_get_binding_reference" => check(READ),
             "$assign_variable" | "$fs_put_binding_reference" => {
                 let helper = if *kind == CONST { CONST_WRITE } else { WRITE };
-                [args[2].to_vec(), check(helper), vec![W::local_set(local(id))]].concat()
+                [args[2].to_vec(), check(helper), vec![W::local_set(&local_name)]].concat()
             }
             // The reference is never consulted: its reads and writes
             // become local accesses too.
@@ -164,7 +185,7 @@ fn rewrite(module: &mut WatModule, name: &str, ids: &BTreeMap<i32, i32>, renamed
         rewriter.replace_tail(consumed, code);
         None
     });
-    let locals: BTreeSet<String> = ids.keys().map(|id| local(*id)).collect();
+    let locals: BTreeSet<String> = ids.keys().map(|id| local(renamed[id], *id)).collect();
     let function = module.get_function_mut(name).unwrap();
     let mut checks = Checks::default();
     elide(&function.body, BTreeSet::new(), &locals, &mut checks);
@@ -175,13 +196,14 @@ fn rewrite(module: &mut WatModule, name: &str, ids: &BTreeMap<i32, i32>, renamed
     stats.bindings += ids.len();
     stats.checked += checks.remaining.values().sum::<usize>();
     stats.elided += checks.elided;
-    stats
+    (stats, checks.used_names)
 }
 
 #[derive(Default)]
 struct Checks {
     remaining: BTreeMap<String, usize>,
     elided: usize,
+    used_names: BTreeSet<i32>,
 }
 
 fn is_marker(code: &[W]) -> bool {
@@ -234,10 +256,14 @@ fn elide(
         match &instruction {
             W::Call(helper) if helper == READ || helper == WRITE || helper == CONST_WRITE => {
                 let checked = match output.as_slice() {
-                    [.., W::LocalGet(name), W::I32Const(_)] if locals.contains(name.as_str()) => Some(name.clone()),
+                    [.., W::LocalGet(name), arg]
+                        if locals.contains(name.as_str()) && arg.data_identity().is_some() =>
+                    {
+                        Some((name.clone(), arg.data_identity().unwrap()))
+                    }
                     _ => None,
                 };
-                if let Some(name) = checked {
+                if let Some((name, original)) = checked {
                     // A const assignment always throws; keep it.
                     if helper != CONST_WRITE && initialized.contains(name.as_str()) {
                         output.pop();
@@ -248,6 +274,7 @@ fn elide(
                         continue;
                     }
                     *checks.remaining.entry(name.to_string()).or_default() += 1;
+                    checks.used_names.insert(original);
                 }
             }
             W::LocalSet(name) if locals.contains(name.as_str()) => {

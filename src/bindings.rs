@@ -508,6 +508,20 @@ fn plan_environments(functions: &mut NameMap<Function>, arguments_id: Option<i32
     use crate::environments::{Kind, VARIABLE_FUNC, VARIABLE_PARAM, VARIABLE_VAR};
     let names: Vec<Name> = functions.iter().filter(|(_, info)| info.env.is_some()).map(|(name, _)| name.clone()).collect();
     for name in &names {
+        let child_captures: BTreeMap<String, Option<BTreeSet<i32>>> = functions[name]
+            .env
+            .as_ref()
+            .unwrap()
+            .children
+            .keys()
+            .map(|child| {
+                let free = functions
+                    .get(tarnik_ast::NameText::new(child.as_str()))
+                    .filter(|info| !info.opaque)
+                    .map(|info| info.free.clone());
+                (child.clone(), free)
+            })
+            .collect();
         let needed: BTreeSet<i32> = functions[name]
             .children
             .iter()
@@ -581,14 +595,9 @@ fn plan_environments(functions: &mut NameMap<Function>, arguments_id: Option<i32
         }
         env.localize(&ids);
         env.localized = ids;
-        // Uncaptured lexical names in a relocatable unit cannot always be
-        // encoded as renamed keys. The node-local rewrite keeps the symbolic
-        // operand for TDZ errors and checks constant writes.
-        let lexical_root = promote && env.nodes[root].layout.iter().all(|binding| {
-            matches!(binding.flags, crate::environments::VARIABLE_LET | crate::environments::VARIABLE_CONST)
-                && !needed.contains(&binding.id)
-        });
-        env.elide(lexical_root);
+        // Localize uncaptured lexical bindings in the root scope and inner
+        // blocks per-binding (rather than all-or-nothing per scope node).
+        env.elide(promote, &child_captures);
     }
     for name in &names {
         let env = functions[name].env.as_ref().unwrap();
@@ -738,6 +747,15 @@ fn analyze_environments(module: &WatModule, name: &str, info: &mut Function) {
         Ok(analysis) => {
             info.opaque = false;
             info.opaque_why = None;
+            // Kept operations naming a binding (e.g. `$fs_delete_identifier`)
+            // still observe that name in enclosing environments.
+            for op in &analysis.ops {
+                if op.kind == crate::environments::Kind::Keep
+                    && let Some(id) = op.id
+                {
+                    info.uses.insert(id);
+                }
+            }
             info.sealed = analysis.sealed_root_ids().unwrap_or_default();
             info.env = Some(analysis);
         }
@@ -2738,5 +2756,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn per_binding_scope_elision_with_non_capturing_and_partial_closures() {
+        let source = r#"
+            function nonCapturingInner(tag, input) {
+                const isHtmlTag = tag.tag === "meta";
+                for (const prop in input) {
+                    const isData = prop.startsWith("data-");
+                    let key = prop;
+                    if (isHtmlTag && !isData) {
+                        key = prop.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+                    }
+                    const value = input[prop];
+                    if (value !== void 0) {
+                        const preserveString = isData || key === "content";
+                        tag.props[key] = preserveString ? String(value) : value;
+                    }
+                }
+                return tag;
+            }
+            function partialCaptureBlock(x) {
+                let reader;
+                {
+                    const captured = x + 1;
+                    const uncap1 = x + 2;
+                    let uncap2 = uncap1 * 3;
+                    uncap2 += 1;
+                    reader = () => captured;
+                    if (uncap2 !== (x + 2) * 3 + 1) throw new Error("bad uncap2");
+                }
+                return reader();
+            }
+            const out = nonCapturingInner({ tag: "meta", props: {} }, { fetchPriority: "high", content: 7 });
+            print(out.props.fetchpriority + "|" + out.props.content + "|" + partialCaptureBlock(4));
+        "#;
+        // Disable lexical renaming so `environments.rs` handles all block/root lexicals directly.
+        let artifact = crate::compile_javascript_with_options(
+            source,
+            crate::JavascriptOptions {
+                optimize_forwarding: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let find_body = |prefix: &str| {
+            artifact
+                .wat
+                .split("\n    (func ")
+                .filter(|s| s.lines().next().is_some_and(|line| line.contains(prefix)))
+                .max_by_key(|s| s.len())
+                .unwrap_or_else(|| panic!("missing {prefix}"))
+        };
+        let non_cap = find_body("nonCapturingInner-");
+        assert!(
+            !non_cap.contains("struct.new $Scope") && !non_cap.contains("array.new_fixed $EntriesArray"),
+            "nonCapturingInner kept a heap Scope despite non-capturing arrow:\n{non_cap}"
+        );
+        let partial = find_body("partialCaptureBlock-");
+        assert!(
+            partial.contains("$fs_node_")
+                && partial.contains("array.new_fixed $EntriesArray 2")
+                && !partial.contains("array.new_fixed $EntriesArray 6"),
+            "partialCaptureBlock did not shrink Scope to captured-only slot:\n{partial}"
+        );
+        assert_eq!(
+            crate::run_program(&artifact.wasm, Default::default()).unwrap(),
+            "high|7|5\n"
+        );
     }
 }

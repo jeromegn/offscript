@@ -5775,4 +5775,104 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
                 table.len(), 100.0 * (f as f64 / p as f64 - 1.0), (f as i64 - p as i64) / 1_000_000);
         }
     }
+
+    #[test]
+    fn promoted_unit_localizes_uncaptured_block_lexicals_and_relocates_tdz() {
+        let options = crate::JavascriptOptions::default();
+        let (mut store, _) = setup(options, 64);
+        let history = TierUpHistory::default();
+        enable_tier_up_checkpoints(&mut store, history, |_| Ok(())).unwrap();
+        let source = r#"
+            function promotedNormalize(tag, input) {
+                const isHtmlTag = tag.tag === "meta" || tag.tag === "script";
+                for (const prop in input) {
+                    const isData = prop.startsWith("data-");
+                    const isConfig = prop === "key";
+                    let key = prop;
+                    if (isHtmlTag && !isConfig && !isData) {
+                        key = prop.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+                    }
+                    const value = input[prop];
+                    if (value !== void 0) {
+                        const str = String(value);
+                        const preserveString = isData || (tag.tag === "meta" && key === "content");
+                        tag.props[key] = str === "" ? (preserveString ? str : true) : value;
+                    }
+                }
+                return tag;
+            }
+            function promotedTdz(trigger) {
+                if (trigger) {
+                    const early = uninitializedUnitBindingName;
+                    const uninitializedUnitBindingName = 1;
+                    return early;
+                }
+                return 1;
+            }
+            globalThis.runPromoted = function (trigger) {
+                const t = promotedNormalize({ tag: "meta", props: {} }, { fetchPriority: "high", "data-x": "", content: "" });
+                let err = "ok";
+                if (trigger) {
+                    try { promotedTdz(true); } catch (e) { err = e.name + ":" + e.message; }
+                } else {
+                    promotedTdz(false);
+                }
+                return t.props.fetchpriority + "|" + t.props["data-x"] + "|" + t.props.content + "|" + err;
+            };
+        "#;
+        let policy = crate::lazy::LazyOptions {
+            tier_threshold: Some(2),
+            batch_bytes: 1,
+            ..Default::default()
+        };
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        turn(&mut store, "runPromoted(false); runPromoted(false); runPromoted(false);");
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert!(!requests.is_empty(), "expected tier-up requests");
+        let mut saw_normalize = false;
+        let mut saw_tdz = false;
+        for request in requests {
+            let mut wasm = Vec::new();
+            let compiled = request
+                .compile(testing::engine(), |engine, bytes, full| {
+                    wasm = bytes.to_vec();
+                    crate::units::script_module(engine, bytes, full)
+                })
+                .unwrap();
+            let wat = wasmprinter::print_bytes(&wasm).unwrap();
+            for body in wat.split("\n  (func ") {
+                let header = body.lines().next().unwrap_or("");
+                if header.contains("promotedNormalize") {
+                    saw_normalize = true;
+                    assert!(
+                        !body.contains("struct.new $Scope")
+                            && !body.contains("array.new_fixed $EntriesArray")
+                            && !body.contains("call $new_scope"),
+                        "promotedNormalize still allocates heap Scope in promoted unit:\n{body}"
+                    );
+                }
+                if header.contains("promotedTdz") {
+                    saw_tdz = true;
+                    assert!(
+                        !body.contains("struct.new $Scope")
+                            && !body.contains("array.new_fixed $EntriesArray")
+                            && !body.contains("call $new_scope"),
+                        "promotedTdz still allocates heap Scope in promoted unit:\n{body}"
+                    );
+                }
+            }
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        assert!(saw_normalize && saw_tdz, "expected both functions promoted: norm={saw_normalize} tdz={saw_tdz}");
+        store.data_mut().stdout.clear();
+        turn(&mut store, "print(runPromoted(true));");
+        let output = std::str::from_utf8(&store.data().stdout).unwrap().to_owned();
+        assert!(
+            output.starts_with("high|||ReferenceError:") && output.contains("uninitializedUnitBindingName"),
+            "unexpected promoted output: {output:?}"
+        );
+    }
 }

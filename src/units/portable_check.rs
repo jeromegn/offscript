@@ -360,13 +360,24 @@ fn normalized(module: &WatModule, function: &WatFunction) -> Result<String> {
                     .context("external id overflow")?
             )?;
         } else if portable
-            && let Some(field) = token.strip_prefix("$fs_binding_")
+            && let Some((prefix, field)) = token
+                .strip_prefix("$fs_binding_")
+                .map(|field| ("$fs_binding_", field))
+                .or_else(|| token.strip_prefix("$fs_lexical_").map(|field| ("$fs_lexical_", field)))
             && let (key, suffix) = field.split_at(field.find('_').unwrap_or(field.len()))
             && let Ok(key) = key.parse::<i32>()
             && key >= module.unit_data_base.unwrap() as i32
         {
             // Suspension copies lexical locals into named Wasm struct fields.
-            write!(out, "$fs_binding_{}{suffix} ", offset(key)?)?;
+            write!(out, "{prefix}{}{suffix} ", offset(key)?)?;
+        } else if portable
+            && let Some(rest) = token.strip_prefix("$fs_node_")
+            && let Some((node, tail)) = rest.split_once('_')
+            && let (key, suffix) = tail.split_at(tail.find('_').unwrap_or(tail.len()))
+            && let Ok(key) = key.parse::<i32>()
+            && key >= module.unit_data_base.unwrap() as i32
+        {
+            write!(out, "$fs_node_{node}_{}{suffix} ", offset(key)?)?;
         } else if portable
             && let Some(pair) = token.strip_prefix("$fs_constant_string_")
             && let Some((address, len)) = pair.split_once('_')
