@@ -37,6 +37,18 @@ pub(crate) fn configure_node_tiering<T: crate::embedding::Host>(store: &mut wasm
     }
 }
 
+/// Share only a batching policy. Each worker decides which functions are hot
+/// and checks the cached code against its own observations.
+#[cfg(all(feature = "http", not(offscript_compact)))]
+pub(crate) fn share_node_plans<T: crate::embedding::Host>(
+    store: &mut wasmtime::Store<T>, plans: &std::sync::Arc<crate::units::tier_up_cache::BatchPlans>,
+) {
+    if let Some(queue) = store.data_mut().offscript_mut().dynamic.as_mut()
+        .and_then(|state| state.background.as_mut()) {
+        queue.plans = Some(plans.clone());
+    }
+}
+
 /// Every `//#section` of `MODULES_SOURCE`, which the runtime unit carries.
 pub(crate) const MODULE_SECTIONS: [&str; 4] = ["meta", "namespace", "async", "import"];
 

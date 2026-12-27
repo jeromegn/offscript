@@ -8,7 +8,7 @@
 //! supply a hot subset along with its siblings, subject to the Store's
 //! checks on their ownership, call sites and parameter feedback.
 use super::{FileStore, Identity, checked, verified};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicU32, Ordering}};
 
 const MAGIC: &[u8; 8] = b"fstierG4";
 const MAX_BATCHES: usize = 1024;
@@ -23,6 +23,15 @@ pub(crate) struct DemandGroup {
     pub(crate) count: u8,
     /// A stored unit holds exactly this group (`Group::unit`).
     pub(crate) named: bool,
+}
+
+/// Marks the index of a group that a Store of this process started. A stored
+/// plan has at most `MAX_BATCHES` groups, so its indices never have it.
+const LIVE_INDEX: u16 = 1 << 15;
+
+impl DemandGroup {
+    /// Claimed in this process, not read from a stored plan.
+    pub(crate) fn live(self) -> bool { self.index & LIVE_INDEX != 0 }
 }
 
 /// Sorted, immutable and at most 8 KiB per participating namespace.
@@ -47,6 +56,15 @@ impl DemandGroups {
         batches
     }
 
+    pub(crate) fn any_member(&self, group: DemandGroup, test: impl Fn(u32) -> bool) -> bool {
+        self.0.iter().any(|&(batch, g)| g == group && test(batch))
+    }
+
+    /// The groups with a member that passes `test`.
+    pub(crate) fn groups_with(&self, test: impl Fn(u32) -> bool) -> std::collections::HashSet<DemandGroup> {
+        self.0.iter().filter(|&&(batch, _)| test(batch)).map(|&(_, group)| group).collect()
+    }
+
     fn from_plan(plan: &Plan, batches: usize) -> Self {
         let mut members = Vec::new();
         for (i, planned) in plan.groups.iter().enumerate() {
@@ -64,10 +82,101 @@ impl DemandGroups {
             members.extend(group.iter().map(|&b| (b, hint)));
         }
         members.sort_unstable_by_key(|&(b, _)| b);
+        // Overlapping groups describe no partition.
         if members.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Self::default();
         }
         Self(members.into_boxed_slice())
+    }
+}
+
+/// Solo workers keep the stored plan without a version counter or a lock.
+pub(crate) enum GroupSource {
+    Fixed(Arc<DemandGroups>),
+    Live(Arc<LiveGroups>),
+}
+
+impl Default for GroupSource {
+    fn default() -> Self { Self::Fixed(Arc::default()) }
+}
+
+impl GroupSource {
+    pub(crate) fn version(&self) -> u32 {
+        match self {
+            Self::Fixed(_) => 0,
+            Self::Live(plan) => plan.version(),
+        }
+    }
+
+    pub(crate) fn current(&self) -> Arc<DemandGroups> {
+        match self {
+            Self::Fixed(plan) => Arc::clone(plan),
+            Self::Live(plan) => plan.current(),
+        }
+    }
+}
+
+/// One namespace's plan while workers of one server use it: the stored groups,
+/// then each new batch that a compiler worker starts. Stores heat the same
+/// functions at different times. Without this each Store cuts them into units
+/// of its own, and no two of those share code.
+///
+/// Only a hint. A Store still checks every fact of a unit before using it, and
+/// a claim whose compile fails merely groups the functions that it named.
+#[derive(Default)]
+pub(crate) struct LiveGroups {
+    /// Grows with each claim. A Store reads it before taking the lock.
+    version: AtomicU32,
+    current: Mutex<Arc<DemandGroups>>,
+}
+
+/// One server's live namespaces. A reference here pins neither the unit
+/// nor its plan. A worker holds at most 128 plans, each with 1,024 entries.
+#[derive(Default)]
+pub(crate) struct BatchPlans(Mutex<std::collections::HashMap<String, Weak<LiveGroups>>>);
+
+impl LiveGroups {
+    fn new(groups: DemandGroups) -> Self {
+        Self { version: AtomicU32::new(0), current: Mutex::new(Arc::new(groups)) }
+    }
+
+    pub(crate) fn version(&self) -> u32 { self.version.load(Ordering::Acquire) }
+
+    /// Copies one pointer under the lock.
+    pub(crate) fn current(&self) -> Arc<DemandGroups> { self.lock().clone() }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Arc<DemandGroups>> {
+        self.current.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Group those of `batches` that no group has yet. The first claim wins and
+    /// no group ever changes, so hints that a Store already took stay valid.
+    /// Runs on a compiler worker, at most once per dispatched unit.
+    pub(crate) fn claim(&self, batches: &[u32]) {
+        let mut current = self.lock();
+        if current.0.len() == MAX_BATCHES { return; }
+        let mut fresh = [0; MAX_GROUP];
+        let mut n = 0;
+        for &batch in batches {
+            if current.find(batch).is_some() || fresh[..n].contains(&batch) { continue; }
+            if n == MAX_GROUP || current.0.len() + n == MAX_BATCHES { return; }
+            fresh[n] = batch;
+            n += 1;
+        }
+        if n == 0 { return; }
+        let new = &fresh[..n];
+        // One monotonically increasing version per live group. Stored groups
+        // never have LIVE_INDEX set, and there are at most MAX_BATCHES claims.
+        let index = LIVE_INDEX | self.version.load(Ordering::Relaxed) as u16;
+        // The unit is usually stored by the time another Store has only part of
+        // it hot. If it is not, looking for it costs that worker one plan read.
+        let hint = DemandGroup { index, count: new.len() as u8, named: new.len() > 1 };
+        let mut members = Vec::with_capacity(current.0.len() + new.len());
+        members.extend_from_slice(&current.0);
+        members.extend(new.iter().map(|&b| (b, hint)));
+        members.sort_unstable_by_key(|&(b, _)| b);
+        *current = Arc::new(DemandGroups(members.into_boxed_slice()));
+        self.version.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -206,6 +315,20 @@ impl Identity {
         DemandGroups::from_plan(&plan, batches)
     }
 
+    pub(crate) fn live_groups(&self, batches: usize, shared: Option<&BatchPlans>) -> GroupSource {
+        let Some(shared) = shared else { return GroupSource::Fixed(Arc::new(self.demand_groups(batches))) };
+        let plans = || shared.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(live) = plans().get(&self.stem).and_then(Weak::upgrade) { return GroupSource::Live(live); }
+        // Read the disk without the lock. If workers race, use the first result.
+        let live = Arc::new(LiveGroups::new(self.demand_groups(batches)));
+        let mut plans = plans();
+        if let Some(other) = plans.get(&self.stem).and_then(Weak::upgrade) { return GroupSource::Live(other); }
+        const LIMIT: usize = 1024;
+        if plans.len() >= LIMIT { plans.retain(|_, plan| plan.strong_count() != 0); }
+        if plans.len() < LIMIT { plans.insert(self.stem.clone(), Arc::downgrade(&live)); }
+        GroupSource::Live(live)
+    }
+
     /// The record with the code of exactly `batches`, in any order.
     pub(super) fn group_unit(&self, files: &FileStore, batches: &[u32]) -> Option<[u8; 32]> {
         let plan = self.read_plan(files)?;
@@ -293,6 +416,33 @@ mod tests {
         }
         assert_eq!(wide.groups.len(), MAX_BATCHES);
         assert!(wide.encode().unwrap().len() as u64 <= MAX_BYTES);
+    }
+
+    #[test]
+    fn stores_share_the_first_claim_of_each_batch() {
+        let live = LiveGroups::new(DemandGroups::from_plan(&Plan {
+            launch: 1,
+            groups: vec![Group { batches: vec![1, 2], settled: true, unit: None }],
+        }, 64));
+        let stored = live.current().find(1).unwrap();
+        live.claim(&[7, 5, 2]);
+        assert_eq!(live.version(), 1);
+        let first = live.current().find(5).unwrap();
+        assert_eq!(live.current().members(first), [5, 7], "2 keeps its stored group");
+        assert!(live.current().find(1) == Some(stored) && live.current().find(2) == Some(stored));
+        // Another Store dispatched part of it, or all of it with one more.
+        live.claim(&[5]);
+        live.claim(&[7, 5]);
+        assert_eq!(live.version(), 1, "nothing new");
+        live.claim(&[5, 7, 9]);
+        assert_eq!(live.version(), 2);
+        let rest = live.current().find(9).unwrap();
+        assert!(rest != first && rest.count == 1 && !rest.named);
+        assert!(live.current().find(5) == Some(first), "a hint already taken stays valid");
+        // Full: later batches stay ungrouped.
+        for b in 0..2 * MAX_BATCHES as u32 { live.claim(&[100 + b]); }
+        assert_eq!(live.current().0.len(), MAX_BATCHES);
+        assert!(live.current().find(99 + 2 * MAX_BATCHES as u32).is_none());
     }
 
     #[test]

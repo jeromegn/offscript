@@ -1,6 +1,6 @@
 //! Host-owned workers; no Store, GC reference or instance crosses threads.
 use super::*;
-use crate::units::tier_up_cache::{DemandGroup, DemandGroups, Observed, Profile};
+use crate::units::tier_up_cache::{BatchPlans, DemandGroup, DemandGroups, GroupSource, Observed, Profile};
 use std::sync::{Arc, OnceLock};
 pub(super) mod visit;
 pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cached_tier_ups};
@@ -65,6 +65,8 @@ struct Pending {
     /// Demand ESM probes only after coalescing. Never probe a rejected batch
     /// again before compiling it against this Store's canonical names.
     cache_rejected: bool,
+    /// Waited long enough for a group. A changed plan must not start over.
+    expired: bool,
     /// Call targets that were not installed at dispatch (`late`).
     late: Vec<u32>,
 }
@@ -188,19 +190,32 @@ impl Window {
     fn full(&self, pending: &Pending) -> bool {
         pending.batches.len() >= self.functions || pending.bytes >= self.bytes
     }
+    /// A planned group was within the budgets when it was compiled. Its members
+    /// can arrive in another order, so a large one must not close it early.
+    fn room(&self, pending: &Pending) -> bool {
+        match pending.group {
+            Some(group) if group.live() => pending.batches.len() < usize::from(group.count),
+            _ => !self.full(pending),
+        }
+    }
     fn crossings(&self, queue: &Queue) -> u64 {
         if queue.deterministic { self.crossings } else { self.idle_crossings }
     }
     fn ready(&self, pending: &Pending, queue: &Queue) -> bool {
-        if pending.cached || pending.cache_rejected || self.full(pending) { return true; }
+        // An expired group has already waited once. Even if the compiler
+        // was busy, do not send it through the fragmentation wait below.
+        if pending.expired || pending.cached || pending.cache_rejected { return true; }
+        if !pending.group.is_some_and(DemandGroup::live) && self.full(pending) { return true; }
         let age = queue.crossings.saturating_sub(pending.opened);
         if let Some(group) = pending.group {
             // Two requests without new promotions are common while a sibling
             // approaches its heat threshold. Bound both long guest turns and
             // quiet request streams. Explicit drains always bypass this wait.
-            return pending.batches.len() == usize::from(group.count) || age >= 2048
-                || queue.node_turns.wrapping_sub(pending.opened_turn) >= 768
-                || queue.node_idle_turns >= 128;
+            // A live claim may describe another Store's workload: wait less.
+            let (crossings, turns, idle) = if group.live() { LIVE_WAIT } else { (2048, 768, 128) };
+            return pending.batches.len() == usize::from(group.count) || age >= crossings
+                || queue.node_turns.wrapping_sub(pending.opened_turn) >= turns
+                || queue.node_idle_turns >= idle;
         }
         // A first member dispatched alone can prevent reuse of an entire
         // stored unit. Give the outstanding plan lookup a few more crossings
@@ -222,6 +237,10 @@ impl Window {
     }
 }
 
+fn is_closed(bits: &[u64], batch: u32) -> bool {
+    bits.get(batch as usize / 64).is_some_and(|word| word >> (batch % 64) & 1 != 0)
+}
+
 /// Doublings of the coalescing window after `units` earlier units of one
 /// linked Node module. The first few keep the ordinary latency; the longest
 /// wait is 128 idle requests or 128 crossings with the default window.
@@ -229,10 +248,27 @@ fn unit_wait_shift(units: u8) -> u32 {
     u32::from(units.saturating_sub(3).min(6))
 }
 
-type ModuleGroups = Arc<OnceLock<DemandGroups>>;
+/// Resolved on a compiler worker. Only workers of one listener can share claims.
+type ModuleGroups = Arc<GroupSlot>;
+
+#[derive(Default)]
+struct GroupSlot {
+    value: OnceLock<GroupSource>,
+    shared: Option<Arc<BatchPlans>>,
+}
+
+impl GroupSlot {
+    fn new(plans: Option<&Arc<BatchPlans>>) -> ModuleGroups {
+        Arc::new(Self { shared: plans.cloned(), value: OnceLock::new() })
+    }
+
+    fn get(&self) -> Option<&GroupSource> { self.value.get() }
+}
 /// A mixed batch can miss several stored units at once. Give its plan more
 /// time to arrive without delaying singletons. Eight turns still end the wait.
 const PLAN_CROSSINGS: u64 = 128;
+/// Crossings, requests and idle requests to wait for a live claim's members.
+const LIVE_WAIT: (u64, u32, u8) = (256, 96, 16);
 const GROUP_NAMESPACES: usize = 128;
 /// A linked Node server can heat over a thousand functions before its
 /// compiler catches up. Dropping a batch resets its heat and can split a
@@ -266,13 +302,21 @@ pub(super) struct Queue {
     workers: Option<Box<workers::Workers>>,
     /// Per namespace base, built at its first request; `None` without a cache.
     caches: std::collections::HashMap<u32, Option<CacheIndex>>,
-    /// A compiler worker publishes an immutable snapshot on the first
-    /// dispatch. No disk access or lock acquisition on a hot Node entry.
+    /// A compiler worker reads the plan on the first dispatch. A function that
+    /// gets hot looks up an immutable snapshot, whose pointer is copied under a
+    /// lock. No disk access, and nothing at all on an ordinary entry.
+    pub(super) plans: Option<Arc<BatchPlans>>,
     groups: std::collections::HashMap<u32, ModuleGroups>,
     group_prefetches: usize,
     /// Namespaces in `groups` whose plan has not been applied to the batches
     /// that opened before it was read. Each is added once, with its slot.
     unplanned: Vec<u32>,
+    /// Namespaces whose plan was applied, and the version that was. Other
+    /// Stores add the units that they start. At most `GROUP_NAMESPACES`.
+    planned: Vec<(u32, u32)>,
+    /// One bit per program batch that was installed or cancelled here, for the
+    /// namespaces in `groups`. A group with such a member never fills.
+    closed: std::collections::HashMap<u32, Box<[u64]>>,
     /// Demand units dispatched per linked Node module (`unit_wait_shift`).
     units: std::collections::HashMap<u32, u8>,
     /// The canonical names linked before the first tier-up installation, and
@@ -310,30 +354,78 @@ impl Queue {
                 slot => {
                     let slot = slot.cloned();
                     self.unplanned.swap_remove(at);
-                    if let Some(plan) = slot.as_ref().and_then(|slot| slot.get()) {
-                        if !plan.is_empty() { self.regroup(base, plan); }
+                    if let Some(live) = slot.as_ref().and_then(|slot| slot.get()) {
+                        let version = live.version();
+                        let plan = live.current();
+                        if !plan.is_empty() { self.regroup(base, &plan); }
+                        if self.plans.is_some() { self.planned.push((base, version)); }
                     }
                 }
             }
         }
+        // Follow units that other Stores started since. This runs only when a
+        // batch is about to leave, so an unchanged plan costs one atomic load.
+        for at in 0..self.planned.len() {
+            let (base, applied) = self.planned[at];
+            let Some(live) = self.groups.get(&base).and_then(|slot| slot.get()) else { continue };
+            // Read before the plan: a claim in between is applied twice at worst.
+            let version = live.version();
+            if version == applied { continue; }
+            let plan = live.current();
+            self.planned[at].1 = version;
+            self.regroup(base, &plan);
+        }
+    }
+
+    /// These batches will not be requested again. Whatever still waits for
+    /// them must not run into the limits of `Window::ready`.
+    fn close(&mut self, base: u32, program: &crate::lazy::Program, batches: &[u32]) {
+        if self.plans.is_none() { return; }
+        let Some(slot) = self.groups.get(&base) else { return };
+        let bits = self.closed.entry(base)
+            .or_insert_with(|| vec![0; program.batches().div_ceil(64)].into_boxed_slice());
+        for &batch in batches {
+            if let Some(word) = bits.get_mut(batch as usize / 64) { *word |= 1 << (batch % 64); }
+        }
+        let waits = |p: &Pending| p.base == base && !p.dispatched && p.group.is_some();
+        if !self.pending.iter().any(waits) { return; }
+        let Some(plan) = slot.get().map(|live| live.current()) else { return };
+        let done = plan.groups_with(|batch| batches.contains(&batch));
+        for p in &mut self.pending {
+            if waits(p) && p.group.is_some_and(|group| done.contains(&group)) { p.group = None; }
+        }
+    }
+
+    /// Whether every member of `group` can still join one ticket here. None
+    /// is installed or cancelled, and for a live claim none is on a ticket
+    /// that already left or gave up waiting.
+    fn can_fill(&self, base: u32, plan: &DemandGroups, group: DemandGroup) -> bool {
+        self.closed.get(&base).is_none_or(|bits| !plan.any_member(group, |batch| is_closed(bits, batch)))
+            && !(group.live() && self.pending.iter().any(|p| p.base == base && (p.dispatched || p.expired)
+                && p.batches.iter().any(|&batch| plan.find(batch) == Some(group))))
     }
 
     /// Queue the batches of `base`'s waiting tickets again under the rules of
     /// `enqueue`. None of these tickets has left the queue. The queued batch
     /// count and total heat stay the same, and no batch's wait starts over.
+    /// A batch inside a larger live group waits for the rest of it.
     fn regroup(&mut self, base: u32, plan: &DemandGroups) {
+        if !self.pending.iter().any(|p| p.base == base && !p.dispatched && !p.expired && p.group.is_none()) { return; }
         let window = Window::get();
         let limit = window.functions.min(self.limit);
-        let hint = |batch: u32| plan.find(batch).filter(|g| usize::from(g.count) <= limit);
+        let done = self.closed.get(&base)
+            .map_or_else(Default::default, |bits| plan.groups_with(|batch| is_closed(bits, batch)));
+        let hint = |batch: u32| plan.find(batch).filter(|g| usize::from(g.count) <= limit && !done.contains(g));
         let waiting = |p: &Pending| p.base == base && !p.dispatched && !p.cached && !p.cache_rejected
             && p.origin == Origin::Demand;
         let mut split = false;
         // Tickets added below are grouped already.
         for at in 0..self.pending.len() {
             let p = &mut self.pending[at];
-            if !waiting(p) || p.group.is_some() || p.batches.len() < 2 { continue; }
+            if !waiting(p) || p.group.is_some() || p.expired { continue; }
             let first = hint(p.batches[0]);
-            if p.batches[1..].iter().all(|&batch| hint(batch) == first) { continue; }
+            // Joining also merges tickets that hold parts of one group.
+            if !first.is_some_and(DemandGroup::live) && p.batches[1..].iter().all(|&batch| hint(batch) == first) { continue; }
             split = true;
             let batches = std::mem::take(&mut p.batches);
             // Heat is only known per ticket: share it evenly.
@@ -350,7 +442,10 @@ impl Queue {
                 let heat = share + u64::from((i as u64) < extra);
                 let bytes = source_bytes(&program, batch);
                 if let Some(target) = self.pending.iter_mut()
-                    .find(|q| waiting(q) && q.group == group && !window.full(q))
+                    // A sibling can have arrived since this ticket opened.
+                    // Fill its existing ticket before reusing this empty one.
+                    .filter(|q| waiting(q) && q.group == group && window.room(q))
+                    .min_by_key(|q| group.is_some() && q.batches.is_empty())
                 {
                     target.heat = target.heat.saturating_add(heat);
                     target.bytes += bytes;
@@ -377,6 +472,7 @@ impl Queue {
                         opened_at,
                         cached: false,
                         cache_rejected: false,
+                        expired: false,
                         late: Vec::new(),
                     });
                 }
@@ -409,7 +505,7 @@ impl Queue {
         let mut at = 0;
         while at < self.pending.len() {
             let p = &self.pending[at];
-            if !p.dispatched && !p.cache_rejected && !window.full(p)
+            if !p.dispatched && !p.cache_rejected && (p.group.is_some_and(DemandGroup::live) || !window.full(p))
                 && p.group.is_some_and(|g| p.batches.len() < usize::from(g.count))
                 && (finish || window.ready(p, self))
             {
@@ -424,9 +520,11 @@ impl Queue {
                     target.heat = target.heat.saturating_add(expired.heat);
                     target.bytes += expired.bytes;
                     target.batches.extend(expired.batches);
+                    target.expired = true;
                     continue;
                 }
                 self.pending[at].group = None;
+                self.pending[at].expired = true;
             }
             at += 1;
         }
@@ -652,7 +750,7 @@ impl TierUpRequest {
             // No worker can read a plan without a cache. Finish this lookup
             // so later demand in this module need not wait for it.
             if let Some(groups) = &self.groups {
-                groups.get_or_init(DemandGroups::default);
+                groups.value.get_or_init(Default::default);
             }
             return None;
         };
@@ -675,7 +773,10 @@ impl TierUpRequest {
                 || self.request.call_feedback.keys().all(|id| self.ids.binary_search(id).is_ok());
             cache.bind_module_batch(&self.request, &self.plans, &self.reads, self.groups.is_some() && self.batches.len() > 1 && own);
             if let Some(groups) = &self.groups {
-                groups.get_or_init(|| cache.demand_groups(self.request.program.batches()));
+                let live = groups.value.get_or_init(|| cache.live_groups(self.request.program.batches(), groups.shared.as_deref()));
+                // Before compiling: another Store that is about to dispatch
+                // some of these functions can still wait for this unit.
+                if let GroupSource::Live(live) = live { live.claim(&self.batches); }
             }
         }
         let flight = (module && self.cached).then(|| cache.record_name(
@@ -833,8 +934,11 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         #[cfg(feature = "adaptive-codegen")]
         observe: None,
         caches: Default::default(),
+        plans: None,
         groups: Default::default(),
         group_prefetches: 0,
+        planned: Vec::new(),
+        closed: Default::default(),
         unplanned: Vec::new(),
         units: Default::default(),
         stable_names: None,
@@ -979,6 +1083,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             opened_at: tier_stats().then_some(entered),
             cached: true,
             cache_rejected: false,
+            expired: false,
             late: Vec::new(),
         });
     } else if total < queue.limit {
@@ -986,21 +1091,22 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         if prefetch && queue.groups.len() < GROUP_NAMESPACES
             && let Some(workers) = &queue.workers
             && let Some((names, _)) = &queue.stable_names
-            && let Some(groups) = workers.prefetch_groups(state.variant, state.options, program, base,
+            && let Some(groups) = workers.prefetch_groups(queue.plans.as_ref(), state.variant, state.options, program, base,
                 crate::units::tier_up_cache::names_end(names))
         {
             queue.groups.insert(base, groups);
             queue.unplanned.push(base);
             queue.group_prefetches += 1;
         }
-        let snapshot = queue.groups.get(&base).and_then(|groups| groups.get());
-        let group = snapshot.and_then(|groups| groups.find(batch))
-            .filter(|g| usize::from(g.count) <= window.functions.min(queue.limit));
+        let snapshot = queue.groups.get(&base).and_then(|groups| groups.get()).map(|live| live.current());
+        let group = snapshot.as_deref().and_then(|groups| groups.find(batch))
+            .filter(|g| usize::from(g.count) <= window.functions.min(queue.limit))
+            .filter(|&g| snapshot.as_deref().is_some_and(|groups| queue.can_fill(base, groups, g)));
         // A lookup started on the first hot crossing can finish before the
         // second. Adopt its hint for an already queued member in this case.
-        if let (Some(groups), Some(group)) = (snapshot, group) {
+        if let (Some(groups), Some(group)) = (snapshot.as_deref(), group) {
             for p in &mut queue.pending {
-                if p.base == base && !p.dispatched && p.group.is_none() && !p.cache_rejected
+                if p.base == base && !p.dispatched && p.group.is_none() && !p.cache_rejected && !p.expired
                     && p.origin == Origin::Demand && p.batches.iter().all(|&b| groups.find(b) == Some(group))
                 {
                     p.group = Some(group);
@@ -1012,7 +1118,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             .pending
             .iter_mut()
             .find(|pending| pending.base == base && pending.group == group && !pending.cached && !pending.cache_rejected
-                && pending.origin == Origin::Demand && !pending.dispatched && !window.full(pending))
+                && pending.origin == Origin::Demand && !pending.dispatched && window.room(pending))
         {
             pending.heat = pending.heat.saturating_add(u64::from(threshold));
             pending.batches.push(batch);
@@ -1037,6 +1143,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
                 opened_at: tier_stats().then_some(entered),
                 cached: false,
                 cache_rejected: false,
+                expired: false,
                 late: Vec::new(),
             });
         }
@@ -1192,7 +1299,7 @@ fn expand_aliases(
 /// unit is stored and no other request can install one of the rest.
 fn whole_group(queue: &Queue, pending: &Pending) -> Option<Vec<u32>> {
     if !queue.node_demand || pending.origin != Origin::Demand || pending.cached || pending.cache_rejected { return None; }
-    let groups = queue.groups.get(&pending.base)?.get()?;
+    let groups = queue.groups.get(&pending.base)?.get()?.current();
     let group = groups.find(pending.batches[0]).filter(|group| group.named)?;
     if usize::from(group.count) <= pending.batches.len()
         || pending.batches.iter().any(|&batch| groups.find(batch) != Some(group)) { return None; }
@@ -1408,7 +1515,7 @@ fn take_requests<T: crate::embedding::Host>(
             if queue.groups.len() < GROUP_NAMESPACES {
                 let slot = queue.groups.entry(pending.base);
                 if matches!(slot, std::collections::hash_map::Entry::Vacant(_)) { queue.unplanned.push(pending.base); }
-                Some(slot.or_default().clone())
+                Some(slot.or_insert_with(|| GroupSlot::new(queue.plans.as_ref())).clone())
             } else {
                 queue.groups.get(&pending.base).cloned()
             }
@@ -1622,6 +1729,7 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
     };
     if let Some(manual) = &mut queue.manual { manual.cancel(ticket); }
     let pending = queue.pending.remove(index);
+    queue.close(pending.base, &pending.program, &pending.batches);
     let runtime = state.runtime;
     // Managed requests use a finite polling threshold. Cancellation must
     // suppress retries just as it does for manually dispatched requests.
@@ -1669,6 +1777,8 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
     if let Some(queue)=store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut().and_then(|s|s.background.as_mut()) {
         queue.caches.retain(|base,_|!dead.contains(base));
         queue.groups.retain(|base,_|!dead.contains(base));
+        queue.planned.retain(|(base,_)|!dead.contains(base));
+        queue.closed.retain(|base,_|!dead.contains(base));
         queue.unplanned.retain(|base|!dead.contains(base));
         queue.units.retain(|base,_|!dead.contains(base));
         queue.late.retire(dead);
@@ -1841,6 +1951,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         queue.pending.retain(|p| !p.batches.is_empty());
         pending.batches = batches;
     }
+    queue.close(base, &pending.program, &pending.batches);
     let memory = runtime
         .get_cached_memory(&mut store, export_key!("memory"))
         .context("runtime memory")?;
@@ -2665,6 +2776,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    /// B has only part of a unit that A claimed. B's ticket waits for the rest
+    /// within `LIVE_WAIT`, counted from when it opened, and only once.
+    #[cfg(feature = "http")]
+    #[test]
+    fn live_claim_with_a_cold_member_delays_a_ticket_only_once() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        type Store = wasmtime::Store<crate::host::Host>;
+        if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled() || Window::get().functions < 2
+            || Window::get().bytes < 128 { return; }
+        let directory = cache_directory("node-live-timeout");
+        const SOURCES: &[(&str, &str)] = &[("live-timeout.mjs", "
+            export function seed(n) { return n + 1; }
+            export function left(n) { return n + 2; }
+            export function right(n) { return n + 3; }
+            export function other(n) { return n + 4; }
+            export function last(n) { return n + 5; }
+            globalThis.seed = seed; globalThis.left = left; globalThis.right = right;
+            globalThis.other = other; globalThis.last = last;
+        ")];
+        fn queue(store: &mut Store) -> &mut Queue {
+            store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap()
+        }
+        fn idle(store: &mut Store, turns: u8) {
+            for _ in 0..turns { poll_node_tier_up(store).unwrap(); }
+        }
+        let compile = |store: &mut Store, mut request: TierUpRequest| {
+            let engine = store.engine().clone();
+            let result = crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                request.prepare_worker_cache(&engine);
+                let result = request.compile_on_worker(&engine, None, crate::units::script_module);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                result
+            }).unwrap();
+            assert!(install_tier_up(store, result).unwrap());
+        };
+        // A worker claims a unit before compiling it. These never finish.
+        let claim = |store: &mut Store, source: &str| {
+            turn(store, source);
+            let mut requests = take_tier_up_requests(store).unwrap();
+            assert_eq!(requests.len(), 1);
+            let mut request = requests.pop().unwrap();
+            assert_eq!(request.batches.len(), 2);
+            let engine = store.engine().clone();
+            crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                request.prepare_worker_cache(&engine);
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                Ok(())
+            }).unwrap();
+        };
+        let shared = Arc::new(BatchPlans::default());
+        let launch = || {
+            let mut store = super::http::tests::modules(64, SOURCES, true);
+            crate::dynamic::configure_node_tiering(&mut store);
+            queue(&mut store).plans = Some(shared.clone());
+            // Retain the fixture's dispatch barrier, without speculative HTTP expansion.
+            queue(&mut store).http_promotions = None;
+            turn(&mut store, "seed(1); seed(2);");
+            let seed = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+            compile(&mut store, seed);
+            store
+        };
+        let mut a = launch();
+        let mut b = launch();
+
+        // B's ticket is about to leave when it learns of A's claim.
+        turn(&mut b, "left(1); left(2);");
+        idle(&mut b, 2);
+        let q = queue(&mut b);
+        assert_eq!(q.pending.len(), 1);
+        let p = &q.pending[0];
+        assert!(p.group.is_none() && Window::get().ready(p, q));
+        let (ticket, batches, heat) = (p.ticket, p.batches.clone(), p.heat);
+        let opened = (p.opened, p.opened_turn);
+        assert_eq!(batches.len(), 1);
+        claim(&mut a, "left(1); left(2); right(1); right(2);");
+        assert!(take_requests(&mut b, 64, false).unwrap().is_empty(), "wait for `right`");
+        let q = queue(&mut b);
+        assert_eq!(q.pending.len(), 1);
+        let p = &q.pending[0];
+        assert!(p.group.is_some_and(|group| group.live() && group.count == 2));
+        assert!(p.ticket == ticket && p.batches == batches && p.heat == heat);
+        assert_eq!((p.opened, p.opened_turn), opened, "the wait does not start over");
+
+        // Each limit alone ends the wait, and nothing below all three does.
+        let (crossings, turns, quiet) = LIVE_WAIT;
+        let saved = (q.crossings, q.node_turns, q.node_idle_turns);
+        for (age, waited, still, ready) in [
+            (crossings - 1, turns - 1, quiet - 1, false),
+            (crossings, 0, 0, true),
+            (0, turns, 0, true),
+            (0, 0, quiet, true),
+        ] {
+            q.crossings = opened.0 + age;
+            q.node_turns = opened.1.wrapping_add(waited);
+            q.node_idle_turns = still;
+            assert_eq!(Window::get().ready(&q.pending[0], q), ready, "{age} {waited} {still}");
+        }
+        (q.crossings, q.node_turns, q.node_idle_turns) = saved;
+
+        // A fragmented module ordinarily waits longer. Once the group
+        // expires it must not pick up that second delay.
+        q.units.insert(q.pending[0].base, u8::MAX);
+        // The two turns before the claim count too.
+        idle(&mut b, quiet - 3);
+        assert!(take_requests(&mut b, 64, false).unwrap().is_empty());
+        idle(&mut b, 1);
+        // The wait ends while no compiler slot is free.
+        assert!(take_requests(&mut b, 0, false).unwrap().is_empty());
+        let p = &queue(&mut b).pending[0];
+        assert!(p.expired && !p.dispatched && p.group.is_none());
+        assert!(p.ticket == ticket && p.batches == batches && p.heat == heat);
+
+        // Another claim changes the plan, and new demand ends the quiet period.
+        // Under its old group the ticket would now wait again.
+        claim(&mut a, "other(1); other(2); last(1); last(2);");
+        turn(&mut b, "other(1); other(2);");
+        assert_eq!(queue(&mut b).node_idle_turns, 0);
+        idle(&mut b, 2);
+        let mut requests = take_requests(&mut b, 64, false).unwrap();
+        assert_eq!(requests.len(), 1, "only the expired ticket leaves");
+        let request = requests.pop().unwrap();
+        assert!(request.ticket() == ticket && request.batches == batches && request.heat == heat);
+        assert_eq!(request.functions(), 1, "no cold partner admitted");
+        let q = queue(&mut b);
+        assert_eq!(q.pending.len(), 2);
+        assert_eq!((q.pending[0].opened, q.pending[0].opened_turn), opened);
+        assert!(q.pending[0].dispatched && !q.pending[1].dispatched);
+        assert!(q.pending[1].group.is_some_and(|group| group.live() && group.count == 2), "B saw the second claim");
+
+        // Both requested functions get code, and nothing stays queued.
+        compile(&mut b, request);
+        let mut requests = take_tier_up_requests(&mut b).unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = requests.pop().unwrap();
+        assert_eq!(request.functions(), 1);
+        compile(&mut b, request);
+        assert!(queue(&mut b).pending.is_empty());
+        turn(&mut b, "print([seed, left, right, other, last].map(f => f(1)).join());");
+        assert_eq!(b.data().stdout, b"2,3,4,5,6\n");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     #[cfg(feature = "http")]
     #[test]
     fn node_module_cache_unavailable_resolves_outstanding_plan() {
@@ -2685,7 +2941,7 @@ mod tests {
             slot.replace(old);
         });
         assert!(request.cache.is_none());
-        assert!(groups.get().is_some_and(DemandGroups::is_empty));
+        assert!(groups.get().is_some_and(|live| live.current().is_empty()));
     }
 
     /// A batch that opened before the plan was read mixes two stored units
@@ -3524,7 +3780,7 @@ mod tests {
         (String::from_utf8(store.data().stdout.clone()).unwrap(), compiles.load(Ordering::Relaxed))
     }
 
-    fn cache_directory(name: &str) -> std::path::PathBuf {
+    pub(super) fn cache_directory(name: &str) -> std::path::PathBuf {
         let directory = std::env::temp_dir().join(format!("offscript-tier-cache-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         directory

@@ -458,6 +458,7 @@ pub(super) fn enqueue_program<T: crate::embedding::Host>(
                     opened_at: tier_stats().then(std::time::Instant::now),
                     cached: disk_cache,
                     cache_rejected: false,
+                    expired: false,
                     dispatched: false,
                     origin,
                     late: Vec::new(),

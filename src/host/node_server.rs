@@ -77,6 +77,7 @@ pub struct NodeServerProgram {
     policy: CliRunPolicy,
     argv: Vec<String>,
     files: Option<Arc<super::ServerFiles>>,
+    pub(crate) plans: Option<Arc<crate::units::tier_up_cache::BatchPlans>>,
 }
 
 impl NodeServerProgram {
@@ -130,6 +131,7 @@ impl NodeServerProgram {
             policy: CliRunPolicy::new(Some(true), lazy),
             argv,
             files: None,
+            plans: None,
         })
     }
 
@@ -180,6 +182,7 @@ impl NodeServerProgram {
             policy: CliRunPolicy::new(Some(true), None),
             argv,
             files: None,
+            plans: None,
         })
     }
 
@@ -257,6 +260,9 @@ impl NodeServerProgram {
             self.options,
         )?;
         super::enable_script_tiering(&mut store, self.policy.tiered(), true, None)?;
+        if let Some(plans) = &self.plans {
+            crate::dynamic::share_node_plans(&mut store, plans);
+        }
         if let Some(set) = runtime.get_cached_func(&mut store, export_key!("offscript.uncaught_fd"))
         {
             set.typed::<i32, ()>(&store)?.call(&mut store, 2)?;

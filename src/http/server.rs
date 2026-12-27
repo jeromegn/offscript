@@ -1900,11 +1900,14 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
 
 /// Start a trusted Node program on the same HTTP listener and worker pool.
 #[cfg(not(offscript_compact))]
-pub async fn start_node(config: ServerConfig, program: crate::NodeServerProgram) -> Result<Server> {
+pub async fn start_node(config: ServerConfig, mut program: crate::NodeServerProgram) -> Result<Server> {
     ensure!(matches!(config.engine, EngineKind::Wasm) && config.prepared_module.is_none()
         && config.gc_heap_initial_bytes.is_none(), "Node programs supply their own engine");
     ensure!(!config.memory_details && !config.memory_diagnostics && !config.count_allocations,
         "HTTP memory diagnostics require a Fetch application");
+    if config.workers > 1 && std::env::var_os("OFFSCRIPT_LIVE_GROUPS").is_none_or(|v| v != "0") {
+        program.plans = Some(Default::default());
+    }
     start_inner(config, Startup::Node(Arc::new(program))).await
 }
 

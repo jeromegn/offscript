@@ -294,6 +294,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
             opened_at: tier_stats().then(std::time::Instant::now),
             cached: true,
             cache_rejected: false,
+            expired: false,
             heat: e.heat,
             late: Vec::new(),
         });

@@ -35,6 +35,7 @@ pub(crate) use groups::{DemandGroup, DemandGroups};
 pub use history::TierUpHistory;
 use std::sync::Arc;
 use super::{FileStore, Variant};
+pub(crate) use groups::{BatchPlans, GroupSource};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"fstierU6";

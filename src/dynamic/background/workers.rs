@@ -128,6 +128,149 @@ fn module_flights_share_only_same_engine_and_release_waiters() {
     assert!(rx.try_recv().unwrap().1.is_err());
 }
 
+/// B's waiting batch holds a unit that A has just started, and one function
+/// more. B splits it, joins A's compile, and compiles only the new function.
+#[cfg(all(test, feature = "http"))]
+#[test]
+fn live_stores_split_a_waiting_batch_and_share_the_claimed_unit() {
+    use crate::units::tier_up_cache::TEST_STORE;
+    type Store = wasmtime::Store<crate::host::Host>;
+    if !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+        || !crate::units::tier_up_cache::enabled() || Window::get().functions < 4
+        || Window::get().bytes < 512 { return; }
+    // Flights are process-wide: no other test uses this source.
+    const SOURCES: &[(&str, &str)] = &[("live-claim.mjs", "
+        export function seed(n) { return n + 1; }
+        export function left(n) { return n + 2; }
+        export function right(n) { return n + 3; }
+        export function fresh(n) { return n + 4; }
+        globalThis.seed = seed; globalThis.left = left;
+        globalThis.right = right; globalThis.fresh = fresh;
+    ")];
+    let directory = super::tests::cache_directory("node-live-claim");
+    fn queue(store: &Store) -> &Queue {
+        store.data().embedded.dynamic.as_ref().unwrap().background.as_ref().unwrap()
+    }
+    fn on_worker<R: Send>(directory: &std::path::Path, work: impl FnOnce() -> Result<R> + Send) -> R {
+        crate::units::on_compiler_thread(|| {
+            TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.into(), "esm".into())));
+            let result = work();
+            TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+            result
+        }).unwrap()
+    }
+    // The steps of a worker's job in `dispatch_to`, one at a time.
+    let prepare = |request: &mut TierUpRequest, engine: &wasmtime::Engine| on_worker(&directory, || {
+        let record = request.prepare_worker_cache(engine).expect("a record to share");
+        assert!(request.load_group(engine, &record).is_none(), "nothing is stored yet");
+        Ok(record)
+    });
+    let compile = |request: &TierUpRequest, engine: &wasmtime::Engine| on_worker(&directory, ||
+        request.compile_on_worker(engine, None, crate::units::script_module));
+    let shared = Arc::new(super::BatchPlans::default());
+    let launch = |stored: bool| {
+        let mut store = super::http::tests::modules(64, SOURCES, true);
+        crate::dynamic::configure_node_tiering(&mut store);
+        store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().plans = Some(shared.clone());
+        // Retain the fixture's dispatch barrier, without speculative HTTP expansion.
+        store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+        super::tests::turn(&mut store, "seed(1); seed(2);");
+        let mut seed = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+        let engine = store.engine().clone();
+        prepare(&mut seed, &engine);
+        let seed = compile(&seed, &engine);
+        assert_eq!(seed.cached, stored);
+        assert!(install_tier_up(&mut store, seed).unwrap());
+        store
+    };
+    let mut a = launch(false);
+    let mut b = launch(true);
+    let engine = a.engine().clone();
+    assert!(wasmtime::Engine::same(&engine, b.engine()));
+
+    // B's batch opens, and B applies the plan, before A claims anything in it.
+    super::tests::turn(&mut b, "left(1); left(2); right(1); right(2); fresh(1); fresh(2);");
+    b.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().apply_late_plans();
+    assert_eq!(queue(&b).pending.len(), 1);
+    let (base, ticket) = (queue(&b).pending[0].base, queue(&b).pending[0].ticket);
+    let waiting = queue(&b).pending[0].batches.clone();
+    assert_eq!(waiting.len(), 3);
+    let live = |store: &Store| match queue(store).groups[&base].get().unwrap() {
+        super::GroupSource::Live(plan) => plan.clone(),
+        _ => panic!("expected a shared plan"),
+    };
+    assert!(Arc::ptr_eq(&live(&a), &live(&b)), "one plan for both Stores");
+
+    // A's worker claims the pair and owns its compile, which has not finished.
+    super::tests::turn(&mut a, "left(1); left(2); right(1); right(2);");
+    let mut requests = take_tier_up_requests(&mut a).unwrap();
+    assert_eq!(requests.len(), 1);
+    let mut owner = requests.pop().unwrap();
+    assert_eq!(owner.batches, waiting[..2]);
+    let version = live(&a).version();
+    let record = prepare(&mut owner, &engine);
+    assert_eq!(live(&b).version(), version + 1);
+    let plan = live(&b).current();
+    let claimed = plan.find(waiting[0]).unwrap();
+    assert!(claimed.live() && queue(&b).can_fill(base, &plan, claimed), "B can still collect the pair");
+    let destination = |ticket| {
+        let (done, results) = mpsc::sync_channel(1);
+        (Destination { ticket, done, ready: Arc::new(AtomicBool::new(false)) }, results)
+    };
+    assert!(admit(&engine, record.clone(), &destination(owner.ticket()).0) == Admission::Owner);
+
+    // B dispatches now. Every waiting function leaves once, on one of two tickets.
+    let mut requests = take_tier_up_requests(&mut b).unwrap();
+    assert_eq!(requests.len(), 2);
+    let mut fresh = requests.pop().unwrap();
+    let mut pair = requests.pop().unwrap();
+    assert_eq!((&pair.batches[..], &fresh.batches[..]), waiting.split_at(2));
+    assert_eq!(pair.ticket(), ticket);
+    assert_ne!(fresh.ticket(), ticket);
+    assert_eq!(queue(&b).pending.len(), 2);
+    assert!(queue(&b).pending.iter().all(|p| p.dispatched));
+    assert!(!queue(&b).can_fill(base, &plan, claimed), "do not wait for members that already left");
+
+    assert!(prepare(&mut pair, &engine) == record, "the same unit");
+    let (peer, results) = destination(pair.ticket());
+    assert!(admit(&engine, record.clone(), &peer) == Admission::Follower);
+    drop(pair);
+    // The new function does not wait for A.
+    assert!(prepare(&mut fresh, &engine) != record);
+    let compiled = compile(&fresh, &engine);
+    assert!(!compiled.cached && install_tier_up(&mut b, compiled).unwrap());
+    drop(fresh);
+    assert!(results.try_recv().is_err(), "A is still compiling");
+
+    let compiled = compile(&owner, &engine);
+    assert!(!compiled.cached);
+    let module = compiled.module.clone();
+    let result = Ok(compiled);
+    publish(owner.ticket(), &result);
+    drop(owner);
+    assert!(install_tier_up(&mut a, result.unwrap()).unwrap());
+    let (received, result) = results.try_recv().unwrap();
+    let shared = result.unwrap();
+    assert_eq!((received, shared.ticket()), (ticket, ticket));
+    assert!(shared.cached && wasmtime::Module::same(&shared.module, &module), "one compile serves both");
+    assert!(install_tier_up(&mut b, shared).unwrap());
+    assert!(results.try_recv().is_err(), "delivered once");
+
+    super::tests::turn(&mut a, "print([seed, left, right].map(f => f(1)).join());");
+    super::tests::turn(&mut b, "print([seed, left, right, fresh].map(f => f(1)).join());");
+    assert_eq!(a.data().stdout, b"2,3,4\n");
+    assert_eq!(b.data().stdout, b"2,3,4,5\n");
+    assert!(queue(&a).pending.is_empty() && queue(&b).pending.is_empty(), "no ticket is left");
+    assert!(FLIGHTS.lock().unwrap().iter().all(|flight| flight.record != record));
+    // Only the Stores keep their plan.
+    let plan = Arc::downgrade(&live(&a));
+    drop(a);
+    assert!(plan.upgrade().is_some());
+    drop(b);
+    assert!(plan.upgrade().is_none());
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 pub(super) struct Workers {
     engine: wasmtime::Engine,
     native: Arc<Native>,
@@ -388,18 +531,18 @@ impl Workers {
     /// Use only the existing pool. The per-queue budget includes retired
     /// namespaces, and abandoned lookups pin neither the program nor a Store.
     pub(super) fn prefetch_groups(
-        &self, variant: crate::units::Variant, options: crate::JavascriptOptions,
+        &self, plans: Option<&Arc<super::BatchPlans>>, variant: crate::units::Variant, options: crate::JavascriptOptions,
         program: &Arc<crate::lazy::Program>, base: u32, names_end: u32,
     ) -> Option<super::ModuleGroups> {
         let pool = self.pool.as_ref()?;
         let lease = pool.compiler.running()?;
-        let groups = super::ModuleGroups::default();
+        let groups = super::GroupSlot::new(plans);
         let slot = Arc::downgrade(&groups);
         let program = Arc::downgrade(program);
         let engine = self.engine.clone();
         pool.compiler.spawn(&lease, move || {
             let (Some(slot), Some(program)) = (slot.upgrade(), program.upgrade()) else { return };
-            slot.get_or_init(|| {
+            slot.value.get_or_init(|| {
                 crate::units::tier_up_cache::Identity::new(&engine, variant, options, &program, base, Some(names_end))
                     .map(|mut cache| {
                         // Only linked Node modules prefetch: the namespace that
@@ -407,7 +550,7 @@ impl Workers {
                         if cfg!(feature = "adaptive-codegen") && engine.offscript_supports_block_counters() {
                             cache.bind_learning();
                         }
-                        cache.demand_groups(program.batches())
+                        cache.live_groups(program.batches(), slot.shared.as_deref())
                     })
                     .unwrap_or_default()
             });

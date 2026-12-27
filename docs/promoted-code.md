@@ -4,6 +4,20 @@ Offscript starts a tiered program in the interpreter. As functions get hot,
 workers compile them in batches. These optimizations affect the generated
 batches and need no changes to application code.
 
+## Compiling across HTTP workers
+
+When several workers serve a Node HTTP app, they can discover the same hot
+functions in different orders. The first worker to request compilation
+records which functions it grouped together. Other workers can then ask for
+the same unit, share a compilation already in progress or use the compiled
+result. While a worker waits, it continues to interpret those calls.
+
+Each worker checks the unit against its own module and bindings. Workers
+keep their own heaps, closures and module state. The server keeps weak
+references to a bounded set of plans. If a plan is missing or full, workers
+can still build units independently. Set `OFFSCRIPT_LIVE_GROUPS=0` to
+disable this coordination for a comparison.
+
 ## Shared address bases
 
 Workers place each position-independent unit's data and function entries in
