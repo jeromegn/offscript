@@ -325,6 +325,16 @@ fn cached(name: &str, compound: bool) -> Option<&'static str> {
     })
 }
 
+/// Whether `place` would give an operation of `list` a cell. The async
+/// lowering passes on only the blocks that need site cells.
+pub(crate) fn has_sites(list: &[W]) -> bool {
+    list.iter().any(|instruction| {
+        let mut found = matches!(instruction, W::Call(name) if cached(name, false).is_some());
+        crate::late_cleanup::for_each_list(instruction, |nested| found = found || has_sites(nested));
+        found
+    })
+}
+
 /// The top-level names of one module whose reads its sites treat apart,
 /// by key.
 #[derive(Default)]
@@ -523,6 +533,7 @@ mod tests {
             ("eval.js", include_str!("../tests/js/w5-module-sites-graph/eval.js")),
             ("getters.js", include_str!("../tests/js/module-binding-getters.js")),
             ("nested.js", include_str!("../tests/js/module-getter-publication.js")),
+            ("async.js", include_str!("../tests/js/w5-module-sites-graph/async.js")),
         ]);
         let getters = sources(&[
             ("main.js", include_str!("../tests/js/module-binding-getters-graph/main.js")),
@@ -535,9 +546,23 @@ mod tests {
             assert_eq!(run(&single, "./strings.js", threshold), include_str!("../tests/js/linked-empty-strings.stdout"), "strings, threshold {threshold:?}");
             assert_eq!(run(&single, "./getters.js", threshold), include_str!("../tests/js/module-binding-getters.stdout"), "getters, threshold {threshold:?}");
             assert_eq!(run(&single, "./nested.js", threshold), include_str!("../tests/js/module-getter-publication.stdout"), "nested getters, threshold {threshold:?}");
+            assert_eq!(run(&single, "./async.js", threshold), include_str!("../tests/js/w5-module-sites-graph/async.stdout"), "async blocks, threshold {threshold:?}");
             assert_eq!(run(&getters, "./main.js", threshold), include_str!("../tests/js/module-binding-getters-graph/main.stdout"), "getter graph, threshold {threshold:?}");
             assert_eq!(run(&single, "./eval.js", threshold), include_str!("../tests/js/w5-module-sites-graph/eval.stdout"), "eval, threshold {threshold:?}");
         }
+    }
+
+    /// An async block without a property operation was left out of the site
+    /// pass, so each of its module reads walked the scope chain by name.
+    #[test]
+    fn variable_reads_alone_need_cells() {
+        use tarnik_ast::WatInstruction as W;
+        let read = || vec![W::local_get("$scope"), W::i32_const(88), W::call("$get_variable")];
+        assert_eq!(crate::lookups::count_sites(&read()), 0);
+        assert!(super::has_sites(&read()));
+        assert!(super::has_sites(&[W::i32_const(1), W::r#if(vec![], Some(read()))]));
+        assert!(super::has_sites(&[W::call(super::IMPORT_READ)]));
+        assert!(!super::has_sites(&[W::i32_const(1), W::call("$fs_async_await")]));
     }
 
     /// The fixtures above also pass when nothing is learned. Here the host

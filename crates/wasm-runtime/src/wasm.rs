@@ -957,8 +957,9 @@ pub fn generate_module() -> WatModule {
         // Native promise core (docs/async-performance.md). An intrinsic
         // promise is an Object whose value slot holds its PromiseRecord: the
         // record is the [[PromiseState]] brand. state is 0 pending,
-        // 1 fulfilled, 2 rejected; reactions is null, one PromiseReaction or
-        // a PromiseReactionList, in registration order.
+        // 1 fulfilled, 2 rejected; reactions is null, one reaction or a
+        // PromiseReactionList of them, in registration order. A reaction is a
+        // PromiseReaction, or the resume Function of a compiled await.
         struct PromiseRecord {
             state: mut i32,
             result: mut anyref,
@@ -1225,6 +1226,14 @@ pub fn generate_module() -> WatModule {
         // 4 async generator await, 5 queueMicrotask callback, 6 intrinsic settlement)
         // and bit 3 marks a rejection. Capacity is a power of two; a drained
         // queue keeps at most 256 entries of storage.
+        // Keep the first job of an empty queue in globals. Consecutive
+        // awaits usually have no other work queued. Only overlapping jobs
+        // need ring storage. Count includes both, head indexes the ring.
+        static mut fs_first_tag: i32 = -1;
+        static mut fs_first_a: anyref = null;
+        static mut fs_first_b: anyref = null;
+        static mut fs_first_c: anyref = null;
+        static mut fs_first_owner: anyref = null;
         static mut fs_jobs: AnyrefArray = [];
         static mut fs_jobs_head: i32 = 0;
         static mut fs_jobs_count: i32 = 0;
@@ -1499,7 +1508,12 @@ pub fn generate_module() -> WatModule {
         static mut symbol_to_string_tag: Nullable<Symbol> = null;
         static mut symbol_unscopables: Nullable<Symbol> = null;
         static mut symbol_async_dispose: Nullable<Symbol> = null;
+        // The older await transformer fills this separate table. Native
+        // promise jobs also check it before each turn but never populate it.
+        // Wasmtime's PageIdle reads exactly five elements from the host. With
+        // any other length every idle checkpoint enters Wasm.
         static mut thenables: Thenables = [null; 5];
+        static mut fs_thenables_pending: i32 = 0;
 
         // Memory management functions required by the Component Model
         #[export("cabi_realloc")]
@@ -1801,45 +1815,28 @@ pub fn generate_module() -> WatModule {
         }
 
         fn push_thenable(callback: Function, thenable_obj: anyref) -> anyref {
-            let len: i32 = len!(thenables);
-            let mut i: i32 = 0;
-
-            while i < len {
+            let i: i32 = 0;
+            while i < len!(thenables) {
                 if ref_test!(thenables[i], null) {
-                    thenables[i] = Thenable {
-                        thenable: thenable_obj,
-                        callback: callback
-                    };
-
-                    return null;
+                    thenables[i] = Thenable { thenable: thenable_obj, callback: callback };
+                    fs_thenables_pending += 1;
+                    break;
                 }
                 i += 1;
             }
-
-            // TODO: at the moment we don't extend the array if it's full. for now it's fine as
-            // I'm creating the array with 100 elements, but eventually the initial array could be
-            // smaller and then we extend it as needed
             return null;
         }
 
         fn process_thenables() {
-            // log(create_arguments_1(create_string_from_array("process thenables")));
-            let len: i32 = len!(thenables);
-            let mut i: i32 = 0;
-
-            while i < len {
-                if !ref_test!(thenables[i], null) {
-                    // log(create_arguments_1(create_string_from_array("found thenable")));
-                    let thenable: Thenable = thenables[i] as Thenable;
-                    thenables[i] = null;
-
-                    set_then_callback(thenable.thenable, thenable.callback);
-                    // the processed thenable could add more, so let's restart
-                    // TODO: return_call should be used here, so we don't crash the stack
-                    process_thenables();
-                    return;
-                }
-                i += 1;
+            while fs_thenables_pending != 0 {
+                // Dequeue before calling user code. A callback can reenter
+                // this loop or put a new entry in the first available slot.
+                let i: i32 = 0;
+                while ref_test!(thenables[i], null) { i += 1; }
+                let thenable: Thenable = thenables[i] as Thenable;
+                thenables[i] = null;
+                fs_thenables_pending -= 1;
+                set_then_callback(thenable.thenable, thenable.callback);
             }
         }
 
@@ -19874,12 +19871,11 @@ pub fn generate_module() -> WatModule {
             fs_script_in_turn = op == 0;
         }
 
-        fn fs_jobs_grow() {
+        fn fs_jobs_grow(count: i32) {
             let capacity: i32 = fs_jobs_mask + 1;
             let next: i32 = capacity * 2;
             if next < 64 { next = 64; }
             let grown: AnyrefArray = [null; next * 5];
-            let count: i32 = fs_jobs_count;
             if count != 0 {
                 let old: AnyrefArray = fs_jobs;
                 let head: i32 = fs_jobs_head;
@@ -19896,9 +19892,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_job_enqueue(tag: i32, a: anyref, b: anyref, c: anyref, owner: anyref) {
-            if fs_jobs_count > fs_jobs_mask { fs_jobs_grow(); }
+            if fs_jobs_count == 0 {
+                fs_first_tag = tag;
+                fs_first_a = a;
+                fs_first_b = b;
+                fs_first_c = c;
+                fs_first_owner = owner;
+                fs_jobs_count = 1;
+                return;
+            }
+            let count: i32 = fs_jobs_count - (fs_first_tag >= 0);
+            if count > fs_jobs_mask { fs_jobs_grow(count); }
             let jobs: AnyrefArray = fs_jobs;
-            let slot: i32 = ((fs_jobs_head + fs_jobs_count) & fs_jobs_mask) * 5;
+            let slot: i32 = ((fs_jobs_head + count) & fs_jobs_mask) * 5;
             jobs[slot] = tag as i31ref;
             jobs[slot + 1] = a;
             jobs[slot + 2] = b;
@@ -19945,18 +19951,35 @@ pub fn generate_module() -> WatModule {
                 if budget > 0 && turns > budget {
                     throw!(JSException, create_error(data!("Error"), create_string_from_array("Microtask budget exceeded")));
                 }
-                let jobs: AnyrefArray = fs_jobs;
-                let slot: i32 = fs_jobs_head * 5;
-                let tag: i32 = jobs[slot] as i31ref as i32;
-                let a: anyref = jobs[slot + 1];
-                let b: anyref = jobs[slot + 2];
-                let c: anyref = jobs[slot + 3];
-                let owner: anyref = jobs[slot + 4];
-                jobs[slot + 1] = null;
-                jobs[slot + 2] = null;
-                jobs[slot + 3] = null;
-                jobs[slot + 4] = null;
-                fs_jobs_head = (fs_jobs_head + 1) & fs_jobs_mask;
+                let tag: i32 = fs_first_tag;
+                let a: anyref = null;
+                let b: anyref = null;
+                let c: anyref = null;
+                let owner: anyref = null;
+                if tag >= 0 {
+                    a = fs_first_a;
+                    b = fs_first_b;
+                    c = fs_first_c;
+                    owner = fs_first_owner;
+                    fs_first_tag = -1;
+                    fs_first_a = null;
+                    fs_first_b = null;
+                    fs_first_c = null;
+                    fs_first_owner = null;
+                } else {
+                    let jobs: AnyrefArray = fs_jobs;
+                    let slot: i32 = fs_jobs_head * 5;
+                    tag = jobs[slot] as i31ref as i32;
+                    a = jobs[slot + 1];
+                    b = jobs[slot + 2];
+                    c = jobs[slot + 3];
+                    owner = jobs[slot + 4];
+                    jobs[slot + 1] = null;
+                    jobs[slot + 2] = null;
+                    jobs[slot + 3] = null;
+                    jobs[slot + 4] = null;
+                    fs_jobs_head = (fs_jobs_head + 1) & fs_jobs_mask;
+                }
                 fs_jobs_count = fs_jobs_count - 1;
                 fs_job_owner_set(owner);
                 let kind: i32 = tag & 7;
@@ -20744,9 +20767,13 @@ pub fn generate_module() -> WatModule {
         fn fs_async_resume(resume: Function, rejected: i32, value: anyref) {
             fs_async_resume_ok = 1 - rejected;
             fs_async_resume_value = value;
+            // Set the continuation's strictness for direct re-entry.
+            let previous: i32 = global_strict_mode;
+            global_strict_mode = resume.strict & 1;
             try {
                 call_function(resume, null, fs_empty_js_args, null);
             } catch(JSException, ignored: anyref) {}
+            global_strict_mode = previous;
             fs_async_resume_value = null;
         }
 
@@ -21030,6 +21057,18 @@ pub fn generate_module() -> WatModule {
             fs_promise_perform_then(fs_promise_resolve_intrinsic(value), reaction);
         }
 
+        fn fs_promise_trigger(reaction: anyref, state: i32, value: anyref) {
+            if ref_test!(reaction, Function) {
+                // The owner that fs_async_await left in the continuation.
+                let resume: Function = reaction as Function;
+                let owner: anyref = resume.properties;
+                resume.properties = null;
+                fs_job_enqueue((state - 1) << 3, resume, value, null, owner);
+                return;
+            }
+            fs_job_enqueue(1 | ((state - 1) << 3), reaction, value, null, (reaction as PromiseReaction).owner);
+        }
+
         // FulfillPromise and RejectPromise: TriggerPromiseReactions in order.
         fn fs_promise_settle(promise: Object, state: i32, value: anyref) {
             let record: PromiseRecord = promise.value as PromiseRecord;
@@ -21042,17 +21081,15 @@ pub fn generate_module() -> WatModule {
                 if state == 2 { fs_host_promise_rejected(promise); }
                 return;
             }
-            let tag: i32 = 1 | ((state - 1) << 3);
-            if ref_test!(reactions, PromiseReaction) {
-                fs_job_enqueue(tag, reactions, value, null, (reactions as PromiseReaction).owner);
+            if !ref_test!(reactions, PromiseReactionList) {
+                fs_promise_trigger(reactions, state, value);
                 return;
             }
             let list: PromiseReactionList = reactions as PromiseReactionList;
             let items: AnyrefArray = list.items;
             let i: i32 = 0;
             while i < list.length {
-                let reaction: PromiseReaction = items[i] as PromiseReaction;
-                fs_job_enqueue(tag, reaction, value, null, reaction.owner);
+                fs_promise_trigger(items[i], state, value);
                 i += 1;
             }
         }
@@ -21094,13 +21131,13 @@ pub fn generate_module() -> WatModule {
             fs_job_enqueue(3, promise, resolution, then, fs_job_owner_get());
         }
 
-        fn fs_promise_add_reaction(record: PromiseRecord, reaction: PromiseReaction) {
+        fn fs_promise_add_reaction(record: PromiseRecord, reaction: anyref) {
             let current: anyref = record.reactions;
             if ref_test!(current, null) {
                 record.reactions = reaction;
                 return;
             }
-            if ref_test!(current, PromiseReaction) {
+            if !ref_test!(current, PromiseReactionList) {
                 let pair: AnyrefArray = [null; 4];
                 pair[0] = current;
                 pair[1] = reaction;
@@ -21244,7 +21281,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // Await in a compiled async function (async_lower.rs). resume is the
-        // continuation for this await site; its receiver is the frame.
+        // activation's only continuation; its receiver is the frame.
         fn fs_async_await(value: anyref, resume: Function) -> anyref {
             let owner: anyref = fs_job_owner_get();
             if ref_test!(value, Object) {
@@ -21256,10 +21293,12 @@ pub fn generate_module() -> WatModule {
                         if record.state == 2 { fs_host_promise_handled(object); }
                         let state: i32 = record.state;
                         if state == 0 {
-                            fs_promise_add_reaction(record, PromiseReaction {
-                                kind: 0, on_fulfilled: resume, on_rejected: null, target: null,
-                                resolve: null, reject: null, owner: owner
-                            });
+                            // The continuation is its own reaction. It waits
+                            // for one promise at a time, and no JavaScript can
+                            // reach its (unused) property map, so that slot
+                            // holds the owner until the promise settles.
+                            resume.properties = owner;
+                            fs_promise_add_reaction(record, resume);
                         } else {
                             fs_job_enqueue((state - 1) << 3, resume, record.result, null, owner);
                         }
@@ -21287,6 +21326,16 @@ pub fn generate_module() -> WatModule {
         // sloppy-mode receiver coercion of ordinary calls.
         fn fs_async_continuation(function: Function) -> Function {
             function.builtin = function.builtin | (1 << 31);
+            return function;
+        }
+
+        // The same for a continuation whose body cannot observe the
+        // execution-context protocol (src/call_protocol.rs, PLAIN: bit 5 of
+        // strict). It does not count its own call, so bit 28 has the runtime
+        // re-entry that starts it do so.
+        fn fs_async_plain_continuation(function: Function) -> Function {
+            function.strict = function.strict | 32;
+            function.builtin = function.builtin | (1 << 31) | (1 << 28);
             return function;
         }
 

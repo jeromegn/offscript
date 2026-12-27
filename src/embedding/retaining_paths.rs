@@ -802,6 +802,8 @@ pub fn named_retaining_paths<T: Host>(
                     let semantic = match name.as_str() {
                         "fs_global_property_map" => " (globalThis own properties)",
                         "fs_jobs" => " (engine job queue)",
+                        "fs_first_a" | "fs_first_b" | "fs_first_c" => " (engine job queue, first job)",
+                        "fs_first_owner" => " (engine job queue, first job's owner)",
                         "fs_realm" => " (current realm)",
                         "fs_web_timer_registry" => " (engine timer registry)",
                         "fs_module_environment" => " (module environment)",

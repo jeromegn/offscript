@@ -186,6 +186,9 @@ struct Compiler<'a> {
     next_sibling: Vec<Option<usize>>,
     /// Whether a node held by another node's function has several ways in.
     joins: Vec<bool>,
+    /// The reachable nodes that end in an await, by ID. A suspended frame
+    /// stores the index of its node here when there are several.
+    awaits: Vec<usize>,
     serial: usize,
 }
 
@@ -225,6 +228,7 @@ impl<'a> Compiler<'a> {
             first_child: vec![],
             next_sibling: vec![],
             joins: vec![],
+            awaits: vec![],
             serial: 0,
         }
     }
@@ -270,6 +274,17 @@ impl<'a> Compiler<'a> {
         let first = self.sequence(&body, vec![], None, None, &BTreeMap::new())?;
         let (order, single_entry) = self.place_nodes(first);
         let direct = self.prune_frame(first, single_entry);
+        self.awaits = order.iter().copied()
+            .filter(|&id| matches!(self.nodes[id].end, End::Await { .. }))
+            .collect();
+        self.awaits.sort_unstable();
+        if !self.awaits.is_empty() {
+            // The activation's continuation Function, created lazily.
+            self.fields.insert("$async_resume".into(), T::ref_null("$Function"));
+        }
+        if self.awaits.len() > 1 {
+            self.fields.insert("$async_state".into(), T::I32);
+        }
         self.reachable_reads = self.find_reachable_reads(&order);
         self.module.add_type(
             &self.frame,
@@ -286,11 +301,15 @@ impl<'a> Compiler<'a> {
         );
         self.module.add_function(self.settle_function());
         // Skip the many control-flow-only blocks. The frame plumbing
-        // added by emit_node cannot contain a property operation.
+        // added by emit_node contains neither a property operation nor a
+        // variable read. A block that only calls a module's function still
+        // needs its variable cell.
         let mut has_sites = vec![false; self.nodes.len()];
         for (node, holder) in self.nodes.iter().zip(&self.holders) {
             if let Some(root) = *holder {
-                has_sites[root] |= crate::lookups::count_sites(&node.code) != 0;
+                has_sites[root] = has_sites[root]
+                    || crate::lookups::count_sites(&node.code) != 0
+                    || crate::module_sites::has_sites(&node.code);
             }
         }
         for id in 0..self.nodes.len() {
@@ -301,6 +320,15 @@ impl<'a> Compiler<'a> {
                 site_functions.push(self.node_name(id));
             }
             self.emit_function(id, if id == first { &direct } else { &[] });
+        }
+        if !self.awaits.is_empty() {
+            self.module.add_function(self.resume_function());
+        }
+        if self.awaits.len() > 1 {
+            let mut create = WatFunction::new(self.create_name());
+            create.add_param("$frame", &T::r#ref(&self.frame));
+            create.add_instructions(self.create_continuation());
+            self.module.add_function(create);
         }
         let mut wrapper = self.original.clone();
         wrapper.locals.clear();
@@ -517,9 +545,6 @@ impl<'a> Compiler<'a> {
                         labels,
                     )?;
                     let saved = self.saves(&stack);
-                    // The site's continuation Function, created lazily.
-                    self.fields
-                        .insert(format!("$async_resume_{id}").into(), T::ref_null("$Function"));
                     Some(End::Await {
                         next: after,
                         bad,
@@ -878,6 +903,71 @@ impl<'a> Compiler<'a> {
             W::call("$fs_async_continuation"),
         ]
     }
+    fn resume_name(&self) -> String {
+        format!("{}_resume", self.node_name(self.awaits[0]))
+    }
+    fn create_name(&self) -> String {
+        format!("{}_continuation", self.node_name(self.awaits[0]))
+    }
+    /// Create the activation's continuation and keep it in the frame. Every
+    /// await uses it: an activation waits at one place at a time, and its
+    /// reaction is gone from the promise and the queue once it resumes.
+    fn create_continuation(&self) -> Vec<W> {
+        let mut code = vec![W::local_get("$frame")];
+        code.extend(self.closure(&self.resume_name()));
+        code.push(W::struct_set(&self.frame, "$async_resume"));
+        code
+    }
+    /// Resume either edge of the await where the frame is suspended.
+    /// fs_async_resume passes the outcome in two globals.
+    fn resume_function(&self) -> WatFunction {
+        let mut f = self.callback(&self.resume_name());
+        f.add_local_exact("$value", T::Anyref);
+        f.add_instructions(vec![
+            W::global_get("$fs_async_resume_value"),
+            W::local_set("$value"),
+        ]);
+        f.add_instructions(self.resume_edges(0, &self.awaits));
+        f.add_instruction(W::ref_null_any());
+        f
+    }
+    /// The edges of `awaits`, whose first index is `base`, found by bisection.
+    fn resume_edges(&self, base: usize, awaits: &[usize]) -> Vec<W> {
+        if let [id] = awaits {
+            let End::Await { next, bad, saved, used } = &self.nodes[*id].end else {
+                unreachable!()
+            };
+            let arm = |target: usize, value: bool| {
+                let mut arm = Vec::new();
+                for name in saved {
+                    arm.extend(self.get(name));
+                    // The resumed operand stack now owns this value.
+                    arm.extend(self.clear(name));
+                }
+                if value {
+                    arm.push(W::local_get("$value"));
+                }
+                arm.extend([
+                    W::local_get("$frame"),
+                    W::return_call(format!("${}", self.node_name(target))),
+                ]);
+                arm
+            };
+            return vec![
+                W::global_get("$fs_async_resume_ok"),
+                W::r#if(arm(*next, *used), Some(arm(*bad, true))),
+            ];
+        }
+        let (low, high) = awaits.split_at(awaits.len() / 2);
+        let middle = base + low.len();
+        let mut code = self.get("$async_state");
+        code.extend([
+            W::i32_const(middle as i32),
+            W::I32LtU,
+            W::r#if(self.resume_edges(base, low), Some(self.resume_edges(middle, high))),
+        ]);
+        code
+    }
     fn callback(&self, name: &str) -> WatFunction {
         let mut f = WatFunction::new(name);
         for (name, ty) in [
@@ -955,7 +1045,6 @@ impl<'a> Compiler<'a> {
         target: &Target,
         count: usize,
         f: &mut WatFunction,
-        callbacks: &mut Vec<WatFunction>,
     ) -> Vec<W> {
         let mut code = Vec::with_capacity(target.base + target.arity + 2);
         for i in (0..target.base).chain(count - target.arity..count) {
@@ -963,7 +1052,7 @@ impl<'a> Compiler<'a> {
         }
         if self.merged(id, target.node) {
             if !self.joins[target.node] {
-                return self.emit_merged(target.node, code, f, callbacks);
+                return self.emit_merged(target.node, code, f);
             }
             debug_assert_eq!(code.len(), self.nodes[target.node].input.len());
             for i in (0..code.len()).rev() {
@@ -987,7 +1076,6 @@ impl<'a> Compiler<'a> {
         id: usize,
         mut code: Vec<W>,
         f: &mut WatFunction,
-        callbacks: &mut Vec<WatFunction>,
     ) -> Vec<W> {
         for join in self.children(id).filter(|&next| self.joins[next]) {
             code = vec![W::block(join_label(join), Signature::default(), code)];
@@ -1001,7 +1089,7 @@ impl<'a> Compiler<'a> {
                     input.push(W::RefAsNonNull);
                 }
             }
-            code.extend(self.emit_merged(join, input, f, callbacks));
+            code.extend(self.emit_merged(join, input, f));
         }
         code
     }
@@ -1010,7 +1098,6 @@ impl<'a> Compiler<'a> {
         id: usize,
         input: Vec<W>,
         f: &mut WatFunction,
-        callbacks: &mut Vec<WatFunction>,
     ) -> Vec<W> {
         // A call-site marker names the calls before it, back to the last
         // one. Keep this node's from reaching the calls before the edge.
@@ -1022,7 +1109,7 @@ impl<'a> Compiler<'a> {
         } else {
             vec![]
         };
-        code.extend(self.emit_node(id, input, f, callbacks));
+        code.extend(self.emit_node(id, input, f));
         code
     }
     /// The function of node `id` and of the nodes merged into it. They share
@@ -1042,8 +1129,7 @@ impl<'a> Compiler<'a> {
         f.add_result(T::Anyref);
         f.add_local_exact("$value", T::Anyref);
         f.add_local_exact("$condition", T::I32);
-        let mut callbacks = Vec::new();
-        let body = self.emit_node(id, input, &mut f, &mut callbacks);
+        let body = self.emit_node(id, input, &mut f);
         let mut caught = vec![W::local_set("$value")];
         if let Some(handler) = &self.nodes[id].handler {
             for name in &handler.saved {
@@ -1061,9 +1147,6 @@ impl<'a> Compiler<'a> {
             W::r#try(body, vec![("$JSException".into(), caught)], None),
             W::ref_null_any(),
         ]);
-        for callback in callbacks {
-            self.module.add_function(callback);
-        }
         self.module.add_function(f);
     }
     /// The code of node `id` and of the nodes merged after it, with its
@@ -1074,7 +1157,6 @@ impl<'a> Compiler<'a> {
         id: usize,
         input: Vec<W>,
         f: &mut WatFunction,
-        callbacks: &mut Vec<WatFunction>,
     ) -> Vec<W> {
         let Node {
             code,
@@ -1132,14 +1214,14 @@ impl<'a> Compiler<'a> {
             }
             match end {
                 End::Goto(target) => {
-                    body.extend(self.jump(id, target, stack.len(), f, callbacks));
+                    body.extend(self.jump(id, target, stack.len(), f));
                 }
                 End::Branch(yes, no) => {
-                    let yes = self.jump(id, yes, stack.len(), f, callbacks);
-                    let no = self.jump(id, no, stack.len(), f, callbacks);
+                    let yes = self.jump(id, yes, stack.len(), f);
+                    let no = self.jump(id, no, stack.len(), f);
                     let branch = [W::local_get("$condition"), W::r#if(yes, Some(no))];
                     if self.children(id).any(|next| self.joins[next]) {
-                        body.extend(self.emit_joins(id, Vec::from(branch), f, callbacks));
+                        body.extend(self.emit_joins(id, Vec::from(branch), f));
                     } else {
                         body.extend(branch);
                     }
@@ -1153,13 +1235,13 @@ impl<'a> Compiler<'a> {
                         ]);
                     }
                     let target = Target::all(*target, stack.len());
-                    body.extend(self.jump(id, &target, stack.len(), f, callbacks));
+                    body.extend(self.jump(id, &target, stack.len(), f));
                 }
                 End::Await {
                     next,
                     bad,
                     saved,
-                    used,
+                    ..
                 } => {
                     for (i, name) in saved.iter().enumerate() {
                         body.extend([
@@ -1169,53 +1251,28 @@ impl<'a> Compiler<'a> {
                         ]);
                     }
                     body.extend(self.clear_before_await(*next, *bad, handler.as_ref()));
-                    body.push(W::local_get("$value"));
-                    // One continuation per await site resumes either edge.
-                    // fs_async_resume passes the outcome in two globals.
-                    let name = format!("{}_resume", self.node_name(id));
-                    let mut callback = self.callback(&name);
-                    callback.add_local_exact("$value", T::Anyref);
-                    callback.add_instructions(vec![
-                        W::global_get("$fs_async_resume_value"),
-                        W::local_set("$value"),
-                    ]);
-                    let mut arms = Vec::new();
-                    for (target, value) in [(*next, *used), (*bad, true)] {
-                        let mut arm = Vec::new();
-                        for name in saved {
-                            arm.extend(self.get(name));
-                            // The resumed operand stack now owns this value.
-                            arm.extend(self.clear(name));
-                        }
-                        if value {
-                            arm.push(W::local_get("$value"));
-                        }
-                        arm.extend([
+                    let create = if self.awaits.len() > 1 {
+                        let state = self.awaits.binary_search(&id).unwrap();
+                        body.extend([
                             W::local_get("$frame"),
-                            W::return_call(format!("${}", self.node_name(target))),
+                            W::i32_const(state as i32),
+                            W::struct_set(&self.frame, "$async_state"),
                         ]);
-                        arms.push(arm);
-                    }
-                    let bad_arm = arms.pop();
-                    callback.add_instructions(vec![
-                        W::global_get("$fs_async_resume_ok"),
-                        W::r#if(arms.pop().unwrap(), bad_arm),
-                        W::ref_null_any(),
-                    ]);
-                    callbacks.push(callback);
-                    // The site's continuation is created on its first await in
-                    // this activation and kept in the frame.
-                    let field = format!("$async_resume_{id}");
-                    let mut create = vec![W::local_get("$frame")];
-                    create.extend(self.closure(&name));
-                    create.push(W::struct_set(&self.frame, &field));
+                        vec![
+                            W::local_get("$frame"),
+                            W::call(format!("${}", self.create_name())),
+                        ]
+                    } else {
+                        self.create_continuation()
+                    };
                     body.extend([
+                        W::local_get("$value"),
                         W::local_get("$frame"),
-                        W::struct_get(&self.frame, &field),
+                        W::struct_get(&self.frame, "$async_resume"),
                         W::RefTest(T::NullRef),
                         W::r#if(create, None),
                         W::local_get("$frame"),
-                        W::struct_get(&self.frame, &field),
+                        W::struct_get(&self.frame, "$async_resume"),
                         W::ref_cast(T::r#ref("$Function")),
                         W::call("$fs_async_await"),
                         W::Return,

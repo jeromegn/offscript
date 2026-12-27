@@ -92,6 +92,14 @@ pub(crate) fn leaf_budget_cache_tag() -> &'static str {
     if leaf_budget_elision() { "" } else { "-no-leaf-budget" }
 }
 const STRICTNESS: &str = "$global_strict_mode";
+/// Makes a new closure an await continuation (`ecmascript::async_lower`).
+const CONTINUATION: &str = "$fs_async_continuation";
+/// The same for one that cannot observe the protocol. `fs_async_resume` is
+/// the only caller of a continuation, and JavaScript never holds one, so it
+/// has no creation constant to patch and needs no count in its body: `LEAF`
+/// has the re-entry frontend count its call, on every exit, as the protocol
+/// did.
+const PLAIN_CONTINUATION: &str = "$fs_async_plain_continuation";
 /// Creates a built-in inside its writable, configurable data property.
 const PROPERTY_FUNCTION: &str = "$create_property_function";
 
@@ -154,6 +162,8 @@ pub(crate) struct Stats {
     pub protocol: usize,
     /// Captures of a [[HomeObject]] dropped because their closure never reads it.
     pub homes: usize,
+    /// Of those, await continuations marked protocol-free.
+    pub continuations: usize,
     /// Creation sites marked.
     pub sites: usize,
     /// Built-ins (created by the runtime's install code) marked.
@@ -522,18 +532,30 @@ impl Graph {
 
     /// Give closures that never read their [[HomeObject]] none, which is what
     /// `new_function` left them with. Their creators then read no protocol
-    /// global for it. Replaces one instruction, so saved positions stay valid.
-    fn drop_unread_homes(&self) -> usize {
+    /// global for it. A capture is unread only if no body of its closure can
+    /// observe the protocol, which is also the proof an await continuation
+    /// needs to run without it (`continuations`). Replaces instructions one
+    /// for one, so saved positions stay valid. Returns both counts.
+    fn drop_unread_homes(&self) -> (usize, usize) {
         let mut count = 0;
+        let mut plain = 0;
         for capture in self.facts.iter().flat_map(|own| &own.homes).filter(|capture| !capture.read) {
             let mut list = capture.list.borrow_mut();
             // Two entries of one function may share a list: once is enough.
             if matches!(&list[capture.at], W::GlobalGet(name) if name == HOME) {
                 list[capture.at] = W::ref_null_any();
                 count += 1;
+                // The store that takes the home object is between them.
+                if capture.code.is_some()
+                    && let Some(W::Call(finish)) = list.get_mut(capture.at + 2)
+                    && *finish == CONTINUATION
+                {
+                    *finish = PLAIN_CONTINUATION.into();
+                    plain += 1;
+                }
             }
         }
-        count
+        (count, plain)
     }
 
     /// Whether running `body` (a function name without `$`) can observe the
@@ -1231,7 +1253,7 @@ fn mark_inner(
         entries: &entries, base, program: if base != 0 { None } else { program },
     });
     let graph = crate::timings::time("call protocol: facts", || Graph::with_homes(module, imported, strictness_imports, base != 0, homes));
-    stats.homes = graph.drop_unread_homes();
+    (stats.homes, stats.continuations) = graph.drop_unread_homes();
     // Existing scalar-ineligible plain bodies already have a cheap protocol
     // path. Leave their entries and proofs unchanged. Only protocol observers
     // need a vector adapter for the guarded constructor dispatch.
@@ -5256,7 +5278,7 @@ mod tests {
         let graph = Graph::with_homes(&module, &imported, None, true, Some(scope));
         let observers = entries.iter().map(|name| name.trim_start_matches('$'))
             .filter(|name| graph.observes(name)).map(str::to_owned).collect();
-        let dropped = graph.drop_unread_homes();
+        let (dropped, _) = graph.drop_unread_homes();
         (observers, dropped, module)
     }
 
@@ -5286,6 +5308,46 @@ mod tests {
         // Arrows that create each other: nothing reads what they pass on.
         let (observers, dropped, _) = resolved_homes(vec![("owner", arrow(11)), ("inner", arrow(10))], &[], None);
         assert_eq!((observers, dropped), (names(&[]), 2));
+    }
+
+    #[test]
+    fn await_continuations_are_marked_only_when_their_bodies_cannot_observe_the_protocol() {
+        // As `async_lower` creates one.
+        let create = |code: i32| vec![W::I32Const(code), W::local_get("$frame"), W::call("$new_function"),
+            W::global_get(HOME), W::call("$fs_set_function_execution_context"), W::call(CONTINUATION), W::Drop];
+        let marked = |functions: Vec<(&str, Vec<W>)>| {
+            let (_, _, module) = resolved_homes(functions, &["$get_super"], None);
+            let owner = module.get_function("owner").unwrap().body.borrow().clone();
+            match &owner[5] {
+                W::Call(name) if *name == PLAIN_CONTINUATION => true,
+                W::Call(name) if *name == CONTINUATION => false,
+                other => panic!("{other:?}"),
+            }
+        };
+        // The resumed block is a tail call away, and may await again.
+        assert!(marked(vec![("owner", create(11)), ("resume", vec![W::return_call("$next")]), ("next", vec![W::Nop])]));
+        assert!(marked(vec![("owner", create(11)), ("resume", [create(11), vec![W::return_call("$owner")]].concat())]));
+        for body in [
+            vec![W::call("$get_super"), W::Drop],
+            vec![W::global_get("$current_function"), W::Drop],
+            vec![W::global_get(HOME), W::Drop],
+        ] {
+            assert!(!marked(vec![("owner", create(11)), ("resume", vec![W::return_call("$next")]), ("next", body)]));
+        }
+        // A body this unit does not hold.
+        assert!(!marked(vec![("owner", create(40)), ("resume", vec![W::Nop])]));
+        // We can visit the same body twice when entries share code.
+        let mut module = WatModule::new();
+        for (name, body) in [("owner", create(11)), ("resume", vec![W::Nop])] {
+            let mut function = tarnik_ast::WatFunction::new(name);
+            function.set_body(body);
+            module.add_function(function);
+        }
+        let entries: Vec<Name> = vec!["$owner".into(), "$resume".into()];
+        let graph = Graph::with_homes(&module, &BTreeSet::new(), None, true, Some(HomeScope { entries: &entries, base: 10, program: None }));
+        assert_eq!(graph.drop_unread_homes(), (1, 1));
+        assert_eq!(module.get_function("owner").unwrap().body.borrow()[5], W::call(PLAIN_CONTINUATION));
+        assert_eq!(graph.drop_unread_homes(), (0, 0), "a shared list is patched once");
     }
 
     #[test]

@@ -1,0 +1,19 @@
+a0b1c2d3e4f5g6h7i8j9k10l1112m14,15 a0b1c2d3e4f5g6h7i8j9k10l1112m14,15 a0b1c2d3e4f5g6h7i8j9k10l1112m14,15
+x0.|!19|<2>|!39|.|!59| y0.|!19|<2>|!39|.|!59|
+sync
+1 a A
+then A
+2 a A
+3 a A
+catch B
+1 threw B
+2 threw B
+3 threw B
+1 again A
+2 again A
+3 again A
+3,ctor3,2,ctor2,1,ctor1,0,ctor0,,0,1,2,3
+1 2 3 5
+getter
+base7base7base7undefined
+objectobject2 ReferenceErrorundefined

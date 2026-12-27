@@ -45,6 +45,7 @@ const AGENT_GLOBALS: &[&str] = &[
     // The queue's head/count/mask are agent-wide numeric globals. Splitting
     // its backing array by realm corrupts the ring during cross-realm jobs.
     "$fs_jobs",
+    "$fs_first_a", "$fs_first_b", "$fs_first_c", "$fs_first_owner",
     // Script VM timer ownership travels with the agent-wide job queue.
     "$fs_script_timer_turn",
     // Passed to an await continuation before its call switches realms.
@@ -3741,6 +3742,9 @@ mod tests {
         for (table, metadata) in [
             ("$fs_field_caches", "$fs_field_cache_count"),
             ("$fs_script_timer_turn", "$fs_script_in_turn"),
+            ("$thenables", "$fs_thenables_pending"),
+            ("$fs_first_a", "$fs_first_tag"), ("$fs_first_b", "$fs_first_tag"),
+            ("$fs_first_c", "$fs_first_tag"), ("$fs_first_owner", "$fs_first_tag"),
             ("$fs_jobs", "$fs_jobs_head"), ("$fs_jobs", "$fs_jobs_count"), ("$fs_jobs", "$fs_jobs_mask"),
             ("$fs_property_shape_hints", "$fs_property_shape_count"),
             ("$fs_property_shape_hints", "$fs_shape_names_budget"),
@@ -6924,6 +6928,22 @@ mod tests {
         entry.listeners(&mut f.store, &[listener, listener]).unwrap()
             .dispatch(&mut f.store, None, Some(None)).unwrap();
         f.script("if(calls!=='0111') throw Error('listener arguments')");
+    }
+
+    /// The host reads the runtime's queues to skip an empty checkpoint. It
+    /// must recognize the real runtime, not only a fixture with its layout.
+    #[test]
+    fn page_checkpoint_recognizes_the_idle_runtime() {
+        let mut f = PolicyFixture::new();
+        let entry = crate::embedding::PageEntry::new(&mut f.store, f.runtime).unwrap();
+        let idle = wasmtime::offscript::PageIdle::new(&mut f.store, f.runtime).expect("runtime layout");
+        entry.drain_jobs(&mut f.store).unwrap();
+        assert!(idle.is_idle(&mut f.store), "an empty queue must not enter Wasm");
+        f.script("globalThis.ran = 0; (async () => { await 0; ran++; await 0; ran++; })();");
+        assert!(!idle.is_idle(&mut f.store), "the first job is outside the ring");
+        entry.drain_jobs(&mut f.store).unwrap();
+        f.script("if (ran !== 2) throw Error('jobs');");
+        assert!(idle.is_idle(&mut f.store), "a drained queue must not enter Wasm");
     }
 
     #[test]
