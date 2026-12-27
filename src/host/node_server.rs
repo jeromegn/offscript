@@ -1,5 +1,6 @@
 //! Trusted Node applications served by Offscript's HTTP worker pool.
 use super::{CliRunPolicy, Host};
+use crate::node_compat::http_server::BetweenTurnGc;
 use anyhow::{Context, Result};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -30,10 +31,11 @@ impl RetainedHeapTuning {
     const MIN_OLD: u32 = 8 * MIB;
     const MIN_CAPACITY: u32 = 32 * MIB;
     const NURSERY: u32 = 6 * MIB;
-    /// Growth aims at 3.7 times the live set. The heap grows again only above
-    /// 32%, so a live set that varies by a few percent does not ratchet it.
+    /// Allow up to 3.7 times the live set if full collections are frequent.
     const GROWTH_PERCENT: u8 = 27;
     const UTILIZATION_PERCENT: u8 = 32;
+    const INITIAL_GROWTH: u8 = 36;
+    const INITIAL_UTILIZATION: u8 = 42;
 
     /// Smaller heaps keep the ordinary growth policy and nursery size.
     fn applies(old: u32, capacity: u32) -> bool {
@@ -58,9 +60,19 @@ impl RetainedHeapTuning {
                 nursery_bytes: None,
             });
         }
+        // Start closer to 2.8 times live. With few promoted host sentinels
+        // this saves an entire live set per worker. Do not count on growth
+        // until live exceeds the utilization threshold. Require space for
+        // the nursery itself and at least three more for survivors.
+        let initial = if u64::from(live) * 100 > u64::from(capacity) * u64::from(Self::INITIAL_UTILIZATION) {
+            u64::from(live) * 100 / u64::from(Self::INITIAL_GROWTH)
+        } else {
+            u64::from(capacity)
+        };
+        let compact = initial >= u64::from(live) + 4 * u64::from(Self::NURSERY);
         Some(Self {
-            utilization_percent: Self::UTILIZATION_PERCENT,
-            growth_percent: Self::GROWTH_PERCENT,
+            utilization_percent: if compact { Self::INITIAL_UTILIZATION } else { Self::UTILIZATION_PERCENT },
+            growth_percent: if compact { Self::INITIAL_GROWTH } else { Self::GROWTH_PERCENT },
             nursery_bytes: Some(Self::NURSERY),
         })
     }
@@ -200,7 +212,7 @@ impl NodeServerProgram {
         address: SocketAddr,
         gc_target_percent: Option<u8>,
         encrypted: bool,
-    ) -> Result<(Store<Host>, Instance, Option<u8>)> {
+    ) -> Result<(Store<Host>, Instance, Option<BetweenTurnGc>)> {
         self.start(address, gc_target_percent, encrypted)
             .map_err(|e| anyhow::anyhow!("{e:#}"))
             .context("starting Node HTTP worker")
@@ -211,7 +223,7 @@ impl NodeServerProgram {
         address: SocketAddr,
         gc_target_percent: Option<u8>,
         encrypted: bool,
-    ) -> wasmtime::Result<(Store<Host>, Instance, Option<u8>)> {
+    ) -> wasmtime::Result<(Store<Host>, Instance, Option<BetweenTurnGc>)> {
         // Frameworks also use these values to construct public URLs and
         // self-requests. Never change the native process's environment.
         let mut env = if self.files.is_some() {
@@ -276,7 +288,7 @@ impl NodeServerProgram {
         // space: a growing heap extends its nursery over most of the graph.
         // Collect now, before any request waits for it, to size the heap from
         // what the application really keeps.
-        let mut between_turn_target = None;
+        let mut between_turn_gc = None;
         if gc_target_percent.is_none()
             && store.engine().get_collector() == Some(wasmtime::Collector::Generational)
         {
@@ -286,7 +298,7 @@ impl NodeServerProgram {
             // whether the retained graph warrants a larger nursery. Leave
             // smaller heaps on the collector's own startup growth policy.
             if capacity >= SERVER_TARGET_MIN_CAPACITY {
-                between_turn_target = Some(SERVER_TARGET);
+                between_turn_gc = Some(BetweenTurnGc::new(SERVER_TARGET));
             }
             if RetainedHeapTuning::applies(old, capacity) {
                 // Retain the compact startup graph between full collections.
@@ -299,7 +311,16 @@ impl NodeServerProgram {
                     store.set_gc_heap_target_utilization(tuning.utilization_percent)?;
                     store.set_gc_heap_growth_target(Some(tuning.growth_percent))?;
                     store.set_gc_nursery_size(tuning.nursery_bytes);
-                    between_turn_target = Some(tuning.utilization_percent);
+                    let mut policy = BetweenTurnGc::new(tuning.utilization_percent);
+                    if tuning.growth_percent == RetainedHeapTuning::INITIAL_GROWTH
+                        && tuning.nursery_bytes.is_some()
+                    {
+                        policy.watch_full_collections(
+                            RetainedHeapTuning::GROWTH_PERCENT,
+                            RetainedHeapTuning::UTILIZATION_PERCENT,
+                        );
+                    }
+                    between_turn_gc = Some(policy);
                 } else {
                     store.set_gc_tail_collections(false);
                 }
@@ -307,7 +328,7 @@ impl NodeServerProgram {
         }
         crate::placed_data::runtime_intact(&mut store, &runtime)
             .map_err(|e| wasmtime::format_err!("{e:#}"))?;
-        Ok((store, runtime, between_turn_target))
+        Ok((store, runtime, between_turn_gc))
     }
 }
 
@@ -331,6 +352,10 @@ mod tests {
         // A Next.js server's live set and heap after startup.
         let large = RetainedHeapTuning::new(16_970_536, 37_158_912).unwrap();
         assert_eq!(large.nursery_bytes, Some(RetainedHeapTuning::NURSERY));
+        assert_eq!(large.growth_percent, RetainedHeapTuning::INITIAL_GROWTH);
+        // Already under target, yet too little headroom without growth.
+        let tight = RetainedHeapTuning::new(16 * MIB, 39 * MIB).unwrap();
+        assert_eq!(tight.growth_percent, RetainedHeapTuning::GROWTH_PERCENT);
         assert!(large.growth_percent < large.utilization_percent, "growth must not retrigger itself");
 
         // Wherever the larger nursery applies, the heap can grow enough to
@@ -339,7 +364,9 @@ mod tests {
             let tuning = RetainedHeapTuning::new(live, live.max(32 * MIB)).unwrap();
             if let Some(nursery) = tuning.nursery_bytes {
                 let grown = u64::from(live) * 100 / u64::from(tuning.growth_percent);
-                assert!(grown - u64::from(live) >= 7 * u64::from(nursery), "{live}");
+                let relaxed = u64::from(live) * 100 / u64::from(RetainedHeapTuning::GROWTH_PERCENT);
+                assert!(grown - u64::from(live) >= 4 * u64::from(nursery), "{live}");
+                assert!(relaxed - u64::from(live) >= 7 * u64::from(nursery), "{live}");
             }
         }
     }

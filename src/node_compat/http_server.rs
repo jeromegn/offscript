@@ -1217,11 +1217,45 @@ impl Client {
     }
 }
 
+/// Wasmtime counts full collections separately from cheap tail collections.
+/// A promoted host resource can force a full after 16 minors instead of 64
+/// if old space is tight. Observe two short intervals before allowing growth.
+#[cfg(not(offscript_compact))]
+struct FullIntervals {
+    growth: u8,
+    utilization: u8,
+    capacity: u32,
+    minor: u64,
+    full: u64,
+    short: bool,
+}
+
+#[cfg(not(offscript_compact))]
+impl FullIntervals {
+    fn frequent(&mut self, capacity: u32, minor: u64, full: u64) -> bool {
+        if self.capacity == capacity && self.full == full {
+            return false;
+        }
+        // Ignore growth and explicit idle reclaims. A single turn may
+        // span several collections. Use their mean interval in that case.
+        let count = full.saturating_sub(self.full);
+        let short = self.capacity == capacity && count > 0
+            && minor.saturating_sub(self.minor) <= count.saturating_mul(32);
+        let frequent = short && (self.short || count >= 2);
+        self.capacity = capacity;
+        self.full = full;
+        self.minor = minor;
+        self.short = short;
+        frequent
+    }
+}
+
 /// Only automatic large-heap tuning enables this policy. Between turns
 /// the guest stack is empty, so fewer request objects survive promotion.
 #[cfg(not(offscript_compact))]
-struct BetweenTurnGc {
+pub(crate) struct BetweenTurnGc {
     target: u8,
+    pressure: Option<FullIntervals>,
     ready_after_full: Option<u64>,
     previous_fill: u32,
     previous_minor: u64,
@@ -1230,14 +1264,21 @@ struct BetweenTurnGc {
 
 #[cfg(not(offscript_compact))]
 impl BetweenTurnGc {
-    fn new(target: u8) -> Self {
+    pub(crate) fn new(target: u8) -> Self {
         Self {
             target,
+            pressure: None,
             ready_after_full: None,
             previous_fill: 0,
             previous_minor: 0,
             reserve: 0,
         }
+    }
+
+    pub(crate) fn watch_full_collections(&mut self, growth: u8, utilization: u8) {
+        self.pressure = Some(FullIntervals {
+            growth, utilization, capacity: 0, minor: 0, full: 0, short: false,
+        });
     }
 
     fn due(&mut self, stats: (u32, u32, u32, u32, u64, u64)) -> bool {
@@ -1300,7 +1341,7 @@ pub(crate) fn captured(
     runtime: Instance,
     epoch_ticks: u64,
     max_requests: usize,
-    between_turn_target: Option<u8>,
+    between_turn_gc: Option<BetweenTurnGc>,
 ) -> wasmtime::Result<(Client, Driver)> {
     let state = servers(store);
     wasmtime::ensure!(
@@ -1332,7 +1373,7 @@ pub(crate) fn captured(
             closed,
         },
         Driver {
-            between_turn_gc: between_turn_target.map(BetweenTurnGc::new),
+            between_turn_gc,
             drain,
             rx,
             ended,
@@ -1393,6 +1434,15 @@ fn deliver_ended(
 }
 
 impl Driver {
+    #[cfg(not(offscript_compact))]
+    pub(crate) fn after_idle_gc(&mut self) {
+        if let Some(policy) = &mut self.between_turn_gc
+            && let Some(intervals) = &mut policy.pressure
+        {
+            intervals.capacity = 0;
+        }
+    }
+
     /// Only this task enters the Store. Guest callbacks and their microtask
     /// checkpoints never overlap, even when multiple connections are active.
     /// Capture mode may pause at the select to handle a worker message. All
@@ -1417,6 +1467,21 @@ impl Driver {
             }
         };
         loop {
+            // A busy worker need never have an empty receive queue. Observe
+            // full GCs even then, without triggering synchronous collection.
+            #[cfg(not(offscript_compact))]
+            if let Some(policy) = between_turn_gc
+                && let Some(intervals) = &mut policy.pressure
+            {
+                let (_, _, _, capacity, minor, full) = store.gc_heap_quick_stats();
+                if intervals.frequent(capacity, minor, full) {
+                    store.set_gc_heap_growth_target(Some(intervals.growth))?;
+                    store.set_gc_heap_target_utilization(intervals.utilization)?;
+                    // Recheck eligibility for between-turn GC. Only an
+                    // allocation-driven collection can grow the heap.
+                    *policy = BetweenTurnGc::new(intervals.utilization);
+                }
+            }
             // A handler may have installed the first outbound client since
             // the previous turn. Never wait synchronously for its replies,
             // as the request can target another listener in this same store.
@@ -1662,6 +1727,26 @@ impl Driver {
             }
         }
     }
+}
+
+#[cfg(not(offscript_compact))]
+#[test]
+fn node_http_relaxes_growth_only_for_repeated_short_full_intervals() {
+    let mut policy = BetweenTurnGc::new(42);
+    policy.watch_full_collections(27, 32);
+    let watch = policy.pressure.as_mut().unwrap();
+    for (cap, minors, fulls) in [
+        (38, 0, 1), (48, 0, 2), (48, 16, 3), (48, 17, 3),
+        (48, 80, 4), (48, 96, 5), (52, 96, 6), (52, 112, 7),
+    ] {
+        assert!(!watch.frequent(cap, minors, fulls));
+    }
+    watch.capacity = 0; // idle reclaim
+    assert!(!watch.frequent(52, 112, 8));
+    assert!(!watch.frequent(52, 128, 9));
+    assert!(watch.frequent(52, 144, 10));
+    assert!(!watch.frequent(52, 208, 11));
+    assert!(watch.frequent(52, 240, 13));
 }
 
 #[cfg(not(offscript_compact))]

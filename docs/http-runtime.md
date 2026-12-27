@@ -151,6 +151,12 @@ finishes, including on error. Compiled machine code, live instances and
 worker heaps use additional memory. Without a usable disk cache, a worker
 restarted after a timeout may need to recompile its modules.
 
+Large Node apps can retain a substantial module graph in every worker.
+With automatic heap sizing, a worker starts with less spare capacity and
+allows more growth if full garbage collections repeatedly occur close
+together. Each worker makes this decision independently. An explicit GC
+utilization target takes precedence.
+
 ### CPU placement
 
 On Linux, `OFFSCRIPT_HTTP_AFFINITY=1` pins each worker to one CPU. It can help

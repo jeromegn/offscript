@@ -181,7 +181,7 @@ pub(super) async fn run(
     let init = || {
         program
             .instantiate(address, gc_target_percent, hub.tls.is_some())
-            .and_then(|(mut store, runtime, between_turn_target)| {
+            .and_then(|(mut store, runtime, between_turn_gc)| {
                 // After startup, so only request handling is affected. A
                 // restarted worker's new Store comes through here too.
                 if latency_gc {
@@ -192,7 +192,7 @@ pub(super) async fn run(
                     runtime,
                     epoch_ticks,
                     hub.max_requests,
-                    between_turn_target,
+                    between_turn_gc,
                 )
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
                 // Publish the bodies first called during startup and drop the
@@ -299,6 +299,7 @@ async fn serve(
                     if idle && !worker.reclaimed.get() && gc_idle_after.is_some_and(|d| elapsed >= d) {
                         let start = Instant::now();
                         if let Ok(discarded) = trim::reclaim_gc_memory(&mut store, trim::TrimLevel::Full, 64 * 1024) {
+                            driver.after_idle_gc();
                             memory.idle_reclaims.fetch_add(1, Ordering::Relaxed);
                             memory.idle_discard_bytes.fetch_add(discarded as u64, Ordering::Relaxed);
                             memory.idle_gc_ns.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
