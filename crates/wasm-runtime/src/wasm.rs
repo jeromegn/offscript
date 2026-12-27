@@ -19931,6 +19931,9 @@ pub fn generate_module() -> WatModule {
         // Node.js process.nextTick queue (src/node_compat.rs). Without the
         // opt-in layer this stays a constant 0 and adds no drain work.
         fn fs_tick_poll() -> i32 { return 0; }
+        // The rest of a running setImmediate batch, one callback a call. Each
+        // is a task of its own, but no other task runs before the batch ends.
+        fn fs_immediate_poll() -> i32 { return 0; }
         fn fs_weak_job_checkpoint() { }
         fn fs_rejection_checkpoint() { }
         fn fs_host_promise_rejected(promise: Object) { }
@@ -19951,6 +19954,7 @@ pub fn generate_module() -> WatModule {
                     // Ticks queued by microtasks run once the job queue
                     // empties; their own jobs run before rejection reports.
                     if fs_tick_poll() { continue; }
+                    if fs_immediate_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     fs_rejection_checkpoint();
                     if fs_task_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     // Each timer is one task, followed by a full checkpoint.
@@ -20064,6 +20068,13 @@ pub fn generate_module() -> WatModule {
         fn fs_node_tick_run() -> i32 {
             if fs_node_ticks_pending == 0 { return 0; }
             if ref_test!(fs_node_tick_drain, null) { return 0; }
+            // Ticks between immediates used to run under the timer's exception
+            // handler. Keep reporting their errors there instead of unwinding
+            // the HTTP driver. The JS drain leaves any later ticks pending.
+            if !ref_test!(fs_node_immediate, null) {
+                fs_microtask_run(fs_node_tick_drain);
+                return 1;
+            }
             return cast_ref_to_i32_bool(call_function(fs_node_tick_drain, null, create_arguments_0(), null));
         }
         fn fs_node_set_tick_pending(flag: anyref) -> anyref {
@@ -20072,6 +20083,24 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_node_register_tick_drain(drain: anyref) -> anyref {
             fs_node_tick_drain = drain;
+            return null;
+        }
+        // The continuation of a setImmediate batch, or null. It is taken before
+        // it runs, so a callback that throws or drains cannot repeat it.
+        static mut fs_node_immediate: anyref = null;
+        fn fs_node_immediate_run() -> i32 {
+            let callback: anyref = fs_node_immediate;
+            if ref_test!(callback, null) { return 0; }
+            fs_node_immediate = null;
+            // The callback restores its own frame. Do not expose the previous
+            // job's frame if this callback reports an exception.
+            fs_job_owner_set(null);
+            fs_weak_job_checkpoint();
+            fs_microtask_run(callback);
+            return 1;
+        }
+        fn fs_node_set_immediate(callback: anyref) -> anyref {
+            fs_node_immediate = callback;
             return null;
         }
         // Host text (0: environment JSON, 1: working directory), or null.

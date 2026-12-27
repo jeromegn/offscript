@@ -3487,6 +3487,49 @@ fn node_http_response_framing_and_callbacks() {
 }
 
 #[test]
+fn node_immediates_run_their_ticks_and_jobs_before_the_next() {
+    let dir = Directory::new();
+    fs::write(dir.0.join("immediate.js"), include_str!("js/node-immediate-order.js")).unwrap();
+    assert_eq!(
+        success(dir.call(&["run", "--node", "immediate.js"])),
+        include_str!("js/node-immediate-order.node.stdout")
+    );
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_node_immediates_run_their_jobs_before_the_next() {
+    let dir = Directory::new();
+    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_offscript"));
+    fs::write(dir.0.join("server.js"), r#"
+        const {createServer} = require('node:http');
+        createServer((req, res) => {
+          const log = [];
+          setImmediate(() => {
+            log.push('i1');
+            Promise.resolve().then(() => log.push('m1'));
+            process.nextTick(() => log.push('t1'));
+          });
+          setImmediate(async () => { log.push('i2'); await null; log.push('m2'); });
+          setImmediate(() => {
+            addEventListener('error', event => {
+              event.preventDefault();
+              log.push(event.error.message);
+            }, { once: true });
+            process.nextTick(() => { throw new Error('caught'); });
+            process.nextTick(() => log.push('after'));
+          });
+          setImmediate(() => res.end(log.join(' ')));
+        }).listen(3000);
+    "#).unwrap();
+    let request = ("GET", "/", "");
+    assert_eq!(
+        http_responses(&dir.0, cli, &["serve", "server.js"], &[request, request]),
+        ["HTTP/1.1 200 OK i1 t1 m1 i2 m2 caught after"; 2]
+    );
+}
+
+#[test]
 fn node_events_listener_tables_see_every_mutation() {
     let dir = Directory::new();
     fs::write(dir.0.join("events.js"), include_str!("js/node-events-listener-table.js")).unwrap();

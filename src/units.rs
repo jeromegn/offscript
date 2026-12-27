@@ -672,9 +672,10 @@ const INSTALL_BODIES: &[&str] = &[
     "fs_eval_builtin",
     "fs_direct_eval",
     "br_encode",
-    // node_compat::configure patches the nextTick drain hook and routes the
-    // job owner hooks to the AsyncLocalStorage frame.
+    // node_compat::configure patches the nextTick and setImmediate hooks and
+    // routes the job owner hooks to the AsyncLocalStorage frame.
     "fs_tick_poll",
+    "fs_immediate_poll",
     "fs_job_owner_get",
     "fs_job_owner_set",
 ];

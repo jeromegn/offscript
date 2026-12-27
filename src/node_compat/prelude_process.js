@@ -150,7 +150,6 @@
   }
 
   if (registerTickDrain !== null) registerTickDrain(drainTicks);
-  core.drainTicks = drainTicks;
 
   // ---------------------------------------------------------------------------
   // process.env: loaded from the host on first use.

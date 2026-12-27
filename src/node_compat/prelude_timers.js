@@ -12,6 +12,9 @@
   const rawClearTimeout = globalThis.clearTimeout;
   const rawSetInterval = globalThis.setInterval;
   const rawClearInterval = globalThis.clearInterval;
+  // Runs a function once every tick and job is done, before other tasks.
+  const setNextImmediate = typeof __es.node_set_immediate === 'function' ? __es.node_set_immediate
+    : (callback) => rawSetTimeout(callback, 0);
   // Optional host hook: whether a runtime timer keeps the event loop alive.
   const timerRefHook = typeof __es.node_timer_ref === 'function' ? __es.node_timer_ref : null;
   // AsyncLocalStorage frame hooks (mod_async_hooks.js). A Timeout or
@@ -237,11 +240,15 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Immediates: one FIFO list drained by a single runtime timer per batch.
+  // Immediates: one FIFO list started by a single runtime timer per batch.
   // Immediates queued while a batch runs wait for the next batch, as in Node.
+  // Each callback is its own task: its ticks and promise jobs run before the
+  // next one, but timers wait for the batch.
   let immHead = null;
   let immTail = null;
   let immScheduled = false;
+  let batchHead = null;
+  let batchTail = null;
 
   class Immediate {
     constructor(callback, args) {
@@ -283,49 +290,49 @@
 
   function processImmediates() {
     immScheduled = false;
-    let rest = immHead;
-    const batchTail = immTail;
-    immHead = immTail = null;
+    if (immHead !== null) {
+      // A nested drain can start a batch before the last one has ended.
+      if (batchHead === null) batchHead = immHead;
+      else batchTail._idleNext = immHead;
+      batchTail = immTail;
+      immHead = immTail = null;
+    }
+    runImmediate();
+  }
+
+  function runImmediate() {
+    let imm = batchHead;
+    while (imm !== null && imm._onImmediate === null) {
+      const next = imm._idleNext;
+      imm._idleNext = imm._idlePrev = null;
+      imm = next;
+    }
+    if (imm === null) {
+      batchHead = batchTail = null;
+      return;
+    }
+    batchHead = imm._idleNext;
+    if (batchHead === null) batchTail = null;
+    imm._idleNext = null;
+    imm._idlePrev = null;
+    const callback = imm._onImmediate;
+    imm._onImmediate = null;
+    imm._destroyed = true;
+    imm[kRefed] = null;
+    const argv = imm._argv;
+    imm._argv = undefined;
     const prevFrame = setAsyncFrame !== null ? getAsyncFrame() : null;
     try {
-      while (rest !== null) {
-        const imm = rest;
-        rest = imm._idleNext;
-        imm._idleNext = null;
-        imm._idlePrev = null;
-        const callback = imm._onImmediate;
-        if (callback === null) continue;
-        imm._onImmediate = null;
-        imm._destroyed = true;
-        imm[kRefed] = null;
-        const argv = imm._argv;
-        imm._argv = undefined;
-        if (setAsyncFrame !== null) {
-          setAsyncFrame(imm[kFrame]);
-          imm[kFrame] = null;
-        }
-        if (argv === undefined) callback.call(imm);
-        else ReflectApply(callback, imm, argv);
-        // Node runs the nextTick queue between immediates.
-        if (rest !== null) {
-          const drain = core.drainTicks;
-          if (drain !== undefined) drain();
-        }
+      if (setAsyncFrame !== null) {
+        setAsyncFrame(imm[kFrame]);
+        imm[kFrame] = null;
       }
+      if (argv === undefined) callback.call(imm);
+      else ReflectApply(callback, imm, argv);
     } finally {
       if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
-      if (rest !== null) {
-        // A callback threw: keep the remainder of this batch ahead of newer immediates.
-        batchTail._idleNext = immHead;
-        if (immHead !== null) immHead._idlePrev = batchTail;
-        else immTail = batchTail;
-        immHead = rest;
-        rest._idlePrev = null;
-        if (!immScheduled) {
-          immScheduled = true;
-          rawSetTimeout(processImmediates, 0);
-        }
-      }
+      // Also after a throw: the host reports it and the batch goes on.
+      if (batchHead !== null) setNextImmediate(runImmediate);
     }
   }
 

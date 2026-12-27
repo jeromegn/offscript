@@ -204,6 +204,13 @@ refuses every specifier by default.
 **Globals (6):** `Buffer`, `process`, `setImmediate`, `clearImmediate`,
 `global` (`=== globalThis`), and `WebSocket` (Node 22+ fallback).
 
+Between callbacks in a batch of `setImmediate` calls, Offscript runs the
+`process.nextTick` queue and promise jobs. A job can cancel a later
+immediate. New immediates wait for the next batch.
+
+Unhandled promise rejections are reported after the batch. If a callback
+throws, the order of its remaining ticks and jobs can differ from Node.js.
+
 ### Built-in modules (48)
 
 | Module | Bare alias | Highlights |
