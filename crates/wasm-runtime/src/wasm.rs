@@ -25352,6 +25352,13 @@ pub fn generate_module() -> WatModule {
                 length = fs_regex_string_length(piece);
                 if length > 1 { template = fs_regex_has_code(piece, 36); }
             }
+            if global == 0 && template == 0 {
+                if functional != 0 {
+                    piece = fs_regex_to_string(fs_call_callback3(replacement, null,
+                        fs_indexed_slice(text, at, at + 1, size), new_number(at as f64), text));
+                }
+                return fs_regexp_splice(text, size, at, at + 1, piece);
+            }
             if (functional != 0 || length > 1) && size <= 2147483631 { capacity += 16; }
             let builder: RegexBuilder = fs_regex_builder(capacity);
             while at >= 0 {
@@ -25385,6 +25392,13 @@ pub fn generate_module() -> WatModule {
             let next_source: i32 = 0;
             let count: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), 0);
             if count == 0 { return text; }
+            if count == 1 {
+                // The only match, replaced by literal text.
+                if fs_regex_has_code(template, 36) == 0 {
+                    fs_regex_select_match(record, 0);
+                    return fs_regexp_splice(text, size, fs_regex_capture(0), fs_regex_capture(1), template);
+                }
+            }
             let builder: RegexBuilder = fs_regex_builder(size + 16);
             while count != 0 {
                 let i: i32 = 0;
@@ -25559,6 +25573,35 @@ pub fn generate_module() -> WatModule {
             let source: anyref = new_static_string(data!(""), 0);
             if !ref_test!(pattern, null) { source = ToString(pattern); }
             return fs_regexp_from_record(fs_regexp_record(source, flags));
+        }
+
+        // `text` with units start to end replaced by `piece`, copied once.
+        fn fs_regexp_splice(text: anyref, size: i32, start: i32, end: i32, piece: anyref) -> anyref {
+            let length: i32 = fs_regex_string_length(piece);
+            if length == 0 {
+                if start == 0 { return fs_indexed_slice(text, end, size, size); }
+                if end == size { return fs_indexed_slice(text, 0, start, size); }
+            }
+            let tail: i32 = size - end;
+            let rest: i32 = start + tail;
+            if rest == 0 { return piece; }
+            if length > 2147483647 - rest { fs_generated_string_limit(); }
+            let kind: i32 = fs_text_kind(piece);
+            if kind < 2 {
+                let text_kind: i32 = fs_text_kind(text);
+                if text_kind == 2 {
+                    // The replaced units may be the only two-byte ones.
+                    text_kind = fs_regex_range_kind(text, 0, start);
+                    let tail_kind: i32 = fs_regex_range_kind(text, end, tail);
+                    if tail_kind > text_kind { text_kind = tail_kind; }
+                }
+                if text_kind > kind { kind = text_kind; }
+            }
+            let output: anyref = fs_string_alloc(rest + length, kind == 2);
+            fs_string_write(output, 0, text, 0, start);
+            fs_string_write(output, start, piece, 0, length);
+            fs_string_write(output, start + length, text, end, tail);
+            return fs_string_wrap(output, rest + length, kind == 0);
         }
 
         // A matcher is a pure function of its compiled program (the engine
@@ -26079,10 +26122,17 @@ pub fn generate_module() -> WatModule {
             let size: i32 = fs_regex_string_length(text);
             let start: i32 = fs_regex_capture(0);
             let end: i32 = fs_regex_capture(1);
-            let builder: RegexBuilder = fs_regex_builder(size + 16);
-            fs_regex_builder_append(builder, text, 0, start);
+            // Literal text and a function's result need one copy into a
+            // string of exact size.
+            let piece: anyref = replace_value;
             if functional == 0 {
-                fs_regex_substitute(builder, record, text, size, replace_value, start, end);
+                if fs_regex_has_code(piece, 36) != 0 {
+                    let builder: RegexBuilder = fs_regex_builder(size + 16);
+                    fs_regex_builder_append(builder, text, 0, start);
+                    fs_regex_substitute(builder, record, text, size, piece, start, end);
+                    fs_regex_builder_append(builder, text, end, size);
+                    return fs_regex_builder_string(builder);
+                }
             } else {
                 // Read every capture before the function runs: it may match
                 // other expressions.
@@ -26105,11 +26155,9 @@ pub fn generate_module() -> WatModule {
                 call_arguments[groups + 1] = new_number(start as f64);
                 call_arguments[groups + 2] = text;
                 if !ref_test!(named, null) { call_arguments[groups + 3] = named; }
-                let replacement: anyref = fs_regex_to_string(call_function(replace_value, null, call_arguments, null));
-                fs_regex_builder_append(builder, replacement, 0, fs_regex_string_length(replacement));
+                piece = fs_regex_to_string(call_function(replace_value, null, call_arguments, null));
             }
-            fs_regex_builder_append(builder, text, end, size);
-            return fs_regex_builder_string(builder);
+            return fs_regexp_splice(text, size, start, end, piece);
         }
 
         // ---- RegExp built-ins (ECMA-262 §22.2) ----
