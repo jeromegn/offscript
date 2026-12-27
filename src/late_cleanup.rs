@@ -19,7 +19,8 @@
 //! - Creating a function is `new_function` with a null receiver followed by
 //!   `fs_function_with_site` with two constants; `fs_new_function_at` does
 //!   both (one call into the runtime per function created, 15,700 sites in
-//!   base.js).
+//!   base.js). Methods and arrows can also set the constructor flags and
+//!   capture the lexical receiver and home object in this allocation.
 //! - Lowering and the runtime DSL cast nullable locals and globals to their
 //!   own non-null type (`ref.cast (ref $T)` of a `(ref null $T)`), which
 //!   Wasmtime compiles as a full type check; `ref.as_non_null` is the null
@@ -64,6 +65,15 @@ pub(crate) struct Stats {
 }
 
 const FUNCTION_AT: &str = "fs_new_function_at";
+const METHOD_AT: &str = "fs_new_method_at";
+const ARROW_AT: &str = "fs_new_arrow_at";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Constructors {
+    None,
+    Ordinary,
+    All,
+}
 
 /// Initialize source metadata before allocation. Updating the three fields
 /// after `new_function` keeps the allocation live across the realm branch and
@@ -71,49 +81,67 @@ const FUNCTION_AT: &str = "fs_new_function_at";
 /// a different Function layout keeps the composed fallback. Use the
 /// shared type, since a unit sees the runtime constructor without its body and
 /// must generate an identical helper for manifest matching.
-fn function_at_body(module: &WatModule) -> Option<Vec<W>> {
+fn function_at_body(module: &WatModule, name: &str) -> Option<Vec<W>> {
     let WasmType::Struct(fields) = module.get_type_by_name("$Function")? else { return None; };
     let expected = ["scope", "func", "this", "home_object", "properties", "own_prototype", "builtin", "strict", "source"];
     if fields.iter().map(|field| field.name.as_deref()).ne(expected.map(Some)) { return None; }
-    Some(vec![W::Identifier(crate::allocator::flat_body(
-        "local.get $strict i32.const 512 i32.and i32.const 19 i32.shl i32.const 32 i32.or
-         local.get $strict i32.const 4 i32.shr_u i32.const 268435392 i32.and i32.or local.set $builtin
+    // fs_nonconstructible_without_prototype sets bits 1 and 3. Both
+    // bind_this and bind_derived_this_cell store the receiver and set bit 31.
+    let (flags, captures) = match name {
+        ARROW_AT => (32 | 2 | 8 | i32::MIN, "local.get $this local.get $home"),
+        METHOD_AT => (32 | 2 | 8, "ref.null any ref.null any"),
+        _ => (32, "ref.null any ref.null any"),
+    };
+    let binding = crate::call_protocol::BINDING_BUILTIN;
+    Some(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get $strict i32.const 512 i32.and i32.const 19 i32.shl i32.const {flags} i32.or
+         local.get $strict i32.const 4 i32.shr_u i32.const {binding} i32.and i32.or local.set $builtin
          local.get $strict i32.const 255 i32.and i32.const 16 i32.or local.set $strict
          global.get $fs_realm_count
          if
            local.get $strict global.get $fs_realm_tag i32.or local.set $strict
          end
          local.get $scope local.get $code
-         ref.null any ref.null any ref.null any
+         {captures} ref.null any
          global.get $global_function_prototype
          local.get $builtin local.get $strict local.get $site
          struct.new $Function",
-    ))])
+    )))])
 }
 
 /// `fs_new_function_at(scope, code, strict, site)`: `new_function(scope,
 /// code, null)`, then `fs_function_with_site(function, strict, site)`, with
 /// `new_function`'s own parameter types (a code index or a function
 /// reference, as function table lowering left them).
-fn install_function_at(module: &mut WatModule) -> bool {
+fn install_function_at(module: &mut WatModule) -> Constructors {
     let (Some(create), Some(site)) = (module.get_function("new_function"), module.get_function("fs_function_with_site")) else {
-        return false;
+        return Constructors::None;
     };
     let [(_, scope), (_, code), (_, WasmType::Anyref)] = create.params.as_slice() else {
-        return false;
+        return Constructors::None;
     };
     if site.params.len() != 3 || site.params[1].1 != WasmType::I32 || site.params[2].1 != WasmType::I32 {
-        return false;
+        return Constructors::None;
     }
-    let fused = function_at_body(module);
     let (scope, code, result) = (scope.clone(), code.clone(), site.results.clone());
-    if module.get_function(FUNCTION_AT).is_none() {
-        let mut function = WatFunction::new(FUNCTION_AT);
+    for name in [FUNCTION_AT, METHOD_AT, ARROW_AT] {
+        if module.get_function(name).is_some() {
+            continue;
+        }
+        let fused = function_at_body(module, name);
+        if fused.is_none() && name != FUNCTION_AT {
+            return Constructors::Ordinary;
+        }
+        let mut function = WatFunction::new(name);
         function.add_param("$scope", &scope);
         function.add_param("$code", &code);
         function.add_param("$strict", &WasmType::I32);
         function.add_param("$site", &WasmType::I32);
-        function.set_results(result);
+        if name == ARROW_AT {
+            function.add_param("$home", &WasmType::Anyref);
+            function.add_param("$this", &WasmType::Anyref);
+        }
+        function.set_results(result.clone());
         if fused.is_some() {
             function.add_local_exact("$builtin", WasmType::I32);
         }
@@ -128,6 +156,33 @@ fn install_function_at(module: &mut WatModule) -> bool {
         ]));
         module.add_function(function);
     }
+    Constructors::All
+}
+
+/// Fold the setup of a fresh closure into its allocator. No call or
+/// observable side effect can intervene. Keep the operands in source order,
+/// including a receiver read from a suspended function's frame.
+fn finish_closure(out: &mut Vec<W>) -> bool {
+    let created = |w: &W| matches!(w, W::Call(name) if name == "$fs_new_function_at");
+    if out.last().is_some_and(created) {
+        *out.last_mut().unwrap() = W::call("$fs_new_method_at");
+        return true;
+    }
+    let read = |w: &W| matches!(w, W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_));
+    let start = match out.as_slice() {
+        [.., W::LocalGet(_), W::StructGet(..), _] if out.len() >= 6 => out.len() - 6,
+        [.., this, _] if out.len() >= 5 && read(this) => out.len() - 5,
+        _ => return false,
+    };
+    if !created(&out[start]) || !read(&out[start + 1])
+        || !matches!(&out[start + 2], W::Call(n) if n == "$fs_set_function_home_object")
+        || !matches!(out.last(), Some(W::Call(n)) if n == "$bind_this" || n == "$bind_derived_this_cell")
+    {
+        return false;
+    }
+    out.remove(start + 2);
+    out.remove(start);
+    *out.last_mut().unwrap() = W::call("$fs_new_arrow_at");
     true
 }
 
@@ -749,7 +804,7 @@ fn boolean_tests_assigned(
 /// The two call-pattern rewrites have disjoint terminal calls. Visit each
 /// child once and reuse one output vector instead of rebuilding every list
 /// separately for each pattern.
-fn cleanup_calls(list: &mut InstructionsList, scalar: bool, split: bool, function_at: bool) -> (usize, usize) {
+fn cleanup_calls(list: &mut InstructionsList, scalar: bool, split: bool, function_at: Constructors) -> (usize, usize) {
     let mut counts = (0,0);
     let mut output = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
@@ -767,7 +822,13 @@ fn cleanup_calls(list: &mut InstructionsList, scalar: bool, split: bool, functio
                 output.push(W::call(format!("${}", scalar_call_name(arity, split_call)))); counts.0 += 1; continue;
             }
         }
-        if function_at && matches!(&instruction, W::Call(name) if name == "$fs_function_with_site") {
+        if function_at == Constructors::All
+            && matches!(&instruction, W::Call(name) if name == "$fs_nonconstructible_without_prototype")
+            && finish_closure(&mut output)
+        {
+            continue;
+        }
+        if function_at != Constructors::None && matches!(&instruction, W::Call(name) if name == "$fs_function_with_site") {
             if let [.., W::RefNull(WasmType::Anyref), W::Call(create), W::I32Const(_), site] = output.as_slice()
                 && crate::call_protocol::address(site) {
                 if create == "$new_function" {
@@ -912,7 +973,7 @@ fn is_program_function(name: &str, program: Option<&std::collections::BTreeSet<S
         || name.starts_with("fs_call_scalar")
         || name.starts_with("fs_unit_")
         || name.starts_with("fs_branch_")
-        || name == FUNCTION_AT
+        || matches!(name, FUNCTION_AT | METHOD_AT | ARROW_AT)
     {
         return false;
     }
@@ -1642,7 +1703,16 @@ fn cleanup(
         if linked_predicates || (can_branch_whole && is_prog) {
             branch_comparisons(&mut function.body.borrow_mut(), &mut branches, can_branch_whole && is_prog);
         }
-        let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries.0 && !function.name.starts_with("fs_call_scalar"), scalar_entries.1 && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
+        // Keep init and the runtime helpers in the form understood by
+        // Tier 0's recipe encoder. Only JS bodies have a source name.
+        let constructors = match function_at {
+            _ if function.name == FUNCTION_AT => Constructors::None,
+            Constructors::All if !function.name.contains('-') => Constructors::Ordinary,
+            mode => mode,
+        };
+        let scalar = !function.name.starts_with("fs_call_scalar");
+        let calls = cleanup_calls(&mut function.body.borrow_mut(), scalar_entries.0 && scalar,
+            scalar_entries.1 && scalar, constructors);
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
         if has_gc_types && is_prog {
@@ -1965,6 +2035,40 @@ fn remove_unused_new_target(function: &mut WatFunction) -> bool {
 mod fused_tests {
     use super::*;
     #[test]
+    fn fold_only_uninterrupted_closure_setup() {
+        let create = W::call("$fs_new_function_at");
+        let home = W::global_get("$current_home_object");
+        let store = W::call("$fs_set_function_home_object");
+        let this = W::local_get("$this");
+        let bind = W::call("$bind_this");
+        let finish = W::call("$fs_nonconstructible_without_prototype");
+        let cleanup = |mut body: Vec<W>| {
+            cleanup_calls(&mut body, false, false, Constructors::All);
+            body
+        };
+        let arrow = vec![create.clone(), home.clone(), store, this.clone(), bind, finish.clone()];
+        assert_eq!(cleanup(arrow.clone()), [home.clone(), this, W::call("$fs_new_arrow_at")]);
+        assert_eq!(cleanup(vec![create, finish]), [W::call("$fs_new_method_at")]);
+
+        let mut suspended = arrow.clone();
+        suspended.splice(3..5, [
+            W::local_get("$frame"), W::struct_get("$Frame", "$cell"), W::call("$bind_derived_this_cell"),
+        ]);
+        assert_eq!(cleanup(suspended), [
+            home, W::local_get("$frame"), W::struct_get("$Frame", "$cell"), W::call("$fs_new_arrow_at"),
+        ]);
+
+        for (at, other) in [(0, "$fs_async_function"), (1, "$get_home"), (3, "$get_this")] {
+            let mut calls = arrow.clone();
+            calls[at] = W::call(other);
+            assert_eq!(cleanup(calls.clone()), calls);
+        }
+        let mut ordinary = arrow.clone();
+        cleanup_calls(&mut ordinary, false, false, Constructors::Ordinary);
+        assert_eq!(ordinary, arrow);
+    }
+
+    #[test]
     fn combined_call_cleanup_matches_ordered_passes() {
         let mut body=vec![W::RefNull(WasmType::Anyref),W::RefNull(WasmType::Anyref),W::call("$new_function"),W::I32Const(1),W::I32Const(2),W::call("$fs_function_with_site")];
         body.extend((0..6).map(|_|W::RefNull(WasmType::Anyref)));
@@ -1972,7 +2076,7 @@ mod fused_tests {
         body.push(W::r#if(body.clone(),Some(vec![W::Nop])));
         let mut reference=tarnik_ast::deep_clone_instructions(&body);
         let counts=(use_scalar_call_entries(&mut reference),use_function_at(&mut reference));
-        assert_eq!(cleanup_calls(&mut body,true,false,true),counts);
+        assert_eq!(cleanup_calls(&mut body,true,false,Constructors::All),counts);
         assert_eq!(body,reference);
     }
 }
