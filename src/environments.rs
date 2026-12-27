@@ -322,7 +322,7 @@ pub(crate) struct Analysis {
     pub root: Option<usize>,
     /// Root bindings kept in Wasm locals.
     pub localized: BTreeSet<i32>,
-    /// Uncaptured non-root node bindings promoted into per-node Wasm locals.
+    /// Uncaptured block bindings and root lexicals that need per-node checks.
     pub node_locals: BTreeMap<(usize, i32), Binding>,
     /// Resolves whose references are all rewritten with them.
     pub static_references: BTreeSet<usize>,
@@ -1320,10 +1320,10 @@ impl Analysis {
         node.slots = node.layout.iter().enumerate().map(|(slot, binding)| (binding.id, slot)).collect();
     }
 
-    /// Promote uncaptured non-root environments' bindings into per-node Wasm
-    /// locals so `elide()` can drop their `$Scope` and `$EntriesArray`
-    /// allocations entirely (catch clauses, uncaptured block scopes, etc.).
-    fn localize_non_root(&mut self) {
+    /// Drop a whole unobserved scope, keeping its bindings in checked
+    /// locals. This also works for an entry scope whose remaining slots
+    /// are all lexical, after parameter and var promotion.
+    fn localize_nodes(&mut self, lexical_root: bool) {
         const MAX_NODE_LOCALS: usize = 64;
         if self.ops.iter().any(|op| op.value.is_none()) {
             return;
@@ -1356,7 +1356,7 @@ impl Analysis {
         }
 
         for n in 1..self.nodes.len() {
-            if Some(n) == self.root
+            if (Some(n) == self.root && !lexical_root)
                 || observed.contains(&n)
                 || self.nodes[n].layout.is_empty()
                 || !self.nodes[n].late.is_empty()
@@ -1561,9 +1561,9 @@ impl Analysis {
 
     /// Environments with no binding are not created. An `extract_parent_scope`
     /// must leave either only created or only skipped nodes.
-    pub(crate) fn elide(&mut self) {
+    pub(crate) fn elide(&mut self, lexical_root: bool) {
         self.clear_proven_tdz();
-        self.localize_non_root();
+        self.localize_nodes(lexical_root);
         for node in self.nodes.iter_mut().skip(1) {
             node.elided = node.layout.is_empty() && node.late.is_empty() && !node.appended && !node.pinned;
         }

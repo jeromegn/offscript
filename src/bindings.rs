@@ -534,7 +534,8 @@ fn plan_environments(functions: &mut NameMap<Function>, arguments_id: Option<i32
                 && matches!(op.kind, Kind::Declare { flags: Some(VARIABLE_PARAM) } | Kind::PredeclareParameter))
                 .filter_map(|op| op.id).collect()
         } else { BTreeSet::new() };
-        let mut ids: BTreeSet<i32> = if opaque || env.nodes[root].layout.len() > MAX_PROMOTED_BINDINGS {
+        let promote = !opaque && env.nodes[root].layout.len() <= MAX_PROMOTED_BINDINGS;
+        let mut ids: BTreeSet<i32> = if !promote {
             // Localizing a large kept environment defeats the same guard in
             // the full rewrite: native EH/SSA then tracks every promoted value
             // at thousands of throwing calls. Keep the existing Scope cells.
@@ -580,7 +581,14 @@ fn plan_environments(functions: &mut NameMap<Function>, arguments_id: Option<i32
         }
         env.localize(&ids);
         env.localized = ids;
-        env.elide();
+        // Uncaptured lexical names in a relocatable unit cannot always be
+        // encoded as renamed keys. The node-local rewrite keeps the symbolic
+        // operand for TDZ errors and checks constant writes.
+        let lexical_root = promote && env.nodes[root].layout.iter().all(|binding| {
+            matches!(binding.flags, crate::environments::VARIABLE_LET | crate::environments::VARIABLE_CONST)
+                && !needed.contains(&binding.id)
+        });
+        env.elide(lexical_root);
     }
     for name in &names {
         let env = functions[name].env.as_ref().unwrap();
@@ -2627,6 +2635,26 @@ fn install_cached_access(module: &mut WatModule) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unrenamed_root_lexicals_use_checked_locals() {
+        // As with a relocatable name, make the front end leave the actual
+        // binding key in place. Ordinary scripts can otherwise use a renamed
+        // key and bypass environment analysis entirely.
+        let artifact = crate::compile_javascript_with_options(
+            include_str!("../tests/js/promoted-root-lexicals.js"),
+            crate::JavascriptOptions { optimize_forwarding: false, ..Default::default() },
+        ).unwrap();
+        let body = artifact.wat.split("\n    (func ")
+            .filter(|s| s.lines().next().is_some_and(|line| line.contains("calculate-")))
+            .max_by_key(|s| s.len()) // Select the body, skipping its argument adapter.
+            .expect("calculate body");
+        assert!(body.contains("$fs_node_") && !body.contains("array.new_fixed $EntriesArray"), "{body}");
+        assert_eq!(
+            crate::run_program(&artifact.wasm, Default::default()).unwrap(),
+            include_str!("../tests/js/promoted-root-lexicals.stdout"),
+        );
+    }
+
     #[test]
     fn kept_environments_bound_promoted_locals_and_leave_small_functions_fast() {
         fn source(name: &str, count: usize) -> String {
