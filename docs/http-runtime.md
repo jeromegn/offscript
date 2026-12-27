@@ -141,6 +141,20 @@ can delay every connection on that worker.
 See [worker settings](https://offscript.run/docs/workers/) and
 [server metrics](https://offscript.run/docs/metrics/).
 
+### CPU placement
+
+On Linux, `OFFSCRIPT_HTTP_AFFINITY=1` pins each worker to one CPU. It can help
+when the scheduler puts two busy workers on one CPU while another sits idle.
+The number of allowed CPUs must equal `--workers`, so choose them explicitly.
+
+```sh
+OFFSCRIPT_HTTP_AFFINITY=1 taskset -c 0-3 offscript serve app.mjs --workers 4
+```
+
+Startup fails if the counts differ. Compiler and I/O threads can still use
+every allowed CPU. Leave this off when other busy processes share those CPUs,
+because a pinned worker cannot move away from them.
+
 ### Request failures
 
 For Node servers, a pending asynchronous request that exceeds `--timeout-ms`

@@ -25,7 +25,7 @@ pub fn compiler_threads() -> usize {
         .ok()
         .and_then(|n| n.parse::<usize>().ok())
         .filter(|n| *n != 0)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
+        .unwrap_or_else(|| crate::affinity::unpinned(std::thread::available_parallelism).map_or(1, |n| n.get().min(4)))
 }
 
 #[cfg(test)]
@@ -231,7 +231,7 @@ fn map_init_stack<T: Send, U: Send, S>(
         return Ok(jobs.into_iter().map(|job| work(&mut state, job)).collect());
     }
     let jobs = Mutex::new(jobs.into_iter().enumerate());
-    std::thread::scope(|scope| {
+    crate::affinity::unpinned(|| std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for _ in 0..count {
             let (jobs, work, init) = (&jobs, &work, &init);
@@ -271,7 +271,7 @@ fn map_init_stack<T: Send, U: Send, S>(
         }
         done.sort_unstable_by_key(|(index, _)| *index);
         Ok(done.into_iter().map(|(_, item)| item).collect())
-    })
+    }))
 }
 
 pub(crate) fn eligible(functions: usize) -> bool {

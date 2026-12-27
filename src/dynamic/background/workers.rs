@@ -203,7 +203,10 @@ impl Compiler {
     /// Lease the threads, starting them if necessary.
     fn start(self: &Arc<Self>) -> Result<Lease> {
         let mut state = self.state();
-        if state.running.is_none() { state.running = Some(self.launch()?); }
+        if state.running.is_none() {
+            // The threads inherit this mask, and a guest may be pinned.
+            state.running = Some(crate::affinity::unpinned(|| self.launch())?);
+        }
         state.leases += 1;
         Ok(Lease(Arc::downgrade(self)))
     }
@@ -450,6 +453,22 @@ fn idle_tier_threads_expire_and_restart() {
         }
         assert!(compiler.running().is_none());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn tier_threads_of_a_pinned_guest_keep_every_allowed_cpu() {
+    if std::env::var_os("OFFSCRIPT_TIER_CPUS").is_some() { return; }
+    use crate::affinity::tests::{allowed, on_pinned_thread};
+    on_pinned_thread(|before| {
+        let own = allowed();
+        let compiler = Compiler::new(1, std::time::Duration::from_secs(10)).unwrap();
+        let lease = compiler.start().unwrap();
+        let (done, mask) = mpsc::channel();
+        compiler.spawn(&lease, move || done.send(allowed()).unwrap());
+        assert_eq!(mask.recv().unwrap(), before);
+        assert_eq!(allowed(), own);
+    });
 }
 
 #[cfg(target_os = "linux")]

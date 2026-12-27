@@ -5505,7 +5505,7 @@ struct Tier2BgPool {
 
 fn bg_pool() -> &'static Arc<Tier2BgPool> {
     static POOL: OnceLock<Arc<Tier2BgPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
+    POOL.get_or_init(|| crate::affinity::unpinned(|| {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (tx, rx) = std::sync::mpsc::sync_channel::<BgJob>(MAX_IN_FLIGHT_TIER2_JOBS);
@@ -5548,7 +5548,7 @@ fn bg_pool() -> &'static Arc<Tier2BgPool> {
                 }),
             })
         }
-    })
+    }))
 }
 
 fn run_bg_job(pool: &Tier2BgPool, job: BgJob) {

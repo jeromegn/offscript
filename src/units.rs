@@ -7667,7 +7667,7 @@ fn compiler_dispatch<R: Send>(
     use std::sync::mpsc;
     let worker = match pool.lock().unwrap_or_else(|error| error.into_inner()).pop() {
         Some(worker) => worker,
-        None => compiler_thread(pool, COMPILER_IDLE)?,
+        None => crate::affinity::unpinned(|| compiler_thread(pool, COMPILER_IDLE))?,
     };
     let mut outcome: Option<std::thread::Result<Result<R>>> = None;
     let (done, finished) = mpsc::channel::<()>();

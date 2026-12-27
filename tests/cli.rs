@@ -2694,6 +2694,70 @@ fn start_http(dir: &std::path::Path, program: &std::path::Path, args: &[&str], w
     (server, address)
 }
 
+#[cfg(all(feature = "http", target_os = "linux"))]
+#[test]
+fn serve_affinity_pins_only_http_workers() {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: a zeroed set is valid, and the kernel writes at most its size.
+    let (cpus, pair) = unsafe {
+        let size = std::mem::size_of::<libc::cpu_set_t>();
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        assert_eq!(libc::sched_getaffinity(0, size, &mut set), 0);
+        let cpus: Vec<_> = (0..libc::CPU_SETSIZE as usize)
+            .filter(|&cpu| libc::CPU_ISSET(cpu, &set)).take(2).collect();
+        let mut pair: libc::cpu_set_t = std::mem::zeroed();
+        for &cpu in &cpus { libc::CPU_SET(cpu, &mut pair); }
+        (cpus, pair)
+    };
+    if cpus.len() < 2 { return; }
+    let dir = Directory::new();
+    fs::write(dir.0.join("fetch.mjs"), "export default { fetch() { return new Response('ok'); } };").unwrap();
+    fs::write(dir.0.join("node.mjs"),
+        "import http from 'node:http'; http.createServer((_, res) => res.end('ok')).listen(0);").unwrap();
+    let serve = |entry: &str, workers: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_offscript"));
+        command.current_dir(&dir.0)
+            .env("OFFSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("OFFSCRIPT_HTTP_AFFINITY", "1")
+            .env_remove("OFFSCRIPT_TIER_CPUS")
+            .args(["serve", entry, "--listen", "127.0.0.1:0", "--workers", workers])
+            .stdout(Stdio::null()).stderr(Stdio::piped());
+        // SAFETY: the hook makes one system call and does not allocate.
+        unsafe {
+            command.pre_exec(move || {
+                match libc::sched_setaffinity(0, std::mem::size_of_val(&pair), &pair) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            });
+        }
+        command
+    };
+    for entry in ["fetch.mjs", "node.mjs"] {
+        let refused = serve(entry, "1").output().unwrap();
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success() && error.contains("2 CPU(s) are allowed for 1 worker(s)"), "{error}");
+
+        let mut server = CliServer(serve(entry, "2").spawn().unwrap());
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(server.0.stderr.take().unwrap()));
+        assert!(lines.by_ref().any(|line| line.unwrap().starts_with("Listening on ")), "{entry} did not start");
+        let mut workers = Vec::new();
+        for task in fs::read_dir(format!("/proc/{}/task", server.0.id())).unwrap() {
+            // A startup helper can exit during the scan.
+            let Ok(status) = fs::read_to_string(task.unwrap().path().join("status")) else { continue };
+            let field = |name| status.lines().find_map(|line| line.strip_prefix(name)).unwrap().trim();
+            let allowed = field("Cpus_allowed_list:");
+            if field("Name:").starts_with("offscript-http") {
+                workers.push(allowed.parse::<usize>().unwrap());
+            } else {
+                assert!(allowed.parse::<usize>().is_err(), "{entry}: {} is pinned to {allowed}", field("Name:"));
+            }
+        }
+        workers.sort_unstable();
+        assert_eq!(workers, cpus, "{entry}");
+    }
+}
+
 /// Starts `program args` as an HTTP server on a free port and returns each
 /// request's response (status line and body), then stops it.
 #[cfg(feature = "http")]

@@ -106,7 +106,7 @@ pub fn on_compiler_thread<R: Send>(
         result
     }
     #[cfg(not(target_arch = "wasm32"))]
-    std::thread::scope(|scope| {
+    crate::affinity::unpinned(|| std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name(name.into())
             .stack_size(STACK_BYTES)
@@ -116,7 +116,7 @@ pub fn on_compiler_thread<R: Send>(
             })?
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    }))
 }
 
 /// The compiler stages available on a compiler thread

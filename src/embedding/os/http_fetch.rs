@@ -55,14 +55,14 @@ impl Default for HttpFetch {
 /// threads idle when no request is in flight.
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| {
+    RUNTIME.get_or_init(|| crate::affinity::unpinned(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("offscript-fetch")
             .enable_all()
             .build()
             .expect("fetch runtime")
-    })
+    }))
 }
 
 /// Resolves names with the system resolver, then drops filtered addresses.

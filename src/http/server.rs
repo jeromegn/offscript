@@ -1982,6 +1982,7 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
         config.prepared_module.is_none() || config.gc_heap_initial_bytes.is_none(),
         "configure the GC heap on the prepared module's engine"
     );
+    let placements = crate::affinity::http_placements(config.workers)?;
     let listener = TcpListener::bind(config.listen).await?;
     let address = listener.local_addr()?;
     let start = Instant::now();
@@ -2072,6 +2073,7 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
     let (exit_tx, node_exit) = is_node.then(|| mpsc::channel(1)).unzip();
     for (index, receiver) in receivers.into_iter().enumerate() {
         let thread_hub = hub.clone();
+        let placement = placements.get(index).copied();
         let module = module.clone();
         let startup = startup.clone();
         #[cfg(not(offscript_compact))]
@@ -2091,10 +2093,17 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
             .name(format!("offscript-http-{index}"))
             .spawn(move || {
                 let hub = thread_hub;
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                if let Some(placement) = placement {
+                    if let Err(error) = placement.pin() {
+                        let _ = ready_tx.send(Err(anyhow::Error::new(error)
+                            .context("OFFSCRIPT_HTTP_AFFINITY could not pin a worker")));
+                        return;
+                    }
+                    // Blocking tasks such as DNS lookups start threads from here.
+                    runtime.on_thread_start(move || placement.release());
+                }
+                let runtime = match runtime.enable_all().build() {
                     Ok(runtime) => runtime,
                     Err(error) => {
                         let _ = ready_tx.send(Err(error.into()));

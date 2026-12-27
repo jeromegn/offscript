@@ -25,6 +25,8 @@ macro_rules! export_key {
 }
 
 mod addition_pairs;
+#[cfg_attr(not(feature = "http"), allow(dead_code))]
+mod affinity;
 mod allocator;
 #[cfg(test)]
 mod array_storage;
