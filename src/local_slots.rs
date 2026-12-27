@@ -167,8 +167,9 @@ fn rewrite(list: &mut InstructionsList, replacements: &HashMap<&str, &str>) {
         }
     }
 }
-#[cfg(test)]
-fn compact(function: &mut WatFunction) -> usize { compact_mode(function, true) }
+/// As [`run_final`], for one function that outlining made, whatever its size:
+/// each piece of a large function has fewer locals than `run_final` asks for.
+pub(crate) fn compact(function: &mut WatFunction) -> usize { compact_mode(function, true) }
 fn compact_mode(function: &mut WatFunction, final_pass: bool) -> usize {
     let names: Vec<_> = function.locals.keys().map(|name| name.as_str()).collect();
     let mut scan = Scan {

@@ -11,6 +11,10 @@
 //! returns. Statement blocks that are not outlined are unwrapped in place,
 //! so no label is left behind.
 //!
+//! One top-level statement can itself be far larger than a chunk, with
+//! nested lists that are each too small for the translator to mark.
+//! [`mark_nested`] marks runs of statements inside those first.
+//!
 //! A chunk stays inline when outlining could change behavior or validity:
 //! a branch to a label outside it, a tail call, raw instruction text, a
 //! shared non-defaultable local that is not yet set where the chunk starts,
@@ -27,6 +31,10 @@ const CHUNK_INSTRUCTIONS: usize = 4_000;
 /// The most locals a chunk may share with its function (parameters, and
 /// results again for those it writes).
 const MAX_SHARED: usize = 128;
+
+/// The least code worth a call when marking a list the translator left whole
+/// (`mark_nested`).
+const MIN_NESTED: usize = 256;
 
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
@@ -49,6 +57,9 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
     }
     let mut taken: HashSet<tarnik_ast::Name> = module.all_functions().iter().map(|f| f.name.clone()).collect();
     for name in names {
+        let function = module.get_function(&name).expect("listed function");
+        let mut extents = Extents::new(&function.body.borrow());
+        mark_nested(module, function, &function.body, &mut extents);
         let function = module.get_function_mut(&name).expect("listed function");
         let mut global = local_counts(&function.body.borrow());
         let mut live = ExceptionLiveness::new(function.params.iter().filter_map(|(name, _)| name.clone())
@@ -61,7 +72,10 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
         if !chunks.is_empty() {
             stats.functions += 1;
         }
-        for chunk in chunks {
+        for mut chunk in chunks {
+            // Finished: nothing outlines from a chunk again, so reused slots
+            // cannot look like locals it shares.
+            crate::local_slots::compact(&mut chunk);
             module.add_function(chunk);
         }
     }
@@ -92,6 +106,214 @@ fn has_split_blocks(body: &[W]) -> bool {
         || tarnik_ast::rewrite::nested_lists(instruction).iter().any(|list| has_split_blocks(&list.borrow())))
 }
 
+/// `stack_effect`, or `None` where that is a guess (an unknown callee, raw
+/// text) or where the code after the instruction is unreachable.
+fn exact_stack_effect(module: &WatModule, instruction: &W) -> Option<(usize, usize)> {
+    match instruction {
+        W::Call(name) => module.get_function(name).map(|callee| (callee.params.len(), callee.results.len())),
+        W::CallRef(ty) | W::CallIndirect { signature: ty, .. } => match module.get_type_by_name(ty)? {
+            WasmType::Func { signature, .. } => Some((signature.params.len() + 1, usize::from(signature.result.is_some()))),
+            _ => None,
+        },
+        W::StructNew(name) => match module.get_type_by_name(name)? {
+            WasmType::Struct(fields) => Some((fields.len(), 1)),
+            _ => None,
+        },
+        W::Br(_) | W::Return | W::ReturnCall(_) | W::Throw(_) | W::Identifier(_) | W::Local { .. }
+        | W::Log | W::Empty | W::Type(_) | W::Ref(_) => None,
+        _ => {
+            let (takes, leaves) = tarnik_ast::cursor::stack_effect(module, instruction);
+            Some((takes, usize::try_from(leaves).ok()?))
+        }
+    }
+}
+
+/// What `mark_nested` needs to know about one instruction.
+#[derive(Clone, Copy)]
+struct Extent {
+    /// Its instructions, less those already marked inside it.
+    size: usize,
+    /// It branches to a label outside it, or holds a tail call or raw text,
+    /// so no chunk can contain it.
+    stuck: bool,
+}
+
+/// The extents of the instructions that nest lists, by their first list,
+/// measured in one walk: measuring at every level would be quadratic in the
+/// nesting depth.
+struct Extents(HashMap<usize, Extent>);
+
+impl Extents {
+    fn new(body: &[W]) -> Self {
+        let mut extents = Self(HashMap::new());
+        extents.list(body, &mut Vec::new());
+        extents
+    }
+
+    /// The size of `list`, and how many of the enclosing `labels` its
+    /// outermost branch stays inside: 0 where it cannot move at all.
+    fn list(&mut self, list: &[W], labels: &mut Vec<tarnik_ast::Name>) -> (usize, usize) {
+        list.iter().fold((0, usize::MAX), |(size, reach), instruction| {
+            let (more, other) = self.instruction(instruction, labels);
+            (size + more, reach.min(other))
+        })
+    }
+
+    fn instruction(&mut self, instruction: &W, labels: &mut Vec<tarnik_ast::Name>) -> (usize, usize) {
+        let label = match instruction {
+            W::Br(label) | W::BrIf(label) => {
+                return (1, labels.iter().rposition(|defined| defined == label).map_or(0, |at| at + 1));
+            }
+            W::ReturnCall(_) | W::Identifier(_) | W::Local { .. } | W::Log => return (1, 0),
+            W::Block { label, .. } | W::Loop { label, .. } => Some(label.clone()),
+            W::If { .. } | W::Try { .. } => None,
+            _ => return (1, usize::MAX),
+        };
+        let depth = labels.len();
+        labels.extend(label);
+        let nested = tarnik_ast::rewrite::nested_lists(instruction);
+        let (mut size, mut reach) = (1, usize::MAX);
+        for list in &nested {
+            let (more, other) = self.list(&list.borrow(), labels);
+            size += more;
+            reach = reach.min(other);
+        }
+        labels.truncate(depth);
+        // A list shared by two places may be able to move from only one.
+        let stuck = reach <= depth;
+        self.0.entry(ExceptionLiveness::key(&nested[0]))
+            .and_modify(|extent| extent.stuck |= stuck)
+            .or_insert(Extent { size, stuck });
+        (size, reach)
+    }
+
+    fn key(instruction: &W) -> Option<usize> {
+        match instruction {
+            W::Block { instructions: list, .. } | W::Loop { instructions: list, .. }
+            | W::If { then: list, .. } | W::Try { try_block: list, .. } => Some(ExceptionLiveness::key(list)),
+            _ => None,
+        }
+    }
+
+    fn get(&self, instruction: &W) -> Extent {
+        match Self::key(instruction) {
+            Some(key) => self.0[&key],
+            None => Extent {
+                size: 1,
+                stuck: matches!(instruction, W::Br(_) | W::BrIf(_) | W::ReturnCall(_) | W::Identifier(_) | W::Local { .. } | W::Log),
+            },
+        }
+    }
+}
+
+/// Mark statement runs inside the large statements of a function that is
+/// being split, and return how many instructions that marks. The translator
+/// marks a list only when that list alone is very large, and never a
+/// `switch` case, so one large branch would be outlined whole however far it
+/// is over [`CHUNK_INSTRUCTIONS`]. A statement that branches out cannot be
+/// outlined itself; its lists are marked too.
+///
+/// Loop bodies are left alone: a call per iteration costs more, and a local
+/// private to a chunk would not keep its value between iterations.
+fn mark_nested(module: &WatModule, function: &WatFunction, list: &InstructionsListWrapped, extents: &mut Extents) -> usize {
+    let mut total = 0;
+    for instruction in list.borrow().iter() {
+        match instruction {
+            W::If { .. } | W::Try { .. } => {}
+            W::Block { signature, .. } if signature.params.is_empty() && signature.result.is_none() => {}
+            _ => continue,
+        }
+        let Extent { size, stuck } = extents.get(instruction);
+        if size <= CHUNK_INSTRUCTIONS && !(stuck && size >= MIN_NESTED) {
+            continue;
+        }
+        let mut marked = 0;
+        for child in tarnik_ast::rewrite::nested_lists(instruction) {
+            // Held by `instruction` and `child`. A list that another place
+            // shares would change there as well.
+            if std::rc::Rc::strong_count(&child) != 2 {
+                continue;
+            }
+            marked += mark_nested(module, function, &child, extents);
+            marked += mark_statements(module, function, &child, extents);
+        }
+        if let Some(extent) = Extents::key(instruction).and_then(|key| extents.0.get_mut(&key)) {
+            // Lists that share their first list also share this extent.
+            extent.size = extent.size.saturating_sub(marked);
+        }
+        total += marked;
+    }
+    total
+}
+
+/// Put runs of whole statements of `list` in statement blocks, and return
+/// how many instructions they hold. A statement ends where the stack is as
+/// high as at the start of the list and nothing below that was used.
+fn mark_statements(module: &WatModule, function: &WatFunction, list: &InstructionsListWrapped, extents: &Extents) -> usize {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut marked = 0;
+    {
+        let code = list.borrow();
+        if code.iter().any(is_split_block) {
+            return 0;
+        }
+        let (mut run, mut run_size) = (0..0, 0);
+        let (mut start, mut size, mut movable) = (0, 0, true);
+        let mut height = 0usize;
+        let mut close = |run: &std::ops::Range<usize>, size: usize| {
+            // One run that is the whole list: a call would only move it.
+            if size >= MIN_NESTED && *run != (0..code.len()) {
+                runs.push(run.clone());
+                marked += size;
+            }
+        };
+        for (index, instruction) in code.iter().enumerate() {
+            // Where this is unknown, so is the stack from here on.
+            let Some(after) = exact_stack_effect(module, instruction)
+                .and_then(|(takes, leaves)| Some(height.checked_sub(takes)? + leaves)) else { break };
+            height = after;
+            let extent = extents.get(instruction);
+            size += extent.size;
+            movable &= !extent.stuck;
+            // Setting a non-defaultable local initializes it for the code
+            // after it only outside a block.
+            if let W::LocalSet(name) | W::LocalTee(name) = instruction {
+                movable &= function.locals.get(name).is_none_or(defaultable);
+            }
+            if height != 0 {
+                continue;
+            }
+            if !movable || run_size + size > CHUNK_INSTRUCTIONS {
+                close(&run, run_size);
+                (run, run_size) = (start..start, 0);
+            }
+            start = index + 1;
+            if movable {
+                run.end = start;
+                run_size += size;
+            } else {
+                run = start..start;
+            }
+            (size, movable) = (0, true);
+        }
+        close(&run, run_size);
+    }
+    if runs.is_empty() {
+        return 0;
+    }
+    let mut code = std::mem::take(&mut *list.borrow_mut()).into_iter();
+    let mut out = Vec::with_capacity(code.len());
+    let mut at = 0;
+    for run in runs {
+        out.extend(code.by_ref().take(run.start - at));
+        out.push(W::block(jawsm::SPLIT_BLOCK_LABEL, Default::default(), code.by_ref().take(run.len()).collect()));
+        at = run.end;
+    }
+    out.extend(code);
+    *list.borrow_mut() = out;
+    marked
+}
+
 /// A helper cannot return updated locals when it throws. Only locals live at
 /// the exception handler must therefore stay in the caller until the last
 /// potentially throwing operation in a chunk. Counting every
@@ -103,6 +325,8 @@ struct Context {
     external: HashSet<tarnik_ast::Name>,
     forbidden: HashSet<tarnik_ast::Name>,
     initialized: HashSet<tarnik_ast::Name>,
+    /// The list is nested in a statement (`split_nested`).
+    nested: bool,
 }
 
 #[derive(Default)]
@@ -242,10 +466,14 @@ fn split_nested(
                 external: counts.keys().filter(|name| global.get(*name).is_some_and(|all| all.uses > counts[*name].uses)).cloned().collect(),
                 forbidden: counts.keys().filter(|name| liveness.contains(exceptional,name)).cloned().collect(),
                 initialized: initialized.clone(),
+                nested: true,
             };
             let mut nested = WatFunction::new(format!("{}_nested{}", function.name, chunks.len()));
             nested.params = function.params.clone();
-            nested.locals = function.locals.clone();
+            // Only what the list uses: a large function can have thousands of
+            // locals and many marked lists.
+            nested.locals = function.locals.iter().filter(|(name, _)| counts.contains_key(*name))
+                .map(|(name, ty)| (name.clone(), ty.clone())).collect();
             nested.results = function.results.clone();
             *nested.body.borrow_mut() = std::mem::take(&mut *child.borrow_mut());
             let outlined = split_function(&mut nested, taken, stats, &context);
@@ -375,10 +603,14 @@ fn default_value(ty: &WasmType) -> Option<W> {
 
 /// Rewrite `return` in a chunk: keep the function's results, then return
 /// a nonzero status, the results and the shared locals the chunk writes.
+///
+/// Earlier passes can leave one list in two places. Rewriting it in place
+/// would rewrite its returns twice, or change those of code outside the
+/// chunk, so a shared list is copied first.
 fn rewrite_returns(list: &mut InstructionsList, results: &[tarnik_ast::Name], outputs: &[tarnik_ast::Name]) {
     let mut index = 0;
     while index < list.len() {
-        match &list[index] {
+        match &mut list[index] {
             W::Return => {
                 let mut code: Vec<W> = results.iter().rev().map(W::local_set).collect();
                 code.push(W::I32Const(1));
@@ -391,27 +623,35 @@ fn rewrite_returns(list: &mut InstructionsList, results: &[tarnik_ast::Name], ou
                 continue;
             }
             W::Block { instructions, .. } | W::Loop { instructions, .. } => {
-                rewrite_returns(&mut instructions.borrow_mut(), results, outputs)
+                rewrite_returns(&mut unshared(instructions).borrow_mut(), results, outputs)
             }
             W::If { then, r#else } => {
-                rewrite_returns(&mut then.borrow_mut(), results, outputs);
+                rewrite_returns(&mut unshared(then).borrow_mut(), results, outputs);
                 if let Some(list) = r#else {
-                    rewrite_returns(&mut list.borrow_mut(), results, outputs);
+                    rewrite_returns(&mut unshared(list).borrow_mut(), results, outputs);
                 }
             }
             W::Try { try_block, catches, catch_all } => {
-                rewrite_returns(&mut try_block.borrow_mut(), results, outputs);
+                rewrite_returns(&mut unshared(try_block).borrow_mut(), results, outputs);
                 for (_, arm) in catches {
-                    rewrite_returns(&mut arm.borrow_mut(), results, outputs);
+                    rewrite_returns(&mut unshared(arm).borrow_mut(), results, outputs);
                 }
                 if let Some(list) = catch_all {
-                    rewrite_returns(&mut list.borrow_mut(), results, outputs);
+                    rewrite_returns(&mut unshared(list).borrow_mut(), results, outputs);
                 }
             }
             _ => {}
         }
         index += 1;
     }
+}
+
+fn unshared(list: &mut InstructionsListWrapped) -> &InstructionsListWrapped {
+    if std::rc::Rc::strong_count(list) > 1 {
+        let copy = tarnik_ast::deep_clone_instructions(&list.borrow());
+        *list = std::rc::Rc::new(std::cell::RefCell::new(copy));
+    }
+    list
 }
 
 fn unwrap_into(out: &mut InstructionsList, instruction: W) {
@@ -502,6 +742,9 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<tarnik_ast::Na
         while size < CHUNK_INSTRUCTIONS && !barrier(&run[0].1) {
             let Some((next, usage)) = body.peek() else { break };
             if !is_split_block(next) { break; }
+            // Runs from `mark_statements` are already near a chunk each:
+            // joining two would double the largest function.
+            if context.nested && !barrier(usage) && size + usage.size > CHUNK_INSTRUCTIONS { break; }
             if barrier(usage) {
                 if !nonthrowing_local_tail(next) { break; }
                 local_tail = true;
@@ -706,6 +949,172 @@ mod tests {
 
     fn statement(code: Vec<W>) -> W { W::block(jawsm::SPLIT_BLOCK_LABEL, Default::default(), code) }
 
+    /// `count` statements, each `$x = $x + n`.
+    fn steps(count: i32) -> Vec<W> {
+        (0..count).flat_map(|n| [W::local_get("$x"), W::i32_const(n), W::I32Add, W::local_set("$x")]).collect()
+    }
+
+    fn branch(body: Vec<W>) -> (WatModule, Stats) {
+        let mut module = WatModule::new();
+        let mut function = WatFunction::new("parent");
+        function.add_param("$c", &WasmType::I32);
+        function.add_local_exact("$x", WasmType::I32);
+        function.set_results(vec![WasmType::I32]);
+        function.set_body(vec![
+            statement(vec![W::i32_const(1), W::local_set("$x")]),
+            statement(vec![W::local_get("$c"), W::r#if(body, None)]),
+            W::local_get("$x"),
+        ]);
+        module.add_function(function);
+        let stats = split(&mut module).unwrap();
+        (module, stats)
+    }
+
+    /// One marked statement holds a large unmarked branch with a switch
+    /// whose cases branch out of it.
+    #[test]
+    fn large_branches_inside_a_statement_are_split() {
+        let mut body = steps(3_000);
+        let cases = (0..8).flat_map(|_| {
+            let mut case = steps(500);
+            case.push(W::Br("$switch".into()));
+            [W::local_get("$c"), W::r#if(case, None)]
+        }).collect();
+        body.push(W::block("$switch", Default::default(), cases));
+        let (module, _) = branch(body);
+        let largest = module.functions().iter().map(|f| tarnik_ast::instruction_count(&f.body.borrow())).max().unwrap();
+        assert!(largest <= 2 * CHUNK_INSTRUCTIONS, "{largest}");
+        for function in module.functions() {
+            assert!(!has_split_blocks(&function.body.borrow()));
+            assert_eq!(undeclared(function), Vec::<String>::new(), "{}", function.name);
+            if function.name != "parent" {
+                assert!(!function.locals.contains_key(tarnik_ast::NameText::new("$x")), "{} keeps its own $x", function.name);
+            }
+        }
+    }
+
+    /// A chunk is too small for `local_slots::run_final`, but must not lose
+    /// the slot reuse that its large function would have had.
+    #[test]
+    fn chunks_reuse_the_slots_of_block_temporaries() {
+        let mut module = WatModule::new();
+        let mut function = WatFunction::new("parent");
+        function.add_param("$c", &WasmType::I32);
+        function.add_local_exact("$x", WasmType::I32);
+        function.set_results(vec![WasmType::I32]);
+        let mut body = vec![statement(vec![W::i32_const(1), W::local_set("$x")])];
+        for n in 0..500 {
+            let temporary = format!("$t{n}");
+            function.add_local_exact(&temporary, WasmType::r#ref("$Box"));
+            body.push(statement(vec![W::local_get("$c"), W::r#if(vec![
+                W::i32_const(n), W::StructNew("$Box".into()), W::local_set(&temporary),
+                W::local_get(&temporary), W::StructGet("$Box".into(), "$value".into()), W::local_set("$x"),
+            ], None)]));
+        }
+        body.push(W::local_get("$x"));
+        function.set_body(body);
+        module.add_function(function);
+        assert!(split(&mut module).unwrap().chunks > 0);
+        for function in module.functions() {
+            assert_eq!(undeclared(function), Vec::<String>::new(), "{}", function.name);
+            if function.name != "parent" {
+                assert!(function.locals.len() <= 1, "{}: {}", function.name, function.locals.len());
+            }
+        }
+    }
+
+    /// Without the callee's signature a statement's end is unknown, and a
+    /// loop body keeps its locals between iterations.
+    #[test]
+    fn unknown_calls_and_loops_stay_whole() {
+        for body in [
+            [vec![W::call("$unknown")], steps(3_000)].concat(),
+            vec![W::r#loop("$again", steps(3_000))],
+        ] {
+            assert_eq!(branch(body).1.chunks, 1);
+        }
+    }
+
+    /// A value left on the stack, or a non-defaultable local's first write,
+    /// must stay outside the statement blocks.
+    #[test]
+    fn marks_only_cover_whole_statements() {
+        let mut module = WatModule::new();
+        let mut function = WatFunction::new("parent");
+        function.add_local_exact("$x", WasmType::I32);
+        function.add_local_exact("$r", WasmType::r#ref("$T"));
+        function.add_param("$t", &WasmType::r#ref("$T"));
+        module.add_function(function);
+        let function = module.get_function("parent").unwrap();
+        let code = [
+            steps(100),
+            vec![W::local_get("$t"), W::local_set("$r")],
+            steps(100),
+            vec![W::i32_const(1)],
+            steps(100),
+            vec![W::drop()],
+            steps(20),
+        ].concat();
+        let list = Rc::new(RefCell::new(code.clone()));
+        let extents = Extents::new(&code);
+        assert_eq!(mark_statements(&module, function, &list, &extents), 400 + 400 + 402 + 80);
+        let mut whole = Vec::new();
+        for instruction in list.borrow().iter() {
+            unwrap_into(&mut whole, instruction.clone());
+        }
+        assert_eq!(whole, code);
+        assert_eq!(list.borrow().iter().filter(|w| is_split_block(w)).count(), 2);
+        assert!(list.borrow().contains(&W::local_set("$r")));
+    }
+
+    /// Adjacent marked runs stay separate chunks, so the largest function is
+    /// about one chunk and not two.
+    #[test]
+    fn nested_runs_are_not_joined_again() {
+        // Six instructions each, so no run fills a chunk exactly.
+        let code = (0..3_000).flat_map(|n| [W::local_get("$x"), W::i32_const(n), W::I32Add,
+            W::i32_const(1), W::I32Add, W::local_set("$x")]).collect();
+        let (module, _) = branch(code);
+        let largest = module.functions().iter().map(|f| tarnik_ast::instruction_count(&f.body.borrow())).max().unwrap();
+        assert!(largest <= CHUNK_INSTRUCTIONS + 64, "{largest}");
+    }
+
+    /// Two branches share their first list; the second has the large `else`.
+    #[test]
+    fn shared_first_lists_do_not_underflow_the_extent() {
+        let shared = Rc::new(RefCell::new(steps(1_100)));
+        let arm = |other| W::If { then: shared.clone(), r#else: Some(Rc::new(RefCell::new(other))) };
+        let (module, _) = branch(vec![W::local_get("$c"), arm(steps(1)), W::local_get("$c"), arm(steps(5_000))]);
+        assert!(module.functions().iter().all(|f| !has_split_blocks(&f.body.borrow())));
+    }
+
+    /// One `return` list in two places of a chunk is rewritten once in each.
+    #[test]
+    fn returns_in_shared_lists_are_rewritten_once() {
+        let mut code = vec![W::local_get("$c"), W::r#if(vec![W::i32_const(7), W::Return], None)];
+        code.extend(code.clone());
+        let kept = code.clone();
+        rewrite_returns(&mut code, &["$r".into()], &["$x".into()]);
+        let expected = vec![W::local_set("$r"), W::I32Const(1), W::local_get("$r"), W::local_get("$x"), W::Return];
+        for at in [1, 3] {
+            let W::If { then, .. } = &code[at] else { panic!() };
+            assert_eq!(then.borrow()[1..], expected[..]);
+            let W::If { then, .. } = &kept[at] else { panic!() };
+            assert_eq!(*then.borrow(), [W::i32_const(7), W::Return]);
+        }
+    }
+
+    #[test]
+    fn extents_tell_branches_that_leave_an_instruction() {
+        let inner = W::r#if(vec![W::Br("$out".into())], None);
+        let block = W::block("$out", Default::default(), vec![W::i32_const(1), inner.clone()]);
+        let tail = W::r#if(vec![W::ReturnCall("$f".into())], None);
+        let lost = W::r#if(vec![W::Br("$nowhere".into())], None);
+        let extents = Extents::new(&[block.clone(), tail.clone(), lost.clone()]);
+        let found = [&inner, &block, &tail, &lost].map(|w| { let e = extents.get(w); (e.size, e.stuck) });
+        assert_eq!(found, [(2, true), (4, false), (2, true), (2, true)]);
+    }
+
     fn undeclared(function: &WatFunction) -> Vec<tarnik_ast::Name> {
         fn scan(code: &[W], declared: &dyn Fn(&str) -> bool, out: &mut Vec<tarnik_ast::Name>) {
             for instruction in code {
@@ -854,6 +1263,68 @@ print('nested splits passed');
             assert!(matches!(result, Ok(0)), "{result:?}: {stdout}");
             assert_eq!(stdout, "nested splits passed\n");
             assert!(largest < 40_000, "a nested region escaped outlining: {largest} bytes");
+        }
+    }
+
+    /// Through the compiler: a `switch` in a branch, too large for one chunk
+    /// but made of lists the translator does not mark, with breaks, fall
+    /// through, an early return and a caught throw.
+    #[test]
+    fn large_switches_nested_in_one_statement_keep_their_control_flow() {
+        use crate::units::{Variant, testing};
+        const STEPS: usize = 420;
+        let steps: String = (0..STEPS).map(|i| format!("a = (a * 31 + {i}) % 1000003;\n")).collect();
+        let source = format!(r#"
+function advance(a, runs) {{
+  for (var r = 0; r < runs; r++) for (var i = 0; i < {STEPS}; i++) a = (a * 31 + i) % 1000003;
+  return a;
+}}
+function nested(kind) {{
+  var a = kind, seen = '';
+{steps}  if (kind >= 0) {{
+    switch (kind) {{
+      case 1:
+{steps}        seen += '1';
+        break;
+      case 2:
+{steps}        seen += '2';
+      case 3:
+{steps}        seen += '3';
+        if (kind === 3) return seen + ' early ' + a;
+        break;
+      default:
+        try {{
+{steps}          seen += 'try';
+          throw new Error('thrown');
+        }} catch (e) {{
+          seen += e.message + a;
+        }}
+    }}
+    seen += '!';
+  }}
+  return seen + a;
+}}
+function check(actual, expected) {{
+  if (actual !== expected) throw new Error(actual + ' !== ' + expected);
+}}
+check(nested(1), '1!' + advance(1, 2));
+check(nested(2), '23!' + advance(2, 3));
+check(nested(3), '3 early ' + advance(3, 2));
+check(nested(4), 'trythrown' + advance(4, 2) + '!' + advance(4, 2));
+check(nested(-1), '' + advance(-1, 1));
+print('nested branches passed');
+"#);
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let unit = testing::units(Variant::Script, options, &[&source]).remove(0);
+            let largest = wasmparser::Parser::new(0).parse_all(&unit).filter_map(|payload| match payload.unwrap() {
+                wasmparser::Payload::CodeSectionEntry(body) => Some(body.get_binary_reader().bytes_remaining()),
+                _ => None,
+            }).max().unwrap();
+            let (store, _, result) = testing::start(options, &unit, false);
+            let stdout = String::from_utf8_lossy(&store.data().stdout).into_owned();
+            assert!(matches!(result, Ok(0)), "{result:?}: {stdout}");
+            assert_eq!(stdout, "nested branches passed\n");
+            assert!(largest < 40_000, "a nested switch escaped outlining: {largest} bytes");
         }
     }
 }
