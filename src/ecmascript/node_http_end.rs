@@ -341,7 +341,13 @@ const DATE: &str = r#"
 "#;
 
 // Results: 0 use the ordinary path; 1 sent; 2 a hook changed, make a new
-// plan; 3 the date text is stale; 4 the response needs a header table.
+// plan; 3 the date text is stale; 4 the response needs a header table;
+// 5 streaming header commit failed on host (caller destroys response).
+//
+// When `$body` is boolean `true` (i31 == 1), operates in streaming header
+// commit mode: formats the HTTP/1.1 head, commits Date / _header / statusMessage /
+// kResFlags = O_STREAMING, and invokes host op 50 directly without touching
+// Writable completion state or encoding any body.
 //
 // Slots: response 0 _header, 1 _hasBody, 2 sendDate, 3 statusCode,
 // 4 statusMessage, 5 socket, 6 _events, 7 _writableState; state 0 length,
@@ -352,10 +358,11 @@ const DATE: &str = r#"
 // Constants: 0 'HTTP/1.1 ', 1 response prototype, 2 state prototype,
 // 3 initial flags, 4 final flags, 5 STATUS_CODES, 6 '200', 7 'date',
 // 8 'Date', 9 globalThis, 10 Date, 11 'OK', 12 'prefinish', 13 'JSON', 14 JSON,
-// 15 ending flag (2), 16 pendingcb (1).
+// 15 ending flag (2), 16 pendingcb (1), 17 streaming flag (1).
 const END: &str = r#"
     block $no
     block $other (result anyref)
+        local.get $body i32.const 1 call $fs_node_end_immediate local.set $stream_head
         local.get $plan_ref br_on_cast_fail $other anyref (ref $FSNodeEndPlan) local.tee $plan
         struct.get $FSNodeEndPlan $constants local.set $constants
         local.get $plan struct.get $FSNodeEndPlan $symbols local.set $symbols
@@ -388,6 +395,9 @@ const END: &str = r#"
         local.get $exchange struct.get $Object $values
         local.get $exchange_slots i32.const 0 array.get $I32Array array.get $PropertyValuesArray
         br_on_cast_fail $other anyref (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.set $ticket
+        local.get $stream_head if
+            local.get $ticket i32.const 0 i32.le_s br_if $no
+        end
 
         ;; A pristine stream state, still with the callback it was made with.
         local.get $values local.get $slots i32.const 7 array.get $I32Array array.get $PropertyValuesArray
@@ -427,17 +437,19 @@ const END: &str = r#"
         local.get $socket_values local.get $socket_slots i32.const 1 array.get $I32Array array.get $PropertyValuesArray
         br_on_cast_fail $other anyref (ref $Number) struct.get $Number $value local.set $written
 
-        ;; No 'prefinish' listener, own or inherited.
-        local.get $values local.get $slots i32.const 6 array.get $I32Array array.get $PropertyValuesArray
-        br_on_cast_fail $other anyref (ref $Object) local.tee $table
-        struct.get $Object $own_prototype i32.const 2 call $fs_node_end_immediate i32.eqz br_if $no
-        local.get $plan struct.get $FSNodeEndPlan $prefinish_key local.tee $size if (result i32)
-            local.get $table local.get $size call $fs_node_end_lacks
-        else
-            local.get $table local.get $constants i32.const 12 array.get $AnyrefArray ref.null any i32.const 2
-            call $fs_node_matches
+        ;; No 'prefinish' listener, own or inherited (only needed for end()).
+        local.get $stream_head i32.eqz if
+            local.get $values local.get $slots i32.const 6 array.get $I32Array array.get $PropertyValuesArray
+            br_on_cast_fail $other anyref (ref $Object) local.tee $table
+            struct.get $Object $own_prototype i32.const 2 call $fs_node_end_immediate i32.eqz br_if $no
+            local.get $plan struct.get $FSNodeEndPlan $prefinish_key local.tee $size if (result i32)
+                local.get $table local.get $size call $fs_node_end_lacks
+            else
+                local.get $table local.get $constants i32.const 12 array.get $AnyrefArray ref.null any i32.const 2
+                call $fs_node_matches
+            end
+            i32.eqz br_if $no
         end
-        i32.eqz br_if $no
 
         ;; Status codes that allow a body.
         local.get $values local.get $slots i32.const 3 array.get $I32Array array.get $PropertyValuesArray
@@ -473,13 +485,15 @@ const END: &str = r#"
         local.set $reason
 
         local.get $plan call $fs_node_end_pinned i32.eqz if i32.const 2 return end
-        ;; The ordinary listener calls JSON.stringify on the response metadata.
-        ;; Replacing the global must still be observable even with intact pins.
-        local.get $constants i32.const 9 array.get $AnyrefArray local.get $constants i32.const 13 array.get $AnyrefArray
-        local.get $constants i32.const 14 array.get $AnyrefArray i32.const 3 call $fs_node_matches i32.eqz br_if $no
+        local.get $stream_head i32.eqz if
+            ;; The ordinary listener calls JSON.stringify on the response metadata.
+            ;; Replacing the global must still be observable even with intact pins.
+            local.get $constants i32.const 9 array.get $AnyrefArray local.get $constants i32.const 13 array.get $AnyrefArray
+            local.get $constants i32.const 14 array.get $AnyrefArray i32.const 3 call $fs_node_matches i32.eqz br_if $no
 
-        ;; The body. At most three bytes per unit fit in one packet.
-        local.get $body i32.const 21845 call $fs_node_http_string i32.eqz br_if $no
+            ;; The body. At most three bytes per unit fit in one packet.
+            local.get $body i32.const 21845 call $fs_node_http_string i32.eqz br_if $no
+        end
 
         ;; The head. Its one byte array is both res._header and the packet.
         i32.const 3072 call $fs_codec_stage local.set $out
@@ -584,6 +598,30 @@ const END: &str = r#"
         local.get $out local.get $at i32.const 1 i32.add i32.const 10 array.set $StringBytes
         local.get $at i32.const 2 i32.add local.tee $at array.new_default $StringBytes local.set $head
         local.get $head i32.const 0 local.get $out i32.const 0 local.get $at array.copy $StringBytes $StringBytes
+
+        local.get $stream_head if
+            ;; Streaming header commit: nothing below can fail or run JS.
+            local.get $dated if
+                i32.const 2 call $create_array local.tee $entry struct.get $Array $array local.set $pair
+                local.get $pair i32.const 0 local.get $constants i32.const 8 array.get $AnyrefArray array.set $AnyrefArray
+                local.get $pair i32.const 1 local.get $date array.set $AnyrefArray
+                local.get $item ref.cast (ref $Object) local.get $plan struct.get $FSNodeEndPlan $date_key local.get $entry
+                call $fs_compact_store i32.eqz if
+                    local.get $item local.get $plan struct.get $FSNodeEndPlan $date_key local.get $entry call $set_property_value
+                end
+            end
+            local.get $values local.get $slots i32.const 0 array.get $I32Array
+            local.get $head local.get $at call $fs_string_from_ascii_bytes array.set $PropertyValuesArray
+            local.get $unnamed if
+                local.get $values local.get $slots i32.const 4 array.get $I32Array
+                local.get $constants i32.const 11 array.get $AnyrefArray array.set $PropertyValuesArray
+            end
+            local.get $ending local.get $constants i32.const 17 array.get $AnyrefArray struct.set $Property $value
+            i32.const 50 ref.null any local.get $ticket i32.const 0
+            local.get $head i32.const 0 local.get $at call $fs_node_host_fs_call
+            ref.is_null if i32.const 1 return end
+            i32.const 5 return
+        end
 
         ;; Encode the body only now, so that a refusal or retry never does.
         local.get $body call $ToString local.tee $text struct.get $String $length local.set $body_size
@@ -908,6 +946,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$out", bytes.clone()),
             ("$head", bytes),
             ("$ticket", T::I32),
+            ("$stream_head", T::I32),
             ("$status", T::I32),
             ("$dated", T::I32),
             ("$unnamed", T::I32),

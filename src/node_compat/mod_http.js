@@ -26,8 +26,9 @@ import process from 'node:process';
 
 const nextTick = process.nextTick;
 const {
-  httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, canFastHttpWrite, finishHttpPacket,
+  httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, finishHttpPacket,
   writableDestroy, readableDestroy, destroyHttpWritable, destroyHttpReadable,
+  kWritableState, W_HTTP_FAST_MASK, kHttpConstructed, W_HTTP_SYNC,
 } = __es.node_core.streams;
 const ArrayIsArray = Array.isArray;
 const ObjectKeys = Object.keys;
@@ -1100,6 +1101,7 @@ class _OutgoingMessageMethods {
   _bodyCanceled() {}
 
   flushHeaders() {
+    if (this._header === null && this[kExchange] && startStreamHead(this)) return;
     if (!this._header) this._implicitHeader();
     if (!this.writableEnded) this._startBodyStream();
   }
@@ -1112,7 +1114,8 @@ class _OutgoingMessageMethods {
   }
 
   end(chunk, encoding, callback) {
-    if ((chunk === undefined || typeof chunk === 'string') && (encoding === undefined || typeof encoding === 'function') &&
+    if (this._header === null && (chunk === undefined || typeof chunk === 'string') &&
+        (encoding === undefined || typeof encoding === 'function') &&
         endInOneStep(this, chunk === undefined ? '' : chunk)) {
       releaseExchange(this[kExchange]);
       finishHttpPacket(this, encoding === undefined ? callback : encoding);
@@ -1738,33 +1741,46 @@ class _ServerResponseMethods {
   write(chunk, encoding, callback) {
     const exchange = this[kExchange];
     if (exchange !== undefined && exchange !== null) {
-      if (!(this[kResFlags] & (O_STREAMING | O_ENDING)) && !this.destroyed) {
-        if (!this._header) this._implicitHeader();
-        this._startBodyStream();
+      let flags = this[kResFlags];
+      if (!(flags & (O_STREAMING | O_ENDING)) && !this.destroyed) {
+        if (this._header !== null || !startStreamHead(this)) {
+          if (!this._header) this._implicitHeader();
+          this._startBodyStream();
+        }
+        flags = this[kResFlags];
       }
       // Guarded fast path for streaming Uint8Array chunks (e.g. React Fizz /
       // ReadableStream.pipeTo): coalesce directly without allocating a
       // temporary FastBuffer view or invoking Writable/onwrite machinery.
-      if (encoding === undefined && callback === undefined && chunk instanceof U8 &&
-          (this[kResFlags] & O_STREAMING) && !exchange.stalled && this._hasBody &&
-          intact && intact(httpHooks.token) && intact(originalStreams.httpHooks.token) &&
-          !hasOwn(this, '_write') && getPrototypeOf(this) === ServerResponse.prototype) {
+      if (encoding === undefined && callback === undefined && (flags & O_STREAMING) &&
+          !exchange.stalled && this._hasBody && chunk instanceof U8 &&
+          intact && intact(httpHooks.token) && intact(streamHooks.token) &&
+          !hasOwn(this, '_write') && getPrototypeOf(this) === ServerResponseProto) {
         const state = this._writableState;
         if (state && state.onwrite === exchange.initialWrite) {
           const n = chunk.byteLength;
-          if (n <= COALESCE_LIMIT && (coalesceOwner !== exchange || coalesceLen + n <= COALESCE_LIMIT) &&
-              canFastHttpWrite(state)) {
-            if (n > 0) {
-              if (this.socket) this.socket.bytesWritten += n;
-              if (coalesceOwner !== null && coalesceOwner !== exchange) flushCoalesce();
-              if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
-              if (coalesceOwner === null) { coalesceOwner = exchange; coalesceLen = 0; }
-              coalesceBuf.set(chunk, coalesceLen);
-              coalesceLen += n;
-              coalesceGen++;
-              scheduleCoalesceFlush();
+          if (n <= COALESCE_LIMIT && (coalesceOwner !== exchange || coalesceLen + n <= COALESCE_LIMIT)) {
+            const sflags = state[kWritableState];
+            if ((sflags & W_HTTP_FAST_MASK) === kHttpConstructed && state.length === 0) {
+              if ((sflags & W_HTTP_SYNC) !== 0) state[kWritableState] = sflags & ~W_HTTP_SYNC;
+              if (n > 0) {
+                const sock = this.socket;
+                if (sock) sock.bytesWritten += n;
+                if (coalesceOwner === exchange) {
+                  coalesceBuf.set(chunk, coalesceLen);
+                  coalesceLen += n;
+                } else {
+                  if (coalesceOwner !== null) flushCoalesce();
+                  if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
+                  coalesceOwner = exchange;
+                  coalesceBuf.set(chunk, 0);
+                  coalesceLen = n;
+                }
+                coalesceGen++;
+                if (!coalesceScheduled) scheduleCoalesceFlush();
+              }
+              return true;
             }
-            return true;
           }
         }
       }
@@ -2012,8 +2028,9 @@ class _ServerResponseMethods {
 __es.node_core.streams.registerHttpFinal(_ServerResponseMethods.prototype._final, sendResponse);
 inheritMethods(ServerResponse, OutgoingMessage, _ServerResponseMethods);
 
-const writeResponse = ServerResponse.prototype._write;
-const responseDestroy = ServerResponse.prototype._destroy;
+const ServerResponseProto = ServerResponse.prototype;
+const writeResponse = ServerResponseProto._write;
+const responseDestroy = ServerResponseProto._destroy;
 const bufferFrom = Buffer.from;
 const hasOwn = Object.hasOwn;
 const getPrototypeOf = Object.getPrototypeOf;
@@ -2059,7 +2076,7 @@ function endInOneStep(res, chunk) {
   if (endPlan === null && !prepareEnd()) return false;
   let result = endPacket(endPlan, res, chunk);
   // At most a missing header table and then a new second.
-  for (let i = 0; i < 2 && result > 2; i++) {
+  for (let i = 0; i < 2 && (result === 3 || result === 4); i++) {
     if (result === 4) headerEntries(res);
     else {
       const text = utcDate();
@@ -2071,9 +2088,28 @@ function endInOneStep(res, chunk) {
   return result === 1;
 }
 
+// Streaming header commit in Wasm (flushHeaders / first streaming write):
+// formats HTTP/1.1 head, commits Date / _header / statusMessage / O_STREAMING,
+// and dispatches op 50 without JS _implicitHeader / _renderHeaders / TextEncoder.
+function startStreamHead(res) {
+  if (endPlan === null && !prepareEnd()) return false;
+  let result = endPacket(endPlan, res, true);
+  for (let i = 0; i < 2 && (result === 3 || result === 4); i++) {
+    if (result === 4) headerEntries(res);
+    else {
+      const text = utcDate();
+      __es.node_http_date(endPlan, dateSecond * 1000, text);
+    }
+    result = endPacket(endPlan, res, true);
+  }
+  if (result === 2) { endPlan = null; return false; }
+  if (result === 5) { res.destroy(); return true; }
+  return result === 1;
+}
+
 // Names the general path looks up on the response, each on its first holder.
 const endHooks = ['writableEnded', 'destroyed', '_implicitHeader', 'writeHead', 'hasHeader', 'setHeader',
-  '_renderHeaders', '_webHeaderList', '_write', '_final', 'emit'];
+  '_renderHeaders', '_webHeaderList', '_startBodyStream', '_write', '_final', 'emit'];
 
 // Snapshot the hooks while the complete guards prove that they are the
 // original ones. Wait for twice as many replies after every attempt, so an
@@ -2112,7 +2148,7 @@ function prepareEnd() {
     ['ticket', 'initialWrite'],
     ['HTTP/1.1 ', ServerResponse.prototype, states, originalStreams.W_HTTP_INITIAL, originalStreams.W_HTTP_SENT,
       STATUS_CODES, '200', 'date', 'Date', coreEvents.global, originalDate, statusOK, 'prefinish',
-      'JSON', coreEvents.originalJSON, O_ENDING, 1],
+      'JSON', coreEvents.originalJSON, O_ENDING, 1, O_STREAMING],
     [kOutHeaders, kResFlags, kSocket, kExchange, originalStreams.kWritableState],
   ]) || null;
   return endPlan !== null;
@@ -2612,6 +2648,7 @@ const originalHas = OutgoingMessage.prototype.hasHeader;
 const originalDate = coreEvents.originalDate;
 const statusOK = STATUS_CODES[200];
 const originalStreams = __es.node_core.streams;
+const streamHooks = originalStreams.httpHooks;
 const apply = Reflect.apply;
 
 function simplePlan(server, verified) {
@@ -2859,7 +2896,7 @@ function buildExchange(values, pending, address, live) {
   socket[kOwner] = res;
   const exchange = {
     __proto__: null, req, res, pending, ticket: values[10], streamingInput: values[8],
-    first: values[9], output: null, onwrite: null, initialWrite: null,
+    first: values[9], output: null, onwrite: null, initialWrite: null, stalled: false,
   };
   req[kExchange] = res[kExchange] = exchange;
   return exchange;
@@ -2925,6 +2962,7 @@ function registerExchange(server, pending, ticket, packet, body, socket, req, re
     __proto__: null, req, res, pending, ticket, streamingInput: packet[5],
     first: body && body.byteLength ? body : null, output: null, onwrite: null,
     initialWrite: server[kServerResponse] === ServerResponse ? res._writableState.onwrite : null,
+    stalled: false,
   };
   req[kExchange] = res[kExchange] = exchange;
   pending.set(ticket, exchange);

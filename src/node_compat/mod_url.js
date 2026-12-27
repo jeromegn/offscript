@@ -288,20 +288,97 @@ const forbiddenHostChars = /[\0\t\n\r #%/:<>?@[\\\]^|]/;
 // For IPv6, permit '[', ']', and ':'.
 const forbiddenHostCharsIpv6 = /[\0\t\n\r #%/<>?@\\^|]/;
 
+const originalQsParse = querystring.parse;
+const originalQsUnescape = querystring.unescape;
+
+function fastParseQuery(qs) {
+  const len = qs.length;
+  if (len === 0) return { __proto__: null };
+  const obj = { __proto__: null };
+  let start = 0, eq = -1, pairs = 1000;
+  for (let i = 0; i <= len; i++) {
+    const code = i < len ? qs.charCodeAt(i) : 38;
+    if (code === 37 || code === 43) return null; // '%' or '+' -> general querystring.parse
+    if (code === 38) { // '&'
+      if (i > start) {
+        let key, val;
+        if (eq === -1) {
+          key = qs.slice(start, i);
+          val = '';
+        } else {
+          key = qs.slice(start, eq);
+          val = qs.slice(eq + 1, i);
+        }
+        const cur = obj[key];
+        if (cur === undefined) obj[key] = val;
+        else if (Array.isArray(cur)) cur.push(val);
+        else obj[key] = [cur, val];
+      }
+      if (--pairs === 0) return obj;
+      start = i + 1;
+      eq = -1;
+    } else if (code === 61 && eq === -1) { // '='
+      eq = i;
+    }
+  }
+  return obj;
+}
+
 Url.prototype.parse = function parse(url, parseQueryString, slashesDenoteHost) {
   validateString(url, 'url');
+
+  // Tight fast path for clean ASCII origin-form request paths ('/foo?bar=1').
+  if (!slashesDenoteHost && url.length > 0 && url.charCodeAt(0) === CHAR_FORWARD_SLASH &&
+      !(url.length >= 3 && url.charCodeAt(1) === CHAR_FORWARD_SLASH && url.charCodeAt(2) === CHAR_FORWARD_SLASH)) {
+    let q = -1, simple = true;
+    for (let i = 1, n = url.length; i < n; i++) {
+      const c = url.charCodeAt(i);
+      if (c <= 32 || c >= 127 || c === CHAR_HASH || c === CHAR_AT || c === CHAR_BACKWARD_SLASH) {
+        simple = false;
+        break;
+      }
+      if (c === CHAR_QUESTION_MARK && q === -1) q = i;
+    }
+    if (simple) {
+      this.path = url;
+      this.href = url;
+      if (q !== -1) {
+        this.pathname = url.slice(0, q);
+        this.search = url.slice(q);
+        const rawQuery = url.slice(q + 1);
+        if (parseQueryString) {
+          const fast = querystring.parse === originalQsParse && querystring.unescape === originalQsUnescape ?
+            fastParseQuery(rawQuery) : null;
+          this.query = fast !== null ? fast : querystring.parse(rawQuery);
+        } else {
+          this.query = rawQuery;
+        }
+      } else {
+        this.pathname = url;
+        if (parseQueryString) {
+          this.search = null;
+          this.query = { __proto__: null };
+        }
+      }
+      return this;
+    }
+  }
 
   // Copy chrome, IE, opera backslash-handling behavior.
   // Back slashes before the query string get converted to forward slashes
   // See: https://code.google.com/p/chromium/issues/detail?id=25916
   let hasHash = false;
   let hasAt = false;
+  let hasNonAscii = false;
+  let hasInternalWs = false;
+  let firstQuestion = -1;
   let start = -1;
   let end = -1;
   let rest = '';
   let lastPos = 0;
   for (let i = 0, inWs = false, split = false; i < url.length; ++i) {
     const code = url.charCodeAt(i);
+    if (code >= 128) hasNonAscii = true;
 
     // Find first and last non-whitespace characters for trimming
     const isWs = code < 33 ||
@@ -313,6 +390,7 @@ Url.prototype.parse = function parse(url, parseQueryString, slashesDenoteHost) {
       lastPos = start = i;
     } else if (inWs) {
       if (!isWs) {
+        hasInternalWs = true;
         end = -1;
         inWs = false;
       }
@@ -331,6 +409,7 @@ Url.prototype.parse = function parse(url, parseQueryString, slashesDenoteHost) {
           hasHash = true;
         // Fall through
         case CHAR_QUESTION_MARK:
+          if (code === CHAR_QUESTION_MARK) firstQuestion = i;
           split = true;
           break;
         case CHAR_BACKWARD_SLASH:
@@ -368,6 +447,32 @@ Url.prototype.parse = function parse(url, parseQueryString, slashesDenoteHost) {
   }
 
   if (!slashesDenoteHost && !hasHash && !hasAt) {
+    // Fast path for ASCII simple paths without running RegExp simplePathPattern.
+    if (!hasNonAscii && !hasInternalWs && rest.length > 0 && rest.charCodeAt(0) === CHAR_FORWARD_SLASH &&
+        !(rest.length >= 3 && rest.charCodeAt(1) === CHAR_FORWARD_SLASH && rest.charCodeAt(2) === CHAR_FORWARD_SLASH)) {
+      this.path = rest;
+      this.href = rest;
+      const q = firstQuestion === -1 ? -1 : firstQuestion - start;
+      if (q !== -1) {
+        this.pathname = rest.slice(0, q);
+        this.search = rest.slice(q);
+        const rawQuery = rest.slice(q + 1);
+        if (parseQueryString) {
+          const fast = querystring.parse === originalQsParse && querystring.unescape === originalQsUnescape ?
+            fastParseQuery(rawQuery) : null;
+          this.query = fast !== null ? fast : querystring.parse(rawQuery);
+        } else {
+          this.query = rawQuery;
+        }
+      } else {
+        this.pathname = rest;
+        if (parseQueryString) {
+          this.search = null;
+          this.query = { __proto__: null };
+        }
+      }
+      return this;
+    }
     // Try fast path regexp
     const simplePath = simplePathPattern.exec(rest);
     if (simplePath) {
