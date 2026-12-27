@@ -1,0 +1,1035 @@
+//! Dominated plain-object propagation, pure-region shape reuse, compact
+//! monomorphic read/store ICs, and unit-local method dispatch for large
+//! promoted JS bodies (`OFFSCRIPT_COMPACT_IC=0` to disable).
+//!
+//! Small promoted functions call `$fs_unit_read_at` / `$fs_unit_store_at` /
+//! `$fs_unit_method_at`, which Cranelift inlines. Large bodies (`normalizeProps`,
+//! React Flight's `serialize`/`eK`, framework SSR renderers) call the imported
+//! `$fs_read_named_property_at`, `$set_property_value_at`, and
+//! `$fs_read_method_at`, incurring cross-module vmctx switches and indirect calls.
+//!
+//! This pass exploits a runtime invariant of `wasm.rs`:
+//!
+//! * Once a JS value passes `br_on_cast (ref $Object)` and `Object.$value ==
+//!   null`, it can never later become a Proxy, TypedArray, or String wrapper
+//!   (all exotic `$value` slots are assigned only at construction). Its
+//!   `$shape` and `$values` can still change across calls or misses, so sites
+//!   after arbitrary calls re-read the live `$shape` and compare
+//!   `shape.id + 1 == cell[24]`.
+//! * A receiver local accessed at multiple sites in a function is decoded once
+//!   into a dominated `(ref null $Object)` local (`$fs_po_k`), reusing that
+//!   typed reference across branches and arbitrary JS calls.
+//! * Within a pure region (no side-effecting calls or writes to the receiver),
+//!   consecutive sites on the same receiver also reuse `$fs_cic_shape`
+//!   (`shape.id + 1`) and `$fs_cic_values`, reducing a dominated access to
+//!   ~7 Wasm ops with zero object/shape/values loads. Any miss resets
+//!   `$fs_cic_shape` to `i32::MIN`.
+//! * Remaining `$fs_read_method_at` calls in large promoted bodies are routed
+//!   to a single non-inlined unit-local `$fs_unit_method_large` helper covering
+//!   plain Objects, Collections (Set/Map), WeakCollections, RegExps, Strings,
+//!   and Arrays — saving cross-module call overhead with zero inline bloat.
+use crate::allocator::flat_body;
+use crate::late_cleanup::for_each_list;
+use crate::name_collections::{NameMap, NameSet};
+use std::collections::BTreeSet;
+use tarnik_ast::{Name, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
+
+const MAX_FUNC_SITES: usize = 20;
+const MAX_BATCH_SITES: usize = 96;
+const MAX_PO_LOCALS: usize = 6;
+const INVALID_SHAPE: i32 = i32::MIN;
+
+pub(super) const DONE: &str = "$fs_cic_done";
+const MISS: &str = "$fs_cic_miss";
+const CAST: &str = "$fs_cic_cast";
+const OBJ: &str = "$fs_cic_obj";
+const SITE: &str = "$fs_cic_site";
+const VAL: &str = "$fs_cic_val";
+const SHAPE: &str = "$fs_cic_shape";
+const VALUES: &str = "$fs_cic_values";
+
+const READ_AT: &str = "$fs_read_named_property_at";
+const STORE_AT: &str = "$set_property_value_at";
+const METHOD_AT: &str = "$fs_read_method_at";
+const UNIT_METHOD_LARGE: &str = "$fs_unit_method_large";
+
+pub(crate) fn enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_COMPACT_IC").is_none_or(|v| v != "0"))
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stats {
+    pub functions: usize,
+    pub reads: usize,
+    pub stores: usize,
+    pub dominated: usize,
+    pub shape_reused: usize,
+    pub methods: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SiteKind {
+    Read,
+    Store,
+}
+
+struct Candidate {
+    /// Range `start..end` in the enclosing instruction list.
+    start: usize,
+    end: usize,
+    kind: SiteKind,
+    /// Original receiver local read by the site (used on fallback).
+    orig_recv: Name,
+    /// Canonical receiver local tracked for plain-object propagation (equals
+    /// `orig_recv`, or the source local of a `$receiver-N` snapshot copy).
+    canonical: Name,
+    /// Optional prefix instruction (e.g. `local.set $copy` when receiver was `local.tee $copy`).
+    prefix: Option<W>,
+    name_op: W,
+    val_op: Option<W>,
+    cell_op: W,
+    call_op: W,
+    in_loop: bool,
+    branch_depth: usize,
+}
+
+fn po_local(slot: usize) -> String {
+    format!("$fs_po_{slot}")
+}
+
+fn body_name(function: &str) -> Option<&str> {
+    function
+        .strip_prefix("fs_scalar_body_")
+        .or_else(|| function.strip_prefix("fs_wide_body_"))
+}
+
+fn is_anyref(function: &WatFunction, name: &Name) -> bool {
+    function.locals.get(name) == Some(&T::Anyref)
+        || function
+            .params
+            .iter()
+            .any(|(param, ty)| param.as_ref() == Some(name) && *ty == T::Anyref)
+}
+
+/// Calls that cannot mutate any JS `$Object`'s `$shape` or `$values` and
+/// cannot invoke JS user code (getters, proxies, valueOf/toString).
+fn is_shape_pure_call(callee: &str) -> bool {
+    matches!(
+        callee,
+        "$fs_local_fs_equal_literal"
+            | "$fs_equal_literal"
+            | "$fs_local_strict_equal"
+            | "$strict_equal"
+            | "$fs_branch_fs_local_strict_equal"
+            | "$fs_branch_strict_equal"
+            | "$fs_local_fs_is_immediate"
+            | "$fs_is_immediate"
+            | "$fs_local_fs_loose_nullish"
+            | "$fs_loose_nullish"
+            | "$fs_local_fs_typeof_is_object"
+            | "$fs_typeof_is_object"
+            | "$fs_local_fs_typeof_is_function"
+            | "$fs_typeof_is_function"
+            | "$fs_local_fs_typeof_is_undefined"
+            | "$fs_typeof_is_undefined"
+            | "$fs_local_cast_ref_to_i32_bool"
+            | "$cast_ref_to_i32_bool"
+            | "$is_null_or_undefined"
+            | "$logical_not"
+            | "$is_string"
+            | "$is_boolean"
+            | "$fs_box_number"
+            | "$new_number"
+    )
+}
+
+fn count_writes(list: &[W], counts: &mut NameMap<usize>, unknown: &mut bool) {
+    for w in list {
+        match w {
+            W::LocalSet(n) | W::LocalTee(n) => {
+                *counts.entry(n.clone()).or_default() += 1;
+            }
+            W::Identifier(raw) => {
+                let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
+                while let Some(word) = words.next() {
+                    if matches!(word, "local.set" | "local.tee") {
+                        match words.next() {
+                            Some(target) if target.starts_with('$') => {
+                                *counts.entry(target.into()).or_default() += 1;
+                            }
+                            _ => *unknown = true,
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for_each_list(w, |child| count_writes(child, counts, unknown));
+    }
+}
+
+fn has_branch_or_opaque(list: &[W], label: &str) -> bool {
+    list.iter().any(|w| {
+        let hit = match w {
+            W::Br(l) | W::BrIf(l) => l == label,
+            W::Identifier(raw) => {
+                raw.contains("br ")
+                    || raw.contains("br_if")
+                    || raw.contains("br_on_")
+                    || raw.contains("br_table")
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+        let mut nested = false;
+        for_each_list(w, |child| nested |= has_branch_or_opaque(child, label));
+        nested
+    })
+}
+
+fn is_pure_val(w: &W) -> bool {
+    matches!(w, W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_))
+}
+
+/// Resolve a `$receiver-N` snapshot back to its source local in the same list,
+/// provided the source was not written between the snapshot and `at`.
+fn resolve_snapshot(list: &[W], at: usize, recv: &Name, function: &WatFunction) -> Name {
+    if !recv.starts_with("$receiver-") {
+        return recv.clone();
+    }
+    for i in (1..at).rev().take(48) {
+        match &list[i] {
+            W::LocalSet(name) if name == recv => {
+                if let W::LocalGet(source) = &list[i - 1]
+                    && is_anyref(function, source)
+                {
+                    let mut written = NameMap::default();
+                    let mut unknown = false;
+                    count_writes(&list[i + 1..at], &mut written, &mut unknown);
+                    if !unknown && !written.contains_key(source) {
+                        return source.clone();
+                    }
+                }
+                break;
+            }
+            W::LocalTee(name) if name == recv => break,
+            _ => {}
+        }
+    }
+    recv.clone()
+}
+
+fn candidate_at(
+    list: &[W],
+    call: usize,
+    in_loop: bool,
+    branch_depth: usize,
+    function: &WatFunction,
+) -> Option<Candidate> {
+    let W::Call(helper) = &list[call] else { return None };
+    match helper.as_str() {
+        READ_AT => {
+            let name_at = call.checked_sub(2)?;
+            if list[name_at].data_identity().is_none() || list[call - 1].data_identity().is_none() {
+                return None;
+            }
+            let recv_at = name_at.checked_sub(1)?;
+            let (start, orig_recv, canonical, prefix) = match &list[recv_at] {
+                W::LocalGet(local) if is_anyref(function, local) => {
+                    let canon = resolve_snapshot(list, recv_at, local, function);
+                    (recv_at, local.clone(), canon, None)
+                }
+                W::LocalTee(copy) if is_anyref(function, copy) => {
+                    (recv_at, copy.clone(), copy.clone(), Some(W::LocalSet(copy.clone())))
+                }
+                _ => return None,
+            };
+            Some(Candidate {
+                start,
+                end: call + 1,
+                kind: SiteKind::Read,
+                orig_recv,
+                canonical,
+                prefix,
+                name_op: list[name_at].clone(),
+                val_op: None,
+                cell_op: list[call - 1].clone(),
+                call_op: list[call].clone(),
+                in_loop,
+                branch_depth,
+            })
+        }
+        STORE_AT => {
+            // `local.get $recv; <name>; <pure val>; <cell>; call $set_property_value_at`
+            let recv_at = call.checked_sub(4)?;
+            let W::LocalGet(local) = &list[recv_at] else { return None };
+            if !is_anyref(function, local) {
+                return None;
+            }
+            let name_op = &list[recv_at + 1];
+            let val_op = &list[recv_at + 2];
+            let cell_op = &list[recv_at + 3];
+            if name_op.data_identity().is_none()
+                || !is_pure_val(val_op)
+                || cell_op.data_identity().is_none()
+            {
+                return None;
+            }
+            let canonical = resolve_snapshot(list, recv_at, local, function);
+            Some(Candidate {
+                start: recv_at,
+                end: call + 1,
+                kind: SiteKind::Store,
+                orig_recv: local.clone(),
+                canonical,
+                prefix: None,
+                name_op: name_op.clone(),
+                val_op: Some(val_op.clone()),
+                cell_op: cell_op.clone(),
+                call_op: list[call].clone(),
+                in_loop,
+                branch_depth,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn visit_nested(instruction: &W, mut f: impl FnMut(&mut Vec<W>, bool, usize)) {
+    match instruction {
+        W::Block { label, .. }
+            if super::hot_reads::GUARDED.iter().any(|g| label == *g) || label == DONE => {}
+        // Never expand ICs inside exception handlers.
+        W::Try { try_block, .. } => f(&mut try_block.borrow_mut(), false, 0),
+        W::Loop { .. } => for_each_list(instruction, |list| f(list, true, 0)),
+        W::If { .. } => for_each_list(instruction, |list| f(list, false, 1)),
+        _ => for_each_list(instruction, |list| f(list, false, 0)),
+    }
+}
+
+struct Surveyed {
+    receiver: Name,
+    in_loop: bool,
+    branch_depth: usize,
+    kind: SiteKind,
+}
+
+fn survey(
+    list: &[W],
+    in_loop: bool,
+    branch_depth: usize,
+    function: &WatFunction,
+    out: &mut Vec<Surveyed>,
+) {
+    for i in 0..list.len() {
+        if let Some(c) = candidate_at(list, i, in_loop, branch_depth, function) {
+            out.push(Surveyed {
+                receiver: c.canonical,
+                in_loop: c.in_loop,
+                branch_depth: c.branch_depth,
+                kind: c.kind,
+            });
+        }
+        visit_nested(&list[i], |child, inner_loop, depth_inc| {
+            survey(child, in_loop || inner_loop, branch_depth + depth_inc, function, out);
+        });
+    }
+}
+
+fn raw(text: &str) -> W {
+    W::Identifier(flat_body(text))
+}
+
+#[derive(Clone, Copy)]
+enum EmitMode {
+    /// Reuse `$fs_cic_shape` + `$fs_cic_values` from an earlier dominating site
+    /// in the same pure region (zero object/shape/values loads!).
+    ReuseShape,
+    /// Reuse dominated `(ref null $Object)` in `$fs_po_{slot}`, re-reading live
+    /// `$shape` and `$values` (and saving them into `$fs_cic_shape`/`$fs_cic_values`).
+    Dominated { slot: usize, save_shape: bool },
+    /// First decode of a repeated receiver into `$fs_po_{slot}` (also saves
+    /// `$fs_cic_shape`/`$fs_cic_values` when `save_shape`).
+    DecodeAndSave { slot: usize, multi_write: bool, save_shape: bool },
+    /// Standalone single-use loop site without `$fs_po_k`.
+    Standalone { save_shape: bool },
+}
+
+fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
+    let mut hit = Vec::new();
+    let invalidate_shape_on_miss;
+    match mode {
+        EmitMode::ReuseShape => {
+            invalidate_shape_on_miss = true;
+            hit.push(W::local_get(SHAPE));
+            hit.push(cand.cell_op.clone());
+            hit.push(raw(&format!(
+                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                 local.get {VALUES} local.get {SITE} i32.load offset=28"
+            )));
+        }
+        EmitMode::Dominated { slot, save_shape } => {
+            invalidate_shape_on_miss = save_shape;
+            let po = po_local(slot);
+            let tee_shape = if save_shape { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
+            hit.push(raw(&format!(
+                "local.get {po} br_on_null {MISS}
+                 local.tee {OBJ}
+                 struct.get $PropertyMap $shape br_on_null {MISS}
+                 struct.get $PropertyShape $id i32.const 1 i32.add{tee_shape}"
+            )));
+            hit.push(cand.cell_op.clone());
+            hit.push(raw(&format!(
+                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                 local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                 local.get {SITE} i32.load offset=28"
+            )));
+        }
+        EmitMode::DecodeAndSave { slot, multi_write, save_shape } => {
+            invalidate_shape_on_miss = save_shape;
+            let po = po_local(slot);
+            let reset = if multi_write {
+                format!("ref.null $Object local.set {po} ")
+            } else {
+                String::new()
+            };
+            let tee_shape = if save_shape { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
+            hit.push(raw(&format!(
+                "(block {CAST} (result (ref $Object))
+                   local.get {src} br_on_cast {CAST} anyref (ref $Object)
+                   drop {reset}br {MISS})
+                 local.tee {OBJ} struct.get $Object $value ref.is_null i32.eqz
+                 if {reset}br {MISS} end
+                 local.get {OBJ} local.set {po}
+                 local.get {OBJ} struct.get $PropertyMap $shape br_on_null {MISS}
+                 struct.get $PropertyShape $id i32.const 1 i32.add{tee_shape}",
+                src = cand.orig_recv,
+            )));
+            hit.push(cand.cell_op.clone());
+            hit.push(raw(&format!(
+                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                 local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                 local.get {SITE} i32.load offset=28"
+            )));
+        }
+        EmitMode::Standalone { save_shape } => {
+            invalidate_shape_on_miss = save_shape;
+            let tee_shape = if save_shape { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
+            hit.push(raw(&format!(
+                "(block {CAST} (result (ref $Object))
+                   local.get {src} br_on_cast {CAST} anyref (ref $Object)
+                   drop br {MISS})
+                 local.tee {OBJ} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
+                 local.get {OBJ} struct.get $PropertyMap $shape br_on_null {MISS}
+                 struct.get $PropertyShape $id i32.const 1 i32.add{tee_shape}",
+                src = cand.orig_recv,
+            )));
+            hit.push(cand.cell_op.clone());
+            hit.push(raw(&format!(
+                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                 local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                 local.get {SITE} i32.load offset=28"
+            )));
+        }
+    }
+    match cand.kind {
+        SiteKind::Read => {
+            hit.push(raw(&format!(
+                "array.get $PropertyValuesArray local.set {VAL} br {DONE}"
+            )));
+        }
+        SiteKind::Store => {
+            hit.push(cand.val_op.clone().unwrap());
+            hit.push(raw(&format!("array.set $PropertyValuesArray br {DONE}")));
+        }
+    }
+    let mut body = vec![W::block(MISS, Signature::default(), hit)];
+    if invalidate_shape_on_miss {
+        body.push(W::I32Const(INVALID_SHAPE));
+        body.push(W::local_set(SHAPE));
+    }
+    body.push(W::LocalGet(cand.orig_recv.clone()));
+    body.push(cand.name_op.clone());
+    if let Some(val) = &cand.val_op {
+        body.push(val.clone());
+    }
+    body.push(cand.cell_op.clone());
+    body.push(cand.call_op.clone());
+    if cand.kind == SiteKind::Read {
+        body.push(W::local_set(VAL));
+    }
+    let mut out = Vec::new();
+    if let Some(prefix) = &cand.prefix {
+        out.push(prefix.clone());
+    }
+    out.push(W::block(DONE, Signature::default(), body));
+    if cand.kind == SiteKind::Read {
+        out.push(W::local_get(VAL));
+    }
+    out
+}
+
+struct Rewriter<'a> {
+    function: &'a WatFunction,
+    chosen: BTreeSet<usize>,
+    /// Canonical receiver local -> `(po_slot_index, needs_reset)`.
+    po_map: NameMap<(usize, bool)>,
+    used_po: [bool; MAX_PO_LOCALS],
+    used_shape: bool,
+    localize_methods: bool,
+    next: usize,
+    stats: Stats,
+}
+
+impl Rewriter<'_> {
+    fn rewrite(
+        &mut self,
+        list: &mut Vec<W>,
+        in_loop: bool,
+        branch_depth: usize,
+        decoded: &mut NameSet,
+        live_shape: &mut Option<Name>,
+    ) -> bool {
+        let mut falls_through = true;
+        let mut i = 0;
+        while i < list.len() {
+            // Check if this instruction is a candidate read/store call.
+            if let Some(cand) = candidate_at(list, i, in_loop, branch_depth, self.function) {
+                let idx = self.next;
+                self.next += 1;
+                if self.chosen.contains(&idx) {
+                    let po_slot = self.po_map.get(&cand.canonical).copied();
+                    let can_reuse_shape = cand.prefix.is_none()
+                        && live_shape.as_ref() == Some(&cand.canonical);
+                    let already_decoded = po_slot.is_some()
+                        && decoded.contains(&cand.canonical)
+                        && cand.prefix.is_none();
+                    let save_shape = po_slot.is_some();
+                    let mode = if can_reuse_shape {
+                        self.stats.shape_reused += 1;
+                        self.stats.dominated += 1;
+                        self.used_shape = true;
+                        EmitMode::ReuseShape
+                    } else if let Some((slot, multi_write)) = po_slot {
+                        self.used_po[slot] = true;
+                        if save_shape {
+                            self.used_shape = true;
+                        }
+                        if already_decoded {
+                            self.stats.dominated += 1;
+                            EmitMode::Dominated { slot, save_shape }
+                        } else {
+                            EmitMode::DecodeAndSave { slot, multi_write, save_shape }
+                        }
+                    } else {
+                        EmitMode::Standalone { save_shape: false }
+                    };
+                    let replacement = emit_site(&cand, mode);
+                    if cand.kind == SiteKind::Read {
+                        self.stats.reads += 1;
+                    } else {
+                        self.stats.stores += 1;
+                    }
+                    if let Some(W::LocalSet(copy)) = &cand.prefix {
+                        decoded.remove(copy);
+                        if live_shape.as_ref() == Some(copy) {
+                            *live_shape = None;
+                        }
+                    }
+                    if po_slot.is_some() && !already_decoded {
+                        decoded.insert(cand.canonical.clone());
+                    }
+                    if save_shape {
+                        *live_shape = Some(cand.canonical.clone());
+                    } else {
+                        *live_shape = None;
+                    }
+                    let rep_len = replacement.len();
+                    list.splice(cand.start..cand.end, replacement);
+                    i = cand.start + rep_len;
+                    continue;
+                }
+            }
+
+            // Rewrite remaining imported `$fs_read_method_at` in large bodies to
+            // the unit-local non-inlined `$fs_unit_method_large`.
+            if self.localize_methods
+                && let W::Call(callee) = &list[i]
+                && callee == METHOD_AT
+            {
+                list[i] = W::call(UNIT_METHOD_LARGE);
+                self.stats.methods += 1;
+                *live_shape = None;
+                i += 1;
+                continue;
+            }
+
+            // Advance dominator & pure-region shape state across ops and control flow.
+            match &list[i] {
+                W::LocalSet(n) | W::LocalTee(n) => {
+                    decoded.remove(n);
+                    if live_shape.as_ref() == Some(n) {
+                        *live_shape = None;
+                    }
+                }
+                W::Call(callee) => {
+                    if !is_shape_pure_call(callee) {
+                        *live_shape = None;
+                    }
+                }
+                W::CallIndirect { .. } | W::CallRef(..) => {
+                    *live_shape = None;
+                }
+                W::Identifier(raw) => {
+                    let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
+                    while let Some(word) = words.next() {
+                        if matches!(word, "local.set" | "local.tee") {
+                            match words.next() {
+                                Some(target) if target.starts_with('$') => {
+                                    decoded.remove(tarnik_ast::NameText::new(target));
+                                    if live_shape.as_deref() == Some(target) {
+                                        *live_shape = None;
+                                    }
+                                }
+                                _ => {
+                                    decoded.clear();
+                                    *live_shape = None;
+                                }
+                            }
+                        } else if matches!(
+                            word,
+                            "call" | "call_indirect" | "call_ref" | "return_call"
+                                | "struct.set" | "array.set" | "throw"
+                        ) {
+                            *live_shape = None;
+                        }
+                    }
+                }
+                W::Br(_) | W::Return | W::Throw(_) | W::ReturnCall(_) => {
+                    decoded.clear();
+                    *live_shape = None;
+                    falls_through = false;
+                }
+                W::If { then, r#else } => {
+                    let mut then_dec = decoded.clone();
+                    let mut then_shape = live_shape.clone();
+                    let then_falls = self.rewrite(
+                        &mut then.borrow_mut(),
+                        in_loop,
+                        branch_depth + 1,
+                        &mut then_dec,
+                        &mut then_shape,
+                    );
+                    if let Some(arm) = r#else {
+                        let mut else_dec = decoded.clone();
+                        let mut else_shape = live_shape.clone();
+                        let else_falls = self.rewrite(
+                            &mut arm.borrow_mut(),
+                            in_loop,
+                            branch_depth + 1,
+                            &mut else_dec,
+                            &mut else_shape,
+                        );
+                        match (then_falls, else_falls) {
+                            (true, true) => {
+                                decoded.retain(|n| then_dec.contains(n) && else_dec.contains(n));
+                                for n in &then_dec {
+                                    if else_dec.contains(n) {
+                                        decoded.insert(n.clone());
+                                    }
+                                }
+                                *live_shape = if then_shape == else_shape { then_shape } else { None };
+                            }
+                            (true, false) => {
+                                *decoded = then_dec;
+                                *live_shape = then_shape;
+                            }
+                            (false, true) => {
+                                *decoded = else_dec;
+                                *live_shape = else_shape;
+                            }
+                            (false, false) => {
+                                decoded.clear();
+                                *live_shape = None;
+                                falls_through = false;
+                            }
+                        }
+                    } else if then_falls {
+                        decoded.retain(|n| then_dec.contains(n));
+                        if *live_shape != then_shape {
+                            *live_shape = None;
+                        }
+                    }
+                }
+                W::Loop { instructions, .. } => {
+                    let mut written = NameMap::default();
+                    let mut unknown = false;
+                    count_writes(&instructions.borrow(), &mut written, &mut unknown);
+                    if unknown {
+                        decoded.clear();
+                    } else {
+                        for k in written.keys() {
+                            decoded.remove(k);
+                        }
+                    }
+                    let saved = decoded.clone();
+                    let mut loop_shape = None;
+                    self.rewrite(&mut instructions.borrow_mut(), true, branch_depth, decoded, &mut loop_shape);
+                    *decoded = saved;
+                    *live_shape = None;
+                }
+                W::Block { label, instructions, .. } => {
+                    if !super::hot_reads::GUARDED.iter().any(|g| label == *g) && label != DONE {
+                        let before = decoded.clone();
+                        let branches = has_branch_or_opaque(&instructions.borrow(), label);
+                        let mut written = NameMap::default();
+                        let mut unknown = false;
+                        if branches {
+                            count_writes(&instructions.borrow(), &mut written, &mut unknown);
+                        }
+                        let body_falls = self.rewrite(
+                            &mut instructions.borrow_mut(),
+                            in_loop,
+                            branch_depth,
+                            decoded,
+                            live_shape,
+                        );
+                        if branches {
+                            *decoded = before;
+                            if unknown {
+                                decoded.clear();
+                            } else {
+                                for k in written.keys() {
+                                    decoded.remove(k);
+                                }
+                            }
+                            *live_shape = None;
+                        } else if !body_falls {
+                            decoded.clear();
+                            *live_shape = None;
+                            falls_through = false;
+                        }
+                    }
+                }
+                W::Try { try_block, .. } => {
+                    let before = decoded.clone();
+                    let mut written = NameMap::default();
+                    let mut unknown = false;
+                    count_writes(&try_block.borrow(), &mut written, &mut unknown);
+                    let _ = self.rewrite(
+                        &mut try_block.borrow_mut(),
+                        in_loop,
+                        branch_depth,
+                        decoded,
+                        live_shape,
+                    );
+                    *decoded = before;
+                    if unknown {
+                        decoded.clear();
+                    } else {
+                        for k in written.keys() {
+                            decoded.remove(k);
+                        }
+                    }
+                    *live_shape = None;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        falls_through
+    }
+}
+
+fn localize_methods_only(list: &mut [W]) -> usize {
+    let mut count = 0;
+    for w in list.iter_mut() {
+        match w {
+            W::Call(callee) if callee == METHOD_AT => {
+                *w = W::call(UNIT_METHOD_LARGE);
+                count += 1;
+            }
+            W::Block { label, .. }
+                if super::hot_reads::GUARDED.iter().any(|g| label == *g) || label == DONE => {}
+            W::Try { try_block, .. } => {
+                count += localize_methods_only(&mut try_block.borrow_mut());
+            }
+            other => {
+                for_each_list(other, |child| count += localize_methods_only(child));
+            }
+        }
+    }
+    count
+}
+
+pub(crate) fn run(module: &mut WatModule) -> Stats {
+    let mut remaining = MAX_BATCH_SITES;
+    let mut stats = Stats::default();
+    let localize_methods = !super::method_pair::enabled();
+    for function in module.functions_mut() {
+        if body_name(&function.name).is_none() {
+            continue;
+        }
+        let mut surveyed = Vec::new();
+        if remaining > 0 {
+            survey(&function.body.borrow(), false, 0, function, &mut surveyed);
+        }
+        let mut recv_counts: NameMap<usize> = NameMap::default();
+        for s in &surveyed {
+            *recv_counts.entry(s.receiver.clone()).or_default() += 1;
+        }
+        // Score candidates: keep loop sites and shallow repeated receivers;
+        // drop deep cold branches (`branch_depth > 3` outside loops unless
+        // receiver is very frequent) to keep `.text` compact and L1i hot.
+        let mut scored: Vec<(usize, usize)> = surveyed
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, s)| {
+                let n = recv_counts.get(&s.receiver).copied().unwrap_or(0);
+                let eligible = if s.in_loop {
+                    s.branch_depth <= 6
+                } else {
+                    (n >= 2 && s.branch_depth <= 3) || (n >= 4 && s.branch_depth <= 4)
+                };
+                if !eligible {
+                    return None;
+                }
+                let score = 24 * usize::from(s.in_loop)
+                    + 3 * n.min(8)
+                    + 2 * usize::from(s.kind == SiteKind::Store)
+                    + 12usize.saturating_sub(3 * s.branch_depth);
+                Some((idx, score))
+            })
+            .collect();
+        if scored.is_empty() {
+            if localize_methods {
+                let m = localize_methods_only(&mut function.body.borrow_mut());
+                if m != 0 {
+                    stats.methods += m;
+                }
+            }
+            continue;
+        }
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let limit = MAX_FUNC_SITES.min(remaining);
+        let chosen: BTreeSet<usize> = scored.into_iter().take(limit).map(|(idx, _)| idx).collect();
+        if chosen.is_empty() {
+            if localize_methods {
+                let m = localize_methods_only(&mut function.body.borrow_mut());
+                if m != 0 {
+                    stats.methods += m;
+                }
+            }
+            continue;
+        }
+        let mut chosen_counts: NameMap<usize> = NameMap::default();
+        for &idx in &chosen {
+            *chosen_counts.entry(surveyed[idx].receiver.clone()).or_default() += 1;
+        }
+        let mut writes: NameMap<usize> = NameMap::default();
+        let mut unknown_writes = false;
+        count_writes(&function.body.borrow(), &mut writes, &mut unknown_writes);
+
+        let mut repeated: Vec<(Name, usize)> = chosen_counts
+            .into_iter()
+            .filter(|(_, count)| *count >= 2)
+            .collect();
+        repeated.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.as_str().cmp(b.0.as_str())));
+        let body_ref = function.body.borrow();
+        let mut po_map = NameMap::default();
+        for (slot, (name, _)) in repeated.into_iter().take(MAX_PO_LOCALS).enumerate() {
+            let w = writes.get(&name).copied().unwrap_or(0);
+            let immutable = !unknown_writes
+                && (w == 0
+                    || (w == 1
+                        && body_ref
+                            .iter()
+                            .take(24)
+                            .take_while(|ins| !matches!(ins, W::Call(_) | W::Loop { .. } | W::If { .. }))
+                            .any(|ins| matches!(ins, W::LocalSet(n) if n == &name))));
+            po_map.insert(name, (slot, !immutable));
+        }
+        drop(body_ref);
+
+        let mut body = tarnik_ast::deep_clone_instructions(&function.body.borrow());
+        let mut rewriter = Rewriter {
+            function,
+            chosen,
+            po_map,
+            used_po: [false; MAX_PO_LOCALS],
+            used_shape: false,
+            localize_methods,
+            next: 0,
+            stats: Stats::default(),
+        };
+        let mut decoded = NameSet::default();
+        let mut live_shape = None;
+        rewriter.rewrite(&mut body, false, 0, &mut decoded, &mut live_shape);
+        let done = rewriter.stats;
+        let used_po = rewriter.used_po;
+        let used_shape = rewriter.used_shape;
+        if done.reads + done.stores == 0 && done.methods == 0 {
+            continue;
+        }
+        function.set_body(body);
+        if done.reads + done.stores != 0 {
+            remaining = remaining.saturating_sub(done.reads + done.stores);
+            function.add_local_exact(OBJ, T::ref_null("$Object"));
+            function.add_local_exact(SITE, T::I32);
+            if done.reads != 0 {
+                function.add_local_exact(VAL, T::Anyref);
+            }
+            if used_shape {
+                function.add_local_exact(SHAPE, T::I32);
+                function.add_local_exact(VALUES, T::ref_null("$PropertyValuesArray"));
+            }
+            for (slot, used) in used_po.into_iter().enumerate() {
+                if used {
+                    function.add_local_exact(po_local(slot), T::ref_null("$Object"));
+                }
+            }
+            stats.functions += 1;
+            stats.reads += done.reads;
+            stats.stores += done.stores;
+            stats.dominated += done.dominated;
+            stats.shape_reused += done.shape_reused;
+        }
+        stats.methods += done.methods;
+    }
+    if stats.methods != 0 && module.get_function(&UNIT_METHOD_LARGE[1..]).is_none() {
+        module.add_function(super::method_sites::unit_method_large_entry(
+            &UNIT_METHOD_LARGE[1..],
+            METHOD_AT,
+        ));
+    }
+    if (stats.functions != 0 || stats.methods != 0) && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!(
+            "offscript-compact-ic: functions {} reads {} stores {} dominated {} shape_reused {} methods {}",
+            stats.functions, stats.reads, stats.stores, stats.dominated, stats.shape_reused, stats.methods
+        );
+    }
+    stats
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(recv: &str, name: i32, site: i32) -> Vec<W> {
+        vec![W::local_get(recv), W::I32Const(name), W::I32Const(site), W::call(READ_AT)]
+    }
+
+    fn store(recv: &str, name: i32, val: &str, site: i32) -> Vec<W> {
+        vec![W::local_get(recv), W::I32Const(name), W::local_get(val), W::I32Const(site), W::call(STORE_AT)]
+    }
+
+    fn module(body: Vec<W>) -> WatModule {
+        let mut f = WatFunction::new("fs_scalar_body_f-1");
+        f.add_param("$fs_scalar_arg0", &T::Anyref);
+        for local in ["$a", "$b", "$v", "$receiver-1"] {
+            f.add_local_exact(local, T::Anyref);
+        }
+        f.set_body(body);
+        let mut m = WatModule::new();
+        m.add_function(f);
+        m
+    }
+
+    #[test]
+    fn dominated_receiver_reuses_plain_object_across_calls_and_shape_across_pure_ops() {
+        let mut body = vec![W::local_get("$fs_scalar_arg0"), W::local_set("$a")];
+        body.extend([W::local_get("$a"), W::local_set("$receiver-1")]);
+        body.extend(store("$receiver-1", 10, "$v", 32));
+        body.push(W::call("$some_js_call"));
+        body.push(W::Drop);
+        body.extend(read("$a", 20, 64));
+        body.push(W::call("$fs_local_fs_equal_literal"));
+        body.push(W::Drop);
+        body.extend(read("$a", 30, 96));
+        body.push(W::Drop);
+        let mut m = module(body);
+        let stats = run(&mut m);
+        assert_eq!(
+            stats,
+            Stats { functions: 1, reads: 2, stores: 1, dominated: 2, shape_reused: 1, methods: 0 }
+        );
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        assert_eq!(text.matches("br_on_cast").count(), 1, "{text}");
+        assert_eq!(text.matches("local.set $fs_po_0").count(), 1, "{text}");
+        assert_eq!(text.matches("local.get $fs_po_0").count(), 1, "{text}");
+        assert_eq!(text.matches("local.get $fs_cic_shape").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn reassigned_receiver_invalidates_and_resets_po_local() {
+        let mut body = read("$a", 10, 32);
+        body.push(W::local_set("$a")); // overwrites $a!
+        body.extend(read("$a", 20, 64));
+        body.push(W::Drop);
+        let mut m = module(body);
+        let stats = run(&mut m);
+        assert_eq!(
+            stats,
+            Stats { functions: 1, reads: 2, stores: 0, dominated: 0, shape_reused: 0, methods: 0 }
+        );
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        assert_eq!(text.matches("br_on_cast").count(), 2, "{text}");
+        assert!(text.contains("ref.null $Object local.set $fs_po_0"), "{text}");
+    }
+
+    #[test]
+    fn single_flat_read_outside_loop_is_not_expanded() {
+        let mut body = read("$a", 10, 32);
+        body.push(W::Drop);
+        let mut m = module(body);
+        assert_eq!(run(&mut m), Stats::default());
+    }
+
+    #[test]
+    fn single_read_inside_loop_is_expanded() {
+        let mut inner = read("$a", 10, 32);
+        inner.push(W::Drop);
+        let mut m = module(vec![W::r#loop("$l", inner)]);
+        assert_eq!(
+            run(&mut m),
+            Stats { functions: 1, reads: 1, stores: 0, dominated: 0, shape_reused: 0, methods: 0 }
+        );
+    }
+
+    #[test]
+    fn deep_cold_branch_reads_are_skipped() {
+        let mut inner = read("$a", 10, 32);
+        inner.push(W::Drop);
+        inner.extend(read("$a", 20, 64));
+        inner.push(W::Drop);
+        let mut nested = inner;
+        for _ in 0..4 {
+            nested = vec![W::I32Const(1), W::r#if(nested, None)];
+        }
+        let mut m = module(nested);
+        assert_eq!(run(&mut m), Stats::default());
+    }
+
+    #[test]
+    fn large_body_methods_route_to_unit_method_large() {
+        let body = vec![
+            W::local_get("$a"),
+            W::I32Const(10),
+            W::I32Const(32),
+            W::call(METHOD_AT),
+            W::Drop,
+        ];
+        let mut m = module(body);
+        let stats = run(&mut m);
+        assert_eq!(stats.methods, 1);
+        assert!(m.get_function("fs_unit_method_large").is_some());
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        assert!(text.contains("call $fs_unit_method_large"), "{text}");
+    }
+}

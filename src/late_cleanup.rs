@@ -606,81 +606,528 @@ fn unbox_logical_booleans(function: &mut WatFunction) -> usize {
     changed
 }
 
-/// Locals whose every write is a canonical JS Boolean. Copies stay general:
-/// their source could still hold its default null on an uninitialized path.
-/// `boolean_tests_assigned` separately proves initialization
-/// at each read; no initialization facts escape a nested control-flow list.
-fn boolean_locals(function: &WatFunction) -> crate::name_collections::NameSet {
-    use crate::name_collections::NameSet;
-    fn scan(list: &[W], bad: &mut NameSet) {
-        for (index, instruction) in list.iter().enumerate() {
-            if let W::Identifier(raw) = instruction {
+/// Flatten left-nested value-context logical chains (`(a || b) || c`,
+/// `(a && b) && c`, `(a ?? b) ?? c`) into a single temporary and nested `if`
+/// arms. When an earlier arm short-circuits, later arms skip both the local
+/// copy and the redundant truthiness/nullish test.
+fn flatten_logical_chains(function: &mut WatFunction) -> usize {
+    #[derive(Default)]
+    struct Uses {
+        sets: usize,
+        gets: usize,
+        other: bool,
+    }
+    use tarnik_ast::{Name, NameText};
+    type UseMap = std::collections::HashMap<Name, Uses>;
+
+    fn count_uses(list: &[W], counts: &mut UseMap) {
+        for w in list {
+            match w {
+                W::LocalSet(n) => {
+                    if let Some(c) = counts.get_mut(n) { c.sets += 1; }
+                }
+                W::LocalGet(n) => {
+                    if let Some(c) = counts.get_mut(n) { c.gets += 1; }
+                }
+                W::LocalTee(n) => {
+                    if let Some(c) = counts.get_mut(n) { c.other = true; }
+                }
+                W::Identifier(raw) => {
+                    for word in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                        if word.starts_with('$')
+                            && let Some(c) = counts.get_mut(NameText::new(word))
+                        {
+                            c.other = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for_each_list(w, |child| count_uses(child, counts));
+        }
+    }
+
+    fn mentions(list: &[W], target: &Name) -> bool {
+        list.iter().any(|w| {
+            let direct = match w {
+                W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) => n == target,
+                W::Identifier(raw) => raw.contains(target.as_str()),
+                _ => false,
+            };
+            if direct { return true; }
+            let mut nested = false;
+            for_each_list(w, |child| nested |= mentions(child, target));
+            nested
+        })
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LogicalOp {
+        And,
+        Or,
+        Coalesce,
+    }
+
+    fn match_test(list: &[W], if_idx: usize) -> Option<(usize, Name, LogicalOp, W)> {
+        if if_idx < 3 { return None; }
+        let is_or = matches!(list[if_idx - 1], W::I32Eqz);
+        let test_idx = if_idx - 1 - usize::from(is_or);
+        if test_idx < 2 { return None; }
+        let W::Call(callee) = &list[test_idx] else { return None };
+        let op = if is_truthiness_call(callee) {
+            if is_or { LogicalOp::Or } else { LogicalOp::And }
+        } else if !is_or && matches!(callee.as_str(), "$is_null_or_undefined" | "$fs_local_is_null_or_undefined") {
+            LogicalOp::Coalesce
+        } else {
+            return None;
+        };
+        let W::LocalGet(g) = &list[test_idx - 1] else { return None };
+        let W::LocalSet(s) = &list[test_idx - 2] else { return None };
+        if s != g { return None; }
+        Some((test_idx - 2, s.clone(), op, list[test_idx].clone()))
+    }
+
+    fn rewrite(list: &mut InstructionsList, counts: &UseMap) -> usize {
+        let mut changed = 0;
+        // Traverse right-to-left so a 3+-way left-nested chain fuses cleanly
+        // into the outermost temporary in one pass.
+        let mut i = list.len();
+        while i >= 1 {
+            i -= 1;
+            if i + 1 >= list.len() { continue; }
+            let W::If { r#else: None, .. } = &list[i] else { continue };
+            let Some((outer_start, outer_name, outer_op, outer_test)) = match_test(list, i) else { continue };
+            if !matches!(&list[i + 1], W::LocalGet(g) if g == &outer_name) { continue; }
+            if outer_start < 5 { continue; }
+            let W::LocalGet(inner_name) = &list[outer_start - 1] else { continue };
+            if inner_name == &outer_name { continue; }
+            if !matches!(counts.get(inner_name), Some(Uses { sets: 2, gets: 2, other: false })) { continue; }
+            let inner_if_idx = outer_start - 2;
+            let W::If { then: inner_then, r#else: None } = &list[inner_if_idx] else { continue };
+            let Some((inner_start, inner_test_name, inner_op, _)) = match_test(list, inner_if_idx) else { continue };
+            if inner_test_name != *inner_name || inner_op != outer_op { continue; }
+            if !matches!(inner_then.borrow().last(), Some(W::LocalSet(n)) if n == inner_name) { continue; }
+            if mentions(&inner_then.borrow(), &outer_name) { continue; }
+
+            let outer_if = list[i].clone();
+            {
+                let mut inner_body = inner_then.borrow_mut();
+                *inner_body.last_mut().unwrap() = W::LocalSet(outer_name.clone());
+                inner_body.push(W::LocalGet(outer_name.clone()));
+                inner_body.push(outer_test);
+                if outer_op == LogicalOp::Or {
+                    inner_body.push(W::I32Eqz);
+                }
+                inner_body.push(outer_if);
+            }
+            list[inner_start] = W::LocalSet(outer_name.clone());
+            list[inner_start + 1] = W::LocalGet(outer_name.clone());
+            // Drop `local.get $inner; local.set $outer; local.get $outer; call test; [i32.eqz]; outer_if`,
+            // leaving `local.get $outer` right after the fused `inner_if`.
+            list.drain(inner_if_idx + 1..=i);
+            changed += 1;
+            // Re-inspect at `inner_if_idx` so a further left-nested arm fuses too.
+            i = inner_if_idx + 1;
+        }
+        for w in list.iter() {
+            for_each_list(w, |child| changed += rewrite(child, counts));
+        }
+        changed
+    }
+
+    let mut counts: UseMap = function.locals.iter()
+        .filter(|(_, ty)| **ty == WasmType::Anyref)
+        .map(|(name, _)| (name.clone(), Uses::default()))
+        .collect();
+    if counts.len() < 2 {
+        return 0;
+    }
+    count_uses(&function.body.borrow(), &mut counts);
+    let has_candidate = counts.values().any(|c| c.sets == 2 && c.gets == 2 && !c.other);
+    if !has_candidate {
+        return 0;
+    }
+    rewrite(&mut function.body.borrow_mut(), &counts)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LocalFact {
+    /// Canonical JS boolean: `i31(0)` or `i31(1)` (never null).
+    Bool,
+    /// Non-null `(ref $Object)` or `(ref $Array)` (always truthy, non-nullish, typeof !== function).
+    Object,
+    /// Non-null `(ref $String)` (never nullish, typeof === "string").
+    StringObj,
+    /// Non-null `(ref $String)` or `(ref $StaticString)` (never nullish, typeof === "string").
+    AnyString,
+    /// `(ref null $String)`: `null` or `(ref $String)` (from `fs_for_in_iterator_next`).
+    NullableStringObj,
+}
+
+type FactMap = crate::name_collections::NameMap<LocalFact>;
+
+fn is_site_marker(w0: &W, w1: &W) -> bool {
+    matches!((w0, w1), (W::I32Const(tag), W::Drop) if tag & !jawsm::SITE_RESET == jawsm::SITE_MARKER)
+}
+
+/// Index right past the stack value at the end of `output`, skipping trailing
+/// stack-neutral source site markers (`i32.const MARKER; drop`).
+fn value_end(output: &[W]) -> usize {
+    let mut end = output.len();
+    while end >= 2 && is_site_marker(&output[end - 2], &output[end - 1]) {
+        end -= 2;
+    }
+    end
+}
+
+fn canonical_boolean_call(name: &str) -> bool {
+    comparison(name).is_some()
+        || is_to_boolean_call(name)
+        || is_logical_not_call(name)
+        || name == "$fs_delete_property_value"
+}
+
+fn producer_fact(slice: &[W], facts: &FactMap, for_in_strings: bool) -> Option<LocalFact> {
+    let end = value_end(slice);
+    let slice = &slice[..end];
+    match slice {
+        [.., W::LocalGet(src) | W::LocalTee(src)] => facts.get(src).copied(),
+        [.., W::I32Const(1), W::I32And, W::RefI31] => Some(LocalFact::Bool),
+        [.., boolean, W::RefI31] if boolean_i32(boolean) => Some(LocalFact::Bool),
+        [.., W::Call(name)] => {
+            if canonical_boolean_call(name) {
+                Some(LocalFact::Bool)
+            } else {
+                match name.as_str() {
+                    "$create_object_literal"
+                    | "$fs_object_with_site_shape"
+                    | "$create_array"
+                    | "$fs_create_number_array" => Some(LocalFact::Object),
+                    "$ToString"
+                    | "$add_strings"
+                    | "$fs_char_string"
+                    | "$NumberToString"
+                    | "$fs_integer_string"
+                    | "$create_empty_string"
+                    | "$create_string_from_array" => Some(LocalFact::StringObj),
+                    "$fs_concat_string" | "$fs_indexed_slice" | "$type_of" => Some(LocalFact::AnyString),
+                    "$fs_for_in_iterator_next" => Some(LocalFact::NullableStringObj),
+                    _ => None,
+                }
+            }
+        }
+        [.., W::GlobalGet(name)] if name.starts_with("$fs_constant_string_") => Some(LocalFact::AnyString),
+        [.., W::ArrayGet(ty)] if for_in_strings && ty == "$StringArray" => Some(LocalFact::StringObj),
+        _ => None,
+    }
+}
+
+fn collect_written_locals(list: &[W], written: &mut crate::name_collections::NameSet, unknown: &mut bool) {
+    for w in list {
+        match w {
+            W::LocalSet(n) | W::LocalTee(n) => { written.insert(n.clone()); }
+            W::Identifier(raw) => {
                 let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
                 while let Some(word) = words.next() {
-                    if matches!(word, "local.set" | "local.tee")
-                        && let Some(target) = words.next()
-                    {
-                        bad.insert(target.into());
+                    if matches!(word, "local.set" | "local.tee") {
+                        match words.next() {
+                            Some(target) if target.starts_with('$') => { written.insert(target.into()); }
+                            _ => *unknown = true,
+                        }
                     }
                 }
             }
-            if let W::LocalSet(name) | W::LocalTee(name) = instruction {
-                let value = index.checked_sub(1).and_then(|at| list.get(at));
-                let boolean = match value {
-                    Some(W::Call(name)) => comparison(name).is_some()
-                        || matches!(name.as_str(), "$ToBoolean" | "$logical_not" | "$fs_local_ToBoolean" | "$fs_local_logical_not"),
-                    Some(W::RefI31) => index >= 2 && boolean_i32(&list[index - 2]),
-                    _ => false,
-                };
-                if !boolean { bad.insert(name.clone()); }
+            _ => {}
+        }
+        for_each_list(w, |child| collect_written_locals(child, written, unknown));
+    }
+}
+
+fn has_branch_or_opaque(list: &[W], label: &str) -> bool {
+    list.iter().any(|w| {
+        let hit = match w {
+            W::Br(l) | W::BrIf(l) => l == label,
+            W::Identifier(raw) => raw.contains("br ") || raw.contains("br_if") || raw.contains("br_on_") || raw.contains("br_table"),
+            _ => false,
+        };
+        if hit { return true; }
+        let mut nested = false;
+        for_each_list(w, |child| nested |= has_branch_or_opaque(child, label));
+        nested
+    })
+}
+
+fn intersect_facts(a: &FactMap, b: &FactMap) -> FactMap {
+    let mut out = FactMap::default();
+    for (k, &va) in a {
+        if let Some(&vb) = b.get(k) {
+            if va == vb {
+                out.insert(k.clone(), va);
+            } else if matches!((va, vb), (LocalFact::StringObj, LocalFact::AnyString) | (LocalFact::AnyString, LocalFact::StringObj)) {
+                out.insert(k.clone(), LocalFact::AnyString);
             }
-            for_each_list(instruction, |child| scan(child, bad));
         }
     }
-    let mut candidates: NameSet = function
-        .locals
-        .iter()
-        .filter(|(_, ty)| **ty == WasmType::Anyref)
-        .map(|(name, _)| name.clone())
-        .collect();
-    let mut bad = NameSet::default();
-    scan(&function.body.borrow(), &mut bad);
-    candidates.retain(|name| !bad.contains(name));
-    candidates
+    out
 }
 
-/// `cast_ref_to_i32_bool` of a comparison becomes `i31.get_u` (a negated
-/// one, the comparison and `i32.eqz`), and of `ref.i31` of an i32 boolean
-/// nothing.
+/// Flow-sensitive truthiness & known-type propagation over `Anyref` locals.
+///
+/// `cast_ref_to_i32_bool` of a comparison becomes `i31.get_u` (a negated one,
+/// the comparison and `i32.eqz`), of `ref.i31` of an i32 boolean nothing, of a
+/// proven canonical-boolean local `ref.cast (ref i31); i31.get_u`, of a proven
+/// non-null Object/Array `i32.const 1`, and of a proven `$String` (e.g. a
+/// `for..in` key) a direct `$String.$length != 0` check.
 #[cfg(test)]
 fn boolean_tests(list: &mut InstructionsList) -> usize {
-    boolean_tests_assigned(list, &Default::default(), Default::default(), true)
+    boolean_tests_flow(list, &Default::default(), &mut FactMap::default(), false, false).0
 }
 
-fn boolean_tests_assigned(
+fn boolean_tests_flow(
     list: &mut InstructionsList,
-    booleans: &crate::name_collections::NameSet,
-    mut assigned: crate::name_collections::NameSet,
-    within: bool,
-) -> usize {
+    anyref_locals: &crate::name_collections::NameSet,
+    facts: &mut FactMap,
+    has_string_type: bool,
+    for_in_strings: bool,
+) -> (usize, bool) {
     let mut count = 0;
+    let mut falls_through = true;
     let mut output: InstructionsList = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
-        let nested = within || matches!(&instruction, W::Loop { .. });
-        for_each_list(&instruction, |child| {
-            count += boolean_tests_assigned(child, booleans, assigned.clone(), nested);
-        });
+        if !falls_through {
+            output.push(instruction);
+            continue;
+        }
+        match &instruction {
+            W::If { then, r#else } => {
+                // Inspect the condition just before `if` to refine facts inside `then`.
+                let mut then_facts = facts.clone();
+                let mut else_facts = facts.clone();
+                let cond_end = value_end(&output);
+                match &output[..cond_end] {
+                    [.., W::LocalGet(x), W::RefTest(WasmType::Ref(ty, Nullable::False))]
+                        if anyref_locals.contains(x) && matches!(ty.as_str(), "$Object" | "$Array") =>
+                    {
+                        then_facts.insert(x.clone(), LocalFact::Object);
+                    }
+                    [.., W::LocalGet(x), W::Call(c)]
+                        if anyref_locals.contains(x) && matches!(c.as_str(), "$is_string" | "$fs_local_is_string") =>
+                    {
+                        then_facts.insert(x.clone(), LocalFact::AnyString);
+                    }
+                    [.., W::LocalGet(x), W::Call(c)]
+                        if anyref_locals.contains(x) && c == "$is_boolean" =>
+                    {
+                        then_facts.insert(x.clone(), LocalFact::Bool);
+                    }
+                    _ => {}
+                }
+                let (c1, then_falls) = boolean_tests_flow(
+                    &mut then.borrow_mut(),
+                    anyref_locals,
+                    &mut then_facts,
+                    has_string_type,
+                    for_in_strings,
+                );
+                count += c1;
+                if let Some(arm) = r#else {
+                    let (c2, else_falls) = boolean_tests_flow(
+                        &mut arm.borrow_mut(),
+                        anyref_locals,
+                        &mut else_facts,
+                        has_string_type,
+                        for_in_strings,
+                    );
+                    count += c2;
+                    match (then_falls, else_falls) {
+                        (true, true) => *facts = intersect_facts(&then_facts, &else_facts),
+                        (true, false) => *facts = then_facts,
+                        (false, true) => *facts = else_facts,
+                        (false, false) => {
+                            facts.clear();
+                            falls_through = false;
+                        }
+                    }
+                } else if then_falls {
+                    *facts = intersect_facts(facts, &then_facts);
+                }
+                output.push(instruction);
+                continue;
+            }
+            W::Loop { instructions, .. } => {
+                let mut written = crate::name_collections::NameSet::default();
+                let mut unknown = false;
+                collect_written_locals(&instructions.borrow(), &mut written, &mut unknown);
+                if unknown {
+                    facts.clear();
+                } else {
+                    for w in &written {
+                        facts.remove(w);
+                    }
+                }
+                let saved = facts.clone();
+                let (c, _) = boolean_tests_flow(
+                    &mut instructions.borrow_mut(),
+                    anyref_locals,
+                    facts,
+                    has_string_type,
+                    for_in_strings,
+                );
+                count += c;
+                *facts = saved;
+                output.push(instruction);
+                continue;
+            }
+            W::Block { label, instructions, .. } => {
+                let before = facts.clone();
+                let branches = has_branch_or_opaque(&instructions.borrow(), label);
+                let mut written = crate::name_collections::NameSet::default();
+                let mut unknown = false;
+                if branches {
+                    collect_written_locals(&instructions.borrow(), &mut written, &mut unknown);
+                }
+                let (c, body_falls) = boolean_tests_flow(
+                    &mut instructions.borrow_mut(),
+                    anyref_locals,
+                    facts,
+                    has_string_type,
+                    for_in_strings,
+                );
+                count += c;
+                if branches {
+                    *facts = before;
+                    if unknown {
+                        facts.clear();
+                    } else {
+                        for w in &written {
+                            facts.remove(w);
+                        }
+                    }
+                } else if !body_falls {
+                    facts.clear();
+                    falls_through = false;
+                }
+                output.push(instruction);
+                continue;
+            }
+            W::Try { try_block, catches, catch_all } => {
+                let before = facts.clone();
+                let mut written = crate::name_collections::NameSet::default();
+                let mut unknown = false;
+                collect_written_locals(&try_block.borrow(), &mut written, &mut unknown);
+                let (c, try_falls) = boolean_tests_flow(
+                    &mut try_block.borrow_mut(),
+                    anyref_locals,
+                    facts,
+                    has_string_type,
+                    for_in_strings,
+                );
+                count += c;
+                let mut catch_entry = before;
+                if unknown {
+                    catch_entry.clear();
+                } else {
+                    for w in &written {
+                        catch_entry.remove(w);
+                    }
+                }
+                let mut merged = try_falls.then(|| facts.clone());
+                for (_, arm) in catches {
+                    let mut arm_facts = catch_entry.clone();
+                    let (c, arm_falls) = boolean_tests_flow(
+                        &mut arm.borrow_mut(),
+                        anyref_locals,
+                        &mut arm_facts,
+                        has_string_type,
+                        for_in_strings,
+                    );
+                    count += c;
+                    if arm_falls {
+                        merged = Some(match merged {
+                            Some(prev) => intersect_facts(&prev, &arm_facts),
+                            None => arm_facts,
+                        });
+                    }
+                }
+                if let Some(arm) = catch_all {
+                    let mut arm_facts = catch_entry;
+                    let (c, arm_falls) = boolean_tests_flow(
+                        &mut arm.borrow_mut(),
+                        anyref_locals,
+                        &mut arm_facts,
+                        has_string_type,
+                        for_in_strings,
+                    );
+                    count += c;
+                    if arm_falls {
+                        merged = Some(match merged {
+                            Some(prev) => intersect_facts(&prev, &arm_facts),
+                            None => arm_facts,
+                        });
+                    }
+                }
+                match merged {
+                    Some(m) => *facts = m,
+                    None => {
+                        facts.clear();
+                        falls_through = false;
+                    }
+                }
+                output.push(instruction);
+                continue;
+            }
+            W::Identifier(raw) => {
+                let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
+                while let Some(word) = words.next() {
+                    if matches!(word, "local.set" | "local.tee") {
+                        match words.next() {
+                            Some(target) if target.starts_with('$') => {
+                                facts.remove(tarnik_ast::NameText::new(target));
+                            }
+                            _ => facts.clear(),
+                        }
+                    }
+                }
+                output.push(instruction);
+                continue;
+            }
+            W::BrIf(_) => {
+                // `local.tee $k; ref.test nullref; br_if $exit` on a NullableStringObj
+                // proves `$k` is non-null `StringObj` on the fall-through path.
+                let end = value_end(&output);
+                if let [.., W::LocalTee(x) | W::LocalGet(x), W::RefTest(WasmType::NullRef)] = &output[..end]
+                    && facts.get(x) == Some(&LocalFact::NullableStringObj)
+                {
+                    facts.insert(x.clone(), LocalFact::StringObj);
+                }
+                output.push(instruction);
+                continue;
+            }
+            W::Br(_) | W::Return | W::Throw(_) | W::ReturnCall(_) => {
+                facts.clear();
+                falls_through = false;
+                output.push(instruction);
+                continue;
+            }
+            _ => {}
+        }
+
         if let W::LocalSet(name) | W::LocalTee(name) = &instruction {
-            if booleans.contains(name) { assigned.insert(name.clone()); }
+            if anyref_locals.contains(name) {
+                if let Some(fact) = producer_fact(&output, facts, for_in_strings) {
+                    facts.insert(name.clone(), fact);
+                } else {
+                    facts.remove(name);
+                }
+            }
+            output.push(instruction);
+            continue;
         }
-        // An unconditional exit cannot establish initialization for a later
-        // instruction in this list, even when that instruction is unreachable.
-        if matches!(&instruction, W::Br(_) | W::Return | W::Throw(_) | W::ReturnCall(_)) {
-            assigned.clear();
-        }
-        if matches!(&instruction, W::Call(name) if matches!(name.as_str(), "$logical_not" | "$fs_local_logical_not")) {
-            match output.last() {
-                Some(W::Call(name)) if matches!(name.as_str(), "$logical_not" | "$fs_local_logical_not") => {
+
+        if matches!(&instruction, W::Call(name) if is_logical_not_call(name)) {
+            let end = value_end(&output);
+            match &output[..end] {
+                [.., W::Call(name)] if end == output.len() && is_logical_not_call(name) => {
                     output.pop();
                     let helper = if matches!(&instruction, W::Call(name) if name == "$fs_local_logical_not") {
                         "$fs_local_cast_ref_to_i32_bool"
@@ -689,33 +1136,45 @@ fn boolean_tests_assigned(
                     count += 1;
                     continue;
                 }
-                Some(W::Call(name)) if matches!(name.as_str(), "$ToBoolean" | "$fs_local_ToBoolean") => {
+                [.., W::Call(name)] if end == output.len() && is_to_boolean_call(name) => {
                     *output.last_mut().unwrap() = instruction;
                     count += 1;
                     continue;
                 }
-                Some(W::Call(name)) if comparison(name).is_some() => {
+                [.., W::Call(name)] if comparison(name).is_some() => {
                     output.extend([W::I31GetU, W::I32Eqz, W::ref_i31()]);
                     count += 1;
                     continue;
                 }
-                Some(W::RefI31) => {
-                    let is_bool = match output.as_slice() {
-                        [.., W::I32Const(1), W::I32And, W::RefI31] => true,
-                        [.., boolean, W::RefI31] if boolean_i32(boolean) => true,
-                        _ => false,
-                    };
-                    if is_bool {
-                        output.pop();
-                        output.extend([W::I32Eqz, W::ref_i31()]);
-                        count += 1;
-                        continue;
-                    }
+                [.., W::I32Const(1), W::I32And, W::RefI31] => {
+                    output.remove(end - 1);
+                    output.extend([W::I32Eqz, W::ref_i31()]);
+                    count += 1;
+                    continue;
+                }
+                [.., boolean, W::RefI31] if boolean_i32(boolean) => {
+                    output.remove(end - 1);
+                    output.extend([W::I32Eqz, W::ref_i31()]);
+                    count += 1;
+                    continue;
+                }
+                [.., W::LocalGet(name) | W::LocalTee(name)]
+                    if facts.get(name) == Some(&LocalFact::Bool) =>
+                {
+                    output.extend([W::ref_cast(WasmType::r#ref("i31")), W::I31GetU, W::I32Eqz, W::ref_i31()]);
+                    count += 1;
+                    continue;
+                }
+                [.., W::LocalGet(name)] if end == output.len() && facts.get(name) == Some(&LocalFact::Object) => {
+                    output.pop();
+                    output.extend([W::I32Const(0), W::ref_i31()]);
+                    count += 1;
+                    continue;
                 }
                 _ => {}
             }
         }
-        if matches!(&instruction, W::Call(name) if name == TRUTHINESS || name == "$fs_local_cast_ref_to_i32_bool") {
+        if matches!(&instruction, W::Call(name) if is_truthiness_call(name)) {
             // ToBoolean and logical_not already return canonical booleans.
             // Branches can consume the original value's truthiness directly,
             // with the parity of any number of ! wrappers. No coercion runs
@@ -730,12 +1189,31 @@ fn boolean_tests_assigned(
                 output.pop();
                 count += 1;
             }
-            match output.as_slice() {
+            let end = value_end(&output);
+            match &output[..end] {
                 [.., W::LocalGet(name) | W::LocalTee(name)]
-                    if within && booleans.contains(name) && assigned.contains(name) =>
+                    if facts.get(name) == Some(&LocalFact::Bool) =>
                 {
                     output.push(W::ref_cast(WasmType::r#ref("i31")));
                     output.push(W::I31GetU);
+                    count += 1;
+                }
+                [.., W::LocalGet(name)]
+                    if end == output.len() && facts.get(name) == Some(&LocalFact::Object) =>
+                {
+                    output.pop();
+                    output.push(W::I32Const(1));
+                    count += 1;
+                }
+                [.., W::LocalGet(name) | W::LocalTee(name)]
+                    if has_string_type && facts.get(name) == Some(&LocalFact::StringObj) =>
+                {
+                    output.extend([
+                        W::ref_cast(WasmType::r#ref("$String")),
+                        W::struct_get("$String", "$length"),
+                        W::I32Const(0),
+                        W::I32Ne,
+                    ]);
                     count += 1;
                 }
                 [.., W::I32Const(1), W::I32And, W::RefI31, W::LocalSet(s), W::LocalGet(g)] if s == g => {
@@ -751,10 +1229,7 @@ fn boolean_tests_assigned(
                     count += 1;
                 }
                 [.., W::Call(cmp), W::LocalSet(s), W::LocalGet(g)]
-                    if s == g
-                        && (comparison(cmp).is_some()
-                            || is_to_boolean_call(cmp)
-                            || is_logical_not_call(cmp)) =>
+                    if s == g && canonical_boolean_call(cmp) =>
                 {
                     output.push(W::ref_cast(WasmType::r#ref("i31")));
                     output.push(W::I31GetU);
@@ -762,24 +1237,80 @@ fn boolean_tests_assigned(
                 }
                 [.., W::Call(name)] if comparison(name).is_some() => {
                     if let Some(Some(positive)) = comparison(name) {
-                        *output.last_mut().unwrap() = W::call(positive);
+                        output[end - 1] = W::call(positive);
                         negate = !negate;
                     }
                     output.push(W::I31GetU);
                     count += 1;
                 }
+                [.., W::Call(name)] if name == "$fs_delete_property_value" => {
+                    output.push(W::I31GetU);
+                    count += 1;
+                }
                 [.., W::I32Const(1), W::I32And, W::RefI31] => {
-                    output.pop();
+                    output.remove(end - 1);
                     count += 1;
                 }
                 [.., boolean, W::RefI31] if boolean_i32(boolean) => {
-                    output.pop();
+                    output.remove(end - 1);
                     count += 1;
                 }
                 _ => output.push(instruction),
             }
             if negate { output.push(W::I32Eqz); }
             continue;
+        }
+        // Known-type folds for nullish / typeof / is_string / immediate checks.
+        if let W::Call(callee) = &instruction {
+            let bare = callee.as_str().trim_start_matches('$');
+            let base = bare.strip_prefix("fs_local_").unwrap_or(bare);
+            if let Some(W::LocalGet(name)) = output.last()
+                && let Some(&fact) = facts.get(name)
+            {
+                let folded = match (base, fact) {
+                    ("fs_loose_nullish" | "is_null_or_undefined" | "fs_typeof_is_function" | "fs_typeof_is_undefined",
+                        LocalFact::Bool | LocalFact::Object | LocalFact::StringObj | LocalFact::AnyString) => Some(0),
+                    ("fs_typeof_is_object", LocalFact::Object) => Some(1),
+                    ("fs_typeof_is_object", LocalFact::Bool | LocalFact::StringObj | LocalFact::AnyString) => Some(0),
+                    ("is_string", LocalFact::StringObj | LocalFact::AnyString) => Some(1),
+                    ("is_string", LocalFact::Bool | LocalFact::Object) => Some(0),
+                    ("is_boolean", LocalFact::Bool) => Some(1),
+                    ("is_boolean", LocalFact::Object | LocalFact::StringObj | LocalFact::AnyString) => Some(0),
+                    _ => None,
+                };
+                if let Some(val) = folded {
+                    output.pop();
+                    output.push(W::I32Const(val));
+                    count += 1;
+                    continue;
+                }
+            }
+            if base == "fs_is_immediate"
+                && let [.., W::LocalGet(name), W::I32Const(imm @ 0..=2)] = output.as_slice()
+                && let Some(&fact) = facts.get(name)
+            {
+                let imm = *imm;
+                match fact {
+                    LocalFact::Object | LocalFact::StringObj | LocalFact::AnyString => {
+                        output.truncate(output.len() - 2);
+                        output.push(W::I32Const(0));
+                        count += 1;
+                        continue;
+                    }
+                    LocalFact::Bool => {
+                        output.pop();
+                        if imm == 2 {
+                            output.pop();
+                            output.push(W::I32Const(0));
+                        } else {
+                            output.extend([W::ref_cast(WasmType::r#ref("i31")), W::I31GetU, W::I32Const(imm), W::I32Eq]);
+                        }
+                        count += 1;
+                        continue;
+                    }
+                    LocalFact::NullableStringObj => {}
+                }
+            }
         }
         // Strict tests of the three JS immediates need just reference
         // equality when the operand is already proven an i31/eqref. An
@@ -789,7 +1320,7 @@ fn boolean_tests_assigned(
             && matches!(output.last(), Some(W::I32Const(0..=2)))
             && output.get(output.len().wrapping_sub(2)).is_some_and(|value| match value {
                 W::RefI31 => true,
-                W::Call(name) => matches!(name.as_str(), "$ToBoolean" | "$logical_not") || comparison(name).is_some(),
+                W::Call(name) => canonical_boolean_call(name),
                 _ => false,
             })
         {
@@ -800,7 +1331,7 @@ fn boolean_tests_assigned(
         output.push(instruction);
     }
     *list = output;
-    count
+    (count, falls_through)
 }
 
 /// The two call-pattern rewrites have disjoint terminal calls. Visit each
@@ -887,6 +1418,11 @@ fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<S
         at += 1;
     }
     if fused { list.retain(|w| !matches!(w, W::Nop)); }
+}
+
+pub(crate) fn flat_tobool_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_FLAT_TOBOOL").is_some_and(|v| v == "1"))
 }
 
 const MAX_MODULE_LOOP_GUARDS: usize = 320;
@@ -1094,7 +1630,21 @@ impl GuardContext<'_, '_, '_> {
         for instruction in std::mem::take(list) {
             let rhs = empty_read.take();
             let child_loop = in_loop || matches!(&instruction, W::Loop { .. });
-            for_each_list(&instruction, |child| self.rewrite(child, child_loop));
+            match &instruction {
+                // Skip cold exception handlers and already-guarded miss paths
+                // so we never bloat cold code with inline guards.
+                W::Try { try_block, .. } => self.rewrite(&mut try_block.borrow_mut(), child_loop),
+                W::Block { label, .. }
+                    if matches!(
+                        label.as_str(),
+                        "$fs_regex_tested"
+                            | "$fs_array_boolean"
+                            | "$fs_cse_done"
+                            | "$fs_split_done"
+                            | "$fs_store_done"
+                    ) => {}
+                _ => for_each_list(&instruction, |child| self.rewrite(child, child_loop)),
+            }
 
             if let W::Call(callee) = &instruction {
                 let bare = callee.as_str().trim_start_matches('$');
@@ -1297,12 +1847,22 @@ impl GuardContext<'_, '_, '_> {
                             self.count += 1;
                             continue;
                         }
-                        if self.allow_expand(in_loop) {
+                        let expand_tobool = !self.linked || in_loop || flat_tobool_enabled();
+                        let is_array_site = self.array_code.is_some()
+                            && {
+                                let end = value_end(&out);
+                                matches!(out.get(end.wrapping_sub(1)), Some(W::Call(op)) if op == "$fs_intrinsic_isArray_1")
+                            };
+                        if (is_array_site || expand_tobool) && self.allow_expand(in_loop) {
                             if let Some(code) = self.array_code
                                 && predicate_regions::array_branch(&mut out, code, callee.as_str())
                             {
                                 self.used_bool = true;
                                 self.count += 1;
+                                continue;
+                            }
+                            if !expand_tobool {
+                                out.push(instruction);
                                 continue;
                             }
                             let x = self.take_anyref_operand(&mut out);
@@ -1669,14 +2229,29 @@ fn cleanup(
         if is_prog {
             if let Some(names) = &typeof_names { names.run(function); }
             stats.boolean_tests += unbox_logical_booleans(function);
+            stats.boolean_tests += flatten_logical_chains(function);
         }
-        let booleans = boolean_locals(function);
-        // In a function containing loops, do not change a cold outer guard's
-        // register allocation throughout its hot loops. Its repeated Boolean
-        // reads still specialize inside the loops. Loop-free functions keep
-        // the optimization throughout.
+        let anyref_locals: crate::name_collections::NameSet = function
+            .locals
+            .iter()
+            .filter(|(_, ty)| **ty == WasmType::Anyref)
+            .map(|(name, _)| name.clone())
+            .chain(
+                function
+                    .params
+                    .iter()
+                    .filter(|(_, ty)| *ty == WasmType::Anyref)
+                    .filter_map(|(name, _)| name.clone()),
+            )
+            .collect();
         let within = !crate::type_hints::contains_loop(&function.body.borrow());
-        stats.boolean_tests += boolean_tests_assigned(&mut function.body.borrow_mut(), &booleans, Default::default(), within);
+        stats.boolean_tests += boolean_tests_flow(
+            &mut function.body.borrow_mut(),
+            &anyref_locals,
+            &mut FactMap::default(),
+            has_string_type,
+            is_prog && has_string_type,
+        ).0;
         // After the Boolean tests: a comparison's `i31.get_u` is in place.
         // Run loop-invariant unboxed specialization before `branch_comparisons`
         // renames comparison helpers to `$fs_branch_*`.
@@ -2081,5 +2656,78 @@ mod fused_tests {
         let counts=(use_scalar_call_entries(&mut reference),use_function_at(&mut reference));
         assert_eq!(cleanup_calls(&mut body,true,false,Constructors::All),counts);
         assert_eq!(body,reference);
+    }
+
+    #[test]
+    fn flatten_logical_or_chain_fuses_temp() {
+        let mut f = WatFunction::new("f");
+        f.add_local_exact("$l1", WasmType::Anyref);
+        f.add_local_exact("$l2", WasmType::Anyref);
+        f.add_local_exact("$a", WasmType::Anyref);
+        f.add_local_exact("$b", WasmType::Anyref);
+        f.add_local_exact("$c", WasmType::Anyref);
+        f.set_body(vec![
+            W::local_get("$a"),
+            W::local_set("$l1"),
+            W::local_get("$l1"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::I32Eqz,
+            W::r#if(vec![W::local_get("$b"), W::local_set("$l1")], None),
+            W::local_get("$l1"),
+            W::local_set("$l2"),
+            W::local_get("$l2"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::I32Eqz,
+            W::r#if(vec![W::local_get("$c"), W::local_set("$l2")], None),
+            W::local_get("$l2"),
+            W::Drop,
+        ]);
+        assert_eq!(flatten_logical_chains(&mut f), 1);
+        let text = f.to_string();
+        assert!(!text.contains("local.get $l1") && !text.contains("local.set $l1"), "inner temporary should be fused away: {text}");
+        assert_eq!(text.matches("call $cast_ref_to_i32_bool").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn flow_sensitive_boolean_and_string_facts_fold_tests() {
+        let mut locals = crate::name_collections::NameSet::default();
+        for n in ["$b1", "$b2", "$obj", "$key"] {
+            locals.insert(n.into());
+        }
+        let mut body = vec![
+            // $b1 = canonical bool; $b2 = $b1; ToBoolean($b2) -> ref.cast (ref i31); i31.get_u
+            W::call("$strict_equal"),
+            W::local_set("$b1"),
+            W::local_get("$b1"),
+            W::local_set("$b2"),
+            W::local_get("$b2"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            // $obj = create_object_literal(); ToBoolean($obj) -> i32.const 1
+            W::call("$create_object_literal"),
+            W::local_set("$obj"),
+            W::local_get("$obj"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            // for..in key null check refines NullableStringObj -> StringObj
+            W::call("$fs_for_in_iterator_next"),
+            W::local_tee("$key"),
+            W::RefTest(WasmType::NullRef),
+            W::br_if("$done"),
+            W::local_get("$key"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+        ];
+        let mut facts = FactMap::default();
+        let (folded, falls) = boolean_tests_flow(&mut body, &locals, &mut facts, true, true);
+        assert!(falls);
+        assert!(folded >= 3, "expected >=3 folds, got {folded}");
+        let mut f = WatFunction::new("t");
+        f.set_body(body);
+        let text = f.to_string();
+        assert!(!text.contains("$cast_ref_to_i32_bool"), "all 3 ToBoolean calls should fold: {text}");
+        assert!(text.contains("i31.get_u"), "{text}");
+        assert!(text.contains("i32.const 1"), "{text}");
+        assert!(text.contains("struct.get $String $length"), "{text}");
     }
 }

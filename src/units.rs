@@ -5084,8 +5084,7 @@ fn compile_dynamic_unit(
             ""
         };
         entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-            "global.get $fs_unit_linked i32.eqz
-             if {link} i32.const 1 global.set $fs_unit_linked end
+            "global.get $fs_unit_linked i32.eqz if call $fs_dynamic_link end
              {save}
              {context}
              ref.null any global.set {COMPLETION}
@@ -5697,6 +5696,11 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         let params = crate::lookups::hot_reads::object_params(&bodies, &request.param_feedback);
         time("hot reads", || crate::lookups::hot_reads::promote(&mut module, &params, &bodies, reads));
     }
+    if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
+        && crate::lookups::compact_ic::enabled()
+    {
+        time("compact ic", || crate::lookups::compact_ic::run(&mut module));
+    }
     // Only join residual calls. A profiled direct call or specialized read
     // takes precedence over combining two general dispatches.
     if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
@@ -5741,9 +5745,12 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     module.add_function(link_only);
     let mut entry = WatFunction::new("fs_dynamic_run");
     entry.add_result(T::Anyref);
-    entry.add_instruction(W::Identifier(crate::allocator::flat_body(&linking)));
+    entry.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "global.get $fs_unit_linked i32.eqz if call $fs_dynamic_link end",
+    )));
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
+    prune_dead_unit_helpers(&mut module);
     if let Some(inspect) = inspect { inspect(&module)?; }
     // After `inspect`, which compares each address with the fixed control's.
     if module.unit_data_base.is_some() && crate::unit_addresses::enabled() {
@@ -5790,6 +5797,95 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         }).collect()
     } else { Vec::new() };
     Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false, suspends: false })
+}
+
+/// Remove unit-private helper clones that became unreachable after late
+/// cleanup, IC lowering, and adapter sharing. Roots are every non-helper
+/// function, export, table entry, and global initializer.
+fn prune_dead_unit_helpers(module: &mut WatModule) -> usize {
+    fn is_prunable_helper(name: &str) -> bool {
+        name.starts_with("fs_local_")
+            || name.starts_with("fs_unit_")
+            || name.starts_with("fs_branch_")
+            || name.starts_with("fs_module_constant_")
+            || name == "fs_hot_decode"
+    }
+    fn collect_refs(list: &[W], candidates: &std::collections::HashSet<String>, out: &mut Vec<String>) {
+        for w in list {
+            match w {
+                W::Call(n) | W::ReturnCall(n) | W::RefFunc(n) => {
+                    let bare = n.trim_start_matches('$');
+                    if candidates.contains(bare) {
+                        out.push(bare.to_owned());
+                    }
+                }
+                W::Identifier(raw) if raw.contains("$fs_") => {
+                    for word in raw.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '$' | '_' | '-' | '.'))) {
+                        if let Some(bare) = word.strip_prefix('$')
+                            && candidates.contains(bare)
+                        {
+                            out.push(bare.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            crate::late_cleanup::for_each_list(w, |child| collect_refs(child, candidates, out));
+        }
+    }
+    let candidates: std::collections::HashSet<String> = module
+        .own_function_values()
+        .filter(|f| is_prunable_helper(&f.name))
+        .map(|f| f.name.to_string())
+        .collect();
+    if candidates.is_empty() {
+        return 0;
+    }
+    let mut reachable: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut queue: Vec<String> = Vec::new();
+    for (_, _, name) in &module.exports {
+        let bare = name.trim_start_matches('$');
+        if candidates.contains(bare) && reachable.insert(bare.to_owned()) {
+            queue.push(bare.to_owned());
+        }
+    }
+    for table in module.function_tables.values() {
+        for name in &table.functions {
+            let bare = name.trim_start_matches('$');
+            if candidates.contains(bare) && reachable.insert(bare.to_owned()) {
+                queue.push(bare.to_owned());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for global in module.globals.values() {
+        collect_refs(&global.init, &candidates, &mut found);
+    }
+    for f in module.own_function_values() {
+        if !candidates.contains(f.name.as_str()) {
+            collect_refs(&f.body.borrow(), &candidates, &mut found);
+        }
+    }
+    for name in found.drain(..) {
+        if reachable.insert(name.clone()) {
+            queue.push(name);
+        }
+    }
+    while let Some(name) = queue.pop() {
+        if let Some(f) = module.get_function(&name) {
+            collect_refs(&f.body.borrow(), &candidates, &mut found);
+            for next in found.drain(..) {
+                if reachable.insert(next.clone()) {
+                    queue.push(next);
+                }
+            }
+        }
+    }
+    let dead = candidates.len() - reachable.len();
+    if dead != 0 {
+        module.retain_defined_functions(|f| !candidates.contains(f.name.as_str()) || reachable.contains(f.name.as_str()));
+    }
+    dead
 }
 
 /// The relocations of the encoded literal member keys in a unit's `data`
@@ -6253,6 +6349,8 @@ pub(crate) fn optimization_tag() -> &'static str {
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
         if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }
         if !crate::symbol_flags::enabled() { tag.push_str("-nsf"); }
+        if !crate::lookups::compact_ic::enabled() { tag.push_str("-ncic"); }
+        if crate::late_cleanup::flat_tobool_enabled() { tag.push_str("-ftb"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
         tag
     })

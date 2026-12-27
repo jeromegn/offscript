@@ -282,7 +282,7 @@ fn decode(receiver: &W) -> W {
 
 fn load_cell(code: &mut Vec<W>, site: &[W], offset: i32) {
     code.extend_from_slice(site);
-    code.extend([W::I32Const(offset), W::I32Add, W::I32Load(None)]);
+    code.push(W::Identifier(format!("i32.load offset={offset}")));
 }
 
 fn emit(list: &[W], read: &Access, invalidate: bool) -> Vec<W> {

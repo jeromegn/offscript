@@ -1,0 +1,15 @@
+steady1: true|bodyAttrs|3|a2|b2|c2|1|x1=2;|0
+steady2: true|bodyAttrs|4|a2|b2|c2|2|x1=2;|0
+shape-transition: true|div|2|a1|reborn|c1|1|x1=1;|0
+getter-setter: true|span|104|gotA|b3|c3|1|x1=3;|0
+accessor-counts: 1,1
+frozen: TypeError
+frozen-count: 4
+dict: false|p|6|a5|b5|c5|1|x1=5;|0
+proxy: true|div|7|a6|b6|c6|1|x1=6;|0
+proxy-traps: g:props,g:tag,g:tag,g:count,s:count,g:a,g:b,g:c,g:props,g:props,g:count
+patched-protos: true|custom|8|a7|b7|c7|40|y1=8;|0
+restored-protos: true|div|8|a7|b7|c7|1|x1=7;|0
+logical-1: last,0,0 @ o1,o2,o3,a1,n1
+logical-2: hit,2,hit @ o1,a1,a2,a3,n1
+logical-3: 0,null,0 @ o1,o2,o3,a1,n1,n2,n3

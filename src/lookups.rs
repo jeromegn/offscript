@@ -1,4 +1,5 @@
 //! Immutable UTF-16 name index and guarded, bounded runtime map-slot caches.
+pub(crate) mod compact_ic;
 pub(crate) mod hot_reads;
 pub(crate) mod method_pair;
 mod method_sites;
