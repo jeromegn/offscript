@@ -952,11 +952,11 @@ fn length_typed_entry(name: &str, split: bool) -> tarnik_ast::WatFunction {
 }
 
 
-const LOCAL_READ: &str = "$fs_unit_read_at";
-const LOCAL_METHOD: &str = "$fs_unit_method_at";
-const LOCAL_ARRAY_METHOD: &str = "$fs_unit_array_method_at";
-const LOCAL_STRING_METHOD: &str = "$fs_unit_string_method_at";
-const LOCAL_LENGTH_READ: &str = "$fs_unit_length_read_at";
+pub(super) const LOCAL_READ: &str = "$fs_unit_read_at";
+pub(super) const LOCAL_METHOD: &str = "$fs_unit_method_at";
+pub(super) const LOCAL_ARRAY_METHOD: &str = "$fs_unit_array_method_at";
+pub(super) const LOCAL_STRING_METHOD: &str = "$fs_unit_string_method_at";
+pub(super) const LOCAL_LENGTH_READ: &str = "$fs_unit_length_read_at";
 const LOCAL_LENGTH_SPLIT: &str = "$fs_unit_length_split_at";
 
 const ARRAY_METHOD_NAMES: &[&str] = &[
@@ -1087,21 +1087,23 @@ fn local_length_entry(name: &str, fallback: &str, split: bool) -> tarnik_ast::Wa
     let finish = if split { "ref.null any return" } else { "struct.new $Number return" };
     add_array_length_local(&mut f);
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "(block $other
-           (block $array_case (result (ref $Array))
-             local.get $target br_on_cast $array_case anyref (ref $Array)
-             drop br $other)
-           {ARRAY_LENGTH_I32} f64.convert_i32_u {finish})
-         (block $not_string
-           (block $string_case (result (ref $String))
-             local.get $target br_on_cast $string_case anyref (ref $String)
-             drop br $not_string)
-           struct.get $String $length f64.convert_i32_s {finish})
-         (block $not_static
-           (block $static_case (result (ref $StaticString))
-             local.get $target br_on_cast $static_case anyref (ref $StaticString)
-             drop br $not_static)
-           struct.get $StaticString $length f64.convert_i32_s {finish})"
+        "(block $miss
+           (block $len (result f64)
+             (block $not_array
+               (block $array_case (result (ref $Array))
+                 local.get $target br_on_cast $array_case anyref (ref $Array)
+                 drop br $not_array)
+               {ARRAY_LENGTH_I32} f64.convert_i32_u br $len)
+             (block $not_string
+               (block $string_case (result (ref $String))
+                 local.get $target br_on_cast $string_case anyref (ref $String)
+                 drop br $not_string)
+               struct.get $String $length f64.convert_i32_s br $len)
+             (block $static_case (result (ref $StaticString))
+               local.get $target br_on_cast $static_case anyref (ref $StaticString)
+               drop br $miss)
+             struct.get $StaticString $length f64.convert_i32_s)
+           {finish})"
     ))));
     for instruction in [
         W::local_get("$target"),

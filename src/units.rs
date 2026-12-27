@@ -5111,6 +5111,9 @@ fn compile_dynamic_unit(
              local.get $result"
         ))));
         module.add_function(entry);
+        if !recipe_only {
+            prune_dead_unit_helpers(&mut module);
+        }
     }
     if relocatable && data_entry.is_none() && crate::unit_addresses::enabled() {
         time("unit addresses", || crate::unit_addresses::run(&module, data_start, data_end, &names, request.table_length));
@@ -5806,8 +5809,18 @@ fn prune_dead_unit_helpers(module: &mut WatModule) -> usize {
         name.starts_with("fs_local_")
             || name.starts_with("fs_unit_")
             || name.starts_with("fs_branch_")
+            || name.starts_with("fs_cold_")
             || name.starts_with("fs_module_constant_")
-            || name == "fs_hot_decode"
+            || name.starts_with("fs_loop_read_")
+            || name.starts_with("fs_loop_put_")
+            || name.starts_with("fs_global_read_")
+            || name.starts_with("fs_global_miss_")
+            || name.starts_with("fs_global_resolve_")
+            || name.starts_with("fs_global_reference_get_")
+            || name.starts_with("fs_global_put_")
+            || name.starts_with("fs_global_const_")
+            || (name.starts_with("fs_module_var_") && name.ends_with("_read"))
+            || matches!(name, "fs_hot_decode" | "fs_layout_guard" | "fs_layout_learn")
     }
     fn collect_refs(list: &[W], candidates: &std::collections::HashSet<String>, out: &mut Vec<String>) {
         for w in list {

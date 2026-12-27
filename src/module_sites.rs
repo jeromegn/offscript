@@ -101,56 +101,82 @@ pub(crate) fn getter_entry(module: &mut WatModule) {
     module.add_function(function);
 }
 
-/// The unit's own entries for the hits, which Wasmtime can inline into
-/// the sites (a unit's call into the runtime is never inlined): each
-/// tail-calls the runtime's entry on anything else.
+/// Compact walk for unit-local entries: avoids redundant `ref.as_non_null`
+/// trap checks and the `$uninitialized` local while keeping every entry
+/// direct (no `return_call_ref` indirection on live-binding helpers).
+const COMPACT_WALK: &str = "local.get $cache i32.const 16 i32.shr_u i32.const 1 i32.sub local.set $hops
+         block $found loop $up
+           local.get $hops i32.eqz br_if $found
+           local.get $current struct.get $Scope $parent br_on_null $slow local.set $current
+           local.get $hops i32.const 1 i32.sub local.set $hops br $up
+         end end
+         local.get $current global.get $global_scope ref.eq br_if $slow
+         local.get $cache i32.const 65535 i32.and local.tee $slot
+         local.get $current struct.get $Scope $size i32.ge_u br_if $slow
+         local.get $current struct.get $Scope $entries br_on_null $slow local.tee $entries
+         local.get $slot i32.const 1 i32.shl array.get $EntriesArray
+         (block $meta_i31 (param anyref) (result (ref i31))
+           br_on_cast $meta_i31 anyref (ref i31) drop br $slow)
+         i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow
+         local.get $entries local.get $slot i32.const 1 i32.shl i32.const 1 i32.add array.get $EntriesArray local.tee $value
+         (block $val_ok (param anyref) (result anyref)
+           br_on_cast_fail $val_ok anyref (ref i31)
+           i31.get_u i32.const 4 i32.eq br_if $slow
+           ref.null any)
+         drop";
+
+fn compact_locals() -> [(&'static str, T); 7] {
+    [
+        ("$cache", T::I32),
+        ("$hops", T::I32),
+        ("$slot", T::I32),
+        ("$flags", T::I32),
+        ("$current", T::r#ref("$Scope")),
+        ("$entries", T::r#ref("$EntriesArray")),
+        ("$value", T::Anyref),
+    ]
+}
+
 fn local_entries(module: &mut WatModule, used: [bool; 4]) {
-    let entry = |name: &str, params: &[(&str, T)], result: Option<T>, extra: &[(&str, T)], pre: &str, hit: &str, miss: &str| {
+    let direct_entry = |name: &str, params: &[(&str, T)], result: Option<T>, pre: &str, hit: &str, miss: &str| {
         let mut function = WatFunction::new(name);
         for (param, ty) in params { function.add_param(*param, ty); }
         if let Some(result) = result { function.add_result(result); }
-        for (local, ty) in locals().iter().chain(extra) { function.add_local_exact(*local, ty.clone()); }
+        for (local, ty) in compact_locals() { function.add_local_exact(local, ty); }
         function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "block $slow
                {pre}
                local.get $cell i32.load local.tee $cache i32.const 0 i32.le_s br_if $slow
-               {WALK}
-               local.get $uninitialized br_if $slow
+               {COMPACT_WALK}
                {hit}
              end
              {miss}"))));
         function
     };
-    // A whole program places each module's sites in turn: the entries are
-    // shared.
     let used = [0, 1, 2, 3].map(|i| used[i] && module.get_function(&[LOCAL_READ, LOCAL_PUT, LOCAL_RESOLVE, LOCAL_REFERENCE_GET][i][1..]).is_none());
     if used[0] {
-        module.add_function(entry(&LOCAL_READ[1..], &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref), &[],
-            "",
+        module.add_function(direct_entry(&LOCAL_READ[1..], &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref),
+            "local.get $scope local.set $current",
             "local.get $value ref.test (ref $ModuleImport) br_if $slow local.get $value return",
             "local.get $scope local.get $name local.get $cell return_call $fs_module_read_at"));
     }
     if used[1] {
-        module.add_function(entry(&LOCAL_PUT[1..], &[("$reference", T::ref_null("$Scope")), ("$name", T::I32), ("$store", T::Anyref), ("$cell", T::I32)], None,
-            &[("$scope", T::ref_null("$Scope"))],
-            "local.get $reference ref.is_null br_if $slow local.get $reference local.set $scope",
+        module.add_function(direct_entry(&LOCAL_PUT[1..], &[("$reference", T::ref_null("$Scope")), ("$name", T::I32), ("$store", T::Anyref), ("$cell", T::I32)], None,
+            "local.get $reference br_on_null $slow local.set $current",
             "local.get $flags i32.const 1 i32.and br_if $slow
              local.get $value ref.test (ref $ModuleImport) br_if $slow
-             local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add local.get $store array.set $EntriesArray
+             local.get $entries local.get $slot i32.const 1 i32.shl i32.const 1 i32.add local.get $store array.set $EntriesArray
              return",
             "local.get $reference local.get $name local.get $store local.get $cell return_call $fs_module_reference_put_at"));
     }
-    // A compound assignment's resolution, then its read of the binding
-    // it resolved to (`(0 + 1) << 16 | slot` from there).
     if used[2] {
-        module.add_function(entry(&LOCAL_RESOLVE[1..], &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::ref_null("$Scope")), &[],
-            "", "local.get $current return",
+        module.add_function(direct_entry(&LOCAL_RESOLVE[1..], &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::ref_null("$Scope")),
+            "local.get $scope local.set $current", "local.get $current return",
             "local.get $scope local.get $name local.get $cell return_call $fs_module_resolve_at"));
     }
     if used[3] {
-        module.add_function(entry(&LOCAL_REFERENCE_GET[1..], &[("$reference", T::ref_null("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref),
-            &[("$scope", T::ref_null("$Scope"))],
-            "local.get $reference ref.is_null br_if $slow local.get $reference local.set $scope",
+        module.add_function(direct_entry(&LOCAL_REFERENCE_GET[1..], &[("$reference", T::ref_null("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref),
+            "local.get $reference br_on_null $slow local.set $current",
             "local.get $value ref.test (ref $ModuleImport) br_if $slow local.get $value return",
             "local.get $reference local.get $name local.get $cell return_call $fs_module_reference_get_at"));
     }
@@ -244,13 +270,19 @@ pub(crate) const EVALUATED: &str = "$fs_module_graph_evaluated";
 /// the first read instead of re-walking `$Scope`. Linked units
 /// (`namespace.is_none()`) keep `ref.null any` as the miss sentinel because
 /// `dynamic::unit_gc_caches` clears their cache globals to `null` at GC.
-fn constant_entry(module: &mut WatModule, key: i32, namespace: Option<usize>, reader: &str, settled: bool) -> String {
+fn constant_entry(module: &mut WatModule, key: i32, namespace: Option<usize>, kind: Kept) -> String {
     let name = format!("{CONSTANT_PREFIX}{}{key}", prefix(namespace));
     if module.get_function(&name[1..]).is_some() {
         return name;
     }
     let global = format!("{name}_value");
     let use_sentinel = namespace.is_some();
+    let (reader, settled) = match kind {
+        Kept::Local => (if use_sentinel { LOCAL_READ } else { "$fs_module_read_at" }, false),
+        Kept::Settled => (if use_sentinel { LOCAL_READ } else { "$fs_module_read_at" }, true),
+        Kept::Import => ("$fs_module_read_at", false),
+        Kept::ImportSettled => ("$fs_module_read_at", true),
+    };
     let init = if use_sentinel {
         vec![W::i32_const(UNINIT_SENTINEL), W::RefI31]
     } else {
@@ -265,7 +297,7 @@ fn constant_entry(module: &mut WatModule, key: i32, namespace: Option<usize>, re
     function.add_param("$cell", &T::I32);
     function.add_result(T::Anyref);
     function.add_local_exact("$value", T::Anyref);
-    let keep = if !use_sentinel && reader == "$fs_module_read_at" {
+    let keep = if !use_sentinel && matches!(kind, Kept::Import | Kept::ImportSettled) {
         // Only the exporting record can vouch for an import. The cell's
         // high bit carries that proof, except -1 (global lookup).
         format!("local.set $value local.get $cell i32.load i32.const -1 i32.lt_s
@@ -390,16 +422,12 @@ pub(crate) fn place_names(module: &mut WatModule, functions: &[String], start: u
         rewrite(&mut cursor, &mut next, relocatable, &mut used, sites, &mut read, compound)?;
     }
     drop(cursor);
-    used[0] |= read.values().any(|&kind| kind == Kept::Local || kind == Kept::Settled);
+    if sites.namespace.is_some() {
+        used[0] |= read.values().any(|&kind| kind == Kept::Local || kind == Kept::Settled);
+    }
     local_entries(module, used);
     for (key, kind) in read {
-        let (reader, settled) = match kind {
-            Kept::Local => (LOCAL_READ, false),
-            Kept::Settled => (LOCAL_READ, true),
-            Kept::Import => ("$fs_module_read_at", false),
-            Kept::ImportSettled => ("$fs_module_read_at", true),
-        };
-        constant_entry(module, key, sites.namespace, reader, settled);
+        constant_entry(module, key, sites.namespace, kind);
     }
     if relocatable {
         for address in (start..next).step_by(CELL_BYTES) {

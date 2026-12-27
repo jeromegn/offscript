@@ -382,10 +382,19 @@ fn finish(mut saved: Vec<W>, body: Vec<W>) -> Vec<W> {
 }
 
 /// The original read of `source`, its value in `VALUE`.
+/// Route unit-local read/method helpers straight to the runtime entry on miss:
+/// the inline check just failed their fast path, and calling the imported
+/// runtime entry prevents Cranelift from inlining 300-400 B of redundant
+/// fast-path checks into the cold miss block.
 fn fallback(body: &mut Vec<W>, list: &[W], site: &Site) {
     let [name, cell, call] = &list[site.end - 3..site.end] else { unreachable!() };
+    let miss_call = match call {
+        W::Call(callee) if callee == super::LOCAL_READ => W::call("$fs_read_named_property_at"),
+        W::Call(callee) if callee == super::LOCAL_METHOD => W::call("$fs_read_method_at"),
+        other => other.clone(),
+    };
     if guard_stats::enabled() { body.extend(guard_stats::count("read_miss")); }
-    body.extend([W::local_get(&site.source), name.clone(), cell.clone(), call.clone(), W::local_set(VALUE)]);
+    body.extend([W::local_get(&site.source), name.clone(), cell.clone(), miss_call, W::local_set(VALUE)]);
 }
 
 /// A read with nothing to share: the receiver tests branch to the miss
