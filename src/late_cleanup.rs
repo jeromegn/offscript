@@ -1422,7 +1422,7 @@ fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<S
 
 pub(crate) fn flat_tobool_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_FLAT_TOBOOL").is_some_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_FLAT_TOBOOL").is_none_or(|v| v != "0"))
 }
 
 const MAX_MODULE_LOOP_GUARDS: usize = 320;

@@ -6350,7 +6350,7 @@ pub(crate) fn optimization_tag() -> &'static str {
         if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }
         if !crate::symbol_flags::enabled() { tag.push_str("-nsf"); }
         if crate::lookups::compact_ic::enabled() { tag.push_str("-cic"); }
-        if crate::late_cleanup::flat_tobool_enabled() { tag.push_str("-ftb"); }
+        if !crate::late_cleanup::flat_tobool_enabled() { tag.push_str("-nftb"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
         tag
     })
