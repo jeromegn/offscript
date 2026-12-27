@@ -1248,6 +1248,33 @@ mod tests {
         assert!(stored_index(record).is_none());
     }
 
+    /// A listener flushes after startup. Bodies first called later, async ones
+    /// included, must extend the record rather than replace it.
+    #[test]
+    fn module_record_reopens_after_a_flush_and_keeps_earlier_bodies() {
+        let Some(files) = crate::runtime_cache::FileStore::open() else { return };
+        let nonce = format!("{}_{}", std::process::id(), std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let filename = format!("unit-test-{nonce}.tier0-bodies");
+        let open = || ModuleRecord::new(filename.clone(), None);
+        let emit = |record: &mut ModuleRecord, source: &str| {
+            cached_module(source, LazyKind::Declaration, false, Some(record)).unwrap();
+        };
+        let mut record = open();
+        emit(&mut record, &format!("function startup_{nonce}(a) {{ return a + 1; }}"));
+        assert!(record.fresh_bytes != 0);
+        record.flush();
+        assert!(record.record.is_none() && record.fresh_bytes == 0, "no staging while serving");
+        // The next worker finds the body before the first one stops.
+        assert_eq!(open().record().index.len(), 1);
+
+        emit(&mut record, &format!("async function serving_{nonce}(a) {{ return await a; }}"));
+        drop(record);
+        let stored = open().record().index.len();
+        files.remove(&filename);
+        assert_eq!(stored, 2);
+    }
+
     #[test]
     fn stored_bodies_round_trip_and_bind_their_text() {
         let key = |source: &str| -> [u8; 32] {

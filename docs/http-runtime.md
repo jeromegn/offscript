@@ -141,6 +141,16 @@ can delay every connection on that worker.
 See [worker settings](https://offscript.run/docs/workers/) and
 [server metrics](https://offscript.run/docs/metrics/).
 
+### Node worker memory
+
+During startup, workers can reuse compiled modules while each worker runs
+its own initialization. For multiple workers the process can keep up to
+1,024 modules instead of 256 under the same 64 MiB budget for module data,
+Wasm and deferred bodies. The startup references are released when startup
+finishes, including on error. Compiled machine code, live instances and
+worker heaps use additional memory. Without a usable disk cache, a worker
+restarted after a timeout may need to recompile its modules.
+
 ### CPU placement
 
 On Linux, `OFFSCRIPT_HTTP_AFFINITY=1` pins each worker to one CPU. It can help

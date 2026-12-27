@@ -195,6 +195,10 @@ pub(super) async fn run(
                     between_turn_target,
                 )
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                // Publish the bodies first called during startup and drop the
+                // staging. The next worker then reads them instead of emitting
+                // them again; a later first call reopens its module's record.
+                crate::dynamic::flush_module_bodies(&mut store);
                 let linear = runtime.get_memory(&mut store, "memory");
                 Ok((store, client, driver, linear))
             })
@@ -233,7 +237,10 @@ pub(super) async fn run(
         // callback. Retire the entire Store. Never replay interrupted requests
         // or retry a failed initializer. Other workers keep their state.
         eprintln!("offscript: restarting Node HTTP worker {index} after a synchronous timeout");
-        state = init()?;
+        let restarted = init();
+        // Also when it fails: nothing else releases them once the server stops.
+        crate::units::module_cache::release(program.engine());
+        state = restarted?;
     }
 }
 

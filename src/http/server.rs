@@ -2072,6 +2072,13 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
         || config.memory_details
         || config.count_allocations;
     let mut threads = Vec::new();
+    // Workers start one at a time and link the same modules. Share their
+    // decoded units until the last one is ready, or until startup fails.
+    #[cfg(not(offscript_compact))]
+    let startup_reuse = match &startup {
+        Startup::Node(program) => Some(crate::units::module_cache::StartupReuse::new(program.engine(), config.workers)),
+        Startup::Fetch(_) => None,
+    };
     #[cfg(not(offscript_compact))]
     let (exit_tx, node_exit) = is_node.then(|| mpsc::channel(1)).unzip();
     for (index, receiver) in receivers.into_iter().enumerate() {
@@ -2206,6 +2213,8 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
             return Err(error);
         }
     }
+    #[cfg(not(offscript_compact))]
+    drop(startup_reuse);
     let timer_workers = if is_node { 0 } else { config.workers };
     let mut timer_tasks: Vec<_> = (0..timer_workers)
         .map(|worker| tokio::spawn(run_timers(hub.clone(), worker)))

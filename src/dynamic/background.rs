@@ -1394,7 +1394,14 @@ fn take_requests<T: crate::embedding::Host>(
             let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
             let snapshot = (names, state.names_generation);
             let queue = state.background.as_mut().unwrap();
-            if queue.node_demand { queue.stable_names = Some(snapshot.clone()); }
+            if queue.node_demand {
+                // Move the compiler view into the stable snapshot. Leaving
+                // a second handle in the linker would copy every name when
+                // it next appends to the guest table. A dynamic compilation
+                // can still materialize its own, current view on demand.
+                queue.stable_names = Some(snapshot.clone());
+                state.names = None;
+            }
             // link_names just read the current table in full.
             (snapshot.0, snapshot.1, (0, 0))
         }
@@ -1908,7 +1915,9 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         let names = link_names(&mut store, runtime, memory)?;
         let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
         let generation = state.names_generation;
-        state.background.as_mut().unwrap().stable_names = Some((names, generation));
+        let queue = state.background.as_mut().unwrap();
+        queue.stable_names = Some((names, generation));
+        if queue.node_demand { state.names = None; }
     }
     let stats = tier_stats().then(thread_cpu_ms);
     let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
@@ -3223,6 +3232,61 @@ mod tests {
         }
         assert_ne!(addresses[0], addresses[1], "the fixture must move the captured name");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// The first dispatch keeps one host name list. A module linked later adds
+    /// only to the guest table. `new Function` then reads that table in full,
+    /// and later tier-ups still compile against the first list.
+    #[cfg(feature = "http")]
+    #[test]
+    fn node_name_snapshot_is_the_only_list_until_dynamic_code_needs_one() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        if !crate::dynamic::tiered_modules() { return; }
+        const SOURCES: &[(&str, &str)] = &[("early.mjs", "globalThis.seed = function (n) { return n + 1; };")];
+        let mut store = super::http::tests::modules(64, SOURCES, false);
+        crate::dynamic::configure_node_tiering(&mut store);
+        store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap().http_promotions = None;
+        let install = |store: &mut wasmtime::Store<crate::host::Host>, requests: Vec<TierUpRequest>| {
+            for request in requests {
+                let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+                assert!(install_tier_up(store, compiled).unwrap());
+            }
+        };
+
+        turn(&mut store, "seed(1); seed(2);");
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert!(!requests.is_empty());
+        let (first, key) = (requests[0].request.names.clone(), requests[0].request.names_key);
+        let state = store.data().offscript().dynamic.as_ref().unwrap();
+        assert!(state.names.is_none(), "the snapshot must be the only holder");
+        assert!(Arc::ptr_eq(&first, &state.background.as_ref().unwrap().stable_names.as_ref().unwrap().0));
+        install(&mut store, requests);
+        let state = store.data().offscript().dynamic.as_ref().unwrap();
+        assert!(state.names.is_none(), "linking must not copy the names again");
+
+        // No `turn` before `new Function`: compiling a script reads the names.
+        store.data_mut().module_loader = Some(Box::new(|_, _, key, _| ModuleAnswer::Ready {
+            key: key.into(), url: key.into(), source: "
+                let laterBinding = 0;
+                globalThis.laterOnlyProperty = 5;
+                globalThis.late = function (n) { laterBinding += n; return laterBinding; };
+                globalThis.made = new Function('n', 'return laterOnlyProperty + n;');
+            ".into(),
+        }));
+        let runtime = store.data().embedded.dynamic.as_ref().unwrap().runtime();
+        assert_eq!(embedding::import_module(&mut store, runtime, "late.mjs").unwrap(), ModuleEntry::Evaluated);
+        let state = store.data().offscript().dynamic.as_ref().unwrap();
+        let current = &state.names.as_ref().unwrap().2;
+        assert!(current.len() > first.len() && current[..first.len()] == first[..]);
+        assert_eq!((state.id, state.names_generation), (key.0, key.1 + 1), "a fresh list needs its own compiler layer");
+
+        turn(&mut store, "late(1); late(2);");
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert!(!requests.is_empty());
+        assert!(requests.iter().all(|r| Arc::ptr_eq(&r.request.names, &first) && r.request.names_key == key));
+        install(&mut store, requests);
+        turn(&mut store, "print(late(4)); print(made(4)); print(new Function('return laterOnlyProperty * 2;')());");
+        assert_eq!(store.data().stdout, b"7\n9\n10\n");
     }
 
     /// `Program::digest_against_names` leaves the address of a later name out

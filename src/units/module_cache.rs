@@ -107,8 +107,8 @@ pub(crate) fn specialized_digest(base: [u8; 32], calls: &crate::call_feedback::s
 }
 
 /// Units this process compiled or loaded, for other records and stores:
-/// at most `REUSE_ENTRIES` units and `REUSE_BYTES` of their data and Wasm,
-/// the oldest dropped first.
+/// evict the oldest first at the entry limit or `REUSE_BYTES` of data,
+/// Wasm and deferred bodies. Multiworker startup can raise the entry limit.
 const REUSE_ENTRIES: usize = 256;
 const REUSE_BYTES: usize = 64 << 20;
 pub(crate) enum Unit {
@@ -129,36 +129,120 @@ impl Unit {
     }
 }
 type Shared = std::sync::Arc<(Unit, wasmtime::Module)>;
-static REUSE: std::sync::Mutex<Vec<([u8; 32], Shared, usize)>> = std::sync::Mutex::new(Vec::new());
+// A large graph loaded in the same order by each worker can evict every
+// entry just before its next use. While workers are starting, permit more
+// small units under the same byte limit. Store-owned state is never shared.
+const STARTUP_ENTRIES: usize = 1024;
+
+type Entry = ([u8; 32], Shared, usize);
+struct Reuse {
+    entries: std::collections::VecDeque<Entry>,
+    bytes: usize,
+    starting: Vec<wasmtime::Engine>,
+}
+
+static REUSE: std::sync::Mutex<Reuse> = std::sync::Mutex::new(Reuse {
+    entries: std::collections::VecDeque::new(),
+    bytes: 0,
+    starting: Vec::new(),
+});
+
+impl Reuse {
+    fn remove(&mut self, digest: &[u8; 32]) -> Option<Entry> {
+        let at = self.entries.iter().position(|(key, _, _)| key == digest)?;
+        let entry = self.entries.remove(at)?;
+        self.bytes -= entry.2;
+        Some(entry)
+    }
+
+    /// Returns what it displaced, to be destroyed outside the lock.
+    fn insert(&mut self, digest: [u8; 32], unit: Shared, bytes: usize) -> Vec<Entry> {
+        let mut removed: Vec<Entry> = self.remove(&digest).into_iter().collect();
+        let starting = self.starting.iter().any(|e| wasmtime::Engine::same(e, unit.1.engine()));
+        let entries = if starting { STARTUP_ENTRIES } else { REUSE_ENTRIES };
+        self.entries.push_back((digest, unit, bytes));
+        self.bytes += bytes;
+        while self.entries.len() > entries || self.bytes > REUSE_BYTES {
+            let entry = self.entries.pop_front().unwrap();
+            self.bytes -= entry.2;
+            removed.push(entry);
+        }
+        removed
+    }
+
+    fn release(&mut self, engine: &wasmtime::Engine) -> Vec<Entry> {
+        let mut released = Vec::new();
+        for _ in 0..self.entries.len() {
+            let entry = self.entries.pop_front().unwrap();
+            if wasmtime::Engine::same(entry.1.1.engine(), engine) {
+                self.bytes -= entry.2;
+                released.push(entry);
+            } else {
+                self.entries.push_back(entry);
+            }
+        }
+        released
+    }
+}
+
+/// Held until the last worker is ready, including on early startup failure.
+#[cfg(any(test, all(feature = "http", not(offscript_compact))))]
+pub(crate) struct StartupReuse(wasmtime::Engine);
+
+#[cfg(any(test, all(feature = "http", not(offscript_compact))))]
+impl StartupReuse {
+    pub(crate) fn new(engine: &wasmtime::Engine, workers: usize) -> Self {
+        if workers > 1 {
+            REUSE.lock().unwrap_or_else(|e| e.into_inner()).starting.push(engine.clone());
+        }
+        Self(engine.clone())
+    }
+}
+
+#[cfg(any(test, all(feature = "http", not(offscript_compact))))]
+impl Drop for StartupReuse {
+    fn drop(&mut self) {
+        let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = reuse.starting.iter().position(|e| wasmtime::Engine::same(e, &self.0)) {
+            reuse.starting.swap_remove(at);
+        }
+        let released = reuse.release(&self.0);
+        drop(reuse);
+        drop(released);
+    }
+}
+
+/// Drop an individual worker's startup references after a timeout restart.
+#[cfg(all(feature = "http", not(offscript_compact)))]
+pub(crate) fn release(engine: &wasmtime::Engine) {
+    let released = REUSE.lock().unwrap_or_else(|e| e.into_inner()).release(engine);
+    drop(released);
+}
 
 /// A unit this process holds for `digest`, compiled for `engine` (a module
 /// belongs to its engine; another engine with the same configuration has
 /// the same digest).
 pub(crate) fn reused(engine: &wasmtime::Engine, digest: &[u8; 32]) -> Option<Shared> {
-    REUSE.lock().unwrap_or_else(|e| e.into_inner()).iter()
+    REUSE.lock().unwrap_or_else(|e| e.into_inner()).entries.iter()
         .find(|(key, unit, _)| key == digest && wasmtime::Engine::same(unit.1.engine(), engine)).map(|(_, unit, _)| unit.clone())
 }
 
 pub(crate) fn keep(digest: [u8; 32], unit: Shared) {
-    let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
     let bytes = unit.0.bytes();
-    if let Some(at) = reuse.iter().position(|(key, _, _)| *key == digest) { reuse.remove(at); }
-    reuse.push((digest, unit, bytes));
-    while reuse.len() > REUSE_ENTRIES || reuse.iter().map(|(_, _, bytes)| bytes).sum::<usize>() > REUSE_BYTES {
-        reuse.remove(0);
-    }
+    if bytes > REUSE_BYTES { return; }
+    let removed = REUSE.lock().unwrap_or_else(|e| e.into_inner()).insert(digest, unit, bytes);
+    // Dropping a module may unmap its executable code.
+    drop(removed);
 }
 
 /// Evict this Engine's reuse references. Store-owned instances/modules stay alive.
 pub(crate) fn trim(engine: &wasmtime::Engine) -> usize {
     let Ok(mut reuse) = REUSE.try_lock() else { return 0 };
-    let mut bytes = 0;
-    reuse.retain(|(_, unit, size)| {
-        if wasmtime::Engine::same(unit.1.engine(), engine) {
-            bytes += size;
-            false
-        } else { true }
-    });
+    let before = reuse.bytes;
+    let released = reuse.release(engine);
+    let bytes = before - reuse.bytes;
+    drop(reuse);
+    drop(released);
     bytes
 }
 
@@ -298,7 +382,7 @@ pub(crate) fn retire_if_eager(eager: &[u8; 32], lazy: &[u8; 32]) {
 fn evict_reuse(digest: &[u8; 32]) {
     let removed = {
         let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
-        reuse.iter().position(|(key, _, _)| key == digest).map(|at| reuse.remove(at))
+        reuse.remove(digest)
     };
     drop(removed);
 }
@@ -335,6 +419,82 @@ fn decode(bytes: &[u8]) -> Option<([u8; 32], &[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn empty_unit(engine: &wasmtime::Engine) -> Shared {
+        let wasm = b"\0asm\x01\0\0\0".to_vec();
+        let module = wasmtime::Module::new(engine, &wasm).unwrap();
+        std::sync::Arc::new((Unit::Eager(crate::dynamic::ScriptUnit {
+            cache_ownership: None, position_independent: true, wasm, data: Vec::new(), names: Vec::new(),
+            data_start: 0, table_length: 0, names_digest: [0; 32], dependencies: Vec::new(),
+        }), module))
+    }
+
+    /// A private list: other tests use the process one at the same time.
+    #[test]
+    fn startup_reuse_holds_a_large_graph_and_accounts_for_every_removal() {
+        let (starting, other) = (wasmtime::Engine::default(), wasmtime::Engine::default());
+        let (unit, foreign) = (empty_unit(&starting), empty_unit(&other));
+        let key = |n: usize| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            key
+        };
+        let mut reuse = Reuse {
+            entries: Default::default(), bytes: 0, starting: vec![starting.clone()],
+        };
+        let graph = REUSE_ENTRIES + 44;
+        // The second worker asks in the same order and finds everything.
+        for worker in 0..2 {
+            for n in 0..graph {
+                assert_eq!(reuse.remove(&key(n)).is_some(), worker == 1);
+                assert!(reuse.insert(key(n), unit.clone(), 10).is_empty());
+            }
+        }
+        assert_eq!((reuse.entries.len(), reuse.bytes), (graph, graph * 10));
+
+        // Replacing a unit counts its bytes once.
+        assert_eq!(reuse.insert(key(0), unit.clone(), 25).len(), 1);
+        assert_eq!((reuse.entries.len(), reuse.bytes), (graph, graph * 10 + 15));
+
+        // The byte limit applies during startup too.
+        assert_eq!(reuse.insert(key(graph), unit.clone(), REUSE_BYTES).len(), graph);
+        assert_eq!((reuse.entries.len(), reuse.bytes), (1, REUSE_BYTES));
+        assert_eq!(reuse.insert(key(0), foreign.clone(), 7).len(), 1);
+        for n in 1..4 { assert!(reuse.insert(key(n), unit.clone(), 10).is_empty()); }
+
+        // Another Engine keeps its units.
+        assert_eq!(reuse.release(&starting).len(), 3);
+        assert_eq!((reuse.entries.len(), reuse.bytes), (1, 7));
+        assert!(wasmtime::Engine::same(reuse.entries[0].1.1.engine(), &other));
+
+        // Without a guard, the ordinary limit applies again.
+        reuse.starting.clear();
+        for n in 1..=graph { reuse.insert(key(n), unit.clone(), 10); }
+        assert_eq!((reuse.entries.len(), reuse.bytes), (REUSE_ENTRIES, REUSE_ENTRIES * 10));
+    }
+
+    #[test]
+    fn startup_guard_releases_only_its_engine_after_success_or_failure() {
+        let (engine, other) = (wasmtime::Engine::default(), wasmtime::Engine::default());
+        let registered = |engine: &wasmtime::Engine| REUSE.lock().unwrap_or_else(|e| e.into_inner())
+            .starting.iter().filter(|e| wasmtime::Engine::same(e, engine)).count();
+        let _other = StartupReuse::new(&other, 2);
+        let start = |workers: usize, fail: bool| -> Result<()> {
+            let _guard = StartupReuse::new(&engine, workers);
+            assert_eq!(registered(&engine), usize::from(workers > 1));
+            keep([0xa7; 32], empty_unit(&engine));
+            ensure!(!fail, "worker startup");
+            Ok(())
+        };
+        for workers in [1, 4] {
+            for fail in [false, true] {
+                assert_eq!(start(workers, fail).is_err(), fail);
+                assert_eq!(registered(&engine), 0);
+                assert!(reused(&engine, &[0xa7; 32]).is_none());
+                assert_eq!(registered(&other), 1);
+            }
+        }
+    }
 
     #[test]
     fn large_module_with_sparse_feedback_keeps_its_warm_unit() {
