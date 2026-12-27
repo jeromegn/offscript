@@ -55,7 +55,7 @@ const UNIT_METHOD_LARGE: &str = "$fs_unit_method_large";
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_COMPACT_IC").is_none_or(|v| v != "0"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_COMPACT_IC").is_some_and(|v| v == "1"))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
