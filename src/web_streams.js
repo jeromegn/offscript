@@ -10,10 +10,12 @@
     function bind(value, s) { return stateOp(value, s); }
     function rejected(reason) { const p = newPromise(); rejectPromise(p, reason); return p; }
     function resolved(value) { const p = newPromise(); fulfill(p, value); return p; }
+    const RESOLVED_UNDEFINED = resolved(undefined);
+    const noop = function () {};
     // PerformPromiseThen never consults mutable Promise.prototype or @@species.
     function react(p, ok, bad) { performThen(p, ok, bad, undefined, undefined, undefined); }
     function chain(p, ok, bad) { const result = newPromise(); performThen(p, ok, bad, result, undefined, undefined); return result; }
-    function handled(p) { react(p, undefined, function () {}); return p; }
+    function handled(p) { react(p, undefined, noop); return p; }
     function dictionary(x) {
       if (x === undefined || x === null) return undefined;
       if (!object(x)) throw new TypeErrorCtor('Expected a dictionary');
@@ -26,9 +28,9 @@
       return f;
     }
     function invoke(f, self, a, b, n, internal = false) {
-      if (f === undefined) return resolved(undefined);
+      if (f === undefined) return RESOLVED_UNDEFINED;
       try { const value = n === 0 ? call0(f, self) : n === 1 ? call1(f, self, a) : call2(f, self, a, b);
-        return internal && isPromise(value) ? value : promiseResolve(value); }
+        return value === undefined ? RESOLVED_UNDEFINED : internal && isPromise(value) ? value : promiseResolve(value); }
       catch (e) { return rejected(e); }
     }
     function hwm(value, fallback) {
@@ -591,13 +593,18 @@
     }
     // WritableStream and its writer/controller. Erroring is a separate state:
     // outstanding sink work finishes before queued requests are rejected.
-    function clearWritableAlgorithms(c) { c.write = undefined; c.close = undefined; c.abort = undefined; c.size = undefined; c.sink = undefined; }
+    function clearWritableAlgorithms(c) { c.write = undefined; c.close = undefined; c.abort = undefined; c.size = undefined; c.sink = undefined; c.onWriteOk = undefined; c.onWriteErr = undefined; }
     function updateBackpressure(s, backpressure) {
-      if (s.backpressure === backpressure) return;
+      if (s.backpressure === backpressure) return undefined;
       s.backpressure = backpressure;
-      if (s.writer === undefined) return;
+      if (s.writer === undefined) return undefined;
       const w = state(s.writer);
+      if (w.pipe) {
+        if (!backpressure) { const wake = w.pipeWake; w.pipeWake = undefined; return wake; }
+        return undefined;
+      }
       if (backpressure) w.ready = newPromise(); else fulfill(w.ready, undefined);
+      return undefined;
     }
     function rejectCloseAndClosed(s) {
       if (s.closeRequest !== undefined) { rejectPromise(s.closeRequest, s.error); s.closeRequest = undefined; }
@@ -646,6 +653,27 @@
       if (s.writer !== undefined && s.backpressure && s.status === 'writable') fulfill(state(s.writer).ready, undefined);
       push(s.c.queue, INTERNAL, 0); advanceWritable(s.c); return p;
     }
+    function ensureWriteHandlers(c) {
+      if (c.onWriteOk !== undefined) return;
+      const s = c.stream;
+      c.onWriteOk = function () {
+        if (s.inFlightWrite !== INTERNAL) fulfill(s.inFlightWrite, undefined);
+        s.inFlightWrite = undefined;
+        shift(c.queue);
+        let wake;
+        if (s.status === 'writable' && s.closeRequest === undefined && s.inFlightClose === undefined) {
+          wake = updateBackpressure(s, c.hwm - c.queue.total <= 0);
+        }
+        advanceWritable(c);
+        if (wake !== undefined) wake();
+      };
+      c.onWriteErr = function (e) {
+        if (s.inFlightWrite !== INTERNAL) rejectPromise(s.inFlightWrite, e);
+        s.inFlightWrite = undefined;
+        if (s.status === 'writable') clearWritableAlgorithms(c);
+        dealRejection(s, e);
+      };
+    }
     function advanceWritable(c) {
       const s = c.stream;
       if (!c.started || s.inFlightWrite !== undefined || s.inFlightClose !== undefined) return;
@@ -671,21 +699,13 @@
         return;
       }
       s.inFlightWrite = shift(s.writeRequests);
-      react(invoke(c.write, c.sink, value, c.object, 2, c.internal), function () {
-        fulfill(s.inFlightWrite, undefined); s.inFlightWrite = undefined;
-        shift(c.queue);
-        if (s.status === 'writable' && s.closeRequest === undefined && s.inFlightClose === undefined) updateBackpressure(s, c.hwm - c.queue.total <= 0);
-        advanceWritable(c);
-      }, function (e) {
-        rejectPromise(s.inFlightWrite, e); s.inFlightWrite = undefined;
-        if (s.status === 'writable') clearWritableAlgorithms(c);
-        dealRejection(s, e);
-      });
+      ensureWriteHandlers(c);
+      react(invoke(c.write, c.sink, value, c.object, 2, c.internal), c.onWriteOk, c.onWriteErr);
     }
     function setupWriter(writer, stream) {
       const s = state(stream, 'writable');
       if (s.writer !== undefined) throw new TypeErrorCtor('Stream is locked');
-      const w = bind(writer, {kind: 'writer', stream: s, ready: newPromise(), closed: newPromise()});
+      const w = bind(writer, {kind: 'writer', stream: s, ready: newPromise(), closed: newPromise(), pipe: false, pipeWake: undefined});
       s.writer = writer;
       if (s.status === 'writable') {
         if (!s.backpressure || s.closeRequest !== undefined || s.inFlightClose !== undefined) fulfill(w.ready, undefined);
@@ -696,11 +716,48 @@
     }
     function releaseWriter(w) {
       if (w.stream === undefined) return;
+      w.pipe = false; w.pipeWake = undefined;
       const e = new TypeErrorCtor('Writer lock released');
       if (promiseState(w.ready) === 0) rejectPromise(w.ready, e); else w.ready = rejected(e);
       if (promiseState(w.closed) === 0) rejectPromise(w.closed, e); else w.closed = rejected(e);
       handled(w.ready); handled(w.closed);
       w.stream.writer = undefined; w.stream = undefined;
+    }
+    function pipeWriteChunk(w, chunk) {
+      const s = w.stream;
+      if (s === undefined) return rejected(new TypeErrorCtor('Writer released'));
+      const c = s.c;
+      if (!c.started || s.inFlightWrite !== undefined || s.inFlightClose !== undefined ||
+          s.status !== 'writable' || s.closeRequest !== undefined || s.writeRequests.count !== 0) {
+        return writeChunk(w, chunk);
+      }
+      let size;
+      try { size = c.size === undefined ? 1 : call1(c.size, undefined, chunk); }
+      catch (e) { if (s.status === 'writable') { clearWritableAlgorithms(c); startErroring(s, e); } size = 1; }
+      if (w.stream !== s) return rejected(new TypeErrorCtor('Writer released during size'));
+      if (s.status === 'errored' || s.status === 'erroring') return rejected(s.error);
+      if (s.closeRequest !== undefined || s.inFlightClose !== undefined || s.status === 'closed') return rejected(new TypeErrorCtor('Stream cannot write'));
+      try {
+        size = +size;
+        if (size !== size || size < 0 || size === Infinity) throw new RangeErrorCtor('Invalid chunk size');
+        push(c.queue, chunk, size);
+      } catch (e) { clearWritableAlgorithms(c); startErroring(s, e); return rejected(e); }
+      if (s.status === 'writable' && s.closeRequest === undefined && s.inFlightClose === undefined) updateBackpressure(s, c.hwm - c.queue.total <= 0);
+      if (s.status === 'erroring') { finishErroring(s); return rejected(s.error); }
+      if (s.status !== 'writable') return RESOLVED_UNDEFINED;
+      s.inFlightWrite = INTERNAL;
+      ensureWriteHandlers(c);
+      let wp;
+      if (c.write === undefined) {
+        wp = RESOLVED_UNDEFINED;
+      } else {
+        try {
+          const val = call2(c.write, c.sink, chunk, c.object);
+          wp = val === undefined ? RESOLVED_UNDEFINED : (c.internal && isPromise(val) ? val : promiseResolve(val));
+        } catch (e) { wp = rejected(e); }
+      }
+      react(wp, c.onWriteOk, c.onWriteErr);
+      return wp;
     }
     function writeChunk(w, chunk) {
       const s = w.stream;
@@ -735,7 +792,8 @@
           backpressure: highWaterMark <= 0, c: undefined});
         const controller = create(WritableStreamDefaultController.prototype);
         const c = bind(controller, {kind: 'writableController', object: controller, stream: s, queue: queue(), hwm: highWaterMark,
-          size: sizeFn, internal: false, sink: underlyingSink, write: write, close: close, abort: abort, started: false, signal: abortOp(0, undefined, undefined)});
+          size: sizeFn, internal: false, sink: underlyingSink, write: write, close: close, abort: abort, started: false,
+          signal: abortOp(0, undefined, undefined), onWriteOk: undefined, onWriteErr: undefined});
         s.c = c;
         const result = start === undefined ? undefined : call1(start, underlyingSink, controller);
         react(promiseResolve(result), function () { c.started = true; advanceWritable(c); }, function (e) { c.started = true; dealRejection(s, e); });
@@ -792,9 +850,11 @@
       const reader = new ReadableStreamDefaultReader(source), writer = new WritableStreamDefaultWriter(destination);
       const r = state(reader), w = state(writer), result = newPromise();
       s.disturbed = true;
-      let shuttingDown = false, finalized = false, lastWrite = resolved(undefined), abortToken;
+      w.pipe = d.c.hwm > 0;
+      let shuttingDown = false, finalized = false, lastWrite = RESOLVED_UNDEFINED, abortToken;
       function finalize(error, failed) {
         if (finalized) return; finalized = true;
+        w.pipeWake = undefined; w.pipe = false;
         if (abortToken !== undefined) { abortOp(5, abortToken, undefined); abortToken = undefined; }
         releaseWriter(w); releaseReader(r);
         if (failed) rejectPromise(result, error); else fulfill(result, undefined);
@@ -806,6 +866,7 @@
       }
       function shutdown(action, error, failed) {
         if (shuttingDown) return; shuttingDown = true;
+        w.pipeWake = undefined;
         function complete() {
           if (action === undefined) { finalize(error, failed); return; }
           let p;
@@ -819,7 +880,7 @@
       function destError(e) { shutdown(options.preventCancel ? undefined : function () { return readableCancel(s, e); }, e, true); }
       function sourceClose() {
         shutdown(options.preventClose ? undefined : function () {
-          if (d.closeRequest !== undefined || d.inFlightClose !== undefined || d.status === 'closed') return resolved(undefined);
+          if (d.closeRequest !== undefined || d.inFlightClose !== undefined || d.status === 'closed') return RESOLVED_UNDEFINED;
           if (d.status === 'errored') return rejected(d.error);
           return writableClose(d);
         }, undefined, false);
@@ -830,8 +891,8 @@
         shutdown(function () {
           // Both actions start synchronously; rejection is Promise.all's first
           // rejecting reaction, without accessing a mutable Promise.all.
-          const a = !options.preventAbort && d.status === 'writable' ? writableAbort(d, reason) : resolved(undefined);
-          const b = !options.preventCancel && s.status === 'readable' ? readableCancel(s, reason) : resolved(undefined);
+          const a = !options.preventAbort && d.status === 'writable' ? writableAbort(d, reason) : RESOLVED_UNDEFINED;
+          const b = !options.preventCancel && s.status === 'readable' ? readableCancel(s, reason) : RESOLVED_UNDEFINED;
           const p = newPromise(); let left = 2;
           function success() { if (--left === 0) fulfill(p, undefined); }
           function failure(e) { rejectPromise(p, e); }
@@ -853,19 +914,101 @@
       react(r.closed, function () {
         // A last queued chunk closes the source before its read result is
         // delivered. Permit that already-read chunk to reach the writer.
-        react(resolved(undefined), function () { if (!shuttingDown) sourceClose(); });
+        react(RESOLVED_UNDEFINED, function () { if (!shuttingDown) sourceClose(); });
       }, sourceError);
       react(w.closed, function () { if (!shuttingDown) destClose(); }, destError);
+      function deliverChunk(value) {
+        if (shuttingDown) return;
+        lastWrite = pipeWriteChunk(w, value);
+        if (promiseState(lastWrite) !== 1) handled(lastWrite);
+        if (!shuttingDown) loop();
+      }
+      const readSteps = {
+        chunk: deliverChunk,
+        close() { if (!shuttingDown) sourceClose(); },
+        error: sourceError,
+      };
+      function onReady() {
+        if (checkStates()) return;
+        const sc = s.c;
+        if (!sc.bytes && sc.queue.count > 0 && s.status === 'readable') {
+          const dc = d.c;
+          // Fast batch drain for queued default-readable chunks into a ready
+          // writable sink when writes complete synchronously (returning
+          // undefined or an already-fulfilled Promise). Bounded to 64 chunks
+          // per microtask turn so AbortSignal and sibling tasks stay responsive.
+          if (dc.started && d.inFlightWrite === undefined && d.inFlightClose === undefined &&
+              d.status === 'writable' && d.closeRequest === undefined &&
+              d.writeRequests.count === 0 && dc.queue.count === 0 &&
+              dc.size === undefined && dc.hwm >= 1) {
+            const sig = options.signal;
+            const sq = sc.queue;
+            let budget = 64;
+            while (budget-- > 0 && sq.count > 0) {
+              const node = sq.head;
+              const chunk = node.value;
+              sq.head = node.next;
+              if (sq.head === null) sq.tail = null;
+              sq.count--;
+              sq.total -= node.size;
+              if (sq.total < 0) sq.total = 0;
+              const closing = sc.closeRequested && sq.count === 0;
+              if (closing) { clearReadableAlgorithms(sc); readableClose(s); }
+              else if (sq.count === 0) pullIfNeeded(sc);
+              if (shuttingDown) return;
+              const wf = dc.write;
+              if (wf === undefined) {
+                if (closing || s.status !== 'readable') break;
+                if (sig !== undefined && abortOp(2, sig, undefined)) { abortPipe(); return; }
+                continue;
+              }
+              d.inFlightWrite = INTERNAL;
+              let val, threw = false, err;
+              try { val = call2(wf, dc.sink, chunk, dc.object); }
+              catch (e) { threw = true; err = e; }
+              if (!threw && (val === undefined || (isPromise(val) && promiseState(val) === 1)) &&
+                  d.status === 'writable' && d.closeRequest === undefined &&
+                  d.inFlightClose === undefined && w.stream === d && !shuttingDown) {
+                d.inFlightWrite = undefined;
+                if (closing || s.status !== 'readable') break;
+                if (sig !== undefined && abortOp(2, sig, undefined)) { abortPipe(); return; }
+                continue;
+              }
+              // Slow fallback for pending Promise, thrown error, or sink-triggered erroring/close.
+              push(dc.queue, chunk, 1);
+              if (d.status === 'writable' && d.closeRequest === undefined && d.inFlightClose === undefined) {
+                updateBackpressure(d, dc.hwm - dc.queue.total <= 0);
+              }
+              ensureWriteHandlers(dc);
+              const wp = threw ? rejected(err) : (val === undefined ? RESOLVED_UNDEFINED : (dc.internal && isPromise(val) ? val : promiseResolve(val)));
+              react(wp, dc.onWriteOk, dc.onWriteErr);
+              lastWrite = wp;
+              if (promiseState(wp) !== 1) handled(wp);
+              if (!shuttingDown) loop();
+              return;
+            }
+            if (!shuttingDown) {
+              if (s.status === 'readable' && sc.queue.count > 0) pullIfNeeded(sc);
+              loop();
+            }
+            return;
+          }
+          const chunk = shift(sc.queue);
+          if (sc.closeRequested && !sc.queue.count) { clearReadableAlgorithms(sc); readableClose(s); }
+          else pullIfNeeded(sc);
+          deliverChunk(chunk);
+          return;
+        }
+        readDefault(r, true, readSteps);
+      }
       function loop() {
         if (checkStates()) return;
-        react(w.ready, function () {
-          if (checkStates()) return;
-          react(readDefault(r, true), function (record) {
-            if (record.done) { sourceClose(); return; }
-            lastWrite = writeChunk(w, record.value); handled(lastWrite);
-            if (!shuttingDown) loop();
-          }, sourceError);
-        }, destError);
+        if (w.pipe) {
+          if (d.backpressure) { w.pipeWake = onReady; return; }
+          react(RESOLVED_UNDEFINED, onReady, destError);
+          return;
+        }
+        react(w.ready, onReady, destError);
       }
       loop(); return result;
     }

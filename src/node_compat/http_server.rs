@@ -19,7 +19,7 @@ use std::{
     io,
     net::SocketAddr,
     pin::Pin,
-    sync::atomic::AtomicU8,
+    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize},
     task::{Context, Poll},
     time::Duration,
 };
@@ -126,15 +126,40 @@ impl Drop for LinkGuard {
     }
 }
 
-// Ordinary end(bytes) replies use Full without allocating a channel. A stream
-// has a single outstanding data frame and room for a terminal marker. Hyper
-// returns one credit when it takes the frame, so a slow peer stalls JS writes.
+// Bounded byte & frame window per active streaming response. Keeps slow
+// consumers bounded to <= 64 KiB in flight while allowing ordinary < 32 KiB
+// SSR responses and multi-chunk bursts to stream without cross-thread drain
+// wakeups. Channel capacity reserves +1 slot for terminal Eof/Final.
+const MAX_STREAM_WINDOW: usize = 64 * 1024;
+const STREAM_HIGH_WATER: usize = 32 * 1024;
+const STREAM_LOW_WATER: usize = 16 * 1024;
+const STREAM_MAX_FRAMES: usize = 16;
+
+pub(crate) enum StreamFrame {
+    Data(Bytes),
+    Final(Bytes),
+    Eof,
+}
+
+pub(crate) struct StreamWindow {
+    queued_bytes: AtomicUsize,
+    queued_frames: AtomicUsize,
+    waiting_drain: AtomicBool,
+}
+
+pub(crate) struct StreamBody {
+    frames: mpsc::Receiver<StreamFrame>,
+    ready: mpsc::Sender<()>,
+    window: Arc<StreamWindow>,
+    ended: bool,
+}
+
+// Ordinary end(bytes) replies use Full without allocating a channel. Box the
+// streaming variant so ReplyBody stays as compact as Full<Bytes> on single-shot
+// responses.
 pub(crate) enum ReplyBody {
     Full(Full<Bytes>),
-    Stream {
-        frames: mpsc::Receiver<Option<Bytes>>,
-        ready: mpsc::Sender<()>,
-    },
+    Stream(Box<StreamBody>),
 }
 impl ReplyBody {
     pub(crate) fn full(bytes: Bytes) -> Self {
@@ -155,23 +180,53 @@ impl Body for ReplyBody {
             Self::Full(full) => Pin::new(full)
                 .poll_frame(cx)
                 .map(|f| f.map(|r| r.map_err(|e| match e {}))),
-            Self::Stream { frames, ready } => match std::task::ready!(frames.poll_recv(cx)) {
-                Some(Some(bytes)) => {
-                    let _ = ready.try_send(());
-                    Poll::Ready(Some(Ok(Frame::data(bytes))))
+            Self::Stream(stream) => {
+                if stream.ended {
+                    return Poll::Ready(None);
                 }
-                Some(None) => Poll::Ready(None),
-                None => Poll::Ready(Some(Err(io::ErrorKind::ConnectionAborted.into()))),
-            },
+                match std::task::ready!(stream.frames.poll_recv(cx)) {
+                    Some(StreamFrame::Data(bytes)) => {
+                        let n = bytes.len();
+                        let prev_bytes = stream.window.queued_bytes.fetch_sub(n, Ordering::SeqCst);
+                        let prev_frames = stream.window.queued_frames.fetch_sub(1, Ordering::SeqCst);
+                        let cur_bytes = prev_bytes - n;
+                        let cur_frames = prev_frames - 1;
+                        if cur_bytes <= STREAM_LOW_WATER
+                            && cur_frames < STREAM_MAX_FRAMES
+                            && stream.window.waiting_drain.load(Ordering::SeqCst)
+                            && stream.window.waiting_drain.swap(false, Ordering::SeqCst)
+                        {
+                            let _ = stream.ready.try_send(());
+                        }
+                        Poll::Ready(Some(Ok(Frame::data(bytes))))
+                    }
+                    Some(StreamFrame::Final(bytes)) => {
+                        stream.ended = true;
+                        if bytes.is_empty() {
+                            Poll::Ready(None)
+                        } else {
+                            Poll::Ready(Some(Ok(Frame::data(bytes))))
+                        }
+                    }
+                    Some(StreamFrame::Eof) => {
+                        stream.ended = true;
+                        Poll::Ready(None)
+                    }
+                    None => Poll::Ready(Some(Err(io::ErrorKind::ConnectionAborted.into()))),
+                }
+            }
         }
     }
     fn is_end_stream(&self) -> bool {
-        matches!(self, Self::Full(full) if full.is_end_stream())
+        match self {
+            Self::Full(full) => full.is_end_stream(),
+            Self::Stream(stream) => stream.ended,
+        }
     }
     fn size_hint(&self) -> SizeHint {
         match self {
             Self::Full(full) => full.size_hint(),
-            Self::Stream { .. } => SizeHint::default(),
+            Self::Stream(_) => SizeHint::default(),
         }
     }
 }
@@ -182,26 +237,35 @@ enum Output {
     Upgraded,
 }
 struct Stream {
-    frames: mpsc::Sender<Option<Bytes>>,
+    frames: mpsc::Sender<StreamFrame>,
     ready: mpsc::Receiver<()>,
-    credit: bool,
+    window: Arc<StreamWindow>,
+    stalled: bool,
     idle: Pin<Box<Sleep>>,
 }
 impl Stream {
     fn open(timeout: Duration) -> (Box<Self>, ReplyBody) {
-        let (frames, incoming) = mpsc::channel(2);
+        let (frames, incoming) = mpsc::channel(STREAM_MAX_FRAMES + 1);
         let (ack, ready) = mpsc::channel(1);
+        let window = Arc::new(StreamWindow {
+            queued_bytes: AtomicUsize::new(0),
+            queued_frames: AtomicUsize::new(0),
+            waiting_drain: AtomicBool::new(false),
+        });
         (
             Box::new(Self {
                 frames,
                 ready,
-                credit: true,
+                window: window.clone(),
+                stalled: false,
                 idle: Box::pin(tokio::time::sleep(timeout)),
             }),
-            ReplyBody::Stream {
+            ReplyBody::Stream(Box::new(StreamBody {
                 frames: incoming,
                 ready: ack,
-            },
+                window,
+                ended: false,
+            })),
         )
     }
 }
@@ -530,6 +594,7 @@ fn static_header_value_bytes(value: &[u8]) -> Option<hyper::header::HeaderValue>
             Some(HeaderValue::from_static("text/plain; charset=utf-8"))
         }
         b"text/html; charset=utf-8" => Some(HeaderValue::from_static("text/html; charset=utf-8")),
+        b"text/event-stream" => Some(HeaderValue::from_static("text/event-stream")),
         _ => None,
     }
 }
@@ -723,7 +788,7 @@ fn head_block_cached(
             }
             continue;
         }
-        if key_bytes == b"content-type"
+        if key_bytes.eq_ignore_ascii_case(b"content-type")
             && let Some(v) = static_header_value_bytes(val_bytes)
         {
             if let Some(fields) = builder.headers_mut()
@@ -775,6 +840,92 @@ impl<'de> serde::Deserialize<'de> for ReplyHeaders {
     }
 }
 
+fn start_stream_reply<T: Host>(
+    caller: &mut Caller<'_, T>,
+    rid: u32,
+    status: u16,
+    builder: hyper::http::response::Builder,
+) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+    let Some(servers) = io.listeners.as_mut() else {
+        return fail_i31(caller, "EACCES", "Listener unavailable");
+    };
+    let Some(request) = servers.pending.get_mut(&rid) else {
+        return fail_i31(caller, "EPIPE", "HTTP response closed");
+    };
+    if !matches!(request.reply, Output::Head(_)) {
+        return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
+    }
+    let mut builder = builder.status(status);
+    // After rejecting an upgrade the peer may already have sent protocol
+    // bytes. Keep the transport's Connection field first and force close.
+    if request.upgrade.is_some()
+        && let Some(fields) = builder.headers_mut()
+    {
+        let guest = std::mem::take(fields);
+        fields.insert(
+            hyper::header::CONNECTION,
+            hyper::header::HeaderValue::from_static("close"),
+        );
+        fields.extend(guest);
+    }
+    if (200..600).contains(&status) && builder.headers_ref().is_some() {
+        let (stream, body) = Stream::open(request.timeout);
+        let Output::Head(tx) = std::mem::replace(&mut request.reply, Output::Stream(stream))
+        else {
+            unreachable!()
+        };
+        request.upgrade = None;
+        if tx.send(builder.body(body)?).is_err() {
+            return fail_i31(caller, "EPIPE", "HTTP response closed");
+        }
+        return Ok(None);
+    }
+    let Pending { listener, .. } = servers.retire(rid).unwrap();
+    if servers.can_release(listener) {
+        io.sockets.remove(&listener);
+    }
+    fail_i31(caller, "EINVAL", "Invalid HTTP response headers")
+}
+
+/// Zero-JSON streaming header commit (`op == 50`) using `res._header` and `cached_date`.
+pub(super) fn reply_stream_head<T: Host>(
+    caller: &mut Caller<'_, T>,
+    rid: u32,
+    data: Option<Rooted<AnyRef>>,
+    off: i32,
+    len: i32,
+) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    let (enabled, mut cached_date) = match caller
+        .data_mut()
+        .offscript_mut()
+        .node_state_mut()
+        .io
+        .listeners
+        .as_mut()
+    {
+        Some(servers) => (true, servers.cached_date.take()),
+        None => (false, None),
+    };
+    let decoded = with_guest_bytes(caller, data, off, len, MAX_META_BYTES, |bytes| {
+        enabled.then(|| head_block_cached(bytes, &mut cached_date))
+    })?;
+    let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+    let (Some(head), Some(servers)) = (decoded, io.listeners.as_mut()) else {
+        return fail_i31(caller, "EACCES", "Listener unavailable");
+    };
+    servers.cached_date = cached_date;
+    let Ok((status, ReplyHeaders(builder, _))) = head else {
+        if let Some(Pending { listener, .. }) = servers.retire(rid)
+            && servers.can_release(listener)
+        {
+            io.sockets.remove(&listener);
+        }
+        return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
+    };
+    start_stream_reply(caller, rid, status, builder)
+}
+
 pub(super) fn reply<T: Host>(
     caller: &mut Caller<'_, T>,
     op: i32,
@@ -819,42 +970,7 @@ pub(super) fn reply<T: Host>(
     }
     let (rid, status, ReplyHeaders(builder, length)) = head?;
     if op == 35 {
-        let Some(request) = servers.pending.get_mut(&rid) else {
-            return fail_i31(caller, "EPIPE", "HTTP response closed");
-        };
-        if !matches!(request.reply, Output::Head(_)) {
-            return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
-        }
-        let mut builder = builder.status(status);
-        // After rejecting an upgrade the peer may already have sent protocol
-        // bytes. Keep the transport's Connection field first and force close.
-        if request.upgrade.is_some()
-            && let Some(fields) = builder.headers_mut()
-        {
-            let guest = std::mem::take(fields);
-            fields.insert(
-                hyper::header::CONNECTION,
-                hyper::header::HeaderValue::from_static("close"),
-            );
-            fields.extend(guest);
-        }
-        if (200..600).contains(&status) && builder.headers_ref().is_some() {
-            let (stream, body) = Stream::open(request.timeout);
-            let Output::Head(tx) = std::mem::replace(&mut request.reply, Output::Stream(stream))
-            else {
-                unreachable!()
-            };
-            request.upgrade = None;
-            if tx.send(builder.body(body)?).is_err() {
-                return fail_i31(caller, "EPIPE", "HTTP response closed");
-            }
-            return Ok(None);
-        }
-        let Pending { listener, .. } = servers.retire(rid).unwrap();
-        if servers.can_release(listener) {
-            io.sockets.remove(&listener);
-        }
-        return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
+        return start_stream_reply(caller, rid, status, builder);
     }
     // Single-shot reply (op 31, 46, 48): remove directly in one BTreeMap
     // lookup when still in Output::Head, avoiding get_mut + remove.
@@ -905,7 +1021,7 @@ pub(super) fn reply<T: Host>(
     Ok(None)
 }
 
-/// Fast zero-JSON control path for integer request tickets (ops 34, 36, 37, 38).
+/// Fast zero-JSON control path for integer request tickets (ops 34, 36, 37, 38, 39).
 pub(super) fn control_rid<T: Host>(
     caller: &mut Caller<'_, T>,
     op: i32,
@@ -916,23 +1032,82 @@ pub(super) fn control_rid<T: Host>(
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
     if op == 36 {
         let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+        let chunk_len = bytes.len();
         let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
         if let Some(Pending {
             reply: Output::Stream(stream),
+            timeout,
             ..
         }) = io.listeners.as_mut().and_then(|s| s.pending.get_mut(&rid))
         {
-            if !stream.credit {
+            if stream.stalled {
                 return fail_i31(caller, "EAGAIN", "Wait for HTTP drain before writing");
             }
-            stream.credit = false;
+            let timeout = *timeout;
+            // Strict <= 64 KiB in-flight window check before enqueuing.
+            let cur_bytes = stream.window.queued_bytes.load(Ordering::Acquire);
+            let cur_frames = stream.window.queued_frames.load(Ordering::Acquire);
+            if (cur_bytes > 0 && cur_bytes + chunk_len > MAX_STREAM_WINDOW)
+                || cur_frames >= STREAM_MAX_FRAMES
+            {
+                stream.window.waiting_drain.store(true, Ordering::SeqCst);
+                let cur_bytes = stream.window.queued_bytes.load(Ordering::SeqCst);
+                let cur_frames = stream.window.queued_frames.load(Ordering::SeqCst);
+                if !((cur_bytes == 0 || cur_bytes + chunk_len <= MAX_STREAM_WINDOW)
+                    && cur_frames < STREAM_MAX_FRAMES
+                    && stream.window.waiting_drain.swap(false, Ordering::SeqCst))
+                {
+                    stream.stalled = true;
+                    return Ok(Some(AnyRef::from_i31(caller, I31::wrapping_i32(2))));
+                }
+            }
+            let prev_bytes = stream.window.queued_bytes.fetch_add(chunk_len, Ordering::SeqCst);
+            let prev_frames = stream.window.queued_frames.fetch_add(1, Ordering::SeqCst);
             // A closed receiver also closes the credit channel, waking the
             // driver to notify JS. Never block the Store on network progress.
-            if stream.frames.try_send(Some(Bytes::from(bytes))).is_ok() {
-                return Ok(None);
+            if stream.frames.try_send(StreamFrame::Data(Bytes::from(bytes))).is_err() {
+                stream.window.queued_bytes.fetch_sub(chunk_len, Ordering::SeqCst);
+                stream.window.queued_frames.fetch_sub(1, Ordering::SeqCst);
+                return fail_i31(caller, "EPIPE", "HTTP response closed");
             }
+            stream.idle.as_mut().reset(Instant::now() + timeout);
+            if prev_bytes + chunk_len >= STREAM_HIGH_WATER || prev_frames + 1 >= STREAM_MAX_FRAMES {
+                stream.window.waiting_drain.store(true, Ordering::SeqCst);
+                let cur_bytes = stream.window.queued_bytes.load(Ordering::SeqCst);
+                let cur_frames = stream.window.queued_frames.load(Ordering::SeqCst);
+                if cur_bytes <= STREAM_LOW_WATER
+                    && cur_frames < STREAM_MAX_FRAMES
+                    && stream.window.waiting_drain.swap(false, Ordering::SeqCst)
+                {
+                    return Ok(Some(AnyRef::from_i31(caller, I31::wrapping_i32(1))));
+                }
+                stream.stalled = true;
+                return Ok(Some(AnyRef::from_i31(caller, I31::wrapping_i32(0))));
+            }
+            return Ok(Some(AnyRef::from_i31(caller, I31::wrapping_i32(1))));
         }
         return fail_i31(caller, "EPIPE", "HTTP response closed");
+    }
+    if op == 39 {
+        let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+        let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+        let Some(servers) = io.listeners.as_mut() else {
+            return fail_i31(caller, "EACCES", "Listener unavailable");
+        };
+        if let Some(request) = servers.retire(rid) {
+            if servers.can_release(request.listener) {
+                io.sockets.remove(&request.listener);
+            }
+            if let Output::Stream(stream) = request.reply {
+                let frame = if bytes.is_empty() {
+                    StreamFrame::Eof
+                } else {
+                    StreamFrame::Final(Bytes::from(bytes))
+                };
+                let _ = stream.frames.try_send(frame);
+            }
+        }
+        return Ok(None);
     }
     let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
     let Some(servers) = io.listeners.as_mut() else {
@@ -954,7 +1129,7 @@ pub(super) fn control_rid<T: Host>(
                 if op == 37
                     && let Output::Stream(stream) = request.reply
                 {
-                    let _ = stream.frames.try_send(None);
+                    let _ = stream.frames.try_send(StreamFrame::Eof);
                 }
             }
         }
@@ -974,7 +1149,7 @@ pub(super) fn control<T: Host>(
     if (40..=44).contains(&op) {
         return upgrade::control(caller, op, meta, data, off, len);
     }
-    if matches!(op, 34 | 36 | 37 | 38) {
+    if matches!(op, 34 | 36 | 37 | 38 | 39) {
         let rid: u32 = serde_json::from_slice(meta)?;
         return control_rid(caller, op, rid, data, off, len);
     }
@@ -1575,7 +1750,7 @@ impl Pending {
                 match stream.ready.poll_recv(cx) {
                     Poll::Ready(None) => return Poll::Ready(Progress::Canceled),
                     Poll::Ready(Some(())) => {
-                        stream.credit = true;
+                        stream.stalled = false;
                         stream.idle.as_mut().reset(Instant::now() + self.timeout);
                         return Poll::Ready(Progress::Notify(br#""drain""#, None));
                     }
@@ -2508,4 +2683,43 @@ fn node_http_binary_request_packet_encodes_headers_and_validates() {
     assert_eq!(&meta[18..23], b"MKCOL");
     assert_eq!(&meta[23..26], b"::1");
     assert_eq!(&meta[26..30], b"/dir");
+}
+
+#[tokio::test]
+async fn node_http_stream_window_bounds_and_final_frame() {
+    use http_body_util::BodyExt;
+
+    let (mut stream, mut body) = Stream::open(TIMEOUT);
+    // Below high-water: sends succeed without setting waiting_drain or notifying ready.
+    let c1 = Bytes::from(vec![b'a'; 8192]);
+    stream.window.queued_bytes.fetch_add(c1.len(), Ordering::SeqCst);
+    stream.window.queued_frames.fetch_add(1, Ordering::SeqCst);
+    stream.frames.try_send(StreamFrame::Data(c1)).unwrap();
+    assert!(!body.is_end_stream());
+    assert!(stream.ready.try_recv().is_err());
+
+    // Push past high-water and arm waiting_drain; draining back to <= low-water fires one wakeup.
+    let c2 = Bytes::from(vec![b'b'; 28 * 1024]);
+    stream.window.queued_bytes.fetch_add(c2.len(), Ordering::SeqCst);
+    stream.window.queued_frames.fetch_add(1, Ordering::SeqCst);
+    stream.frames.try_send(StreamFrame::Data(c2)).unwrap();
+    stream.window.waiting_drain.store(true, Ordering::SeqCst);
+
+    // First frame drains 36 KiB -> 28 KiB (still > 16 KiB low-water): no drain yet.
+    let f1 = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(f1.len(), 8192);
+    assert!(stream.ready.try_recv().is_err());
+
+    // Second frame drains 28 KiB -> 0 KiB (<= 16 KiB low-water): fires exactly one drain.
+    let f2 = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(f2.len(), 28 * 1024);
+    assert!(stream.ready.try_recv().is_ok());
+    assert!(stream.ready.try_recv().is_err());
+
+    // Fused Final frame delivers bytes and marks is_end_stream() immediately.
+    stream.frames.try_send(StreamFrame::Final(Bytes::from_static(b"tail"))).unwrap();
+    let f3 = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&f3[..], b"tail");
+    assert!(body.is_end_stream());
+    assert!(body.frame().await.is_none());
 }

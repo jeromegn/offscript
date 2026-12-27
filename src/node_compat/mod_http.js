@@ -26,7 +26,7 @@ import process from 'node:process';
 
 const nextTick = process.nextTick;
 const {
-  httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, finishHttpPacket,
+  httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, canFastHttpWrite, finishHttpPacket,
   writableDestroy, readableDestroy, destroyHttpWritable, destroyHttpReadable,
 } = __es.node_core.streams;
 const ArrayIsArray = Array.isArray;
@@ -37,6 +37,7 @@ const ReflectApply = Reflect.apply;
 const U8 = Uint8Array;
 const timerSet = globalThis.setTimeout;
 const timerClear = globalThis.clearTimeout;
+const microtaskQueue = typeof globalThis.queueMicrotask === 'function' ? globalThis.queueMicrotask : null;
 function noop() {}
 
 // ---------------------------------------------------------------------------
@@ -1178,6 +1179,7 @@ class _OutgoingMessageMethods {
   detachSocket() { this.socket = null; }
 }
 inheritMethods(OutgoingMessage, Writable, _OutgoingMessageMethods);
+const originalWebHeaderList = OutgoingMessage.prototype._webHeaderList;
 
 // ---------------------------------------------------------------------------
 // ClientRequest.
@@ -1660,8 +1662,21 @@ function ServerResponse(req) {
 function sendResponse(res) {
   const exchange = res[kExchange];
   if (exchange) {
-    if (res[kResFlags] & O_STREAMING) listenerOp(37, exchange, null);
-    else listenerCall(31, [exchange.ticket, res.statusCode, res._webHeaderList(false)], exchange.output);
+    if (res[kResFlags] & O_STREAMING) {
+      let finalBytes = null;
+      if (coalesceOwner === exchange && coalesceLen > 0) {
+        finalBytes = new U8(coalesceBuf.buffer, 0, coalesceLen);
+        coalesceOwner = null;
+        coalesceLen = 0;
+      } else if (exchange.output !== null) {
+        finalBytes = exchange.output;
+        exchange.output = null;
+      }
+      if (finalBytes !== null) listenerOp(39, exchange, finalBytes);
+      else listenerOp(37, exchange, null);
+    } else {
+      listenerCall(31, [exchange.ticket, res.statusCode, res._webHeaderList(false)], exchange.output);
+    }
     releaseExchange(exchange);
   } else if (res[kResFlags] & O_STREAMING) closeBody(res);
   else res._settle(res._hasBody ? res._takeBody() : null);
@@ -1721,7 +1736,39 @@ class _ServerResponseMethods {
   }
 
   write(chunk, encoding, callback) {
-    if (!(this[kResFlags] & (O_STREAMING | O_ENDING)) && (this[kSink] != null || this[kExchange]) && !this.destroyed) {
+    const exchange = this[kExchange];
+    if (exchange !== undefined && exchange !== null) {
+      if (!(this[kResFlags] & (O_STREAMING | O_ENDING)) && !this.destroyed) {
+        if (!this._header) this._implicitHeader();
+        this._startBodyStream();
+      }
+      // Guarded fast path for streaming Uint8Array chunks (e.g. React Fizz /
+      // ReadableStream.pipeTo): coalesce directly without allocating a
+      // temporary FastBuffer view or invoking Writable/onwrite machinery.
+      if (encoding === undefined && callback === undefined && chunk instanceof U8 &&
+          (this[kResFlags] & O_STREAMING) && !exchange.stalled && this._hasBody &&
+          intact && intact(httpHooks.token) && intact(originalStreams.httpHooks.token) &&
+          !hasOwn(this, '_write') && getPrototypeOf(this) === ServerResponse.prototype) {
+        const state = this._writableState;
+        if (state && state.onwrite === exchange.initialWrite) {
+          const n = chunk.byteLength;
+          if (n <= COALESCE_LIMIT && (coalesceOwner !== exchange || coalesceLen + n <= COALESCE_LIMIT) &&
+              canFastHttpWrite(state)) {
+            if (n > 0) {
+              if (this.socket) this.socket.bytesWritten += n;
+              if (coalesceOwner !== null && coalesceOwner !== exchange) flushCoalesce();
+              if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
+              if (coalesceOwner === null) { coalesceOwner = exchange; coalesceLen = 0; }
+              coalesceBuf.set(chunk, coalesceLen);
+              coalesceLen += n;
+              coalesceGen++;
+              scheduleCoalesceFlush();
+            }
+            return true;
+          }
+        }
+      }
+    } else if (!(this[kResFlags] & (O_STREAMING | O_ENDING)) && this[kSink] != null && !this.destroyed) {
       if (!this._header) this._implicitHeader();
       this._startBodyStream();
     }
@@ -1734,9 +1781,19 @@ class _ServerResponseMethods {
     if (exchange) {
       if (!(this[kResFlags] & O_STREAMING) && !this.destroyed && this._hasBody) {
         this[kResFlags] |= O_STREAMING;
-        if (listenerCall(35, [exchange.ticket, this.statusCode, this._webHeaderList(false)], null) === -1) {
-          this.destroy();
+        const head = this._header;
+        const msg = this.statusMessage;
+        let res;
+        if (httpCtl && typeof head === 'string' && head.length <= 16384 &&
+            head.endsWith('\r\n\r\n') && head.startsWith('HTTP/1.1 ') &&
+            this._webHeaderList === originalWebHeaderList &&
+            (typeof msg !== 'string' || (msg.indexOf('\r') === -1 && msg.indexOf('\n') === -1)) &&
+            !(this[kOutHeaders] && ArrayIsArray(this[kOutHeaders].cookie && this[kOutHeaders].cookie[1]))) {
+          res = httpCtl(50, exchange.ticket, listenEncoder.encode(head));
+        } else {
+          res = listenerCall(35, [exchange.ticket, this.statusCode, this._webHeaderList(false)], null);
         }
+        if (res === -1) this.destroy();
       }
       return;
     }
@@ -1758,10 +1815,11 @@ class _ServerResponseMethods {
     const exchange = this[kExchange];
     if (!exchange) return OutgoingMessage.prototype._write.call(this, chunk, encoding, cb);
     const bytes = toBytes(chunk, encoding);
-    if (bytes.byteLength === 0 || !this._hasBody) { cb(); return; }
-    if (this.socket) this.socket.bytesWritten += bytes.byteLength;
+    const n = bytes.byteLength;
+    if (n === 0 || !this._hasBody) { cb(); return; }
+    if (this.socket) this.socket.bytesWritten += n;
     // A single end(data) fits in the completion packet in the common case.
-    if (this[kResFlags] === O_ENDING && bytes.byteLength <= listenerChunkSize) {
+    if (this[kResFlags] === O_ENDING && n <= listenerChunkSize) {
       exchange.output = bytes;
       cb();
       return;
@@ -1770,10 +1828,124 @@ class _ServerResponseMethods {
       this._startBodyStream();
       if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
     }
+    if (coalesceOwner !== null && coalesceOwner !== exchange) flushCoalesce();
+    if (!exchange.stalled && n <= COALESCE_LIMIT) {
+      if (coalesceOwner === exchange && coalesceLen + n > COALESCE_LIMIT) {
+        flushCoalesce();
+        if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
+      }
+      if (!exchange.stalled) {
+        if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
+        if (coalesceOwner === null) { coalesceOwner = exchange; coalesceLen = 0; }
+        coalesceBuf.set(bytes, coalesceLen);
+        coalesceLen += n;
+        coalesceGen++;
+        scheduleCoalesceFlush();
+        exchange.onwrite = cb;
+        nextTick(completeCoalescedWrite, exchange);
+        return;
+      }
+    }
+    if (coalesceOwner === exchange && coalesceLen > 0) {
+      flushCoalesce();
+      if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
+    }
+    if (!exchange.stalled && (this[kResFlags] & O_ENDING) && n <= listenerChunkSize) {
+      exchange.output = bytes;
+      exchange.onwrite = cb;
+      nextTick(completeCoalescedWrite, exchange);
+      return;
+    }
     exchange.onwrite = cb;
     exchange.output = bytes;
     exchange.offset = 0;
-    writeListenerChunk(exchange);
+    if (!exchange.stalled) writeListenerChunk(exchange);
+  }
+
+  _writev(chunks, cb) {
+    const exchange = this[kExchange];
+    if (!exchange) {
+      if (!this._hasBody) { cb(); return; }
+      let total = 0;
+      const parts = new Array(chunks.length);
+      for (let i = 0; i < chunks.length; i++) {
+        const b = toBytes(chunks[i].chunk, chunks[i].encoding);
+        parts[i] = b;
+        total += b.byteLength;
+      }
+      if (total === 0) { cb(); return; }
+      const combined = parts.length === 1 ? parts[0] : Buffer.concat(parts, total);
+      OutgoingMessage.prototype._write.call(this, combined, 'buffer', cb);
+      return;
+    }
+    if (!this._hasBody) { cb(); return; }
+    let total = 0;
+    const count = chunks.length;
+    const parts = chunks.allBuffers ? null : new Array(count);
+    for (let i = 0; i < count; i++) {
+      const b = parts === null ? chunks[i].chunk : toBytes(chunks[i].chunk, chunks[i].encoding);
+      if (parts !== null) parts[i] = b;
+      total += b.byteLength;
+    }
+    if (total === 0) { cb(); return; }
+    if (this.socket) this.socket.bytesWritten += total;
+    if (this[kResFlags] === O_ENDING && total <= listenerChunkSize) {
+      const out = new U8(total);
+      let off = 0;
+      for (let i = 0; i < count; i++) {
+        const b = parts === null ? chunks[i].chunk : parts[i];
+        if (b.byteLength) { out.set(b, off); off += b.byteLength; }
+      }
+      exchange.output = out;
+      cb();
+      return;
+    }
+    if (!(this[kResFlags] & O_STREAMING)) {
+      this._startBodyStream();
+      if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
+    }
+    if (coalesceOwner !== null && coalesceOwner !== exchange) flushCoalesce();
+    if (!exchange.stalled && total <= COALESCE_LIMIT) {
+      if (coalesceOwner === exchange && coalesceLen + total > COALESCE_LIMIT) {
+        flushCoalesce();
+        if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
+      }
+      if (!exchange.stalled) {
+        if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
+        if (coalesceOwner === null) { coalesceOwner = exchange; coalesceLen = 0; }
+        let off = coalesceLen;
+        for (let i = 0; i < count; i++) {
+          const b = parts === null ? chunks[i].chunk : parts[i];
+          if (b.byteLength) { coalesceBuf.set(b, off); off += b.byteLength; }
+        }
+        coalesceLen = off;
+        coalesceGen++;
+        scheduleCoalesceFlush();
+        exchange.onwrite = cb;
+        nextTick(completeCoalescedWrite, exchange);
+        return;
+      }
+    }
+    if (coalesceOwner === exchange && coalesceLen > 0) {
+      flushCoalesce();
+      if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
+    }
+    const out = new U8(total);
+    let off = 0;
+    for (let i = 0; i < count; i++) {
+      const b = parts === null ? chunks[i].chunk : parts[i];
+      if (b.byteLength) { out.set(b, off); off += b.byteLength; }
+    }
+    if (!exchange.stalled && (this[kResFlags] & O_ENDING) && total <= listenerChunkSize) {
+      exchange.output = out;
+      exchange.onwrite = cb;
+      nextTick(completeCoalescedWrite, exchange);
+      return;
+    }
+    exchange.onwrite = cb;
+    exchange.output = out;
+    exchange.offset = 0;
+    if (!exchange.stalled) writeListenerChunk(exchange);
   }
 
   _final(cb) {
@@ -1815,7 +1987,11 @@ class _ServerResponseMethods {
       }
       const failure = err || connResetException('aborted');
       if (!exchange.req.destroyed) exchange.req.destroy(failure);
-      if (exchange.onwrite) exchange.onwrite(failure);
+      if (exchange.onwrite) {
+        const writeCb = exchange.onwrite;
+        exchange.onwrite = null;
+        writeCb(failure);
+      }
     }
     const sink = this[kSink];
     if (sink != null) {
@@ -1996,19 +2172,27 @@ function upgradeHead(state, chunk) {
 }
 
 function upgradeWrite(state) {
-  const chunk = state.chunk;
-  if (chunk) {
+  while (state.chunk) {
+    const chunk = state.chunk;
     const start = state.offset;
     const end = Math.min(start + listenerChunkSize, chunk.length);
     const part = start === 0 && end === chunk.length ? chunk : chunk.subarray(start, end);
+    const res = listenerOp(state.accepted ? 41 : 36, state, part);
+    if (res === -1) {
+      const done = state.done;
+      state.done = null;
+      state.chunk = null;
+      done(connResetException('Upgrade socket write failed'));
+      return;
+    }
+    if (res === 2) return;
     state.offset = end;
     if (end === chunk.length) state.chunk = null;
-    if (listenerOp(state.accepted ? 41 : 36, state, part) !== -1) return;
+    if (res !== 1) return;
   }
   const done = state.done;
   state.done = null;
-  state.chunk = null;
-  done(chunk ? connResetException('Upgrade socket write failed') : null);
+  done();
 }
 
 class UpgradeSocket extends Duplex {
@@ -2188,11 +2372,87 @@ function listenerCall(op, metadata, body) {
   return controlListener(op, listenEncoder.encode(JSON.stringify(metadata)), body);
 }
 
-// Keep at most one host frame in flight in each direction. The Writable
-// queue owns later writes and applies its usual highWaterMark/drain rules.
+// Bounded 32 KiB per-worker coalescing scratch buffer (lazily allocated on
+// first streaming write, never retaining > 32 KiB when idle). Coalesces
+// micro-chunk bursts (e.g. React Fizz / ReadableStream.pipeTo) within a turn
+// and flushes at microtask quiescence (for SSE / progressive SSR), when full,
+// when another stream writes, or fused with EOF via op 39 in sendResponse().
+const COALESCE_LIMIT = 32 * 1024;
+let coalesceBuf = null;
+let coalesceOwner = null;
+let coalesceLen = 0;
+let coalesceGen = 0;
+let coalesceSeenGen = 0;
+let coalesceIdle = 0;
+let coalesceScheduled = false;
+
+function scheduleCoalesceFlush() {
+  if (coalesceScheduled) return;
+  if (microtaskQueue === null) {
+    flushCoalesce();
+    return;
+  }
+  coalesceScheduled = true;
+  coalesceSeenGen = coalesceGen;
+  coalesceIdle = 0;
+  microtaskQueue(coalesceMicrotask);
+}
+
+function coalesceMicrotask() {
+  if (coalesceOwner === null || coalesceLen === 0) {
+    coalesceScheduled = false;
+    return;
+  }
+  if (coalesceGen !== coalesceSeenGen) {
+    coalesceSeenGen = coalesceGen;
+    coalesceIdle = 0;
+    microtaskQueue(coalesceMicrotask);
+    return;
+  }
+  if (++coalesceIdle < 4) {
+    microtaskQueue(coalesceMicrotask);
+    return;
+  }
+  coalesceScheduled = false;
+  flushCoalesce();
+}
+
+function completeCoalescedWrite(exchange) {
+  const cb = exchange.onwrite;
+  if (!cb) return;
+  exchange.onwrite = null;
+  try {
+    cb();
+  } catch (error) {
+    if (exchange.res && !exchange.res.destroyed) exchange.res.destroy();
+    console.error(error);
+  }
+}
+
+function flushCoalesce() {
+  const exchange = coalesceOwner;
+  const len = coalesceLen;
+  if (exchange === null || len === 0) return;
+  coalesceOwner = null;
+  coalesceLen = 0;
+  const slice = new U8(coalesceBuf.buffer, 0, len);
+  const res = listenerOp(36, exchange, slice);
+  if (res === -1) {
+    exchange.res.destroy();
+  } else if (res === 0) {
+    exchange.stalled = true;
+  } else if (res === 2) {
+    exchange.stalled = true;
+    exchange.output = coalesceBuf.slice(0, len);
+    exchange.offset = 0;
+  }
+}
+
+// Keep at most 64 KiB in flight on the host stream window. The Writable queue
+// owns later writes once the host window signals backpressure (return 0 or 2).
 const listenerChunkSize = 64 * 1024;
 function listenerOp(op, exchange, bytes) {
-  if (httpCtl && (op === 34 || op === 36 || op === 37 || op === 38)) {
+  if (httpCtl && (op === 34 || op === 36 || op === 37 || op === 38 || op === 39)) {
     return httpCtl(op, exchange.ticket, bytes);
   }
   let meta = exchange.idBytes;
@@ -2212,22 +2472,41 @@ function listenerData(req, bytes) {
 }
 
 function writeListenerChunk(exchange) {
-  const bytes = exchange.output;
-  const start = exchange.offset;
-  const size = Math.min(bytes.byteLength - start, listenerChunkSize);
-  const chunk = size === bytes.byteLength ? bytes :
-    new U8(bytes.buffer, bytes.byteOffset + start, size);
-  if (listenerOp(36, exchange, chunk) === -1) {
-    exchange.res.destroy();
-    return;
+  while (exchange.output !== null) {
+    const bytes = exchange.output;
+    const start = exchange.offset;
+    const size = Math.min(bytes.byteLength - start, listenerChunkSize);
+    const chunk = start === 0 && size === bytes.byteLength ? bytes :
+      new U8(bytes.buffer, bytes.byteOffset + start, size);
+    const res = listenerOp(36, exchange, chunk);
+    if (res === -1) {
+      exchange.output = null;
+      exchange.res.destroy();
+      return;
+    }
+    if (res === 2) {
+      exchange.stalled = true;
+      return;
+    }
+    exchange.offset += size;
+    // The host has copied this slice. Do not pin its entire backing buffer
+    // while waiting for the last acknowledgment from a slow client.
+    if (exchange.offset === bytes.byteLength) exchange.output = null;
+    if (res === 0) {
+      exchange.stalled = true;
+      return;
+    }
   }
-  exchange.offset += size;
-  // The host has copied this slice. Do not pin its entire backing buffer
-  // while waiting for the last acknowledgment from a slow client.
-  if (exchange.offset === bytes.byteLength) exchange.output = null;
+  const cb = exchange.onwrite;
+  exchange.onwrite = null;
+  if (cb) cb();
 }
 
 function releaseExchange(exchange) {
+  if (coalesceOwner === exchange) {
+    coalesceOwner = null;
+    coalesceLen = 0;
+  }
   exchange.req[kExchange] = null;
   exchange.res[kExchange] = null;
   exchange.first = exchange.output = null;
@@ -2299,6 +2578,7 @@ function listenerRequest(server, socket, parsed) {
 function listenerEvent(exchange, event, bytes) {
   if (event === 'drain') {
     if (exchange.req.socket) exchange.req.socket._touch();
+    exchange.stalled = false;
     if (exchange.output !== null) {
       writeListenerChunk(exchange);
     } else {
