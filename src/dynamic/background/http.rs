@@ -517,6 +517,15 @@ pub(super) mod tests {
         sources: &'static [(&'static str, &'static str)],
         cache: bool,
     ) -> wasmtime::Store<crate::host::Host> {
+        modules_with_threshold(limit, sources, cache, 2)
+    }
+
+    pub(in crate::dynamic::background) fn modules_with_threshold(
+        limit: usize,
+        sources: &'static [(&'static str, &'static str)],
+        cache: bool,
+        threshold: u32,
+    ) -> wasmtime::Store<crate::host::Host> {
         let options = crate::JavascriptOptions::default();
         let shell = testing::units(Variant::Script, options, &[""]).remove(0);
         let (mut store, runtime, result) = testing::start(options, &shell, true);
@@ -524,7 +533,7 @@ pub(super) mod tests {
         let host = store.data_mut();
         host.module_cache = Some(cache);
         host.module_lazy = Some(Arc::new(crate::lazy::LazyOptions {
-            tier_threshold: Some(2),
+            tier_threshold: Some(threshold),
             batch_bytes: 1,
             ..Default::default()
         }));

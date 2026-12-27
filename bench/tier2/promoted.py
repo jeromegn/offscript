@@ -17,6 +17,7 @@ FLAGS = ("OFFSCRIPT_CHAIN_OPT", "OFFSCRIPT_SHAPE_OPT", "OFFSCRIPT_STRING_OPT")
 MODES = {
     "off": ("0", "0", "0"),
     "default": (None, None, None),
+    "late": ("0", "0", "0"),
     "chain": ("1", "0", "0"),
     "fields": ("0", "1", "0"),
     "all": ("1", "1", "1"),
@@ -35,6 +36,11 @@ def sample(args, mode, root, reference=None):
         command = [args.node, APP]
         pattern = rb"Ready on port (\d+)"
     else:
+        # The chain pass also enables late binding. Isolate its contribution
+        # and keep a parent shell's setting out of the other comparisons.
+        env.pop("OFFSCRIPT_LATE_CALLS", None)
+        if mode == "late":
+            env["OFFSCRIPT_LATE_CALLS"] = "1"
         for key, value in zip(FLAGS, MODES[mode]):
             if value is None:
                 env.pop(key, None)

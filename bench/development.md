@@ -147,6 +147,9 @@ samples and medians for requests per second and p99 latency.
 `off` disables the three new passes. The default enables guarded row
 assembly. `all` adds general string builders, call chain inlining and
 grouped field reads. Use `--modes off chain fields` for separate comparisons.
+Use `--modes off late chain` to measure late binding on its own, then
+the additional effect of inlining across batches. All three modes disable
+grouped field reads and string builders.
 See [promoted code](../docs/promoted-code.md) for the switches and limits.
 On Linux, add `--server-cpus 6,7 --client-cpus 4,5` to pin the processes
 to separate idle cores. Use `--seconds 5` to extend each measurement.

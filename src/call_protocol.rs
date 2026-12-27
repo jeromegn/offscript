@@ -2690,8 +2690,9 @@ fn direct_calls(
     let mut local_guards = BTreeSet::new();
     let mut spec_inlined_total = 0usize;
     let mut feedback_inlined = 0;
-    // Sites that enter a clone, and those that inline it.
-    let mut chain_sites = [0usize; 2];
+    // Single-target sites entering a clone, the subset inlined, and
+    // sites reusing the published entry after declining to inline.
+    let mut chain_sites = [0usize; 3];
     // In large callers Wasmtime leaves the out-of-line identity check in
     // place. Expand a bounded number of dispatches where this call and its
     // GC safepoint would otherwise survive. Leave small callers to Wasmtime.
@@ -3068,7 +3069,7 @@ fn direct_calls(
                             if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                             let site = PolySite {
                                 module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
-                                relocatable, inline: in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS, marks, leaf_codes,
+                                relocatable, in_loop, inline: in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS, marks, leaf_codes,
                                 numeric: &numeric, number_slots: &number_slots, split_result, clones: &clones,
                             };
                             let mut state = PolyState {
@@ -3289,6 +3290,14 @@ fn direct_calls(
                                 script_numbers.insert((scalar.clone(), numeric_return));
                             }
                         }
+                        let expected = if *code < 0 { W::global_get(format!("$fs_external_code_{}", -code - 1)) }
+                            else { expected_code(*code, relocatable, &clones, &mut used_external) };
+                        // Outside loops, a plain scalar call that did not inline
+                        // can use the same published entry its guard just proved.
+                        // Keep local numeric ABIs and the bailout paths of successful
+                        // inlines (the latter populate the clone's property caches).
+                        let cloned = !clones.is_empty() && clones.contains_key(code);
+                        let published = cloned && !in_loop && !numeric_return && numbers.is_none();
                         if numeric_return {
                             numeric_used.insert(scalar.clone());
                             if whole_script && use_feedback {
@@ -3300,12 +3309,11 @@ fn direct_calls(
                                 W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
                             ]);
                         } else {
-                            if *code < 0 {
+                            if *code < 0 || published {
                                 // Use the published entry at the site itself.
                                 // A separate adapter was not always inlined
                                 // and repeated scalar ABI spills/entry checks.
-                                direct.extend([W::global_get(format!("$fs_external_code_{}", -code - 1)),
-                                    W::CallIndirect { table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into() }]);
+                                direct.extend(scalar_table_call(expected.clone()));
                             } else if keep_frame {
                                 // The guard proved the code and the scalar
                                 // protocol. Use the existing indexed scalar
@@ -3316,10 +3324,7 @@ fn direct_calls(
                                 } else {
                                     W::i32_const(*code)
                                 };
-                                direct.extend([index, W::CallIndirect {
-                                    table: "$fs_scalar_code_table".into(),
-                                    signature: "$fs_scalar_signature".into(),
-                                }]);
+                                direct.extend(scalar_table_call(index));
                             } else {
                                 direct.push(W::call(callee(scalar.clone())));
                             }
@@ -3362,8 +3367,6 @@ fn direct_calls(
                                 generic.splice(0..0, crate::call_feedback::increment("misses"));
                             }
                         }
-                        let expected = if *code < 0 { W::global_get(format!("$fs_external_code_{}", -code - 1)) }
-                            else { expected_code(*code, relocatable, &clones, &mut used_external) };
                         // A pure argument return cannot publish its frame. On
                         // overflow the original call still constructs the error.
                         let simple_operands = arguments[1..].iter().all(|operand| match *operand {
@@ -3380,7 +3383,9 @@ fn direct_calls(
                             direct = arguments[2 + slot].to_vec();
                             direct.push(W::local_set(DIRECT_RESULT));
                         }
-                        if clones.contains_key(code) {
+                        if published {
+                            chain_sites[2] += 1;
+                        } else if cloned {
                             chain_sites[0] += 1;
                             count_chain(&mut direct, &mut generic);
                         }
@@ -3441,7 +3446,7 @@ fn direct_calls(
                             if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                             let site = PolySite {
                                 module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
-                                relocatable, inline: true, marks, leaf_codes, numeric: &numeric,
+                                relocatable, in_loop, inline: true, marks, leaf_codes, numeric: &numeric,
                                 number_slots: &number_slots, split_result, clones: &clones,
                             };
                             let mut state = PolyState {
@@ -3549,7 +3554,7 @@ fn direct_calls(
     if !clones.is_empty() {
         crate::guard_stats::install(module, &["chain_hit", "chain_bail", "chain_miss"]);
         if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
-            eprintln!("offscript-chain-sites: {}", serde_json::json!({"clones": clones.len(), "sites": chain_sites[0], "inlined": chain_sites[1]}));
+            eprintln!("offscript-chain-sites: {}", serde_json::json!({"clones": clones.len(), "sites": chain_sites[0], "inlined": chain_sites[1], "published": chain_sites[2]}));
         }
     }
     if cross_unit_sites != 0 { crate::guard_stats::install(module, &["external_hit", "external_miss"]); }
@@ -4269,6 +4274,7 @@ fn inline_poly2_target(
 
 /// What one 2-target site's arms read (`poly_arm`).
 struct PolySite<'a> {
+    in_loop: bool,
     module: &'a WatModule,
     arguments: &'a [&'a [W]],
     caller: &'a str,
@@ -4297,6 +4303,10 @@ fn expected_code(code: i32, relocatable: bool, clones: &HashMap<i32, i32>, used_
     } else {
         W::i32_const(code)
     }
+}
+
+fn scalar_table_call(index: W) -> [W; 2] {
+    [index, W::CallIndirect { table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into() }]
 }
 
 /// Count both arms of a site that enters a clone (`OFFSCRIPT_GUARD_STATS`).
@@ -4338,9 +4348,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         let global = format!("$fs_external_code_{}", -code - 1);
         let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
         direct.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
-        direct.extend([W::global_get(&global), W::CallIndirect {
-            table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into(),
-        }]);
+        direct.extend(scalar_table_call(W::global_get(&global)));
         store_result(&mut direct, state.plain_split);
         *state.used_external.entry(-code - 1).or_default() += 1;
         return (W::global_get(global), false, false, direct);
@@ -4408,7 +4416,11 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
             W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
         ]);
     } else {
-        direct.push(W::call(callee(scalar.clone())));
+        if !site.in_loop && numbers.is_none() && site.clones.contains_key(code) {
+            direct.extend(scalar_table_call(expected.clone()));
+        } else {
+            direct.push(W::call(callee(scalar.clone())));
+        }
         store_result(&mut direct, state.plain_split);
     }
     (expected, agnostic, false, direct)

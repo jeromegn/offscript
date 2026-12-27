@@ -31,8 +31,10 @@ in order before entering the function.
 * A unit holds at most 32 copies and 6 KiB of copied source, and at most four
   plus two for each function it installs.
 * The existing size budgets for callers still apply.
-* A function that writes a binding or a property, or that still contains a
-  call, can use a direct call to the copy.
+* When inlining fails, a loop or a call passing or returning an unboxed
+  number can still use the copy directly. Other calls use the published
+  function through the same identity check. The compiler discards private
+  bodies that no remaining call needs before generating native code.
 * Only observed calls within one module qualify, in modules promoted on demand.
   Imported functions, constructors and adaptive HTTP retraining do not.
 * Units with copies need their own cache entries.
@@ -43,13 +45,16 @@ Copies increase compile time and code size.
 
 Set `OFFSCRIPT_TIER_STATS=1` to inspect each compiled unit.
 `offscript-chain-clones` lists the copies and counts how many are still
-called. `offscript-chain-sites` counts the sites that use a copy and how
-many were inlined.
+called. For single-target calls, `offscript-chain-sites` counts sites that
+use a copy (`sites`), how many of those inline it (`inlined`), and how many
+other sites reuse the published function (`published`). These are compile-time
+counts and include sites in copies that may later be discarded.
 
 Add `OFFSCRIPT_GUARD_STATS=1` to count executions. `chain_hit` counts calls
 that matched, `chain_bail` those that then left the inlined code, and
 `chain_miss` calls of another function. A nested chain can count a hit and then
 bail in an outer call. Disable counters when timing.
 
-To measure the inlining alone, compare against `OFFSCRIPT_LATE_CALLS=1`, with a
-separate cache directory for each configuration.
+Compare against `OFFSCRIPT_LATE_CALLS=1` with a separate cache directory
+for each configuration. The [promoted HTTP benchmark](../bench/development.md#calls-field-reads-and-string-building-in-promoted-code)
+does this with `--modes late chain`.

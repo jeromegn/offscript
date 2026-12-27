@@ -433,7 +433,12 @@ mod tests {
             function mid(o) { return 3 + leaf(o) * 2; }
             function top(o) { return mid(o) - 1; }
             function twice(o) { return step(o) + step(o); }
-            Object.assign(globalThis, { leaf, mid, top, twice, setBias(v) { bias = v; }, setStep(f) { step = f; } });
+            function bump(o) { o.n++; return o.n; }
+            function down(o) { o.n--; return o.n; }
+            function forward(f, o) { return f(o); }
+            function either(f, o) { return f(o); }
+            function repeat(f, o) { for (let i = 0; i < 2; i++) f(o); return o.n; }
+            Object.assign(globalThis, { bump, down, forward, either, repeat, leaf, mid, top, twice, setBias(v) { bias = v; }, setStep(f) { step = f; } });
             globalThis.stackOf = () => { try { top(null); } catch (e) { return e.constructor.name + e.stack; } };
         ")];
         // Heat one caller at a time. The queue coalesces simultaneously
@@ -443,6 +448,11 @@ mod tests {
             "mid({v: 1}); mid({v: 2});",
             "top({v: 1}); top({v: 2});",
             "twice({v: 1}); twice({v: 2});",
+            "bump({n: 1}); bump({n: 2});",
+            "down({n: 1}); down({n: 2});",
+            "forward(bump, {n: 1}); forward(bump, {n: 2});",
+            "either(bump, {n: 1}); either(down, {n: 2});",
+            "repeat(bump, {n: 1}); repeat(bump, {n: 2});",
         ];
         let verify = "print(top({ v: 4 }));
             setBias(10); print(top({ v: 4 }));
@@ -454,17 +464,44 @@ mod tests {
             setStep(o => o.v * 100); print(twice({ v: 1 }));
             setStep(1); try { twice({ v: 1 }); } catch (e) { print(e.constructor.name); }
             setStep(leaf); print(twice({ v: 1 }));
-            print(stackOf() === firstStack);";
-        let expected = "12\n30\nNaN\n4x4x\n12\n12\nNaN\n12\n1\n4\n200\nTypeError\n4\ntrue\n";
-        let mut store = super::super::http::tests::modules(64, SOURCES, false);
+            print(stackOf() === firstStack);
+            print(forward(bump, {n: 10})); print(forward(down, {n: 10}));
+            print(either(bump, {n: 7})); print(either(down, {n: 7}));
+            print(either(o => o.n * 3, {n: 7})); print(repeat(bump, {n: 10}));
+            globalThis.reads = 0;
+            try { forward(bump, { get n() { reads++; throw new Error('stop'); } }); }
+            catch (e) { print(e.message); }
+            print(reads);";
+        let expected = "12\n30\nNaN\n4x4x\n12\n12\nNaN\n12\n1\n4\n200\nTypeError\n4\ntrue\n11\n9\n8\n6\n21\n12\nstop\n1\n";
+        // At threshold two only the first call is recorded. Give the
+        // two-target site time to see both functions before promotion.
+        let mut store = super::super::http::tests::modules_with_threshold(64, SOURCES, false, 4);
         turn(&mut store, "globalThis.firstStack = stackOf();");
         let mut top = Vec::new();
+        let mut checked = [false; 3];
         for calls in heat {
-            turn(&mut store, calls);
+            turn(&mut store, &calls.repeat(2));
             for request in take_tier_up_requests(&mut store).unwrap() {
                 assert_eq!(request.functions(), 1);
                 let compiled = request.compile(store.engine(), |engine, wasm, full| {
                     let wat = wasmprinter::print_bytes(wasm)?;
+                    // A write rules out speculative inlining. Ordinary scalar
+                    // calls use the published entry, while a loop still calls
+                    // its own copy directly. Verify both arms of a pair.
+                    for body in wat.split("\n  (func ") {
+                        let name = body.lines().next().unwrap_or_default();
+                        let cases = [("fs_scalar_body_forward", 1), ("fs_scalar_body_either", 2), ("fs_scalar_body_repeat", 0)];
+                        for (i, (caller, indirect)) in cases.into_iter().enumerate() {
+                            if !name.contains(caller) { continue; }
+                            if indirect == 0 {
+                                assert!(body.contains("call $fs_scalar_body_bump"), "{body}");
+                            } else {
+                                assert_eq!(body.matches("call_indirect").count(), indirect, "{body}");
+                                assert!(!body.contains("call $fs_scalar_body_bump") && !body.contains("call $fs_scalar_body_down"), "{body}");
+                            }
+                            checked[i] = true;
+                        }
+                    }
                     top.extend(wat.split("\n  (func ").filter(|body| body.lines().next()
                         .is_some_and(|name| name.contains("fs_scalar_body_top"))).map(str::to_owned));
                     crate::units::script_module(engine, wasm, full)
@@ -472,6 +509,7 @@ mod tests {
                 assert!(install_tier_up(&mut store, compiled).unwrap());
             }
         }
+        assert_eq!(checked, [true; 3]);
         let [top] = top.as_slice() else { panic!("`top` was promoted {} times", top.len()) };
         // The addition is in `leaf`, two units away, and the product in `mid`.
         assert!(top.contains("f64.mul") && top.contains("f64.add"), "{top}");
