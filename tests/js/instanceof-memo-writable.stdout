@@ -1,0 +1,29 @@
+sloppy: 6,0,0,false,true,6,true,false,false,true,false,true,false,true,true,false,6,true,false,true,false,true,false
+strict: 6,0,0,false,true,6,true,false,false,true,false,true,false,true,true,false,6,true,false,true,false,true,false
+constructed: 6,0,0,false,true,6,true,false,false,true,false,true,false,true,true,false,6,true,false,true,false,true,false
+reflected: 6,0,0,false,true,6,true,false,false,true,false,true,false,true,true,false,6,true,false,true,false,true,false
+extended: 6,0,0,false,true,6,true,false,false,true,false,true,false,true,true,false,6,true,false,true,false,true,false
+generator: 6,0,0,false,true,6,true,false,false,true,false,true,false,true,true,false,6,true,false,true,false,true,false
+prototype undefined: TypeError,TypeError,false true false
+prototype null: TypeError,TypeError,false true false
+prototype number: TypeError,TypeError,false true false
+prototype string: TypeError,TypeError,false true false
+prototype symbol: TypeError,TypeError,false true false
+prototype list: false,true,false true false
+prototype fn: false,true,false true false
+prototype proxy: false,true,false true true
+configurable: 6,false,TypeError,TypeError,false,false,true,6,true,false,false,2,false,true,2,false,true
+apart: 6 0 0 6
+shared: true false false
+apart again: false true false
+operand: false false
+during the walk: true false true
+inherits: 6 6 0
+hook: false true true
+hook deleted: 6 false
+parent moved: true true true
+parent back: false true true false
+own hook: false true
+proxy: true false Symbol(Symbol.hasInstance),prototype,Symbol(Symbol.hasInstance),prototype
+bound: 6
+replaced behind them: false false true true

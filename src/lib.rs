@@ -49,6 +49,8 @@ mod call_protocol;
 mod call_feedback;
 mod spec_inline;
 mod js_scalar;
+#[cfg(test)]
+mod instanceof_tests;
 mod construction;
 mod collections;
 mod equality;

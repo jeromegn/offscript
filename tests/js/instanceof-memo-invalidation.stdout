@@ -1,0 +1,45 @@
+A: 1110000000000
+B: 0110000000000
+C: 0010000000000
+F: 0001000000000
+Object: 1111101100111
+Function: 0000000100000
+Array: 0000001000000
+Map: 0000000000100
+Set: 0000000000000
+Int8Array: 0000000000010
+DataView: 0000000000000
+Error: 0000000000001
+RangeError: 0000000000001
+branches: yes no no yes
+value moved: true true false
+value detached: false false
+middle moved: true true
+middle detached: false false
+proxy value: true true false 3
+prototype replaced: false true
+prototype frozen: false true false true
+primitive prototype: TypeError false
+accessor prototype: true false 2
+hook by define: true,true,false,false,false false,true,true true false
+hook by reflect: true,true,false,false,false false,true,true true false
+hook by wrapper: true,true,false,false,false false,true,true true false
+hook by properties: true,true,false,false,false false,true,true true false
+hook by proxy: true,true,false,false,false false,true,true true false
+hook getter: true true true 2
+hook not callable: TypeError true
+other symbols: true false
+inherited hook is read-only: TypeError false
+parent by object: true,true,false false true
+parent by reflect: true,true,false false true
+parent by accessor: true,true,false false true
+parent by proxy: true,true,false false true
+proxy parent: true false 2
+no parent: true false 2
+one site: true false true
+proxy constructor: true false Symbol(Symbol.hasInstance),prototype,Symbol(Symbol.hasInstance),prototype
+bound: true false
+bound to a hook: false true
+not callable: TypeError TypeError
+keys: length,name,prototype true 0
+same table: true 0000000000100 0010000000000

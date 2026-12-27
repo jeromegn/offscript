@@ -1,5 +1,5 @@
-// instanceof's common path (fs_instance_of_object) and the general one it
-// falls back to: Proxies, @@hasInstance, bound functions, non-object
+// instanceof's common path (an Object and a plain function) and the general
+// steps: Proxies, @@hasInstance, bound functions, non-object
 // prototypes, null-prototype chains and prototypes changed in between.
 var log = [];
 function show(label, value) { log.push(label + ': ' + value); }

@@ -396,6 +396,8 @@ pub(crate) fn comparison(name: &str) -> Option<Option<&'static str>> {
         // `"key" in object` (oxc's literal-key form and its site variant)
         // returns new_boolean's i31 0 or 1.
         "fs_query_in" | "fs_query_in_at" => None,
+        // Likewise every return of instance_of; a hook's goes through ToBoolean.
+        "instance_of" => None,
         // Not inverted helpers: their generated bodies compare directly.
         "strict_not_equal" if !name.starts_with("$fs_unboxed_") => Some(if local.is_some() {
             "$fs_local_strict_equal"

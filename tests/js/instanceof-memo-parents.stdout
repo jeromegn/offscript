@@ -1,0 +1,25 @@
+distant parent 1: false,true true,false false true
+distant parent 2: false,true true,false false true
+distant parent 5: false,true true,false false true
+shared parent: true true
+shared parent again: true true false
+lazy parent: false true
+lazy parent, properties: false true
+lazy parent, hook: false true
+unrelated functions: 100
+A: 1000000
+F: 0100000
+E: 0010000
+M: 0001000
+Q: 0000100
+Object: 1111111
+Array: 1000000
+Function: 0100000
+Promise: 0000100
+primitives: 0,0,0,0,0,0,0
+other prototypes: 6,0,0,6,0,0,6,0,0
+traps: true true false outer,inner,outer,inner,outer,inner
+throwing trap: RangeError trap throws
+revoked: TypeError TypeError
+trap adds a hook: true false true
+direct call: true false false true false

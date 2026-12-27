@@ -443,7 +443,10 @@ pub fn generate_module() -> WatModule {
         // (plus its values array), and a lookup reaches its shape and values
         // directly. The maps of other object kinds (Function, Array,
         // Promise, ...) are this struct with `own_prototype` and `value` left
-        // null; they never escape as JavaScript values, so `ref.test $Object`
+        // null, except that a Function's map can keep its `instanceof` proof
+        // there (fs_remember_constructor), with `value` set whenever
+        // `own_prototype` is;
+        // they never escape as JavaScript values, so `ref.test $Object`
         // on a JavaScript value still means an ordinary (or exotic Object)
         // object. Keep the two definitions identical.
         struct PropertyMap {
@@ -1172,6 +1175,15 @@ pub fn generate_module() -> WatModule {
         // invalidates every such record. -1 disables the records for good
         // (fs_watch_disable).
         static mut fs_watch_epoch: i32 = 1;
+        // A Function whose map holds this number (an i31) in `value` inherits
+        // the intrinsic @@hasInstance, and the map's `own_prototype` says what
+        // its `prototype` is: the Object itself when that is permanent, or
+        // else the property's slot (an i31), which every use checks and reads
+        // again (fs_remember_constructor). Every other Function that this
+        // depends on stores -1 or its own proof. A new @@hasInstance key,
+        // or a changed prototype of a marked Function, starts a new epoch
+        // (fs_hook_bump); fs_watch_epoch covers neither. 0 stops recording for good.
+        static mut fs_hook_epoch: i32 = 1;
         // How a getter that returns one module binding reports its variable
         // site (fs_learn_getter, module_sites::GETTER_READ). The learner
         // stores the getter's code index C in the first; the body with that
@@ -22839,7 +22851,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Function_prototype_has_instance(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return fs_ordinary_has_instance(first_argument_or_null(arguments), this);
+            return fs_ordinary_has_instance(first_argument_or_null(arguments), this, 0);
         }
 
         fn Function_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -47785,6 +47797,9 @@ pub fn generate_module() -> WatModule {
                 cold.sym_entries = grown;
                 entries = grown;
             }
+            if !ref_test!(symbol_has_instance, null) {
+                if key == (symbol_has_instance as Symbol) { fs_hook_bump(); }
+            }
             // Updating an existing symbol needs no new entry wrapper.
             entries[size] = SymPropertyMapEntry { key: key, value: value };
             cold.sym_size = size + 1;
@@ -50358,6 +50373,16 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Object) {
                 if fs_is_intrinsic_prototype(target as Object) { fs_array_indexed_prototype_clean = 0; }
             }
+            // Only a Function that an `instanceof` proof depends on has a
+            // number in its map (fs_hook_epoch). ClassDefinitionEvaluation
+            // links a new constructor with set_own_prototype itself: no proof
+            // can depend on it yet.
+            if ref_test!(target, Function) {
+                let own: anyref = (target as Function).properties;
+                if ref_test!(own, PropertyMap) {
+                    if !ref_test!((own as PropertyMap).value, null) { fs_hook_bump(); }
+                }
+            }
             if is_null(prototype) { set_own_prototype(target, null); }
             else { set_own_prototype(target, prototype); }
             return 1;
@@ -50461,73 +50486,127 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
-        // `instance instanceof function` for the common case, or -1: a plain
-        // (not bound) function in the current realm that
-        // inherits the intrinsic @@hasInstance (so GetMethod is unobservable
-        // and OrdinaryHasInstance runs), whose own `prototype` is a data
-        // property holding an Object (an unobservable Get), and an Object
-        // instance whose chain is Objects without a Proxy up to that
-        // prototype or null. Anything else takes the general path, which
-        // performs the same steps observably where they are.
-        fn fs_instance_of_object(instance: Object, function: Function) -> i32 {
-            if ((function.strict ^ fs_realm_tag) & -256) != 0 || (function.builtin & 16) != 0 { return -1; }
-            let own: anyref = function.properties;
-            if !ref_test!(own, PropertyMap) { return -1; }
-            let map: PropertyMap = own as PropertyMap;
-            let target: anyref = null;
-            if !ref_test!(map.shape, null) {
-                // A compact map's `prototype` slot holds the value itself
-                // unless it is an accessor.
-                let compact: i32 = fs_compact_slot(map, data!("prototype"));
-                if compact < 0 { return -1; }
-                let values: PropertyValuesArray = map.values;
-                target = values[compact];
-            } else {
-                let slot: i32 = fs_dictionary_index(map, data!("prototype"));
-                if slot < 0 { return -1; }
-                let entries: PropertyEntriesArray = map.entries;
-                let record: Property = entries[slot] as Property;
-                if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return -1; }
-                target = record.value;
-            }
-            if !ref_test!(target, Object) { return -1; }
-            let wanted: Object = target as Object;
-            let value: anyref = instance.value;
-            if !ref_test!(value, null) {
-                if ref_test!(value, ProxyRecord) { return -1; }
-            }
-            let current: anyref = instance.own_prototype;
+        // Whether `wanted` is on `instance`'s prototype chain. Plain Objects
+        // are read directly; any other level, such as a Proxy, takes its
+        // [[GetPrototypeOf]] once, in place.
+        fn fs_prototype_chain_has(instance: anyref, wanted: Object) -> i31ref {
+            let current: anyref = null;
+            if ref_test!(instance, Object) {
+                let object: Object = instance as Object;
+                current = object.own_prototype;
+                if !ref_test!(object.value, null) {
+                    if ref_test!(object.value, ProxyRecord) { current = get_own_prototype(instance); }
+                }
+            } else { current = get_own_prototype(instance); }
             while 1 {
-                if !ref_test!(current, Object) {
+                if ref_test!(current, Object) {
+                    let level: Object = current as Object;
+                    if level == wanted { return 1 as i31ref; }
+                    current = level.own_prototype;
+                    if !ref_test!(level.value, null) {
+                        if ref_test!(level.value, ProxyRecord) { current = get_own_prototype(level); }
+                    }
+                } else {
                     // The end of the chain: a null [[Prototype]] is stored
                     // as JavaScript null (Object.prototype's, and that of
                     // Object.create(null)) or as an absent reference.
-                    if ref_test!(current, null) { return 0; }
-                    if is_null(current) { return 0; }
-                    return -1;
+                    if ref_test!(current, null) { return 0 as i31ref; }
+                    if is_null(current) { return 0 as i31ref; }
+                    current = get_own_prototype(current);
                 }
-                let level: Object = current as Object;
-                if level == wanted { return 1; }
-                let inner: anyref = level.value;
-                if !ref_test!(inner, null) {
-                    if ref_test!(inner, ProxyRecord) { return -1; }
-                }
-                current = level.own_prototype;
             }
-            return -1;
+            return 0 as i31ref;
+        }
+
+        fn fs_hook_bump() {
+            // The number stays a positive i31. Proofs are at least 1, so none
+            // matches once it is 0, and it is never used again.
+            if fs_hook_epoch > 0 {
+                fs_hook_epoch += 1;
+                if fs_hook_epoch == 1073741823 { fs_hook_epoch = 0; }
+            }
+        }
+
+        // Remember where the function's own `prototype` is, right after
+        // fs_inherits_function_has_instance succeeded, before any JavaScript
+        // can run. `wanted` is its value when that is permanent, which the
+        // property itself keeps alive, or else its slot. The Functions between
+        // it and %Function.prototype% are marked, so that
+        // fs_set_prototype_checked notices them; one without a map cannot be,
+        // and nothing is recorded rather than making one.
+        fn fs_remember_constructor(function: Function, map: PropertyMap, wanted: anyref) {
+            if fs_hook_epoch <= 0 { return; }
+            let intrinsic: Function = global_function_prototype as Function;
+            let parent: anyref = function.own_prototype;
+            while 1 {
+                if !ref_test!(parent, Function) { return; }
+                let level: Function = parent as Function;
+                if level == intrinsic { break; }
+                if !ref_test!(level.properties, PropertyMap) { return; }
+                let marked: PropertyMap = level.properties as PropertyMap;
+                // A parent can have no cached slot. Its marker must differ
+                // from every epoch, including 0 after recording stops.
+                if ref_test!(marked.value, null) { marked.value = -1 as i31ref; }
+                parent = level.own_prototype;
+            }
+            map.own_prototype = wanted;
+            map.value = fs_hook_epoch as i31ref;
         }
 
         fn instance_of(instance: anyref, constructor: anyref) -> i31ref {
-            // Ordinary functions, classes and bound functions inherit the
-            // intrinsic @@hasInstance, which is OrdinaryHasInstance.
             if ref_test!(constructor, Function) {
                 let function: Function = constructor as Function;
-                if fs_inherits_function_has_instance(function) {
-                    if ref_test!(instance, Object) {
-                        let fast: i32 = fs_instance_of_object(instance as Object, function);
-                        if fast >= 0 { return fast as i31ref; }
+                // A remembered constructor (fs_remember_constructor) needs
+                // neither its parents nor a search for its `prototype`. The
+                // chain of the instance is never remembered.
+                let own: anyref = function.properties;
+                if ref_test!(own, PropertyMap) {
+                    let map: PropertyMap = own as PropertyMap;
+                    let proof: anyref = map.value;
+                    if !ref_test!(proof, null) {
+                        let known: i32 = ((proof as i31ref) as i32) == fs_hook_epoch;
+                        // Another realm's intrinsic runs in that realm, which
+                        // the errors of a Proxy on the chain show.
+                        if fs_realm_count != 0 {
+                            if ((function.strict ^ fs_realm_tag) & -256) != 0 { known = 0; }
+                        }
+                        if known {
+                            let wanted: anyref = map.own_prototype;
+                            // A `prototype` that can change is read from its
+                            // slot. If the slot now holds another key, or no
+                            // Object, the usual steps decide.
+                            if ref_test!(wanted, i31ref) {
+                                let slot: i32 = (wanted as i31ref) as i32;
+                                wanted = null;
+                                if slot < map.size {
+                                    if ref_test!(map.shape, null) {
+                                        let live_entries: PropertyEntriesArray = map.entries;
+                                        let live: Nullable<Property> = live_entries[slot];
+                                        if !ref_test!(live, null) {
+                                            if (live as Property).key == data!("prototype") { wanted = (live as Property).value; }
+                                        }
+                                    } else {
+                                        let live_keys: I32Array = (map.shape as PropertyShape).keys;
+                                        if live_keys[slot] == data!("prototype") {
+                                            let live_values: PropertyValuesArray = map.values;
+                                            wanted = live_values[slot];
+                                        }
+                                    }
+                                }
+                            }
+                            if ref_test!(wanted, Object) {
+                                if !ref_test!(instance, Object) {
+                                    if !is_object(instance) { return 0 as i31ref; }
+                                }
+                                return fs_prototype_chain_has(instance, wanted as Object);
+                            }
+                        }
                     }
-                    return fs_ordinary_has_instance(instance, constructor);
+                }
+                // Ordinary functions, classes and bound functions inherit the
+                // intrinsic @@hasInstance, which is OrdinaryHasInstance.
+                if fs_inherits_function_has_instance(function) {
+                    return fs_ordinary_has_instance(instance, constructor, 1);
                 }
             }
             if !is_object(constructor) {
@@ -50548,7 +50627,7 @@ pub fn generate_module() -> WatModule {
                 // GetMethod above, but avoids creating a one-element argument
                 // buffer and entering a generic builtin call frame.
                 if method == fs_function_has_instance as Function {
-                    return fs_ordinary_has_instance(instance, constructor);
+                    return fs_ordinary_has_instance(instance, constructor, 0);
                 }
                 let result: anyref = fs_call_explicit(method, constructor, create_arguments_1(instance), null);
                 return ToBoolean(result);
@@ -50557,10 +50636,12 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(constructor, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Right-hand side of 'instanceof' is not callable")));
             }
-            return fs_ordinary_has_instance(instance, constructor);
+            return fs_ordinary_has_instance(instance, constructor, 0);
         }
 
-        fn fs_ordinary_has_instance(instance: anyref, constructor: anyref) -> i31ref {
+        // OrdinaryHasInstance. `inherits` says that the constructor just passed
+        // fs_inherits_function_has_instance, so that it may be remembered.
+        fn fs_ordinary_has_instance(instance: anyref, constructor: anyref, inherits: i32) -> i31ref {
             if !ref_test!(constructor, Function) { return 0 as i31ref; }
 
             // Bound functions delegate [[HasInstance]] through the
@@ -50577,23 +50658,45 @@ pub fn generate_module() -> WatModule {
             if !is_object(instance) { return 0 as i31ref; }
 
             // Get(C, "prototype"): an own data property of a plain function's
-            // map is its value (fs_get_property_value_walk reads the same map).
+            // map is its value (fs_get_property_value_walk reads the same
+            // map). `flags` stays -1 for everything else.
             let target_prototype_anyref: anyref = null;
-            let read: i32 = 0;
+            let flags: i32 = -1;
+            let found: i32 = -1;
             let own: anyref = function.properties;
-            if fs_realm_count == 0 && ref_test!(own, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) {
-                let held: Nullable<Property> = propertymap_peek(own as PropertyMap, data!("prototype"));
-                if !ref_test!(held, null) {
-                    let record: Property = held as Property;
-                    if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+            if ref_test!(own, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) && ((function.strict ^ fs_realm_tag) & -256) == 0 {
+                let map: PropertyMap = own as PropertyMap;
+                if !ref_test!(map.shape, null) {
+                    found = fs_compact_slot(map, data!("prototype"));
+                    if found >= 0 {
+                        flags = fs_shape_flags(map.shape as PropertyShape, found);
+                        let slot_values: PropertyValuesArray = map.values;
+                        target_prototype_anyref = slot_values[found];
+                    }
+                } else {
+                    found = fs_dictionary_index(map, data!("prototype"));
+                    if found >= 0 {
+                        let records: PropertyEntriesArray = map.entries;
+                        let record: Property = records[found] as Property;
+                        flags = record.flags;
                         target_prototype_anyref = record.value;
-                        read = 1;
+                    }
+                }
+                if flags >= 0 {
+                    if (flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { flags = -1; }
+                    else if inherits && ref_test!(target_prototype_anyref, Object) {
+                        // Neither writable nor configurable, as every class's
+                        // and built-in's is, the property can never change.
+                        // Bit 1, enumerable, may have any value. An ordinary
+                        // function's is writable: only its slot is remembered.
+                        if (flags & -3) == 0 { fs_remember_constructor(function, map, target_prototype_anyref); }
+                        else { fs_remember_constructor(function, map, found as i31ref); }
                     }
                 }
             }
             // OrdinaryHasInstance must see the actual property, including a
             // primitive. Only construction substitutes an intrinsic prototype.
-            if !read { target_prototype_anyref = get_property_value(function, data!("prototype")); }
+            if flags < 0 { target_prototype_anyref = get_property_value(function, data!("prototype")); }
             // is it possible to define a local of ref type and not assign anything right away?
             let mut target_prototype: anyref = null;
             let mut prototype: anyref = null;
@@ -50607,24 +50710,9 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function has non-object prototype in instanceof check")));
             }
 
-            // An ordinary prototype object, compared by identity along a
-            // chain whose plain Objects need no [[GetPrototypeOf]] dispatch.
+            // An ordinary prototype object, compared by identity.
             if ref_test!(target_prototype, Object) {
-                let wanted: Object = target_prototype as Object;
-                let current: anyref = instance;
-                while 1 {
-                    if ref_test!(current, Object) {
-                        let object: Object = current as Object;
-                        if ref_test!(object.value, ProxyRecord) { current = get_own_prototype(current); }
-                        else { current = object.own_prototype; }
-                    } else {
-                        current = get_own_prototype(current);
-                    }
-                    if ref_test!(current, null) { return 0 as i31ref; }
-                    if ref_test!(current, Object) {
-                        if (current as Object) == wanted { return 1 as i31ref; }
-                    }
-                }
+                return fs_prototype_chain_has(instance, target_prototype as Object);
             }
 
             prototype = get_own_prototype(instance);

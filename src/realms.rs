@@ -4061,6 +4061,110 @@ mod tests {
     }
 
     #[test]
+    fn realm_instanceof_memo() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script(r#"
+            globalThis.family = () => { class A {} class B extends A {} return { A, B, v: new B() }; };
+            globalThis.older = () => { function A() {} function B() {} Object.setPrototypeOf(B, A); Object.setPrototypeOf(B.prototype, A.prototype); return { A, B, v: new B() }; };
+            globalThis.warm = (v, C) => { let n = 0; for (let i = 0; i < 4; i++) n += v instanceof C; return n; };
+        "#);
+        f.call("func/fs_realm_restore", &[previous]);
+        f.expose("other", child);
+        f.script(r#"
+            const check = (ok, what) => { if (!ok) throw Error(what); };
+            const warm = (v, C) => { let n = 0; for (let i = 0; i < 4; i++) n += v instanceof C; return n; };
+            const hook = { value: v => v === 1, configurable: true };
+            const hooked = () => class { static [Symbol.hasInstance](v) { return v === 1; } };
+            class Mine {} class MineToo extends Mine {}
+            const mine = new MineToo();
+            const older = () => { function A() {} function B() {} Object.setPrototypeOf(B, A); Object.setPrototypeOf(B.prototype, A.prototype); return { A, B, v: new B() }; };
+            for (const make of [other.family, () => ({ A: Mine, B: MineToo, v: mine }), other.older, older]) {
+                const { A, B, v } = make(), intrinsic = Object.getPrototypeOf(A);
+                const all = () => [warm(v, B), other.warm(v, B), warm({}, B), other.warm({}, B)].join();
+                check(all() === '4,4,0,0', 'remembered');
+                Object.defineProperty(A, Symbol.hasInstance, hook);
+                check(1 instanceof B && other.warm(1, B) === 4 && all() === '0,0,0,0', 'hook from another realm');
+                delete A[Symbol.hasInstance];
+                check(all() === '4,4,0,0', 'hook deleted');
+                for (const set of [Object.setPrototypeOf, other.Object.setPrototypeOf]) {
+                    set(A, hooked());
+                    check(1 instanceof B && other.warm(1, B) === 4 && all() === '0,0,0,0', 'parent moved');
+                    // Either realm's intrinsic hook gives the ordinary answer.
+                    for (const root of [Function.prototype, other.Function.prototype]) {
+                        set(A, root);
+                        check(all() === '4,4,0,0' && !(1 instanceof B), 'intrinsic parent');
+                    }
+                }
+                // The error belongs to the realm of the inherited intrinsic.
+                for (const root of [Function.prototype, other.Function.prototype]) {
+                    Object.setPrototypeOf(A, root);
+                    warm(v, B); other.warm(v, B);
+                    const { proxy, revoke } = Proxy.revocable({}, {});
+                    revoke();
+                    for (const run of [warm, other.warm]) {
+                        let error;
+                        try { run(Object.create(proxy), B); } catch (e) { error = e; }
+                        const expected = root === Function.prototype ? TypeError : other.TypeError;
+                        check(error && error.constructor === expected, 'realm of the error');
+                    }
+                }
+                Object.setPrototypeOf(A, intrinsic);
+                check(all() === '4,4,0,0', 'restored');
+                if (make !== other.older && make !== older) continue;
+                // Either realm can replace a writable `prototype`.
+                const first = B.prototype;
+                for (const set of [Reflect.set, other.Reflect.set]) {
+                    const next = {};
+                    set(B, 'prototype', next);
+                    check(all() === '0,0,0,0' && warm(Object.create(next), B) === 4 && other.warm(Object.create(next), B) === 4, 'prototype replaced');
+                    set(B, 'prototype', 1);
+                    for (const run of [warm, other.warm]) {
+                        let error;
+                        try { run(v, B); } catch (e) { error = e; }
+                        const expected = make === older ? TypeError : other.TypeError;
+                        check(error && error.constructor === expected, 'realm of the primitive prototype error');
+                    }
+                    set(B, 'prototype', first);
+                    check(all() === '4,4,0,0', 'prototype restored');
+                }
+            }
+        "#);
+    }
+
+    #[test]
+    fn instanceof_memo_stops_at_its_last_epoch() {
+        let mut f = PolicyFixture::new();
+        let epoch = f.runtime.get_global(&mut f.store, "global/fs_hook_epoch").unwrap();
+        epoch.set(&mut f.store, wasmtime::Val::I32(1_073_741_822)).unwrap();
+        f.script(r#"
+            class A {} class B extends A {}
+            const v = new B();
+            const is = (v, C) => v instanceof C;
+            function F() {}
+            const first = F.prototype, f = new F();
+            const older = round => {
+                for (let i = 0; i < 4; i++) if (!is(f, F) || is({}, F) || is(1, F)) throw Error('function ' + round);
+                F.prototype = {};
+                if (is(f, F) || !is(new F(), F)) throw Error('function prototype ' + round);
+                F.prototype = first;
+            };
+            for (let i = 0; i < 4; i++) if (!is(v, B) || is(1, B)) throw Error('before');
+            older('before');
+            for (let round = 0; round < 3; round++) {
+                Object.defineProperty(A, Symbol.hasInstance, { value: v => v === 1, configurable: true });
+                if (is(v, B) || !is(1, B)) throw Error('hook ' + round);
+                delete A[Symbol.hasInstance];
+                for (let i = 0; i < 4; i++) if (!is(v, B) || is(1, B) || !is(v, A)) throw Error('deleted ' + round);
+                older(round);
+            }
+        "#);
+        assert_eq!(epoch.get(&mut f.store).i32(), Some(0));
+    }
+
+    #[test]
     fn realm_tierup_sequential_captures() {
         fn lazy(f: &mut PolicyFixture, text: &str) {
             let policy = crate::lazy::LazyOptions { tier_threshold: Some(32), batch_bytes: 1, ..Default::default() };
