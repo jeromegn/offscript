@@ -5606,14 +5606,13 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 return Some((*at, crate::call_feedback::Target { body: crate::call_feedback::native_body(code, name), construct: false, protocol: false, arrow: false, clone_of: None }));
             }
 
-            // The scalar frontend supplies an arrow's lexical receiver, and
-            // a guard on that bit rejects every arrow. An arrow compiled in
-            // this batch is still a target when its body does not read the
-            // receiver, which `call_protocol::direct_calls` checks; one from
-            // another batch is not, because its body is not here to check.
+            // Non-construct calls to arrows pass the closure's lexical receiver
+            // (`Function.$this`) directly after the code guard, so arrows
+            // compiled in other batches are valid external direct-call targets
+            // too. Arrows are never constructible (`!site.construct`).
             let arrow = program.function(*target as usize)?.candidate.kind == jawsm::lazy::LazyKind::Arrow;
             let clone = clones.binary_search(target).is_ok();
-            let name = bodies.get(target).filter(|_| !clone || !site.construct).cloned().or_else(|| (!arrow && (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target)))
+            let name = bodies.get(target).filter(|_| !clone || !site.construct).cloned().or_else(|| ((!arrow || !site.construct) && (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target)))
                 .then(|| format!("fs_external_body_{}", namespace + target)))?;
             Some((*at, crate::call_feedback::Target { body: name, construct: site.construct, protocol: site.construct && crate::call_feedback::constructs() && !request.compiled_call_targets.contains(target), arrow,
                 clone_of: (clone && !site.construct).then(|| (namespace + target) as i32) }))
@@ -6342,6 +6341,7 @@ pub(crate) fn optimization_tag() -> &'static str {
             | (u16::from(crate::tier0::speculation::scoped_regions()) << 5)
             | (u16::from(crate::lookups::method_pair::enabled()) << 6)
             | (u16::from(crate::call_protocol::cross_call_enabled()) << 7)
+            | (u16::from(crate::call_protocol::cross_call_inline()) << 15)
             | (u16::from(crate::spec_inline::chain::enabled()) << 8)
             | (u16::from(crate::lookups::shape_layout::enabled()) << 9)
             | ((crate::string_builders::mode() as u16) << 10);

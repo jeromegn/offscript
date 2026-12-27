@@ -211,6 +211,7 @@ pub(crate) fn predicate_name(name: &str) -> &str {
         "$fs_local_fs_typeof_is_undefined" => "$fs_typeof_is_undefined",
         "$fs_local_fs_loose_nullish" => "$fs_loose_nullish",
         "$fs_local_fs_is_immediate" => "$fs_is_immediate",
+        "$fs_local_fs_equal_literal" => "$fs_equal_literal",
         _ => name,
     }
 }
@@ -1231,7 +1232,7 @@ impl<'a> Lowerer<'a> {
                 };
                 let v = stack.pop()?;
                 let mut code = self.to_any(v)?;
-                code.extend([off_op, len_op, W::call("$fs_equal_literal")]);
+                code.extend([off_op, len_op, W::call(name)]);
                 stack.push(SVal::Bool(code));
                 return Some(());
             }

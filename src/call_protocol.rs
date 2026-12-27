@@ -37,7 +37,9 @@ use tarnik_ast::{Name, NameText, WatInstruction as W, WatModule};
 use crate::type_hints::PROTOCOL_GLOBALS;
 
 mod cross_call;
-pub(crate) use cross_call::{enabled as cross_call_enabled, expand as expand_cross_calls};
+pub(crate) use cross_call::{
+    enabled as cross_call_enabled, expand as expand_cross_calls, inline_enabled as cross_call_inline,
+};
 
 /// The marker bit in `Function.strict` (bits 0..4 are taken, 8..31 hold the
 /// realm tag; see `call_arguments::frontend`).
@@ -627,7 +629,23 @@ fn is_non_throwing_helper(name: &str) -> bool {
                 | "$strict_not_equal"
                 | "$fs_local_strict_equal"
                 | "$fs_local_strict_not_equal"
+                | "$fs_branch_strict_equal"
+                | "$fs_branch_strict_not_equal"
+                | "$fs_branch_fs_local_strict_equal"
+                | "$fs_branch_fs_local_strict_not_equal"
+                | "$fs_strict_equal_string_rhs"
                 | "$fs_equal_literal"
+                | "$fs_string_equals"
+                | "$fs_string_equals_slow"
+                | "$fs_string_equals_memory"
+                | "$fs_string_units_equal_memory"
+                | "$fs_memory_equals"
+                | "$fs_is_small_integer"
+                | "$fs_small_integer_value"
+                | "$fs_node_als_get"
+                | "$fs_node_als_has"
+                | "$fs_collection_hash"
+                | "$fs_collection_find"
                 | "$logical_not"
                 | "$fs_local_logical_not"
                 | "$cast_ref_to_i32_bool"
@@ -691,6 +709,7 @@ fn is_js_call(name: &str) -> bool {
         || name.starts_with("$fs_intrinsic_")
         || name.starts_with("$fs_native_")
         || name.starts_with("$fs_unit_callback")
+        || name.starts_with("$fs_unit_call")
         || name.starts_with("$fs_require_call")
         || name.starts_with("$fs_scalar_")
         || name.starts_with("$fs_eval")
@@ -1497,39 +1516,32 @@ fn code_guards(module: &mut WatModule, entries: &[Name], base: usize) -> usize {
     }
     if count > 0 && module.get_function(SAME_CODE.trim_start_matches('$')).is_none() {
         use tarnik_ast::WasmType as T;
-        let mut f = tarnik_ast::WatFunction::new(SAME_CODE.trim_start_matches('$'));
-        f.add_param("$candidate", &T::Anyref);
-        f.add_param("$scope", &T::r#ref("$Scope"));
-        f.add_param("$code", &T::I32);
-        f.add_result(T::I32);
-        f.add_local_exact("$function", T::ref_null("$Function"));
-        f.set_body(vec![
-            W::local_get("$candidate"),
-            W::ref_test(T::r#ref("$Function")),
-            W::r#if(
-                vec![
-                    W::local_get("$candidate"),
-                    W::ref_cast(T::r#ref("$Function")),
-                    W::local_tee("$function"),
-                    W::struct_get("$Function", "$func"),
-                    W::local_get("$code"),
-                    W::I32Eq,
-                    W::r#if(
-                        vec![
-                            W::local_get("$function"),
-                            W::struct_get("$Function", "$scope"),
-                            W::local_get("$scope"),
-                            W::RefEq,
-                            W::Return,
-                        ],
-                        None,
-                    ),
-                ],
-                None,
-            ),
-            W::I32Const(0),
-        ]);
-        module.add_function(f);
+        // Single RTT cast (`br_on_cast_fail`) into a non-null `(ref $Function)`
+        // local + branchless `($func == $code) & ($scope == $scope)` keeps the
+        // guard small enough to inline and avoids nested branch mispredictions.
+        crate::ecmascript::raw(
+            module,
+            SAME_CODE.trim_start_matches('$'),
+            &[("$candidate", T::Anyref), ("$scope", T::r#ref("$Scope")), ("$code", T::I32)],
+            Some(T::I32),
+            &[("$function", T::r#ref("$Function"))],
+            "block $other (result anyref)
+               local.get $candidate
+               br_on_cast_fail $other anyref (ref $Function)
+               local.tee $function
+               struct.get $Function $func
+               local.get $code
+               i32.eq
+               local.get $function
+               struct.get $Function $scope
+               local.get $scope
+               ref.eq
+               i32.and
+               return
+             end
+             drop
+             i32.const 0",
+        );
     }
     count
 }
@@ -3069,10 +3081,17 @@ fn direct_calls(
                         && (!in_loop || split || pair.iter().all(|(target, _)| inlined_in_place(target)))
                     {
                         let mut usable = true;
-                        for ((code, scalar), arrow) in pair {
+                        let mut arrow_this = [false; 2];
+                        let null_meta = arguments.last().is_some_and(|meta| *meta == [W::ref_null_any()]);
+                        for (slot, ((code, scalar), arrow)) in pair.iter().enumerate() {
+                            let is_arrow = arrows.contains(code) || *arrow;
+                            if is_arrow && !null_meta {
+                                usable = false;
+                                break;
+                            }
                             let reads_receiver = *code < 0 || graph.own(scalar).is_none_or(|facts| facts.reads_receiver);
+                            arrow_this[slot] = is_arrow && reads_receiver;
                             let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
-                            usable &= !(reads_receiver && (arrows.contains(code) || *arrow));
                             if usable && *code >= 0 && !agnostic {
                                 let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
                                     if values.len() != 1 { return None; }
@@ -3100,8 +3119,8 @@ fn direct_calls(
                                 plain_split: &mut plain_split, number_entries: &mut number_entries,
                                 numeric_used: &mut numeric_used, used_external: &mut used_external,
                             };
-                            let mut arm0 = poly_arm(&site, &mut state, pair[0].0);
-                            let mut arm1 = poly_arm(&site, &mut state, pair[1].0);
+                            let mut arm0 = poly_arm(&site, &mut state, pair[0].0, arrow_this[0]);
+                            let mut arm1 = poly_arm(&site, &mut state, pair[1].0, arrow_this[1]);
                             if crate::call_feedback::stats() {
                                 arm0.3.splice(0..0, crate::call_feedback::increment("hits"));
                                 arm1.3.splice(0..0, crate::call_feedback::increment("hits"));
@@ -3119,24 +3138,39 @@ fn direct_calls(
                             return None;
                         }
                     }
-                    // The receiver guard rejects a function that carries
-                    // its own receiver (an arrow, bit 31 of `builtin`). A
-                    // body that never reads its receiver runs the same
-                    // whatever the site passes, so it needs no such guard,
-                    // and an arrow is then a target like any other function.
-                    // An arrow that does read it would fail the guard on
-                    // every call: leave its site alone.
+                    // Every arrow function's code index is created exclusively
+                    // as an arrow (`bind_this` / `bind_derived_this_cell`), so
+                    // its receiver is always `Function.$this`. When an arrow
+                    // target reads its receiver (or lives in another unit),
+                    // pass `DIRECT_CALLEE.$this` directly instead of rejecting
+                    // the site or guarding `builtin >= 0`. Non-construct only.
+                    let null_meta = arguments.last().is_some_and(|meta| *meta == [W::ref_null_any()]);
                     let target = if use_feedback {
                         observed.and_then(|target| {
+                            let is_arrow = arrows.contains(&target.0) || observed_target.is_some_and(|observed| observed.arrow);
+                            if is_arrow && (construct || !null_meta) {
+                                return None;
+                            }
                             let reads_receiver = target.0 < 0 || graph.own(&target.1).is_none_or(|facts| facts.reads_receiver);
-                            if reads_receiver && (arrows.contains(&target.0) || observed_target.is_some_and(|observed| observed.arrow)) { return None; }
-                            Some((target.clone(), true, whole_script && reads_receiver))
+                            let arrow_this = is_arrow && reads_receiver;
+                            let receiver_guard = whole_script && reads_receiver && !is_arrow;
+                            Some((target.clone(), true, receiver_guard, arrow_this))
                         })
-                    } else { hinted };
-                    // An observed target in another unit: enter whatever the site
-                    // holds, without a guard on that one target. A split
-                    // number result and the intrinsics keep their own paths.
-                    if use_feedback && !construct && call == "$fs_call_scalar" && cross_call_enabled()
+                    } else {
+                        hinted.map(|(target, method, receiver_guard)| {
+                            let is_arrow = arrows.contains(&target.0);
+                            let reads_receiver = target.0 < 0 || graph.own(&target.1).is_none_or(|facts| facts.reads_receiver);
+                            let arrow_this = is_arrow && reads_receiver && null_meta;
+                            let receiver_guard = if arrow_this { false } else { receiver_guard };
+                            (target, method, receiver_guard, arrow_this)
+                        })
+                    };
+                    // Explicit inline cross-call mode (`OFFSCRIPT_CROSS_CALL=1`):
+                    // enter whatever the site holds without a single-target guard.
+                    // Default trampoline mode keeps the monomorphic external code
+                    // guard (including cross-unit arrows) and localizes residual
+                    // calls in `cross_call::expand`.
+                    if use_feedback && !construct && call == "$fs_call_scalar" && cross_call_inline()
                         && observed.is_some_and(|(code, _)| *code < 0)
                     {
                         let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
@@ -3151,7 +3185,7 @@ fn direct_calls(
                         sites += 1;
                         return None;
                     }
-                    if let Some(((code, scalar), method, receiver_guard)) = target.as_ref().map(|(t, m, r)| ((&t.0, &t.1), *m, *r)) {
+                    if let Some(((code, scalar), method, receiver_guard, arrow_this)) = target.as_ref().map(|(t, m, r, a)| ((&t.0, &t.1), *m, *r, *a)) {
                         // The closure still has to carry both protocol marks:
                         // code identity alone does not prove its realm/flags.
                         // Select once during compilation rather than taxing
@@ -3176,7 +3210,7 @@ fn direct_calls(
                         // kind, and observed targets that read their receiver,
                         // need the lexical-this check.
                         let is_leaf = *code >= 0 && leaf_codes.contains(code);
-                        let spec_inlined = (is_leaf && !protocol && !construct && scalar != name.as_str()
+                        let spec_inlined = (is_leaf && !protocol && !construct && !arrow_this && scalar != name.as_str()
                             && (in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS || crate::spec_inline::large_caller(caller_insns)
                                 || use_feedback && crate::spec_inline::chain::enabled()))
                             .then(|| {
@@ -3283,7 +3317,14 @@ fn direct_calls(
                             W::local_get(DIRECT_CALLEE),
                             W::struct_get("$Function", "$scope"),
                         ];
-                        direct.extend(arguments[1].iter().cloned());
+                        if arrow_this {
+                            direct.extend([
+                                W::local_get(DIRECT_CALLEE),
+                                W::struct_get("$Function", "$this"),
+                            ]);
+                        } else {
+                            direct.extend(arguments[1].iter().cloned());
+                        }
                         // Every argument the Number entry takes unboxed is
                         // a local Number boxed here: pass the f64.
                         let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
@@ -3398,7 +3439,7 @@ fn direct_calls(
                             [W::LocalGet(_), W::StructNew(boxed)] => boxed == "$Number",
                             _ => false,
                         });
-                        let projected = (inline && !split && agnostic && simple_operands).then(|| {
+                        let projected = (inline && !split && agnostic && !arrow_this && simple_operands).then(|| {
                             returned_argument(rewriter.module().get_function(scalar)?)
                         }).flatten();
                         if let Some(slot) = projected {
@@ -3477,8 +3518,8 @@ fn direct_calls(
                                 plain_split: &mut plain_split, number_entries: &mut number_entries,
                                 numeric_used: &mut numeric_used, used_external: &mut used_external,
                             };
-                            let arm0 = poly_arm(&site, &mut state, &pair[0]);
-                            let arm1 = poly_arm(&site, &mut state, &pair[1]);
+                            let arm0 = poly_arm(&site, &mut state, &pair[0], false);
+                            let arm1 = poly_arm(&site, &mut state, &pair[1], false);
                             let mut code_list = Vec::new();
                             code_list.push(inline_poly2_target(arguments[0], receiver_guard, arm0, arm1, generic));
                             if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
@@ -4009,19 +4050,25 @@ fn localize_callback_loops(module: &mut WatModule) {
         let original = ORIGINAL[arity];
         crate::ecmascript::raw(module, &LOCAL[arity][1..], &params, Some(T::Anyref),
             &[("$f", T::r#ref("$Function")), ("$code", T::I32), ("$flags", T::I32)],
-            &format!("block $miss
-                (block $typed (result (ref $Function)) local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
-                local.tee $f struct.get $Function $strict global.get $fs_realm_tag i32.xor
-                local.tee $flags i32.const {mask} i32.and i32.const {PLAIN} i32.ne br_if $miss
-                local.get $flags global.get $global_strict_mode i32.xor
-                i32.const {flip_bits} i32.and i32.const 1 i32.eq br_if $miss
+            &format!("block $not_fn (result anyref)
+                local.get $func br_on_cast_fail $not_fn anyref (ref $Function)
+                local.tee $f struct.get $Function $strict
+                global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
+                i32.xor local.tee $flags
+                i32.const {mask} i32.and
+                local.get $flags i32.const {flip_bits} i32.and i32.const 1 i32.eq
+                i32.or
+                if
+                  local.get $func local.get $this {actuals}return_call {original}
+                end
                 local.get $f struct.get $Function $scope
                 local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
                 if (result anyref) local.get $f struct.get $Function $this else local.get $this end
                 {actuals}{padding}i32.const {arity} ref.null any
                 local.get $f struct.get $Function $func local.tee $code global.set $fs_scalar_code
                 local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
-             end local.get $func local.get $this {actuals}return_call {original}",
+              end drop
+              local.get $func local.get $this {actuals}return_call {original}",
              mask = !(255 ^ PLAIN), flip_bits = 1 | AGNOSTIC));
     }
 }
@@ -4204,10 +4251,23 @@ fn inline_target(operand: &[W], expected: W, agnostic: bool, receiver: bool, che
     let mut checks = operand.to_vec();
     checks.extend([W::ref_test(T::r#ref("$Function")), W::I32Eqz, W::BrIf(miss.into())]);
     checks.extend_from_slice(operand);
-    checks.extend([W::ref_cast(T::r#ref("$Function")), W::local_tee(DIRECT_CALLEE),
-        W::struct_get("$Function", "$func"), expected, W::I32Ne, W::BrIf(miss.into())]);
+    // Combine code identity, optional non-arrow receiver check, and realm/strictness
+    // flags into one mismatch mask so the fast path takes a single branch after the cast.
+    checks.extend([
+        W::ref_cast(T::r#ref("$Function")),
+        W::local_tee(DIRECT_CALLEE),
+        W::struct_get("$Function", "$func"),
+        expected,
+        W::I32Xor,
+    ]);
     if receiver {
-        checks.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$builtin"), W::i32_const(0), W::I32LtS, W::BrIf(miss.into())]);
+        checks.extend([
+            W::local_get(DIRECT_CALLEE),
+            W::struct_get("$Function", "$builtin"),
+            W::i32_const(i32::MIN),
+            W::I32And,
+            W::I32Or,
+        ]);
     }
     checks.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$strict"), W::global_get("$fs_realm_tag")]);
     let required = if agnostic { PLAIN | AGNOSTIC } else {
@@ -4215,8 +4275,15 @@ fn inline_target(operand: &[W], expected: W, agnostic: bool, receiver: bool, che
         PLAIN
     };
     let checked_bits = if agnostic { required } else { required | 1 };
-    checks.extend([W::i32_const(required), W::I32Or, W::I32Xor, W::i32_const(!(255 ^ checked_bits)),
-        W::I32And, W::BrIf(miss.into())]);
+    checks.extend([
+        W::i32_const(required),
+        W::I32Or,
+        W::I32Xor,
+        W::i32_const(!(255 ^ checked_bits)),
+        W::I32And,
+        W::I32Or,
+        W::BrIf(miss.into()),
+    ]);
     if check_budget {
         checks.extend([W::global_get(BUDGET), W::i32_const(0), W::I32LeS, W::BrIf(miss.into())]);
     }
@@ -4358,7 +4425,7 @@ struct PolyState<'a> {
 /// Number entry); another unit's through its published scalar code index,
 /// which its guard compares and the unit initializer resolves (-1 when it has
 /// none, which no Function's code matches).
-fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, String)) -> (W, bool, bool, Vec<W>) {
+fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, String), arrow_this: bool) -> (W, bool, bool, Vec<W>) {
     let (arguments, split) = (site.arguments, site.split);
     let store_result = |direct: &mut Vec<W>, plain_split: &mut bool| if split {
         *plain_split = true;
@@ -4369,7 +4436,12 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
     if *code < 0 {
         let global = format!("$fs_external_code_{}", -code - 1);
         let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
-        direct.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
+        if arrow_this {
+            direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")]);
+        } else {
+            direct.extend(arguments[1].iter().cloned());
+        }
+        direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
         direct.extend(scalar_table_call(W::global_get(&global)));
         store_result(&mut direct, state.plain_split);
         *state.used_external.entry(-code - 1).or_default() += 1;
@@ -4378,7 +4450,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
     let agnostic = site.marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
     let expected = expected_code(*code, site.relocatable, site.clones, state.used_external);
     let is_leaf = site.leaf_codes.contains(code);
-    let spec_inlined = (site.inline && is_leaf && scalar != site.caller)
+    let spec_inlined = (site.inline && is_leaf && !arrow_this && scalar != site.caller)
         .then(|| {
             let callee_fn = site.module.get_function(scalar)?;
             crate::spec_inline::try_inline(site.module, callee_fn, arguments, split, *state.caller_insns, state.caller_insns.saturating_sub(state.caller_start), *state.inlined_sites)
@@ -4415,7 +4487,11 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         W::local_get(DIRECT_CALLEE),
         W::struct_get("$Function", "$scope"),
     ];
-    direct.extend(arguments[1].iter().cloned());
+    if arrow_this {
+        direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")]);
+    } else {
+        direct.extend(arguments[1].iter().cloned());
+    }
     for (slot, operand) in arguments[2..].iter().enumerate() {
         if numbers.is_some_and(|slots| slot < 4 && slots & (1 << slot) != 0) {
             direct.push(operand[0].clone());
@@ -4455,44 +4531,70 @@ fn direct_target(name: &str, agnostic: bool, method: bool) -> tarnik_ast::WatFun
     target.add_result(tarnik_ast::WasmType::ref_null("$Function"));
     target.add_local_exact("$function", tarnik_ast::WasmType::r#ref("$Function"));
     // Method sites pass the receiver directly, so lexical-this arrows retain
-    // the frontend that substitutes Function.this. Ordinary named sites are
-    // unchanged. This guard is selected statically, outside the hot frontend.
-    let receiver_guard = if method {
-        "local.get $function struct.get $Function $builtin i32.const 0 i32.lt_s
-         if ref.null $Function return end"
-    } else { "" };
-    let (strictness, required, mask) = if agnostic {
-        ("", PLAIN | AGNOSTIC, !(0xff ^ (PLAIN | AGNOSTIC)))
+    // the frontend that substitutes Function.this. Ordinary named sites and
+    // arrow targets do not reject bit 31. Combine code identity, optional
+    // arrow rejection, and realm/protocol/strictness checks into one branchless
+    // `select` after the single `br_on_cast_fail` RTT test.
+    let receiver_bit = if method {
+        "local.get $function struct.get $Function $builtin i32.const -2147483648 i32.and i32.or"
     } else {
-        ("global.get $global_strict_mode i32.or", PLAIN, !(0xff ^ (PLAIN | 1)))
+        ""
+    };
+    let strict_check = if agnostic {
+        format!(
+            "local.get $function
+             struct.get $Function $strict
+             global.get $fs_realm_tag
+             i32.const {required}
+             i32.or
+             i32.xor
+             i32.const {mask}
+             i32.and",
+            required = PLAIN | AGNOSTIC,
+            mask = !(0xff ^ (PLAIN | AGNOSTIC)),
+        )
+    } else {
+        // Also admit `PLAIN | AGNOSTIC` targets across strict/sloppy boundaries
+        // (e.g. cross-unit external targets whose `AGNOSTIC` bit is only known
+        // dynamically on the closure).
+        target.add_local_exact("$mismatch", tarnik_ast::WasmType::I32);
+        format!(
+            "local.get $function
+             struct.get $Function $strict
+             global.get $fs_realm_tag
+             global.get $global_strict_mode
+             i32.or
+             i32.const {PLAIN}
+             i32.or
+             i32.xor
+             local.tee $mismatch
+             i32.const {mask}
+             i32.and
+             local.get $mismatch
+             i32.const {flip_bits}
+             i32.and
+             i32.const 1
+             i32.eq
+             i32.or",
+            mask = !(0xff ^ PLAIN),
+            flip_bits = 1 | AGNOSTIC,
+        )
     };
     target.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $fs_direct_other (result anyref)
            local.get $func
            br_on_cast_fail $fs_direct_other anyref (ref $Function)
            local.tee $function
+           ref.null $Function
+           local.get $function
            struct.get $Function $func
            local.get $code
-           i32.ne
-           if
-             ref.null $Function
-             return
-           end
-           {receiver_guard}
-           local.get $function
-           struct.get $Function $strict
-           global.get $fs_realm_tag
-           {strictness}
-           i32.const {required}
-           i32.or
            i32.xor
-           i32.const {mask}
-           i32.and
-           if
-             ref.null $Function
-             return
-           end
-           local.get $function
+           {receiver_bit}
+           {strict_check}
+           i32.or
+           i32.eqz
+           select (result (ref null $Function))
            return
          end
          drop
@@ -5657,5 +5759,65 @@ mod tests {
         let wasm = wat::parse_str(&wat).unwrap();
         let output = crate::run_program(&wasm, crate::RunOptions { fuel: None, stream_output: false, ..Default::default() }).unwrap();
         assert_eq!(output, "55 65 22.5 67.5 1.5 0\n");
+    }
+
+    #[test]
+    fn pure_runtime_helpers_do_not_mark_leaves_as_throwing() {
+        for helper in [
+            "$fs_local_fs_equal_literal",
+            "$fs_equal_literal",
+            "$fs_string_equals",
+            "$fs_string_equals_memory",
+            "$fs_branch_strict_equal",
+            "$fs_branch_fs_local_strict_equal",
+            "$fs_node_als_get",
+            "$fs_node_als_has",
+            "$fs_collection_hash",
+            "$fs_collection_find",
+            "$fs_typeof_is_object",
+            "$fs_local_fs_typeof_is_object",
+        ] {
+            assert!(is_non_throwing_helper(helper), "{helper} should be non-throwing");
+        }
+        let mut module = WatModule::new();
+        for (name, body) in [
+            ("als_leaf", vec![W::i32_const(0), W::ref_null_any(), W::call("$fs_node_als_get"), W::Return]),
+            ("lit_leaf", vec![W::local_get("$x"), W::i32_const(16), W::i32_const(3), W::call("$fs_local_fs_equal_literal"), W::Return]),
+            ("throwing_leaf", vec![W::local_get("$x"), W::i32_const(16), W::call("$get_property_value"), W::Return]),
+        ] {
+            let mut f = tarnik_ast::WatFunction::new(name);
+            f.set_body(body);
+            module.add_function(f);
+        }
+        let graph = Graph::new(&module, &BTreeSet::new(), None, false);
+        assert!(!graph.can_throw("als_leaf"));
+        assert!(!graph.can_throw("lit_leaf"));
+        assert!(graph.can_throw("throwing_leaf"));
+    }
+
+    #[test]
+    fn streamlined_guards_use_single_cast_and_branchless_checks() {
+        let mut module = WatModule::new();
+        let mut f = tarnik_ast::WatFunction::new("fs_scalar_body_rec-1");
+        f.add_param("$parentScope", &tarnik_ast::WasmType::r#ref("$Scope"));
+        f.set_body(vec![
+            W::local_get("$f"),
+            W::call("$fs_is_current_function"),
+            W::r#if(vec![W::return_call("$rec-1")], None),
+        ]);
+        module.add_function(f);
+        let entries: Vec<Name> = vec!["$rec-1".into()];
+        assert_eq!(code_guards(&mut module, &entries, 10), 1);
+        let same = module.get_function("fs_is_same_code").unwrap().to_string();
+        assert!(same.contains("br_on_cast_fail"), "{same}");
+        assert!(!same.contains("ref.test"), "{same}");
+        assert!(!same.contains("if"), "fs_is_same_code should be branchless after cast:\n{same}");
+
+        for (agnostic, method) in [(false, false), (true, false), (false, true), (true, true)] {
+            let guard = direct_target("g", agnostic, method).to_string();
+            assert!(guard.contains("br_on_cast_fail"), "{guard}");
+            assert!(guard.contains("select (result (ref null $Function))"), "{guard}");
+            assert!(!guard.contains("\n  if"), "direct_target should use select instead of if:\n{guard}");
+        }
     }
 }
