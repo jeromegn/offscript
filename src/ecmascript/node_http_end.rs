@@ -275,6 +275,16 @@ const IS_IMMEDIATE: &str = r#"
     drop i32.const 0
 "#;
 
+// The same answer as fs_node_matches(map, name, _, 2) for a known name.
+const LACKS: &str = r#"
+    local.get $map struct.get $Object $value ref.is_null i32.eqz if i32.const 0 return end
+    local.get $map struct.get $Object $shape ref.is_null if (result i32)
+        local.get $map local.get $key call $propertymap_get ref.is_null
+    else
+        local.get $map local.get $key call $fs_compact_slot i32.const 0 i32.lt_s
+    end
+"#;
+
 // The config array of mod_http.js, prepareEnd, in the order used there.
 const PLAN: &str = r#"
     block $failed
@@ -291,10 +301,14 @@ const PLAN: &str = r#"
         local.get $config i32.const 8 call $fs_node_end_item local.set $extra
         local.get $extra i32.const 0 call $fs_node_end_item call $fs_node_end_ascii br_on_null $failed local.set $prefix
         local.get $extra i32.const 7 call $fs_node_end_item call $fs_node_end_key local.tee $date i32.const 0 i32.le_s br_if $failed
+        local.get $extra i32.const 12 call $fs_node_end_item call $fs_node_end_key
+        local.tee $prefinish i32.const 0 i32.lt_s if i32.const 0 local.set $prefinish end
+        local.get $extra i32.const 11 call $fs_node_end_item call $fs_node_end_ascii br_on_null $failed local.set $ok
+        local.get $extra i32.const 8 call $fs_node_end_item call $fs_node_end_ascii br_on_null $failed local.set $date_name
         local.get $pins local.get $response local.get $state local.get $socket local.get $exchange
         local.get $config i32.const 9 call $fs_node_end_item ref.cast (ref $Array) struct.get $Array $array
         local.get $extra ref.cast (ref $Array) struct.get $Array $array
-        local.get $prefix local.get $date
+        local.get $prefix local.get $date local.get $prefinish local.get $ok local.get $date_name
         ref.null $String f64.const 0 struct.new $FSNodeEndPlan return
     end
     ref.null any
@@ -395,10 +409,15 @@ const END: &str = r#"
 
         ;; No 'prefinish' listener, own or inherited.
         local.get $values local.get $slots i32.const 6 array.get $I32Array array.get $PropertyValuesArray
-        local.tee $item br_on_cast_fail $other anyref (ref $Object)
+        br_on_cast_fail $other anyref (ref $Object) local.tee $table
         struct.get $Object $own_prototype i32.const 2 call $fs_node_end_immediate i32.eqz br_if $no
-        local.get $item local.get $constants i32.const 12 array.get $AnyrefArray ref.null any i32.const 2
-        call $fs_node_matches i32.eqz br_if $no
+        local.get $plan struct.get $FSNodeEndPlan $prefinish_key local.tee $size if (result i32)
+            local.get $table local.get $size call $fs_node_end_lacks
+        else
+            local.get $table local.get $constants i32.const 12 array.get $AnyrefArray ref.null any i32.const 2
+            call $fs_node_matches
+        end
+        i32.eqz br_if $no
 
         ;; Status codes that allow a body.
         local.get $values local.get $slots i32.const 3 array.get $I32Array array.get $PropertyValuesArray
@@ -410,16 +429,15 @@ const END: &str = r#"
         local.get $status i32.const 205 i32.eq br_if $no
         local.get $status i32.const 304 i32.eq br_if $no
         local.get $values local.get $slots i32.const 4 array.get $I32Array array.get $PropertyValuesArray
-        local.tee $item ref.is_null local.tee $unnamed if
+        local.tee $item ref.is_null local.tee $unnamed if (result (ref $String))
             local.get $status i32.const 200 i32.ne br_if $no
-            local.get $constants i32.const 11 array.get $AnyrefArray local.set $item
             local.get $constants i32.const 5 array.get $AnyrefArray local.get $constants i32.const 6 array.get $AnyrefArray
-            local.get $item i32.const 3 call $fs_node_matches i32.eqz br_if $no
-        end
-        local.get $item call $fs_node_end_ascii br_on_null $no local.tee $reason
-        struct.get $String $length local.tee $size i32.eqz br_if $no
-        local.get $size i32.const 256 i32.gt_u br_if $no
-        local.get $unnamed i32.eqz if
+            local.get $constants i32.const 11 array.get $AnyrefArray i32.const 3 call $fs_node_matches i32.eqz br_if $no
+            local.get $plan struct.get $FSNodeEndPlan $ok_text
+        else
+            local.get $item call $fs_node_end_ascii br_on_null $no local.tee $reason
+            struct.get $String $length local.tee $size i32.eqz br_if $no
+            local.get $size i32.const 256 i32.gt_u br_if $no
             ;; Node.js validates this text only in writeHead(). The host reads
             ;; lines, so a control character must not get there.
             local.get $reason struct.get $String $data ref.cast (ref $StringBytes) local.set $bytes
@@ -430,7 +448,9 @@ const END: &str = r#"
                 i32.const 32 i32.lt_u br_if $no
                 local.get $size br_if $text
             end
+            local.get $reason
         end
+        local.set $reason
 
         local.get $plan struct.get $FSNodeEndPlan $pins call $fs_node_end_pinned i32.eqz if i32.const 2 return end
         ;; The ordinary listener calls JSON.stringify on the response metadata.
@@ -499,8 +519,7 @@ const END: &str = r#"
                 end
             end
             local.get $dated if
-                local.get $item local.get $constants i32.const 7 array.get $AnyrefArray ref.null any i32.const 2
-                call $fs_node_matches local.set $dated
+                local.get $table local.get $plan struct.get $FSNodeEndPlan $date_key call $fs_node_end_lacks local.set $dated
             end
         end
         local.get $dated if
@@ -509,8 +528,7 @@ const END: &str = r#"
             call $fs_js_host_now local.get $plan struct.get $FSNodeEndPlan $date_start f64.sub local.tee $number
             f64.const 0 f64.ge local.get $number f64.const 1000 f64.lt i32.and i32.eqz if i32.const 3 return end
             local.get $plan struct.get $FSNodeEndPlan $date_text local.tee $date ref.is_null br_if $no
-            local.get $constants i32.const 8 array.get $AnyrefArray call $fs_node_end_ascii br_on_null $no local.set $name
-            local.get $out local.get $at local.get $name i32.const 58 i32.const 32 call $fs_node_end_put local.set $at
+            local.get $out local.get $at local.get $plan struct.get $FSNodeEndPlan $date_name i32.const 58 i32.const 32 call $fs_node_end_put local.set $at
             local.get $out local.get $at local.get $date ref.as_non_null i32.const 13 i32.const 10 call $fs_node_end_put local.set $at
         end
         local.get $out local.get $at i32.const 13 array.set $StringBytes
@@ -762,6 +780,14 @@ pub(crate) fn install(module: &mut WatModule) {
     );
     raw(
         module,
+        "fs_node_end_lacks",
+        &[("$map", object.clone()), ("$key", T::I32)],
+        Some(T::I32),
+        &[],
+        LACKS,
+    );
+    raw(
+        module,
         "fs_node_http_plan",
         &[("$config", T::Anyref)],
         Some(T::Anyref),
@@ -774,6 +800,9 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$extra", T::Anyref),
             ("$prefix", string.clone()),
             ("$date", T::I32),
+            ("$prefinish", T::I32),
+            ("$ok", string.clone()),
+            ("$date_name", string.clone()),
         ],
         PLAN,
     );

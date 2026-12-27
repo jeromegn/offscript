@@ -49,6 +49,45 @@ const done = 'prefinish,finish,close';
 // name: [handler(res, end, req), status, body, log (undefined: compare only)]
 const routes = {
   plain: [(res, end) => end('ok'), 200, 'ok', done],
+  // The native step reads STATUS_CODES[200], JSON and Date for every reply.
+  // Move, change and hide them, before a route below makes it start over.
+  statusText: [(res, end) => {
+    const { STATUS_CODES } = http, text = STATUS_CODES[200];
+    STATUS_CODES[200] = 'Fine';
+    try { end('ok'); } finally { STATUS_CODES[200] = text; }
+    note(res.statusMessage);
+  }, 200, 'ok', 'prefinish,Fine,finish,close'],
+  statusTextDeleted: [(res, end) => {
+    const { STATUS_CODES } = http, text = STATUS_CODES[200];
+    delete STATUS_CODES[200];
+    try { end('ok'); } finally { STATUS_CODES[200] = text; }
+    note(res.statusMessage);
+  }, 200, 'ok', 'prefinish,unknown,finish,close'],
+  statusTextGetter: [(res, end) => {
+    patched(http.STATUS_CODES, 200, { get() { note('read'); return 'Got'; } }, () => end('ok'));
+    note(res.statusMessage);
+  }, 200, 'ok', 'read,prefinish,Got,finish,close'],
+  movedGlobals: [(res, end) => {
+    for (const name of ['Date', 'JSON']) {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+      delete globalThis[name];
+      Object.defineProperty(globalThis, name, descriptor);
+    }
+    end('ok');
+    note(res.statusMessage);
+  }, 200, 'ok', 'prefinish,OK,finish,close'],
+  globalGetters: [(res, end) => {
+    const { Date, JSON } = globalThis;
+    patched(globalThis, 'Date', { get() { note('Date'); return Date; } }, () =>
+      patched(globalThis, 'JSON', { get() { note('JSON'); return JSON; } }, () => end('ok')));
+  }, 200, 'ok', undefined],
+  // A header table that is a dictionary, with and without its own date.
+  deletedHeader: [(res, end) => {
+    for (const name of ['x-a', 'x-b', 'date']) res.setHeader(name, name);
+    res.removeHeader('x-a');
+    res.removeHeader('date');
+    end('ok');
+  }, 200, 'ok', done],
   stringify: [(res, end) => {
     const stringify = JSON.stringify;
     patched(JSON, 'stringify', function (...args) {

@@ -32,6 +32,8 @@ const PIN: &str = r#"
             local.get $map struct.get $PropertyMap $interner ref.cast (ref $Interner) local.set $cold
         end
         i32.const -1 local.set $symbols
+        i32.const -1 local.set $whole
+        local.get $end local.get $index i32.sub i32.const 1 i32.sub local.set $names
         local.get $chain if
             i32.const 0 local.set $symbols
             local.get $cold ref.is_null i32.eqz if
@@ -39,95 +41,110 @@ const PIN: &str = r#"
             end
             local.get $map struct.get $PropertyMap $shape ref.is_null if
                 ;; A dictionary has no layout to pin. Compare all of it.
-                i32.const 1 call $create_array local.tee $single struct.get $Array $array
-                i32.const 0 local.get $target array.set $AnyrefArray
-                local.get $single call $fs_node_guard local.tee $full ref.is_null br_if $failed
+                i32.const 0 local.set $names
+                local.get $map struct.get $PropertyMap $size local.tee $whole
+                local.get $symbols i32.add i32.const 4096 i32.gt_u br_if $failed
             end
         end
-        local.get $full ref.is_null if
-            local.get $end local.get $index i32.sub i32.const 1 i32.sub local.set $names
-            local.get $names array.new_default $I32Array local.set $slots
-            local.get $names array.new_default $AnyrefArray local.set $saved
-            local.get $names local.get $symbols i32.const 0 local.get $symbols i32.const 0 i32.gt_s select i32.add local.tee $size
-            array.new_default $I32Array local.set $at
-            local.get $size array.new_default $FSNodeDescriptors local.set $records
-            block $named
-                loop $name
-                    local.get $i local.get $names i32.ge_u br_if $named
-                    local.get $list local.get $index local.get $i i32.add i32.const 1 i32.add call $fs_node_end_item local.set $value
-                    local.get $value ref.test (ref $Symbol) if
-                        ;; All of a chain holder's symbols are added below.
-                        local.get $chain br_if $failed
-                        local.get $cold ref.is_null br_if $failed
-                        i32.const 0 local.set $slot
-                        block $found
-                            loop $symbol
-                                local.get $slot local.get $cold struct.get $Interner $sym_size i32.ge_u br_if $failed
-                                local.get $cold struct.get $Interner $sym_entries local.get $slot array.get $SymPropertyEntriesArray
-                                ref.as_non_null struct.get $SymPropertyMapEntry $key
-                                local.get $value ref.cast (ref $Symbol) ref.eq br_if $found
-                                local.get $slot i32.const 1 i32.add local.set $slot
-                                br $symbol
-                            end
-                        end
-                        i32.const -1 local.get $slot i32.sub local.set $slot
-                        local.get $cold struct.get $Interner $sym_entries i32.const -1 local.get $slot i32.sub
-                        array.get $SymPropertyEntriesArray ref.as_non_null local.tee $entry
-                        struct.get $SymPropertyMapEntry $value local.set $property
-                        local.get $entry struct.get $SymPropertyMapEntry $key local.set $key
-                    else
-                        local.get $value call $fs_node_end_key local.tee $offset i32.const 0 i32.le_s br_if $failed
-                        ref.null $Symbol local.set $key
-                        local.get $map struct.get $PropertyMap $shape ref.is_null if
-                            local.get $map local.get $offset call $fs_dictionary_index local.tee $slot
-                            i32.const 0 i32.lt_s br_if $failed
-                            local.get $map struct.get $PropertyMap $entries local.get $slot
-                            array.get $PropertyEntriesArray br_on_null $failed local.set $property
-                        else
-                            local.get $map local.get $offset call $fs_compact_slot local.tee $slot
-                            i32.const 0 i32.lt_s br_if $failed
-                            local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray
-                            local.tee $value ref.test (ref $AccessorMethod) br_if $failed
-                            local.get $slots local.get $plain local.get $slot array.set $I32Array
-                            local.get $saved local.get $plain local.get $value array.set $AnyrefArray
-                            local.get $plain i32.const 1 i32.add local.set $plain
-                            local.get $i i32.const 1 i32.add local.set $i
-                            br $name
+        local.get $whole i32.const 0 i32.ge_s if
+            local.get $whole array.new_default $PropertyEntriesArray local.set $originals
+            local.get $whole array.new_default $I32Array local.set $flags
+            local.get $whole array.new_default $AnyrefArray local.set $held
+            block $copied
+                loop $entry
+                    local.get $i local.get $whole i32.ge_u br_if $copied
+                    block $deleted
+                        local.get $map struct.get $PropertyMap $entries local.get $i array.get $PropertyEntriesArray
+                        local.tee $property ref.is_null br_if $deleted
+                        local.get $originals local.get $i local.get $property array.set $PropertyEntriesArray
+                        local.get $flags local.get $i local.get $property struct.get $Property $flags array.set $I32Array
+                        local.get $held local.get $i local.get $property struct.get $Property $value
+                        call $fs_node_guard_value array.set $AnyrefArray
+                    end
+                    local.get $i i32.const 1 i32.add local.set $i
+                    br $entry
+                end
+            end
+        end
+        i32.const 0 local.set $i
+        local.get $names array.new_default $I32Array local.set $slots
+        local.get $names array.new_default $AnyrefArray local.set $saved
+        local.get $names local.get $symbols i32.const 0 local.get $symbols i32.const 0 i32.gt_s select i32.add local.tee $size
+        array.new_default $I32Array local.set $at
+        local.get $size array.new_default $FSNodeDescriptors local.set $records
+        block $named
+            loop $name
+                local.get $i local.get $names i32.ge_u br_if $named
+                local.get $list local.get $index local.get $i i32.add i32.const 1 i32.add call $fs_node_end_item local.set $value
+                local.get $value ref.test (ref $Symbol) if
+                    ;; All of a chain holder's symbols are added below.
+                    local.get $chain br_if $failed
+                    local.get $cold ref.is_null br_if $failed
+                    i32.const 0 local.set $slot
+                    block $found
+                        loop $symbol
+                            local.get $slot local.get $cold struct.get $Interner $sym_size i32.ge_u br_if $failed
+                            local.get $cold struct.get $Interner $sym_entries local.get $slot array.get $SymPropertyEntriesArray
+                            ref.as_non_null struct.get $SymPropertyMapEntry $key
+                            local.get $value ref.cast (ref $Symbol) ref.eq br_if $found
+                            local.get $slot i32.const 1 i32.add local.set $slot
+                            br $symbol
                         end
                     end
-                    local.get $at local.get $count local.get $slot array.set $I32Array
-                    local.get $records local.get $count local.get $property ref.as_non_null local.get $key call $fs_node_guard_descriptor
-                    array.set $FSNodeDescriptors
-                    local.get $count i32.const 1 i32.add local.set $count
-                    local.get $i i32.const 1 i32.add local.set $i
-                    br $name
+                    i32.const -1 local.get $slot i32.sub local.set $slot
+                    local.get $cold struct.get $Interner $sym_entries i32.const -1 local.get $slot i32.sub
+                    array.get $SymPropertyEntriesArray ref.as_non_null local.tee $entry
+                    struct.get $SymPropertyMapEntry $value local.set $property
+                    local.get $entry struct.get $SymPropertyMapEntry $key local.set $key
+                else
+                    local.get $value call $fs_node_end_key local.tee $offset i32.const 0 i32.le_s br_if $failed
+                    ref.null $Symbol local.set $key
+                    local.get $map struct.get $PropertyMap $shape ref.is_null if
+                        local.get $map local.get $offset call $fs_dictionary_index local.tee $slot
+                        i32.const 0 i32.lt_s br_if $failed
+                        local.get $map struct.get $PropertyMap $entries local.get $slot
+                        array.get $PropertyEntriesArray br_on_null $failed local.set $property
+                    else
+                        local.get $map local.get $offset call $fs_compact_slot local.tee $slot
+                        i32.const 0 i32.lt_s br_if $failed
+                        local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray
+                        local.tee $value ref.test (ref $AccessorMethod) br_if $failed
+                        local.get $slots local.get $plain local.get $slot array.set $I32Array
+                        local.get $saved local.get $plain local.get $value array.set $AnyrefArray
+                        local.get $plain i32.const 1 i32.add local.set $plain
+                        local.get $i i32.const 1 i32.add local.set $i
+                        br $name
+                    end
                 end
+                local.get $at local.get $count local.get $slot array.set $I32Array
+                local.get $records local.get $count local.get $property ref.as_non_null local.get $key call $fs_node_guard_descriptor
+                array.set $FSNodeDescriptors
+                local.get $count i32.const 1 i32.add local.set $count
+                local.get $i i32.const 1 i32.add local.set $i
+                br $name
             end
-            i32.const 0 local.set $i
-            block $listed
-                loop $own
-                    local.get $i local.get $symbols i32.ge_s br_if $listed
-                    local.get $cold struct.get $Interner $sym_entries local.get $i array.get $SymPropertyEntriesArray
-                    ref.as_non_null local.set $entry
-                    local.get $at local.get $count i32.const -1 local.get $i i32.sub array.set $I32Array
-                    local.get $records local.get $count
-                    local.get $entry struct.get $SymPropertyMapEntry $value local.get $entry struct.get $SymPropertyMapEntry $key
-                    call $fs_node_guard_descriptor array.set $FSNodeDescriptors
-                    local.get $count i32.const 1 i32.add local.set $count
-                    local.get $i i32.const 1 i32.add local.set $i
-                    br $own
-                end
+        end
+        i32.const 0 local.set $i
+        block $listed
+            loop $own
+                local.get $i local.get $symbols i32.ge_s br_if $listed
+                local.get $cold struct.get $Interner $sym_entries local.get $i array.get $SymPropertyEntriesArray
+                ref.as_non_null local.set $entry
+                local.get $at local.get $count i32.const -1 local.get $i i32.sub array.set $I32Array
+                local.get $records local.get $count
+                local.get $entry struct.get $SymPropertyMapEntry $value local.get $entry struct.get $SymPropertyMapEntry $key
+                call $fs_node_guard_descriptor array.set $FSNodeDescriptors
+                local.get $count i32.const 1 i32.add local.set $count
+                local.get $i i32.const 1 i32.add local.set $i
+                br $own
             end
-        else
-            i32.const 0 array.new_default $I32Array local.tee $slots local.set $at
-            i32.const 0 array.new_default $AnyrefArray local.set $saved
-            i32.const 0 array.new_default $FSNodeDescriptors local.set $records
         end
         local.get $function local.get $world local.get $target call $get_own_prototype
         local.get $map local.get $map struct.get $PropertyMap $shape
         local.get $plain local.get $slots ref.as_non_null local.get $saved ref.as_non_null
         local.get $count local.get $at ref.as_non_null local.get $records ref.as_non_null
-        local.get $symbols local.get $full struct.new $FSNodeOpenPin return
+        local.get $symbols local.get $whole local.get $originals
+        local.get $flags local.get $held struct.new $FSNodeOpenPin return
     end
     ref.null $FSNodeOpenPin
 "#;
@@ -164,83 +181,113 @@ const INTACT: &str = r#"
     block $other (result anyref)
         loop $holders
             local.get $pins local.get $index array.get $FSNodeOpenPins br_on_null $changed local.tee $pin
-            struct.get $FSNodeOpenPin $full ref.is_null i32.eqz if
-                local.get $pin struct.get $FSNodeOpenPin $full call $fs_node_intact i32.eqz br_if $changed
-            else
-                local.get $pin struct.get $FSNodeOpenPin $map local.tee $map struct.get $PropertyMap $shape
-                local.get $pin struct.get $FSNodeOpenPin $shape ref.eq i32.eqz br_if $changed
-                local.get $pin struct.get $FSNodeOpenPin $function local.tee $function ref.is_null if (result anyref)
-                    local.get $pin struct.get $FSNodeOpenPin $world local.tee $world ref.is_null if (result anyref)
-                        local.get $map struct.get $PropertyMap $own_prototype
-                    else
-                        local.get $world struct.get $GlobalThis $properties local.get $map ref.eq i32.eqz br_if $changed
-                        local.get $world struct.get $GlobalThis $own_prototype
-                    end
+            struct.get $FSNodeOpenPin $map local.tee $map struct.get $PropertyMap $shape
+            local.get $pin struct.get $FSNodeOpenPin $shape ref.eq i32.eqz br_if $changed
+            local.get $pin struct.get $FSNodeOpenPin $function local.tee $function ref.is_null if (result anyref)
+                local.get $pin struct.get $FSNodeOpenPin $world local.tee $world ref.is_null if (result anyref)
+                    local.get $map struct.get $PropertyMap $own_prototype
                 else
-                    local.get $function struct.get $Function $properties br_on_cast_fail $other anyref (ref null eq)
-                    local.get $map ref.eq i32.eqz br_if $changed
-                    local.get $function struct.get $Function $own_prototype
+                    local.get $world struct.get $GlobalThis $properties local.get $map ref.eq i32.eqz br_if $changed
+                    local.get $world struct.get $GlobalThis $own_prototype
                 end
-                br_on_cast_fail $other anyref (ref null eq)
-                local.get $pin struct.get $FSNodeOpenPin $parent br_on_cast_fail $other anyref (ref null eq)
-                ref.eq i32.eqz br_if $changed
+            else
+                local.get $function struct.get $Function $properties br_on_cast_fail $other anyref (ref null eq)
+                local.get $map ref.eq i32.eqz br_if $changed
+                local.get $function struct.get $Function $own_prototype
+            end
+            br_on_cast_fail $other anyref (ref null eq)
+            local.get $pin struct.get $FSNodeOpenPin $parent br_on_cast_fail $other anyref (ref null eq)
+            ref.eq i32.eqz br_if $changed
 
-                local.get $pin struct.get $FSNodeOpenPin $symbols local.tee $size i32.const 0 i32.ge_s if
-                    i32.const 0 local.set $i
-                    local.get $map struct.get $PropertyMap $interner ref.test (ref $Interner) if
-                        local.get $map struct.get $PropertyMap $interner ref.cast (ref $Interner)
-                        struct.get $Interner $sym_size local.set $i
+            local.get $pin struct.get $FSNodeOpenPin $symbols local.tee $size i32.const 0 i32.ge_s if
+                block $counted
+                    block $none (result anyref)
+                        local.get $map struct.get $PropertyMap $interner
+                        br_on_cast_fail $none anyref (ref $Interner) local.tee $cold
+                        struct.get $Interner $sym_size local.get $size i32.ne br_if $changed
+                        br $counted
                     end
-                    local.get $i local.get $size i32.ne br_if $changed
+                    drop
+                    local.get $size br_if $changed
                 end
+            end
 
-                local.get $pin struct.get $FSNodeOpenPin $plain local.tee $i if
-                    local.get $pin struct.get $FSNodeOpenPin $slots local.set $slots
-                    local.get $pin struct.get $FSNodeOpenPin $saved local.set $saved
-                    local.get $map struct.get $PropertyMap $values local.set $values
-                    loop $plain
+            local.get $pin struct.get $FSNodeOpenPin $whole local.tee $i i32.const 0 i32.ge_s if
+                local.get $map struct.get $PropertyMap $size local.get $i i32.ne br_if $changed
+                local.get $map struct.get $PropertyMap $entries local.set $entries
+                local.get $pin struct.get $FSNodeOpenPin $originals ref.as_non_null local.set $originals
+                local.get $pin struct.get $FSNodeOpenPin $flags ref.as_non_null local.set $slots
+                local.get $pin struct.get $FSNodeOpenPin $held ref.as_non_null local.set $saved
+                block $all
+                    loop $dictionary
+                        local.get $i i32.eqz br_if $all
                         local.get $i i32.const 1 i32.sub local.set $i
-                        local.get $values local.get $slots local.get $i array.get $I32Array array.get $PropertyValuesArray
-                        br_on_cast_fail $other anyref (ref null eq)
-                        local.get $saved local.get $i array.get $AnyrefArray br_on_cast_fail $other anyref (ref null eq)
-                        ref.eq i32.eqz br_if $changed
-                        local.get $i br_if $plain
-                    end
-                end
-
-                local.get $pin struct.get $FSNodeOpenPin $count local.tee $i if
-                    local.get $pin struct.get $FSNodeOpenPin $at local.set $slots
-                    local.get $pin struct.get $FSNodeOpenPin $records local.set $records
-                    loop $entries
-                        local.get $i i32.const 1 i32.sub local.set $i
-                        local.get $records local.get $i array.get $FSNodeDescriptors br_on_null $changed local.set $record
-                        local.get $slots local.get $i array.get $I32Array local.tee $size i32.const 0 i32.lt_s if
-                            local.get $map struct.get $PropertyMap $interner
-                            br_on_cast_fail $other anyref (ref $Interner) local.set $cold
-                            i32.const -1 local.get $size i32.sub local.tee $size
-                            local.get $cold struct.get $Interner $sym_size i32.ge_u br_if $changed
-                            local.get $cold struct.get $Interner $sym_entries local.get $size
-                            array.get $SymPropertyEntriesArray br_on_null $changed local.tee $entry
-                            struct.get $SymPropertyMapEntry $key local.get $record struct.get $FSNodeDescriptor $symbol
-                            ref.eq i32.eqz br_if $changed
-                            local.get $entry struct.get $SymPropertyMapEntry $value local.set $property
-                        else
-                            local.get $size local.get $map struct.get $PropertyMap $size i32.ge_u br_if $changed
-                            local.get $map struct.get $PropertyMap $entries local.get $size
-                            array.get $PropertyEntriesArray br_on_null $changed local.set $property
-                        end
-                        local.get $property local.get $record struct.get $FSNodeDescriptor $original ref.eq i32.eqz br_if $changed
+                        local.get $entries local.get $i array.get $PropertyEntriesArray local.tee $property
+                        local.get $originals local.get $i array.get $PropertyEntriesArray ref.eq i32.eqz br_if $changed
+                        local.get $property ref.is_null br_if $dictionary
+                        ;; A record keeps its key. Its flags and value can change in place.
                         local.get $property struct.get $Property $flags
-                        local.get $record struct.get $FSNodeDescriptor $flags i32.ne br_if $changed
+                        local.get $slots local.get $i array.get $I32Array i32.ne br_if $changed
                         local.get $property struct.get $Property $value local.tee $live
                         br_on_cast_fail $other anyref (ref null eq)
-                        local.get $record struct.get $FSNodeDescriptor $value local.tee $prior
+                        local.get $saved local.get $i array.get $AnyrefArray local.tee $prior
                         br_on_cast_fail $other anyref (ref null eq)
-                        ref.eq i32.eqz if
-                            local.get $live local.get $prior call $fs_node_same_accessor i32.eqz br_if $changed
-                        end
-                        local.get $i br_if $entries
+                        ref.eq br_if $dictionary
+                        local.get $live local.get $prior call $fs_node_same_accessor br_if $dictionary
+                        br $changed
                     end
+                end
+            end
+
+            local.get $pin struct.get $FSNodeOpenPin $plain local.tee $i if
+                local.get $pin struct.get $FSNodeOpenPin $slots local.set $slots
+                local.get $pin struct.get $FSNodeOpenPin $saved local.set $saved
+                local.get $map struct.get $PropertyMap $values local.set $values
+                loop $plain
+                    local.get $i i32.const 1 i32.sub local.set $i
+                    local.get $values local.get $slots local.get $i array.get $I32Array array.get $PropertyValuesArray
+                    br_on_cast_fail $other anyref (ref null eq)
+                    local.get $saved local.get $i array.get $AnyrefArray br_on_cast_fail $other anyref (ref null eq)
+                    ref.eq i32.eqz br_if $changed
+                    local.get $i br_if $plain
+                end
+            end
+
+            local.get $pin struct.get $FSNodeOpenPin $count local.tee $i if
+                local.get $pin struct.get $FSNodeOpenPin $at local.set $slots
+                local.get $pin struct.get $FSNodeOpenPin $records local.set $records
+                loop $recorded
+                    local.get $i i32.const 1 i32.sub local.set $i
+                    local.get $records local.get $i array.get $FSNodeDescriptors br_on_null $changed local.set $record
+                    local.get $slots local.get $i array.get $I32Array local.tee $size i32.const 0 i32.lt_s if
+                        ;; A counted table is already in $cold.
+                        local.get $pin struct.get $FSNodeOpenPin $symbols i32.const 0 i32.lt_s if
+                            local.get $map struct.get $PropertyMap $interner
+                            br_on_cast_fail $other anyref (ref $Interner) local.set $cold
+                        end
+                        i32.const -1 local.get $size i32.sub local.tee $size
+                        local.get $cold struct.get $Interner $sym_size i32.ge_u br_if $changed
+                        local.get $cold struct.get $Interner $sym_entries local.get $size
+                        array.get $SymPropertyEntriesArray br_on_null $changed local.tee $entry
+                        struct.get $SymPropertyMapEntry $key local.get $record struct.get $FSNodeDescriptor $symbol
+                        ref.eq i32.eqz br_if $changed
+                        local.get $entry struct.get $SymPropertyMapEntry $value local.set $property
+                    else
+                        local.get $size local.get $map struct.get $PropertyMap $size i32.ge_u br_if $changed
+                        local.get $map struct.get $PropertyMap $entries local.get $size
+                        array.get $PropertyEntriesArray br_on_null $changed local.set $property
+                    end
+                    local.get $property local.get $record struct.get $FSNodeDescriptor $original ref.eq i32.eqz br_if $changed
+                    local.get $property struct.get $Property $flags
+                    local.get $record struct.get $FSNodeDescriptor $flags i32.ne br_if $changed
+                    local.get $property struct.get $Property $value local.tee $live
+                    br_on_cast_fail $other anyref (ref null eq)
+                    local.get $record struct.get $FSNodeDescriptor $value local.tee $prior
+                    br_on_cast_fail $other anyref (ref null eq)
+                    ref.eq i32.eqz if
+                        local.get $live local.get $prior call $fs_node_same_accessor i32.eqz br_if $changed
+                    end
+                    local.get $i br_if $recorded
                 end
             end
             local.get $index i32.const 1 i32.add local.tee $index local.get $pins array.len i32.lt_u br_if $holders
@@ -589,12 +636,13 @@ pub(crate) fn install(module: &mut WatModule) {
         &[
             ("$target", T::Anyref),
             ("$value", T::Anyref),
-            ("$full", T::Anyref),
             ("$map", map.clone()),
             ("$function", function.clone()),
             ("$world", world.clone()),
             ("$cold", cold.clone()),
-            ("$single", array.clone()),
+            ("$originals", T::ref_null("$PropertyEntriesArray")),
+            ("$flags", T::ref_null("$I32Array")),
+            ("$held", T::ref_null("$AnyrefArray")),
             ("$slots", T::ref_null("$I32Array")),
             ("$at", T::ref_null("$I32Array")),
             ("$saved", T::ref_null("$AnyrefArray")),
@@ -603,6 +651,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$property", T::ref_null("$Property")),
             ("$key", T::ref_null("$Symbol")),
             ("$symbols", T::I32),
+            ("$whole", T::I32),
             ("$names", T::I32),
             ("$size", T::I32),
             ("$i", T::I32),
@@ -647,8 +696,10 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$values", values.clone()),
             ("$records", records),
             ("$record", T::r#ref("$FSNodeDescriptor")),
-            ("$cold", T::r#ref("$Interner")),
+            ("$cold", cold.clone()),
             ("$entry", entry.clone()),
+            ("$entries", T::r#ref("$PropertyEntriesArray")),
+            ("$originals", T::r#ref("$PropertyEntriesArray")),
             ("$property", T::ref_null("$Property")),
             ("$live", T::Anyref),
             ("$prior", T::Anyref),

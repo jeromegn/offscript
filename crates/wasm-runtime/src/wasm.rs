@@ -20541,6 +20541,10 @@ pub fn generate_module() -> WatModule {
             constants: AnyrefArray,
             prefix: String,
             date_key: i32,
+            // 0 when the runtime does not know the name 'prefinish'.
+            prefinish_key: i32,
+            ok_text: String,
+            date_name: String,
             date_text: mut Nullable<String>,
             date_start: mut f64,
         }
@@ -20552,8 +20556,9 @@ pub fn generate_module() -> WatModule {
         // hook holder's exact shape, `plain` compact slots, and `count` records
         // of dictionary entries (at >= 0) or symbols (at < 0). `symbols` is the
         // holder's whole symbol count, or -1 when only the recorded ones
-        // matter. `full` is a whole guard token for a dictionary. The bodies
-        // are installed by ecmascript/node_http_open.rs.
+        // matter. `whole` is -1, or the size of a dictionary of which every
+        // entry counts: its record, flags and value at each position. The
+        // bodies are installed by ecmascript/node_http_open.rs.
         struct FSNodeOpenPin {
             function: Nullable<Function>,
             world: Nullable<GlobalThis>,
@@ -20567,7 +20572,10 @@ pub fn generate_module() -> WatModule {
             at: I32Array,
             records: FSNodeDescriptors,
             symbols: i32,
-            full: anyref,
+            whole: i32,
+            originals: Nullable<PropertyEntriesArray>,
+            flags: Nullable<I32Array>,
+            held: Nullable<AnyrefArray>,
         }
         type FSNodeOpenPins = [mut Nullable<FSNodeOpenPin>];
         // One object of the template exchange and its symbol table. A null
