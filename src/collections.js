@@ -52,29 +52,36 @@ var ABSENT = {};
 // one, or returns false.
 var bind, step, copy, group, fill, mapSet, setAdd, setHas, setDelete, setValues, setSize;
 
-function Map(iterable = undefined) {
+// Capture the receiver and adder only for generic iteration. A literal
+// default keeps the constructor body in the parameter scope. Both null and
+// undefined mean empty, and the default keeps the constructor length at zero.
+function Map(iterable = null) {
   if (!new.target) throw new TypeErrorConstructor('Map requires new');
   bind(this, false);
   if (iterable !== undefined && iterable !== null) {
-    var self = this, add = self.set;
-    if (typeof add !== 'function') throw new TypeErrorConstructor('Invalid Map.set');
+    var adder = this.set;
+    if (typeof adder !== 'function') throw new TypeErrorConstructor('Invalid Map.set');
     var method = iterable[iteratorSymbol];
-    if (add === mapSet && fill(self, iterable, method)) return;
-    __fsEach(iterable, function (entry) {
-      if (!__fsObject(entry)) throw new TypeErrorConstructor('Map entry must be an object');
-      call2(add, self, entry[0], entry[1]);
-    }, method);
+    if (adder !== mapSet || !fill(this, iterable, method)) {
+      const self = this, add = adder;
+      __fsEach(iterable, function (entry) {
+        if (!__fsObject(entry)) throw new TypeErrorConstructor('Map entry must be an object');
+        call2(add, self, entry[0], entry[1]);
+      }, method);
+    }
   }
 }
-function Set(iterable = undefined) {
+function Set(iterable = null) {
   if (!new.target) throw new TypeErrorConstructor('Set requires new');
   bind(this, true);
   if (iterable !== undefined && iterable !== null) {
-    var self = this, add = self.add;
-    if (typeof add !== 'function') throw new TypeErrorConstructor('Invalid Set.add');
+    var adder = this.add;
+    if (typeof adder !== 'function') throw new TypeErrorConstructor('Invalid Set.add');
     var method = iterable[iteratorSymbol];
-    if (add === setAdd && fill(self, iterable, method)) return;
-    __fsEach(iterable, function (value) { call1(add, self, value); }, method);
+    if (adder !== setAdd || !fill(this, iterable, method)) {
+      const self = this, add = adder;
+      __fsEach(iterable, function (value) { call1(add, self, value); }, method);
+    }
   }
 }
 var MapPrototype = Map.prototype, SetPrototype = Set.prototype;
