@@ -6340,8 +6340,7 @@ pub(crate) fn optimization_tag() -> &'static str {
             | (u16::from(crate::tier0::speculation::fast_captures()) << 4)
             | (u16::from(crate::tier0::speculation::scoped_regions()) << 5)
             | (u16::from(crate::lookups::method_pair::enabled()) << 6)
-            | (u16::from(crate::call_protocol::cross_call_enabled()) << 7)
-            | (u16::from(crate::call_protocol::cross_call_inline()) << 15)
+            | (u16::from(crate::call_protocol::cross_call_enabled()) << 7) | (u16::from(crate::call_protocol::cross_call_inline()) << 15)
             | (u16::from(crate::spec_inline::chain::enabled()) << 8)
             | (u16::from(crate::lookups::shape_layout::enabled()) << 9)
             | ((crate::string_builders::mode() as u16) << 10);

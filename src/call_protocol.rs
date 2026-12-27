@@ -4540,46 +4540,21 @@ fn direct_target(name: &str, agnostic: bool, method: bool) -> tarnik_ast::WatFun
     } else {
         ""
     };
-    let strict_check = if agnostic {
-        format!(
-            "local.get $function
-             struct.get $Function $strict
-             global.get $fs_realm_tag
-             i32.const {required}
-             i32.or
-             i32.xor
-             i32.const {mask}
-             i32.and",
-            required = PLAIN | AGNOSTIC,
-            mask = !(0xff ^ (PLAIN | AGNOSTIC)),
-        )
-    } else {
-        // Also admit `PLAIN | AGNOSTIC` targets across strict/sloppy boundaries
-        // (e.g. cross-unit external targets whose `AGNOSTIC` bit is only known
-        // dynamically on the closure).
-        target.add_local_exact("$mismatch", tarnik_ast::WasmType::I32);
-        format!(
-            "local.get $function
-             struct.get $Function $strict
-             global.get $fs_realm_tag
-             global.get $global_strict_mode
-             i32.or
-             i32.const {PLAIN}
-             i32.or
-             i32.xor
-             local.tee $mismatch
-             i32.const {mask}
-             i32.and
-             local.get $mismatch
-             i32.const {flip_bits}
-             i32.and
-             i32.const 1
-             i32.eq
-             i32.or",
-            mask = !(0xff ^ PLAIN),
-            flip_bits = 1 | AGNOSTIC,
-        )
-    };
+    let required = if agnostic { PLAIN | AGNOSTIC } else { PLAIN };
+    let checked_bits = if agnostic { required } else { required | 1 };
+    let strict_global = if agnostic { "" } else { "global.get $global_strict_mode i32.or" };
+    let strict_check = format!(
+        "local.get $function
+         struct.get $Function $strict
+         global.get $fs_realm_tag
+         {strict_global}
+         i32.const {required}
+         i32.or
+         i32.xor
+         i32.const {mask}
+         i32.and",
+        mask = !(0xff ^ checked_bits),
+    );
     target.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $fs_direct_other (result anyref)
            local.get $func

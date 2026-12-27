@@ -6,23 +6,31 @@
 //! Nuxt apps) that funnels every caller through one megamorphic
 //! `call_indirect $fs_scalar_code_table`.
 //!
-//! By default (`OFFSCRIPT_CROSS_CALL` unset; `OFFSCRIPT_CROSS_CALL=0` turns it
-//! off), `expand` rewrites residual calls in promoted units to compact
-//! **unit-local** dispatch trampolines (`$fs_unit_call0..4`,
-//! `$fs_unit_call0..4_nullthis`, `$fs_unit_call_wide8`) emitted only for the
-//! arities actually called in that unit:
+//! With `OFFSCRIPT_CROSS_CALL=trampoline` (or `2`), `expand` rewrites
+//! amortized residual calls in promoted units (`>= 4` sites per signature, or
+//! loop `wide8` / loop method calls) to compact **unit-local** dispatch
+//! trampolines (`$fs_unit_call0..4`, `$fs_unit_call0..4_nullthis`,
+//! `$fs_unit_call_wide8`) emitted only for the arities actually amortized in
+//! that unit:
 //! - caller bodies grow by 0 instructions (`call $fs_call_scalarN` ->
 //!   `call $fs_unit_callN`), or shrink by 1 instruction for bare calls whose
 //!   receiver is statically `ref.null any` (`call $fs_unit_callN_nullthis`,
 //!   which skips the `ref.is_null` / arrow `builtin < 0` branch and loads
 //!   `Function.$this` unconditionally);
-//! - unit -> runtime indirect import stubs disappear on the ~95% `PLAIN` hit
-//!   path (direct `call rel32` inside the unit, automatically inlined by
-//!   Cranelift into small callers while staying shared for mega-functions);
+//! - unit -> runtime indirect import stubs disappear on the `PLAIN` hit path
+//!   (direct `call rel32` inside the unit);
 //! - the single runtime-wide `call_indirect` BTB hotspot splits per unit.
 //!
-//! With `OFFSCRIPT_CROSS_CALL=1` (`inline_enabled`), `direct_calls` and
-//! `expand` perform the bounded inline 35-instruction site expansion instead.
+//! With `OFFSCRIPT_CROSS_CALL=1` (or `inline`), `direct_calls` and `expand`
+//! perform the bounded inline 35-instruction site expansion instead.
+//!
+//! Default (`OFFSCRIPT_CROSS_CALL` unset or `0`) leaves residual calls on the
+//! shared frontend: on smaller multi-unit workloads where units sit within
+//! direct-call range of the runtime, default-off avoids double-dispatch misses
+//! on native/non-`PLAIN` bare calls and keeps `.tier` size growth at `+0.00%`,
+//! while `OFFSCRIPT_CROSS_CALL=trampoline` targets >2 GiB multi-hundred-unit
+//! Next.js / Nuxt bundles where unit -> runtime import stubs dominate branch
+//! mispredictions.
 //!
 //! There is no target cache. The closure read at the site supplies its code
 //! index, scope and (when missing or lexical) receiver, so a different target,
@@ -76,19 +84,26 @@ const UNIT_CALLS_NULLTHIS: [&str; 5] = [
 ];
 const UNIT_CALL_WIDE8: &str = "$fs_unit_call_wide8";
 
-/// Whether cross-unit call dispatch is enabled (default on;
-/// `OFFSCRIPT_CROSS_CALL=0` disables it). Part of the native cache identity
-/// (`units::optimization_tag`).
+/// Whether cross-unit call dispatch is enabled (`OFFSCRIPT_CROSS_CALL=trampoline`
+/// / `2` for amortized unit-local trampolines, or `OFFSCRIPT_CROSS_CALL=1` /
+/// `inline` for bounded inline expansion; off by default). Part of the native
+/// cache identity (`units::optimization_tag`).
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_CROSS_CALL").as_deref() != Ok("0"))
+    *ENABLED.get_or_init(|| matches!(
+        std::env::var("OFFSCRIPT_CROSS_CALL").as_deref(),
+        Ok("1" | "2" | "trampoline" | "inline")
+    ))
 }
 
-/// Whether explicit inline cross-call expansion (`OFFSCRIPT_CROSS_CALL=1`)
-/// is active instead of zero-bloat unit-local trampolines.
+/// Whether explicit inline cross-call expansion (`OFFSCRIPT_CROSS_CALL=1` or
+/// `inline`) is active instead of amortized unit-local trampolines.
 pub(crate) fn inline_enabled() -> bool {
     static INLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *INLINE.get_or_init(|| std::env::var("OFFSCRIPT_CROSS_CALL").as_deref() == Ok("1"))
+    *INLINE.get_or_init(|| matches!(
+        std::env::var("OFFSCRIPT_CROSS_CALL").as_deref(),
+        Ok("1" | "inline")
+    ))
 }
 
 /// The locals of one caller's sites. `direct_calls` runs before the passes
@@ -446,6 +461,76 @@ fn has_trampoline_candidate(list: &[W]) -> bool {
     false
 }
 
+/// Minimum call sites sharing one trampoline signature before emitting a new
+/// unit-local helper. Avoids ELF page bloat on tiny 1-2 site units while still
+/// amortizing hot loop calls and larger SSR units.
+const TRAMPOLINE_MIN_SITES: usize = 4;
+
+#[derive(Default)]
+struct TrampolineCounts {
+    null_this: [(usize, usize); 5],
+    with_this: [(usize, usize); 5],
+    wide8: (usize, usize),
+}
+
+#[derive(Default)]
+struct TrampolinePlan {
+    null_this: [bool; 5],
+    with_this: [bool; 5],
+    wide8: bool,
+}
+
+impl TrampolineCounts {
+    fn plan(&self) -> TrampolinePlan {
+        let mut plan = TrampolinePlan::default();
+        for arity in 0..5 {
+            let (total, _loops) = self.null_this[arity];
+            plan.null_this[arity] = total >= TRAMPOLINE_MIN_SITES;
+            // Method calls with explicit receivers frequently target native builtins
+            // (`Array.prototype.*`, `String.prototype.*`, `Map.prototype.*`) where a
+            // JS `PLAIN` trampoline misses and falls back. Only emit a dedicated
+            // non-nullthis helper when the unit has hot loop method calls that amortize it.
+            let (mtotal, mloops) = self.with_this[arity];
+            plan.with_this[arity] = mloops >= 1 && mtotal >= TRAMPOLINE_MIN_SITES;
+        }
+        plan.wide8 = self.wide8.0 >= TRAMPOLINE_MIN_SITES || self.wide8.1 >= 1;
+        plan
+    }
+}
+
+fn survey_trampolines(list: &[W], in_loop: bool, has_callback: &[bool; 4], counts: &mut TrampolineCounts) {
+    for (at, instruction) in list.iter().enumerate() {
+        if let Some((arity, from_callback, _)) = trampoline_target(instruction) {
+            match arity {
+                Some(arity) => {
+                    if null_this_position(&list[..at], arity).is_some() {
+                        counts.null_this[arity].0 += 1;
+                        if in_loop {
+                            counts.null_this[arity].1 += 1;
+                        }
+                    } else if !from_callback && !(arity < 4 && has_callback[arity]) {
+                        counts.with_this[arity].0 += 1;
+                        if in_loop {
+                            counts.with_this[arity].1 += 1;
+                        }
+                    }
+                }
+                None => {
+                    counts.wide8.0 += 1;
+                    if in_loop {
+                        counts.wide8.1 += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        let child_loop = in_loop || matches!(instruction, W::Loop { .. });
+        nested_readonly(instruction, &list[..at], |child| {
+            survey_trampolines(child, child_loop, has_callback, counts);
+        });
+    }
+}
+
 fn nested_readonly(instruction: &W, before: &[W], mut visit: impl FnMut(&[W])) {
     match instruction {
         W::Block { label, .. } if label == DONE => {}
@@ -465,6 +550,7 @@ fn nested_readonly(instruction: &W, before: &[W], mut visit: impl FnMut(&[W])) {
 fn rewrite_trampolines(
     list: &mut Vec<W>,
     has_callback: &[bool; 4],
+    plan: &TrampolinePlan,
     usage: &mut TrampolineUsage,
 ) -> bool {
     let mut changed = false;
@@ -473,7 +559,9 @@ fn rewrite_trampolines(
         if let Some((arity, from_callback, tail)) = trampoline_target(&instruction) {
             match arity {
                 Some(arity) => {
-                    if let Some(pos) = null_this_position(&out, arity) {
+                    if plan.null_this[arity]
+                        && let Some(pos) = null_this_position(&out, arity)
+                    {
                         out.remove(pos);
                         let target = UNIT_CALLS_NULLTHIS[arity];
                         out.push(if tail { W::return_call(target) } else { W::call(target) });
@@ -484,19 +572,24 @@ fn rewrite_trampolines(
                         continue;
                     }
                     if !from_callback {
-                        let target = if arity < 4 && has_callback[arity] {
-                            CALLBACK_LOCALS[arity]
-                        } else {
+                        if arity < 4 && has_callback[arity] {
+                            let target = CALLBACK_LOCALS[arity];
+                            out.push(if tail { W::return_call(target) } else { W::call(target) });
+                            usage.rewritten += 1;
+                            changed = true;
+                            continue;
+                        }
+                        if plan.with_this[arity] {
+                            let target = UNIT_CALLS[arity];
+                            out.push(if tail { W::return_call(target) } else { W::call(target) });
                             usage.with_this[arity] = true;
-                            UNIT_CALLS[arity]
-                        };
-                        out.push(if tail { W::return_call(target) } else { W::call(target) });
-                        usage.rewritten += 1;
-                        changed = true;
-                        continue;
+                            usage.rewritten += 1;
+                            changed = true;
+                            continue;
+                        }
                     }
                 }
-                None => {
+                None if plan.wide8 => {
                     out.push(if tail { W::return_call(UNIT_CALL_WIDE8) } else { W::call(UNIT_CALL_WIDE8) });
                     usage.wide8 = true;
                     usage.rewritten += 1;
@@ -504,10 +597,11 @@ fn rewrite_trampolines(
                     changed = true;
                     continue;
                 }
+                None => {}
             }
         }
         nested(&instruction, &out, false, |child, _| {
-            changed |= rewrite_trampolines(child, has_callback, usage);
+            changed |= rewrite_trampolines(child, has_callback, plan, usage);
         });
         out.push(instruction);
     }
@@ -632,11 +726,25 @@ pub(super) fn expand_trampolines(module: &mut WatModule) -> usize {
     if callers.is_empty() {
         return 0;
     }
+    let mut counts = TrampolineCounts::default();
+    for name in &callers {
+        let function = module.get_function(name).unwrap();
+        survey_trampolines(&function.body.borrow(), false, &has_callback, &mut counts);
+    }
+    let plan = counts.plan();
+    let has_any_callback = has_callback.iter().any(|&b| b);
+    if !has_any_callback
+        && !plan.wide8
+        && !plan.null_this.iter().any(|&b| b)
+        && !plan.with_this.iter().any(|&b| b)
+    {
+        return 0;
+    }
     let mut usage = TrampolineUsage::default();
     for name in callers {
         let function = module.get_function_mut(&name).unwrap();
         let mut body = tarnik_ast::deep_clone_instructions(&function.body.borrow());
-        if rewrite_trampolines(&mut body, &has_callback, &mut usage) {
+        if rewrite_trampolines(&mut body, &has_callback, &plan, &mut usage) {
             function.set_body(body);
         }
     }
@@ -958,16 +1066,12 @@ mod tests {
     #[test]
     fn trampolines_specialize_null_this_shrink_callers_and_emit_only_used_arities() {
         let mut module = WatModule::new();
-        module.add_function(function(
-            "fs_scalar_body_f-1",
-            vec![
-                // Bare 1-arg call with static null receiver -> $fs_unit_call1_nullthis (shrinks by 1)
-                W::local_get("$f"),
-                W::ref_null_any(),
-                W::local_get("$x"),
-                W::call("$fs_call_scalar1"),
-                W::drop(),
-                // Method 2-arg call with explicit receiver -> $fs_unit_call2 (0 growth)
+        // Bare 1-arg calls (4 sites >= TRAMPOLINE_MIN_SITES) -> $fs_unit_call1_nullthis.
+        // Method 2-arg calls inside a loop (4 sites >= TRAMPOLINE_MIN_SITES) -> $fs_unit_call2.
+        // Single cold 0-arg call -> below amortization threshold, left untouched!
+        let mut method2_calls = Vec::new();
+        for _ in 0..4 {
+            method2_calls.extend([
                 W::local_get("$f"),
                 W::local_get("$o"),
                 W::local_get("$x"),
@@ -975,37 +1079,42 @@ mod tests {
                 W::RefI31,
                 W::call("$fs_call_scalar2"),
                 W::drop(),
-                // Tail bare 0-arg call -> return_call $fs_unit_call0_nullthis
+            ]);
+        }
+        let mut bare1_calls = Vec::new();
+        for _ in 0..4 {
+            bare1_calls.extend([
                 W::local_get("$f"),
                 W::ref_null_any(),
-                W::return_call("$fs_call_scalar0"),
-            ],
-        ));
+                W::local_get("$x"),
+                W::call("$fs_call_scalar1"),
+                W::drop(),
+            ]);
+        }
+        let mut body_ops = bare1_calls;
+        body_ops.push(W::r#loop("$hot2", method2_calls));
+        body_ops.extend([
+            // Single straight-line 0-arg call stays on $fs_call_scalar0 (no 1-site helper bloat)
+            W::local_get("$f"),
+            W::ref_null_any(),
+            W::return_call("$fs_call_scalar0"),
+        ]);
+        module.add_function(function("fs_scalar_body_f-1", body_ops));
         let count = expand_trampolines(&mut module);
-        assert_eq!(count, 3);
+        assert_eq!(count, 8);
         let body = module.get_function("fs_scalar_body_f-1").unwrap().body.borrow().clone();
-        assert_eq!(
-            body,
-            vec![
-                W::local_get("$f"),
-                W::local_get("$x"),
-                W::call("$fs_unit_call1_nullthis"),
-                W::drop(),
-                W::local_get("$f"),
-                W::local_get("$o"),
-                W::local_get("$x"),
-                W::i32_const(1),
-                W::RefI31,
-                W::call("$fs_unit_call2"),
-                W::drop(),
-                W::local_get("$f"),
-                W::return_call("$fs_unit_call0_nullthis"),
-            ]
-        );
-        // Only the 3 used trampolines are emitted; unused arities are absent.
-        assert!(module.get_function("fs_unit_call0_nullthis").is_some());
+        // The straight-line null-this 1-arg call shrank by 1 instruction (ref.null any removed).
+        assert!(body.windows(3).any(|w| w == [
+            W::local_get("$f"),
+            W::local_get("$x"),
+            W::call("$fs_unit_call1_nullthis"),
+        ]));
+        // The single cold 0-arg call was NOT given a 1-site helper.
+        assert_eq!(body.last(), Some(&W::return_call("$fs_call_scalar0")));
+        // Only the 2 amortized trampolines are emitted; unused/1-site arities are absent.
         assert!(module.get_function("fs_unit_call1_nullthis").is_some());
         assert!(module.get_function("fs_unit_call2").is_some());
+        assert!(module.get_function("fs_unit_call0_nullthis").is_none());
         assert!(module.get_function("fs_unit_call0").is_none());
         assert!(module.get_function("fs_unit_call1").is_none());
         assert!(module.get_function("fs_unit_call2_nullthis").is_none());
@@ -1047,7 +1156,7 @@ mod tests {
         let mut wide_body = vec![W::local_get("$f"), W::local_get("$o")];
         wide_body.extend((0..8).map(|_| W::local_get("$x")));
         wide_body.extend([W::i32_const(5), W::ref_null_any(), W::call(crate::wide_calls::FRONTEND), W::drop()]);
-        wide_mod.add_function(function("fs_scalar_body_wide-1", wide_body));
+        wide_mod.add_function(function("fs_scalar_body_wide-1", vec![W::r#loop("$w", wide_body)]));
         assert_eq!(expand_trampolines(&mut wide_mod), 1);
         assert!(wide_mod.get_function("fs_unit_call_wide8").is_some());
         let w = wide_mod.get_function("fs_unit_call_wide8").unwrap().to_string();
