@@ -640,7 +640,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne br_if $miss
            (block $lexical
              global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_null $lexical
-             local.tee $property struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $miss
+             local.tee $property struct.get $Property $flags i32.const 281 i32.and i32.const 1 i32.ne br_if $miss
              local.get $property struct.get $Property $value ref.test (ref $AccessorMethod) br_if $miss
              local.get $property local.get $value struct.set $Property $value return)
            local.get $row i32.load offset=4 i32.const 1073741824 i32.sub local.tee $i local.get $scope ref.as_non_null struct.get $Scope $size i32.ge_u br_if $miss
@@ -1871,7 +1871,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $cache i32.const 0 i32.lt_s if
              local.get $cache i32.const -1 i32.eq br_if $slow
              local.get $cache local.get $name call $fs_tier0_site_record br_on_null $slow local.set $meta
-             local.get $meta ref.cast (ref $Property) struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $slow
+             local.get $meta ref.cast (ref $Property) struct.get $Property $flags i32.const 281 i32.and i32.const 1 i32.ne br_if $slow
              local.get $meta ref.cast (ref $Property) struct.get $Property $value ref.test (ref $AccessorMethod) br_if $slow
              local.get $meta ref.cast (ref $Property) local.get $store struct.set $Property $value return end
            {}
@@ -2665,7 +2665,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $way i32.const 1 i32.sub local.tee $way i32.const 4 i32.shl global.get $fs_global_reads_offset i32.add
            local.tee $row i32.load local.get $pc i32.load offset=1 i32.ne br_if $slow
            local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne br_if $slow
-           global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_null $slow local.tee $property struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $slow
+           global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_null $slow local.tee $property struct.get $Property $flags i32.const 281 i32.and i32.const 1 i32.ne br_if $slow
            local.get $property struct.get $Property $value ref.test (ref $AccessorMethod) br_if $slow
            local.get $property local.get $value struct.set $Property $value return
          end local.get $scope ref.cast (ref null $Scope) local.get $pc i32.load offset=1 local.get $value return_call $fs_tier0_write_reference");

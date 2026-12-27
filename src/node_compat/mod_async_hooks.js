@@ -1,22 +1,69 @@
 // node:async_hooks — AsyncLocalStorage and AsyncResource on async context
 // frames.
 //
-// A frame is an immutable `Map` from AsyncLocalStorage instance to store.
 // Under offscript the current frame lives in the host
 // (`__es.node_async_frame_get/set`), which captures it when a promise
 // reaction, microtask or timer is scheduled and restores it when that
-// continuation runs. Frames are never mutated after they are installed:
-// every change creates a new Map, so continuations that captured an older
-// frame keep seeing it. Without the host hooks (e.g. under Node for
-// differential testing) a module-local slot provides synchronous scoping only.
+// continuation runs. Each AsyncLocalStorage owns a unique integer slot;
+// frames are immutable copy-on-write WasmGC arrays (dense for slots < 64,
+// sparse beyond that) manipulated directly by `__es.node_als_*` without
+// JS Map allocation or hash probing. Frames are never mutated after they
+// are installed, so continuations that captured an older frame keep seeing
+// it. Without the host hooks (e.g. under Node for differential testing) a
+// module-local Map provides synchronous scoping only.
 
 const hasHostFrames = typeof __es !== 'undefined' && __es !== null &&
   typeof __es.node_async_frame_get === 'function' &&
   typeof __es.node_async_frame_set === 'function';
+const hasHostAls = hasHostFrames &&
+  typeof __es.node_als_get === 'function' &&
+  typeof __es.node_als_has === 'function' &&
+  typeof __es.node_als_enter === 'function' &&
+  typeof __es.node_als_delete === 'function';
 
 let fallbackFrame = null;
 const getFrame = hasHostFrames ? __es.node_async_frame_get : () => fallbackFrame;
 const setFrame = hasHostFrames ? __es.node_async_frame_set : (frame) => { fallbackFrame = frame; };
+
+let nextAlsSlot = 0;
+
+function fallbackGet(slot, defaultValue) {
+  if (slot < 0) return undefined;
+  const frame = getFrame();
+  return frame && frame.has(slot) ? frame.get(slot) : defaultValue;
+}
+
+function fallbackHas(slot) {
+  if (slot < 0) return false;
+  const frame = getFrame();
+  return !!frame && frame.has(slot);
+}
+
+function fallbackEnter(slot, store) {
+  const prev = getFrame();
+  const next = prev ? new Map(prev) : new Map();
+  next.set(slot, store);
+  setFrame(next);
+  return prev;
+}
+
+function fallbackDelete(slot) {
+  const prev = getFrame();
+  if (!prev || !prev.has(slot)) return prev;
+  if (prev.size === 1) {
+    setFrame(null);
+    return prev;
+  }
+  const next = new Map(prev);
+  next.delete(slot);
+  setFrame(next);
+  return prev;
+}
+
+const alsGet = hasHostAls ? __es.node_als_get : fallbackGet;
+const alsHas = hasHostAls ? __es.node_als_has : fallbackHas;
+const alsEnter = hasHostAls ? __es.node_als_enter : fallbackEnter;
+const alsDelete = hasHostAls ? __es.node_als_delete : fallbackDelete;
 
 const coreErrors = typeof __es !== 'undefined' && __es !== null && __es.node_core &&
   __es.node_core.errors ? __es.node_core.errors : null;
@@ -55,22 +102,6 @@ function invalidArgType(name, expected, value) {
 
 function validateFunction(value, name) {
   if (typeof value !== 'function') throw invalidArgType(name, 'Function', value);
-}
-
-// Copy-on-write helpers. A frame never contains a store mapped from a
-// disabled AsyncLocalStorage, so an empty result collapses to `null`.
-function frameWith(prev, key, value) {
-  const next = prev ? new Map(prev) : new Map();
-  next.set(key, value);
-  return next;
-}
-
-function frameWithout(prev, key) {
-  if (!prev || !prev.has(key)) return prev;
-  if (prev.size === 1) return null;
-  const next = new Map(prev);
-  next.delete(key);
-  return next;
 }
 
 // ---------------------------------------------------------------------------
@@ -215,15 +246,17 @@ const kDispose = typeof Symbol.dispose === 'symbol' ? Symbol.dispose : Symbol.fo
 
 class RunScope {
   #storage;
+  #slot;
   #hadStore;
   #previousStore;
   #disposed = false;
 
-  constructor(storage, store) {
-    const frame = getFrame();
+  constructor(storage, slot, store) {
     this.#storage = storage;
-    this.#hadStore = !!frame && frame.has(storage);
-    this.#previousStore = this.#hadStore ? frame.get(storage) : undefined;
+    const activeSlot = slot < 0 ? ~slot : slot;
+    this.#slot = activeSlot;
+    this.#hadStore = alsHas(activeSlot);
+    this.#previousStore = this.#hadStore ? alsGet(activeSlot, undefined) : undefined;
     storage.enterWith(store);
   }
 
@@ -231,7 +264,7 @@ class RunScope {
     if (this.#disposed) return;
     this.#disposed = true;
     if (this.#hadStore) this.#storage.enterWith(this.#previousStore);
-    else setFrame(frameWithout(getFrame(), this.#storage));
+    else alsDelete(this.#slot);
   }
 
   [kDispose]() {
@@ -242,12 +275,15 @@ class RunScope {
 export class AsyncLocalStorage {
   #defaultValue;
   #name;
-  #enabled = true;
+  // Non-negative integer slot when enabled; bitwise complement (~slot < 0)
+  // when disabled. Encodes both state and slot index in one private field.
+  #slot;
 
   constructor(options = {}) {
     if (options === null || typeof options !== 'object') throw invalidArgType('options', 'Object', options);
     this.#defaultValue = options.defaultValue;
     this.#name = options.name !== undefined ? `${options.name}` : '';
+    this.#slot = nextAlsSlot++;
   }
 
   get name() {
@@ -257,10 +293,16 @@ export class AsyncLocalStorage {
   static bind(fn) {
     validateFunction(fn, 'fn');
     const captured = getFrame();
-    return function bound(...args) {
+    return function bound() {
       const prev = getFrame();
       setFrame(captured);
       try {
+        const n = arguments.length;
+        if (n === 0) return fn.call(this);
+        if (n === 1) return fn.call(this, arguments[0]);
+        if (n === 2) return fn.call(this, arguments[0], arguments[1]);
+        const args = [];
+        for (let i = 0; i < n; i++) args.push(arguments[i]);
         return Reflect.apply(fn, this, args);
       } finally {
         setFrame(prev);
@@ -270,10 +312,16 @@ export class AsyncLocalStorage {
 
   static snapshot() {
     const captured = getFrame();
-    return function snapshot(fn, ...args) {
+    return function snapshot(fn) {
       const prev = getFrame();
       setFrame(captured);
       try {
+        const n = arguments.length;
+        if (n <= 1) return fn();
+        if (n === 2) return fn(arguments[1]);
+        if (n === 3) return fn(arguments[1], arguments[2]);
+        const args = [];
+        for (let i = 1; i < n; i++) args.push(arguments[i]);
         return fn(...args);
       } finally {
         setFrame(prev);
@@ -282,41 +330,54 @@ export class AsyncLocalStorage {
   }
 
   disable() {
-    this.#enabled = false;
-    const prev = getFrame();
-    const next = frameWithout(prev, this);
-    if (next !== prev) setFrame(next);
+    const slot = this.#slot;
+    if (slot >= 0) {
+      this.#slot = ~slot;
+      alsDelete(slot);
+    }
   }
 
   getStore() {
-    if (!this.#enabled) return undefined;
-    const frame = getFrame();
-    return frame && frame.has(this) ? frame.get(this) : this.#defaultValue;
+    return alsGet(this.#slot, this.#defaultValue);
   }
 
   enterWith(store) {
-    this.#enabled = true;
-    setFrame(frameWith(getFrame(), this, store));
+    let slot = this.#slot;
+    if (slot < 0) this.#slot = slot = ~slot;
+    alsEnter(slot, store);
   }
 
-  run(store, callback, ...args) {
-    this.#enabled = true;
-    const prev = getFrame();
-    setFrame(frameWith(prev, this, store));
+  run(store, callback) {
+    let slot = this.#slot;
+    if (slot < 0) this.#slot = slot = ~slot;
+    const prev = alsEnter(slot, store);
     try {
+      const n = arguments.length;
+      if (n <= 2) return callback();
+      if (n === 3) return callback(arguments[2]);
+      if (n === 4) return callback(arguments[2], arguments[3]);
+      const args = [];
+      for (let i = 2; i < n; i++) args.push(arguments[i]);
       return callback(...args);
     } finally {
       setFrame(prev);
     }
   }
 
-  exit(callback, ...args) {
-    const prev = getFrame();
+  exit(callback) {
+    const slot = this.#slot;
+    const activeSlot = slot < 0 ? ~slot : slot;
     // Inside `exit` the store reads as `undefined`, even with a defaultValue.
-    const next = this.#defaultValue === undefined ? frameWithout(prev, this) : frameWith(prev, this, undefined);
-    if (next === prev) return callback(...args);
-    setFrame(next);
+    const prev = this.#defaultValue === undefined
+      ? alsDelete(activeSlot)
+      : alsEnter(activeSlot, undefined);
     try {
+      const n = arguments.length;
+      if (n <= 1) return callback();
+      if (n === 2) return callback(arguments[1]);
+      if (n === 3) return callback(arguments[1], arguments[2]);
+      const args = [];
+      for (let i = 1; i < n; i++) args.push(arguments[i]);
       return callback(...args);
     } finally {
       setFrame(prev);
@@ -324,7 +385,7 @@ export class AsyncLocalStorage {
   }
 
   withScope(store) {
-    return new RunScope(this, store);
+    return new RunScope(this, this.#slot, store);
   }
 }
 

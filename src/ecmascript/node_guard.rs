@@ -1,4 +1,6 @@
 //! Validate snapshots without looking up each key or allocating descriptors.
+//! While the epochs of a pinned snapshot are current, nothing can have changed
+//! (docs/node-hook-guards.md); otherwise compare every property.
 use super::raw;
 use tarnik_ast::{WasmType as T, WatModule};
 
@@ -24,7 +26,8 @@ pub(crate) fn install(module: &mut WatModule) {
         local.get $prop struct.get $Property $key
         local.get $desc struct.get $FSNodeDescriptor $key i32.ne br_if $changed
         local.get $prop struct.get $Property $flags
-        local.get $desc struct.get $FSNodeDescriptor $flags i32.ne br_if $changed
+        local.get $desc struct.get $FSNodeDescriptor $flags i32.xor
+        i32.const -257 i32.and br_if $changed
         local.get $prop struct.get $Property $value local.set $live
         local.get $desc struct.get $FSNodeDescriptor $value local.set $saved
         {SAME_VALUE}
@@ -36,6 +39,7 @@ pub(crate) fn install(module: &mut WatModule) {
         &[],
         Some(T::I32),
         &[
+            ("$state", T::r#ref("$FSNodeToken")),
             ("$pins", T::r#ref("$FSNodePins")),
             ("$pin", T::r#ref("$FSNodePin")),
             ("$map", T::r#ref("$PropertyMap")),
@@ -62,13 +66,24 @@ pub(crate) fn install(module: &mut WatModule) {
             r#"
             block $changed
             block $other (result anyref)
-                local.get $token br_on_cast_fail $other anyref (ref $FSNodePins) local.set $pins
+                local.get $token br_on_cast_fail $other anyref (ref $FSNodeToken) local.tee $state
+                struct.get $FSNodeToken $watch_epoch global.get $fs_watch_epoch i32.xor
+                local.get $state struct.get $FSNodeToken $pin_epoch global.get $fs_pin_epoch i32.xor
+                i32.or i32.eqz if i32.const 1 return end
+                local.get $state struct.get $FSNodeToken $pins local.set $pins
                 loop $holders
                     local.get $pins local.get $i array.get $FSNodePins br_on_null $changed local.tee $pin
                     struct.get $FSNodePin $map local.tee $map struct.get $PropertyMap $size local.tee $size
                     local.get $pin struct.get $FSNodePin $size i32.ne br_if $changed
                     local.get $map struct.get $PropertyMap $shape
-                    local.get $pin struct.get $FSNodePin $shape ref.eq i32.eqz br_if $changed
+                    local.get $pin struct.get $FSNodePin $shape ref.eq i32.eqz
+                    if
+                        local.get $map struct.get $PropertyMap $shape
+                        local.get $pin struct.get $FSNodePin $shape
+                        call $fs_node_same_shape i32.eqz br_if $changed
+                        local.get $pin local.get $map struct.get $PropertyMap $shape
+                        struct.set $FSNodePin $shape
+                    end
 
                     local.get $pin struct.get $FSNodePin $function local.tee $fun ref.is_null
                     if (result anyref)
@@ -142,6 +157,10 @@ pub(crate) fn install(module: &mut WatModule) {
                     end
                     local.get $i i32.const 1 i32.add local.tee $i local.get $pins array.len i32.lt_u br_if $holders
                 end
+                local.get $state
+                local.get $state struct.get $FSNodeToken $wait i32.const 1 i32.sub local.tee $count
+                struct.set $FSNodeToken $wait
+                local.get $count i32.eqz if local.get $state call $fs_node_pin end
                 i32.const 1 return
             end
             drop

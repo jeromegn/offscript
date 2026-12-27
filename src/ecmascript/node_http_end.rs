@@ -110,7 +110,7 @@ const PRIVATE: &str = r#"
                 local.get $map local.get $symbol call $propertymap_get_sym local.set $property
             end
             local.get $property ref.is_null br_if $absent
-            local.get $property struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $absent
+            local.get $property struct.get $Property $flags i32.const 281 i32.and i32.const 1 i32.ne br_if $absent
             local.get $property return
         end
         drop
@@ -185,6 +185,10 @@ const PINS: &str = r#"
 "#;
 
 const PINNED: &str = r#"
+    local.get $plan struct.get $FSNodeEndPlan $watch_epoch global.get $fs_watch_epoch i32.xor
+    local.get $plan struct.get $FSNodeEndPlan $pin_epoch global.get $fs_pin_epoch i32.xor
+    i32.or i32.eqz if i32.const 1 return end
+    local.get $plan struct.get $FSNodeEndPlan $pins local.set $pins
     block $changed
     block $other (result anyref)
         loop $holders
@@ -192,7 +196,14 @@ const PINNED: &str = r#"
             local.get $pin struct.get $FSNodeSlotPin $map local.set $map
             local.get $pin struct.get $FSNodeSlotPin $full ref.is_null if
                 local.get $map struct.get $PropertyMap $shape
-                local.get $pin struct.get $FSNodeSlotPin $shape ref.eq i32.eqz br_if $changed
+                local.get $pin struct.get $FSNodeSlotPin $shape ref.eq i32.eqz
+                if
+                    local.get $map struct.get $PropertyMap $shape
+                    local.get $pin struct.get $FSNodeSlotPin $shape
+                    call $fs_node_same_shape i32.eqz br_if $changed
+                    local.get $pin local.get $map struct.get $PropertyMap $shape
+                    struct.set $FSNodeSlotPin $shape
+                end
                 local.get $pin struct.get $FSNodeSlotPin $function local.tee $function ref.is_null if
                     local.get $map struct.get $PropertyMap $own_prototype br_on_cast_fail $other anyref (ref null eq)
                     local.get $pin struct.get $FSNodeSlotPin $parent br_on_cast_fail $other anyref (ref null eq)
@@ -223,6 +234,10 @@ const PINNED: &str = r#"
             end
             local.get $index i32.const 1 i32.add local.tee $index local.get $pins array.len i32.lt_u br_if $holders
         end
+        local.get $plan
+        local.get $plan struct.get $FSNodeEndPlan $pin_wait i32.const 1 i32.sub local.tee $at
+        struct.set $FSNodeEndPlan $pin_wait
+        local.get $at i32.eqz if local.get $plan call $fs_node_end_pin_plan end
         i32.const 1 return
     end
     drop
@@ -309,7 +324,9 @@ const PLAN: &str = r#"
         local.get $config i32.const 9 call $fs_node_end_item ref.cast (ref $Array) struct.get $Array $array
         local.get $extra ref.cast (ref $Array) struct.get $Array $array
         local.get $prefix local.get $date local.get $prefinish local.get $ok local.get $date_name
-        ref.null $String f64.const 0 struct.new $FSNodeEndPlan return
+        ref.null $String f64.const 0
+        i32.const 0 i32.const 0 i32.const 1 i32.const 8
+        struct.new $FSNodeEndPlan return
     end
     ref.null any
 "#;
@@ -452,7 +469,7 @@ const END: &str = r#"
         end
         local.set $reason
 
-        local.get $plan struct.get $FSNodeEndPlan $pins call $fs_node_end_pinned i32.eqz if i32.const 2 return end
+        local.get $plan call $fs_node_end_pinned i32.eqz if i32.const 2 return end
         ;; The ordinary listener calls JSON.stringify on the response metadata.
         ;; Replacing the global must still be observable even with intact pins.
         local.get $constants i32.const 9 array.get $AnyrefArray local.get $constants i32.const 13 array.get $AnyrefArray
@@ -762,9 +779,10 @@ pub(crate) fn install(module: &mut WatModule) {
     raw(
         module,
         "fs_node_end_pinned",
-        &[("$pins", T::r#ref("$FSNodeSlotPins"))],
+        &[("$plan", T::r#ref("$FSNodeEndPlan"))],
         Some(T::I32),
         &[
+            ("$pins", T::r#ref("$FSNodeSlotPins")),
             ("$index", T::I32),
             ("$at", T::I32),
             ("$pin", T::r#ref("$FSNodeSlotPin")),

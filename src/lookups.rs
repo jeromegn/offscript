@@ -1793,10 +1793,10 @@ fn inline_store_at(address: W) -> Vec<W> {
         W::local_get("$fs_inline_store_name"),
         W::I32Ne,
         W::br_if(miss),
-        // Writable, neither getter nor setter (PROPERTY_* in jawsm).
+        // Writable, neither getter, setter nor pinned (PROPERTY_* in jawsm).
         W::local_get("$fs_inline_store_entry"),
         W::struct_get("$Property", "$flags"),
-        W::I32Const(25),
+        W::I32Const(281),
         W::I32And,
         W::I32Const(1),
         W::I32Ne,

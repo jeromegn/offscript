@@ -57,7 +57,7 @@ const PIN: &str = r#"
                         local.get $map struct.get $PropertyMap $entries local.get $i array.get $PropertyEntriesArray
                         local.tee $property ref.is_null br_if $deleted
                         local.get $originals local.get $i local.get $property array.set $PropertyEntriesArray
-                        local.get $flags local.get $i local.get $property struct.get $Property $flags array.set $I32Array
+                        local.get $flags local.get $i local.get $property struct.get $Property $flags i32.const -257 i32.and array.set $I32Array
                         local.get $held local.get $i local.get $property struct.get $Property $value
                         call $fs_node_guard_value array.set $AnyrefArray
                     end
@@ -177,12 +177,23 @@ const PINS: &str = r#"
 "#;
 
 const INTACT: &str = r#"
+    local.get $plan struct.get $FSNodeOpenPlan $watch_epoch global.get $fs_watch_epoch i32.xor
+    local.get $plan struct.get $FSNodeOpenPlan $pin_epoch global.get $fs_pin_epoch i32.xor
+    i32.or i32.eqz if i32.const 1 return end
+    local.get $plan struct.get $FSNodeOpenPlan $pins local.set $pins
     block $changed
     block $other (result anyref)
         loop $holders
             local.get $pins local.get $index array.get $FSNodeOpenPins br_on_null $changed local.tee $pin
             struct.get $FSNodeOpenPin $map local.tee $map struct.get $PropertyMap $shape
-            local.get $pin struct.get $FSNodeOpenPin $shape ref.eq i32.eqz br_if $changed
+            local.get $pin struct.get $FSNodeOpenPin $shape ref.eq i32.eqz
+            if
+                local.get $map struct.get $PropertyMap $shape
+                local.get $pin struct.get $FSNodeOpenPin $shape
+                call $fs_node_same_shape i32.eqz br_if $changed
+                local.get $pin local.get $map struct.get $PropertyMap $shape
+                struct.set $FSNodeOpenPin $shape
+            end
             local.get $pin struct.get $FSNodeOpenPin $function local.tee $function ref.is_null if (result anyref)
                 local.get $pin struct.get $FSNodeOpenPin $world local.tee $world ref.is_null if (result anyref)
                     local.get $map struct.get $PropertyMap $own_prototype
@@ -227,7 +238,8 @@ const INTACT: &str = r#"
                         local.get $property ref.is_null br_if $dictionary
                         ;; A record keeps its key. Its flags and value can change in place.
                         local.get $property struct.get $Property $flags
-                        local.get $slots local.get $i array.get $I32Array i32.ne br_if $changed
+                        local.get $slots local.get $i array.get $I32Array i32.xor
+                        i32.const -257 i32.and br_if $changed
                         local.get $property struct.get $Property $value local.tee $live
                         br_on_cast_fail $other anyref (ref null eq)
                         local.get $saved local.get $i array.get $AnyrefArray local.tee $prior
@@ -279,7 +291,8 @@ const INTACT: &str = r#"
                     end
                     local.get $property local.get $record struct.get $FSNodeDescriptor $original ref.eq i32.eqz br_if $changed
                     local.get $property struct.get $Property $flags
-                    local.get $record struct.get $FSNodeDescriptor $flags i32.ne br_if $changed
+                    local.get $record struct.get $FSNodeDescriptor $flags i32.xor
+                    i32.const -257 i32.and br_if $changed
                     local.get $property struct.get $Property $value local.tee $live
                     br_on_cast_fail $other anyref (ref null eq)
                     local.get $record struct.get $FSNodeDescriptor $value local.tee $prior
@@ -292,6 +305,10 @@ const INTACT: &str = r#"
             end
             local.get $index i32.const 1 i32.add local.tee $index local.get $pins array.len i32.lt_u br_if $holders
         end
+        local.get $plan
+        local.get $plan struct.get $FSNodeOpenPlan $pin_wait i32.const 1 i32.sub local.tee $size
+        struct.set $FSNodeOpenPlan $pin_wait
+        local.get $size i32.eqz if local.get $plan call $fs_node_open_pin_plan end
         i32.const 1 return
     end
     drop
@@ -423,6 +440,7 @@ const PLAN: &str = r#"
         local.get $patches i32.const 0 local.get $scratch i32.const 0 local.get $count array.copy $I32Array $I32Array
         local.get $pins local.get $nodes local.get $patches
         local.get $config i32.const 4 call $fs_node_end_item ref.cast (ref $Array) struct.get $Array $array
+        i32.const 0 i32.const 0 i32.const 1 i32.const 8
         struct.new $FSNodeOpenPlan return
     end
     ref.null any
@@ -447,7 +465,7 @@ const OPEN: &str = r#"
         local.get $bytes i32.const 0 array.get_u $ArrayBufferBytes i32.const 91 i32.ne br_if $no
         local.get $bytes i32.const 0 i32.const 0 local.get $size call $fs_codec_ascii_gc local.get $size i32.ne br_if $no
 
-        local.get $plan struct.get $FSNodeOpenPlan $pins call $fs_node_open_intact i32.eqz if i32.const 0 ref.i31 return end
+        local.get $plan call $fs_node_open_intact i32.eqz if i32.const 0 ref.i31 return end
 
         ;; The host made this array for one delivery, so a string can keep it.
         local.get $bytes local.get $size call $fs_string_from_ascii_bytes i32.const 0 call $fs_json_parse
@@ -684,9 +702,10 @@ pub(crate) fn install(module: &mut WatModule) {
     raw(
         module,
         "fs_node_open_intact",
-        &[("$pins", pins.clone())],
+        &[("$plan", T::r#ref("$FSNodeOpenPlan"))],
         Some(T::I32),
         &[
+            ("$pins", pins.clone()),
             ("$pin", T::r#ref("$FSNodeOpenPin")),
             ("$map", map),
             ("$function", function),

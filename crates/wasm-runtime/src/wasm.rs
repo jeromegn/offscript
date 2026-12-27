@@ -108,6 +108,13 @@ pub fn generate_module() -> WatModule {
         // and see how it goes
         static PROPERTY_IS_PRIVATE: i32   = 0b00100000;
         static PROPERTY_ANY: i32   = 0b11111111;
+        // Bit 8 of Property.flags and of a shape's attributes: a stable guard
+        // or built-in protector relies on this property. Not a language
+        // attribute: descriptors, assignment and enumeration test their own
+        // bits, so nothing observes it. Fast writers test 281 (WRITABLE |
+        // GETTER | SETTER | PINNED) instead of 25 and fall through to general
+        // writers that call fs_pin_bump().
+        static PROPERTY_PINNED: i32       = 0b100000000;
 
         static mut global_strict_mode: i32 = 0;
         // Counts property removals. A for-in loop compares it to skip keys deleted
@@ -750,6 +757,7 @@ pub fn generate_module() -> WatModule {
             species_entry: SymPropertyMapEntry,
             species_index: i32,
             species_cell: Property,
+            pin_epoch: mut i32,
         }
         // The cells fs_typedarray_species_intact checks: %TypedArray%'s
         // @@species entry.
@@ -758,6 +766,7 @@ pub fn generate_module() -> WatModule {
             species_entry: SymPropertyMapEntry,
             species_index: i32,
             species_cell: Property,
+            pin_epoch: mut i32,
         }
         // The cells fs_array_iteration_intact checks (fs_array_iteration_pin).
         struct ArrayIterationPins {
@@ -770,6 +779,14 @@ pub fn generate_module() -> WatModule {
             next_cell: Property,
             next_index: i32,
             next: Function,
+            pin_epoch: mut i32,
+        }
+        // Per-realm epoch validation for the Promise protector cells.
+        struct PromisePinState {
+            prototype: Object,
+            ctor_epoch: mut i32,
+            then_epoch: mut i32,
+            species_epoch: mut i32,
         }
 
         // Arguments keep a private snapshot of the call buffer until an
@@ -1175,6 +1192,12 @@ pub fn generate_module() -> WatModule {
         // invalidates every such record. -1 disables the records for good
         // (fs_watch_disable).
         static mut fs_watch_epoch: i32 = 1;
+        // In-place changes that fs_watch_epoch does not see: the value of a
+        // PROPERTY_PINNED property, its accessor's functions, its replacement
+        // or deletion, and the symbols, integrity, or Function/GlobalThis
+        // prototype of a watched pinned map. Kept apart so that such a write
+        // does not flush the prototype chain caches. -1: never trust.
+        static mut fs_pin_epoch: i32 = 1;
         // A Function whose map holds this number (an i31) in `value` inherits
         // the intrinsic @@hasInstance, and the map's `own_prototype` says what
         // its `prototype` is: the Object itself when that is permanent, or
@@ -1282,6 +1305,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_promise_species_accessor: Nullable<AccessorMethod> = null;
         static mut fs_promise_species_getter: Nullable<Function> = null;
         static mut fs_promise_species_index: i32 = 0;
+        static mut fs_promise_pin_state: Nullable<PromisePinState> = null;
         // The guest slow path of `then` through a species constructor.
         static mut fs_promise_then_slow: Nullable<Function> = null;
         // The guest slow path of finally's last step, through a public `then`.
@@ -2805,7 +2829,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(map.shape, null) {
                         let slot: i32 = fs_compact_slot(map, name);
                         if slot >= 0 {
-                            if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) == PROPERTY_WRITABLE {
+                            if (fs_shape_flags(map.shape as PropertyShape, slot) & 281) == PROPERTY_WRITABLE {
                                 let values: PropertyValuesArray = map.values;
                                 values[slot] = value;
                                 return 1;
@@ -3141,7 +3165,8 @@ pub fn generate_module() -> WatModule {
 
         fn fs_freeze_descriptor(property: Property) -> Property {
             if fs_is_frozen_descriptor(property) { return property; }
-            let flags: i32 = property.flags & -5;
+            if (property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
+            let flags: i32 = property.flags & -261;
             if !ref_test!(property.value, AccessorMethod) {
                 flags = flags & -2;
             }
@@ -3152,7 +3177,8 @@ pub fn generate_module() -> WatModule {
 
         fn fs_seal_descriptor(property: Property) -> Property {
             if property.flags & PROPERTY_CONFIGURABLE == 0 { return property; }
-            return Property { value: property.value, flags: property.flags & -5, key: property.key };
+            if (property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
+            return Property { value: property.value, flags: property.flags & -261, key: property.key };
         }
 
         fn Object_freeze(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -3190,6 +3216,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let map: PropertyMap = fs_ensure_propertymap(target) as PropertyMap;
+            if (map.identity & FS_MAP_WATCHED) != 0 { fs_pin_bump_map(map); }
             if !ref_test!(map.shape, null) {
                 let old: PropertyShape = map.shape as PropertyShape;
                 let keys: I32Array = old.keys;
@@ -3205,7 +3232,8 @@ pub fn generate_module() -> WatModule {
                         current = null;
                         break;
                     }
-                    let flags: i32 = original_flags & -5;
+                    // Not configurable, and no pin.
+                    let flags: i32 = original_flags & -261;
                     if frozen && (flags & 24) == 0 { flags = flags & -2; }
                     current = fs_property_transition_flags(current as PropertyShape, keys[i], flags);
                     if ref_test!(current, null) { break; }
@@ -3782,29 +3810,39 @@ pub fn generate_module() -> WatModule {
             let pins: ArraySpeciesPins = pinned as ArraySpeciesPins;
             if !ref_test!(global_array_prototype, null) && !ref_test!(fs_array_constructor, null) {
                 let prototype: Object = pins.prototype;
-                if (global_array_prototype as Object) == prototype && ref_test!(prototype.shape, null) && pins.constructor_index < prototype.size {
-                    let entries: PropertyEntriesArray = prototype.entries;
-                    let record: Nullable<Property> = entries[pins.constructor_index];
-                    if !ref_test!(record, null) {
-                        let cell: Property = pins.constructor_cell;
-                        if (record as Property) == cell && ref_test!(cell.value, Function) && (cell.flags & PROPERTY_IS_GETTER) == 0 {
-                            let constructor: Function = fs_array_constructor as Function;
-                            if (cell.value as Function) == constructor && ref_test!(constructor.properties, PropertyMap) {
-                                if (constructor.properties as PropertyMap) == pins.species_map {
-                                    let interner: Nullable<Interner> = fs_map_interner(pins.species_map);
-                                    if !ref_test!(interner, null) {
-                                        let cold: Interner = interner as Interner;
-                                        if pins.species_index < cold.sym_size {
-                                            let species_symbols: SymPropertyEntriesArray = cold.sym_entries;
-                                            let entry: Nullable<SymPropertyMapEntry> = species_symbols[pins.species_index];
-                                            if !ref_test!(entry, null) {
-                                                let species_entry: SymPropertyMapEntry = pins.species_entry;
-                                                let species_cell: Property = pins.species_cell;
-                                                if (entry as SymPropertyMapEntry) == species_entry && species_entry.value == species_cell {
-                                                    if (species_cell.flags & PROPERTY_IS_GETTER) != 0 && ref_test!(species_cell.value, AccessorMethod) {
-                                                        let accessor: AccessorMethod = species_cell.value as AccessorMethod;
-                                                        if ref_test!(accessor.get, Function) && !ref_test!(fs_array_species_getter, null) {
-                                                            if (accessor.get as Function) == (fs_array_species_getter as Function) { return 1; }
+                if (global_array_prototype as Object) == prototype {
+                    if pins.pin_epoch == fs_pin_epoch { return 1; }
+                    if ref_test!(prototype.shape, null) && pins.constructor_index < prototype.size {
+                        let entries: PropertyEntriesArray = prototype.entries;
+                        let record: Nullable<Property> = entries[pins.constructor_index];
+                        if !ref_test!(record, null) {
+                            let cell: Property = pins.constructor_cell;
+                            if (record as Property) == cell && ref_test!(cell.value, Function) && (cell.flags & PROPERTY_IS_GETTER) == 0 {
+                                let constructor: Function = fs_array_constructor as Function;
+                                if (cell.value as Function) == constructor && ref_test!(constructor.properties, PropertyMap) {
+                                    if (constructor.properties as PropertyMap) == pins.species_map {
+                                        let interner: Nullable<Interner> = fs_map_interner(pins.species_map);
+                                        if !ref_test!(interner, null) {
+                                            let cold: Interner = interner as Interner;
+                                            if pins.species_index < cold.sym_size {
+                                                let species_symbols: SymPropertyEntriesArray = cold.sym_entries;
+                                                let entry: Nullable<SymPropertyMapEntry> = species_symbols[pins.species_index];
+                                                if !ref_test!(entry, null) {
+                                                    let species_entry: SymPropertyMapEntry = pins.species_entry;
+                                                    let species_cell: Property = pins.species_cell;
+                                                    if (entry as SymPropertyMapEntry) == species_entry && species_entry.value == species_cell {
+                                                        if (species_cell.flags & PROPERTY_IS_GETTER) != 0 && ref_test!(species_cell.value, AccessorMethod) {
+                                                            let accessor: AccessorMethod = species_cell.value as AccessorMethod;
+                                                            if ref_test!(accessor.get, Function) && !ref_test!(fs_array_species_getter, null) {
+                                                                if (accessor.get as Function) == (fs_array_species_getter as Function) {
+                                                                    if fs_pin_epoch > 0 {
+                                                                        cell.flags = cell.flags | PROPERTY_PINNED;
+                                                                        species_cell.flags = species_cell.flags | PROPERTY_PINNED;
+                                                                        pins.pin_epoch = fs_pin_epoch;
+                                                                    }
+                                                                    return 1;
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -3867,6 +3905,7 @@ pub fn generate_module() -> WatModule {
                 species_entry: species_entry,
                 species_index: species_index,
                 species_cell: species_entry.value,
+                pin_epoch: 0,
             };
             fs_array_species_off = 0;
             return fs_array_species_intact();
@@ -11322,7 +11361,7 @@ pub fn generate_module() -> WatModule {
                 let map: PropertyMap = (target as Object);
                 let offset: i32 = get_data_offset_str(key as String);
                 let slot: i32 = fs_compact_slot(map, offset);
-                if slot >= 0 && (fs_shape_flags(map.shape as PropertyShape, slot) & 25) == PROPERTY_WRITABLE {
+                if slot >= 0 && (fs_shape_flags(map.shape as PropertyShape, slot) & 281) == PROPERTY_WRITABLE {
                     let values: PropertyValuesArray = map.values;
                     values[slot] = value;
                     return new_boolean(1);
@@ -11356,7 +11395,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(object.value, null) || ref_test!(object.shape, null) { return 0; }
             let slot: i32 = fs_compact_slot(object, get_data_offset_str(key as String));
             if slot < 0 { return 0; }
-            if (fs_shape_flags(object.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+            if (fs_shape_flags(object.shape as PropertyShape, slot) & 281) != PROPERTY_WRITABLE { return 0; }
             let holder: Object = receiver as Object;
             if !(holder == object) {
                 let inner: anyref = holder.value;
@@ -11490,6 +11529,7 @@ pub fn generate_module() -> WatModule {
                         return 1;
                     }
                 }
+                if (prop.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                 prop.value = value;
                 // A compact map's record is a copy (propertymap_peek).
                 if !symbol { fs_compact_own_write(receiver, get_data_offset_str(key as String), value); }
@@ -11625,6 +11665,7 @@ pub fn generate_module() -> WatModule {
         // Once we have an iterator, reading next no longer depends on
         // Array.prototype[@@iterator]. Reuse just this part of the guard.
         fn fs_array_next_intact(pins: ArrayIterationPins) -> i32 {
+            if pins.pin_epoch == fs_pin_epoch { return 1; }
             let map: PropertyMap = pins.iterator_prototype;
             if pins.next_index >= map.size || !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
@@ -11667,6 +11708,7 @@ pub fn generate_module() -> WatModule {
             let pins: ArrayIterationPins = pinned as ArrayIterationPins;
             if ref_test!(global_array_prototype, null) { return 0; }
             if !((global_array_prototype as Object) == pins.prototype) { return 0; }
+            if pins.pin_epoch == fs_pin_epoch { return 1; }
             let interner: Nullable<Interner> = fs_map_interner(pins.prototype);
             if !ref_test!(interner, null) {
                 let cold: Interner = interner as Interner;
@@ -11680,7 +11722,15 @@ pub fn generate_module() -> WatModule {
                             let values: anyref = pinned_cell.value;
                             if ref_test!(values, Function) {
                                 if (values as Function) == pins.values {
-                                    if fs_array_next_intact(pins) { return 1; }
+                                    if fs_array_next_intact(pins) {
+                                        if fs_pin_epoch > 0 {
+                                            pinned_cell.flags = pinned_cell.flags | PROPERTY_PINNED;
+                                            let next_cell: Property = pins.next_cell;
+                                            next_cell.flags = next_cell.flags | PROPERTY_PINNED;
+                                            pins.pin_epoch = fs_pin_epoch;
+                                        }
+                                        return 1;
+                                    }
                                 }
                             }
                         }
@@ -11768,6 +11818,7 @@ pub fn generate_module() -> WatModule {
                 next_cell: entries[next_index] as Property,
                 next_index: next_index,
                 next: global_array_iterator_next as Function,
+                pin_epoch: 0,
             };
             fs_array_iteration_off = 0;
             return fs_array_iteration_intact();
@@ -16735,6 +16786,7 @@ pub fn generate_module() -> WatModule {
             let typedarray: Function = fs_typedarray_constructor as Function;
             if ref_test!(typedarray.properties, PropertyMap) {
                 if (typedarray.properties as PropertyMap) == pins.species_map {
+                    if pins.pin_epoch == fs_pin_epoch { return 1; }
                     let interner: Nullable<Interner> = fs_map_interner(pins.species_map);
                     if !ref_test!(interner, null) {
                         let cold: Interner = interner as Interner;
@@ -16748,7 +16800,13 @@ pub fn generate_module() -> WatModule {
                                     if (species_cell.flags & PROPERTY_IS_GETTER) != 0 && ref_test!(species_cell.value, AccessorMethod) {
                                         let accessor: AccessorMethod = species_cell.value as AccessorMethod;
                                         if ref_test!(accessor.get, Function) {
-                                            if (accessor.get as Function) == (fs_typedarray_species_getter as Function) { return 1; }
+                                            if (accessor.get as Function) == (fs_typedarray_species_getter as Function) {
+                                                if fs_pin_epoch > 0 {
+                                                    species_cell.flags = species_cell.flags | PROPERTY_PINNED;
+                                                    pins.pin_epoch = fs_pin_epoch;
+                                                }
+                                                return 1;
+                                            }
                                         }
                                     }
                                 }
@@ -16796,6 +16854,7 @@ pub fn generate_module() -> WatModule {
                 species_entry: species_entry,
                 species_index: species_index,
                 species_cell: cell,
+                pin_epoch: 0,
             };
             fs_typedarray_species_off = 0;
             return fs_typedarray_species_intact();
@@ -20411,9 +20470,241 @@ pub fn generate_module() -> WatModule {
             else { fs_node_async_frame = owner; }
         }
 
-        // Snapshot only trusted, explicitly supplied holders. Shape/epoch checks
-        // alone miss ordinary overwrites, in-place accessor edits and symbols.
-        // No property lookup on the prototype chain and no JS during validation.
+        // Slot-indexed copy-on-write AsyncLocalStorage frames.
+        // Dense frames (slots 0..63) store an AnyrefArray directly in
+        // fs_node_async_frame; absent slots hold the private sentinel
+        // fs_node_als_empty so explicit `undefined` (`null`) stays distinct.
+        // Overflow slots >= 64 use FSNodeAsyncFrame with compact sparse arrays
+        // whose size is strictly O(active stores in frame).
+        struct FSNodeAlsEmpty { marker: i32 }
+        static fs_node_als_empty: FSNodeAlsEmpty = FSNodeAlsEmpty { marker: 0 };
+        struct FSNodeAsyncFrame {
+            dense: Nullable<AnyrefArray>,
+            sparse_slots: I32Array,
+            sparse_values: AnyrefArray,
+        }
+
+        fn fs_node_als_get(slot: i32, default_val: anyref) -> anyref {
+            if slot < 0 { return null; }
+            let frame: anyref = fs_node_async_frame;
+            if ref_test!(frame, null) { return default_val; }
+            if slot < 64 {
+                if ref_test!(frame, AnyrefArray) {
+                    let arr: AnyrefArray = frame as AnyrefArray;
+                    if slot < len!(arr) {
+                        let val: anyref = arr[slot];
+                        if !ref_test!(val, FSNodeAlsEmpty) { return val; }
+                    }
+                    return default_val;
+                }
+                if ref_test!(frame, FSNodeAsyncFrame) {
+                    let dense: Nullable<AnyrefArray> = (frame as FSNodeAsyncFrame).dense;
+                    if !ref_test!(dense, null) {
+                        let arr: AnyrefArray = dense as AnyrefArray;
+                        if slot < len!(arr) {
+                            let val: anyref = arr[slot];
+                            if !ref_test!(val, FSNodeAlsEmpty) { return val; }
+                        }
+                    }
+                }
+                return default_val;
+            }
+            if ref_test!(frame, FSNodeAsyncFrame) {
+                let full: FSNodeAsyncFrame = frame as FSNodeAsyncFrame;
+                let slots: I32Array = full.sparse_slots;
+                let n: i32 = len!(slots);
+                let i: i32 = 0;
+                while i < n {
+                    if slots[i] == slot {
+                        let vals: AnyrefArray = full.sparse_values;
+                        return vals[i];
+                    }
+                    i += 1;
+                }
+            }
+            return default_val;
+        }
+
+        fn fs_node_als_has(slot: i32) -> i32 {
+            if slot < 0 { return 0; }
+            let frame: anyref = fs_node_async_frame;
+            if ref_test!(frame, null) { return 0; }
+            if slot < 64 {
+                if ref_test!(frame, AnyrefArray) {
+                    let arr: AnyrefArray = frame as AnyrefArray;
+                    if slot < len!(arr) { return !ref_test!(arr[slot], FSNodeAlsEmpty); }
+                    return 0;
+                }
+                if ref_test!(frame, FSNodeAsyncFrame) {
+                    let dense: Nullable<AnyrefArray> = (frame as FSNodeAsyncFrame).dense;
+                    if !ref_test!(dense, null) {
+                        let arr: AnyrefArray = dense as AnyrefArray;
+                        if slot < len!(arr) { return !ref_test!(arr[slot], FSNodeAlsEmpty); }
+                    }
+                }
+                return 0;
+            }
+            if ref_test!(frame, FSNodeAsyncFrame) {
+                let full: FSNodeAsyncFrame = frame as FSNodeAsyncFrame;
+                let slots: I32Array = full.sparse_slots;
+                let n: i32 = len!(slots);
+                let i: i32 = 0;
+                while i < n {
+                    if slots[i] == slot { return 1; }
+                    i += 1;
+                }
+            }
+            return 0;
+        }
+
+        fn fs_node_als_enter(slot: i32, store: anyref) -> anyref {
+            let prev: anyref = fs_node_async_frame;
+            if slot < 0 { return prev; }
+            let old_dense: Nullable<AnyrefArray> = null;
+            let full: Nullable<FSNodeAsyncFrame> = null;
+            if ref_test!(prev, AnyrefArray) {
+                old_dense = prev as AnyrefArray;
+            } else if ref_test!(prev, FSNodeAsyncFrame) {
+                full = prev as FSNodeAsyncFrame;
+                old_dense = (full as FSNodeAsyncFrame).dense;
+            }
+            if slot < 64 {
+                let old_len: i32 = 0;
+                if !ref_test!(old_dense, null) { old_len = len!(old_dense as AnyrefArray); }
+                let new_len: i32 = slot + 1;
+                if old_len > new_len { new_len = old_len; }
+                let empty: anyref = fs_node_als_empty;
+                let next: AnyrefArray = [empty; new_len];
+                if old_len > 0 {
+                    array_copy(AnyrefArray, AnyrefArray, next, 0, old_dense as AnyrefArray, 0, old_len);
+                }
+                next[slot] = store;
+                if ref_test!(full, null) {
+                    fs_node_async_frame = next;
+                } else {
+                    let f: FSNodeAsyncFrame = full as FSNodeAsyncFrame;
+                    fs_node_async_frame = FSNodeAsyncFrame {
+                        dense: next, sparse_slots: f.sparse_slots, sparse_values: f.sparse_values,
+                    };
+                }
+                return prev;
+            }
+            if !ref_test!(full, null) {
+                let f: FSNodeAsyncFrame = full as FSNodeAsyncFrame;
+                let slots: I32Array = f.sparse_slots;
+                let vals: AnyrefArray = f.sparse_values;
+                let n: i32 = len!(slots);
+                let i: i32 = 0;
+                while i < n {
+                    if slots[i] == slot {
+                        let new_vals: AnyrefArray = [null; n];
+                        array_copy(AnyrefArray, AnyrefArray, new_vals, 0, vals, 0, n);
+                        new_vals[i] = store;
+                        fs_node_async_frame = FSNodeAsyncFrame {
+                            dense: old_dense, sparse_slots: slots, sparse_values: new_vals,
+                        };
+                        return prev;
+                    }
+                    i += 1;
+                }
+                let new_slots: I32Array = [0; n + 1];
+                let new_vals: AnyrefArray = [null; n + 1];
+                array_copy(I32Array, I32Array, new_slots, 0, slots, 0, n);
+                array_copy(AnyrefArray, AnyrefArray, new_vals, 0, vals, 0, n);
+                new_slots[n] = slot;
+                new_vals[n] = store;
+                fs_node_async_frame = FSNodeAsyncFrame {
+                    dense: old_dense, sparse_slots: new_slots, sparse_values: new_vals,
+                };
+                return prev;
+            }
+            let one_slot: I32Array = [slot; 1];
+            let one_val: AnyrefArray = [store; 1];
+            fs_node_async_frame = FSNodeAsyncFrame {
+                dense: old_dense, sparse_slots: one_slot, sparse_values: one_val,
+            };
+            return prev;
+        }
+
+        fn fs_node_als_delete(slot: i32) -> anyref {
+            let prev: anyref = fs_node_async_frame;
+            if ref_test!(prev, null) || slot < 0 { return prev; }
+            let old_dense: Nullable<AnyrefArray> = null;
+            let full: Nullable<FSNodeAsyncFrame> = null;
+            if ref_test!(prev, AnyrefArray) {
+                old_dense = prev as AnyrefArray;
+            } else if ref_test!(prev, FSNodeAsyncFrame) {
+                full = prev as FSNodeAsyncFrame;
+                old_dense = (full as FSNodeAsyncFrame).dense;
+            } else {
+                return prev;
+            }
+            if slot < 64 {
+                if ref_test!(old_dense, null) { return prev; }
+                let arr: AnyrefArray = old_dense as AnyrefArray;
+                let old_len: i32 = len!(arr);
+                if slot >= old_len || ref_test!(arr[slot], FSNodeAlsEmpty) { return prev; }
+                let new_len: i32 = old_len;
+                while new_len > 0 {
+                    let idx: i32 = new_len - 1;
+                    if idx != slot && !ref_test!(arr[idx], FSNodeAlsEmpty) { break; }
+                    new_len = idx;
+                }
+                let next_dense: Nullable<AnyrefArray> = null;
+                if new_len > 0 {
+                    let empty: anyref = fs_node_als_empty;
+                    let next: AnyrefArray = [empty; new_len];
+                    array_copy(AnyrefArray, AnyrefArray, next, 0, arr, 0, new_len);
+                    if slot < new_len { next[slot] = empty; }
+                    next_dense = next;
+                }
+                if ref_test!(full, null) {
+                    fs_node_async_frame = next_dense;
+                } else {
+                    let f: FSNodeAsyncFrame = full as FSNodeAsyncFrame;
+                    fs_node_async_frame = FSNodeAsyncFrame {
+                        dense: next_dense, sparse_slots: f.sparse_slots, sparse_values: f.sparse_values,
+                    };
+                }
+                return prev;
+            }
+            if ref_test!(full, null) { return prev; }
+            let f: FSNodeAsyncFrame = full as FSNodeAsyncFrame;
+            let slots: I32Array = f.sparse_slots;
+            let vals: AnyrefArray = f.sparse_values;
+            let n: i32 = len!(slots);
+            let found: i32 = -1;
+            let i: i32 = 0;
+            while i < n {
+                if slots[i] == slot { found = i; break; }
+                i += 1;
+            }
+            if found < 0 { return prev; }
+            if n == 1 {
+                fs_node_async_frame = old_dense;
+                return prev;
+            }
+            let new_slots: I32Array = [0; n - 1];
+            let new_vals: AnyrefArray = [null; n - 1];
+            if found > 0 {
+                array_copy(I32Array, I32Array, new_slots, 0, slots, 0, found);
+                array_copy(AnyrefArray, AnyrefArray, new_vals, 0, vals, 0, found);
+            }
+            if found + 1 < n {
+                let tail: i32 = n - found - 1;
+                array_copy(I32Array, I32Array, new_slots, found, slots, found + 1, tail);
+                array_copy(AnyrefArray, AnyrefArray, new_vals, found, vals, found + 1, tail);
+            }
+            fs_node_async_frame = FSNodeAsyncFrame {
+                dense: old_dense, sparse_slots: new_slots, sparse_values: new_vals,
+            };
+            return prev;
+        }
+
+        // Snapshot only trusted, explicitly supplied holders. No property lookup
+        // on the prototype chain and no JS during validation. A guard that keeps
+        // passing pins its holders (docs/node-hook-guards.md): from then on every
+        // change to them starts a new epoch, and equal epochs prove it intact.
         struct FSNodeDescriptor {
             original: Property,
             key: i32,
@@ -20430,7 +20721,8 @@ pub fn generate_module() -> WatModule {
             global_object: Nullable<GlobalThis>,
             parent: anyref,
             map: PropertyMap,
-            shape: Nullable<PropertyShape>,
+            // The layout last seen; pinning replaces it by an equivalent one.
+            shape: mut Nullable<PropertyShape>,
             size: i32,
             // Compact string slots need no separate descriptor. Dictionary
             // entries and symbols are typed so validation needs no RTT casts.
@@ -20438,6 +20730,17 @@ pub fn generate_module() -> WatModule {
             descriptors: FSNodeDescriptors,
         }
         type FSNodePins = [mut Nullable<FSNodePin>];
+        struct FSNodeToken {
+            // The epochs in which the pinned holders were last compared, or 0.
+            watch_epoch: mut i32,
+            pin_epoch: mut i32,
+            // Full comparisons left until the next attempt to pin, and the
+            // delay after it: doubled each time, so unstable or unpinnable
+            // holders cost little more than their comparison.
+            wait: mut i32,
+            backoff: mut i32,
+            pins: FSNodePins,
+        }
 
         fn fs_node_guard_map(target: anyref) -> Nullable<PropertyMap> {
             if ref_test!(target, Object) {
@@ -20460,7 +20763,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_node_guard_descriptor(p: Property, symbol: Nullable<Symbol>) -> FSNodeDescriptor {
             return FSNodeDescriptor {
-                original: p, key: p.key, flags: p.flags,
+                original: p, key: p.key, flags: p.flags & -257,
                 value: fs_node_guard_value(p.value), symbol: symbol,
             };
         }
@@ -20524,7 +20827,7 @@ pub fn generate_module() -> WatModule {
                 };
                 i += 1;
             }
-            return pins;
+            return FSNodeToken { watch_epoch: 0, pin_epoch: 0, wait: 3, backoff: 8, pins: pins };
         }
         fn fs_node_same_accessor(value: anyref, saved: anyref) -> i32 {
             if !ref_test!(value, AccessorMethod) || !ref_test!(saved, AccessorMethod) { return 0; }
@@ -20532,7 +20835,177 @@ pub fn generate_module() -> WatModule {
             let prior: AccessorMethod = saved as AccessorMethod;
             return live.get == prior.get && live.set == prior.set;
         }
-        // Tight, allocation-free scan installed by ecmascript/node_guard.rs.
+        // Layouts with the same names and attributes in the same order. Only a
+        // holder pinned, or restored, since the last comparison gets here.
+        fn fs_node_same_shape(live: Nullable<PropertyShape>, saved: Nullable<PropertyShape>) -> i32 {
+            if ref_test!(live, null) || ref_test!(saved, null) { return 0; }
+            let a: PropertyShape = live as PropertyShape;
+            let b: PropertyShape = saved as PropertyShape;
+            let size: i32 = a.count & 127;
+            if size != (b.count & 127) { return 0; }
+            let a_keys: I32Array = a.keys;
+            let b_keys: I32Array = b.keys;
+            let i: i32 = 0;
+            while i < size {
+                if a_keys[i] != b_keys[i] { return 0; }
+                if ((fs_shape_flags(a, i) ^ fs_shape_flags(b, i)) & -257) != 0 { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+        fn fs_node_map_value_ok(map: PropertyMap) -> i32 {
+            let inner: anyref = map.value;
+            if ref_test!(inner, null) || ref_test!(inner, String) || ref_test!(inner, StaticString) || ref_test!(inner, FsCodecDecoder) || ref_test!(inner, FsCodecEncoder) { return 1; }
+            return 0;
+        }
+        fn fs_node_map_pinnable(map: PropertyMap) -> i32 {
+            if !fs_node_map_value_ok(map) { return 0; }
+            let i: i32 = 0;
+            if !ref_test!(map.shape, null) {
+                while i < map.size {
+                    if (fs_shape_flags(map.shape as PropertyShape, i) & 192) != 0 { return 0; }
+                    i += 1;
+                }
+            } else {
+                let entries: PropertyEntriesArray = map.entries;
+                while i < map.size {
+                    if !ref_test!(entries[i], null) {
+                        if ((entries[i] as Property).flags & 192) != 0 { return 0; }
+                    }
+                    i += 1;
+                }
+            }
+            return 1;
+        }
+        // Holders whose every later change starts a new epoch. The global
+        // object (for whole-object guards), exotic objects, and properties
+        // that materialize lazily are compared each time.
+        fn fs_node_pinnable(pin: FSNodePin) -> i32 {
+            if !ref_test!(pin.global_object, null) { return 0; }
+            return fs_node_map_pinnable(pin.map);
+        }
+        fn fs_node_shape_pinned(shape: PropertyShape) -> i32 {
+            if ref_test!(shape.attributes, null) { return 0; }
+            let attributes: I32Array = shape.attributes as I32Array;
+            let size: i32 = shape.count & 127;
+            let i: i32 = 0;
+            while i < size {
+                if (attributes[i] & PROPERTY_PINNED) == 0 { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+        // The sibling of a nonempty layout with every property pinned, or null
+        // when the shape table is full. Its own id and attributes make each
+        // cached or inlined store miss; slots, keys and filter are unchanged.
+        // The transition table keeps it, so equal layouts share one sibling.
+        fn fs_node_pinned_shape(shape: PropertyShape) -> Nullable<PropertyShape> {
+            let parent: PropertyShape = shape.parent as PropertyShape;
+            let count: i32 = shape.count | (PROPERTY_PINNED << 7);
+            let hints: PropertyShapes = fs_property_shape_hints;
+            if len!(hints) == 0 { return null; }
+            let mask: i32 = len!(hints) - 1;
+            let slot: i32 = fs_property_shape_slot(hints, parent.id, shape.key, count >> 7);
+            while !ref_test!(hints[slot], null) {
+                let candidate: PropertyShape = hints[slot] as PropertyShape;
+                // The same parent means the same earlier names and attributes.
+                if (candidate.parent as PropertyShape) == parent && candidate.key == shape.key && candidate.count == count {
+                    if fs_node_shape_pinned(candidate) { return candidate; }
+                }
+                slot = (slot + 1) & mask;
+            }
+            let keys: I32Array = shape.keys;
+            let capacity: i32 = len!(keys);
+            if fs_property_shape_count >= FS_SHAPE_LIMIT || fs_property_shape_words + capacity > FS_SHAPE_WORDS {
+                fs_property_shape_saturated = 1;
+                return null;
+            }
+            let id: i32 = fs_shape_next_id(fs_property_shape_last_id);
+            if id == 0 { return null; }
+            // As long as the keys: a child shape can write its own entry.
+            let attributes: I32Array = [7; capacity];
+            let size: i32 = shape.count & 127;
+            let i: i32 = 0;
+            while i < size {
+                attributes[i] = fs_shape_flags(shape, i) | PROPERTY_PINNED;
+                i += 1;
+            }
+            let pinned: PropertyShape = PropertyShape {
+                parent: parent, key: shape.key, keys: keys, count: count, id: id, transition: null,
+                attributes: attributes, filter: shape.filter, index: shape.index, names: null
+            };
+            if (fs_property_shape_count + 1) * 2 > len!(fs_property_shape_hints) { fs_grow_property_shape_hints(); }
+            fs_shape_cache_entry(fs_property_shape_hints, pinned);
+            fs_property_shape_last_id = id;
+            fs_property_shape_count += 1;
+            fs_property_shape_words = fs_property_shape_words + capacity;
+            return pinned;
+        }
+        // Returns 0 on failure, 1 on success without reshape, 2 on success with reshape.
+        fn fs_node_pin_whole(pins: FSNodePins) -> i32 {
+            let i: i32 = 0;
+            while i < len!(pins) {
+                if !fs_node_pinnable(pins[i] as FSNodePin) { return 0; }
+                i += 1;
+            }
+            let reshaped: i32 = 0;
+            i = 0;
+            while i < len!(pins) {
+                let pin: FSNodePin = pins[i] as FSNodePin;
+                let map: PropertyMap = pin.map;
+                if fs_watch_map(map) == 0 { return 0; }
+                if !ref_test!(map.shape, null) {
+                    if map.size != 0 && !fs_node_shape_pinned(map.shape as PropertyShape) {
+                        let next: Nullable<PropertyShape> = fs_node_pinned_shape(map.shape as PropertyShape);
+                        if ref_test!(next, null) { return 0; }
+                        map.shape = next;
+                        reshaped = 1;
+                    }
+                    pin.shape = map.shape;
+                } else {
+                    let entries: PropertyEntriesArray = map.entries;
+                    let j: i32 = 0;
+                    while j < map.size {
+                        if !ref_test!(entries[j], null) {
+                            let entry: Property = entries[j] as Property;
+                            entry.flags = entry.flags | PROPERTY_PINNED;
+                        }
+                        j += 1;
+                    }
+                }
+                let cold: Nullable<Interner> = fs_map_interner(map);
+                if !ref_test!(cold, null) {
+                    let sym_entries: SymPropertyEntriesArray = (cold as Interner).sym_entries;
+                    let k: i32 = 0;
+                    while k < (cold as Interner).sym_size {
+                        let record: Property = (sym_entries[k] as SymPropertyMapEntry).value;
+                        record.flags = record.flags | PROPERTY_PINNED;
+                        k += 1;
+                    }
+                }
+                i += 1;
+            }
+            if reshaped != 0 { return 2; }
+            return 1;
+        }
+        // The holders just compared equal, and no JS ran since. Pin every
+        // property and watch every map, then record the epochs. Stopping early
+        // is harmless: extra pins only send stores to the general path.
+        fn fs_node_pin(token: FSNodeToken) {
+            token.wait = token.backoff;
+            if token.backoff < 1024 { token.backoff = token.backoff * 2; }
+            if fs_watch_epoch <= 0 || fs_pin_epoch <= 0 { return; }
+            let result: i32 = fs_node_pin_whole(token.pins);
+            if result == 0 { return; }
+            // Chain caches may have recorded a holder by its layout.
+            if result == 2 { fs_watch_bump(); }
+            if fs_watch_epoch > 0 && fs_pin_epoch > 0 {
+                token.watch_epoch = fs_watch_epoch;
+                token.pin_epoch = fs_pin_epoch;
+            }
+        }
+        // Compares two epochs once pinned; otherwise a tight, allocation-free
+        // scan. Installed by ecmascript/node_guard.rs.
         fn fs_node_intact(token: anyref) -> i32 { return 0; }
 
         // node:http's one-step res.end(string). A pin holds one hook holder's
@@ -20543,7 +21016,7 @@ pub fn generate_module() -> WatModule {
             function: Nullable<Function>,
             parent: anyref,
             map: PropertyMap,
-            shape: Nullable<PropertyShape>,
+            shape: mut Nullable<PropertyShape>,
             slots: I32Array,
             saved: AnyrefArray,
             full: anyref,
@@ -20576,6 +21049,70 @@ pub fn generate_module() -> WatModule {
             date_name: String,
             date_text: mut Nullable<String>,
             date_start: mut f64,
+            watch_epoch: mut i32,
+            pin_epoch: mut i32,
+            pin_wait: mut i32,
+            pin_backoff: mut i32,
+        }
+        fn fs_node_end_pin_plan(plan: FSNodeEndPlan) {
+            plan.pin_wait = plan.pin_backoff;
+            if plan.pin_backoff < 1024 { plan.pin_backoff = plan.pin_backoff * 2; }
+            if fs_watch_epoch <= 0 || fs_pin_epoch <= 0 { return; }
+            let pins: FSNodeSlotPins = plan.pins;
+            let i: i32 = 0;
+            while i < len!(pins) {
+                let pin: FSNodeSlotPin = pins[i] as FSNodeSlotPin;
+                if ref_test!(pin.full, null) {
+                    if !fs_node_map_pinnable(pin.map) { return; }
+                } else {
+                    if !ref_test!(pin.full, FSNodeToken) { return; }
+                    let sub: FSNodePins = (pin.full as FSNodeToken).pins;
+                    let j: i32 = 0;
+                    while j < len!(sub) {
+                        if !fs_node_pinnable(sub[j] as FSNodePin) { return; }
+                        j += 1;
+                    }
+                }
+                i += 1;
+            }
+            let reshaped: i32 = 0;
+            let complete: i32 = 1;
+            i = 0;
+            while i < len!(pins) && complete {
+                let pin: FSNodeSlotPin = pins[i] as FSNodeSlotPin;
+                if ref_test!(pin.full, null) {
+                    let map: PropertyMap = pin.map;
+                    if fs_watch_map(map) == 0 { complete = 0; }
+                    else if !ref_test!(map.shape, null) {
+                        if map.size != 0 && !fs_node_shape_pinned(map.shape as PropertyShape) {
+                            let next: Nullable<PropertyShape> = fs_node_pinned_shape(map.shape as PropertyShape);
+                            if ref_test!(next, null) { complete = 0; }
+                            else { map.shape = next; reshaped = 1; }
+                        }
+                        pin.shape = map.shape;
+                    }
+                } else {
+                    let res: i32 = fs_node_pin_whole((pin.full as FSNodeToken).pins);
+                    if res == 0 { complete = 0; }
+                    else if res == 2 { reshaped = 1; }
+                }
+                i += 1;
+            }
+            if reshaped != 0 { fs_watch_bump(); }
+            if complete && fs_watch_epoch > 0 && fs_pin_epoch > 0 {
+                plan.watch_epoch = fs_watch_epoch;
+                plan.pin_epoch = fs_pin_epoch;
+                i = 0;
+                while i < len!(pins) {
+                    let pin: FSNodeSlotPin = pins[i] as FSNodeSlotPin;
+                    if !ref_test!(pin.full, null) {
+                        let tok: FSNodeToken = pin.full as FSNodeToken;
+                        tok.watch_epoch = fs_watch_epoch;
+                        tok.pin_epoch = fs_pin_epoch;
+                    }
+                    i += 1;
+                }
+            }
         }
         fn fs_node_http_plan(config: anyref) -> anyref { return null; }
         fn fs_node_http_date(plan: anyref, second: anyref, text: anyref) {}
@@ -20593,7 +21130,7 @@ pub fn generate_module() -> WatModule {
             world: Nullable<GlobalThis>,
             parent: anyref,
             map: PropertyMap,
-            shape: Nullable<PropertyShape>,
+            shape: mut Nullable<PropertyShape>,
             plain: i32,
             slots: I32Array,
             saved: AnyrefArray,
@@ -20621,6 +21158,137 @@ pub fn generate_module() -> WatModule {
             nodes: FSNodeOpenNodes,
             patches: I32Array,
             families: AnyrefArray,
+            watch_epoch: mut i32,
+            pin_epoch: mut i32,
+            pin_wait: mut i32,
+            pin_backoff: mut i32,
+        }
+        fn fs_node_open_pin_plan(plan: FSNodeOpenPlan) {
+            plan.pin_wait = plan.pin_backoff;
+            if plan.pin_backoff < 1024 { plan.pin_backoff = plan.pin_backoff * 2; }
+            if fs_watch_epoch <= 0 || fs_pin_epoch <= 0 { return; }
+            let pins: FSNodeOpenPins = plan.pins;
+            let i: i32 = 0;
+            while i < len!(pins) {
+                let pin: FSNodeOpenPin = pins[i] as FSNodeOpenPin;
+                let map: PropertyMap = pin.map;
+                if !ref_test!(pin.world, null) {
+                    // Only individual GlobalThis records (not whole globalThis) are pinned.
+                    if pin.whole >= 0 || pin.symbols >= 0 { return; }
+                    let recs: FSNodeDescriptors = pin.records;
+                    let k: i32 = 0;
+                    while k < pin.count {
+                        let rec: FSNodeDescriptor = recs[k] as FSNodeDescriptor;
+                        if (rec.original.flags & 192) != 0 { return; }
+                        k += 1;
+                    }
+                } else {
+                    if !fs_node_map_value_ok(map) { return; }
+                    if !ref_test!(map.shape, null) {
+                        let j: i32 = 0;
+                        while j < map.size {
+                            if (fs_shape_flags(map.shape as PropertyShape, j) & 192) != 0 { return; }
+                            j += 1;
+                        }
+                    } else if pin.whole >= 0 {
+                        let entries: PropertyEntriesArray = map.entries;
+                        let j: i32 = 0;
+                        while j < map.size {
+                            if !ref_test!(entries[j], null) {
+                                if ((entries[j] as Property).flags & 192) != 0 { return; }
+                            }
+                            j += 1;
+                        }
+                    } else {
+                        let recs: FSNodeDescriptors = pin.records;
+                        let k: i32 = 0;
+                        while k < pin.count {
+                            let rec: FSNodeDescriptor = recs[k] as FSNodeDescriptor;
+                            if (rec.original.flags & 192) != 0 { return; }
+                            k += 1;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let reshaped: i32 = 0;
+            let complete: i32 = 1;
+            i = 0;
+            while i < len!(pins) && complete {
+                let pin: FSNodeOpenPin = pins[i] as FSNodeOpenPin;
+                let map: PropertyMap = pin.map;
+                if !ref_test!(pin.world, null) {
+                    let recs: FSNodeDescriptors = pin.records;
+                    let k: i32 = 0;
+                    while k < pin.count {
+                        let prop: Property = (recs[k] as FSNodeDescriptor).original;
+                        prop.flags = prop.flags | PROPERTY_PINNED;
+                        k += 1;
+                    }
+                } else {
+                    if fs_watch_map(map) == 0 { complete = 0; }
+                    else {
+                        if !ref_test!(map.shape, null) {
+                            if map.size != 0 && !fs_node_shape_pinned(map.shape as PropertyShape) {
+                                let next: Nullable<PropertyShape> = fs_node_pinned_shape(map.shape as PropertyShape);
+                                if ref_test!(next, null) { complete = 0; }
+                                else { map.shape = next; reshaped = 1; }
+                            }
+                            pin.shape = map.shape;
+                        } else if pin.whole >= 0 {
+                            let entries: PropertyEntriesArray = map.entries;
+                            let j: i32 = 0;
+                            while j < map.size {
+                                if !ref_test!(entries[j], null) {
+                                    let entry: Property = entries[j] as Property;
+                                    entry.flags = entry.flags | PROPERTY_PINNED;
+                                }
+                                j += 1;
+                            }
+                        } else {
+                            let recs: FSNodeDescriptors = pin.records;
+                            let at: I32Array = pin.at;
+                            let k: i32 = 0;
+                            while k < pin.count {
+                                if at[k] >= 0 {
+                                    let prop: Property = (recs[k] as FSNodeDescriptor).original;
+                                    prop.flags = prop.flags | PROPERTY_PINNED;
+                                }
+                                k += 1;
+                            }
+                        }
+                        if pin.symbols >= 0 {
+                            let cold: Nullable<Interner> = fs_map_interner(map);
+                            if !ref_test!(cold, null) {
+                                let sym_entries: SymPropertyEntriesArray = (cold as Interner).sym_entries;
+                                let k: i32 = 0;
+                                while k < (cold as Interner).sym_size {
+                                    let record: Property = (sym_entries[k] as SymPropertyMapEntry).value;
+                                    record.flags = record.flags | PROPERTY_PINNED;
+                                    k += 1;
+                                }
+                            }
+                        } else {
+                            let recs: FSNodeDescriptors = pin.records;
+                            let at: I32Array = pin.at;
+                            let k: i32 = 0;
+                            while k < pin.count {
+                                if at[k] < 0 {
+                                    let prop: Property = (recs[k] as FSNodeDescriptor).original;
+                                    prop.flags = prop.flags | PROPERTY_PINNED;
+                                }
+                                k += 1;
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+            if reshaped != 0 { fs_watch_bump(); }
+            if complete && fs_watch_epoch > 0 && fs_pin_epoch > 0 {
+                plan.watch_epoch = fs_watch_epoch;
+                plan.pin_epoch = fs_pin_epoch;
+            }
         }
         fn fs_node_http_open_plan(config: anyref) -> anyref { return null; }
         fn fs_node_http_open(plan_ref: anyref, ticket: anyref, meta: anyref, sockets: anyref) -> anyref { return null; }
@@ -21010,17 +21678,54 @@ pub fn generate_module() -> WatModule {
 
         fn fs_promise_constructor_intact() -> i32 {
             if fs_promise_protector == 0 { return 0; }
-            return fs_promise_prototype_cell_intact(fs_promise_constructor_cell, fs_promise_constructor_index, fs_promise_shim_constructor);
+            let state: Nullable<PromisePinState> = fs_promise_pin_state;
+            if !ref_test!(state, null) && !ref_test!(promise_prototype, null) {
+                let s: PromisePinState = state as PromisePinState;
+                if (promise_prototype as Object) == s.prototype && s.ctor_epoch == fs_pin_epoch { return 1; }
+            }
+            if fs_promise_prototype_cell_intact(fs_promise_constructor_cell, fs_promise_constructor_index, fs_promise_shim_constructor) {
+                if !ref_test!(state, null) && fs_pin_epoch > 0 {
+                    let s: PromisePinState = state as PromisePinState;
+                    if (promise_prototype as Object) == s.prototype {
+                        let c: Property = fs_promise_constructor_cell as Property;
+                        c.flags = c.flags | PROPERTY_PINNED;
+                        s.ctor_epoch = fs_pin_epoch;
+                    }
+                }
+                return 1;
+            }
+            return 0;
         }
 
         fn fs_promise_then_intact() -> i32 {
             if fs_promise_protector == 0 { return 0; }
-            return fs_promise_prototype_cell_intact(fs_promise_then_cell, fs_promise_then_index, fs_promise_then_function);
+            let state: Nullable<PromisePinState> = fs_promise_pin_state;
+            if !ref_test!(state, null) && !ref_test!(promise_prototype, null) {
+                let s: PromisePinState = state as PromisePinState;
+                if (promise_prototype as Object) == s.prototype && s.then_epoch == fs_pin_epoch { return 1; }
+            }
+            if fs_promise_prototype_cell_intact(fs_promise_then_cell, fs_promise_then_index, fs_promise_then_function) {
+                if !ref_test!(state, null) && fs_pin_epoch > 0 {
+                    let s: PromisePinState = state as PromisePinState;
+                    if (promise_prototype as Object) == s.prototype {
+                        let c: Property = fs_promise_then_cell as Property;
+                        c.flags = c.flags | PROPERTY_PINNED;
+                        s.then_epoch = fs_pin_epoch;
+                    }
+                }
+                return 1;
+            }
+            return 0;
         }
 
         // Promise[@@species] is still the original accessor and getter.
         fn fs_promise_species_intact() -> i32 {
             if fs_promise_protector == 0 { return 0; }
+            let state: Nullable<PromisePinState> = fs_promise_pin_state;
+            if !ref_test!(state, null) && !ref_test!(promise_prototype, null) {
+                let s: PromisePinState = state as PromisePinState;
+                if (promise_prototype as Object) == s.prototype && s.species_epoch == fs_pin_epoch { return 1; }
+            }
             let properties: anyref = (fs_promise_shim_constructor as Function).properties;
             if ref_test!(properties, PropertyMap) {
                 let interner: Nullable<Interner> = fs_map_interner(properties as PropertyMap);
@@ -21039,7 +21744,16 @@ pub fn generate_module() -> WatModule {
                                         if (accessor as AccessorMethod) == (fs_promise_species_accessor as AccessorMethod) {
                                             let getter: Nullable<Function> = (accessor as AccessorMethod).get;
                                             if !ref_test!(getter, null) {
-                                                if (getter as Function) == (fs_promise_species_getter as Function) { return 1; }
+                                                if (getter as Function) == (fs_promise_species_getter as Function) {
+                                                    if !ref_test!(state, null) && fs_pin_epoch > 0 {
+                                                        let s: PromisePinState = state as PromisePinState;
+                                                        if (promise_prototype as Object) == s.prototype {
+                                                            cell.flags = cell.flags | PROPERTY_PINNED;
+                                                            s.species_epoch = fs_pin_epoch;
+                                                        }
+                                                    }
+                                                    return 1;
+                                                }
                                             }
                                         }
                                     }
@@ -21793,6 +22507,12 @@ pub fn generate_module() -> WatModule {
             if found != 7 { return; }
             fs_promise_then_function = then_function as Function;
             fs_promise_species_getter = species_getter as Function;
+            fs_promise_pin_state = PromisePinState {
+                prototype: promise_prototype as Object,
+                ctor_epoch: 0,
+                then_epoch: 0,
+                species_epoch: 0,
+            };
             fs_promise_protector = 1;
             // Validate everything once; a mismatch leaves the protector off.
             if fs_promise_constructor_intact() {
@@ -26109,6 +26829,7 @@ pub fn generate_module() -> WatModule {
                             if held == 0.0 && 1.0 / held > 0.0 { return; }
                         }
                     }
+                    if (fs_shape_flags(current_shape, slot) & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                     values[slot] = new_number(value);
                     return;
                 }
@@ -26130,6 +26851,7 @@ pub fn generate_module() -> WatModule {
                     if held == 0.0 && 1.0 / held > 0.0 { return; }
                 }
             }
+            if (property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
             property.value = new_number(value);
         }
 
@@ -26266,6 +26988,7 @@ pub fn generate_module() -> WatModule {
                         fs_regex_type_error(create_string_from_array("Cannot assign to read only property 'lastIndex'"));
                     }
                     let values: PropertyValuesArray = obj.values;
+                    if (fs_shape_flags(current_shape, slot) & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                     values[slot] = value;
                     return;
                 }
@@ -26279,6 +27002,7 @@ pub fn generate_module() -> WatModule {
             if (property.flags & PROPERTY_WRITABLE) == 0 {
                 fs_regex_type_error(create_string_from_array("Cannot assign to read only property 'lastIndex'"));
             }
+            if (property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
             property.value = value;
         }
 
@@ -36589,6 +37313,7 @@ pub fn generate_module() -> WatModule {
             }
             let prototype: Nullable<Property> = propertymap_get(properties, data!("prototype"));
             if !ref_test!(prototype, null) {
+                if ((prototype as Property).flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                 (prototype as Property).flags = 0;
             }
         }
@@ -36705,6 +37430,7 @@ pub fn generate_module() -> WatModule {
                 let old_value: anyref = old_property.value;
                 if ref_test!(old_value, AccessorMethod) {
                     let accessor: AccessorMethod = old_value as AccessorMethod;
+                    if (old_property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                     if is_set { accessor.set = callable; } else { accessor.get = callable; }
                     old_property.flags = flags;
                     if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, old_property); }
@@ -37777,6 +38503,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(name, null) {
                     propertymap_set(map, data!("name"), Property { value: empty_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else {
+                    if ((name as Property).flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                     (name as Property).value = empty_name;
                 }
                 // A reflected ordinary function may already have gained a
@@ -38857,6 +39584,7 @@ pub fn generate_module() -> WatModule {
                             && property.flags & PROPERTY_WRITABLE != 0
                             && !ref_test!(property.value, AccessorMethod)
                         {
+                            if (property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                             property.value = value;
                             return;
                         }
@@ -39298,8 +40026,7 @@ pub fn generate_module() -> WatModule {
             let property: Nullable<Property> = fs_global_read_properties[at];
             if ref_test!(property, null) { return 0; }
             if ref_test!(property.value, AccessorMethod) { return 0; }
-            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
-            if property.flags & PROPERTY_WRITABLE == 0 { return 0; }
+            if (property.flags & 281) != PROPERTY_WRITABLE { return 0; }
             property.value = value;
             return 1;
         }
@@ -42922,6 +43649,26 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // As fs_watch_bump, for changes only pinned guards/protectors rely on.
+        fn fs_pin_bump() {
+            if fs_pin_epoch > 0 {
+                fs_pin_epoch += 1;
+                if fs_pin_epoch == 2147483647 { fs_pin_epoch = -1; }
+            }
+        }
+
+        // The symbols, integrity or Function/GlobalThis prototype of a watched
+        // map change. Non-empty compact maps without PROPERTY_PINNED on slot 0
+        // are ordinary watched prototypes, not pinned guard holders.
+        fn fs_pin_bump_map(map: PropertyMap) {
+            if !ref_test!(map.shape, null) && map.size != 0 {
+                let shape: PropertyShape = map.shape as PropertyShape;
+                if ref_test!(shape.attributes, null) { return; }
+                if (fs_shape_flags(shape, 0) & PROPERTY_PINNED) == 0 { return; }
+            }
+            fs_pin_bump();
+        }
+
         // Identity numbers are no longer unique (more than 2^29 were
         // assigned): never trust a recorded chain again.
         fn fs_watch_disable() {
@@ -44767,7 +45514,11 @@ pub fn generate_module() -> WatModule {
                                     if !fs_reflect_set(target, key, value, target) { fs_assignment_rejected(); }
                                     return;
                                 }
-                                if prop.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
+                                // One test for the ordinary writable property.
+                                if (prop.flags & (PROPERTY_WRITABLE | PROPERTY_PINNED)) != PROPERTY_WRITABLE {
+                                    if prop.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
+                                    fs_pin_bump();
+                                }
                                 prop.value = value;
                                 return;
                             }
@@ -44776,6 +45527,7 @@ pub fn generate_module() -> WatModule {
                     }
                     if fs_can_add_symbol(object.own_prototype, key) {
                         if object.identity < 0 { fs_assignment_rejected(); return; }
+                        if (object.identity & FS_MAP_WATCHED) != 0 { fs_pin_bump_map(object); }
                         fs_append_symbol(fs_ensure_interner(object), key, create_property(value));
                         return;
                     }
@@ -45948,7 +46700,7 @@ pub fn generate_module() -> WatModule {
                             let own: Nullable<Property> = fs_own_string_entry(map, prop_name as String);
                             if !ref_test!(own, null) {
                                 let prop: Property = own as Property;
-                                if (prop.flags & 25) == PROPERTY_WRITABLE && !ref_test!(prop.value, AccessorMethod) && !ref_test!(value, AccessorMethod) && !fs_is_global_property_map(map) {
+                                if (prop.flags & 281) == PROPERTY_WRITABLE && !ref_test!(prop.value, AccessorMethod) && !ref_test!(value, AccessorMethod) && !fs_is_global_property_map(map) {
                                     prop.value = value;
                                     return;
                                 }
@@ -46258,6 +47010,7 @@ pub fn generate_module() -> WatModule {
                 while i < size {
                     if entries[i].key == key as Symbol {
                         if entries[i].value.flags & PROPERTY_CONFIGURABLE == 0 { return 0 as i31ref; }
+                        if (entries[i].value.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                         while i + 1 < size { entries[i] = entries[i + 1]; i += 1; }
                         entries[size - 1] = null;
                         cold.sym_size = size - 1;
@@ -46646,7 +47399,7 @@ pub fn generate_module() -> WatModule {
                 fs_set_named_after_own_miss(function, name, value, map as Nullable<PropertyMap>);
                 return 1;
             }
-            if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+            if (fs_shape_flags(map.shape as PropertyShape, slot) & 281) != PROPERTY_WRITABLE { return 0; }
             let values: PropertyValuesArray = map.values;
             values[slot] = value;
             return 1;
@@ -46734,7 +47487,7 @@ pub fn generate_module() -> WatModule {
                                 let hinted: Nullable<Property> = entries[hint];
                                 if !ref_test!(hinted, null) {
                                     let property: Property = hinted as Property;
-                                    if property.key == name && (property.flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == PROPERTY_WRITABLE && !ref_test!(value, AccessorMethod) {
+                                    if property.key == name && (property.flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_PINNED)) == PROPERTY_WRITABLE && !ref_test!(value, AccessorMethod) {
                                         property.value = value;
                                         return;
                                     }
@@ -46823,7 +47576,7 @@ pub fn generate_module() -> WatModule {
             let keys: I32Array = shape.keys;
             if slot >= map.size || keys[slot] != name { slot = fs_compact_slot(map, name); }
             if slot >= 0 {
-                if (fs_shape_flags(shape, slot) & 25) != PROPERTY_WRITABLE {
+                if (fs_shape_flags(shape, slot) & 281) != PROPERTY_WRITABLE {
                     set_property_value(target, name, value);
                     return;
                 }
@@ -46968,6 +47721,7 @@ pub fn generate_module() -> WatModule {
                             return;
                         }
                     }
+                    if (value_property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                     if fs_compact_own_write(target, name, value) { return; }
                     value_property.value = value;
                 }
@@ -47609,7 +48363,7 @@ pub fn generate_module() -> WatModule {
             if slot >= 0 {
                 if fs_shape_flags(map.shape as PropertyShape, slot) != flags {
                     if !fs_compact_reconfigure(map, slot, flags) { return 0; }
-                }
+                } else if (flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                 values[slot] = value;
                 return 1;
             }
@@ -47650,10 +48404,11 @@ pub fn generate_module() -> WatModule {
             let depth: i32 = map.size;
             while depth > slot { current = current.parent as PropertyShape; depth -= 1; }
             let keys: I32Array = old.keys;
+            let was_pinned: i32 = fs_shape_flags(old, slot) & PROPERTY_PINNED;
             let i: i32 = slot;
             while i < map.size {
-                let next_flags: i32 = flags;
-                if i != slot { next_flags = fs_shape_flags(old, i); }
+                let next_flags: i32 = flags & -257;
+                if i != slot { next_flags = fs_shape_flags(old, i) & -257; }
                 let next: Nullable<PropertyShape> = fs_property_transition_flags(current, keys[i], next_flags);
                 if ref_test!(next, null) { return 0; }
                 current = next as PropertyShape;
@@ -47661,6 +48416,7 @@ pub fn generate_module() -> WatModule {
             }
             map.shape = current;
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
+            if was_pinned != 0 { fs_pin_bump(); }
             return 1;
         }
 
@@ -47776,7 +48532,7 @@ pub fn generate_module() -> WatModule {
                     if slot >= 0 {
                         let entries: PropertyEntriesArray = map.entries;
                         let property: Property = entries[slot] as Property;
-                        if (property.flags & 25) == PROPERTY_WRITABLE && !ref_test!(property.value, AccessorMethod) {
+                        if (property.flags & 281) == PROPERTY_WRITABLE && !ref_test!(property.value, AccessorMethod) {
                             property.value = value;
                             return 1;
                         }
@@ -47788,7 +48544,7 @@ pub fn generate_module() -> WatModule {
             let slot: i32 = fs_compact_slot(map, name);
             if slot >= 0 {
                 if !ref_test!((map.shape as PropertyShape).attributes, null) {
-                    if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+                    if (fs_shape_flags(map.shape as PropertyShape, slot) & 281) != PROPERTY_WRITABLE { return 0; }
                 }
                 let values: PropertyValuesArray = map.values; values[slot] = value; return 1;
             }
@@ -47857,13 +48613,18 @@ pub fn generate_module() -> WatModule {
         // reader of symbol keys (ownKeys, assign, descriptors, integrity)
         // reads them there.
         fn propertymap_set_sym(map: PropertyMap, key: Symbol, value: Property) {
+            if (map.identity & FS_MAP_WATCHED) != 0 { fs_pin_bump_map(map); }
             let cold: Interner = fs_ensure_interner(map);
             let entries: SymPropertyEntriesArray = cold.sym_entries;
             let size: i32 = cold.sym_size;
             let i: i32 = 0;
             while i < size {
                 let entry: SymPropertyMapEntry = entries[i] as SymPropertyMapEntry;
-                if entry.key == key { entry.value = value; return; }
+                if entry.key == key {
+                    if (entry.value.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
+                    entry.value = value;
+                    return;
+                }
                 i += 1;
             }
             fs_append_symbol(cold, key, value);
@@ -48167,6 +48928,7 @@ pub fn generate_module() -> WatModule {
                 // A later linked name can identify this map-local descriptor.
                 // Preserve its physical key and the dictionary index on replacement.
                 key = existing.key;
+                if (existing.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                 if existing == value { return key; }
             }
             let stored: Property = value;
@@ -48399,7 +49161,7 @@ pub fn generate_module() -> WatModule {
                 let keys: I32Array = shape.keys;
                 let mut i: i32 = slot + 1;
                 while i < size {
-                    let next: Nullable<PropertyShape> = fs_property_transition_flags(current, keys[i], fs_shape_flags(shape, i));
+                    let next: Nullable<PropertyShape> = fs_property_transition_flags(current, keys[i], fs_shape_flags(shape, i) & -257);
                     if ref_test!(next, null) { return 0; }
                     current = next as PropertyShape;
                     i += 1;
@@ -48434,7 +49196,9 @@ pub fn generate_module() -> WatModule {
             let entries: PropertyEntriesArray = map.entries;
             let i: i32 = fs_dictionary_slot(map, key);
             if i < 0 { return; }
-            key = (entries[i] as Property).key;
+            let deleted_prop: Property = entries[i] as Property;
+            if (deleted_prop.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
+            key = deleted_prop.key;
             let index: PropertyValuesArray = map.values;
             let length: i32 = len!(index);
             if length > 1 {
@@ -50480,6 +51244,10 @@ pub fn generate_module() -> WatModule {
             } else if ref_test!(target, ArgumentsObject) {
                 return (target as ArgumentsObject).own_prototype = prototype;
             } else if ref_test!(target, Function) {
+                let properties: anyref = (target as Function).properties;
+                if ref_test!(properties, PropertyMap) {
+                    if ((properties as PropertyMap).identity & FS_MAP_WATCHED) != 0 { fs_pin_bump_map(properties as PropertyMap); }
+                }
                 return (target as Function).own_prototype = prototype;
             } else if ref_test!(target, Promise) {
                 return (target as Promise).own_prototype = prototype;
@@ -50490,6 +51258,7 @@ pub fn generate_module() -> WatModule {
             } else if ref_test!(target, Array) {
                 return (target as Array).own_prototype = prototype;
             } else if ref_test!(target, GlobalThis) {
+                fs_pin_bump();
                 return (target as GlobalThis).own_prototype = prototype;
             }
         }
@@ -62751,6 +63520,7 @@ pub fn generate_module() -> WatModule {
                             return;
                         }
                     }
+                    if (value_property.flags & PROPERTY_PINNED) != 0 { fs_pin_bump(); }
                     if fs_compact_own_write(target, name, value) { return; }
                     value_property.value = value;
                 }

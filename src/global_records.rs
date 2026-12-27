@@ -684,7 +684,7 @@ fn write_function(name: i32, key: &W) -> WatFunction {
         W::global_get(record(name)),
         W::local_tee("$record"),
         W::struct_get("$Property", "$flags"),
-        W::i32_const(25), // WRITABLE without IS_GETTER or IS_SETTER
+        W::i32_const(281), // WRITABLE without IS_GETTER, IS_SETTER, or PINNED
         W::I32And,
         W::i32_const(1),
         W::I32Eq,

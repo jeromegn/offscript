@@ -50,9 +50,9 @@ const READ: &str = "local.get $entry struct.get $SymPropertyMapEntry $value
   struct.get $Property $value local.tee $value ref.test (ref $AccessorMethod) br_if $miss
   local.get $value return";
 
-/// `i32.const 1` is PROPERTY_WRITABLE. An accessor's value is no Number.
+/// `i32.const 257` is PROPERTY_WRITABLE | PROPERTY_PINNED. An accessor's value is no Number.
 const CELL: &str = "local.get $entry struct.get $SymPropertyMapEntry $value
-  local.tee $property struct.get $Property $flags i32.const 1 i32.and i32.eqz br_if $miss
+  local.tee $property struct.get $Property $flags i32.const 257 i32.and i32.const 1 i32.ne br_if $miss
   local.get $property struct.get $Property $value ref.test (ref $Number) i32.eqz br_if $miss
   local.get $property return";
 
