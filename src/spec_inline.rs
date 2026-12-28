@@ -107,6 +107,111 @@ pub(crate) fn enabled() -> bool {
     std::env::var_os("OFFSCRIPT_SPEC_INLINE").as_deref() != Some(std::ffi::OsStr::new("0"))
 }
 
+pub(crate) fn xm_inline_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        enabled()
+            && std::env::var_os("OFFSCRIPT_XM_INLINE").as_deref()
+                != Some(std::ffi::OsStr::new("0"))
+    })
+}
+
+pub(crate) const MAX_XM_INLINE_CANDIDATES: usize = 24;
+pub(crate) const MAX_XM_INLINE_SOURCE_BYTES: usize = 600;
+pub(crate) const MAX_XM_INLINE_TOTAL_BYTES: usize = 8192;
+
+const XM_READ_MISS: &str = "$fs_unit_xm_read_miss";
+const XM_READ_OK: &str = "$fs_xm_read_ok";
+
+/// Self-contained source descriptor for a small, capture-free function in
+/// another linked ES module namespace, attached to `TierUpRequest` so the
+/// caller unit can speculatively inline its body inside `$fs_external_code_xm_*`
+/// guarded direct-call sites without holding any Store-local `base` or GC root.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CrossModuleInlineSource {
+    pub slot: usize,
+    pub script_identity: (u64, u32),
+    pub local_id: u32,
+    pub source: String,
+    pub kind: jawsm::lazy::LazyKind,
+    pub strict: bool,
+    pub expected_arguments: i32,
+    pub undefined_constant: bool,
+    pub module: bool,
+    pub function: crate::lazy::Function,
+}
+
+/// Inspect a cross-module target against its foreign `lazy::Program` on the
+/// Store thread and extract a self-contained `CrossModuleInlineSource` when it
+/// is a small (`<= 600` B), non-construct, non-generator/async, capture-free
+/// candidate (`script.nested && program.free(local_id).is_empty()`).
+pub(crate) fn select_xm_inline_candidate(
+    slot: usize,
+    xm: &crate::call_feedback::CrossModuleTarget,
+    program: &crate::lazy::Program,
+) -> Option<CrossModuleInlineSource> {
+    use jawsm::lazy::LazyKind::{Arrow, Declaration, Expression, Method};
+    if !xm_inline_enabled() || xm.construct || !(0..=4).contains(&xm.expected_arguments) {
+        return None;
+    }
+    let function = program.function(xm.local_id as usize)?;
+    if function.dynamic_scope
+        || !matches!(function.candidate.kind, Arrow | Declaration | Expression | Method)
+        || program.contexts.get(&xm.local_id).is_some_and(|c| c.lexical_context() || c.preparation.is_some())
+    {
+        return None;
+    }
+    let script = program.scripts.get(function.candidate.script as usize)?;
+    if script.identity != xm.script_identity
+        || !script.nested
+        || program.free(xm.local_id).iter().next().is_some()
+    {
+        return None;
+    }
+    let (start, end) = (function.candidate.start, function.candidate.end);
+    let size = end.checked_sub(start)? as usize;
+    if size == 0 || size > MAX_XM_INLINE_SOURCE_BYTES {
+        return None;
+    }
+    let text = script.text.get(start as usize..end as usize)?;
+    const REJECTED: [&str; 14] = [
+        "for(", "for (", "while(", "while (", "do{", "do {", "try{", "try {",
+        "arguments", "eval", "yield", "await", "super", "import",
+    ];
+    if REJECTED.iter().any(|word| text.contains(word))
+        || (function.candidate.kind == Arrow && text.contains("this"))
+    {
+        return None;
+    }
+    if function.candidate.kind == Method {
+        let paren = text.find('(')?;
+        if text[..paren].contains('[') || text[..paren].contains('#') {
+            return None;
+        }
+    }
+    let (arrows, functions) = (text.matches("=>").count(), text.matches("function").count());
+    let own = match function.candidate.kind {
+        Arrow => (1, 0),
+        Method => (0, 0),
+        _ => (0, 1),
+    };
+    if arrows > own.0 || functions > own.1 {
+        return None;
+    }
+    Some(CrossModuleInlineSource {
+        slot,
+        script_identity: xm.script_identity,
+        local_id: xm.local_id,
+        source: text.to_owned(),
+        kind: function.candidate.kind,
+        strict: function.strict,
+        expected_arguments: function.expected_arguments,
+        undefined_constant: script.undefined_constant,
+        module: script.module,
+        function: function.into_owned(),
+    })
+}
+
 pub(crate) fn cache_tag() -> &'static str {
     if enabled() { "" } else { "-no-spec-inline" }
 }
@@ -430,12 +535,15 @@ struct LowererSnapshot {
     label_map: HashMap<Name, Name>,
     dense_reads: usize,
     nested_id: usize,
+    used_xm_read_miss: bool,
 }
 
 struct Lowerer<'a> {
     module: &'a WatModule,
     box_number: &'static str,
     split: bool,
+    prime_reads: bool,
+    used_xm_read_miss: bool,
     site_id: usize,
     vars: HashMap<Name, Var>,
     callee: &'a WatFunction,
@@ -458,6 +566,7 @@ impl<'a> Lowerer<'a> {
             label_map: self.label_map.clone(),
             dense_reads: self.dense_reads,
             nested_id: self.nested_id,
+            used_xm_read_miss: self.used_xm_read_miss,
         }
     }
 
@@ -469,6 +578,7 @@ impl<'a> Lowerer<'a> {
         self.label_map = snap.label_map;
         self.dense_reads = snap.dense_reads;
         self.nested_id = snap.nested_id;
+        self.used_xm_read_miss = snap.used_xm_read_miss;
     }
 
     fn alloc_f64(&mut self) -> Option<Name> {
@@ -694,6 +804,53 @@ impl<'a> Lowerer<'a> {
         code.extend(bail_if_zero());
         // Preserve `key_op` as a pure constant drop marker so post-inlining
         // `js_scalar` can resolve the exact static property name `K`.
+        if self.prime_reads {
+            self.used_xm_read_miss = true;
+            code.extend([
+                key_op.clone(),
+                W::Drop,
+                site,
+                W::local_set(INL_SITE),
+                W::local_get(INL_OBJ),
+                W::struct_get("$PropertyMap", "$shape"),
+                W::struct_get("$PropertyShape", "$id"),
+                W::I32Const(1),
+                W::I32Add,
+                W::local_get(INL_SITE),
+                W::I32Const(24),
+                W::I32Add,
+                W::I32Load(None),
+                W::I32Eq,
+                W::r#if(
+                    vec![
+                        W::local_get(INL_OBJ),
+                        W::struct_get("$PropertyMap", "$values"),
+                        W::local_get(INL_SITE),
+                        W::I32Const(28),
+                        W::I32Add,
+                        W::I32Load(None),
+                        W::array_get("$PropertyValuesArray"),
+                        W::local_set(INL_VAL),
+                    ],
+                    Some(vec![
+                        W::local_get(INL_OBJ),
+                        W::RefAsNonNull,
+                        W::local_get(INL_OBJ),
+                        W::struct_get("$PropertyMap", "$shape"),
+                        W::RefAsNonNull,
+                        key_op,
+                        W::local_get(INL_SITE),
+                        W::call(XM_READ_MISS),
+                        W::local_set(INL_VAL),
+                        W::global_get(XM_READ_OK),
+                        W::I32Eqz,
+                        W::br_if(BAIL_LABEL),
+                    ]),
+                ),
+                W::local_get(INL_VAL),
+            ]);
+            return Some(code);
+        }
         code.extend([
             key_op,
             W::Drop,
@@ -979,6 +1136,9 @@ impl<'a> Lowerer<'a> {
     /// operands `[scope, name, cell]` are on `stack`. A binding it cannot read
     /// without the runtime, or an uninitialized one, bails out.
     fn module_read(&mut self, reader: &str, stack: &mut Vec<SVal>) -> Option<()> {
+        if self.prime_reads {
+            return None;
+        }
         let (Some(SVal::SiteOp(cell)), Some(SVal::SiteOp(key))) = (stack.pop(), stack.pop()) else {
             return None;
         };
@@ -1468,6 +1628,66 @@ impl<'a> Lowerer<'a> {
                 let num_code = self.to_num(SVal::Any(any_code))?;
                 stack.push(SVal::Num(num_code));
                 stack.push(SVal::PairNull);
+                return Some(());
+            }
+            "$fs_length_read_at" | "$fs_unit_length_read_at" | "$fs_length_split_at" | "$fs_unit_length_split_at" => {
+                let is_split = name.ends_with("_split_at");
+                let SVal::SiteOp(_) = stack.pop()? else { return None };
+                let SVal::SiteOp(_) = stack.pop()? else { return None };
+                let target = stack.pop()?;
+                let mut code = self.to_any(target)?;
+                self.locals.val = true;
+                self.locals.array = true;
+                let len_slot = self.alloc_f64()?;
+                code.extend([
+                    W::local_tee(INL_VAL),
+                    W::ref_test(T::r#ref("$String")),
+                    W::r#if(
+                        vec![
+                            W::local_get(INL_VAL),
+                            W::ref_cast(T::r#ref("$String")),
+                            W::struct_get("$String", "$length"),
+                            W::F64ConvertI32S,
+                            W::local_set(&len_slot),
+                        ],
+                        Some(vec![
+                            W::local_get(INL_VAL),
+                            W::ref_test(T::r#ref("$StaticString")),
+                            W::r#if(
+                                vec![
+                                    W::local_get(INL_VAL),
+                                    W::ref_cast(T::r#ref("$StaticString")),
+                                    W::struct_get("$StaticString", "$length"),
+                                    W::F64ConvertI32S,
+                                    W::local_set(&len_slot),
+                                ],
+                                Some(vec![
+                                    W::local_get(INL_VAL),
+                                    W::ref_test(T::r#ref("$Array")),
+                                    W::r#if(
+                                        vec![
+                                            W::local_get(INL_VAL),
+                                            W::ref_cast(T::r#ref("$Array")),
+                                            W::local_tee(INL_ARRAY),
+                                            W::struct_get("$Array", "$length"),
+                                            W::local_get(INL_ARRAY),
+                                            W::struct_get("$Array", "$sparse_tail"),
+                                            W::I32Add,
+                                            W::F64ConvertI32U,
+                                            W::local_set(&len_slot),
+                                        ],
+                                        Some(vec![W::br(BAIL_LABEL)]),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    W::local_get(&len_slot),
+                ]);
+                stack.push(SVal::Num(code));
+                if is_split {
+                    stack.push(SVal::PairNull);
+                }
                 return Some(());
             }
             _ => {}
@@ -2105,6 +2325,12 @@ impl<'a> Lowerer<'a> {
                     ) =>
                 {
                     let v = stack.pop()?;
+                    if self.prime_reads
+                        && (matches!(ty.as_str(), "$Scope" | "$Cell")
+                            || (ty == "$Function" && field == "$scope"))
+                    {
+                        return None;
+                    }
                     if ty == "$Number" && field == "$value" {
                         let n = self.to_num(v)?;
                         stack.push(SVal::Num(n));
@@ -2538,7 +2764,24 @@ pub(crate) fn try_inline(
     grown: usize,
     site_id: usize,
 ) -> Option<Inlined> {
-    if !enabled() || (caller_insns >= MAX_CALLER_INSNS && !large_caller(caller_insns)) {
+    try_inline_inner(module, callee, arguments, split, caller_insns, grown, site_id, false)
+        .map(|(inl, _)| inl)
+}
+
+fn try_inline_inner(
+    module: &WatModule,
+    callee: &WatFunction,
+    arguments: &[&[W]],
+    split: bool,
+    caller_insns: usize,
+    grown: usize,
+    site_id: usize,
+    prime_reads: bool,
+) -> Option<(Inlined, bool)> {
+    let xm_caller_ok = prime_reads && caller_insns < LARGE_CALLER_MAX_INSNS;
+    if !enabled()
+        || (caller_insns >= MAX_CALLER_INSNS && !large_caller(caller_insns) && !xm_caller_ok)
+    {
         return None;
     }
     if callee.params.len() != 8 || callee.results != [T::Anyref] || arguments.len() != 8 {
@@ -2647,6 +2890,8 @@ pub(crate) fn try_inline(
         module,
         box_number,
         split,
+        prime_reads,
+        used_xm_read_miss: false,
         site_id,
         vars,
         callee,
@@ -2668,8 +2913,17 @@ pub(crate) fn try_inline(
     out.extend(lowered);
     // Each cast fragment encodes a block, cast branch, drop and bail.
     let added_insns = crate::global_records::instruction_count(&out) + 3 * lowerer.dense_reads;
-    let fits = added_insns <= MAX_CALLEE_INSNS + 24
-        && admits(caller_insns, grown, added_insns, TINY_CALLEE_INSNS + 24);
+    // Cross-module calls (`prime_reads`) lower to `call_indirect` across Wasm
+    // instances, which Cranelift can never inline natively; admit tiny leaves
+    // across the `MAX_CALLER_INSNS..LARGE_CALLER_MIN_INSNS` gap with a strict
+    // 240-instruction per-caller growth cap.
+    let xm_fits = prime_reads
+        && caller_insns < LARGE_CALLER_MAX_INSNS
+        && added_insns <= TINY_CALLEE_INSNS + 32
+        && grown + added_insns + FALLBACK_INSNS <= 240;
+    let fits = (added_insns <= MAX_CALLEE_INSNS + 24
+        && admits(caller_insns, grown, added_insns, TINY_CALLEE_INSNS + 24))
+        || xm_fits;
     // In large linked callers prefer the pure primitive exit even when the
     // full body fits. This avoids crossing into the runtime on that path
     // and leaves room for later call sites in the same caller.
@@ -2682,16 +2936,772 @@ pub(crate) fn try_inline(
             && let Some(exit) = primitive_exits::fast_exit(&out, arguments[2])
             && grown + exit.added_insns + FALLBACK_INSNS <= EXIT_ALLOWANCE
         {
-            return Some(exit);
+            return Some((exit, false));
         }
         if !fits { return None; }
     }
-    Some(Inlined {
-        body: out,
-        added_insns,
-        locals: lowerer.locals,
-        check_budget: lowerer.dense_reads != 0,
-    })
+    if prime_reads && !is_scope_free_lowered(&out) {
+        return None;
+    }
+    let used_xm_read_miss = lowerer.used_xm_read_miss;
+    Some((
+        Inlined {
+            body: out,
+            added_insns,
+            locals: lowerer.locals,
+            check_budget: lowerer.dense_reads != 0,
+        },
+        used_xm_read_miss,
+    ))
+}
+
+fn forbidden_xm_symbol(sym: &str) -> bool {
+    sym.starts_with("$fs_module_")
+        || sym.starts_with("$fs_chain_read_")
+        || sym.starts_with("$fs_scope_")
+        || sym.starts_with("$fs_lexical_")
+        || sym.starts_with("$fs_with_")
+        || sym.starts_with("$fs_template_")
+        || sym.starts_with("$fs_tier0_")
+        || sym.starts_with("$eval")
+        || sym.starts_with("$fs_external_")
+        || matches!(sym, "$current_function" | "$current_home_object")
+}
+
+/// Post-lowering soundness verification: the inlined instructions emitted into
+/// the caller unit must contain zero `$Scope` / `$Cell` / `$EntriesArray` reads
+/// and zero module-record or lexical-environment helpers.
+fn is_scope_free_lowered(list: &[W]) -> bool {
+    for w in list {
+        match w {
+            W::StructGet(ty, field) => {
+                if matches!(ty.as_str(), "$Scope" | "$Cell" | "$EntriesArray")
+                    || (ty == "$Function" && field == "$scope")
+                {
+                    return false;
+                }
+            }
+            W::ArrayGet(ty) if ty == "$EntriesArray" => return false,
+            W::Call(n) | W::ReturnCall(n) | W::RefFunc(n) | W::GlobalGet(n) | W::GlobalSet(n) => {
+                if forbidden_xm_symbol(n.as_str()) {
+                    return false;
+                }
+            }
+            W::Identifier(raw) => {
+                for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                    if tok == "$Scope"
+                        || tok == "$Cell"
+                        || tok == "$EntriesArray"
+                        || (tok.starts_with('$') && forbidden_xm_symbol(tok))
+                    {
+                        return false;
+                    }
+                }
+            }
+            W::Try { .. } | W::Loop { .. } => return false,
+            _ => {}
+        }
+        let mut ok = true;
+        crate::late_cleanup::for_each_list(w, |child| {
+            if ok && !is_scope_free_lowered(child) {
+                ok = false;
+            }
+        });
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pre-lowering filter for standalone translated cross-module `$fs_scalar_body_*`
+/// candidates (note: JAWSM always copies `$param_scope` into `$scope` in the
+/// scalar prologue even when `$scope` is unused; `Lowerer` + `is_scope_free_lowered`
+/// enforce that `$scope` is never read).
+fn is_scope_free_xm_body(callee: &WatFunction, is_arrow: bool) -> bool {
+    if callee.params.len() != 8 || callee.results != [T::Anyref] {
+        return false;
+    }
+    let Some(this_param) = callee.params[1].0.as_ref() else {
+        return false;
+    };
+    fn check(list: &[W], this_param: &Name, is_arrow: bool) -> bool {
+        for w in list {
+            match w {
+                W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) => {
+                    if is_arrow && n == this_param {
+                        return false;
+                    }
+                }
+                W::StructGet(ty, _) if matches!(ty.as_str(), "$Scope" | "$Cell" | "$EntriesArray") => {
+                    return false;
+                }
+                W::ArrayGet(ty) if ty == "$EntriesArray" => return false,
+                W::Call(n) | W::ReturnCall(n) | W::RefFunc(n) | W::GlobalGet(n) | W::GlobalSet(n) => {
+                    if forbidden_xm_symbol(n.as_str()) {
+                        return false;
+                    }
+                }
+                W::Identifier(raw) => {
+                    for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                        if (is_arrow && tok == this_param.as_str())
+                            || (tok.starts_with('$') && forbidden_xm_symbol(tok))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                W::Try { .. } | W::Loop { .. } => return false,
+                _ => {}
+            }
+            let mut ok = true;
+            crate::late_cleanup::for_each_list(w, |child| {
+                if ok && !check(child, this_param, is_arrow) {
+                    ok = false;
+                }
+            });
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+    callee
+        .body
+        .try_borrow()
+        .is_ok_and(|body| check(&body, this_param, is_arrow))
+}
+
+/// Unit-local self-priming compact own-data & watched negative-absence handler
+/// for cross-module speculatively inlined property reads.
+/// Never executes user JS (accessors, proxies, dictionaries, or prototype
+/// hits return `0` in `$fs_xm_read_ok` so the site branches to `$fs_inl_bail`).
+fn install_xm_read_miss(module: &mut WatModule) {
+    if !module.globals.contains_key(XM_READ_OK) {
+        module.globals.insert(
+            XM_READ_OK.into(),
+            tarnik_ast::Global {
+                name: XM_READ_OK.into(),
+                ty: T::I32,
+                mutable: true,
+                init: vec![W::i32_const(0)],
+            },
+        );
+    }
+    if module.get_function(&XM_READ_MISS[1..]).is_some() {
+        return;
+    }
+    let mut f = WatFunction::new(&XM_READ_MISS[1..]);
+    for (param, ty) in [
+        ("$object", T::r#ref("$Object")),
+        ("$shape", T::r#ref("$PropertyShape")),
+        ("$name", T::I32),
+        ("$site", T::I32),
+    ] {
+        f.add_param(param, &ty);
+    }
+    f.add_result(T::Anyref);
+    for (local, ty) in [
+        ("$word", T::I32),
+        ("$slot", T::I32),
+        ("$proto", T::r#ref("$Object")),
+    ] {
+        f.add_local_exact(local, ty);
+    }
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $name i32.const 0 i32.le_s
+         if i32.const 0 global.set $fs_xm_read_ok ref.null any return end
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $word
+         local.get $site i32.load local.get $word i32.eq
+         if
+           i32.const 1 global.set $fs_xm_read_ok
+           local.get $object struct.get $PropertyMap $values
+           local.get $site i32.load offset=4 array.get $PropertyValuesArray return
+         end
+         (block $neg_miss
+           local.get $site i32.load offset=16 local.tee $slot i32.const 0 i32.le_s br_if $neg_miss
+           local.get $slot global.get $fs_watch_epoch i32.ne br_if $neg_miss
+           local.get $site i32.load offset=8 local.tee $slot i32.const 0 i32.le_s br_if $neg_miss
+           local.get $slot local.get $word i32.ne
+           if
+             local.get $shape struct.get $PropertyShape $filter
+             i64.const 1 local.get $name i32.const -1028477387 i32.mul i32.const 26 i32.shr_u i64.extend_i32_u i64.shl
+             i64.and i64.const 0 i64.ne br_if $neg_miss
+           end
+           local.get $site i32.load offset=12 local.tee $slot i32.const -1 i32.eq
+           if
+             local.get $object struct.get $Object $own_prototype ref.is_null
+             if i32.const 1 global.set $fs_xm_read_ok ref.null any return end
+             br $neg_miss
+           end
+           (block $neg_proto (result (ref $Object))
+             local.get $object struct.get $Object $own_prototype
+             br_on_cast $neg_proto anyref (ref $Object) drop br $neg_miss)
+           struct.get $PropertyMap $identity i32.const 1610612735 i32.and
+           local.get $slot i32.const 1073741824 i32.or i32.ne br_if $neg_miss
+           i32.const 1 global.set $fs_xm_read_ok ref.null any return)
+         local.get $object local.get $name call $fs_compact_slot local.tee $slot i32.const 0 i32.ge_s
+         if
+           local.get $shape struct.get $PropertyShape $attributes ref.is_null
+           if
+             local.get $site i32.load offset=24 i32.eqz
+             if
+               local.get $site local.get $word i32.store offset=24
+               local.get $site local.get $slot i32.store offset=28
+             else
+               local.get $site local.get $word i32.store
+               local.get $site local.get $slot i32.store offset=4
+             end
+             i32.const 1 global.set $fs_xm_read_ok
+             local.get $object struct.get $PropertyMap $values
+             local.get $slot array.get $PropertyValuesArray return
+           end
+           i32.const 0 global.set $fs_xm_read_ok ref.null any return
+         end",
+    )));
+    // Keep `$fs_chain_lacks` as an explicit `W::Call` so unit import pruning sees it!
+    f.add_instructions(vec![
+        W::local_get("$object"),
+        W::struct_get("$Object", "$own_prototype"),
+        W::local_get("$name"),
+        W::call("$fs_chain_lacks"),
+        W::r#if(
+            vec![
+                W::Identifier(crate::allocator::flat_body(
+                    "global.get $fs_watch_epoch i32.const 0 i32.gt_s
+                     if
+                       local.get $object struct.get $Object $own_prototype ref.is_null
+                       if
+                         local.get $site local.get $word i32.store offset=8
+                         local.get $site i32.const -1 i32.store offset=12
+                         local.get $site global.get $fs_watch_epoch i32.store offset=16
+                       else
+                         (block $watch_done
+                           (block $pcast (result (ref $Object))
+                             local.get $object struct.get $Object $own_prototype
+                             br_on_cast $pcast anyref (ref $Object) drop br $watch_done)
+                           local.tee $proto struct.get $PropertyMap $identity local.tee $slot
+                           i32.const 1073741824 i32.and i32.eqz br_if $watch_done
+                           local.get $slot i32.const 536870911 i32.and local.tee $slot i32.eqz br_if $watch_done
+                           local.get $site local.get $word i32.store offset=8
+                           local.get $site local.get $slot i32.store offset=12
+                           local.get $site global.get $fs_watch_epoch i32.store offset=16)
+                       end
+                     end",
+                )),
+                W::i32_const(1),
+                W::global_set(XM_READ_OK),
+                W::ref_null_any(),
+                W::Return,
+            ],
+            None,
+        ),
+        W::i32_const(0),
+        W::global_set(XM_READ_OK),
+        W::ref_null_any(),
+    ]);
+    module.add_function(f);
+}
+
+/// Extract creation flags patched onto `init` by `call_protocol::mark_with_feedback`
+/// for each temporary `chain::creation` (`[clones..., xm_candidates...]`).
+fn creation_flags_in_init(module: &WatModule) -> Vec<i32> {
+    let Some(init) = module.get_function("init") else { return Vec::new() };
+    let list = init.body.borrow();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at + 9 <= list.len() {
+        if let Some([
+            W::LocalGet(scope),
+            code,
+            W::RefNull(_),
+            W::Call(new),
+            W::I32Const(flags),
+            W::Call(strict),
+            W::I32Const(_),
+            W::Call(length),
+            W::Drop,
+        ]) = list.get(at..at + 9)
+            && scope == "$scope"
+            && code.i32_identity().is_some()
+            && new == "$new_function"
+            && strict == "$fs_function_with_strict"
+            && length == "$fs_function_with_length"
+        {
+            out.push(*flags);
+            at += 9;
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
+
+/// After `lower_tables_with_feedback` has emitted `$fs_external_code_xm_{slot}`
+/// guarded direct-call sites and lowered temporary cross-module candidate bodies
+/// to `$fs_scalar_body_{wat}`: verify each candidate is `PLAIN` and 100% scope-free,
+/// then inline its fast path inside matching monomorphic (in-loop `inline_target`
+/// and out-of-loop `call $guard`) and 2-target polymorphic (`inline_poly2_target`)
+/// cross-module direct-call sites, falling through on `$fs_inl_bail` to the
+/// existing `call_indirect $fs_scalar_code_table` fast path.
+pub(crate) fn inline_cross_module_sites(
+    module: &mut WatModule,
+    clone_count: usize,
+    candidates: &[(CrossModuleInlineSource, String)],
+) -> usize {
+    if !xm_inline_enabled() || candidates.is_empty() {
+        return 0;
+    }
+    struct ReadyXm {
+        scalar_name: String,
+        is_arrow: bool,
+        needs_budget: bool,
+    }
+    let init_flags = creation_flags_in_init(module);
+    let mut by_global: HashMap<String, ReadyXm> = HashMap::new();
+    let mut temp_bodies: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (idx, (cand, wat)) in candidates.iter().enumerate() {
+        let bare = wat.trim_start_matches('$');
+        let scalar_name = format!("fs_scalar_body_{bare}");
+        temp_bodies.insert(scalar_name.clone());
+        temp_bodies.insert(format!("fs_numeric_body_{bare}"));
+        let flags = init_flags.get(clone_count + idx).copied().unwrap_or(0);
+        if flags & crate::call_protocol::PLAIN == 0 {
+            continue;
+        }
+        let Some(callee_fn) = module.get_function(&scalar_name) else { continue };
+        let is_arrow = cand.kind == jawsm::lazy::LazyKind::Arrow;
+        if !is_scope_free_xm_body(callee_fn, is_arrow) {
+            continue;
+        }
+        let needs_budget = callee_fn
+            .locals
+            .contains_key(tarnik_ast::NameText::new(crate::call_protocol::LEVEL));
+        by_global.insert(
+            format!("$fs_external_code_xm_{}", cand.slot),
+            ReadyXm { scalar_name, is_arrow, needs_budget },
+        );
+    }
+    if by_global.is_empty() {
+        return 0;
+    }
+
+    let caller_names: Vec<String> = module
+        .own_function_values()
+        .map(|f| f.name.to_string())
+        .filter(|name| {
+            (name.starts_with("fs_scalar_body_") || name.starts_with("fs_numeric_body_"))
+                && !temp_bodies.contains(name)
+        })
+        .collect();
+
+    struct RewriteCtx<'a> {
+        module: &'a WatModule,
+        by_global: &'a HashMap<String, ReadyXm>,
+        caller_insns: usize,
+        caller_start: usize,
+        site_id: usize,
+        locals: ScratchLocals,
+        inlined_sites: usize,
+        used_xm_read_miss: bool,
+    }
+
+    fn parse_xm_direct<'a>(
+        module: &WatModule,
+        direct: &'a [W],
+        expected_global: &str,
+        is_arrow: bool,
+        callee_arg: &'a [W],
+    ) -> Option<(usize, bool, Vec<&'a [W]>)> {
+        let head_len = if matches!(
+            direct.get(..4),
+            Some([W::GlobalGet(g0), W::I64Const(1), W::I64Add, W::GlobalSet(g1)])
+                if g0 == "$fs_feedback_hits" && g1 == "$fs_feedback_hits"
+        ) {
+            4
+        } else {
+            0
+        };
+        let (tail_len, split) = match direct {
+            [.., W::GlobalGet(g), W::CallIndirect { table, .. }, W::LocalSet(res)]
+                if g == expected_global && table == "$fs_scalar_code_table" && res == DIRECT_RESULT =>
+            {
+                (3, false)
+            }
+            [.., W::GlobalGet(g), W::CallIndirect { table, .. }, W::Call(_), W::LocalSet(res), W::LocalSet(num)]
+                if g == expected_global
+                    && table == "$fs_scalar_code_table"
+                    && res == DIRECT_RESULT
+                    && num == DIRECT_NUMBER =>
+            {
+                (5, true)
+            }
+            _ => return None,
+        };
+        if direct.len() < head_len + tail_len {
+            return None;
+        }
+        let operand_region = &direct[head_len..direct.len() - tail_len];
+        let slices = crate::call_protocol::operand_slices(module, operand_region, 8)?;
+        if slices[0] != [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")] {
+            return None;
+        }
+        const NULL_ANY: [W; 1] = [W::RefNull(T::Anyref)];
+        let this_slice = if is_arrow
+            && slices[1] == [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")]
+        {
+            &NULL_ANY[..]
+        } else {
+            slices[1]
+        };
+        let args = vec![
+            callee_arg,
+            this_slice,
+            slices[2],
+            slices[3],
+            slices[4],
+            slices[5],
+            slices[6],
+            slices[7],
+        ];
+        Some((head_len, split, args))
+    }
+
+    fn rewrite_list(list: &mut Vec<W>, in_loop: bool, ctx: &mut RewriteCtx<'_>) {
+        let dummy_callee = [W::local_get(DIRECT_CALLEE)];
+        let mut at = 0usize;
+        while at < list.len() {
+            // 1. Match out-of-loop monomorphic guarded cross-module direct call
+            //    (regardless of `<arguments[0]>` expression preceding `global.get`):
+            //    `global.get $fs_external_code_xm_k; call $guard;
+            //     local.tee $fs_direct_callee; ref.test nullref; if generic else direct`
+            let mono_call_match = if at + 5 <= list.len() {
+                match &list[at..at + 5] {
+                    [
+                        W::GlobalGet(xm_global),
+                        W::Call(guard),
+                        W::LocalTee(dc),
+                        W::RefTest(T::NullRef),
+                        W::If { r#else: Some(direct_rc), .. },
+                    ] if dc == DIRECT_CALLEE
+                        && matches!(
+                            guard.as_str(),
+                            "$fs_direct_target"
+                                | "$fs_local_direct_target"
+                                | "$fs_local_direct_agnostic_target"
+                                | "$fs_local_method_target"
+                                | "$fs_local_method_agnostic_target"
+                        ) =>
+                    {
+                        ctx.by_global.get(xm_global.as_str()).and_then(|ready| {
+                            if ctx.caller_insns >= LARGE_CALLER_MAX_INSNS {
+                                return None;
+                            }
+                            let callee_fn = ctx.module.get_function(&ready.scalar_name)?;
+                            let direct_borrow = direct_rc.borrow();
+                            let (head_len, split, args) = parse_xm_direct(
+                                ctx.module,
+                                &direct_borrow,
+                                xm_global.as_str(),
+                                ready.is_arrow,
+                                &dummy_callee,
+                            )?;
+                            let grown = ctx.caller_insns.saturating_sub(ctx.caller_start);
+                            let (inlined, used_miss) = try_inline_inner(
+                                ctx.module,
+                                callee_fn,
+                                &args,
+                                split,
+                                ctx.caller_insns,
+                                grown,
+                                ctx.site_id,
+                                true,
+                            )?;
+                            let check_budget = inlined.check_budget || ready.needs_budget;
+                            let mut fast = Vec::new();
+                            if check_budget {
+                                fast.extend([
+                                    W::global_get("$fs_call_budget"),
+                                    W::i32_const(0),
+                                    W::I32LeS,
+                                    W::br_if(BAIL_LABEL),
+                                ]);
+                            }
+                            fast.extend(inlined.body);
+                            fast.push(W::br(DONE_LABEL));
+                            let mut done_body = vec![W::block(BAIL_LABEL, Signature::default(), fast)];
+                            done_body.extend_from_slice(&direct_borrow[head_len..]);
+                            let mut new_direct = direct_borrow[..head_len].to_vec();
+                            new_direct.push(W::block(DONE_LABEL, Signature::default(), done_body));
+                            Some((new_direct, inlined.added_insns, inlined.locals, used_miss))
+                        })
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((new_direct, added_insns, locals, used_miss)) = mono_call_match {
+                if let W::If { r#else: Some(direct_rc), .. } = &list[at + 4] {
+                    *direct_rc.borrow_mut() = new_direct;
+                }
+                ctx.caller_insns += added_insns + FALLBACK_INSNS;
+                ctx.locals.merge(locals);
+                ctx.site_id += 1;
+                ctx.inlined_sites += 1;
+                ctx.used_xm_read_miss |= used_miss;
+                at += 5;
+                continue;
+            }
+
+            // 2. Match inlined-guard blocks `(block $fs_target_checked (block $fs_other_target ...))`:
+            //    - Shape A: monomorphic `inline_target` checking `$Function.$func ^ $fs_external_code_xm_k`
+            //    - Shape C: 2-target polymorphic `inline_poly2_target` comparing `$fs_poly_code == $fs_external_code_xm_k`
+            if let W::Block { label, instructions, .. } = &list[at]
+                && label == DONE_LABEL
+            {
+                let mut outer = instructions.borrow_mut();
+                if let Some(W::Block { label: miss_lbl, instructions: inner_rc, .. }) = outer.first_mut()
+                    && miss_lbl == crate::call_protocol::INLINE_TARGET_MISS
+                {
+                    let mut inner = inner_rc.borrow_mut();
+                    let is_poly2 = inner.iter().any(|w| matches!(w, W::LocalGet(l) if l == "$fs_poly_code"));
+                    if !is_poly2 {
+                        let mono_inline_match = (|| -> Option<(Vec<W>, usize, ScratchLocals, bool)> {
+                            if ctx.caller_insns >= LARGE_CALLER_MAX_INSNS {
+                                return None;
+                            }
+                            let (W::Br(done), body_without_br) = inner.split_last()? else {
+                                return None;
+                            };
+                            if done != DONE_LABEL {
+                                return None;
+                            }
+                            let (xor_pos, xm_global, ready) = body_without_br
+                                .windows(4)
+                                .enumerate()
+                                .find_map(|(pos, win)| match win {
+                                    [
+                                        W::LocalTee(dc),
+                                        W::StructGet(s_ty, s_field),
+                                        W::GlobalGet(xm_g),
+                                        W::I32Xor,
+                                    ] if dc == DIRECT_CALLEE
+                                        && s_ty == "$Function"
+                                        && s_field == "$func" =>
+                                    {
+                                        ctx.by_global
+                                            .get(xm_g.as_str())
+                                            .map(|r| (pos, xm_g.as_str(), r))
+                                    }
+                                    _ => None,
+                                })?;
+                            let rel_br = body_without_br[xor_pos + 4..]
+                                .iter()
+                                .position(|w| {
+                                    matches!(w, W::BrIf(l) if l == crate::call_protocol::INLINE_TARGET_MISS)
+                                })?;
+                            let mut guard_end = xor_pos + 4 + rel_br + 1;
+                            let already_has_budget = matches!(
+                                body_without_br.get(guard_end..guard_end + 4),
+                                Some([W::GlobalGet(b), W::I32Const(0), W::I32LeS, W::BrIf(l)])
+                                    if b == "$fs_call_budget" && l == crate::call_protocol::INLINE_TARGET_MISS
+                            );
+                            if already_has_budget {
+                                guard_end += 4;
+                            }
+                            let direct_part = &body_without_br[guard_end..];
+                            let callee_fn = ctx.module.get_function(&ready.scalar_name)?;
+                            let (head_len, split, args) = parse_xm_direct(
+                                ctx.module,
+                                direct_part,
+                                xm_global,
+                                ready.is_arrow,
+                                &dummy_callee,
+                            )?;
+                            let grown = ctx.caller_insns.saturating_sub(ctx.caller_start);
+                            let (inlined, used_miss) = try_inline_inner(
+                                ctx.module,
+                                callee_fn,
+                                &args,
+                                split,
+                                ctx.caller_insns,
+                                grown,
+                                ctx.site_id,
+                                true,
+                            )?;
+                            let check_budget = (inlined.check_budget || ready.needs_budget) && !already_has_budget;
+                            let mut fast = Vec::new();
+                            if check_budget {
+                                fast.extend([
+                                    W::global_get("$fs_call_budget"),
+                                    W::i32_const(0),
+                                    W::I32LeS,
+                                    W::br_if(BAIL_LABEL),
+                                ]);
+                            }
+                            fast.extend(inlined.body);
+                            fast.push(W::br(DONE_LABEL));
+                            let mut new_inner = body_without_br[..guard_end].to_vec();
+                            new_inner.extend_from_slice(&direct_part[..head_len]);
+                            new_inner.push(W::block(BAIL_LABEL, Signature::default(), fast));
+                            new_inner.extend_from_slice(&direct_part[head_len..]);
+                            new_inner.push(W::br(DONE_LABEL));
+                            Some((new_inner, inlined.added_insns, inlined.locals, used_miss))
+                        })();
+                        if let Some((new_inner, added_insns, locals, used_miss)) = mono_inline_match {
+                            *inner = new_inner;
+                            ctx.caller_insns += added_insns + FALLBACK_INSNS;
+                            ctx.locals.merge(locals);
+                            ctx.site_id += 1;
+                            ctx.inlined_sites += 1;
+                            ctx.used_xm_read_miss |= used_miss;
+                            at += 1;
+                            continue;
+                        }
+                    } else {
+                        let mut j = 0usize;
+                        while j + 4 <= inner.len() {
+                            let poly_match = match &inner[j..j + 4] {
+                                [
+                                    W::LocalGet(poly_code),
+                                    W::GlobalGet(xm_global),
+                                    W::I32Eq,
+                                    W::If { then: arm_rc, r#else: None },
+                                ] if poly_code == "$fs_poly_code" => {
+                                    ctx.by_global.get(xm_global.as_str()).and_then(|ready| {
+                                        let callee_fn = ctx.module.get_function(&ready.scalar_name)?;
+                                        let arm = arm_rc.borrow();
+                                        let (W::Br(done), body_without_br) = arm.split_last()? else {
+                                            return None;
+                                        };
+                                        if done != DONE_LABEL {
+                                            return None;
+                                        }
+                                        // Optional non-shared strictness check (7..9 insns ending in `br_if $fs_other_target`)
+                                        let strict_end = body_without_br
+                                            .iter()
+                                            .position(|w| matches!(w, W::BrIf(l) if l == crate::call_protocol::INLINE_TARGET_MISS))
+                                            .map_or(0, |p| p + 1);
+                                        let direct_part = &body_without_br[strict_end..];
+                                        let (head_len, split, args) = parse_xm_direct(
+                                            ctx.module,
+                                            direct_part,
+                                            xm_global.as_str(),
+                                            ready.is_arrow,
+                                            &dummy_callee,
+                                        )?;
+                                        let grown = ctx.caller_insns.saturating_sub(ctx.caller_start);
+                                        let (inlined, used_miss) = try_inline_inner(
+                                            ctx.module,
+                                            callee_fn,
+                                            &args,
+                                            split,
+                                            ctx.caller_insns,
+                                            grown,
+                                            ctx.site_id,
+                                            true,
+                                        )?;
+                                        let check_budget = inlined.check_budget || ready.needs_budget;
+                                        let mut new_arm = body_without_br[..strict_end].to_vec();
+                                        new_arm.extend_from_slice(&direct_part[..head_len]);
+                                        let mut fast = Vec::new();
+                                        if check_budget {
+                                            fast.extend([
+                                                W::global_get("$fs_call_budget"),
+                                                W::i32_const(0),
+                                                W::I32LeS,
+                                                W::br_if(BAIL_LABEL),
+                                            ]);
+                                        }
+                                        fast.extend(inlined.body);
+                                        fast.push(W::br(DONE_LABEL));
+                                        new_arm.push(W::block(BAIL_LABEL, Signature::default(), fast));
+                                        new_arm.extend_from_slice(&direct_part[head_len..]);
+                                        new_arm.push(W::br(DONE_LABEL));
+                                        Some((new_arm, inlined.added_insns, inlined.locals, used_miss))
+                                    })
+                                }
+                                _ => None,
+                            };
+                            if let Some((new_arm, added_insns, locals, used_miss)) = poly_match {
+                                if let W::If { then: arm_rc, .. } = &inner[j + 3] {
+                                    *arm_rc.borrow_mut() = new_arm;
+                                }
+                                ctx.caller_insns += added_insns + FALLBACK_INSNS;
+                                ctx.locals.merge(locals);
+                                ctx.site_id += 1;
+                                ctx.inlined_sites += 1;
+                                ctx.used_xm_read_miss |= used_miss;
+                                j += 4;
+                                continue;
+                            }
+                            j += 1;
+                        }
+                    }
+                }
+            }
+
+            let nested_loop = in_loop || matches!(&list[at], W::Loop { .. });
+            match &list[at] {
+                W::Block { label, .. } if label == DONE_LABEL => {}
+                W::Try { try_block, .. } => {
+                    rewrite_list(&mut try_block.borrow_mut(), in_loop, ctx);
+                }
+                other => {
+                    crate::late_cleanup::for_each_list(other, |child| {
+                        rewrite_list(child, nested_loop, ctx);
+                    });
+                }
+            }
+            at += 1;
+        }
+    }
+
+    let mut total_inlined = 0usize;
+    let mut any_xm_read_miss = false;
+    for caller_name in caller_names {
+        let Some(caller_fn) = module.get_function(&caller_name) else { continue };
+        let start_insns = crate::global_records::instruction_count(&caller_fn.body.borrow());
+        // Preserve already-used `$fs_inl_*` site numbering so labels never collide with same-module inlines.
+        let mut body_clone = tarnik_ast::deep_clone_instructions(&caller_fn.body.borrow());
+        let mut ctx = RewriteCtx {
+            module,
+            by_global: &by_global,
+            caller_insns: start_insns,
+            caller_start: start_insns,
+            site_id: 10_000,
+            locals: ScratchLocals::default(),
+            inlined_sites: 0,
+            used_xm_read_miss: false,
+        };
+        rewrite_list(&mut body_clone, false, &mut ctx);
+        if ctx.inlined_sites != 0 {
+            let locals = ctx.locals;
+            let sites = ctx.inlined_sites;
+            let used_miss = ctx.used_xm_read_miss;
+            let caller_mut = module.get_function_mut(&caller_name).unwrap();
+            caller_mut.set_body(body_clone);
+            locals.install(caller_mut);
+            total_inlined += sites;
+            any_xm_read_miss |= used_miss;
+        }
+    }
+    if any_xm_read_miss {
+        install_xm_read_miss(module);
+    }
+    if total_inlined != 0 && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!(
+            "offscript-xm-inline: {}",
+            serde_json::json!({
+                "candidates": candidates.len(),
+                "pure_candidates": by_global.len(),
+                "inlined_sites": total_inlined,
+                "read_miss_helper": any_xm_read_miss,
+            })
+        );
+    }
+    total_inlined
 }
 
 #[cfg(test)]

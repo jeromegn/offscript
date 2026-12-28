@@ -20381,7 +20381,9 @@ pub fn generate_module() -> WatModule {
                     fs_rejection_checkpoint();
                     if fs_task_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     // Each timer is one task, followed by a full checkpoint.
-                    if fs_atomics_waiters != 0 {
+                    // Bit 30 defers host polling during HTTP I/O turns while the
+                    // host event loop knows no waiter is ready or due yet.
+                    if fs_atomics_waiters > 0 && fs_atomics_waiters < 1073741824 {
                         if fs_atomics_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     }
                     break;
@@ -20853,6 +20855,13 @@ pub fn generate_module() -> WatModule {
             b = fs_node_wrap_host_result(bytes);
             call_function(callback, null, create_arguments_3(new_number(event as f64), m, b), null);
             fs_node_async_frame = saved;
+        }
+
+        // Fused single-crossing HTTP/TCP turn: deliver socket event and drain
+        // microtasks, nextTicks, and immediates before returning to the host.
+        fn fs_node_tcp_deliver_drain(callback: anyref, event: i32, meta: anyref, bytes: anyref) {
+            fs_node_tcp_deliver(callback, event, meta, bytes);
+            fs_promise_drain();
         }
 
         // The current AsyncLocalStorage frame (src/node_compat/mod_async_hooks.js):
@@ -21917,11 +21926,17 @@ pub fn generate_module() -> WatModule {
         // An exception from the callback is reported, and the checkpoint
         // continues with the next job.
         fn fs_microtask_run(callback: anyref) {
+            let previous: i32 = global_strict_mode;
+            if ref_test!(callback, Function) {
+                global_strict_mode = (callback as Function).strict & 1;
+            }
             try {
                 call_function(callback, null, create_arguments_0(), null);
             } catch(JSException, error: anyref) {
+                global_strict_mode = previous;
                 fs_report_uncaught(error);
             }
+            global_strict_mode = previous;
         }
 
         // Report the exception: "Uncaught " and the value's string form, on
@@ -22002,9 +22017,12 @@ pub fn generate_module() -> WatModule {
             if rejected { handler = reaction.on_rejected; }
             if kind == 1 {
                 if ref_test!(handler, Function) {
+                    let previous: i32 = global_strict_mode;
+                    global_strict_mode = (handler as Function).strict & 1;
                     try {
                         call_function(handler, null, create_arguments_1(argument), null);
                     } catch(JSException, ignored: anyref) {}
+                    global_strict_mode = previous;
                 }
                 return;
             }
@@ -22012,12 +22030,15 @@ pub fn generate_module() -> WatModule {
             let failed: i32 = rejected;
             if ref_test!(handler, Function) {
                 failed = 0;
+                let previous: i32 = global_strict_mode;
+                global_strict_mode = (handler as Function).strict & 1;
                 try {
                     result = call_function(handler, null, create_arguments_1(argument), null);
                 } catch(JSException, error: anyref) {
                     result = error;
                     failed = 1;
                 }
+                global_strict_mode = previous;
             }
             if kind == 2 {
                 if failed { fs_promise_settle(reaction.target as Object, 2, result); }
@@ -22065,6 +22086,35 @@ pub fn generate_module() -> WatModule {
         fn fs_promise_call_with_resolvers(promise: Object, callback: anyref, receiver: anyref) {
             let state: PromiseResolvingState = PromiseResolvingState { promise: promise, resolved: 0 };
             let resolve: Function = fs_promise_resolving_function(state, 0);
+            if ref_test!(receiver, null) && ref_test!(callback, Function) {
+                let fn_cb: Function = callback as Function;
+                let strict: i32 = fn_cb.strict;
+                if ((strict ^ (fs_realm_tag | 32)) & -224) == 0 {
+                    let builtin: i32 = fn_cb.builtin;
+                    let one_arg: i32 = 0;
+                    if (strict & 16) != 0 {
+                        one_arg = (builtin & 480) == 288;
+                    } else {
+                        one_arg = (builtin & 134217760) == 134217760;
+                    }
+                    if one_arg {
+                        let previous: i32 = global_strict_mode;
+                        global_strict_mode = strict & 1;
+                        try {
+                            call_function(fn_cb, null, create_arguments_1(resolve), null);
+                        } catch(JSException, error: anyref) {
+                            global_strict_mode = previous;
+                            if !state.resolved {
+                                state.resolved = 1;
+                                fs_promise_settle(promise, 2, error);
+                            }
+                            return;
+                        }
+                        global_strict_mode = previous;
+                        return;
+                    }
+                }
+            }
             let reject: Function = fs_promise_resolving_function(state, 1);
             try {
                 if ref_test!(receiver, null) {
@@ -39054,8 +39104,14 @@ pub fn generate_module() -> WatModule {
             // Bit 9 (512) of the creation constant marks a leaf function that
             // skips fs_call_enter/leave; store it in Function.builtin bit 28
             // so Function.strict bits 0..7 and realm bits 8..31 stay untouched.
+            // Bit 12 (4096, without binding bits 10..11) marks a 1-arg plain
+            // body that ignores arg1..3 and arguments.length (bit 27 when no
+            // source descriptor is attached; bit 8 via fs_function_with_site).
             if (strict & 512) != 0 {
                 function.builtin = function.builtin | (1 << 28);
+            }
+            if (strict & 7168) == 4096 {
+                function.builtin = function.builtin | (1 << 27);
             }
             let flags: i32 = strict & 255;
             // A fresh closure holds only new_function's realm tag (bits 8..31),
@@ -39093,23 +39149,25 @@ pub fn generate_module() -> WatModule {
 
         // Store common arities in the existing function flags so ordinary
         // closures allocate nothing until their properties are observed.
-        // Bit 5 marks packed arity; bits 6..27 carry its nonnegative value.
+        // Bit 5 marks packed arity; bits 6..26 carry its nonnegative value;
+        // bit 27 preserves the 1-arg plain-executor proof from
+        // fs_function_with_strict when no source descriptor is attached.
         // Bit 28 marks leaf functions (skipping call budget in their own body).
         // Bits 29 and 30 are reserved for function kinds. The rare larger arity
         // uses a property map and bit 6 as a deferred prototype marker, with
         // bit 5 clear to disambiguate the encoding.
         fn fs_function_with_length(function: Function, length: i32) -> Function {
-            if length <= 4194303 {
+            if length <= 2097151 {
                 // A function that gives up its descriptor (Intl's built-ins)
                 // may hold a captured-binding proof in the arity's bits.
-                function.builtin = (function.builtin & -268435393) | 32 | (length << 6);
+                function.builtin = (function.builtin & -134217665) | 32 | (length << 6);
             } else {
                 let properties: PropertyMap = create_propertymap();
                 fs_materialize_propertymap(properties);
                 propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 propertymap_set(properties, data!("name"), Property { value: new_static_string(data!(""), 0), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 function.properties = properties;
-                function.builtin = function.builtin | 64;
+                function.builtin = (function.builtin & -134217729) | 64;
             }
             return function;
         }
@@ -39196,7 +39254,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(shape, null) { return null; }
             let function_name: anyref = fs_function_initial_name(function);
             if ref_test!(function_name, null) { function_name = new_static_string(data!(""), 0); }
-            let length: i32 = (function.builtin >> 6) & 4194303;
+            let length: i32 = (function.builtin >> 6) & 2097151;
             if function.strict & 16 != 0 { length = memory[function.source + 12]; }
             let prototype: Object = create_object();
             fs_function_define_data(prototype, data!("constructor"), function, PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE);
@@ -39229,7 +39287,7 @@ pub fn generate_module() -> WatModule {
                 // requiring live Property records materialize on demand.
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
-                    let length: i32 = (function.builtin >> 6) & 4194303;
+                    let length: i32 = (function.builtin >> 6) & 2097151;
                     // A closure with source text keeps its arity in the descriptor.
                     if function.strict & 16 != 0 { length = memory[function.source + 12]; }
                     fs_function_define_data(properties, data!("length"), new_number(length as f64), PROPERTY_CONFIGURABLE);
@@ -56717,6 +56775,9 @@ pub fn generate_module() -> WatModule {
             if count < 2147483647.0 { limit = count as i64; }
             let record:SharedArrayBufferRecord=fs_shared_record(view.buffer);
             let handle:anyref=null;if (record.growable & -256)!=0 {handle=record.handle;}
+            if fs_atomics_waiters >= 1073741824 {
+                fs_atomics_waiters = fs_atomics_waiters & 1073741823;
+            }
             return new_number(fs_shared_host_call(4,handle,(record.base+view.byte_offset+index*fs_uint8array_element_size(view)) as i64,limit,0.0) as f64);
         }
 
@@ -56762,7 +56823,7 @@ pub fn generate_module() -> WatModule {
             let promise: Object = fs_promise_new();
             let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
             promises[slot] = promise;
-            fs_atomics_waiters += 1;
+            fs_atomics_waiters = (fs_atomics_waiters & 1073741823) + 1;
             fs_define_literal_named(result, fs_shared_text(30), new_boolean(1));
             fs_define_literal_named(result, data!("value"), promise);
             return result;
@@ -56777,7 +56838,11 @@ pub fn generate_module() -> WatModule {
             fs_shared_host_call(8, null, slot as i64, 0 as i64, ms);
             let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
             promises[slot] = callback;
-            fs_atomics_waiters += 1;
+            if ms <= 10.0 {
+                fs_atomics_waiters = (fs_atomics_waiters & 1073741823) + 1;
+            } else {
+                fs_atomics_waiters += 1;
+            }
             return new_number(slot as f64);
         }
         // Settle the next waitAsync promise the host reports, waiting for one
@@ -56797,7 +56862,11 @@ pub fn generate_module() -> WatModule {
             promises[slot] = null;
             fs_atomics_waiters -= 1;
             fs_atomics_next_slot = slot;
-            if fs_atomics_waiters == 0 { fs_atomics_promises = null; fs_atomics_next_slot = 0; }
+            if (fs_atomics_waiters & 1073741823) == 0 {
+                fs_atomics_waiters = 0;
+                fs_atomics_promises = null;
+                fs_atomics_next_slot = 0;
+            }
             // A timer's callback reports its exception, as HTML does.
             if ref_test!(promise, Function) {
                 fs_weak_job_checkpoint();
@@ -61941,7 +62010,11 @@ pub fn generate_module() -> WatModule {
                 promises[id] = null;
                 fs_atomics_waiters -= 1;
                 fs_atomics_next_slot = id;
-                if fs_atomics_waiters == 0 { fs_atomics_promises = null; fs_atomics_next_slot = 0; }
+                if (fs_atomics_waiters & 1073741823) == 0 {
+                    fs_atomics_waiters = 0;
+                    fs_atomics_promises = null;
+                    fs_atomics_next_slot = 0;
+                }
             } else {
                 let index: i32 = find_pollable(id);
                 if index >= 0 { pollables[index] = null; }

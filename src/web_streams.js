@@ -2,6 +2,7 @@
   function initialize() {
     if (constructors !== undefined) return constructors;
     const INTERNAL = {}; // Private writable-close queue sentinel.
+    let activePipeCount = 0;
     function state(value, kind) {
       const s = stateOp(value, undefined);
       if (s === undefined || (kind !== undefined && s.kind !== kind)) throw new TypeErrorCtor('Incompatible stream receiver');
@@ -999,9 +1000,21 @@
       s.reader = r; s.readerState = r; s.disturbed = true;
       d.writer = w; d.writerState = w;
       const result = newPromise();
-      let shuttingDown = false, finalized = false, inRead = false, lastWrite = RESOLVED_UNDEFINED, abortToken;
+      let shuttingDown = false, finalized = false, inRead = false, pipeCounted = false, lastWrite = RESOLVED_UNDEFINED, abortToken;
+      function setPipeActive(active) {
+        if (active) {
+          if (!pipeCounted && !finalized && !shuttingDown) {
+            pipeCounted = true;
+            activePipeCount++;
+          }
+        } else if (pipeCounted) {
+          pipeCounted = false;
+          activePipeCount--;
+        }
+      }
       function finalize(error, failed) {
         if (finalized) return; finalized = true;
+        setPipeActive(false);
         if (abortToken !== undefined) { abortOp(5, abortToken, undefined); abortToken = undefined; }
         releasePipeWriter(w); releasePipeReader(r);
         if (failed) rejectPromise(result, error); else fulfill(result, undefined);
@@ -1013,6 +1026,7 @@
       }
       function shutdown(action, error, failed) {
         if (shuttingDown) return; shuttingDown = true;
+        setPipeActive(false);
         w.pipeWake = undefined;
         function complete() {
           if (action === undefined) { finalize(error, failed); return; }
@@ -1165,11 +1179,13 @@
           return;
         }
         if (!sc.bytes && sc.queue.count > 0 && s.status === 'readable') {
+          setPipeActive(true);
           const dc = d.c;
           // Fast batch drain for queued default-readable chunks into a ready
           // writable sink when writes complete synchronously (returning
-          // undefined or an already-fulfilled Promise). Bounded to 64 chunks
-          // per microtask turn so AbortSignal and sibling tasks stay responsive.
+          // undefined or an already-fulfilled Promise). Capped to 8 chunks per
+          // microtask turn when multiple pipes are active (32 for a single pipe)
+          // so concurrent streams and AbortSignal interleave without blocking.
           if (dc.started && d.inFlightWrite === undefined && d.inFlightClose === undefined &&
               d.status === 'writable' && d.closeRequest === undefined &&
               d.writeRequests.count === 0 && dc.queue.count === 0 &&
@@ -1178,7 +1194,7 @@
             const sq = sc.queue;
             const wf = dc.write, sink = dc.sink, dcObj = dc.object;
             let startHead = sq.head, startItems = sq.items;
-            let budget = 64;
+            let budget = activePipeCount > 1 ? 8 : 32;
             inRead = true;
             while (budget-- > 0 && sq.count > 0) {
               const h = sq.head, items = sq.items, sizes = sq.sizes;
@@ -1273,12 +1289,17 @@
           deliverChunk(chunk);
           return;
         }
+        if (sc === undefined || (sc.queue.count === 0 && sc.pull === undefined && !sc.pulling)) {
+          setPipeActive(false);
+        }
         readDefault(r, true, readSteps);
       }
       function loop() {
         if (checkStates()) return;
-        if (d.status === 'erroring') return;
-        if (d.backpressure) { w.pipeWake = onReady; return; }
+        if (d.status === 'erroring') { setPipeActive(false); return; }
+        if (d.backpressure) { setPipeActive(false); w.pipeWake = onReady; return; }
+        const sc = s.c;
+        setPipeActive(s.lazyText !== undefined || (sc !== undefined && (sc.queue.count > 0 || sc.pull !== undefined || sc.pulling)));
         react(RESOLVED_UNDEFINED, onReady);
       }
       loop(); return result;

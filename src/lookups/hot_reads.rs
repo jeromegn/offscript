@@ -44,8 +44,8 @@ use tarnik_ast::{Name, Signature, WasmType as T, WatFunction, WatInstruction as 
 
 /// Limits on expanded sites. A read costs 1, a method read 2 (its inline
 /// check is about twice as long).
-const FUNCTION_COST: usize = 24;
-const BATCH_COST: usize = 160;
+const FUNCTION_COST: usize = 20;
+const BATCH_COST: usize = 112;
 /// How far after a method read its guarded call may be: the arguments.
 const CALL_DISTANCE: usize = 64;
 
@@ -68,18 +68,24 @@ const COMPACT_MISS: &str = "$fs_read_compact_miss";
 const NO_SHAPE: i32 = i32::MIN;
 
 /// Sites that already try a hit inline. Their calls are the misses.
-pub(super) const GUARDED: [&str; 6] = [
-    "$fs_cse_done", "$fs_split_done", "$fs_store_done", "$fs_method_result", DONE, super::shape_layout::DONE,
+pub(super) const GUARDED: [&str; 7] = [
+    "$fs_cse_done",
+    "$fs_split_done",
+    "$fs_store_done",
+    "$fs_method_result",
+    DONE,
+    super::shape_layout::DONE,
+    super::compact_ic::DONE,
 ];
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_HOT_READS").is_some_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_HOT_READS").is_none_or(|v| v != "0"))
 }
 
 /// For every cache key of promoted code. Short: see `units::optimization_tag`.
 pub(crate) fn cache_tag() -> &'static str {
-    if enabled() { "-hr1" } else { "" }
+    if enabled() { "" } else { "-nhr" }
 }
 
 /// Body name -> a bit for each parameter that only held ordinary objects, or

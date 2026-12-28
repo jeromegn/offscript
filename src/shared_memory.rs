@@ -549,6 +549,9 @@ impl State {
     pub fn set_waker(&mut self,wake:Arc<dyn Fn()+Send+Sync>)->Result<()> {
         self.settled.get_or_insert_with(Arc::default).wake.set(wake).map_err(|_|anyhow::anyhow!("shared waker already installed"))
     }
+    pub(crate) fn has_pending(&self)->bool {
+        !self.pending.is_empty()
+    }
     pub fn has_ready_waiters(&self)->bool {
         (!self.pending.is_empty() && self.cluster.as_ref().is_some_and(|c|c.closed.load(SeqCst)))
             || self.settled.as_ref().is_some_and(|s|!s.ids.lock().unwrap_or_else(|e|e.into_inner()).is_empty())

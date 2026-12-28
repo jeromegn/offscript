@@ -35,6 +35,7 @@ const addAbortListener = EE.addAbortListener;
 const ObjectDefineProperty = Object.defineProperty;
 const ObjectDefineProperties = Object.defineProperties;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
 const ObjectKeys = Object.keys;
 const ArrayIsArray = Array.isArray;
@@ -49,7 +50,11 @@ const FunctionPrototypeSymbolHasInstance = Function.prototype[SymbolHasInstance]
 const PromiseResolve = (value) => Promise.resolve(value);
 const PromiseReject = (reason) => Promise.reject(reason);
 const isArrayBufferView = ArrayBuffer.isView;
+const FastBufferProto = FastBuffer.prototype;
 const nativeIsUint8Array = typeof __es.node_is_uint8_array === 'function' ? __es.node_is_uint8_array : null;
+const nativeBufSubarray = typeof __es.node_buf_subarray === 'function' ? __es.node_buf_subarray : null;
+const nativeIsPromise = typeof __es.is_promise_object === 'function' ? __es.is_promise_object : null;
+const nativePerformThen = typeof __es.promise_perform_then === 'function' ? __es.promise_perform_then : null;
 const call0 = __es.call0;
 const call1 = __es.call1;
 const call2 = __es.call2;
@@ -199,7 +204,30 @@ const S_ERROR_OR_CLOSE_EMITTED = kErrorEmitted | kCloseEmitted;
 // mutable stream state, buffers and callbacks private to each message.
 const httpIncoming = Symbol('httpIncoming');
 const httpOutgoing = Symbol('httpOutgoing');
-const { initHttpEvents, setPrototypeOf, ReflectApply } = core.eventsInternals;
+const { initHttpEvents, setPrototypeOf, ReflectApply, kCapture } = core.eventsInternals;
+
+function emitData(stream, chunk) {
+  const emitFn = stream.emit;
+  if (emitFn === eventEmit) {
+    const events = stream._events;
+    if (events === undefined) return;
+    const handler = events.data;
+    if (handler === undefined) return;
+    if (typeof handler === 'function' && !stream[kCapture]) {
+      call1(handler, stream, chunk);
+      return;
+    }
+  }
+  call2(emitFn, stream, 'data', chunk);
+}
+
+function attachPromiseReactions(promise, onFulfilled, onRejected) {
+  if (nativePerformThen !== null && nativeIsPromise !== null && nativeIsPromise(promise)) {
+    nativePerformThen(promise, onFulfilled, onRejected, undefined, undefined, undefined);
+  } else {
+    promise.then(onFulfilled, onRejected);
+  }
+}
 
 function isReadableNodeStream(obj, strict = false) {
   return !!(
@@ -893,6 +921,9 @@ const kEofReadablePending = 1 << 29;
 // Precomputed combined ReadableState bitmasks (avoids runtime fs_bit_or/not).
 const R_FLOW_DIRECT_MASK = kFlowing | kSync | kDataListening;
 const R_FLOW_DIRECT_WANT = kFlowing | kDataListening;
+const R_PUSH_FLOW_FAST_MASK = kEnded | kDestroyed | kErrored | kDecoder |
+  kFlowing | kSync | kDataListening | kObjectMode;
+const R_PUSH_FLOW_FAST_WANT = kFlowing | kDataListening;
 const R_MAYBE_READ_MASK = kReadingMore | kReading | kConstructed;
 const R_CLEAR_READABLE_MASK = ~(kEmittedReadable | kEofReadablePending);
 const R_CAN_READ_MASK = kReading | kEnded | kDestroyed | kErrored | kConstructed;
@@ -1135,7 +1166,7 @@ Readable.prototype[kAsyncDispose] = async function () {
 // Manually shove something into the read() buffer. This returns true if the
 // highWaterMark has not been hit yet, similar to how Writable.write() returns
 // true if you should write() some more.
-Readable.prototype.push = function (chunk, encoding) {
+function readablePush(chunk, encoding) {
   const state = this._readableState;
   if ((state[kState] & kObjectMode) === 0) {
     return encoding === undefined ?
@@ -1143,7 +1174,8 @@ Readable.prototype.push = function (chunk, encoding) {
       readableAddChunkPushByteMode(this, state, chunk, encoding);
   }
   return readableAddChunkPushObjectMode(this, state, chunk, encoding);
-};
+}
+Readable.prototype.push = readablePush;
 
 // Unshift should *always* be something directly out of read().
 Readable.prototype.unshift = function (chunk, encoding) {
@@ -1211,13 +1243,15 @@ function readablePushByte(stream, state, chunk) {
   }
   let flags = state[kState];
   let keepEncoding = false;
-  if (chunk instanceof Buffer) {
-    // Already a Buffer.
+  if (chunk !== undefined && typeof chunk === 'object' && ObjectGetPrototypeOf(chunk) === FastBufferProto) {
+    // Already a FastBuffer.
   } else if (typeof chunk === 'string') {
     const enc = (flags & kDefaultUTF8Encoding) !== 0 ? 'utf8' : state[kDefaultEncodingValue];
     const stateEncoding = (flags & kEncoding) !== 0 ? state[kEncodingValue] : null;
     if (stateEncoding !== enc) chunk = Buffer.from(chunk, enc);
     else keepEncoding = true;
+  } else if (chunk instanceof Buffer) {
+    // Subclass of Buffer.
   } else if ((nativeIsUint8Array !== null && nativeIsUint8Array(chunk)) || isArrayBufferView(chunk)) {
     chunk = uint8ArrayToBuffer(chunk);
   } else if (chunk !== undefined) {
@@ -1228,6 +1262,19 @@ function readablePushByte(stream, state, chunk) {
   if (!chunk || chunk.length <= 0) {
     flags &= R_NOT_READING;
     state[kState] = flags;
+    if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
+      state[kState] = flags | kReadingMore;
+      nextTick(maybeReadMore_, stream, state);
+    }
+    return (flags & kEnded) === 0 && (state.length < state.highWaterMark || state.length === 0);
+  }
+  if ((flags & R_PUSH_FLOW_FAST_MASK) === R_PUSH_FLOW_FAST_WANT && state.length === 0) {
+    flags &= R_NOT_READING;
+    if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
+    else state.awaitDrainWriters = null;
+    state[kState] = flags | kDataEmitted;
+    emitData(stream, chunk);
+    flags = state[kState];
     if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
       state[kState] = flags | kReadingMore;
       nextTick(maybeReadMore_, stream, state);
@@ -1339,7 +1386,7 @@ function addChunk(stream, state, chunk) {
     if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
     else state.awaitDrainWriters = null;
     state[kState] = flags | kDataEmitted;
-    stream.emit('data', chunk);
+    emitData(stream, chunk);
     flags = state[kState];
   } else {
     state.length += (flags & kObjectMode) !== 0 ? 1 : chunk.length;
@@ -1362,7 +1409,7 @@ function addChunkFront(stream, state, chunk) {
     if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
     else state.awaitDrainWriters = null;
     state[kState] = flags | kDataEmitted;
-    stream.emit('data', chunk);
+    emitData(stream, chunk);
     flags = state[kState];
   } else {
     state.length += (flags & kObjectMode) !== 0 ? 1 : chunk.length;
@@ -1544,7 +1591,7 @@ Readable.prototype.read = function (n) {
 
     if (ret !== null && (flags & S_ERROR_OR_CLOSE_EMITTED) === 0) {
       state[kState] = flags | kDataEmitted;
-      this.emit('data', ret);
+      emitData(this, ret);
     }
 
     return ret;
@@ -1629,7 +1676,7 @@ Readable.prototype.read = function (n) {
 
   if (ret !== null && (flags & S_ERROR_OR_CLOSE_EMITTED) === 0) {
     state[kState] = flags | kDataEmitted;
-    this.emit('data', ret);
+    emitData(this, ret);
   }
 
   return ret;
@@ -2763,8 +2810,12 @@ const W_HTTP_SENT = (W_HTTP_INITIAL & ~W_SYNC) | W_ENDING | W_FINAL_CALLED | W_P
 // Precomputed combined WritableState bitmasks.
 const W_HTTP_DESTROY_MASK = kDestroyed | kConstructed | W_BUFFERED | W_ON_FINISHED;
 const W_FAST_WRITE_MASK = W_WRITING | kErrored | W_CORKED | kConstructed;
+const W_PASSTHROUGH_FAST_MASK = W_FAST_WRITE_MASK | W_ENDING | kDestroyed | kObjectMode;
 const W_START_WRITE = W_WRITING | W_SYNC | W_EXPECT_WRITE_CB;
 const W_END_WRITE_MASK = ~(W_WRITING | W_EXPECT_WRITE_CB | W_WRITE_CB);
+const W_ONWRITE_SYNC_FAST_MASK = W_EXPECT_WRITE_CB | W_SYNC | W_WRITE_CB | W_BUFFERED |
+  W_NEED_DRAIN | kObjectMode | W_ENDING | kDestroyed | kErrored;
+const W_ONWRITE_SYNC_FAST_WANT = W_EXPECT_WRITE_CB | W_SYNC;
 const W_NOT_SYNC = ~W_SYNC;
 const W_NOT_ALL_BUFFERS = ~W_ALL_BUFFERS;
 const W_NOT_ALL_NOOP = ~W_ALL_NOOP;
@@ -3100,14 +3151,16 @@ function writeDefault(stream, state, chunk) {
   let flags = state[kState];
   let encoding = 'buffer';
   if ((flags & kObjectMode) === 0) {
-    if (chunk instanceof Buffer) {
-      // Already a Buffer.
+    if (typeof chunk === 'object' && ObjectGetPrototypeOf(chunk) === FastBufferProto) {
+      // Already a FastBuffer.
     } else if (typeof chunk === 'string') {
       encoding = (flags & W_DEFAULT_UTF8_ENCODING) !== 0 ? 'utf8' : state[kDefaultEncodingValue];
       if ((flags & W_DECODE_STRINGS) !== 0) {
         chunk = Buffer.from(chunk, encoding);
         encoding = 'buffer';
       }
+    } else if (chunk instanceof Buffer) {
+      // Subclass of Buffer.
     } else if ((nativeIsUint8Array !== null && nativeIsUint8Array(chunk)) || isArrayBufferView(chunk)) {
       chunk = uint8ArrayToBuffer(chunk);
     } else {
@@ -3127,6 +3180,65 @@ function writeDefault(stream, state, chunk) {
     nextTick(nop, err);
     errorOrDestroy(stream, err, true);
     return false;
+  }
+
+  // Fused PassThrough byte-streaming fast path: avoid virtual _write / push /
+  // state.onwrite closure / duplicate Buffer checks while keeping exact state
+  // flags during emitData for re-entrant listeners.
+  if ((flags & W_PASSTHROUGH_FAST_MASK) === kConstructed &&
+      encoding === 'buffer' &&
+      stream._write === transformWrite &&
+      stream._transform === passThroughTransform &&
+      stream.push === readablePush) {
+    const rState = stream._readableState;
+    const rFlags = rState[kState];
+    const len = chunk.length;
+    if (len > 0 && (rFlags & R_PUSH_FLOW_FAST_MASK) === R_PUSH_FLOW_FAST_WANT && rState.length === 0) {
+      state.pendingcb++;
+      state.length += len;
+      state.writelen = len;
+      state[kState] = flags | W_START_WRITE;
+
+      let rf = rFlags & R_NOT_READING;
+      if ((rf & kMultiAwaitDrain) !== 0) rState.awaitDrainWriters.clear();
+      else rState.awaitDrainWriters = null;
+      rState[kState] = rf | kDataEmitted;
+
+      emitData(stream, chunk);
+
+      rf = rState[kState];
+      if ((rf & R_MAYBE_READ_MASK) === kConstructed) {
+        rState[kState] = rf | kReadingMore;
+        nextTick(maybeReadMore_, stream, rState);
+      }
+
+      let wf = state[kState];
+      if ((rf & kEnded) !== 0) {
+        nextTick(state.onwrite);
+      } else if ((wf & W_ENDED) === 0 && rState.length !== 0 && rState.length >= rState.highWaterMark) {
+        stream[kCallback] = state.onwrite;
+      } else if ((wf & W_ONWRITE_SYNC_FAST_MASK) === W_ONWRITE_SYNC_FAST_WANT) {
+        wf &= (W_END_WRITE_MASK & W_NOT_SYNC);
+        state[kState] = wf;
+        state.length -= state.writelen;
+        state.writelen = 0;
+        state.pendingcb--;
+        const ret = state.length < state.highWaterMark || state.length === 0;
+        if (!ret) state[kState] = wf | W_NEED_DRAIN;
+        return ret;
+      } else {
+        onwrite(stream);
+      }
+
+      wf = state[kState] & W_NOT_SYNC;
+      state[kState] = wf;
+      const ret = state.length < state.highWaterMark || state.length === 0;
+      if (!ret) {
+        wf |= W_NEED_DRAIN;
+        state[kState] = wf;
+      }
+      return ret && (wf & S_DESTROYED_OR_ERRORED) === 0;
+    }
   }
 
   state.pendingcb++;
@@ -3264,6 +3376,14 @@ function onwriteError(stream, state, er, cb) {
 function onwrite(stream, er) {
   const state = stream._writableState;
   let flags = state[kState];
+
+  if (!er && (flags & W_ONWRITE_SYNC_FAST_MASK) === W_ONWRITE_SYNC_FAST_WANT) {
+    state[kState] = flags & W_END_WRITE_MASK;
+    state.length -= state.writelen;
+    state.writelen = 0;
+    state.pendingcb--;
+    return;
+  }
 
   if ((flags & W_EXPECT_WRITE_CB) === 0) {
     errorOrDestroy(stream, ERR_MULTIPLE_CALLBACK());
@@ -4012,7 +4132,7 @@ function passThroughTransform(chunk, encoding, cb) {
   cb(null, chunk);
 }
 
-Transform.prototype._write = function (chunk, encoding, callback) {
+function transformWrite(chunk, encoding, callback) {
   const rState = this._readableState;
   const wState = this._writableState;
   const length = rState.length;
@@ -4058,7 +4178,8 @@ Transform.prototype._write = function (chunk, encoding, callback) {
       this[kCallback] = callback;
     }
   });
-};
+}
+Transform.prototype._write = transformWrite;
 
 Transform.prototype._read = function () {
   if (this[kCallback]) {
@@ -5037,6 +5158,72 @@ async function* readerIterable(stream) {
   }
 }
 
+async function pumpWebToNode(stream, writable, finish, { end }) {
+  const ReadableStreamProto = webCtor('ReadableStream').prototype;
+  if (stream.getReader !== ReadableStreamProto.getReader ||
+      stream[SymbolAsyncIterator] !== ReadableStreamProto[SymbolAsyncIterator]) {
+    return pumpToNode(webReadableToAsyncIterable(stream), writable, finish, { end });
+  }
+  let error;
+  let onresolve = null;
+
+  const resume = (err) => {
+    if (err) error = err;
+    if (onresolve) {
+      const callback = onresolve;
+      onresolve = null;
+      callback();
+    }
+  };
+
+  const wait = () => new Promise((resolve, reject) => {
+    if (error) {
+      reject(error);
+    } else {
+      onresolve = () => {
+        if (error) reject(error);
+        else resolve();
+      };
+    }
+  });
+
+  writable.on('drain', resume);
+  const cleanup = eos(writable, { readable: false }, resume);
+  let reader = null;
+  let done = false;
+
+  try {
+    reader = stream.getReader();
+    trackWebClosed(stream, reader.closed);
+    if (writable.writableNeedDrain) await wait();
+
+    while (true) {
+      const result = await reader.read();
+      if (result.done) {
+        done = true;
+        break;
+      }
+      if (!writable.write(result.value)) await wait();
+    }
+
+    if (end) {
+      writable.end();
+      await wait();
+    }
+
+    finish();
+  } catch (err) {
+    finish(error !== err ? aggregateTwoErrors(error, err) : err);
+  } finally {
+    if (reader !== null) {
+      if (!done) attachPromiseReactions(reader.cancel(), nop, nop);
+      reader.releaseLock();
+    }
+    cleanup();
+    writable.off('drain', resume);
+  }
+}
+
 async function pumpToNode(iterable, writable, finish, { end }) {
   let error;
   let onresolve = null;
@@ -5269,7 +5456,7 @@ function pipelineImpl(streams, callback, opts) {
         } else if (isReadableStream(ret) || isTransformStream(ret)) {
           const toRead = ret.readable || ret;
           finishCount++;
-          pumpToNode(webReadableToAsyncIterable(toRead), pt, finish, { end });
+          pumpWebToNode(toRead, pt, finish, { end });
         } else {
           throw ERR_INVALID_RETURN_VALUE('AsyncIterable or Promise', 'destination', ret);
         }
@@ -5288,7 +5475,7 @@ function pipelineImpl(streams, callback, opts) {
       } else if (isTransformStream(ret) || isReadableStream(ret)) {
         const toRead = ret.readable || ret;
         finishCount++;
-        pumpToNode(webReadableToAsyncIterable(toRead), stream, finish, { end });
+        pumpWebToNode(toRead, stream, finish, { end });
       } else if (isIterable(ret)) {
         finishCount++;
         pumpToNode(ret, stream, finish, { end });
@@ -5890,7 +6077,11 @@ function newWritableStreamFromStreamWritable(streamWritable) {
   let closed;
 
   function onDrain() {
-    if (backpressurePromise !== undefined) backpressurePromise.resolve();
+    if (backpressurePromise !== undefined) {
+      const deferred = backpressurePromise;
+      backpressurePromise = undefined;
+      deferred.resolve();
+    }
   }
 
   const cleanup = eos(streamWritable, (error) => {
@@ -5901,7 +6092,11 @@ function newWritableStreamFromStreamWritable(streamWritable) {
     // that happen to emit an error event again after finished is called.
     streamWritable.on('error', () => {});
     if (error != null) {
-      if (backpressurePromise !== undefined) backpressurePromise.reject(error);
+      if (backpressurePromise !== undefined) {
+        const deferred = backpressurePromise;
+        backpressurePromise = undefined;
+        deferred.reject(error);
+      }
       // If closed is not undefined, the error is happening
       // after the WritableStream close has already started.
       // We need to reject it here.
@@ -5933,12 +6128,10 @@ function newWritableStreamFromStreamWritable(streamWritable) {
         chunk = new Uint8Array(chunk);
       }
       if (streamWritable.writableNeedDrain || !streamWritable.write(chunk)) {
+        if (!streamWritable.writableNeedDrain) return PromiseResolve();
         const deferred = createDeferredPromise();
         backpressurePromise = deferred;
-        if (!streamWritable.writableNeedDrain) deferred.resolve();
-        return deferred.promise.finally(() => {
-          backpressurePromise = undefined;
-        });
+        return deferred.promise;
       }
     },
 
@@ -5961,12 +6154,14 @@ function newWritableStreamFromStreamWritable(streamWritable) {
 
 // Writes on a WritableStreamDefaultWriter for one Node write/writev callback.
 function createWriteTracker(getDestination) {
-  return {
+  const tracker = {
     pending: 0,
     callback: undefined,
     error: undefined,
     hasError: false,
     dispatching: false,
+    onResolve: null,
+    onReject: null,
     resolve() {
       this.pending--;
       if (!this.dispatching && this.pending === 0 && this.callback !== undefined) this.settle();
@@ -6005,11 +6200,14 @@ function createWriteTracker(getDestination) {
       }
     },
   };
+  tracker.onResolve = () => tracker.resolve();
+  tracker.onReject = (error) => tracker.reject(error);
+  return tracker;
 }
 
 function writeWithTracker(writer, chunk, tracker) {
   tracker.pending++;
-  writer.write(chunk).then(() => tracker.resolve(), (error) => tracker.reject(error));
+  attachPromiseReactions(writer.write(chunk), tracker.onResolve, tracker.onReject);
 }
 
 function dispatchWritev(writer, chunks, tracker) {
@@ -6154,12 +6352,43 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
   const reader = readableStream.getReader();
   trackWebClosed(readableStream, reader.closed);
   let closed = false;
+  let pending = false;
 
-  const onChunk = (result) => {
-    if (result.done) readable.push(null);
-    else readable.push(result.value);
+  const onError = (error) => {
+    pending = false;
+    destroyer(readable, error);
   };
-  const onError = (error) => destroyer(readable, error);
+  const onChunk = (result) => {
+    pending = false;
+    try {
+      if (result.done) {
+        readable.push(null);
+        return;
+      }
+      if (readable.push(result.value)) {
+        pump();
+      }
+    } catch (error) {
+      destroyer(readable, error);
+    }
+  };
+
+  function pump() {
+    if (pending) return;
+    const rState = readable._readableState;
+    if ((rState[kState] & (S_DESTROYED_OR_ERRORED | kEnded)) !== 0) return;
+    pending = true;
+    rState[kState] |= kReading;
+    let p;
+    try {
+      p = reader.read();
+    } catch (error) {
+      pending = false;
+      destroyer(readable, error);
+      return;
+    }
+    attachPromiseReactions(p, onChunk, onError);
+  }
 
   const readable = new Readable({
     objectMode,
@@ -6168,7 +6397,7 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
     signal,
 
     read() {
-      reader.read().then(onChunk, onError);
+      pump();
     },
 
     destroy(error, callback) {
@@ -6280,13 +6509,44 @@ function newStreamDuplexFromReadableWritablePair(pair = kEmptyObject, options = 
   trackWebClosed(readableStream, reader.closed);
   let writableClosed = false;
   let readableClosed = false;
+  let pendingRead = false;
   const writeTracker = createWriteTracker(() => duplex);
 
-  const onChunk = (result) => {
-    if (result.done) duplex.push(null);
-    else duplex.push(result.value);
+  const onError = (error) => {
+    pendingRead = false;
+    destroyer(duplex, error);
   };
-  const onError = (error) => destroyer(duplex, error);
+  const onChunk = (result) => {
+    pendingRead = false;
+    try {
+      if (result.done) {
+        duplex.push(null);
+        return;
+      }
+      if (duplex.push(result.value)) {
+        pumpDuplex();
+      }
+    } catch (error) {
+      destroyer(duplex, error);
+    }
+  };
+
+  function pumpDuplex() {
+    if (pendingRead) return;
+    const rState = duplex._readableState;
+    if ((rState[kState] & (S_DESTROYED_OR_ERRORED | kEnded)) !== 0) return;
+    pendingRead = true;
+    rState[kState] |= kReading;
+    let p;
+    try {
+      p = reader.read();
+    } catch (error) {
+      pendingRead = false;
+      destroyer(duplex, error);
+      return;
+    }
+    attachPromiseReactions(p, onChunk, onError);
+  }
 
   const duplex = new Duplex({
     allowHalfOpen,
@@ -6325,7 +6585,7 @@ function newStreamDuplexFromReadableWritablePair(pair = kEmptyObject, options = 
     },
 
     read() {
-      reader.read().then(onChunk, onError);
+      pumpDuplex();
     },
 
     destroy(error, callback) {
@@ -6387,12 +6647,14 @@ function newStreamDuplexFromReadableWritablePair(pair = kEmptyObject, options = 
 // lib/stream
 
 function uint8ArrayToBuffer(chunk) {
+  if (nativeBufSubarray !== null) {
+    const fast = nativeBufSubarray(chunk, undefined, undefined, FastBufferProto);
+    if (fast !== undefined) return fast;
+  }
   return new FastBuffer(chunk.buffer, chunk.byteOffset, chunk.byteLength);
 }
 
-function _uint8ArrayToBuffer(chunk) {
-  return new FastBuffer(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-}
+const _uint8ArrayToBuffer = uint8ArrayToBuffer;
 
 // The node:stream/promises module object.
 const promisesObject = { pipeline: pipelinePromise, finished: finishedPromise };

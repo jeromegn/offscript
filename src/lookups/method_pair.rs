@@ -56,7 +56,7 @@ const DISTANCE: usize = 64;
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_METHOD_PAIR").is_some_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_METHOD_PAIR").is_none_or(|v| v != "0"))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -391,6 +391,7 @@ fn pair_function(arity: usize) -> WatFunction {
     f.add_result(T::Anyref);
     for (name, ty) in [
         ("$holder", T::r#ref("$Object")),
+        ("$val", T::Anyref),
         ("$anchor_id", T::I32),
         ("$plan", T::I32),
         ("$callee", T::Anyref),
@@ -413,7 +414,10 @@ fn pair_function(arity: usize) -> WatFunction {
          local.tee $holder struct.get $Object $value
          (block $ordinary (param anyref)
            br_on_null $ordinary
-           ref.test (ref $RegExpRecord) i32.eqz br_if $miss)
+           local.tee $val ref.test (ref $RegExpRecord) br_if $ordinary
+           local.get $val ref.test (ref $CollectionTable) br_if $ordinary
+           local.get $val ref.test (ref $WeakCollection) br_if $ordinary
+           br $miss)
          local.get $holder struct.get $PropertyMap $shape br_on_null $miss
          struct.get $PropertyShape $id i32.const 1 i32.add
          local.get $site i32.load16_u offset=24 i32.ne br_if $miss

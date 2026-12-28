@@ -1536,7 +1536,7 @@ fn guard_inputs(list: &[W], strings: &mut Vec<tarnik_ast::Name>) -> usize {
     n
 }
 
-fn is_program_function(name: &str, program: Option<&std::collections::BTreeSet<String>>) -> bool {
+pub(crate) fn is_program_function(name: &str, program: Option<&std::collections::BTreeSet<String>>) -> bool {
     if name.starts_with("fs_local_")
         || name.starts_with("fs_call_scalar")
         || name.starts_with("fs_unit_")
@@ -2163,6 +2163,13 @@ fn cleanup(
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
     crate::class_self::run(module);
+    for function in module.functions_mut() {
+        if is_program_function(&function.name, program) {
+            stats.boolean_tests += unbox_logical_booleans(function);
+            stats.boolean_tests += flatten_logical_chains(function);
+        }
+    }
+    crate::object_cse::sroa::run(module, program);
     // A unit sees the runtime's functions without bodies; a whole module
     // has them, and keeps a marker that is not empty.
     let removable: Vec<&str> = MARKERS
