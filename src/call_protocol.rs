@@ -2179,9 +2179,11 @@ const POLY_FEEDBACK_PER_UNIT: usize = 256;
 /// Observed built-ins called directly in one unit: each adds a guard and a
 /// second call to its site.
 const NATIVE_SITES_PER_UNIT: usize = 256;
-/// The guard of those sites: this code, this realm, `PLAIN` and `AGNOSTIC`,
-/// and no receiver of the function's own.
+/// The guards of observed native built-in sites: this code, this realm,
+/// `PLAIN` (plus `AGNOSTIC` when strictness-agnostic, or matching
+/// `$global_strict_mode` otherwise), and no lexical receiver of the function's own.
 const NATIVE_TARGET: &str = "$fs_local_method_agnostic_target";
+const NATIVE_STRICT_TARGET: &str = "$fs_local_method_target";
 /// The receiver of a direct call of a built-in, once a missing one is
 /// replaced. Not `DIRECT_RESULT`, which an argument may still read.
 const NATIVE_THIS: &str = "$fs_direct_native_this";
@@ -2427,16 +2429,17 @@ fn wasm_direct_call(
 }
 
 /// The observed built-ins that sites may call directly, by their name in
-/// `Bodies`: the runtime code index and the scalar body, which the unit
-/// imports. `observers` and `context` are the runtime manifest's effects of
-/// its bodies. A body that observes the call protocol is never marked `PLAIN`,
-/// and one that reads the strictness never `AGNOSTIC`: the guard would always
-/// fail, so their sites keep the shared dispatcher.
+/// `Bodies`: the runtime code index, the scalar body (which the unit imports),
+/// and whether the body is strictness-agnostic (`AGNOSTIC`). `observers` and
+/// `context` are the runtime manifest's effects of its bodies. A body that
+/// observes the call protocol is never marked `PLAIN`, so its sites keep the
+/// shared dispatcher. Non-agnostic `PLAIN` built-ins are still admitted for
+/// sloppy callers (checked dynamically against `$global_strict_mode`).
 fn native_targets(
     feedback: Option<&crate::call_feedback::Bodies>,
     observers: &BTreeSet<String>,
     context: Option<&BTreeSet<Box<str>>>,
-) -> HashMap<String, (i32, String)> {
+) -> HashMap<String, (i32, String, bool)> {
     let mut targets = HashMap::new();
     let (Some(feedback), Some(context)) = (feedback, context) else { return targets };
     for target in feedback.values().flat_map(|sites| sites.values()) {
@@ -2445,11 +2448,69 @@ fn native_targets(
         let scalar = format!("$fs_scalar_body_{name}");
         let agnostic = !context.contains(scalar.as_str()) || context.contains(format!("~{scalar}").as_str());
         // RuntimeEntries only retains names that export this fixed ABI.
-        if agnostic && !observers.contains(&scalar) {
-            targets.insert(target.body.clone(), (code, scalar));
+        if !observers.contains(&scalar) {
+            targets.insert(target.body.clone(), (code, scalar, agnostic));
         }
     }
     targets
+}
+
+/// Whether `this` at a method call site is proven non-null (`!ref.is_null`),
+/// either because it is a non-null constant/box or because `func` was just
+/// produced by a method property read on the same receiver local with no
+/// intervening control flow or write to `recv` (every method read throws
+/// `TypeError` for `null` / `undefined` before returning).
+fn proven_non_null_receiver(prefix: &[W], func: &[W], this: &[W]) -> bool {
+    match this {
+        [W::GlobalGet(name)]
+            if name.starts_with("$fs_constant_string_") || name.starts_with("$fs_constant_number_") =>
+        {
+            return true;
+        }
+        [W::I32Const(_), W::RefI31] => return true,
+        [W::F64Const(_), W::Call(c)] if c == "$fs_box_number" || c == "$new_number" => return true,
+        [W::F64Const(_), W::StructNew(ty)] if ty == "$Number" => return true,
+        [W::LocalGet(_), W::Call(c)] if c == "$fs_box_number" || c == "$new_number" => return true,
+        [W::LocalGet(_), W::StructNew(ty)] if ty == "$Number" => return true,
+        _ => {}
+    }
+    let ([W::LocalGet(func_local)], [W::LocalGet(recv_local)]) = (func, this) else {
+        return false;
+    };
+    let start = prefix.len().saturating_sub(24);
+    for i in (start..prefix.len()).rev() {
+        match &prefix[i] {
+            W::Block { .. } | W::Loop { .. } | W::If { .. } | W::Try { .. } | W::Identifier(_) => {
+                return false;
+            }
+            W::LocalSet(f) | W::LocalTee(f) if f == func_local => {
+                let before = &prefix[..i];
+                let matches_recv = |op: &W| {
+                    matches!(op, W::LocalGet(r) | W::LocalTee(r) if r == recv_local)
+                };
+                return match before {
+                    [.., r, _, _, W::Call(read)]
+                        if matches_recv(r)
+                            && matches!(
+                                read.as_str(),
+                                "$fs_read_method_at" | "$fs_local_string_method_at" | "$fs_unit_method_at"
+                            ) =>
+                    {
+                        true
+                    }
+                    [.., r, _, W::Call(read)]
+                        if matches_recv(r) && read == "$fs_get_call_property" =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+            }
+            W::LocalSet(l) | W::LocalTee(l) if l == recv_local => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A call whose callee was one built-in: check the callee as the scalar
@@ -2458,25 +2519,43 @@ fn native_targets(
 /// Any other callee takes the original call. The operands are pure and the
 /// guard reads only the callee, so they are evaluated once, in either arm. A
 /// marked body counts its own call and restores nothing, as when the frontend
-/// tail-calls it. `None` leaves the site unchanged.
-fn native_direct_call(original: &[&[W]], instruction: &W, code: i32, scalar: &str, split: Option<&str>) -> Option<Vec<W>> {
+/// tail-calls it. Returns `(code, uses_native_this)`; `None` leaves the site
+/// unchanged.
+#[allow(clippy::too_many_arguments)]
+fn native_direct_call(
+    original: &[&[W]],
+    instruction: &W,
+    code: i32,
+    scalar: &str,
+    agnostic: bool,
+    non_null_this: bool,
+    inline_guard: bool,
+    split: Option<&str>,
+) -> Option<(Vec<W>, bool)> {
     let [func @ [W::LocalGet(_)], this, arguments @ .., meta] = original else { return None };
     if arguments.len() != 5 || *meta != [W::ref_null_any()]
         || !duplicable(this) || !arguments.iter().all(|operand| duplicable(operand)) {
         return None;
     }
     let own_this = [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")];
-    // A missing receiver (null) is the function's own.
     let mut direct = Vec::new();
+    let mut uses_native_this = false;
     if *this == [W::ref_null_any()] {
+        // Missing receiver (null) is the function's own `$this`.
+        direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")]);
         direct.extend(own_this);
-        direct.push(W::local_set(NATIVE_THIS));
+    } else if non_null_this {
+        // Receiver already proven non-null (e.g. immediately preceded by a
+        // method read on the same local): pass directly without a null check.
+        direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")]);
+        direct.extend(this.iter().cloned());
     } else {
+        uses_native_this = true;
         direct.extend(this.iter().cloned());
         direct.extend([W::local_tee(NATIVE_THIS), W::ref_test(tarnik_ast::WasmType::NullRef),
             W::r#if(own_this.into_iter().chain([W::local_set(NATIVE_THIS)]).collect(), None)]);
+        direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope"), W::local_get(NATIVE_THIS)]);
     }
-    direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope"), W::local_get(NATIVE_THIS)]);
     direct.extend(arguments.iter().flat_map(|operand| operand.iter().cloned()));
     direct.extend([W::ref_null_any(), W::call(scalar)]);
     let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
@@ -2494,13 +2573,20 @@ fn native_direct_call(original: &[&[W]], instruction: &W, code: i32, scalar: &st
         direct.splice(0..0, crate::guard_stats::count("native_hit"));
         generic.splice(0..0, crate::guard_stats::count("native_miss"));
     }
-    let mut code_list = func.to_vec();
-    // A runtime code index is a constant, also in a relocatable unit.
-    code_list.extend([W::i32_const(code), W::call(NATIVE_TARGET), W::local_tee(DIRECT_CALLEE),
-        W::ref_test(tarnik_ast::WasmType::NullRef), W::r#if(generic, Some(direct))]);
+    let mut code_list = Vec::new();
+    if inline_guard {
+        // Marked built-ins count their own calls, so check_budget is false.
+        code_list.push(inline_target(func, W::i32_const(code), agnostic, true, false, direct, generic));
+    } else {
+        let guard = if agnostic { NATIVE_TARGET } else { NATIVE_STRICT_TARGET };
+        code_list.extend_from_slice(func);
+        // A runtime code index is a constant, also in a relocatable unit.
+        code_list.extend([W::i32_const(code), W::call(guard), W::local_tee(DIRECT_CALLEE),
+            W::ref_test(tarnik_ast::WasmType::NullRef), W::r#if(generic, Some(direct))]);
+    }
     if split.is_some() { code_list.push(W::local_get(DIRECT_NUMBER)); }
     code_list.push(W::local_get(DIRECT_RESULT));
-    Some(code_list)
+    Some((code_list, uses_native_this))
 }
 
 /// Call a marked function directly where the callee is read through a name
@@ -2528,7 +2614,7 @@ fn direct_calls(
     arrows: &BTreeSet<i32>,
     strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
     feedback: Option<&crate::call_feedback::Bodies>,
-    natives: &HashMap<String, (i32, String)>,
+    natives: &HashMap<String, (i32, String, bool)>,
     native_wasm: bool,
     whole_script: bool,
     graph: &Graph,
@@ -2788,7 +2874,7 @@ fn direct_calls(
         } else {BTreeSet::new()};
         let mut sites = 0;
         let mut poly_sites = 0usize;
-        let native_start = native_sites;
+        let mut native_this_used = false;
         let cross_unit_start = cross_unit_sites;
         let mut construct_state = false;
         let relocatable=module.unit_table_base.is_some();
@@ -2838,7 +2924,7 @@ fn direct_calls(
                         {
                             id.i32_identity().map(|id| CalleeHint::Named(id, false))
                         }
-                        [.., id, _, W::Call(read)] if read == "$fs_read_method_at" || read == "$fs_local_string_method_at" => {
+                        [.., id, _, W::Call(read)] if read == "$fs_read_method_at" || read == "$fs_local_string_method_at" || read == "$fs_unit_method_at" => {
                             id.i32_identity().map(|id| CalleeHint::Named(id, true))
                         }
                         [.., id, W::Call(read)] if read == "$fs_get_call_property" => {
@@ -2952,25 +3038,50 @@ fn direct_calls(
                         .filter(|(code, _)| *code < 0 || marks.contains_key(code) || construct && crate::call_feedback::constructs());
                     if observed.is_some() || feedback_pair.is_some() { observed_sites += 1; }
                     // A Map or Set intrinsic's helper already tests its built-ins.
-                    if let Some((code, scalar)) = observed_target.and_then(|target| natives.get(&target.body))
+                    if let Some((code, scalar, agnostic)) = observed_target.and_then(|target| natives.get(&target.body))
                         .filter(|_| native_sites < NATIVE_SITES_PER_UNIT && collection_intrinsic(call).is_none())
                     {
-                        let split = call == crate::numeric_returns::CALL;
-                        let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
-                        let direct = operand_slices(rewriter.module(), rewriter.output(), count).and_then(|original| Some((
-                            original.iter().map(|operand| operand.len()).sum::<usize>(),
-                            native_direct_call(&original, &instruction, *code, scalar, split.then_some(split_result))?,
-                        )));
-                        if let Some((operands, code_list)) = direct {
-                            caller_insns += crate::global_records::instruction_count(&code_list).saturating_sub(operands + 1);
-                            rewriter.replace_tail(operands, code_list);
-                            local_guards.insert((NATIVE_TARGET, true, true));
-                            plain_split |= split;
-                            sites += 1;
-                            native_sites += 1;
-                            observed_sites += 1;
-                            speculative += 1;
-                            return None;
+                        let strict_match = if *agnostic {
+                            true
+                        } else {
+                            let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
+                                if values.len() != 1 { return None; }
+                                let entry = usize::try_from(*code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
+                                Some((entry.trim_start_matches('$'), values.first()? & 1 != 0))
+                            }).collect());
+                            // Sloppy runtime built-ins (`strict & 1 == 0`) always
+                            // miss `$fs_local_method_target` in strict callers.
+                            strictness.get(name.trim_start_matches("fs_scalar_body_")).copied() != Some(true)
+                        };
+                        if strict_match {
+                            let split = call == crate::numeric_returns::CALL;
+                            let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
+                            let inline_guard = in_loop;
+                            let direct = operand_slices(rewriter.module(), rewriter.output(), count).and_then(|original| {
+                                let operands: usize = original.iter().map(|operand| operand.len()).sum();
+                                let prefix = &rewriter.output()[..rewriter.output().len() - operands];
+                                let non_null_this = proven_non_null_receiver(prefix, original[0], original[1]);
+                                let (code_list, uses_this) = native_direct_call(
+                                    &original, &instruction, *code, scalar, *agnostic, non_null_this, inline_guard,
+                                    split.then_some(split_result),
+                                )?;
+                                Some((operands, code_list, uses_this))
+                            });
+                            if let Some((operands, code_list, uses_this)) = direct {
+                                caller_insns += crate::global_records::instruction_count(&code_list).saturating_sub(operands + 1);
+                                rewriter.replace_tail(operands, code_list);
+                                if !inline_guard {
+                                    let guard = if *agnostic { NATIVE_TARGET } else { NATIVE_STRICT_TARGET };
+                                    local_guards.insert((guard, *agnostic, true));
+                                }
+                                native_this_used |= uses_this;
+                                plain_split |= split;
+                                sites += 1;
+                                native_sites += 1;
+                                observed_sites += 1;
+                                speculative += 1;
+                                return None;
+                            }
                         }
                     }
                     if observed.is_none() && feedback_pair.is_none() && callees.is_empty() && targets.is_empty() && own_direct.is_none() && poly_targets.is_empty() && !observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_")) && !native_wasm { return Some(instruction); }
@@ -3120,7 +3231,7 @@ fn direct_calls(
                             }
                             let reads_receiver = *code < 0 || graph.own(scalar).is_none_or(|facts| facts.reads_receiver);
                             arrow_this[slot] = is_arrow && reads_receiver;
-                            let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+                            let agnostic = !clones.contains_key(code) && marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
                             if usable && *code >= 0 && !agnostic {
                                 let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
                                     if values.len() != 1 { return None; }
@@ -3219,7 +3330,10 @@ fn direct_calls(
                         // code identity alone does not prove its realm/flags.
                         // Select once during compilation rather than taxing
                         // ordinary targets with a dynamic AGNOSTIC branch.
-                        let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+                        // Clones guard the callee's *published* closure, whose
+                        // own unit may have a speculative plan (PLAIN without
+                        // AGNOSTIC) even when the unspecialized clone is AGNOSTIC.
+                        let agnostic = !clones.contains_key(code) && marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
                         let protocol = use_feedback && construct && crate::call_feedback::constructs()
                             && if *code < 0 { observed_target.is_some_and(|target| target.protocol) } else { !marks.contains_key(code) };
                         if method && !agnostic && !protocol && *code >= 0 {
@@ -3521,7 +3635,7 @@ fn direct_calls(
                         })
                     {
                         let ok = pair.iter().all(|(code, _)| {
-                            let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+                            let agnostic = !clones.contains_key(code) && marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
                             if !method || agnostic {
                                 return true;
                             }
@@ -3575,7 +3689,7 @@ fn direct_calls(
             function.add_local_exact(DIRECT_RESULT, tarnik_ast::WasmType::Anyref);
             function.add_local_exact(DIRECT_NUMBER, tarnik_ast::WasmType::F64);
             if cross_unit_sites != cross_unit_start { cross_call::FEEDBACK.install(function); }
-            if native_sites != native_start {
+            if native_this_used {
                 function.add_local_exact(NATIVE_THIS, tarnik_ast::WasmType::Anyref);
             }
             if poly_sites != 0 {
@@ -4503,7 +4617,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         }
         return (W::global_get(global), false, false, direct);
     }
-    let agnostic = site.marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+    let agnostic = !site.clones.contains_key(code) && site.marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
     let expected = expected_code(*code, site.relocatable, site.clones, state.used_external);
     let is_leaf = site.leaf_codes.contains(code);
     let spec_inlined = (site.inline && is_leaf && !arrow_this && scalar != site.caller)
@@ -5538,7 +5652,7 @@ mod tests {
     }
 
     #[test]
-    fn observed_natives_need_a_plain_agnostic_scalar_body() {
+    fn observed_natives_need_a_plain_scalar_body_and_track_strictness_agnostic() {
         use crate::call_feedback::{Bodies, Target, native_body};
         let sites: BTreeMap<u32, Target> = ["Plain", "Dispatches", "Strict", "Observes"].into_iter().zip(0i32..)
             .map(|(name, at)| (at as u32, Target { body: native_body(at, name), construct: false, protocol: false, arrow: false, clone_of: None })).collect();
@@ -5547,37 +5661,67 @@ mod tests {
         let context: BTreeSet<Box<str>> = ["$fs_scalar_body_Dispatches", "~$fs_scalar_body_Dispatches", "$fs_scalar_body_Strict"]
             .into_iter().map(Box::from).collect();
         let targets = native_targets(Some(&feedback), &observers, Some(&context));
-        assert_eq!(targets, [("Plain", 0), ("Dispatches", 1)].into_iter()
-            .map(|(name, code)| (native_body(code, name), (code, format!("$fs_scalar_body_{name}")))).collect());
+        assert_eq!(targets, [("Plain", 0, true), ("Dispatches", 1, true), ("Strict", 2, false)].into_iter()
+            .map(|(name, code, agnostic)| (native_body(code, name), (code, format!("$fs_scalar_body_{name}"), agnostic))).collect());
         assert!(native_targets(Some(&feedback), &observers, None).is_empty(), "unknown effects prove nothing");
     }
 
     #[test]
-    fn native_sites_keep_the_original_call_and_replace_a_missing_receiver() {
+    fn native_sites_keep_the_original_call_and_streamline_proven_receivers() {
         let null = [W::ref_null_any()];
         let (func, this, argument, count) = ([W::local_get("$f")], [W::local_get("$o")], [W::local_get("$x")], [W::i32_const(1)]);
         let call = W::call("$fs_call_scalar");
-        let site = |this: &[W], argument: &[W], meta: &[W], split| native_direct_call(
-            &[&func, this, argument, &null, &null, &null, &count, meta], &call, 7, "$fs_scalar_body_Plain", split);
+        let site = |this: &[W], argument: &[W], meta: &[W], agnostic, non_null, inline_guard, split| native_direct_call(
+            &[&func, this, argument, &null, &null, &null, &count, meta], &call, 7, "$fs_scalar_body_Plain",
+            agnostic, non_null, inline_guard, split);
         let arms = |list: &[W]| {
             let Some(W::If { then, r#else: Some(direct) }) = list.iter().find(|w| matches!(w, W::If { .. })) else { panic!("no guard") };
             let skip = 4 * (usize::from(crate::call_feedback::stats()) + usize::from(crate::guard_stats::enabled()));
             (then.borrow()[skip..].to_vec(), direct.borrow()[skip..].to_vec())
         };
-        let list = site(&this, &argument, &null, None).unwrap();
+        let (list, uses_this) = site(&this, &argument, &null, true, false, false, None).unwrap();
+        assert!(uses_this);
         assert_eq!(list[..3], [W::local_get("$f"), W::i32_const(7), W::call(NATIVE_TARGET)]);
         let (generic, direct) = arms(&list);
         assert_eq!(generic, [W::local_get("$f"), W::local_get("$o"), W::local_get("$x"), W::ref_null_any(), W::ref_null_any(),
             W::ref_null_any(), W::i32_const(1), W::ref_null_any(), call.clone(), W::local_set(DIRECT_RESULT)]);
         assert_eq!(direct[..2], [W::local_get("$o"), W::local_tee(NATIVE_THIS)]);
         assert_eq!(direct[direct.len() - 2..], [W::call("$fs_scalar_body_Plain"), W::local_set(DIRECT_RESULT)]);
-        let (_, direct) = arms(&site(&null, &argument, &null, None).unwrap());
-        assert_eq!(direct[..3], [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this"), W::local_set(NATIVE_THIS)]);
-        let split = site(&this, &argument, &null, Some("$split")).unwrap();
+        // Non-null receiver (e.g. immediately after a method read) skips NATIVE_THIS and its null branch.
+        let (method_list, uses_this) = site(&this, &argument, &null, true, true, false, None).unwrap();
+        assert!(!uses_this);
+        let (_, direct) = arms(&method_list);
+        assert_eq!(direct[..3], [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope"), W::local_get("$o")]);
+        // Non-agnostic built-in uses NATIVE_STRICT_TARGET.
+        let (strict_list, _) = site(&this, &argument, &null, false, true, false, None).unwrap();
+        assert_eq!(strict_list[..3], [W::local_get("$f"), W::i32_const(7), W::call(NATIVE_STRICT_TARGET)]);
+        // In-loop sites use the inlined single-branch guard.
+        let (inlined_list, uses_this) = site(&this, &argument, &null, true, true, true, None).unwrap();
+        assert!(!uses_this);
+        assert!(matches!(inlined_list.first(), Some(W::Block { label, .. }) if label == "$fs_target_checked"));
+        // Missing receiver uses Function.$this directly without NATIVE_THIS.
+        let (null_list, uses_this) = site(&null, &argument, &null, true, false, false, None).unwrap();
+        assert!(!uses_this);
+        let (_, direct) = arms(&null_list);
+        assert_eq!(direct[..4], [
+            W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope"),
+            W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this"),
+        ]);
+        let (split, _) = site(&this, &argument, &null, true, false, false, Some("$split")).unwrap();
         assert_eq!(split[split.len() - 2..], [W::local_get(DIRECT_NUMBER), W::local_get(DIRECT_RESULT)]);
+        // Proven non-null receiver detection after method reads.
+        let prefix = vec![
+            W::local_get("$o"), W::i32_const(42), W::i32_const(100), W::call("$fs_read_method_at"), W::local_set("$f"),
+        ];
+        assert!(proven_non_null_receiver(&prefix, &func, &this));
+        let mutated = vec![
+            W::local_get("$o"), W::i32_const(42), W::i32_const(100), W::call("$fs_read_method_at"), W::local_set("$f"),
+            W::ref_null_any(), W::local_set("$o"),
+        ];
+        assert!(!proven_non_null_receiver(&mutated, &func, &this));
         // An operand with effects, or call metadata, keeps the site.
-        assert!(site(&this, &[W::call("$effect")], &null, None).is_none());
-        assert!(site(&this, &argument, &argument, None).is_none());
+        assert!(site(&this, &[W::call("$effect")], &null, true, false, false, None).is_none());
+        assert!(site(&this, &argument, &argument, true, false, false, None).is_none());
     }
 
     #[test]

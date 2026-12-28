@@ -1,5 +1,5 @@
 //! Inline through call chains that cross promoted units
-//! (`OFFSCRIPT_CHAIN_OPT=1`, off by default while measured).
+//! (default on when late calls are enabled; `OFFSCRIPT_CHAIN_OPT=0` disables it).
 //!
 //! Functions are promoted in small batches, so most observed calls between
 //! two of them leave the caller's unit, where the callee's body is not
@@ -40,7 +40,11 @@ const MAX_DEPTH: usize = 3;
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_CHAIN_OPT").as_deref() == Ok("1"))
+    *ENABLED.get_or_init(|| match std::env::var("OFFSCRIPT_CHAIN_OPT").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => std::env::var("OFFSCRIPT_LATE_CALLS").as_deref() != Ok("0"),
+    })
 }
 
 /// Whether a clone of `id` could plausibly be inlined. Cheap and textual: the
@@ -63,7 +67,9 @@ fn eligible(program: &Program, id: u32) -> Option<usize> {
         "for(", "for (", "while(", "while (", "do{", "do {", "try{", "try {",
         "arguments", "eval", "yield", "await", "super", "import",
     ];
-    if REJECTED.iter().any(|word| text.contains(word)) {
+    if REJECTED.iter().any(|word| text.contains(word))
+        || (candidate.kind == Arrow && text.contains("this"))
+    {
         return None;
     }
     // A closure it creates cannot be inlined, and would be compiled again.
@@ -138,7 +144,12 @@ pub(crate) fn extend(
 /// The functions to clone into the unit of `ids`, sorted: those whose
 /// published entry the unit can look up when it is linked.
 pub(crate) fn select(request: &LazyRequest, ids: &[u32]) -> Vec<u32> {
-    if request.call_feedback.is_empty() || !enabled() || !request.program.tiered || !request.program.scripts.iter().all(|script| script.module) {
+    if request.call_feedback.is_empty()
+        || !enabled()
+        || !request.program.tiered
+        || !request.program.batch_full_tier(request.batch)
+        || !request.program.scripts.iter().all(|script| script.module)
+    {
         return Vec::new();
     }
     let mut selection = Selection::new(&request.program, ids);

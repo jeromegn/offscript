@@ -43,6 +43,54 @@ target namespace and bind automatically via `offscript.xm.bind` when that module
 promotes. Retiring either the caller or target namespace releases its waiter
 entries.
 
+## Adaptive large-module batching and Tier-2 super-unit consolidation (default on)
+
+Large bundled CJS/ESM modules (such as Next.js `app-page.runtime.prod.js` or
+Nuxt `nitro.mjs`) previously hit the fixed `32` function / `32 KiB` batch cap
+and shattered into dozens of tiny `.tier` units.
+
+- **Adaptive batch capacity (`Window` in `src/dynamic/background.rs`):** When no
+  explicit `OFFSCRIPT_TIER_BATCH_FUNCTIONS` or `OFFSCRIPT_TIER_BATCH_BYTES`
+  override is set, modules with `>= 64` functions scale up to `96` functions /
+  `128 KiB` source bytes per batch, and modules with `>= 256` functions scale up
+  to `160` functions / `192 KiB`.
+- **Post-warmup feedback-preserving consolidation (`OFFSCRIPT_TIER_CONSOLIDATE=0`
+  to disable):** When a tiered namespace still splits into `>= 2` installed
+  units during warmup and then goes quiet (`>= 6` idle Node turns or `>= 32`
+  turns in Node demand mode; `>= 512` crossings in non-Node managed mode), a
+  low-priority background consolidation request merges the namespace's promoted
+  batches into balanced super-units (up to `192` functions / `256 KiB` source
+  each).
+  - Consolidation re-snapshots live Tier-0 call feedback across all namespaces
+    (`call_feedback::snapshot_with_namespaces`) and merges preserved per-function
+    call, parameter, and property-read feedback so formerly cross-unit calls
+    become local intra-unit direct Wasm `call` targets eligible for
+    `spec_inline`, `numeric_arguments`, and `numeric_returns`.
+  - On installation, `$fs_lazy_bodies` is overwritten atomically, live
+    `$Function` closures in the GC heap are remapped to the super-unit's code
+    indices and marks, matching `CODE_TABLES` slots are updated, `late::Callers`
+    waiters rebind, and superseded fragmented instances retire cleanly between
+    turns once no live closure or continuation references them.
+  - `OFFSCRIPT_TIER_STATS=1` logs `offscript-tier-consolidate` per consolidated
+    super-unit.
+
+## Cross-unit clone inlining and native built-in direct calls (default on)
+
+- **Cross-unit clone inlining (`src/spec_inline/chain.rs`):** Enabled by default
+  for full-tier promoted units whenever late calls are enabled
+  (`OFFSCRIPT_CHAIN_OPT=0` disables it). Small (`<= 480 B`, up to `32` clones /
+  `6 KiB` per unit) cross-batch callees are privately cloned behind the live
+  `$fs_external_code_<id>` guard so `spec_inline` collapses call chains across
+  remaining unit boundaries.
+- **Native built-in & method direct calls (`src/call_feedback.rs`,
+  `src/call_protocol.rs`):** Enabled by default when `adaptive-codegen` is
+  built (`OFFSCRIPT_NATIVE_FEEDBACK=0` disables it). Both strictness-agnostic
+  (`AGNOSTIC`) and sloppy-caller `PLAIN` runtime built-ins specialize directly
+  to their scalar bodies. Method calls whose callee was just read from the same
+  receiver via `$fs_read_method_at` / `$fs_local_string_method_at` /
+  `$fs_unit_method_at` skip the redundant `null` receiver check, and loop sites
+  use a single-branch inlined guard (`inline_target`).
+
 ## Optional experiments
 
 Two independent experiments target residual calls left after specialization.
