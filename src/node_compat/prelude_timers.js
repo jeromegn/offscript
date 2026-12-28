@@ -7,13 +7,18 @@
   const AbortError = core.AbortError;
   const kDispose = core.kDispose;
   const ReflectApply = Reflect.apply;
+  const call0 = __es.call0;
+  const call1 = __es.call1;
+  const call2 = __es.call2;
+  const call3 = __es.call3;
 
   const rawSetTimeout = globalThis.setTimeout;
   const rawClearTimeout = globalThis.clearTimeout;
   const rawSetInterval = globalThis.setInterval;
   const rawClearInterval = globalThis.clearInterval;
   // Runs a function once every tick and job is done, before other tasks.
-  const setNextImmediate = typeof __es.node_set_immediate === 'function' ? __es.node_set_immediate
+  const hasNativeImmediate = typeof __es.node_set_immediate === 'function';
+  const setNextImmediate = hasNativeImmediate ? __es.node_set_immediate
     : (callback) => rawSetTimeout(callback, 0);
   // Optional host hook: whether a runtime timer keeps the event loop alive.
   const timerRefHook = typeof __es.node_timer_ref === 'function' ? __es.node_timer_ref : null;
@@ -65,7 +70,10 @@
     try {
       if (setAsyncFrame !== null) setAsyncFrame(timer[kFrame]);
       const args = timer._timerArgs;
-      if (args === undefined) timer._onTimeout();
+      if (args === undefined) call0(callback, timer);
+      else if (args.length === 1) call1(callback, timer, args[0]);
+      else if (args.length === 2) call2(callback, timer, args[0], args[1]);
+      else if (args.length === 3) call3(callback, timer, args[0], args[1], args[2]);
       else ReflectApply(callback, timer, args);
     } finally {
       if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
@@ -240,15 +248,22 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Immediates: one FIFO list started by a single runtime timer per batch.
-  // Immediates queued while a batch runs wait for the next batch, as in Node.
-  // Each callback is its own task: its ticks and promise jobs run before the
-  // next one, but timers wait for the batch.
+  // Immediates: one FIFO list. A fresh batch runs in the check phase via
+  // `node_set_immediate` without registering a host timer. Immediates queued
+  // while a batch (or its trailing ticks/microtasks) is active wait for the
+  // next event-loop turn via `rawSetTimeout(..., 0)` so timers and I/O are
+  // never starved. Each callback is its own task: its ticks and promise jobs
+  // run before the next one, while timers wait for the batch.
   let immHead = null;
   let immTail = null;
   let immScheduled = false;
   let batchHead = null;
   let batchTail = null;
+  let inBatch = false;
+
+  function endBatch() {
+    inBatch = false;
+  }
 
   class Immediate {
     constructor(callback, args) {
@@ -265,7 +280,8 @@
       immTail = this;
       if (!immScheduled) {
         immScheduled = true;
-        rawSetTimeout(processImmediates, 0);
+        if (!inBatch && hasNativeImmediate) setNextImmediate(processImmediates);
+        else rawSetTimeout(processImmediates, 0);
       }
     }
 
@@ -290,6 +306,7 @@
 
   function processImmediates() {
     immScheduled = false;
+    inBatch = true;
     if (immHead !== null) {
       // A nested drain can start a batch before the last one has ended.
       if (batchHead === null) batchHead = immHead;
@@ -309,6 +326,7 @@
     }
     if (imm === null) {
       batchHead = batchTail = null;
+      inBatch = false;
       return;
     }
     batchHead = imm._idleNext;
@@ -327,17 +345,22 @@
         setAsyncFrame(imm[kFrame]);
         imm[kFrame] = null;
       }
-      if (argv === undefined) callback.call(imm);
+      if (argv === undefined) call0(callback, imm);
+      else if (argv.length === 1) call1(callback, imm, argv[0]);
+      else if (argv.length === 2) call2(callback, imm, argv[0], argv[1]);
+      else if (argv.length === 3) call3(callback, imm, argv[0], argv[1], argv[2]);
       else ReflectApply(callback, imm, argv);
     } finally {
       if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
       // Also after a throw: the host reports it and the batch goes on.
       if (batchHead !== null) setNextImmediate(runImmediate);
+      else if (hasNativeImmediate) setNextImmediate(endBatch);
+      else inBatch = false;
     }
   }
 
   function setImmediate(callback, arg1, arg2, arg3) {
-    V.validateFunction(callback, 'callback');
+    if (typeof callback !== 'function') V.validateFunction(callback, 'callback');
     let args;
     switch (arguments.length) {
       case 0: case 1: break;

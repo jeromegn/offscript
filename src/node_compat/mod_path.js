@@ -1238,7 +1238,36 @@ const win32 = {
 // path, which keeps it. Hidden names such as `.cache` don't match.
 function isNormalizedPosix(path) {
   return path.charCodeAt(path.length - 1) !== CHAR_DOT &&
-    !path.includes('./') && !path.includes('//');
+    path.indexOf('./') === -1 && path.indexOf('//') === -1;
+}
+
+function normalizePosixNonEmpty(path) {
+  if (isNormalizedPosix(path)) return path;
+  const isAbsolute = path.charCodeAt(0) === CHAR_FORWARD_SLASH;
+  const trailingSeparator = path.charCodeAt(path.length - 1) === CHAR_FORWARD_SLASH;
+
+  // Normalize the path
+  path = normalizeString(path, !isAbsolute, '/', isPosixPathSeparator);
+
+  if (path.length === 0) {
+    if (isAbsolute)
+      return '/';
+    return trailingSeparator ? './' : '.';
+  }
+  if (trailingSeparator)
+    path += '/';
+
+  return isAbsolute ? `/${path}` : path;
+}
+
+function joinTwoPosix(a, b) {
+  const aEndsSlash = a.charCodeAt(a.length - 1) === CHAR_FORWARD_SLASH;
+  const bStartsSlash = b.charCodeAt(0) === CHAR_FORWARD_SLASH;
+  if (aEndsSlash) {
+    if (bStartsSlash) return a.length === 1 ? b : a.slice(0, -1) + b;
+    return a + b;
+  }
+  return bStartsSlash ? a + b : `${a}/${b}`;
 }
 
 const posix = {
@@ -1302,27 +1331,12 @@ const posix = {
    * @returns {string}
    */
   normalize(path) {
-    validateString(path, 'path');
+    if (typeof path !== 'string') validateString(path, 'path');
 
     if (path.length === 0)
       return '.';
 
-    if (isNormalizedPosix(path)) return path;
-    const isAbsolute = path[0] === '/';
-    const trailingSeparator = path[path.length - 1] === '/';
-
-    // Normalize the path
-    path = normalizeString(path, !isAbsolute, '/', isPosixPathSeparator);
-
-    if (path.length === 0) {
-      if (isAbsolute)
-        return '/';
-      return trailingSeparator ? './' : '.';
-    }
-    if (trailingSeparator)
-      path += '/';
-
-    return isAbsolute ? `/${path}` : path;
+    return normalizePosixNonEmpty(path);
   },
 
   /**
@@ -1330,7 +1344,7 @@ const posix = {
    * @returns {boolean}
    */
   isAbsolute(path) {
-    validateString(path, 'path');
+    if (typeof path !== 'string') validateString(path, 'path');
     return path.length > 0 &&
            path.charCodeAt(0) === CHAR_FORWARD_SLASH;
   },
@@ -1339,27 +1353,54 @@ const posix = {
    * @param {...string} args
    * @returns {string}
    */
-  join(...args) {
-    if (args.length === 0)
+  join(a, b, c) {
+    const n = arguments.length;
+    if (n === 0)
       return '.';
-
-    // The rest array is ours, so shift nonempty parts over any empty ones
-    // and join in place.
-    let count = 0;
-    for (let i = 0; i < args.length; ++i) {
-      const arg = args[i];
-      validateString(arg, 'path');
-      if (arg.length > 0) {
-        if (count !== i) args[count] = arg;
-        ++count;
+    const fast = posix.normalize === posixNormalize;
+    if (n === 1) {
+      if (typeof a !== 'string') validateString(a, 'path');
+      if (a.length === 0) return '.';
+      return fast ? normalizePosixNonEmpty(a) : posix.normalize(a);
+    }
+    if (n === 2) {
+      if (typeof a !== 'string') validateString(a, 'path');
+      if (typeof b !== 'string') validateString(b, 'path');
+      if (a.length === 0) {
+        if (b.length === 0) return '.';
+        return fast ? normalizePosixNonEmpty(b) : posix.normalize(b);
       }
+      if (b.length === 0) return fast ? normalizePosixNonEmpty(a) : posix.normalize(a);
+      if (fast) return normalizePosixNonEmpty(joinTwoPosix(a, b));
+      return posix.normalize(`${a}/${b}`);
+    }
+    if (n === 3) {
+      if (typeof a !== 'string') validateString(a, 'path');
+      if (typeof b !== 'string') validateString(b, 'path');
+      if (typeof c !== 'string') validateString(c, 'path');
+      let joined = a;
+      if (b.length > 0) {
+        joined = joined.length === 0 ? b : (fast ? joinTwoPosix(joined, b) : `${joined}/${b}`);
+      }
+      if (c.length > 0) {
+        joined = joined.length === 0 ? c : (fast ? joinTwoPosix(joined, c) : `${joined}/${c}`);
+      }
+      if (joined.length === 0) return '.';
+      return fast ? normalizePosixNonEmpty(joined) : posix.normalize(joined);
     }
 
-    if (count === 0)
+    let joined;
+    for (let i = 0; i < n; ++i) {
+      const arg = arguments[i];
+      if (typeof arg !== 'string') validateString(arg, 'path');
+      if (arg.length > 0) {
+        if (joined === undefined) joined = arg;
+        else joined = fast ? joinTwoPosix(joined, arg) : `${joined}/${arg}`;
+      }
+    }
+    if (joined === undefined)
       return '.';
-    if (count !== args.length) args.length = count;
-
-    return posix.normalize(count === 1 ? args[0] : args.join('/'));
+    return fast ? normalizePosixNonEmpty(joined) : posix.normalize(joined);
   },
 
   /**
@@ -1737,7 +1778,9 @@ const posix = {
   posix: null,
 };
 const posixResolve = posix.resolve;
+const posixNormalize = posix.normalize;
 const applyResolve = Reflect.apply;
+Object.defineProperty(posix.join, 'length', { value: 0, configurable: true });
 
 posix.win32 = win32.win32 = win32;
 posix.posix = win32.posix = posix;

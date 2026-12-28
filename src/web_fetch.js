@@ -41,7 +41,7 @@ function probe(v){
 }
 function state(v,kind){const s=probe(v);if(s===undefined||(kind!==undefined&&s.kind!==kind))op(47,'Incompatible Fetch receiver',undefined);return s}
 function streamState(v){const s=streamStateOp(v,undefined);return s!==undefined&&s.kind==='readable'?s:undefined}
-let streamMethods, ReadableProto, ByteControllerProto, retiredReader, retiredReaderState, HeadersProto, HeadersIter, ResponseProto;
+let streamMethods, ReadableProto, ByteControllerProto, byobRequestGet, byobRespond, retiredReader, retiredReaderState, HeadersProto, HeadersIter, ResponseProto;
 function streamMethod(n){if(streamMethods===undefined)streamMethods=create(null);if(streamMethods[n]===undefined)streamMethods[n]=op(16,n,undefined);return streamMethods[n]}
 function invokeStream(n,self,arg){return call1(streamMethod(n),self,arg)}
 function ensureStreamProtos(){
@@ -49,6 +49,8 @@ function ensureStreamProtos(){
   streamMethod(10);
   ReadableProto=op(34,7,undefined).prototype;
   ByteControllerProto=op(34,11,undefined).prototype;
+  byobRequestGet=getDescriptor(ByteControllerProto,'byobRequest').get;
+  byobRespond=getDescriptor(op(34,12,undefined).prototype,'respond').value;
   retiredReader=create(null);
   retiredReaderState=streamStateOp(retiredReader,{kind:'reader',stream:undefined,requests:{items:null,sizes:null,head:0,tail:0,total:0,count:0,unit:1},closed:undefined,onClose:undefined,onError:undefined});
  }
@@ -61,16 +63,28 @@ function isNativeHeaders(h){
  }
  return getPrototype(h)===HeadersProto&&h[iteratorSymbol]===HeadersIter;
 }
+function encodeLazyText(text){
+ return op(6,text,2);
+}
 function lazyTextPull(controller){
  const cs=streamStateOp(controller,undefined);
  const text=cs.source;
- cs.stream.lazyText=undefined;
- cs.stream.vmText=undefined;
- const inner=streamState(op(12,op(7,text,undefined),undefined)).c;
- cs.pull=inner.pull;
- cs.cancel=inner.cancel;
- cs.source=inner.source;
- return call1(inner.pull,inner.source,controller);
+ cs.source=undefined;
+ cs.pull=undefined;
+ const s=cs.stream;
+ s.lazyText=undefined;
+ s.vmText=undefined;
+ s.lazyEncode=undefined;
+ if(text.length>0){
+  invokeStream(11,controller,op(6,text,2));
+ }
+ if(s.status==='readable'&&!cs.closeRequested){
+  invokeStream(10,controller,undefined);
+ }
+ if(s.status==='closed'&&cs.pending.count>0){
+  const req=call0(byobRequestGet,controller);
+  if(req!==null)call1(byobRespond,req,0);
+ }
 }
 function makeLazyTextStream(text,isUsed){
  ensureStreamProtos();
@@ -84,7 +98,8 @@ function makeLazyTextStream(text,isUsed){
   disturbed:isUsed,
   c:undefined,
   lazyText:isUsed?undefined:text,
-  vmText:(!isUsed&&vmStash)?text:undefined
+  vmText:(!isUsed&&vmStash)?text:undefined,
+  lazyEncode:isUsed?undefined:encodeLazyText
  });
  s.c=streamStateOp(controller,{
   kind:'byteController',
@@ -115,6 +130,7 @@ function retireLazyStream(ss){
  ensureStreamProtos();
  ss.lazyText=undefined;
  ss.vmText=undefined;
+ ss.lazyEncode=undefined;
  ss.status='closed';
  ss.disturbed=true;
  ss.reader=retiredReader;

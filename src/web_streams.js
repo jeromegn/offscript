@@ -148,6 +148,9 @@
     function clearReadableAlgorithms(c) {
       c.pull = undefined; c.cancel = undefined; c.source = undefined; c.size = undefined;
       c.fetchRelease = undefined; c.onPullOk = undefined; c.onPullErr = undefined;
+      if (c.stream.lazyText !== undefined) {
+        c.stream.lazyText = undefined; c.stream.vmText = undefined; c.stream.lazyEncode = undefined;
+      }
     }
     function readableClose(s) {
       s.status = 'closed';
@@ -885,6 +888,7 @@
       if (s.status !== 'writable') return RESOLVED_UNDEFINED;
       s.inFlightWrite = INTERNAL;
       ensureWriteHandlers(c);
+      const onOk = c.onWriteOk, onErr = c.onWriteErr;
       let wp;
       if (c.write === undefined) {
         wp = RESOLVED_UNDEFINED;
@@ -894,7 +898,7 @@
           wp = val === undefined ? RESOLVED_UNDEFINED : (c.internal && isPromise(val) ? val : promiseResolve(val));
         } catch (e) { wp = rejected(e); }
       }
-      react(wp, c.onWriteOk, c.onWriteErr);
+      react(wp, onOk, onErr);
       return wp;
     }
     function writeChunk(w, chunk) {
@@ -1085,6 +1089,81 @@
       function onReady() {
         if (checkStates()) return;
         const sc = s.c;
+        // Direct single-chunk fast path for lazy string-backed Response bodies:
+        // UTF-8 encode once and write straight to the writable sink without
+        // allocating a Blob, a second ReadableStream, or a byte-queue node.
+        if (s.lazyText !== undefined && s.status === 'readable') {
+          const text = s.lazyText, encode = s.lazyEncode;
+          s.lazyText = undefined; s.vmText = undefined; s.lazyEncode = undefined;
+          sc.source = undefined; sc.pull = undefined;
+          if (text.length === 0) {
+            inRead = true;
+            clearReadableAlgorithms(sc);
+            readableClose(s);
+            inRead = false;
+            sourceClose();
+            return;
+          }
+          const dc = d.c;
+          if (dc.started && d.inFlightWrite === undefined && d.inFlightClose === undefined &&
+              d.status === 'writable' && d.closeRequest === undefined &&
+              d.writeRequests.count === 0 && dc.queue.count === 0 &&
+              dc.size === undefined && dc.hwm >= 1) {
+            const wf = dc.write;
+            if (wf === undefined) {
+              inRead = true;
+              clearReadableAlgorithms(sc);
+              readableClose(s);
+              inRead = false;
+              sourceClose();
+              return;
+            }
+            const chunk = call1(encode, undefined, text);
+            d.inFlightWrite = INTERNAL;
+            let val, threw = false, err;
+            try { val = call2(wf, dc.sink, chunk, dc.object); }
+            catch (e) { threw = true; err = e; }
+            if (!threw && (val === undefined || (isPromise(val) && promiseState(val) === 1)) &&
+                d.status === 'writable' && d.closeRequest === undefined &&
+                d.inFlightClose === undefined && w.stream === d && !shuttingDown) {
+              d.inFlightWrite = undefined;
+              inRead = true;
+              clearReadableAlgorithms(sc);
+              if (s.status === 'readable') readableClose(s);
+              inRead = false;
+              if (options.signal !== undefined && abortOp(2, options.signal, undefined)) {
+                abortPipe(); return;
+              }
+              sourceClose();
+              return;
+            }
+            push(dc.queue, chunk, 1);
+            if (d.status === 'writable' && d.closeRequest === undefined && d.inFlightClose === undefined) {
+              updateBackpressure(d, dc.hwm - dc.queue.total <= 0);
+            }
+            ensureWriteHandlers(dc);
+            const wp = threw ? rejected(err) : (val === undefined ? RESOLVED_UNDEFINED : (dc.internal && isPromise(val) ? val : promiseResolve(val)));
+            react(wp, dc.onWriteOk, dc.onWriteErr);
+            inRead = true;
+            clearReadableAlgorithms(sc);
+            if (s.status === 'readable') readableClose(s);
+            inRead = false;
+            lastWrite = wp;
+            if (promiseState(wp) !== 1) handled(wp);
+            if (!shuttingDown) loop();
+            return;
+          }
+          const chunk = call1(encode, undefined, text);
+          const wp = pipeWriteChunk(w, chunk);
+          inRead = true;
+          clearReadableAlgorithms(sc);
+          if (s.status === 'readable') readableClose(s);
+          inRead = false;
+          lastWrite = wp;
+          if (promiseState(wp) !== 1) handled(wp);
+          if (!shuttingDown) loop();
+          return;
+        }
         if (!sc.bytes && sc.queue.count > 0 && s.status === 'readable') {
           const dc = d.c;
           // Fast batch drain for queued default-readable chunks into a ready
