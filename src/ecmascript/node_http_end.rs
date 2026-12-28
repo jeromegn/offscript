@@ -251,8 +251,13 @@ const PINNED: &str = r#"
 // A flat ASCII string, or null for anything else. No conversion runs code.
 const ASCII: &str = r#"
     block $no
-        local.get $value ref.test (ref $String) local.get $value ref.test (ref $StaticString) i32.or i32.eqz br_if $no
-        local.get $value call $ToString local.tee $text call $fs_string_ascii_bytes ref.is_null if
+        local.get $value ref.test (ref $String) if (result (ref $String))
+            local.get $value ref.cast (ref $String)
+        else
+            local.get $value ref.test (ref $StaticString) i32.eqz br_if $no
+            local.get $value call $ToString
+        end
+        local.tee $text call $fs_string_ascii_bytes ref.is_null if
             ;; Not marked as ASCII yet. Counting its bytes marks it.
             local.get $text call $fs_codec_encoded_length local.get $text struct.get $String $length i32.ne br_if $no
             local.get $text call $fs_string_ascii_bytes ref.is_null br_if $no
@@ -558,10 +563,11 @@ const END: &str = r#"
                         i32.const 48 i32.sub i32.const 10 i32.lt_u br_if $no
                         ;; Reflection can bypass setHeader. Do not let a modified
                         ;; name or value change field boundaries in the packet.
-                        local.get $name i32.const 58 call $fs_node_end_invalid_field br_if $no
-                        local.get $value i32.const -1 call $fs_node_end_invalid_field br_if $no
-                        local.get $out local.get $at local.get $name i32.const 58 i32.const 32 call $fs_node_end_put local.set $at
-                        local.get $out local.get $at local.get $value i32.const 13 i32.const 10 call $fs_node_end_put local.set $at
+                        ;; Validate and copy in a single pass per field.
+                        local.get $out local.get $at local.get $name i32.const 58 i32.const 58 i32.const 32
+                        call $fs_node_end_put_field local.tee $at i32.const 0 i32.lt_s br_if $no
+                        local.get $out local.get $at local.get $value i32.const -1 i32.const 13 i32.const 10
+                        call $fs_node_end_put_field local.tee $at i32.const 0 i32.lt_s br_if $no
                     end
                     local.get $index i32.const 1 i32.add local.set $index
                     br $fields
@@ -624,7 +630,12 @@ const END: &str = r#"
         end
 
         ;; Encode the body only now, so that a refusal or retry never does.
-        local.get $body call $ToString local.tee $text struct.get $String $length local.set $body_size
+        local.get $body ref.test (ref $String) if (result (ref $String))
+            local.get $body ref.cast (ref $String)
+        else
+            local.get $body call $ToString
+        end
+        local.tee $text struct.get $String $length local.set $body_size
         i32.const 0 local.set $offset
         local.get $text call $fs_string_ascii_bytes local.tee $body_bytes ref.is_null if
             ;; Counting marks a flat ASCII string. Its own bytes can be sent.
@@ -767,8 +778,15 @@ pub(crate) fn install(module: &mut WatModule) {
     );
     raw(
         module,
-        "fs_node_end_invalid_field",
-        &[("$text", string.clone()), ("$separator", T::I32)],
+        "fs_node_end_put_field",
+        &[
+            ("$out", bytes.clone()),
+            ("$at", T::I32),
+            ("$text", string.clone()),
+            ("$separator", T::I32),
+            ("$first", T::I32),
+            ("$second", T::I32),
+        ],
         Some(T::I32),
         &[
             ("$bytes", bytes.clone()),
@@ -785,11 +803,15 @@ pub(crate) fn install(module: &mut WatModule) {
             local.get $bytes local.get $offset array.get_u $StringBytes local.tee $c
             local.get $separator i32.eq
             local.get $c i32.const 13 i32.eq i32.or
-            local.get $c i32.const 10 i32.eq i32.or if i32.const 1 return end
+            local.get $c i32.const 10 i32.eq i32.or if i32.const -1 return end
+            local.get $out local.get $at local.get $c array.set $StringBytes
+            local.get $at i32.const 1 i32.add local.set $at
             local.get $offset i32.const 1 i32.add local.set $offset
             br $scan
         end end
-        i32.const 0
+        local.get $out local.get $at local.get $first array.set $StringBytes
+        local.get $out local.get $at i32.const 1 i32.add local.get $second array.set $StringBytes
+        local.get $at i32.const 2 i32.add
         "#,
     );
     raw(
