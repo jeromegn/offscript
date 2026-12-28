@@ -278,7 +278,7 @@ function initBody(s,value,uploadLimit=undefined){
  }
 }
 function requestRecord(){return {kind:0,priority:0,url:'',urlRecord:undefined,scheme:'',method:'GET',headers:undefined,body:null,signal:undefined,mode:'cors',credentials:'same-origin',cache:'default',redirect:'follow',referrer:'about:client',referrerPolicy:'',integrity:'',keepalive:false,duplex:'half',destination:'',isReloadNavigation:false,isHistoryNavigation:false}}
-function copyRequest(s){return {kind:0,priority:s.priority,url:s.url,urlRecord:s.urlRecord,scheme:s.scheme,method:s.method,headers:s.headers,body:s.body,signal:s.signal,mode:s.mode,credentials:s.credentials,cache:s.cache,redirect:s.redirect,referrer:s.referrer,referrerPolicy:s.referrerPolicy,integrity:s.integrity,keepalive:s.keepalive,duplex:s.duplex,destination:s.destination,isReloadNavigation:s.isReloadNavigation,isHistoryNavigation:s.isHistoryNavigation}}
+function copyRequest(s){return {kind:0,priority:0,url:s.url,urlRecord:s.urlRecord,scheme:s.scheme,method:s.method,headers:s.headers,body:s.body,signal:s.signal,mode:s.mode,credentials:s.credentials,cache:s.cache,redirect:s.redirect,referrer:s.referrer,referrerPolicy:s.referrerPolicy,integrity:s.integrity,keepalive:s.keepalive,duplex:s.duplex,destination:s.destination,isReloadNavigation:s.isReloadNavigation,isHistoryNavigation:s.isHistoryNavigation}}
 function readRequestInit(init,directFetch){
  if(init===undefined||init===null)return EMPTY_REQ_INIT;
  const d=(typeof init==='object'||typeof init==='function')?init:op(44,init,undefined);
