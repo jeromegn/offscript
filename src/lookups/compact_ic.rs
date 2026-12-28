@@ -31,14 +31,189 @@
 use crate::allocator::flat_body;
 use crate::late_cleanup::for_each_list;
 use crate::name_collections::{NameMap, NameSet};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tarnik_ast::{Name, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 const MAX_FUNC_SITES: usize = 6;
 const MAX_BATCH_SITES: usize = 14;
+const MAX_BATCH_SITES_CAP: usize = 64;
+const MAX_RECORDED_SITES_PER_FUNC: usize = 64;
 const MAX_PO_LOCALS: usize = 3;
 const INVALID_SHAPE: i32 = i32::MIN;
 const MIN_LARGE_METHOD_SITES: usize = 6;
+
+fn batch_budget(body_count: usize) -> usize {
+    MAX_BATCH_SITES.max((body_count * 4).min(MAX_BATCH_SITES_CAP))
+}
+
+/// Constant-shape own-property fast path harvested from a retiring Tier-1
+/// fragment's live 32-byte linear-memory IC cell for a Store-private Tier-2
+/// consolidated super-unit (`Origin::Consolidate`, non-cached).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HarvestedOwn {
+    pub shape1: i32,
+    pub slot1: i32,
+    pub shape2: Option<(i32, i32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum IcSiteKind {
+    Read,
+    Store,
+    Method,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedIcSite {
+    /// Byte offset of the 32-byte IC cell relative to the unit's `data_start`.
+    pub rel_offset: u32,
+    pub kind: IcSiteKind,
+    pub name_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FunctionIcLayout {
+    pub local_id: u32,
+    pub sites: Vec<RecordedIcSite>,
+}
+
+/// Per-function harvested `(name_bytes, read_occurrence) -> HarvestedOwn`.
+pub(crate) type HarvestedSnapshots = BTreeMap<u32, BTreeMap<(Vec<u8>, u16), HarvestedOwn>>;
+
+/// Extract a compile-time constant monomorphic or 2-way bimorphic own-property
+/// `(shape_word, slot)` specialization from a live 32-byte Tier-1 IC cell.
+pub(crate) fn harvest_own_cell(cell: &[u8]) -> Option<HarvestedOwn> {
+    if cell.len() < super::SITE_BYTES {
+        return None;
+    }
+    let word = |at: usize| -> i32 { i32::from_le_bytes(cell[at..at + 4].try_into().unwrap()) };
+    let shape1 = word(24);
+    let slot1 = word(28);
+    if !(1..=61439).contains(&shape1) || !(0..64).contains(&slot1) {
+        return None;
+    }
+    let mode = word(8);
+    if mode == -16 {
+        // 4-way compact PIC: word 4 = 2nd shape/slot, word 12 = 3rd, word 16 = 4th.
+        // Only bake a 2-way constant IC when at most 2 shapes were observed (`word(12) == 0`).
+        if word(12) != 0 {
+            return None;
+        }
+        let packed2 = word(4);
+        if packed2 == 0 {
+            return Some(HarvestedOwn { shape1, slot1, shape2: None });
+        }
+        let shape2 = ((packed2 as u32) >> 6) as i32;
+        let slot2 = packed2 & 63;
+        if (1..=61439).contains(&shape2) && shape2 != shape1 {
+            return Some(HarvestedOwn { shape1, slot1, shape2: Some((shape2, slot2)) });
+        }
+        return None;
+    }
+    if mode >= 0 {
+        return Some(HarvestedOwn { shape1, slot1, shape2: None });
+    }
+    None
+}
+
+/// Copy epoch-independent scalar own-shape / 4-way compact PIC words from an
+/// active Tier-1 32-byte IC cell into a newly placed consolidated super-unit cell.
+pub(crate) fn preseed_scalar_cell(src: &[u8], dst: &mut [u8]) -> bool {
+    if src.len() < super::SITE_BYTES || dst.len() < super::SITE_BYTES {
+        return false;
+    }
+    let word = |at: usize| -> i32 { i32::from_le_bytes(src[at..at + 4].try_into().unwrap()) };
+    let shape1 = word(24);
+    let slot1 = word(28);
+    if !(1..=61439).contains(&shape1) || !(0..64).contains(&slot1) {
+        return false;
+    }
+    let mode = word(8);
+    if mode == -16 {
+        dst[..32].copy_from_slice(&src[..32]);
+        true
+    } else if mode == 0 && word(16) == 0 && word(20) == 0 {
+        dst[..8].copy_from_slice(&src[..8]);
+        dst[24..32].copy_from_slice(&src[24..32]);
+        true
+    } else {
+        false
+    }
+}
+
+/// Record placed 32-byte property IC cells of `function` right after `place_read_sites`
+/// in deterministic AST pre-order so a later Tier-2 consolidation can harvest live
+/// observations from linear memory and bind them to the consolidated unit's cells.
+pub(crate) fn collect_function_ic_sites(
+    function: &WatFunction,
+    data_start: usize,
+    mut resolve_name: impl FnMut(i32) -> Option<Vec<u8>>,
+) -> Vec<RecordedIcSite> {
+    fn walk(
+        list: &[W],
+        data_start: usize,
+        resolve_name: &mut dyn FnMut(i32) -> Option<Vec<u8>>,
+        out: &mut Vec<RecordedIcSite>,
+    ) {
+        for i in 0..list.len() {
+            if out.len() >= MAX_RECORDED_SITES_PER_FUNC {
+                return;
+            }
+            if let W::Call(callee) = &list[i] {
+                let matched = match callee.as_str() {
+                    READ_AT | crate::element_reads::PROPERTY_SPLIT_AT => {
+                        i.checked_sub(2).map(|na| (IcSiteKind::Read, na, i - 1))
+                    }
+                    METHOD_AT => i.checked_sub(2).map(|na| (IcSiteKind::Method, na, i - 1)),
+                    STORE_AT => i.checked_sub(3).map(|na| (IcSiteKind::Store, na, i - 1)),
+                    _ => None,
+                };
+                if let Some((kind, name_at, site_at)) = matched
+                    && let Some(site_addr) = list[site_at].data_identity()
+                    && let Ok(site_usize) = usize::try_from(site_addr)
+                    && let Some(rel) = site_usize.checked_sub(data_start)
+                    && let Ok(rel_offset) = u32::try_from(rel)
+                    && let Some(name_off) = list[name_at].data_identity()
+                    && let Some(name_bytes) = resolve_name(name_off)
+                {
+                    out.push(RecordedIcSite { rel_offset, kind, name_bytes });
+                }
+            }
+            for_each_list(&list[i], |child| walk(child, data_start, resolve_name, out));
+        }
+    }
+    let mut out = Vec::new();
+    walk(&function.body.borrow(), data_start, &mut resolve_name, &mut out);
+    out
+}
+
+/// Bind harvested `(name_bytes, read_occurrence)` entries for `local_id` to
+/// this unit's placed 32-byte cell addresses (`data_start + site.rel_offset`).
+pub(crate) fn bind_harvested_function_cells(
+    data_start: usize,
+    sites: &[RecordedIcSite],
+    harvested: &BTreeMap<(Vec<u8>, u16), HarvestedOwn>,
+    out: &mut BTreeMap<i32, HarvestedOwn>,
+) {
+    let mut counts: BTreeMap<&[u8], u16> = BTreeMap::new();
+    for site in sites {
+        if site.kind != IcSiteKind::Read {
+            continue;
+        }
+        let occ = {
+            let entry = counts.entry(site.name_bytes.as_slice()).or_insert(0);
+            let cur = *entry;
+            *entry = entry.saturating_add(1);
+            cur
+        };
+        if let Some(&own) = harvested.get(&(site.name_bytes.clone(), occ))
+            && let Some(addr) = data_start.checked_add(site.rel_offset as usize)
+            && let Ok(addr_i32) = i32::try_from(addr)
+        {
+            out.insert(addr_i32, own);
+        }
+    }
+}
 
 pub(super) const DONE: &str = "$fs_cic_done";
 const MISS: &str = "$fs_cic_miss";
@@ -47,10 +222,13 @@ const OBJ: &str = "$fs_cic_obj";
 const SITE: &str = "$fs_cic_site";
 const SHAPE: &str = "$fs_cic_shape";
 const VALUES: &str = "$fs_cic_values";
+const SPLIT_NUM: &str = "$fs_cic_f64";
+const SPLIT_VAL: &str = "$fs_cic_sval";
 
 const READ_AT: &str = "$fs_read_named_property_at";
 const STORE_AT: &str = "$set_property_value_at";
 const METHOD_AT: &str = "$fs_read_method_at";
+const LOCAL_SPLIT_AT: &str = "$fs_unit_split_at";
 const UNIT_METHOD_LARGE: &str = "$fs_unit_method_large";
 
 pub(crate) fn enabled() -> bool {
@@ -66,12 +244,20 @@ pub(crate) struct Stats {
     pub dominated: usize,
     pub shape_reused: usize,
     pub methods: usize,
+    pub const_specialized: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SiteKind {
     Read,
+    SplitRead,
     Store,
+}
+
+impl SiteKind {
+    fn is_read_like(self) -> bool {
+        matches!(self, Self::Read | Self::SplitRead)
+    }
 }
 
 struct Candidate {
@@ -92,6 +278,7 @@ struct Candidate {
     call_op: W,
     in_loop: bool,
     branch_depth: usize,
+    harvested: Option<HarvestedOwn>,
 }
 
 fn po_local(slot: usize) -> String {
@@ -228,12 +415,28 @@ fn candidate_at(
     in_loop: bool,
     branch_depth: usize,
     function: &WatFunction,
+    harvested_cells: Option<&BTreeMap<i32, HarvestedOwn>>,
 ) -> Option<Candidate> {
     let W::Call(helper) = &list[call] else { return None };
     match helper.as_str() {
-        READ_AT => {
+        READ_AT
+        | super::LOCAL_READ
+        | crate::element_reads::PROPERTY_SPLIT_AT
+        | LOCAL_SPLIT_AT => {
+            let is_split = matches!(
+                helper.as_str(),
+                crate::element_reads::PROPERTY_SPLIT_AT | LOCAL_SPLIT_AT
+            );
+            let is_local = matches!(helper.as_str(), super::LOCAL_READ | LOCAL_SPLIT_AT);
             let name_at = call.checked_sub(2)?;
-            if list[name_at].data_identity().is_none() || list[call - 1].data_identity().is_none() {
+            let cell_addr = list[call - 1].data_identity()?;
+            if list[name_at].data_identity().is_none() {
+                return None;
+            }
+            let harvested = harvested_cells.and_then(|map| map.get(&cell_addr).copied());
+            // Small bodies keep unit-local helpers unless a Tier-2 consolidation
+            // harvested a zero-memory-load constant-shape specialization for this cell.
+            if is_local && harvested.is_none() {
                 return None;
             }
             let recv_at = name_at.checked_sub(1)?;
@@ -250,7 +453,7 @@ fn candidate_at(
             Some(Candidate {
                 start,
                 end: call + 1,
-                kind: SiteKind::Read,
+                kind: if is_split { SiteKind::SplitRead } else { SiteKind::Read },
                 orig_recv,
                 canonical,
                 prefix,
@@ -260,6 +463,7 @@ fn candidate_at(
                 call_op: list[call].clone(),
                 in_loop,
                 branch_depth,
+                harvested,
             })
         }
         STORE_AT => {
@@ -292,6 +496,7 @@ fn candidate_at(
                 call_op: list[call].clone(),
                 in_loop,
                 branch_depth,
+                harvested: None,
             })
         }
         _ => None,
@@ -315,6 +520,7 @@ struct Surveyed {
     in_loop: bool,
     branch_depth: usize,
     kind: SiteKind,
+    harvested: bool,
 }
 
 fn survey(
@@ -322,19 +528,21 @@ fn survey(
     in_loop: bool,
     branch_depth: usize,
     function: &WatFunction,
+    harvested_cells: Option<&BTreeMap<i32, HarvestedOwn>>,
     out: &mut Vec<Surveyed>,
 ) {
     for i in 0..list.len() {
-        if let Some(c) = candidate_at(list, i, in_loop, branch_depth, function) {
+        if let Some(c) = candidate_at(list, i, in_loop, branch_depth, function, harvested_cells) {
             out.push(Surveyed {
                 receiver: c.canonical,
                 in_loop: c.in_loop,
                 branch_depth: c.branch_depth,
                 kind: c.kind,
+                harvested: c.harvested.is_some(),
             });
         }
         visit_nested(&list[i], |child, inner_loop, depth_inc| {
-            survey(child, in_loop || inner_loop, branch_depth + depth_inc, function, out);
+            survey(child, in_loop || inner_loop, branch_depth + depth_inc, function, harvested_cells, out);
         });
     }
 }
@@ -361,10 +569,13 @@ enum EmitMode {
 fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
     let mut hit = Vec::new();
     let invalidate_shape_on_miss;
-    let is_read = cand.kind == SiteKind::Read;
+    let is_read = cand.kind.is_read_like();
+    let const_own = cand.harvested.filter(|_| is_read);
+    let const_bimorphic = const_own.and_then(|h| h.shape2.map(|s2| (h, s2)));
     // Inline bimorphic 2nd-shape check only for hot loop read sites to keep
     // non-loop sites tiny while catching 2-shape loop polymorphism inline.
-    let bimorphic = is_read && cand.in_loop;
+    let bimorphic = is_read && cand.in_loop && const_own.is_none();
+    let needs_shape_local = bimorphic || const_bimorphic.is_some();
     let read_slot_check = format!(
         "local.tee {SITE} i32.load offset=24 i32.eq
          (block $fs_cic_slot (param i32) (result i32)
@@ -377,10 +588,35 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
            end
            br {MISS})"
     );
+    let const_bi_check = const_bimorphic.map(|(h, (shape2, slot2))| {
+        format!(
+            "i32.const {s1} i32.eq
+             (block $fs_cic_slot (param i32) (result i32)
+               if i32.const {sl1} br $fs_cic_slot end
+               local.get {SHAPE} i32.const {s2} i32.eq
+               if i32.const {sl2} br $fs_cic_slot end
+               br {MISS})",
+            s1 = h.shape1,
+            sl1 = h.slot1,
+            s2 = shape2,
+            sl2 = slot2,
+        )
+    });
     match mode {
         EmitMode::ReuseShape => {
             invalidate_shape_on_miss = true;
-            if bimorphic {
+            if let Some(check) = &const_bi_check {
+                hit.push(W::local_get(VALUES));
+                hit.push(W::local_get(SHAPE));
+                hit.push(raw(check));
+            } else if let Some(h) = const_own {
+                hit.push(raw(&format!(
+                    "local.get {SHAPE} i32.const {s1} i32.ne br_if {MISS}
+                     local.get {VALUES} i32.const {sl1}",
+                    s1 = h.shape1,
+                    sl1 = h.slot1,
+                )));
+            } else if bimorphic {
                 hit.push(W::local_get(VALUES));
                 hit.push(W::local_get(SHAPE));
                 hit.push(cand.cell_op.clone());
@@ -397,7 +633,7 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
         EmitMode::Dominated { slot, save_shape } => {
             invalidate_shape_on_miss = save_shape;
             let po = po_local(slot);
-            let tee_shape = if save_shape || bimorphic { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_shape = if save_shape || needs_shape_local { format!(" local.tee {SHAPE}") } else { String::new() };
             let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
             hit.push(raw(&format!(
                 "local.get {po} br_on_null {MISS}
@@ -405,19 +641,35 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
                  struct.get $PropertyMap $shape br_on_null {MISS}
                  struct.get $PropertyShape $id i32.const 1 i32.add{tee_shape}"
             )));
-            hit.push(cand.cell_op.clone());
-            if bimorphic {
+            if let Some(check) = &const_bi_check {
                 hit.push(raw(&format!(
-                    "{read_slot_check} local.set {SITE}
+                    "{check} local.set {SITE}
                      local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
                      local.get {SITE}"
                 )));
-            } else {
+            } else if let Some(h) = const_own {
                 hit.push(raw(&format!(
-                    "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                    "i32.const {s1} i32.ne br_if {MISS}
                      local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                     local.get {SITE} i32.load offset=28"
+                     i32.const {sl1}",
+                    s1 = h.shape1,
+                    sl1 = h.slot1,
                 )));
+            } else {
+                hit.push(cand.cell_op.clone());
+                if bimorphic {
+                    hit.push(raw(&format!(
+                        "{read_slot_check} local.set {SITE}
+                         local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                         local.get {SITE}"
+                    )));
+                } else {
+                    hit.push(raw(&format!(
+                        "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                         local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                         local.get {SITE} i32.load offset=28"
+                    )));
+                }
             }
         }
         EmitMode::DecodeAndSave { slot, multi_write, save_shape } => {
@@ -428,7 +680,7 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
             } else {
                 String::new()
             };
-            let tee_shape = if save_shape || bimorphic { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_shape = if save_shape || needs_shape_local { format!(" local.tee {SHAPE}") } else { String::new() };
             let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
             hit.push(raw(&format!(
                 "(block {CAST} (result (ref $Object))
@@ -441,24 +693,40 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
                  struct.get $PropertyShape $id i32.const 1 i32.add{tee_shape}",
                 src = cand.orig_recv,
             )));
-            hit.push(cand.cell_op.clone());
-            if bimorphic {
+            if let Some(check) = &const_bi_check {
                 hit.push(raw(&format!(
-                    "{read_slot_check} local.set {SITE}
+                    "{check} local.set {SITE}
                      local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
                      local.get {SITE}"
                 )));
-            } else {
+            } else if let Some(h) = const_own {
                 hit.push(raw(&format!(
-                    "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                    "i32.const {s1} i32.ne br_if {MISS}
                      local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                     local.get {SITE} i32.load offset=28"
+                     i32.const {sl1}",
+                    s1 = h.shape1,
+                    sl1 = h.slot1,
                 )));
+            } else {
+                hit.push(cand.cell_op.clone());
+                if bimorphic {
+                    hit.push(raw(&format!(
+                        "{read_slot_check} local.set {SITE}
+                         local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                         local.get {SITE}"
+                    )));
+                } else {
+                    hit.push(raw(&format!(
+                        "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                         local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                         local.get {SITE} i32.load offset=28"
+                    )));
+                }
             }
         }
         EmitMode::Standalone { save_shape } => {
             invalidate_shape_on_miss = save_shape;
-            let tee_shape = if save_shape { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_shape = if save_shape || needs_shape_local { format!(" local.tee {SHAPE}") } else { String::new() };
             let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
             hit.push(raw(&format!(
                 "(block {CAST} (result (ref $Object))
@@ -469,17 +737,56 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
                  struct.get $PropertyShape $id i32.const 1 i32.add{tee_shape}",
                 src = cand.orig_recv,
             )));
-            hit.push(cand.cell_op.clone());
-            hit.push(raw(&format!(
-                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
-                 local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                 local.get {SITE} i32.load offset=28"
-            )));
+            if let Some(check) = &const_bi_check {
+                hit.push(raw(&format!(
+                    "{check} local.set {SITE}
+                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                     local.get {SITE}"
+                )));
+            } else if let Some(h) = const_own {
+                hit.push(raw(&format!(
+                    "i32.const {s1} i32.ne br_if {MISS}
+                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                     i32.const {sl1}",
+                    s1 = h.shape1,
+                    sl1 = h.slot1,
+                )));
+            } else {
+                hit.push(cand.cell_op.clone());
+                if bimorphic {
+                    hit.push(raw(&format!(
+                        "{read_slot_check} local.set {SITE}
+                         local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                         local.get {SITE}"
+                    )));
+                } else {
+                    hit.push(raw(&format!(
+                        "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                         local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                         local.get {SITE} i32.load offset=28"
+                    )));
+                }
+            }
         }
     }
     match cand.kind {
         SiteKind::Read => {
             hit.push(raw(&format!("array.get $PropertyValuesArray br {DONE}")));
+        }
+        SiteKind::SplitRead => {
+            hit.push(raw(&format!(
+                "array.get $PropertyValuesArray
+                 (block $fs_cic_num (param anyref) (result (ref $Number))
+                   br_on_cast $fs_cic_num anyref (ref $Number)
+                   local.set {SPLIT_VAL}
+                   f64.const 0 local.set {SPLIT_NUM}
+                   i32.const 7300731 ref.i31 local.get {SPLIT_VAL} local.get {SPLIT_VAL} ref.is_null
+                   select (result anyref) local.set {SPLIT_VAL}
+                   br {DONE})
+                 struct.get $Number $value local.set {SPLIT_NUM}
+                 ref.null any local.set {SPLIT_VAL}
+                 br {DONE}"
+            )));
         }
         SiteKind::Store => {
             hit.push(cand.val_op.clone().unwrap());
@@ -498,27 +805,36 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
     }
     body.push(cand.cell_op.clone());
     body.push(cand.call_op.clone());
+    if cand.kind == SiteKind::SplitRead {
+        body.push(W::local_set(SPLIT_VAL));
+        body.push(W::local_set(SPLIT_NUM));
+    }
     let mut out = Vec::new();
     if let Some(prefix) = &cand.prefix {
         out.push(prefix.clone());
     }
-    let sig = if is_read {
+    let sig = if cand.kind == SiteKind::Read {
         Signature { params: Vec::new(), result: Some(T::Anyref) }
     } else {
         Signature::default()
     };
     out.push(W::block(DONE, sig, body));
+    if cand.kind == SiteKind::SplitRead {
+        out.push(W::local_get(SPLIT_NUM));
+        out.push(W::local_get(SPLIT_VAL));
+    }
     out
 }
 
 struct Rewriter<'a> {
     function: &'a WatFunction,
+    harvested_cells: Option<&'a BTreeMap<i32, HarvestedOwn>>,
     chosen: BTreeSet<usize>,
     /// Canonical receiver local -> `(po_slot_index, needs_reset)`.
     po_map: NameMap<(usize, bool)>,
     used_po: [bool; MAX_PO_LOCALS],
     used_shape: bool,
-    localize_methods: bool,
+    used_split: bool,
     next: usize,
     stats: Stats,
 }
@@ -536,7 +852,7 @@ impl Rewriter<'_> {
         let mut i = 0;
         while i < list.len() {
             // Check if this instruction is a candidate read/store call.
-            if let Some(cand) = candidate_at(list, i, in_loop, branch_depth, self.function) {
+            if let Some(cand) = candidate_at(list, i, in_loop, branch_depth, self.function, self.harvested_cells) {
                 let idx = self.next;
                 self.next += 1;
                 if self.chosen.contains(&idx) {
@@ -547,6 +863,15 @@ impl Rewriter<'_> {
                         && decoded.contains(&cand.canonical)
                         && cand.prefix.is_none();
                     let save_shape = po_slot.is_some();
+                    if cand.kind.is_read_like()
+                        && ((cand.in_loop && cand.harvested.is_none())
+                            || cand.harvested.is_some_and(|h| h.shape2.is_some()))
+                    {
+                        self.used_shape = true;
+                    }
+                    if cand.kind == SiteKind::SplitRead {
+                        self.used_split = true;
+                    }
                     let mode = if can_reuse_shape {
                         self.stats.shape_reused += 1;
                         self.stats.dominated += 1;
@@ -567,8 +892,11 @@ impl Rewriter<'_> {
                         EmitMode::Standalone { save_shape: false }
                     };
                     let replacement = emit_site(&cand, mode);
-                    if cand.kind == SiteKind::Read {
+                    if cand.kind.is_read_like() {
                         self.stats.reads += 1;
+                        if cand.harvested.is_some() {
+                            self.stats.const_specialized += 1;
+                        }
                     } else {
                         self.stats.stores += 1;
                     }
@@ -591,19 +919,6 @@ impl Rewriter<'_> {
                     i = cand.start + rep_len;
                     continue;
                 }
-            }
-
-            // Rewrite remaining imported `$fs_read_method_at` in large bodies to
-            // the unit-local non-inlined `$fs_unit_method_large`.
-            if self.localize_methods
-                && let W::Call(callee) = &list[i]
-                && callee == METHOD_AT
-            {
-                list[i] = W::call(UNIT_METHOD_LARGE);
-                self.stats.methods += 1;
-                *live_shape = None;
-                i += 1;
-                continue;
             }
 
             // Advance dominator & pure-region shape state across ops and control flow.
@@ -839,46 +1154,47 @@ fn count_residual_calls(list: &[W], target: &str, in_loop: bool) -> (usize, bool
     (count, looped)
 }
 
+#[cfg(test)]
 pub(crate) fn run(module: &mut WatModule) -> Stats {
-    let mut remaining = MAX_BATCH_SITES;
+    let mut stats = run_sites(module, None);
+    stats.methods = localize_residual_methods(module);
+    stats
+}
+
+/// Specialize dominated plain-object reads/stores, 2-way loop bimorphic reads,
+/// and (on Store-private Tier-2 consolidated super-units) harvested constant-shape
+/// reads before `hot_reads` and `method_pair` run.
+pub(crate) fn run_sites(
+    module: &mut WatModule,
+    harvested_cells: Option<&BTreeMap<i32, HarvestedOwn>>,
+) -> Stats {
+    let body_count = module
+        .own_function_values()
+        .filter(|f| body_name(&f.name).is_some())
+        .count();
+    let mut remaining = batch_budget(body_count);
     let mut stats = Stats::default();
-    let can_large_read = module.is_frozen("fs_read_compact_miss");
-    let (method_calls, loop_methods) = if !super::method_pair::enabled() {
-        module
-            .own_function_values()
-            .filter(|f| body_name(&f.name).is_some())
-            .fold((0usize, false), |(tot, lp), f| {
-                let (c, l) = count_residual_calls(&f.body.borrow(), METHOD_AT, false);
-                (tot + c, lp || l)
-            })
-    } else {
-        (0, false)
-    };
-    // Amortize the ~808 B non-inlined `$fs_unit_method_large` helper across
-    // >= 6 large-body method sites or any loop-hot method site in real units
-    // (always enabled in bare unit tests where runtime helpers are not frozen).
-    let localize_methods = !super::method_pair::enabled()
-        && (!can_large_read || loop_methods || method_calls >= MIN_LARGE_METHOD_SITES);
+    let harvested_cells = harvested_cells.filter(|m| !m.is_empty());
     for function in module.functions_mut() {
         if body_name(&function.name).is_none() {
             continue;
         }
         let mut surveyed = Vec::new();
         if remaining > 0 {
-            survey(&function.body.borrow(), false, 0, function, &mut surveyed);
+            survey(&function.body.borrow(), false, 0, function, harvested_cells, &mut surveyed);
         }
         let mut recv_counts: NameMap<usize> = NameMap::default();
         for s in &surveyed {
             *recv_counts.entry(s.receiver.clone()).or_default() += 1;
         }
-        // Score candidates: keep loop sites and shallow repeated receivers;
-        // drop deep cold branches to keep `.text` compact and L1i hot.
+        // Score candidates: keep loop sites, harvested Tier-2 constant-shape sites,
+        // and shallow repeated receivers; drop deep cold branches to keep `.text` compact.
         let mut scored: Vec<(usize, usize)> = surveyed
             .iter()
             .enumerate()
             .filter_map(|(idx, s)| {
                 let n = recv_counts.get(&s.receiver).copied().unwrap_or(0);
-                let eligible = if s.in_loop {
+                let eligible = if s.in_loop || s.harvested {
                     s.branch_depth <= 2
                 } else {
                     (n >= 2 && s.branch_depth <= 1) || (n >= 4 && s.branch_depth <= 2)
@@ -887,6 +1203,7 @@ pub(crate) fn run(module: &mut WatModule) -> Stats {
                     return None;
                 }
                 let score = 24 * usize::from(s.in_loop)
+                    + 20 * usize::from(s.harvested)
                     + 3 * n.min(8)
                     + 2 * usize::from(s.kind == SiteKind::Store)
                     + 12usize.saturating_sub(3 * s.branch_depth);
@@ -894,24 +1211,12 @@ pub(crate) fn run(module: &mut WatModule) -> Stats {
             })
             .collect();
         if scored.is_empty() {
-            if localize_methods {
-                let m = localize_methods_only(&mut function.body.borrow_mut());
-                if m != 0 {
-                    stats.methods += m;
-                }
-            }
             continue;
         }
         scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let limit = MAX_FUNC_SITES.min(remaining);
         let chosen: BTreeSet<usize> = scored.into_iter().take(limit).map(|(idx, _)| idx).collect();
         if chosen.is_empty() {
-            if localize_methods {
-                let m = localize_methods_only(&mut function.body.borrow_mut());
-                if m != 0 {
-                    stats.methods += m;
-                }
-            }
             continue;
         }
         let mut chosen_counts: NameMap<usize> = NameMap::default();
@@ -946,11 +1251,12 @@ pub(crate) fn run(module: &mut WatModule) -> Stats {
         let mut body = tarnik_ast::deep_clone_instructions(&function.body.borrow());
         let mut rewriter = Rewriter {
             function,
+            harvested_cells,
             chosen,
             po_map,
             used_po: [false; MAX_PO_LOCALS],
             used_shape: false,
-            localize_methods,
+            used_split: false,
             next: 0,
             stats: Stats::default(),
         };
@@ -960,44 +1266,80 @@ pub(crate) fn run(module: &mut WatModule) -> Stats {
         let done = rewriter.stats;
         let used_po = rewriter.used_po;
         let used_shape = rewriter.used_shape;
-        if done.reads + done.stores == 0 && done.methods == 0 {
+        let used_split = rewriter.used_split;
+        if done.reads + done.stores == 0 {
             continue;
         }
         function.set_body(body);
-        if done.reads + done.stores != 0 {
-            remaining = remaining.saturating_sub(done.reads + done.stores);
-            function.add_local_exact(OBJ, T::ref_null("$Object"));
-            function.add_local_exact(SITE, T::I32);
-            if used_shape {
-                function.add_local_exact(SHAPE, T::I32);
-                function.add_local_exact(VALUES, T::ref_null("$PropertyValuesArray"));
-            }
-            for (slot, used) in used_po.into_iter().enumerate() {
-                if used {
-                    function.add_local_exact(po_local(slot), T::ref_null("$Object"));
-                }
-            }
-            stats.functions += 1;
-            stats.reads += done.reads;
-            stats.stores += done.stores;
-            stats.dominated += done.dominated;
-            stats.shape_reused += done.shape_reused;
+        remaining = remaining.saturating_sub(done.reads + done.stores);
+        function.add_local_exact(OBJ, T::ref_null("$Object"));
+        function.add_local_exact(SITE, T::I32);
+        if used_shape {
+            function.add_local_exact(SHAPE, T::I32);
+            function.add_local_exact(VALUES, T::ref_null("$PropertyValuesArray"));
         }
-        stats.methods += done.methods;
+        if used_split {
+            function.add_local_exact(SPLIT_NUM, T::F64);
+            function.add_local_exact(SPLIT_VAL, T::Anyref);
+        }
+        for (slot, used) in used_po.into_iter().enumerate() {
+            if used {
+                function.add_local_exact(po_local(slot), T::ref_null("$Object"));
+            }
+        }
+        stats.functions += 1;
+        stats.reads += done.reads;
+        stats.stores += done.stores;
+        stats.dominated += done.dominated;
+        stats.shape_reused += done.shape_reused;
+        stats.const_specialized += done.const_specialized;
     }
-    if stats.methods != 0 && module.get_function(&UNIT_METHOD_LARGE[1..]).is_none() {
+    if stats.functions != 0 && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+        eprintln!(
+            "offscript-compact-ic: functions {} reads {} stores {} dominated {} shape_reused {} const_specialized {}",
+            stats.functions,
+            stats.reads,
+            stats.stores,
+            stats.dominated,
+            stats.shape_reused,
+            stats.const_specialized,
+        );
+    }
+    stats
+}
+
+/// Route remaining imported `$fs_read_method_at` calls in large bodies (those not
+/// already promoted inline by `hot_reads` or fused by `method_pair`) to the
+/// shared unit-local `$fs_unit_method_large` helper.
+pub(crate) fn localize_residual_methods(module: &mut WatModule) -> usize {
+    let can_large_read = module.is_frozen("fs_read_compact_miss");
+    let (method_calls, loop_methods) = module
+        .own_function_values()
+        .filter(|f| body_name(&f.name).is_some())
+        .fold((0usize, false), |(tot, lp), f| {
+            let (c, l) = count_residual_calls(&f.body.borrow(), METHOD_AT, false);
+            (tot + c, lp || l)
+        });
+    // Amortize the ~808 B non-inlined `$fs_unit_method_large` helper across
+    // >= 6 large-body method sites or any loop-hot method site in real units
+    // (always enabled in bare unit tests where runtime helpers are not frozen).
+    if can_large_read && !loop_methods && method_calls < MIN_LARGE_METHOD_SITES {
+        return 0;
+    }
+    let mut methods = 0usize;
+    for function in module.functions_mut() {
+        if body_name(&function.name).is_none() {
+            continue;
+        }
+        methods += localize_methods_only(&mut function.body.borrow_mut());
+    }
+    if methods != 0 && module.get_function(&UNIT_METHOD_LARGE[1..]).is_none() {
         module.add_function(super::method_sites::unit_method_large_entry(
             &UNIT_METHOD_LARGE[1..],
             METHOD_AT,
         ));
     }
-    if (stats.functions != 0 || stats.methods != 0) && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
-        eprintln!(
-            "offscript-compact-ic: functions {} reads {} stores {} dominated {} shape_reused {} methods {}",
-            stats.functions, stats.reads, stats.stores, stats.dominated, stats.shape_reused, stats.methods
-        );
-    }
-    stats
+    methods
 }
 
 #[cfg(test)]
@@ -1040,7 +1382,7 @@ mod tests {
         let stats = run(&mut m);
         assert_eq!(
             stats,
-            Stats { functions: 1, reads: 2, stores: 1, dominated: 2, shape_reused: 1, methods: 0 }
+            Stats { functions: 1, reads: 2, stores: 1, dominated: 2, shape_reused: 1, methods: 0, const_specialized: 0 }
         );
         let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
         assert_eq!(text.matches("br_on_cast").count(), 1, "{text}");
@@ -1061,7 +1403,7 @@ mod tests {
         let stats = run(&mut m);
         assert_eq!(
             stats,
-            Stats { functions: 1, reads: 2, stores: 0, dominated: 1, shape_reused: 1, methods: 0 }
+            Stats { functions: 1, reads: 2, stores: 0, dominated: 1, shape_reused: 1, methods: 0, const_specialized: 0 }
         );
         let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
         assert_eq!(text.matches("i32.const -16").count(), 2, "{text}");
@@ -1077,7 +1419,7 @@ mod tests {
         let stats = run(&mut m);
         assert_eq!(
             stats,
-            Stats { functions: 1, reads: 2, stores: 0, dominated: 0, shape_reused: 0, methods: 0 }
+            Stats { functions: 1, reads: 2, stores: 0, dominated: 0, shape_reused: 0, methods: 0, const_specialized: 0 }
         );
         let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
         assert_eq!(text.matches("br_on_cast").count(), 2, "{text}");
@@ -1099,8 +1441,38 @@ mod tests {
         let mut m = module(vec![W::r#loop("$l", inner)]);
         assert_eq!(
             run(&mut m),
-            Stats { functions: 1, reads: 1, stores: 0, dominated: 0, shape_reused: 0, methods: 0 }
+            Stats { functions: 1, reads: 1, stores: 0, dominated: 0, shape_reused: 0, methods: 0, const_specialized: 0 }
         );
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        // Standalone loop read also gets the 2-way inline bimorphic PIC check and declares `$fs_cic_shape`.
+        assert!(text.contains("i32.const -16") && text.contains("(local $fs_cic_shape i32)"), "{text}");
+    }
+
+    #[test]
+    fn harvested_tier2_constant_shapes_emit_zero_memory_loads_on_hit() {
+        let mut cell_mono = [0u8; 32];
+        cell_mono[24..28].copy_from_slice(&42i32.to_le_bytes());
+        cell_mono[28..32].copy_from_slice(&3i32.to_le_bytes());
+        let h_mono = harvest_own_cell(&cell_mono).unwrap();
+        assert_eq!(h_mono, HarvestedOwn { shape1: 42, slot1: 3, shape2: None });
+
+        let mut cell_bi = [0u8; 32];
+        cell_bi[4..8].copy_from_slice(&((77i32 << 6) | 5).to_le_bytes());
+        cell_bi[8..12].copy_from_slice(&(-16i32).to_le_bytes());
+        cell_bi[24..28].copy_from_slice(&42i32.to_le_bytes());
+        cell_bi[28..32].copy_from_slice(&3i32.to_le_bytes());
+        let h_bi = harvest_own_cell(&cell_bi).unwrap();
+        assert_eq!(h_bi, HarvestedOwn { shape1: 42, slot1: 3, shape2: Some((77, 5)) });
+
+        let mut body = vec![W::local_get("$a"), W::I32Const(10), W::I32Const(32), W::call(super::super::LOCAL_READ), W::Drop];
+        body.extend([W::local_get("$a"), W::I32Const(20), W::I32Const(64), W::call(READ_AT), W::Drop]);
+        let mut m = module(body);
+        let harvested = BTreeMap::from([(32, h_mono), (64, h_bi)]);
+        let stats = run_sites(&mut m, Some(&harvested));
+        assert_eq!(stats.const_specialized, 2);
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        assert!(!text.contains("i32.load"), "harvested constant-shape IC must emit zero linear-memory loads:\n{text}");
+        assert!(text.contains("i32.const 42") && text.contains("i32.const 77"), "{text}");
     }
 
     #[test]

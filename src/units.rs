@@ -5165,13 +5165,16 @@ impl Runtime {
 
     /// Compile a bound, live batch. For cached batches also record the
     /// canonical names whose offsets the code embeds.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn compile_background_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32],
         track: bool, plans: &crate::speculative::Plans, reads: &crate::tier0::read_feedback::Snapshot,
         xm_targets: &[crate::call_feedback::CrossModuleTarget],
-    ) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
-        let compiled = compile_lazy_bodies_with_xm(self, request, track, Some(ids), LazyPlacement::Bound,
-            Some((plans, reads)), xm_targets, None, None)?;
-        Ok((compiled.unit, compiled.dependencies))
+        xm_inlines: &[crate::spec_inline::CrossModuleInlineSource],
+        harvested_ics: Option<&crate::lookups::compact_ic::HarvestedSnapshots>,
+    ) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>, Vec<crate::lookups::compact_ic::FunctionIcLayout>)> {
+        let (compiled, ic_layout) = compile_lazy_bodies_with_xm(self, request, track, Some(ids), LazyPlacement::Bound,
+            Some((plans, reads)), xm_targets, xm_inlines, harvested_ics, None, None)?;
+        Ok((compiled.unit, compiled.dependencies, ic_layout))
     }
 
     pub(crate) fn compile_visit_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
@@ -5332,16 +5335,20 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     policy: Option<&mut crate::lookups::CallerSizePolicy<'_>>,
     inspect: Option<&mut dyn FnMut(&WatModule) -> Result<()>>,
 ) -> Result<CompiledLazyUnit> {
-    compile_lazy_bodies_with_xm(runtime, request, track, background_ids, placement, profiles, &[], policy, inspect)
+    compile_lazy_bodies_with_xm(runtime, request, track, background_ids, placement, profiles, &[], &[], None, policy, inspect)
+        .map(|(compiled, _)| compiled)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool,
     background_ids: Option<&[u32]>, placement: LazyPlacement,
     profiles: Option<(&crate::speculative::Plans, &crate::tier0::read_feedback::Snapshot)>,
     xm_targets: &[crate::call_feedback::CrossModuleTarget],
+    xm_inlines: &[crate::spec_inline::CrossModuleInlineSource],
+    harvested_ics: Option<&crate::lookups::compact_ic::HarvestedSnapshots>,
     policy: Option<&mut crate::lookups::CallerSizePolicy<'_>>,
     inspect: Option<&mut dyn FnMut(&WatModule) -> Result<()>>,
-) -> Result<CompiledLazyUnit> {
+) -> Result<(CompiledLazyUnit, Vec<crate::lookups::compact_ic::FunctionIcLayout>)> {
     use crate::timings::time;
     let program = &request.program;
     let portable = placement == LazyPlacement::Visit;
@@ -5560,6 +5567,48 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
             installs.push((id, wat, function.strict, function.expected_arguments));
         }
     }
+    let mut xm_compiled: Vec<(crate::spec_inline::CrossModuleInlineSource, String)> = Vec::new();
+    if placement == LazyPlacement::Bound
+        && runtime.options.optimize_function_tables
+        && runtime.options.optimize_call_arguments
+        && crate::spec_inline::xm_inline_enabled()
+        && !xm_inlines.is_empty()
+    {
+        for cand in xm_inlines {
+            let (wrapped, prefix) = crate::lazy::wrapped(cand.kind, &cand.source);
+            translator.tier0_template_context = None;
+            translator.object_intrinsic_sites.clear();
+            let outer_names = || {
+                let mut spelled = crate::oxc_native::OuterNames {
+                    names: Vec::new(),
+                    unresolved: Vec::new(),
+                };
+                if cand.module {
+                    spelled.names.extend(["*import.meta*", "*referrer*"].map(String::from));
+                }
+                Some(spelled)
+            };
+            if let Ok(Some(wat)) = crate::oxc_native::translate(
+                &mut translator,
+                jawsm::lazy::LazySource {
+                    text: &wrapped,
+                    prefix_units: prefix,
+                    base_unit: 0,
+                    identity: cand.script_identity,
+                },
+                &cand.function,
+                None,
+                None,
+                cand.undefined_constant,
+                cand.module,
+                None,
+                outer_names,
+            ) {
+                outer.insert(wat.clone(), BTreeMap::new());
+                xm_compiled.push((cand.clone(), wat));
+            }
+        }
+    }
     if portable { crate::lazy::relocate_template_namespaces(&mut translator.module)?; }
     drop(parsing);
     if crate::oxc_native::stats() {
@@ -5571,10 +5620,13 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     // when its body is (the stub's closures then take the mark too).
     let count = i32::try_from(program.functions() + namespace as usize)?;
     let init = translator.function_stack.last_mut().context("lazy unit top level")?;
-    // The bodies to install. Clones follow them.
+    // The bodies to install. Clones and cross-module inline candidates follow them.
     let installed = installs.len() - clones.len();
     for (_, wat, strict, length) in &installs[installed..] {
         init.add_instructions(crate::spec_inline::chain::creation(wat, *strict, *length));
+    }
+    for (cand, wat) in &xm_compiled {
+        init.add_instructions(crate::spec_inline::chain::creation(wat, cand.strict, cand.expected_arguments));
     }
     for (id, wat, strict, length) in &installs[..installed] {
         init.add_instructions(vec![
@@ -5597,6 +5649,65 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let sites_end = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+    let (ic_layout, harvested_cells) = if background_ids.is_some()
+        && !portable
+        && !fixed_control
+        && runtime.options.optimize_lookups
+        && program.tiered
+        && program.batch_full_tier(request.batch)
+    {
+        let mut layouts = Vec::new();
+        let mut bound_cells = BTreeMap::new();
+        let unit_data_map: HashMap<usize, &[u8]> =
+            module.data.iter().map(|(off, b)| (*off, b.as_slice())).collect();
+        let mut name_cache: HashMap<i32, Option<Vec<u8>>> = HashMap::new();
+        let resolve_name = |off: i32,
+                            module: &WatModule,
+                            unit_data: &HashMap<usize, &[u8]>,
+                            cache: &mut HashMap<i32, Option<Vec<u8>>>|
+         -> Option<Vec<u8>> {
+            if let Some(hit) = cache.get(&off) {
+                return hit.clone();
+            }
+            let found = usize::try_from(off).ok().and_then(|u| {
+                if let Some(&bytes) = unit_data.get(&u) {
+                    return Some(bytes.to_vec());
+                }
+                if let Ok(u32_off) = u32::try_from(u)
+                    && let Ok(at) = request.names.binary_search_by_key(&u32_off, |(at, _)| *at)
+                {
+                    return Some(request.names[at].1.clone());
+                }
+                module.shared_data_offsets.iter().find_map(|layer| {
+                    layer.iter().find_map(|(bytes, &o)| (o == u).then(|| bytes.clone()))
+                })
+            });
+            cache.insert(off, found.clone());
+            found
+        };
+        for (id, wat, _, _) in &installs[..installed] {
+            let Some(f) = module.get_function(wat.trim_start_matches('$')) else { continue };
+            let sites = crate::lookups::compact_ic::collect_function_ic_sites(
+                f,
+                data_start as usize,
+                |off| resolve_name(off, &module, &unit_data_map, &mut name_cache),
+            );
+            if !sites.is_empty() {
+                if let Some(fn_harvested) = harvested_ics.and_then(|h| h.get(id)) {
+                    crate::lookups::compact_ic::bind_harvested_function_cells(
+                        data_start as usize,
+                        &sites,
+                        fn_harvested,
+                        &mut bound_cells,
+                    );
+                }
+                layouts.push(crate::lookups::compact_ic::FunctionIcLayout { local_id: *id, sites });
+            }
+        }
+        (layouts, bound_cells)
+    } else {
+        (Vec::new(), BTreeMap::new())
+    };
     module.data_offset = if let Some(module_names) = module_names {
         // These cells cache a Scope position. The helper still follows
         // ModuleImport through fs_scope_read and honors TDZ/write flags.
@@ -5661,10 +5772,14 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     if crate::call_feedback::stats() {
         stats.log_calls("batch", program.scripts.iter().map(|script| &*script.text));
     }
-    if !clones.is_empty() {
-        let names: Vec<_> = clones.iter().map(|id| bodies[id].clone()).collect();
-        let kept = crate::spec_inline::chain::finish(&mut module, &names);
-        if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+    if !xm_compiled.is_empty() {
+        crate::spec_inline::inline_cross_module_sites(&mut module, clones.len(), &xm_compiled);
+    }
+    if !clones.is_empty() || !xm_compiled.is_empty() {
+        let mut temp_names: Vec<String> = clones.iter().map(|id| bodies[id].clone()).collect();
+        temp_names.extend(xm_compiled.iter().map(|(_, wat)| wat.trim_start_matches('$').to_owned()));
+        let kept = crate::spec_inline::chain::finish(&mut module, &temp_names);
+        if !clones.is_empty() && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
             eprintln!("offscript-chain-clones: {}", serde_json::json!({"base": namespace, "functions": installed, "clones": clones, "called": kept,
                 "source": clones.iter().filter_map(|&id| program.function_span(id as usize)).map(|(start, end)| end - start).sum::<u32>()}));
         }
@@ -5722,15 +5837,17 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
     crate::call_protocol::localize_budget(&mut module, counts);
     let reads = profiles.map(|p| p.1).filter(|reads| !reads.is_empty());
     if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
-        && (crate::lookups::hot_reads::enabled() || reads.is_some())
+        && crate::lookups::compact_ic::enabled()
+    {
+        time("compact ic", || {
+            crate::lookups::compact_ic::run_sites(&mut module, Some(&harvested_cells))
+        });
+    }
+    if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
+        && crate::lookups::hot_reads::enabled()
     {
         let params = crate::lookups::hot_reads::object_params(&bodies, &request.param_feedback);
         time("hot reads", || crate::lookups::hot_reads::promote(&mut module, &params, &bodies, reads));
-    }
-    if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
-        && crate::lookups::compact_ic::enabled()
-    {
-        time("compact ic", || crate::lookups::compact_ic::run(&mut module));
     }
     // Only join residual calls. A profiled direct call or specialized read
     // takes precedence over combining two general dispatches.
@@ -5738,6 +5855,11 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
         && crate::lookups::method_pair::enabled()
     {
         time("method pairs", || crate::lookups::method_pair::run(&mut module));
+    }
+    if runtime.options.optimize_lookups && program.tiered && program.batch_full_tier(request.batch)
+        && crate::lookups::compact_ic::enabled()
+    {
+        crate::lookups::compact_ic::localize_residual_methods(&mut module);
     }
     // Give the shared method helpers and loop callbacks first pick. Only
     // rewrite promoted units, outside the live Tier 2 call-site numbering.
@@ -5828,7 +5950,7 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
             Some(request.names[at].clone())
         }).collect()
     } else { Vec::new() };
-    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false, suspends: false })
+    Ok((CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false, suspends: false }, ic_layout))
 }
 
 /// Emit self-describing cross-module link exports (`offscript.xm.{count,meta,bind}`)
@@ -6468,6 +6590,9 @@ pub(crate) fn optimization_tag() -> &'static str {
         if !crate::late_cleanup::flat_tobool_enabled() { tag.push_str("-nftb"); }
         if !crate::dynamic::late_calls_enabled() { tag.push_str("-nlc"); }
         if !crate::intrinsics::fn_call_lowering_enabled() { tag.push_str("-nfcl"); }
+        if !crate::tier0::read_feedback::enabled() { tag.push_str("-nrf"); }
+        if !crate::lookups::method_pair::enabled() { tag.push_str("-nmp"); }
+        if !crate::spec_inline::xm_inline_enabled() { tag.push_str("-nxmi"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
         tag
     })

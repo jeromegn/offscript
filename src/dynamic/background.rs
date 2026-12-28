@@ -355,6 +355,8 @@ struct InstalledFragment {
     instance: wasmtime::Instance,
     code: std::ops::Range<u32>,
     batches: Vec<u32>,
+    physical_data_start: u32,
+    ic_layout: Vec<crate::lookups::compact_ic::FunctionIcLayout>,
 }
 
 struct RetiredUnit {
@@ -871,6 +873,8 @@ pub struct TierUpRequest {
     plans: crate::speculative::Plans,
     reads: crate::tier0::read_feedback::Snapshot,
     xm_targets: Vec<crate::call_feedback::CrossModuleTarget>,
+    xm_inlines: Vec<crate::spec_inline::CrossModuleInlineSource>,
+    harvested_ics: crate::lookups::compact_ic::HarvestedSnapshots,
     request: crate::lazy::LazyRequest,
     ids: Vec<u32>,
     batches: Vec<u32>,
@@ -921,6 +925,38 @@ pub struct CompiledTierUp {
     whole: Option<Box<WholeUnit>>,
 }
 
+/// Bounded worker->installer side table of placed 32-byte property IC layouts
+/// keyed by `ticket.serial`, keeping `CompiledTierUp`'s struct fields untouched
+/// across sibling modules (`workers.rs`, `visit.rs`).
+fn stash_compiled_ic_layout(serial: u64, layout: Vec<crate::lookups::compact_ic::FunctionIcLayout>) {
+    if layout.is_empty() {
+        return;
+    }
+    let map = compiled_ic_layouts();
+    let mut guard = map.lock().unwrap();
+    if guard.len() >= 1024 {
+        guard.clear();
+    }
+    guard.insert(serial, layout);
+}
+
+fn take_compiled_ic_layout(serial: u64) -> Vec<crate::lookups::compact_ic::FunctionIcLayout> {
+    let Some(map) = COMPILED_IC_LAYOUTS.get() else {
+        return Vec::new();
+    };
+    map.lock().unwrap().remove(&serial).unwrap_or_default()
+}
+
+static COMPILED_IC_LAYOUTS: OnceLock<
+    std::sync::Mutex<std::collections::HashMap<u64, Vec<crate::lookups::compact_ic::FunctionIcLayout>>>,
+> = OnceLock::new();
+
+fn compiled_ic_layouts()
+-> &'static std::sync::Mutex<std::collections::HashMap<u64, Vec<crate::lookups::compact_ic::FunctionIcLayout>>>
+{
+    COMPILED_IC_LAYOUTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 impl CompiledTierUp {
     pub fn ticket(&self) -> TierUpTicket { self.ticket }
 }
@@ -950,9 +986,10 @@ impl TierUpRequest {
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         if let Some(hit) = self.load_cached(engine) { return Ok(hit); }
-        let (unit, dependencies) = crate::units::on_compiler_thread(|| {
-            self.frontend(&*crate::units::runtime_metadata(self.variant, self.options)?)
+        let (unit, dependencies, ic_layout) = crate::units::on_compiler_thread(|| {
+            self.frontend_with_layout(&*crate::units::runtime_metadata(self.variant, self.options)?)
         })?;
+        stash_compiled_ic_layout(self.ticket.serial, ic_layout);
         self.compile_native(unit, dependencies, engine, native)
     }
 
@@ -1054,11 +1091,36 @@ impl TierUpRequest {
         }
     }
 
-    fn frontend(&self, runtime: &crate::units::Runtime) -> Result<(crate::units::DynamicUnit, Vec<(u32, Vec<u8>)>)> {
+    fn frontend(
+        &self,
+        runtime: &crate::units::Runtime,
+    ) -> Result<(crate::units::DynamicUnit, Vec<(u32, Vec<u8>)>)> {
+        let (unit, deps, _) = self.frontend_with_layout(runtime)?;
+        Ok((unit, deps))
+    }
+
+    fn frontend_with_layout(
+        &self,
+        runtime: &crate::units::Runtime,
+    ) -> Result<(
+        crate::units::DynamicUnit,
+        Vec<(u32, Vec<u8>)>,
+        Vec<crate::lookups::compact_ic::FunctionIcLayout>,
+    )> {
         if self.portable {
-            runtime.compile_visit_tier_up(&self.request, &self.ids)
+            let (unit, deps) = runtime.compile_visit_tier_up(&self.request, &self.ids)?;
+            Ok((unit, deps, Vec::new()))
         } else {
-            runtime.compile_background_tier_up(&self.request, &self.ids, self.cache.is_some(), &self.plans, &self.reads, &self.xm_targets)
+            runtime.compile_background_tier_up(
+                &self.request,
+                &self.ids,
+                self.cache.is_some(),
+                &self.plans,
+                &self.reads,
+                &self.xm_targets,
+                &self.xm_inlines,
+                (!self.harvested_ics.is_empty()).then_some(&self.harvested_ics),
+            )
         }
     }
 
@@ -1099,11 +1161,12 @@ impl TierUpRequest {
             let own = (!crate::spec_inline::chain::enabled()
                 || self.request.call_feedback.keys().all(|id| self.ids.binary_search(id).is_ok()))
                 && self.xm_targets.is_empty();
-            // Fold the sorted cross-module target descriptors into the batch's
-            // module_feedback digest without mutating tier_up_cache.rs: insert
-            // 160 bits of SHA-256 into compiled_call_targets in a disjoint tag
-            // range for bind_module_batch, then immediately remove them.
-            let xm_markers = xm_cache_markers(&self.xm_targets);
+            // Fold the sorted cross-module target descriptors and any inlined
+            // cross-module candidate bodies into the batch's module_feedback
+            // digest without mutating tier_up_cache.rs: insert 160 bits of
+            // SHA-256 into compiled_call_targets in a disjoint tag range for
+            // bind_module_batch, then immediately remove them.
+            let xm_markers = xm_cache_markers(&self.xm_targets, &self.xm_inlines);
             if let Some(markers) = xm_markers {
                 self.request.compiled_call_targets.extend(markers);
             }
@@ -1135,16 +1198,17 @@ impl TierUpRequest {
         if let Some(hit) = self.load_cached(engine) { return Ok(hit); }
         let stats = tier_stats();
         let started = stats.then(thread_cpu_ms);
-        let (unit, dependencies) = {
+        let (unit, dependencies, ic_layout) = {
             let runtime = crate::units::runtime_metadata(self.variant, self.options)?;
             if let Some(reclaim) = reclaim {
                 runtime.release_preparation_memory(reclaim);
             }
-            self.frontend(&runtime)
+            self.frontend_with_layout(&runtime)
         }?;
         crate::load_timings::mark("tier frontend done");
         let frontend = started.map(|started| thread_cpu_ms() - started);
         let (wasm, data, names) = (unit.wasm.len(), unit.data.len(), unit.names.len());
+        stash_compiled_ic_layout(self.ticket.serial, ic_layout);
         let compiled = self.compile_native(unit, dependencies, engine, native);
         crate::load_timings::mark("tier native done");
         if let (Some(started), Some(frontend), Ok(compiled)) = (started, frontend, &compiled) {
@@ -1176,7 +1240,8 @@ impl TierUpRequest {
     }
 
     fn compile_native(
-        &self, unit: crate::units::DynamicUnit, dependencies: Vec<(u32, Vec<u8>)>, engine: &wasmtime::Engine,
+        &self, unit: crate::units::DynamicUnit, dependencies: Vec<(u32, Vec<u8>)>,
+        engine: &wasmtime::Engine,
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         let unit = Arc::new(ScriptUnit {
@@ -1211,14 +1276,18 @@ impl TierUpRequest {
     }
 }
 
-/// Encode 160 bits of SHA-256 over `xm_targets` into 8 disjoint `u32` markers
-/// (`0xf000_0000..0xf080_0000`) so `tier_up_cache::Identity::bind_module_batch`
-/// distinguishes any two units with different cross-module link tables.
-fn xm_cache_markers(xm_targets: &[crate::call_feedback::CrossModuleTarget]) -> Option<[u32; 8]> {
+/// Encode 160 bits of SHA-256 over `xm_targets` and `xm_inlines` into 8
+/// disjoint `u32` markers (`0xf000_0000..0xf080_0000`) so
+/// `tier_up_cache::Identity::bind_module_batch` distinguishes any two units
+/// with different cross-module link tables or inlined candidate source bodies.
+fn xm_cache_markers(
+    xm_targets: &[crate::call_feedback::CrossModuleTarget],
+    xm_inlines: &[crate::spec_inline::CrossModuleInlineSource],
+) -> Option<[u32; 8]> {
     if xm_targets.is_empty() { return None; }
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
-    digest.update(b"offscript-xm-targets-v1\0");
+    digest.update(b"offscript-xm-targets-v2\0");
     digest.update((xm_targets.len() as u32).to_le_bytes());
     for xm in xm_targets {
         digest.update(xm.script_identity.0.to_le_bytes());
@@ -1226,6 +1295,17 @@ fn xm_cache_markers(xm_targets: &[crate::call_feedback::CrossModuleTarget]) -> O
         digest.update(xm.local_id.to_le_bytes());
         digest.update(xm.expected_arguments.to_le_bytes());
         digest.update([u8::from(xm.arrow), u8::from(xm.construct)]);
+    }
+    digest.update((xm_inlines.len() as u32).to_le_bytes());
+    for inl in xm_inlines {
+        digest.update((inl.slot as u32).to_le_bytes());
+        digest.update(inl.script_identity.0.to_le_bytes());
+        digest.update(inl.script_identity.1.to_le_bytes());
+        digest.update(inl.local_id.to_le_bytes());
+        digest.update(inl.expected_arguments.to_le_bytes());
+        digest.update([u8::from(inl.strict), u8::from(inl.undefined_constant), u8::from(inl.module)]);
+        digest.update((inl.source.len() as u32).to_le_bytes());
+        digest.update(inl.source.as_bytes());
     }
     let bytes: [u8; 32] = digest.finalize().into();
     let mut markers = [0u32; 8];
@@ -1951,8 +2031,12 @@ fn take_requests<T: crate::embedding::Host>(
             let header = read_u32(data, directory + (pending.base + target) as usize * 4).unwrap_or(0);
             header != 0 && read_u32(data, header as usize + 12).ok() == Some(0)
         };
+        // Post-warmup Tier-2 super-units (`Origin::Consolidate`) are Store-private
+        // (`!worker_cache && !cached`) so they can bake live linear-memory IC cell
+        // shape/slot observations without polluting multi-worker `.tier` caches.
         let worker_cache = match pending.origin {
-            Origin::Demand | Origin::Consolidate => module,
+            Origin::Demand => module,
+            Origin::Consolidate => false,
             #[cfg(feature = "http")]
             Origin::Http { disk_cache } => disk_cache,
         };
@@ -1979,6 +2063,55 @@ fn take_requests<T: crate::embedding::Host>(
         {
             crate::spec_inline::chain::extend(data, directory, pending.base, &pending.program, &ids, &mut call_feedback)
         } else { Vec::new() };
+        let xm_inlines = if !xm_targets.is_empty()
+            && module
+            && queue.manual.is_none()
+            && index.is_none()
+            && pending.program.tiered
+            && pending.program.batch_full_tier(pending.batches[0])
+            && state.options.optimize_call_arguments
+            && crate::spec_inline::xm_inline_enabled()
+        {
+            let mut slot_counts = std::collections::BTreeMap::<usize, usize>::new();
+            for site in call_feedback.values().flatten() {
+                if !site.construct
+                    && let Some(slot) = crate::call_feedback::xm_slot(site.target)
+                    && slot < xm_targets.len()
+                {
+                    *slot_counts.entry(slot).or_default() += 1;
+                }
+            }
+            let mut ranked: Vec<(std::cmp::Reverse<usize>, usize)> = slot_counts
+                .into_iter()
+                .map(|(slot, cnt)| (std::cmp::Reverse(cnt), slot))
+                .collect();
+            ranked.sort_unstable();
+            let mut selected = Vec::new();
+            let mut total_bytes = 0usize;
+            for (_, slot) in ranked {
+                if selected.len() >= crate::spec_inline::MAX_XM_INLINE_CANDIDATES {
+                    break;
+                }
+                let xm = &xm_targets[slot];
+                let Some(cand) = state
+                    .lazy_scripts
+                    .iter()
+                    .filter(|ns| ns.dynamic_key.is_none() && ns.program.tiered)
+                    .find_map(|ns| crate::spec_inline::select_xm_inline_candidate(slot, xm, &ns.program))
+                else {
+                    continue;
+                };
+                if total_bytes + cand.source.len() > crate::spec_inline::MAX_XM_INLINE_TOTAL_BYTES {
+                    continue;
+                }
+                total_bytes += cand.source.len();
+                selected.push(cand);
+            }
+            selected.sort_unstable_by_key(|c| c.slot);
+            selected
+        } else {
+            Vec::new()
+        };
         let compiled_call_targets: std::collections::BTreeSet<u32> = call_feedback.values().flatten()
             .map(|site| site.target).filter(installed).collect();
         // Train linked application modules only. A worker-owned namespace
@@ -2008,6 +2141,7 @@ fn take_requests<T: crate::embedding::Host>(
         {
             crate::tier0::read_feedback::snapshot(data, directory, pending.base, &ids)
         } else { Default::default() };
+        let mut harvested_ics = crate::lookups::compact_ic::HarvestedSnapshots::new();
         if pending.origin == Origin::Consolidate
             && let Some(saved) = queue.consolidate.get(&pending.base)
         {
@@ -2016,6 +2150,71 @@ fn take_requests<T: crate::embedding::Host>(
                     && let Some(saved_reads) = saved.reads.get(&id)
                 {
                     reads.insert(id, saved_reads.clone());
+                }
+            }
+            if state.options.optimize_lookups && !saved.fragments.is_empty() {
+                let canon_names: std::collections::HashMap<&[u8], i32> = if crate::tier0::read_feedback::enabled() {
+                    names
+                        .iter()
+                        .filter_map(|(off, bytes)| i32::try_from(*off).ok().map(|o| (bytes.as_slice(), o)))
+                        .collect()
+                } else {
+                    std::collections::HashMap::new()
+                };
+                let mut seen_fns = std::collections::HashSet::new();
+                for frag in saved.fragments.iter().rev() {
+                    for fn_layout in &frag.ic_layout {
+                        if ids.binary_search(&fn_layout.local_id).is_err()
+                            || !seen_fns.insert(fn_layout.local_id)
+                        {
+                            continue;
+                        }
+                        let need_hints = crate::tier0::read_feedback::enabled()
+                            && !reads.contains_key(&fn_layout.local_id);
+                        let mut fn_hints = Vec::new();
+                        let mut fn_harvested = std::collections::BTreeMap::new();
+                        let mut occ_counts: std::collections::BTreeMap<&[u8], u16> =
+                            std::collections::BTreeMap::new();
+                        for site in &fn_layout.sites {
+                            if site.kind != crate::lookups::compact_ic::IcSiteKind::Read {
+                                continue;
+                            }
+                            let occ = {
+                                let entry = occ_counts.entry(site.name_bytes.as_slice()).or_insert(0);
+                                let cur = *entry;
+                                *entry = entry.saturating_add(1);
+                                cur
+                            };
+                            let Some(cell_at) = (frag.physical_data_start as usize)
+                                .checked_add(site.rel_offset as usize)
+                            else {
+                                continue;
+                            };
+                            let Some(cell) = data.get(cell_at..cell_at + crate::lookups::SITE_BYTES) else {
+                                continue;
+                            };
+                            if crate::lookups::compact_ic::enabled()
+                                && let Some(own) = crate::lookups::compact_ic::harvest_own_cell(cell)
+                            {
+                                fn_harvested.insert((site.name_bytes.clone(), occ), own);
+                            }
+                            if need_hints
+                                && let Some(hint) = crate::tier0::read_feedback::hint_from_cell(cell)
+                                && let Some(&canon_off) = canon_names.get(site.name_bytes.as_slice())
+                            {
+                                fn_hints.push((canon_off, hint));
+                            }
+                        }
+                        if !fn_harvested.is_empty() {
+                            harvested_ics.insert(fn_layout.local_id, fn_harvested);
+                        }
+                        if !fn_hints.is_empty() {
+                            crate::tier0::read_feedback::canonicalize(&mut fn_hints);
+                            if !fn_hints.is_empty() {
+                                reads.insert(fn_layout.local_id, fn_hints);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2077,6 +2276,8 @@ fn take_requests<T: crate::embedding::Host>(
         requests.push(TierUpRequest {
             plans, reads,
             xm_targets,
+            xm_inlines,
+            harvested_ics,
             whole,
             replay_digest,
             ticket: pending.ticket,
@@ -2661,8 +2862,99 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     } else {
         (Vec::new(), Vec::new())
     };
+    let unit_physical_data_start = {
+        let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
+        let mem_data_start = u32::try_from(memory.data_size(&store))?;
+        let key_table = compiled
+            .module
+            .imports()
+            .any(|import| import.module() == "offscript:unit" && import.name() == "fs_unit_key_table");
+        let aligned_bytes = compiled.unit.data.len().checked_add(3).context("unit data size overflow")? & !3;
+        let key_bytes = if key_table {
+            compiled.unit.names.len().checked_mul(4).context("unit key table size overflow")?
+        } else {
+            0
+        };
+        let bytes = aligned_bytes.checked_add(key_bytes).context("unit data size overflow")?;
+        let (arena_start, arena_end) = super::arena_bounds(&mut store, runtime)?;
+        super::aligned_lazy_start(arena_start, arena_end, bytes)
+            .filter(|_| arena_end <= mem_data_start)
+            .unwrap_or(mem_data_start)
+    };
+    let compiled_ic_layout = take_compiled_ic_layout(compiled.ticket.serial);
     let stats = tier_stats().then(thread_cpu_ms);
     let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
+    let mut preseeded_ic_cells = 0usize;
+    if is_consolidate && !compiled_ic_layout.is_empty() {
+        let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
+        let (mem_data, host) = memory.data_and_store_mut(&mut store);
+        if let Some(saved) = host
+            .offscript()
+            .dynamic
+            .as_ref()
+            .and_then(|s| s.background.as_ref())
+            .and_then(|q| q.consolidate.get(&base))
+        {
+            for new_fn in &compiled_ic_layout {
+                let Some((old_data_start, old_fn)) = saved.fragments.iter().rev().find_map(|frag| {
+                    frag.ic_layout
+                        .iter()
+                        .find(|f| f.local_id == new_fn.local_id)
+                        .map(|f| (frag.physical_data_start, f))
+                }) else {
+                    continue;
+                };
+                let mut old_sites = std::collections::BTreeMap::<
+                    (crate::lookups::compact_ic::IcSiteKind, &[u8], u16),
+                    u32,
+                >::new();
+                let mut old_occ = std::collections::BTreeMap::<
+                    (crate::lookups::compact_ic::IcSiteKind, &[u8]),
+                    u16,
+                >::new();
+                for s in &old_fn.sites {
+                    let occ = {
+                        let e = old_occ.entry((s.kind, s.name_bytes.as_slice())).or_insert(0);
+                        let c = *e;
+                        *e = e.saturating_add(1);
+                        c
+                    };
+                    old_sites.insert((s.kind, s.name_bytes.as_slice(), occ), s.rel_offset);
+                }
+                let mut new_occ = std::collections::BTreeMap::<
+                    (crate::lookups::compact_ic::IcSiteKind, &[u8]),
+                    u16,
+                >::new();
+                for s in &new_fn.sites {
+                    let occ = {
+                        let e = new_occ.entry((s.kind, s.name_bytes.as_slice())).or_insert(0);
+                        let c = *e;
+                        *e = e.saturating_add(1);
+                        c
+                    };
+                    let Some(&old_rel) = old_sites.get(&(s.kind, s.name_bytes.as_slice(), occ)) else {
+                        continue;
+                    };
+                    let (Some(old_at), Some(new_at)) = (
+                        (old_data_start as usize).checked_add(old_rel as usize),
+                        (unit_physical_data_start as usize).checked_add(s.rel_offset as usize),
+                    ) else {
+                        continue;
+                    };
+                    let Some(src_slice) = mem_data.get(old_at..old_at + crate::lookups::SITE_BYTES) else {
+                        continue;
+                    };
+                    let mut buf = [0u8; crate::lookups::SITE_BYTES];
+                    buf.copy_from_slice(src_slice);
+                    if let Some(dst_slice) = mem_data.get_mut(new_at..new_at + crate::lookups::SITE_BYTES)
+                        && crate::lookups::compact_ic::preseed_scalar_cell(&buf, dst_slice)
+                    {
+                        preseeded_ic_cells += 1;
+                    }
+                }
+            }
+        }
+    }
     #[cfg(feature = "adaptive-codegen")]
     learn::track(&mut store, &compiled);
     let linked = stats.map(|started| thread_cpu_ms() - started);
@@ -2812,6 +3104,8 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                             instance,
                             code,
                             batches: pending.batches.clone(),
+                            physical_data_start: unit_physical_data_start,
+                            ic_layout: compiled_ic_layout,
                         });
                     }
                     let more_chunks = queue.pending.iter()
@@ -2861,6 +3155,8 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                             instance,
                             code,
                             batches: pending.batches.clone(),
+                            physical_data_start: unit_physical_data_start,
+                            ic_layout: compiled_ic_layout,
                         });
                     }
                     if entry.consolidations < MAX_CONSOLIDATIONS_PER_BASE
@@ -2895,6 +3191,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             "copied_tables": copied_tables,
             "superseded_units": superseded_count,
             "retired_units": retired_now,
+            "preseeded_ic_cells": preseeded_ic_cells,
             "wasm": compiled.unit.wasm.len(),
             "text": compiled.module.text().len(),
         }));
@@ -6931,5 +7228,207 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         }
         assert_eq!(finish_tier_up(&mut store).unwrap(), 0);
         assert_eq!(merged_super_units.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn wave8b_cross_module_inline_live_ic_consolidation_and_waiting_promotion() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        if !crate::dynamic::tiered_modules()
+            || !consolidate_enabled()
+            || !crate::spec_inline::xm_inline_enabled()
+            || !crate::lookups::compact_ic::enabled()
+        {
+            return;
+        }
+        let (mut store, runtime) = setup_base(Default::default());
+        let host = store.data_mut();
+        host.module_cache = Some(false);
+        // Use the realistic 1,000-call server threshold so `routeTarget` (called 1x/turn)
+        // would never promote in 40 turns without `node_demand` waiting-target clamping!
+        host.module_lazy = Some(Arc::new(crate::lazy::LazyOptions {
+            tier_threshold: Some(1000),
+            batch_bytes: 1,
+            ..Default::default()
+        }));
+        let helpers_src = r#"
+            const ROUTE_SALT = 100;
+            export function isRef(r) { return !!(r && r.__v_isRef === true); }
+            export const isObject = (val) => val !== null && typeof val === 'object';
+            export function clampScore(x, lo, hi) { return x < lo ? lo : x > hi ? hi : x; }
+            export function routeTarget(req) { return req.base + req.bonus + ROUTE_SALT; }
+        "#;
+        let app_src = r#"
+            import { isRef, isObject, clampScore, routeTarget } from './helpers.mjs';
+            export function renderBatch(items, req) {
+                let acc = 0;
+                for (let round = 0; round < 4; round++) {
+                    for (let i = 0; i < items.length; i++) {
+                        const it = items[i];
+                        if (isObject(it)) {
+                            const raw = isRef(it) ? it.value : it.v;
+                            acc += clampScore(raw, 0, 50);
+                        }
+                    }
+                }
+                return acc + routeTarget(req);
+            }
+            export function inspectBimodal(nodes) {
+                let total = 0;
+                for (let i = 0; i < nodes.length; i++) {
+                    const n = nodes[i];
+                    if (n.kind >= 15) {
+                        total += n.weight + 2;
+                    } else {
+                        total += n.weight;
+                    }
+                }
+                return total;
+            }
+            Object.assign(globalThis, { renderBatch, inspectBimodal });
+        "#;
+        host.module_loader = Some(Box::new(move |_, _, key, _| {
+            let src = if key.contains("helpers.mjs") { helpers_src } else { app_src };
+            ModuleAnswer::Ready {
+                key: key.into(),
+                url: key.into(),
+                source: src.to_owned(),
+            }
+        }));
+        let saw_xm_inline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_const_ic = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let xm_flag = saw_xm_inline.clone();
+        let ic_flag = saw_const_ic.clone();
+        enable_background_tier_up_workers(&mut store, 64, 1, false, move |engine, wasm, full| {
+            let wat = wasmprinter::print_bytes(wasm)?;
+            if wat.contains("fs_scalar_body_renderBatch")
+                && wat.contains("fs_unit_xm_read_miss")
+                && wat.contains("f64.lt")
+                && wat.contains("f64.gt")
+            {
+                xm_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // In the consolidated super-unit, `inspectBimodal` is compiled alongside
+            // `renderBatch` with harvested constant-shape ICs (zero `offset=24`/`offset=28`
+            // property-IC linear-memory loads on its `n.kind` and `n.weight` fast paths,
+            // whereas the Tier-1 fragment before consolidation had `offset=24`/`offset=28`).
+            if wat.contains("fs_scalar_body_renderBatch") && wat.contains("fs_scalar_body_inspectBimodal") {
+                for body in wat.split("\n  (func ") {
+                    let header = body.lines().next().unwrap_or("");
+                    if header.contains("fs_scalar_body_inspectBimodal")
+                        && !body.contains("offset=24")
+                        && !body.contains("offset=28")
+                    {
+                        ic_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            crate::units::script_module(engine, wasm, full)
+        })
+        .unwrap();
+        crate::dynamic::configure_node_tiering(&mut store);
+        assert_eq!(
+            embedding::import_module(&mut store, runtime, "app.mjs").unwrap(),
+            ModuleEntry::Evaluated
+        );
+
+        turn(
+            &mut store,
+            "
+            const nullObj = Object.create(null);
+            nullObj.v = 6;
+            globalThis.items = [
+                { __v_isRef: true, value: 12 },
+                { kind: 1, v: 8 },
+                { tag: 'p', v: 60 },
+                nullObj,
+                null,
+                42
+            ];
+            globalThis.bimodal = [
+                { kind: 10, weight: 5 },
+                { extra: 99, kind: 20, weight: 7 }
+            ];
+        ",
+        );
+
+        // 45 turns heat `renderBatch` (~29 ticks/turn -> crosses 1,000 around turn 35
+        // with the 64-event feedback window spanning turns 33..35 so `routeTarget` is
+        // recorded too), while `routeTarget` itself has only been called 45 times (far below 1,000).
+        for _ in 0..45 {
+            turn(&mut store, "if (renderBatch(items, { base: 3, bonus: 4 }) !== 411) throw new Error('bad batch');");
+            poll_node_tier_up(&mut store).unwrap();
+        }
+        let _ = finish_tier_up(&mut store).unwrap();
+        assert!(
+            saw_xm_inline.load(std::sync::atomic::Ordering::Relaxed),
+            "renderBatch must inline cross-module helpers (isRef, isObject, clampScore)"
+        );
+
+        // Because `node_demand` clamped `routeTarget`'s remaining countdown to 24,
+        // 40 more 1x/request turns promote and bind `routeTarget` (85 total calls << 1,000)!
+        for _ in 0..40 {
+            turn(&mut store, "if (renderBatch(items, { base: 3, bonus: 4 }) !== 411) throw new Error('bad batch2');");
+            poll_node_tier_up(&mut store).unwrap();
+        }
+        let _ = finish_tier_up(&mut store).unwrap();
+        let (accelerated, xm_late_bound, waiting_targets) = {
+            let late = &store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().late;
+            late.wave8_stats()
+        };
+        assert!(accelerated >= 1, "expected waiting target acceleration in node_demand mode");
+        assert!(xm_late_bound >= 1, "expected accelerated cross-module routeTarget to bind");
+        assert_eq!(waiting_targets, 0, "all active waiting targets should now be bound");
+
+        // Promote `inspectBimodal` as a second fragment on `app.mjs`, populate its
+        // bimodal 2-shape 32-byte IC cells in linear memory, then let consolidation fire!
+        turn(
+            &mut store,
+            "for (let r = 0; r < 600; r++) { if (inspectBimodal(bimodal) !== 14) throw new Error('bad bi'); }",
+        );
+        assert!(finish_tier_up(&mut store).unwrap() >= 1);
+        turn(
+            &mut store,
+            "for (let r = 0; r < 20; r++) { if (inspectBimodal(bimodal) !== 14) throw new Error('bad warm bi'); }",
+        );
+        for _ in 0..CONSOLIDATE_IDLE_TURNS + 4 {
+            poll_node_tier_up(&mut store).unwrap();
+        }
+        let _ = finish_tier_up(&mut store).unwrap();
+        assert!(
+            saw_const_ic.load(std::sync::atomic::Ordering::Relaxed),
+            "consolidated Tier-2 super-unit must bake harvested 2-shape constant ICs without linear-memory loads"
+        );
+
+        // Semantic soundness checks after Tier-2 consolidation & cross-module inlining:
+        // 1. 3rd shape on `inspectBimodal` falls back cleanly to live IC.
+        // 2. Getter & Proxy on `isRef` bail out cleanly via `$fs_inl_bail`.
+        // 3. `Object.prototype.__v_isRef = true` bumps `$fs_watch_epoch` and invalidates
+        //    `$fs_unit_xm_read_miss` negative-absence caching immediately!
+        store.data_mut().stdout.clear();
+        turn(
+            &mut store,
+            "
+            const tri = [...bimodal, { a: 1, b: 2, kind: 30, weight: 8 }];
+            print('tri: ' + inspectBimodal(tri));
+            let getterHits = 0;
+            const withGetter = [{ get __v_isRef() { getterHits++; return true; }, value: 15 }];
+            print('getter: ' + renderBatch(withGetter, { base: 1, bonus: 2 }) + ' ' + getterHits);
+            const proxied = [new Proxy({ __v_isRef: true, value: 10 }, {
+                get(t, k, r) { return k === 'value' ? 25 : Reflect.get(t, k, r); }
+            })];
+            print('proxy: ' + renderBatch(proxied, { base: 1, bonus: 2 }));
+            Object.prototype.__v_isRef = true;
+            Object.prototype.value = 11;
+            const plainInheriting = [{ kind: 1, v: 99 }];
+            print('proto-mut: ' + renderBatch(plainInheriting, { base: 0, bonus: 5 }));
+            delete Object.prototype.__v_isRef;
+            delete Object.prototype.value;
+        ",
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&store.data().stdout),
+            "tri: 24\ngetter: 163 4\nproxy: 203\nproto-mut: 149\n"
+        );
     }
 }

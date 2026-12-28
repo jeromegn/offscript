@@ -32,6 +32,11 @@ pub(super) const TARGETS_PER_UNIT: usize = 256;
 /// Bounds for one Store. Units beyond them keep the ordinary call path.
 const UNITS: usize = 1024;
 const TARGETS: usize = 8192;
+/// Remaining Tier-0 call budget given to an active waiting direct-call target
+/// (`late` or `xm`) in `node_demand` server mode so `1x/request` callees of
+/// already-promoted hot callers promote and bind during normal warmup.
+const NODE_WAITING_REMAINING: u32 = 24;
+const MAX_ACCELERATED_PER_INSTALL: usize = 32;
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -129,6 +134,7 @@ pub(super) struct Callers {
     xm_immediate_bound: usize,
     xm_late_installed: usize,
     xm_late_bound: usize,
+    accelerated: usize,
     dropped: usize,
 }
 
@@ -257,6 +263,69 @@ impl Callers {
 
     #[cfg(test)]
     fn counts(&self) -> (usize, usize) { (self.units, self.targets) }
+
+    #[cfg(test)]
+    pub(super) fn wave8_stats(&self) -> (usize, usize, usize) {
+        (self.accelerated, self.xm_late_bound, self.targets)
+    }
+}
+
+/// In `node_demand` server mode, clamp the remaining Tier-0 countdown of active
+/// non-deferred waiting targets called by a newly installed native unit to
+/// `NODE_WAITING_REMAINING` (`24`), opening their feedback window in place so
+/// `1x/request` server route/component callees promote rapidly with full feedback.
+#[allow(clippy::too_many_arguments)]
+fn accelerate_waiting_targets(
+    data: &mut [u8],
+    directory: usize,
+    node_demand: bool,
+    function_tables: bool,
+    lazy_scripts: &[crate::dynamic::lazy_script::Linked],
+    pending: &[Pending],
+    target_base: u32,
+    local_ids: &[u32],
+    budget: &mut usize,
+) -> usize {
+    if !node_demand || *budget == 0 || local_ids.is_empty() {
+        return 0;
+    }
+    let Ok(ns_idx) = lazy_scripts.binary_search_by_key(&target_base, |s| s.base) else {
+        return 0;
+    };
+    let program = &lazy_scripts[ns_idx].program;
+    if !program.tiered {
+        return 0;
+    }
+    let mut clamped = 0usize;
+    for &local_id in local_ids {
+        if *budget == 0 {
+            break;
+        }
+        let Some(index) = target_base.checked_add(local_id) else { continue };
+        let Ok(record) = read_u32(data, directory + index as usize * 4) else { continue };
+        if record == 0 {
+            continue;
+        }
+        let Some((start, end)) = program.function_span(local_id as usize) else { continue };
+        if super::node_heat_floor(end.saturating_sub(start) as usize) > 0 {
+            continue;
+        }
+        if let Some(batch) = program.function_batch(local_id as usize)
+            && pending.iter().any(|p| p.base == target_base && p.batches.contains(&batch))
+        {
+            continue;
+        }
+        if crate::tier0::read_feedback::accelerate_waiting_record(
+            data,
+            record as usize,
+            NODE_WAITING_REMAINING,
+            function_tables,
+        ) {
+            *budget -= 1;
+            clamped += 1;
+        }
+    }
+    clamped
 }
 
 /// After an installation in namespace `base` published its functions: bind
@@ -267,12 +336,39 @@ pub(super) fn installed<T: crate::embedding::Host>(
     directory: usize, base: u32, unit: Option<wasmtime::Instance>, mut targets: Vec<u32>,
 ) -> Result<()> {
     let (data, host) = memory.data_and_store_mut(&mut *store);
-    let callers = &mut host.offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().late;
-    let (instances, found) = callers.take_installed(data, directory, base);
-    let xm_ready = callers.take_xm_installed(data, directory, base);
-    if let Some(unit) = unit {
-        targets.retain(|&id| waiting(data, directory, base, id));
-        callers.add(base, unit, targets);
+    let state = host.offscript_mut().dynamic.as_mut().unwrap();
+    let function_tables = state.options.optimize_function_tables;
+    let (instances, found, xm_ready) = {
+        let callers = &mut state.background.as_mut().unwrap().late;
+        let (instances, found) = callers.take_installed(data, directory, base);
+        let xm_ready = callers.take_xm_installed(data, directory, base);
+        if let Some(unit) = unit {
+            targets.retain(|&id| waiting(data, directory, base, id));
+            callers.add(base, unit, targets.clone());
+        } else {
+            targets.clear();
+        }
+        (instances, found, xm_ready)
+    };
+    if !targets.is_empty() {
+        let mut budget = MAX_ACCELERATED_PER_INSTALL;
+        let clamped = {
+            let queue = state.background.as_ref().unwrap();
+            accelerate_waiting_targets(
+                data,
+                directory,
+                queue.node_demand,
+                function_tables,
+                &state.lazy_scripts,
+                &queue.pending,
+                base,
+                &targets,
+                &mut budget,
+            )
+        };
+        if clamped != 0 {
+            state.background.as_mut().unwrap().late.accelerated += clamped;
+        }
     }
     if instances.is_empty() && xm_ready.is_empty() { return Ok(()); }
     for instance in &instances {
@@ -294,6 +390,12 @@ pub(super) fn installed<T: crate::embedding::Host>(
             if code >= 0 { xm_bound += 1; }
         }
     }
+    {
+        let callers = &mut store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().late;
+        callers.installed += found.len();
+        callers.xm_late_installed += xm_found;
+        callers.xm_late_bound += xm_bound;
+    }
     if tier_stats() {
         // A published body without a plain scalar entry leaves -1.
         let bound = match runtime.get_cached_typed_func::<i32, i32>(&mut *store, export_key!("func/fs_lazy_scalar_code")) {
@@ -301,15 +403,12 @@ pub(super) fn installed<T: crate::embedding::Host>(
             Err(_) => 0,
         };
         let callers = &mut store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().late;
-        callers.installed += found.len();
         callers.bound += bound;
-        callers.xm_late_installed += xm_found;
-        callers.xm_late_bound += xm_bound;
         eprintln!("offscript-late-calls: {}", serde_json::json!({
             "base": base, "units": instances.len(), "installed": found.len(), "bound": bound,
             "xm_units": xm_ready.len(), "xm_installed": xm_found, "xm_bound": xm_bound,
             "total_installed": callers.installed, "total_bound": callers.bound,
-            "total_xm_late_bound": callers.xm_late_bound,
+            "total_xm_late_bound": callers.xm_late_bound, "accelerated": callers.accelerated,
             "waiting_units": callers.units, "waiting_targets": callers.targets, "dropped_units": callers.dropped,
         }));
     }
@@ -386,9 +485,39 @@ pub(super) fn bind_cross_module<T: crate::embedding::Host>(
             }
         }
         if !deferred.is_empty() {
-            let callers = &mut state.background.as_mut().unwrap().late;
-            for (other_base, slots) in &deferred {
-                callers.add_xm(*other_base, caller_base, unit, slots.clone());
+            {
+                let callers = &mut state.background.as_mut().unwrap().late;
+                for (other_base, slots) in &deferred {
+                    callers.add_xm(*other_base, caller_base, unit, slots.clone());
+                }
+            }
+            let function_tables = state.options.optimize_function_tables;
+            let mut budget = MAX_ACCELERATED_PER_INSTALL;
+            let mut total_clamped = 0usize;
+            {
+                let queue = state.background.as_ref().unwrap();
+                for (&other_base, slots) in &deferred {
+                    if budget == 0 {
+                        break;
+                    }
+                    let mut ids: Vec<u32> = slots.iter().map(|&(_, id)| id).collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    total_clamped += accelerate_waiting_targets(
+                        data,
+                        directory,
+                        queue.node_demand,
+                        function_tables,
+                        &state.lazy_scripts,
+                        &queue.pending,
+                        other_base,
+                        &ids,
+                        &mut budget,
+                    );
+                }
+            }
+            if total_clamped != 0 {
+                state.background.as_mut().unwrap().late.accelerated += total_clamped;
             }
         }
     }
@@ -405,7 +534,7 @@ pub(super) fn bind_cross_module<T: crate::embedding::Host>(
         eprintln!("offscript-xm-calls: {}", serde_json::json!({
             "base": caller_base, "slots": entries.len(), "immediate": immediate.len(),
             "bound": bound_now, "deferred": deferred_count,
-            "total_xm_immediate_bound": callers.xm_immediate_bound,
+            "total_xm_immediate_bound": callers.xm_immediate_bound, "accelerated": callers.accelerated,
             "waiting_units": callers.units, "waiting_targets": callers.targets,
         }));
     }
