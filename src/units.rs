@@ -3352,7 +3352,7 @@ fn print_unit<'m>(
     };
     let namespace = manifest.namespace();
     let native_extension=module.get_function("fs_web_asm_bits").is_some_and(|f| !f.body.borrow().is_empty());
-    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with(crate::tier2::EXPORT_PREFIX) || name.starts_with(crate::guard_stats::PREFIX) || native_extension && (
+    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with(crate::tier2::EXPORT_PREFIX) || name.starts_with(crate::guard_stats::PREFIX) || name.starts_with(crate::call_feedback::XM_EXPORT_PREFIX) || native_extension && (
         name.starts_with("func/fs_web_asm_") || name.starts_with("global/fs_web_asm_") || name.starts_with("tag/fs_web_asm_") || name=="tag/JSException"
         || matches!(name.as_str(),"func/fs_external_buffer"|"func/fs_external_detach"|"table/fs_external_table"))).collect();
     let runtime_types: HashMap<&str, &str> = manifest
@@ -5162,9 +5162,10 @@ impl Runtime {
     /// canonical names whose offsets the code embeds.
     pub(crate) fn compile_background_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32],
         track: bool, plans: &crate::speculative::Plans, reads: &crate::tier0::read_feedback::Snapshot,
+        xm_targets: &[crate::call_feedback::CrossModuleTarget],
     ) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
-        let compiled = compile_lazy_bodies(self, request, track, Some(ids), LazyPlacement::Bound,
-            Some((plans, reads)), None, None)?;
+        let compiled = compile_lazy_bodies_with_xm(self, request, track, Some(ids), LazyPlacement::Bound,
+            Some((plans, reads)), xm_targets, None, None)?;
         Ok((compiled.unit, compiled.dependencies))
     }
 
@@ -5323,6 +5324,16 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
 fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool,
     background_ids: Option<&[u32]>, placement: LazyPlacement,
     profiles: Option<(&crate::speculative::Plans, &crate::tier0::read_feedback::Snapshot)>,
+    policy: Option<&mut crate::lookups::CallerSizePolicy<'_>>,
+    inspect: Option<&mut dyn FnMut(&WatModule) -> Result<()>>,
+) -> Result<CompiledLazyUnit> {
+    compile_lazy_bodies_with_xm(runtime, request, track, background_ids, placement, profiles, &[], policy, inspect)
+}
+
+fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool,
+    background_ids: Option<&[u32]>, placement: LazyPlacement,
+    profiles: Option<(&crate::speculative::Plans, &crate::tier0::read_feedback::Snapshot)>,
+    xm_targets: &[crate::call_feedback::CrossModuleTarget],
     policy: Option<&mut crate::lookups::CallerSizePolicy<'_>>,
     inspect: Option<&mut dyn FnMut(&WatModule) -> Result<()>>,
 ) -> Result<CompiledLazyUnit> {
@@ -5609,6 +5620,19 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 return Some((*at, crate::call_feedback::Target { body: crate::call_feedback::native_body(code, name), construct: false, protocol: false, arrow: false, clone_of: None }));
             }
 
+            if let Some(slot) = crate::call_feedback::xm_slot(*target) {
+                let xm = xm_targets.get(slot)?;
+                if xm.arrow && site.construct { return None; }
+                if site.construct && !crate::call_feedback::constructs() { return None; }
+                return Some((*at, crate::call_feedback::Target {
+                    body: crate::call_feedback::xm_body(slot),
+                    construct: site.construct,
+                    protocol: site.construct && crate::call_feedback::constructs(),
+                    arrow: xm.arrow,
+                    clone_of: None,
+                }));
+            }
+
             // Non-construct calls to arrows pass the closure's lexical receiver
             // (`Function.$this`) directly after the code guard, so arrows
             // compiled in other batches are valid external direct-call targets
@@ -5752,6 +5776,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     )));
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
+    emit_xm_exports(&mut module, xm_targets);
     prune_dead_unit_helpers(&mut module);
     if let Some(inspect) = inspect { inspect(&module)?; }
     // After `inspect`, which compares each address with the fixed control's.
@@ -5799,6 +5824,79 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         }).collect()
     } else { Vec::new() };
     Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new(), eval_root: None, reclaimable: false, suspends: false })
+}
+
+/// Emit self-describing cross-module link exports (`offscript.xm.{count,meta,bind}`)
+/// so even a `.tier` image loaded cold from disk carries its own portable link table.
+fn emit_xm_exports(module: &mut WatModule, xm_targets: &[crate::call_feedback::CrossModuleTarget]) {
+    if xm_targets.is_empty() { return; }
+    for slot in 0..xm_targets.len() {
+        let global = format!("$fs_external_code_xm_{slot}");
+        module.globals.entry(global.clone().into()).or_insert_with(|| Global {
+            name: global.into(),
+            ty: T::I32,
+            mutable: true,
+            init: vec![W::i32_const(-1)],
+        });
+    }
+    let mut count_fn = WatFunction::new("fs_xm_count");
+    count_fn.add_result(T::I32);
+    count_fn.add_instruction(W::i32_const(xm_targets.len() as i32));
+    module.add_function(count_fn);
+
+    let mut meta_fn = WatFunction::new("fs_xm_meta");
+    meta_fn.add_param("$slot", &T::I32);
+    meta_fn.add_result(T::I64);
+    meta_fn.add_result(T::I32);
+    meta_fn.add_result(T::I32);
+    for (slot, xm) in xm_targets.iter().enumerate() {
+        let packed = (xm.local_id as i32) | ((xm.construct as i32) << 30);
+        meta_fn.add_instructions(vec![
+            W::local_get("$slot"),
+            W::i32_const(slot as i32),
+            W::I32Eq,
+            W::r#if(vec![
+                W::I64Const(xm.script_identity.0 as i64),
+                W::i32_const(xm.script_identity.1 as i32),
+                W::i32_const(packed),
+                W::Return,
+            ], None),
+        ]);
+    }
+    meta_fn.add_instructions(vec![W::I64Const(0), W::i32_const(0), W::i32_const(-1)]);
+    module.add_function(meta_fn);
+
+    let mut bind_fn = WatFunction::new("fs_xm_bind");
+    bind_fn.add_param("$slot", &T::I32);
+    bind_fn.add_param("$global_id", &T::I32);
+    bind_fn.add_result(T::I32);
+    for (slot, xm) in xm_targets.iter().enumerate() {
+        let global = format!("$fs_external_code_xm_{slot}");
+        let lookup = if xm.construct { "$fs_lazy_construct_scalar_code" } else { "$fs_lazy_scalar_code" };
+        bind_fn.add_instructions(vec![
+            W::local_get("$slot"),
+            W::i32_const(slot as i32),
+            W::I32Eq,
+            W::r#if(vec![
+                W::global_get(&global),
+                W::i32_const(0),
+                W::I32LtS,
+                W::r#if(vec![
+                    W::local_get("$global_id"),
+                    W::call(lookup),
+                    W::global_set(&global),
+                ], None),
+                W::global_get(&global),
+                W::Return,
+            ], None),
+        ]);
+    }
+    bind_fn.add_instruction(W::i32_const(-1));
+    module.add_function(bind_fn);
+
+    module.exports.push(("offscript.xm.count".into(), "func".into(), "$fs_xm_count".into()));
+    module.exports.push(("offscript.xm.meta".into(), "func".into(), "$fs_xm_meta".into()));
+    module.exports.push(("offscript.xm.bind".into(), "func".into(), "$fs_xm_bind".into()));
 }
 
 /// Remove unit-private helper clones that became unreachable after late
@@ -6363,6 +6461,7 @@ pub(crate) fn optimization_tag() -> &'static str {
         if !crate::symbol_flags::enabled() { tag.push_str("-nsf"); }
         if crate::lookups::compact_ic::enabled() { tag.push_str("-cic"); }
         if !crate::late_cleanup::flat_tobool_enabled() { tag.push_str("-nftb"); }
+        if !crate::dynamic::late_calls_enabled() { tag.push_str("-nlc"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
         tag
     })
