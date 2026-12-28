@@ -41,11 +41,12 @@ pub(crate) const PAIR_KEYS: u32 = FIRST_TARGET | SECOND_TARGET;
 
 /// Call an observed built-in's scalar body from a promoted site, behind a
 /// guard on the live callee (`call_protocol::native_direct_call`), instead of
-/// going through the runtime's shared dispatcher.
+/// going through the runtime's shared dispatcher. Enabled by default when
+/// `adaptive-codegen` is active (`OFFSCRIPT_NATIVE_FEEDBACK=0` disables it).
 pub(crate) fn natives() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(feature = "adaptive-codegen") && *ENABLED.get_or_init(||
-        std::env::var_os("OFFSCRIPT_NATIVE_FEEDBACK").is_some_and(|v| v == "1"))
+        std::env::var_os("OFFSCRIPT_NATIVE_FEEDBACK").is_none_or(|v| v != "0"))
 }
 
 /// A built-in target's name in `Bodies`: its runtime code index and name.

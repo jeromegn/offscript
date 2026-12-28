@@ -6,7 +6,7 @@ mod node_http_end;
 mod node_http_open;
 mod raw;
 mod regexp;
-mod strings;
+pub(crate) mod strings;
 pub(crate) use raw::raw;
 
 use anyhow::{Context, Result};
@@ -29,7 +29,7 @@ pub(crate) const SOURCE: &str = concat!(
     include_str!("uri.js"),
     "\n",
     include_str!("json.js"),
-    "\n",
+    "\n__es.pin_builtins();\n",
 );
 
 /// Async generator driver; compiled only into scripts using async iteration.
@@ -79,6 +79,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "builtin",
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) i32.const 11 struct.set $Function $builtin ref.null any",
+        ),
+        (
+            "pin_builtins",
+            vec![],
+            "call $fs_pin_builtin_prototypes ref.null any",
         ),
         (
             "uppercase_scalar",

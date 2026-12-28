@@ -1,0 +1,9 @@
+warm 35700 105 51
+chain 27 19
+shadow SHADOWED:ok
+patched PATCHED:Hi PATCHED:Hi
+restored hi _____bar
+errors TypeError TypeError TypeError true
+closure-gen 112 52 53
+stack wave5-boom true
+async 1680

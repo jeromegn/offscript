@@ -193,6 +193,22 @@ fn inline_read_at(list: &[W], start: usize, name_end: usize) -> Option<Access> {
 pub(crate) fn can_cross(w: &W, receiver: &str) -> bool {
     match w {
         W::LocalSet(name) | W::LocalTee(name) => name != receiver,
+        // Building wide-call argument arrays (`$AnyrefArray`) or writing fields
+        // of non-object structs cannot mutate any `$Object`'s `$shape` or
+        // `$PropertyValuesArray`.
+        W::ArraySet(ty) | W::ArrayNew(ty) | W::ArrayNewFixed(ty, _)
+            if ty == "$AnyrefArray" =>
+        {
+            true
+        }
+        W::StructSet(owner, _)
+            if !matches!(
+                owner.as_str(),
+                "$Object" | "$PropertyMap" | "$PropertyShape" | "$Property"
+            ) =>
+        {
+            true
+        }
         W::Nop
         | W::Empty
         | W::Drop
@@ -208,15 +224,32 @@ pub(crate) fn can_cross(w: &W, receiver: &str) -> bool {
         | W::I32And
         | W::I32Or
         | W::I32Xor
+        | W::I32Shl
+        | W::I32ShrS
+        | W::I32ShrU
         | W::F64Add
         | W::F64Sub
         | W::F64Mul
         | W::F64Div
+        | W::F64Neg
+        | W::F64ConvertI32S
         | W::I32Eq
         | W::I32Ne
         | W::I32Eqz
+        | W::I32LtS
+        | W::I32LtU
+        | W::I32LeS
+        | W::I32LeU
+        | W::I32GtS
+        | W::I32GtU
+        | W::I32GeS
+        | W::I32GeU
         | W::F64Eq
         | W::F64Ne
+        | W::F64Lt
+        | W::F64Le
+        | W::F64Gt
+        | W::F64Ge
         | W::RefEq
         | W::RefTest(_)
         | W::RefCast(_)
@@ -333,7 +366,14 @@ fn emit(list: &[W], read: &Access, invalidate: bool) -> Vec<W> {
         body.push(list[read.name_end].clone());
     }
     body.extend_from_slice(site);
-    body.push(W::call(read.call));
+    // Route unit-local read misses directly to the runtime entry so Cranelift
+    // does not inline `$fs_unit_read_at` into every cold miss block.
+    let miss_call = if read.call == "$fs_unit_read_at" {
+        "$fs_read_named_property_at"
+    } else {
+        read.call
+    };
+    body.push(W::call(miss_call));
     if read.kind == Kind::Split {
         body.extend([W::local_set(VALUE), W::local_set(NUMBER)]);
         vec![
