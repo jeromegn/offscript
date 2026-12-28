@@ -7,6 +7,7 @@
   const EventEmitter = core.EventEmitter;
   const ReflectApply = Reflect.apply;
   const ObjectDefineProperty = Object.defineProperty;
+  const ObjectPrototype = Object.prototype;
 
   const hostEnv = typeof __es.node_env === 'function' ? __es.node_env : null;
   const hostCwd = typeof __es.node_cwd === 'function' ? __es.node_cwd : null;
@@ -157,7 +158,11 @@
   let envLoaded = false;
 
   function defineEnv(key, value) {
-    ObjectDefineProperty(envStore, key, { value, writable: true, enumerable: true, configurable: true });
+    if (key !== '__proto__' && !(key in ObjectPrototype)) {
+      envStore[key] = value;
+    } else {
+      ObjectDefineProperty(envStore, key, { value, writable: true, enumerable: true, configurable: true });
+    }
   }
 
   function loadEnv() {

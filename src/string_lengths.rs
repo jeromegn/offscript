@@ -949,10 +949,103 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // Upgrade `fs_get_property_or_array_value_general` and `set_property_or_array_value`
     // (installed earlier by `lookups::install_site_paths`) to consume and lazily
     // upgrade `$String.$length_box` `(canonical_offset << 6) | slot_hint` atoms.
+    let get_name_offset = module
+        .data_offset_of(&"get".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+        .and_then(|offset| i32::try_from(offset).ok());
+    let has_proxy_unwrap = get_name_offset.is_some()
+        && module.get_function("fs_proxy_get_with_record").is_some();
     if !module.is_frozen("fs_get_property_or_array_value_general")
         && module.get_function("fs_get_property_or_array_value_slow").is_some()
-        && let Some(function) = module.get_function_mut("fs_get_property_or_array_value_general")
+        && module.get_function("fs_get_property_or_array_value_general").is_some()
     {
+        let value_check = if let Some(get_offset) = get_name_offset.filter(|_| has_proxy_unwrap) {
+            let get_bit: u64 = 1u64 << (((get_offset.wrapping_mul(-1028477387)) as u32) >> 26);
+            // Keep proxy-handler validation out of `fs_get_property_or_array_value_general`
+            // so the plain-Object hot path pays zero extra locals or prologue spills.
+            crate::ecmascript::raw(
+                module,
+                "fs_unwrap_passthrough_proxy",
+                &[("$value", T::Anyref)],
+                Some(T::ref_null("$Object")),
+                &[
+                    ("$proxy", T::r#ref("$ProxyRecord")),
+                    ("$handler", T::r#ref("$Object")),
+                    ("$shape", T::r#ref("$PropertyShape")),
+                    ("$inner", T::r#ref("$Object")),
+                    ("$slot", T::I32),
+                ],
+                &format!(
+                    r#"
+                    block $fail
+                      block $proxy_rec (result (ref $ProxyRecord))
+                        local.get $value br_on_cast $proxy_rec anyref (ref $ProxyRecord)
+                        drop br $fail
+                      end
+                      local.set $proxy
+                      block $handler_obj (result (ref $Object))
+                        local.get $proxy struct.get $ProxyRecord $handler
+                        br_on_cast $handler_obj anyref (ref $Object)
+                        drop br $fail
+                      end
+                      local.tee $handler
+                      struct.get $Object $value ref.is_null i32.eqz br_if $fail
+                      local.get $handler struct.get $PropertyMap $shape br_on_null $fail local.tee $shape
+                      struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $fail
+                      block $handler_no_get
+                        local.get $shape struct.get $PropertyShape $filter
+                        i64.const 0x{get_bit:x} i64.and i64.eqz
+                        if
+                          local.get $handler struct.get $Object $own_prototype
+                          i32.const {get_offset} call $fs_chain_lacks
+                          i32.eqz br_if $fail
+                          br $handler_no_get
+                        end
+                        local.get $handler struct.get $PropertyMap $size
+                        if
+                          local.get $shape struct.get $PropertyShape $keys i32.const 0 array.get $I32Array
+                          i32.const {get_offset} i32.eq
+                          if
+                            local.get $handler struct.get $PropertyMap $values i32.const 0 array.get $PropertyValuesArray
+                            ref.is_null i32.eqz br_if $fail
+                            br $handler_no_get
+                          end
+                        end
+                        local.get $handler i32.const {get_offset} call $fs_compact_slot local.tee $slot
+                        i32.const 0 i32.ge_s
+                        if
+                          local.get $handler struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray
+                          ref.is_null i32.eqz br_if $fail
+                          br $handler_no_get
+                        end
+                        local.get $handler struct.get $Object $own_prototype
+                        i32.const {get_offset} call $fs_chain_lacks
+                        i32.eqz br_if $fail
+                      end
+                      block $inner_obj (result (ref $Object))
+                        local.get $proxy struct.get $ProxyRecord $target
+                        br_on_cast $inner_obj anyref (ref $Object)
+                        drop br $fail
+                      end
+                      local.tee $inner
+                      struct.get $Object $value ref.is_null i32.eqz br_if $fail
+                      local.get $inner return
+                    end
+                    ref.null $Object
+                    "#
+                ),
+            );
+            r#"
+              local.set $object
+              block $plain
+                local.get $object struct.get $Object $value br_on_null $plain
+                call $fs_unwrap_passthrough_proxy
+                br_on_null $slow
+                local.set $object
+              end"#
+        } else {
+            "local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow"
+        };
+        let function = module.get_function_mut("fs_get_property_or_array_value_general").unwrap();
         for (local, ty) in [
             ("$object", T::r#ref("$Object")),
             ("$shape", T::r#ref("$PropertyShape")),
@@ -971,14 +1064,14 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             function.add_local_exact(local, ty);
         }
         function.body.borrow_mut().clear();
-        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             r#"
             block $slow
               block $obj (result (ref $Object))
                 local.get $target br_on_cast $obj anyref (ref $Object)
                 drop br $slow
               end
-              local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
+              {value_check}
               block $have_key
                 block $not_string
                   block $str_key (result (ref $String))
@@ -1123,16 +1216,18 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                 local.get $target local.get $key_offset local.get $proto i32.const 0
                 return_call $fs_get_property_value_walk
               end
-              local.get $object struct.get $PropertyMap $shape ref.is_null i32.eqz
-              if
-                local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
-                if ref.null any return end
+              block $check_chain
+                local.get $str ref.is_null i32.eqz br_if $check_chain
+                local.get $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $check_chain
+                local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz br_if $slow
               end
+              local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
+              if ref.null any return end
             end
             local.get $target local.get $prop_name
             return_call $fs_get_property_or_array_value_slow
-            "#,
-        )));
+            "#
+        ))));
     }
     if !module.is_frozen("set_property_or_array_value")
         && module.get_function("set_property_or_array_value_general").is_some()

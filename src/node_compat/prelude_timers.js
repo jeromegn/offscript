@@ -17,8 +17,7 @@
   const rawSetInterval = globalThis.setInterval;
   const rawClearInterval = globalThis.clearInterval;
   // Runs a function once every tick and job is done, before other tasks.
-  const hasNativeImmediate = typeof __es.node_set_immediate === 'function';
-  const setNextImmediate = hasNativeImmediate ? __es.node_set_immediate
+  const setNextImmediate = typeof __es.node_set_immediate === 'function' ? __es.node_set_immediate
     : (callback) => rawSetTimeout(callback, 0);
   // Optional host hook: whether a runtime timer keeps the event loop alive.
   const timerRefHook = typeof __es.node_timer_ref === 'function' ? __es.node_timer_ref : null;
@@ -248,22 +247,15 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Immediates: one FIFO list. A fresh batch runs in the check phase via
-  // `node_set_immediate` without registering a host timer. Immediates queued
-  // while a batch (or its trailing ticks/microtasks) is active wait for the
-  // next event-loop turn via `rawSetTimeout(..., 0)` so timers and I/O are
-  // never starved. Each callback is its own task: its ticks and promise jobs
-  // run before the next one, while timers wait for the batch.
+  // Immediates: one FIFO list started by a single runtime timer per batch.
+  // Immediates queued while a batch runs wait for the next batch, as in Node.
+  // Each callback is its own task: its ticks and promise jobs run before the
+  // next one, but timers wait for the batch.
   let immHead = null;
   let immTail = null;
   let immScheduled = false;
   let batchHead = null;
   let batchTail = null;
-  let inBatch = false;
-
-  function endBatch() {
-    inBatch = false;
-  }
 
   class Immediate {
     constructor(callback, args) {
@@ -280,8 +272,7 @@
       immTail = this;
       if (!immScheduled) {
         immScheduled = true;
-        if (!inBatch && hasNativeImmediate) setNextImmediate(processImmediates);
-        else rawSetTimeout(processImmediates, 0);
+        rawSetTimeout(processImmediates, 0);
       }
     }
 
@@ -306,7 +297,6 @@
 
   function processImmediates() {
     immScheduled = false;
-    inBatch = true;
     if (immHead !== null) {
       // A nested drain can start a batch before the last one has ended.
       if (batchHead === null) batchHead = immHead;
@@ -326,7 +316,6 @@
     }
     if (imm === null) {
       batchHead = batchTail = null;
-      inBatch = false;
       return;
     }
     batchHead = imm._idleNext;
@@ -354,8 +343,6 @@
       if (setAsyncFrame !== null) setAsyncFrame(prevFrame);
       // Also after a throw: the host reports it and the batch goes on.
       if (batchHead !== null) setNextImmediate(runImmediate);
-      else if (hasNativeImmediate) setNextImmediate(endBatch);
-      else inBatch = false;
     }
   }
 
