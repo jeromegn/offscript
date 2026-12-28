@@ -1,0 +1,6 @@
+/app/.output/server/chunks/virtual/entry.mjs
+/etc/passwd
+/a/b/d/f.mjs
+b.mjs
+../outside.mjs
+undefined

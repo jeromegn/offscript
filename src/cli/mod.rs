@@ -47,6 +47,9 @@ struct Options {
     runtime: Runtime,
     /// Emit a unit linked against the separately compiled runtime.
     link_runtime: bool,
+    /// `serve --link bundle`: bundle the static ESM graph into one linked Node
+    /// super-unit against the shared PGO runtime while keeping live fallback.
+    link_bundle: bool,
     /// The input is an ES module (`.mjs` or `--module`): a module graph with
     /// the native module records (docs/modules.md).
     module: bool,
@@ -124,6 +127,7 @@ impl Options {
                 Runtime::Script
             },
             link_runtime: false,
+            link_bundle: false,
             module: false,
             link_explicit: false,
             run: command == "run",
@@ -216,9 +220,20 @@ impl Options {
                 "--module" if command == "compile" || command == "run" => result.module = true,
                 "--link" if matches!(command, "compile" | "run" | "serve") => {
                     result.link_explicit = true;
-                    result.link_runtime = match value()?.as_str() {
-                        "whole" => false,
-                        "runtime" => true,
+                    match value()?.as_str() {
+                        "whole" => {
+                            result.link_runtime = false;
+                            result.link_bundle = false;
+                        }
+                        "runtime" => {
+                            result.link_runtime = true;
+                            result.link_bundle = false;
+                        }
+                        "bundle" if command == "serve" => {
+                            result.link_runtime = true;
+                            result.link_bundle = true;
+                        }
+                        _ if command == "serve" => bail!("--link must be whole, runtime or bundle"),
                         _ => bail!("--link must be whole or runtime"),
                     }
                 }
@@ -448,8 +463,10 @@ impl Options {
     }
     // An explicit link mode keeps the old eager path, e.g. to populate
     // the native-by-source cache. Respect developer overrides as well.
+    // `--link bundle` keeps dynamic background tiering active for modules
+    // loaded outside the static bundle (such as `createRequire` CJS subgraphs).
     fn auto_tier(&self) -> bool {
-        !self.lazy && !self.link_explicit
+        !self.lazy && (!self.link_explicit || self.link_bundle)
             && self.regexp_engine.is_none() && self.normalizer.is_none()
             && self.mode.is_none_or(|mode| mode == Mode::Js)
             && self.runtime == Runtime::Script && !self.is_wasm()
@@ -1147,7 +1164,9 @@ fn serve(options: &Options) -> Result<()> {
         let input = options.input.as_deref().context("missing Node HTTP entry")?;
         offscript::script_sources::name_file(input);
         let lazy = options.auto_tier().then(|| options.lazy_options()).transpose()?;
-        let wasm = if options.is_module() && (!options.link_explicit || options.link_runtime) {
+        let wasm = if options.link_bundle {
+            offscript::NodeServerProgram::bundled_javascript(input, options.js_options())?
+        } else if options.is_module() && (!options.link_explicit || options.link_runtime) {
             offscript::NodeServerProgram::linked_javascript(input, options.js_options())?
         } else {
             options.wasm()?
@@ -1156,8 +1175,10 @@ fn serve(options: &Options) -> Result<()> {
         if options.node_detected {
             program.restrict_to_app(input, options.tls_key.as_deref())?;
         }
+        program.train_layout_from_env(&wasm)?;
         Some(program)
     } else {
+        ensure!(!options.link_bundle, "--link bundle applies to Node HTTP servers");
         None
     };
     let tiered = if node.is_some() {
@@ -1296,5 +1317,34 @@ mod tests {
         )
         .expect("parse serve --gc-heap-mib 32");
         assert_eq!(serve_override.heap, 32 << 20);
+    }
+
+    #[test]
+    fn serve_accepts_link_bundle_and_keeps_auto_tier_enabled() {
+        let parsed = Options::parse(
+            "serve",
+            ["server.mjs".to_owned(), "--link".to_owned(), "bundle".to_owned()].into_iter(),
+        )
+        .expect("parse serve --link bundle");
+        assert!(parsed.link_explicit);
+        assert!(parsed.link_runtime);
+        assert!(parsed.link_bundle);
+        assert!(help::show(Some("serve")).is_ok());
+
+        // `run` and `compile` do not accept `--link bundle`.
+        assert!(
+            Options::parse(
+                "run",
+                ["app.mjs".to_owned(), "--link".to_owned(), "bundle".to_owned()].into_iter(),
+            )
+            .is_err()
+        );
+        assert!(
+            Options::parse(
+                "compile",
+                ["app.mjs".to_owned(), "--link".to_owned(), "bundle".to_owned()].into_iter(),
+            )
+            .is_err()
+        );
     }
 }

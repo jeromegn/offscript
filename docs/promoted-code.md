@@ -18,6 +18,32 @@ references to a bounded set of plans. If a plan is missing or full, workers
 can still build units independently. Set `OFFSCRIPT_LIVE_GROUPS=0` to
 disable this coordination for a comparison.
 
+### Sharing native code and post-startup route chunks across workers
+
+Workers in a multi-worker server share one `wasmtime::Engine`. Beyond
+coalescing simultaneously in-flight compilations, two strictly bounded
+in-memory caches eliminate redundant per-worker disk reads, verification, and
+duplicate `mmap` VMAs when workers arrive at the same code sequentially or on
+warm restarts:
+
+- **Shared immutable `.tier` `wasmtime::Module` cache**: Once a worker
+  publishes or verifies an uncounted `.tier` unit (ordinary promoted units and
+  adaptive learned-layout replacements), its `wasmtime::Module` handle is held
+  in a process-wide LRU table bounded to at most 384 entries, 48 MiB of native
+  image bytes, and 4 active `Engine`s. Subsequent workers opening the same
+  immutable `(dev, ino)` inode with matching prefix length, SHA-256 digest, and
+  `Engine` clone the existing `wasmtime::Module` in O(1) without re-hashing or
+  creating another `mmap` mapping. Counted (block-counter instrumented) modules
+  are never placed in this table so each training load keeps independent
+  counters until its uncounted learned layout replaces it.
+- **Bounded post-startup module LRU**: Multi-worker startup allows up to 1,024
+  module entries (64 MiB) while workers initialize, then releases startup
+  entries once every worker is ready. Dynamic route chunks loaded after startup
+  (such as lazy `require()` / `import()` targets on the first HTTP request) are
+  held in a separate post-startup LRU strictly bounded to 64 entries and 4 MiB
+  per active multi-worker `Engine` (holding no Store or GC roots). Evicting an
+  engine or calling host memory trim immediately drops its cached modules.
+
 ## Shared address bases
 
 Workers place each position-independent unit's data and function entries in
@@ -70,6 +96,8 @@ sharing compiled code bind their own cells independently.
 ## Inspecting a run
 
 Use `OFFSCRIPT_TIER_STATS=1` to see how many addresses were rewritten,
-reads were expanded and delayed targets acquired callable entries. These
-are compilation and linking counts. A linked entry may execute rarely.
-Warm each configuration independently before timing it.
+reads were expanded, delayed targets acquired callable entries, and how many
+in-memory `.tier` `wasmtime::Module` hits (`offscript-tier-shared-module`,
+`offscript-tier-worker-share`) avoided duplicate deserialization across
+workers. These are compilation and linking counts. A linked entry may execute
+rarely. Warm each configuration independently before timing it.

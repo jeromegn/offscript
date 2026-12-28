@@ -96,8 +96,19 @@ itself fails after changing a worker's store, that worker rejects further
 requests. Restart the server to replace it.
 
 - `offscript serve app.mjs --link runtime` requires the shared runtime.
+- `offscript serve app.mjs --link bundle` compiles a Node server's bounded static
+  ESM and literal `import()` graph into one linked Wasm super-unit against the
+  shared precompiled Node runtime, preserving real `file://` `import.meta.url`
+  values and seamless runtime fallback (with background Tier-0 to Tier-2
+  promotion) for `createRequire` CommonJS subgraphs and computed `import()`.
 - `offscript serve app.mjs --link whole` compiles one module up front, allowing
   direct calls and inlining across modules that live promotion cannot provide.
+- For `--link bundle` or `--link whole` Node servers, set
+  `OFFSCRIPT_SERVER_TRAIN_PATHS="/,/api/greet?name=Robin"` (with optional
+  `OFFSCRIPT_SERVER_TRAIN_ROUNDS`, default `32`, and
+  `OFFSCRIPT_SERVER_TRAIN_HEADERS`) to run one short in-memory HTTP block-layout
+  PGO pass before starting workers and cache the trained `.cwasm` in the private
+  runtime cache for fast restarts.
 - `offscript serve app.wasm` and standalone executables still use their
   compiled application. The Rust `http::start` API retains its existing
   behavior. Use `http::prepared::TieredApplication::from_path` and

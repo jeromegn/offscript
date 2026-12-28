@@ -10,6 +10,7 @@ mod workers;
 mod late;
 #[cfg(feature = "adaptive-codegen")]
 mod learn;
+pub(crate) use late::enabled as late_calls_enabled;
 pub(crate) use late::rebind_late_calls;
 #[cfg(feature = "http")]
 pub(crate) use workers::{http_install_failed, poll_node_tier_up, promote_http_program};
@@ -549,6 +550,7 @@ pub struct TierUpRequest {
     options: crate::JavascriptOptions,
     plans: crate::speculative::Plans,
     reads: crate::tier0::read_feedback::Snapshot,
+    xm_targets: Vec<crate::call_feedback::CrossModuleTarget>,
     request: crate::lazy::LazyRequest,
     ids: Vec<u32>,
     batches: Vec<u32>,
@@ -681,6 +683,7 @@ impl TierUpRequest {
     /// hot. A miss costs the plan and at most one record read, on the worker
     /// that then compiles the hot part.
     fn load_group(&mut self, engine: &wasmtime::Engine, exact: &str) -> Option<CompiledTierUp> {
+        if !self.xm_targets.is_empty() { return None; }
         let group = self.whole.take().filter(|_| self.cached)?;
         // A still-cold target can be local to the cached group, even when
         // the smaller request would have bound it later.
@@ -732,7 +735,7 @@ impl TierUpRequest {
         if self.portable {
             runtime.compile_visit_tier_up(&self.request, &self.ids)
         } else {
-            runtime.compile_background_tier_up(&self.request, &self.ids, self.cache.is_some(), &self.plans, &self.reads)
+            runtime.compile_background_tier_up(&self.request, &self.ids, self.cache.is_some(), &self.plans, &self.reads, &self.xm_targets)
         }
     }
 
@@ -768,10 +771,22 @@ impl TierUpRequest {
                 entries.object_codes().retain_module_sites(calls);
             }
             // A group's profile describes its own functions only, not a
-            // clone's calls.
-            let own = !crate::spec_inline::chain::enabled()
-                || self.request.call_feedback.keys().all(|id| self.ids.binary_search(id).is_ok());
+            // clone's calls or cross-module targets.
+            let own = (!crate::spec_inline::chain::enabled()
+                || self.request.call_feedback.keys().all(|id| self.ids.binary_search(id).is_ok()))
+                && self.xm_targets.is_empty();
+            // Fold the sorted cross-module target descriptors into the batch's
+            // module_feedback digest without mutating tier_up_cache.rs: insert
+            // 160 bits of SHA-256 into compiled_call_targets in a disjoint tag
+            // range for bind_module_batch, then immediately remove them.
+            let xm_markers = xm_cache_markers(&self.xm_targets);
+            if let Some(markers) = xm_markers {
+                self.request.compiled_call_targets.extend(markers);
+            }
             cache.bind_module_batch(&self.request, &self.plans, &self.reads, self.groups.is_some() && self.batches.len() > 1 && own);
+            if let Some(markers) = xm_markers {
+                for marker in markers { self.request.compiled_call_targets.remove(&marker); }
+            }
             if let Some(groups) = &self.groups {
                 let live = groups.value.get_or_init(|| cache.live_groups(self.request.program.batches(), groups.shared.as_deref()));
                 // Before compiling: another Store that is about to dispatch
@@ -870,6 +885,39 @@ impl TierUpRequest {
             publish: None,
             ticket: self.ticket, module, unit, cached: false, whole: None })
     }
+}
+
+/// Encode 160 bits of SHA-256 over `xm_targets` into 8 disjoint `u32` markers
+/// (`0xf000_0000..0xf080_0000`) so `tier_up_cache::Identity::bind_module_batch`
+/// distinguishes any two units with different cross-module link tables.
+fn xm_cache_markers(xm_targets: &[crate::call_feedback::CrossModuleTarget]) -> Option<[u32; 8]> {
+    if xm_targets.is_empty() { return None; }
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"offscript-xm-targets-v1\0");
+    digest.update((xm_targets.len() as u32).to_le_bytes());
+    for xm in xm_targets {
+        digest.update(xm.script_identity.0.to_le_bytes());
+        digest.update(xm.script_identity.1.to_le_bytes());
+        digest.update(xm.local_id.to_le_bytes());
+        digest.update(xm.expected_arguments.to_le_bytes());
+        digest.update([u8::from(xm.arrow), u8::from(xm.construct)]);
+    }
+    let bytes: [u8; 32] = digest.finalize().into();
+    let mut markers = [0u32; 8];
+    for (i, slot) in markers.iter_mut().enumerate() {
+        let bit_at = i * 20;
+        let byte = bit_at / 8;
+        let shift = bit_at % 8;
+        let word = u32::from_le_bytes([
+            bytes[byte],
+            bytes[byte + 1],
+            bytes[byte + 2],
+            bytes.get(byte + 3).copied().unwrap_or(0),
+        ]);
+        *slot = 0xf000_0000 | ((i as u32) << 20) | ((word >> shift) & 0x000f_ffff);
+    }
+    Some(markers)
 }
 
 /// `OFFSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
@@ -1460,13 +1508,24 @@ fn take_requests<T: crate::embedding::Host>(
             linked.dynamic_key.is_none().then(|| *linked.call_feedback_key
                 .get_or_insert_with(|| crate::param_feedback::source_hash(&script.text)))
         });
-        let mut call_feedback = if let Some((history, hash)) = history.zip(source_hash) {
+        // Module policy is pinned at link time and can also be withdrawn
+        // by the host before dispatch. Generated code is never a module hit.
+        let module = pending.program.scripts.first().is_some_and(|s| s.module);
+        let (mut call_feedback, xm_targets) = if let Some((history, hash)) = history.zip(source_hash) {
             let mut capture = crate::call_feedback::script::Capture::new(history.tracked_script_calls(hash));
             let batch = crate::call_feedback::snapshot_with_script(data, directory, pending.base, &pending.program, &ids, &mut capture);
             history.merge_script_calls(hash, capture.finish());
-            batch
+            (batch, Vec::new())
+        } else if module && queue.manual.is_none() && state.lazy_scripts.len() > 1 {
+            let namespaces: Vec<_> = state.lazy_scripts.iter()
+                .filter(|s| s.dynamic_key.is_none() && s.program.tiered)
+                .map(|s| crate::call_feedback::LinkedNamespace { base: s.base, program: &s.program })
+                .collect();
+            crate::call_feedback::snapshot_with_namespaces(
+                data, directory, pending.base, &pending.program, &ids, &namespaces, late::enabled(),
+            )
         } else {
-            crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids)
+            (crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids), Vec::new())
         };
         let param_feedback = crate::param_feedback::snapshot(data, directory, pending.base, &ids);
         if let Some(history) = history {
@@ -1506,9 +1565,6 @@ fn take_requests<T: crate::embedding::Host>(
             let header = read_u32(data, directory + (pending.base + target) as usize * 4).unwrap_or(0);
             header != 0 && read_u32(data, header as usize + 12).ok() == Some(0)
         };
-        // Module policy is pinned at link time and can also be withdrawn
-        // by the host before dispatch. Generated code is never a module hit.
-        let module = pending.program.scripts.first().is_some_and(|s| s.module);
         let worker_cache = match pending.origin {
             Origin::Demand => module,
             #[cfg(feature = "http")]
@@ -1587,6 +1643,7 @@ fn take_requests<T: crate::embedding::Host>(
         };
         requests.push(TierUpRequest {
             plans, reads,
+            xm_targets,
             whole,
             replay_digest,
             ticket: pending.ticket,
@@ -1669,23 +1726,30 @@ fn take_requests<T: crate::embedding::Host>(
         if let Some(installed) = installed {
             let mut counts = serde_json::Map::new();
             counts.insert("late_targets".into(), serde_json::json!(late_count));
-            for key in ["sites", "arrows", "outside_batch", "already_compiled", "outside_arrow", "outside_uncompiled", "outside_no_scalar", "outside_scalar_ready", "outside_construct_ready"] {
+            counts.insert("xm_targets".into(), serde_json::json!(request.xm_targets.len()));
+            for key in ["sites", "arrows", "cross_module", "outside_batch", "already_compiled", "outside_arrow", "outside_uncompiled", "outside_no_scalar", "outside_scalar_ready", "outside_construct_ready"] {
                 counts.insert(key.into(), serde_json::json!(0));
             }
             for site in request.request.call_feedback.values().flatten() {
                 let target = &site.target;
-                let arrow = request.request.program.function(*target as usize).is_some_and(|f| f.candidate.kind == jawsm::lazy::LazyKind::Arrow);
-                let outside = request.ids.binary_search(target).is_err();
                 let mut add = |key: &str| {
                     let value = counts.entry(key).or_insert(serde_json::json!(0));
                     *value = serde_json::json!(value.as_u64().unwrap() + 1);
                 };
                 add("sites");
+                if let Some(slot) = crate::call_feedback::xm_slot(*target) {
+                    add("cross_module");
+                    if request.xm_targets.get(slot).is_some_and(|xm| xm.arrow) { add("arrows"); }
+                    continue;
+                }
+                let arrow = request.request.program.function(*target as usize).is_some_and(|f| f.candidate.kind == jawsm::lazy::LazyKind::Arrow);
+                let outside = request.ids.binary_search(target).is_err();
                 if arrow { add("arrows"); }
                 if outside {
                     add("outside_batch");
                     if installed.contains(target) { add("already_compiled"); }
-                    add(if arrow { "outside_arrow" } else if !installed.contains(target) { "outside_uncompiled" }
+                    add(if arrow && !request.request.compiled_call_targets.contains(target) { "outside_arrow" }
+                        else if !installed.contains(target) && !request.request.compiled_call_targets.contains(target) { "outside_uncompiled" }
                         else if site.construct && request.request.compiled_construct_targets.contains(target) { "outside_construct_ready" }
                         else if !request.request.compiled_call_targets.contains(target) { "outside_no_scalar" } else { "outside_scalar_ready" });
                 }
@@ -1792,15 +1856,18 @@ pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmti
     }
 }
 
-/// Instances just released: stop learning their layouts.
+/// Instances just released: stop learning their layouts and drop late waiters.
 #[cfg(feature = "adaptive-codegen")]
 pub(super) fn release_instances<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, gone: &[wasmtime::Instance],
 ) {
-    if let Some(learning) = store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut()
-        .and_then(|state| state.background.as_mut()).and_then(|queue| queue.observe.as_mut())
+    if let Some(queue) = store.as_context_mut().data_mut().offscript_mut().dynamic.as_mut()
+        .and_then(|state| state.background.as_mut())
     {
-        learning.release(gone);
+        if let Some(learning) = queue.observe.as_mut() {
+            learning.release(gone);
+        }
+        queue.late.release(gone);
     }
 }
 
@@ -1831,7 +1898,7 @@ fn whole_unit_fits<T: crate::embedding::Host>(
     let later = if late::enabled() {
         whole.profile.late_targets().filter(|&target| {
             whole.group.ids.binary_search(&target).is_err()
-                && program.function(target as usize).is_some_and(|f| f.candidate.kind != jawsm::lazy::LazyKind::Arrow)
+                && program.function(target as usize).is_some()
                 && late::waiting(data, directory, base, target)
         }).take(late::TARGETS_PER_UNIT).collect::<std::collections::BTreeSet<_>>()
     } else { Default::default() };
@@ -1989,20 +2056,23 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             pending.program.batches(),
         );
     }
-    if late::enabled() && module {
-        // Linking recorded the new unit last. Only follow this exact module.
-        let unit = store.data().offscript().dynamic.as_ref().unwrap().script_instances.last()
-            .map(|(instance, _, _)| *instance)
-            .filter(|instance| wasmtime::Module::same(instance.module(&store), &compiled.module));
-        let mut late = std::mem::take(&mut pending.late);
-        if let Some(profile) = whole_profile {
+    // Linking recorded the new unit last. Only follow this exact module.
+    let unit = store.data().offscript().dynamic.as_ref().unwrap().script_instances.last()
+        .map(|(instance, _, _)| *instance)
+        .filter(|instance| wasmtime::Module::same(instance.module(&store), &compiled.module));
+    if late::enabled() {
+        let mut late = if module { std::mem::take(&mut pending.late) } else { Vec::new() };
+        if module && let Some(profile) = whole_profile {
             // The larger unit can also call targets never seen by its hot part.
             let data = memory.data(&store);
             late.clear();
             late.extend(profile.calls.iter().copied().filter(|&id| late::waiting(data, directory, base, id))
                 .take(late::TARGETS_PER_UNIT));
         }
-        late::installed(&mut store, runtime, memory, directory, base, unit, late)?;
+        late::installed(&mut store, runtime, memory, directory, base, module.then_some(unit).flatten(), late)?;
+    }
+    if let Some(unit) = unit {
+        late::bind_cross_module(&mut store, memory, directory, base, unit)?;
     }
     if let Some(started) = started {
         let mid_turn = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? != 0;

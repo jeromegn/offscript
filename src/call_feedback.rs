@@ -56,6 +56,49 @@ pub(crate) fn native_target(body: &str) -> Option<(i32, &str)> {
     Some((code.parse().ok()?, name))
 }
 
+/// Cross-module direct call target slot in `Site.target`: `XM_TAG | slot`.
+/// Disjoint from local function ids (`< 0x8000_0000`), `native_code`
+/// (`0x8000_0000..PAIR_TAG`), `PAIR_TAG` (`0xc000_0000..XM_TAG`), and
+/// `WASM_SOURCE_MIN` (`0xfff8_0000..`).
+pub(crate) const XM_TAG: u32 = 0xe000_0000;
+pub(crate) const XM_END: u32 = 0xf000_0000;
+pub(crate) const MAX_XM_TARGETS: usize = 128;
+pub(crate) const XM_EXPORT_PREFIX: &str = "offscript.xm.";
+
+pub(crate) fn xm_slot(raw: u32) -> Option<usize> {
+    (XM_TAG..XM_END).contains(&raw).then(|| (raw - XM_TAG) as usize)
+}
+
+pub(crate) fn xm_tag(slot: usize) -> u32 {
+    debug_assert!(slot < MAX_XM_TARGETS);
+    XM_TAG | slot as u32
+}
+
+const XM_BODY: &str = "fs_external_xm_";
+pub(crate) fn xm_body(slot: usize) -> String { format!("{XM_BODY}{slot}") }
+pub(crate) fn xm_target(body: &str) -> Option<usize> {
+    body.strip_prefix(XM_BODY)?.parse().ok()
+}
+
+/// Portable descriptor of a call target in another loaded module namespace.
+/// Holds no Store-local `base` or GC reference, keeping compiled units
+/// cache-portable across runs and Stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CrossModuleTarget {
+    pub script_identity: (u64, u32),
+    pub local_id: u32,
+    pub expected_arguments: i32,
+    pub arrow: bool,
+    pub construct: bool,
+}
+
+/// Read-only view of a loaded Store namespace, sorted by `base`.
+#[derive(Clone, Copy)]
+pub(crate) struct LinkedNamespace<'a> {
+    pub base: u32,
+    pub program: &'a crate::lazy::Program,
+}
+
 pub(crate) fn wasm_source(raw: u32) -> bool {
     raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 5
 }
@@ -158,7 +201,23 @@ fn word(data: &[u8], at: usize) -> Option<u32> {
 }
 
 pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32]) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None, None)
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None, None, &[], false).0
+}
+
+/// Snapshot call feedback including direct call targets in other loaded module
+/// namespaces (`namespaces`, sorted by `base`). When `include_waiting_xm` is
+/// true, targets in other namespaces that are still in Tier 0 are included so
+/// late rebinding can bind them when their defining module promotes.
+pub(crate) fn snapshot_with_namespaces(
+    data: &[u8],
+    directory: usize,
+    base: u32,
+    program: &crate::lazy::Program,
+    ids: &[u32],
+    namespaces: &[LinkedNamespace<'_>],
+    include_waiting_xm: bool,
+) -> (Snapshot, Vec<CrossModuleTarget>) {
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None, None, namespaces, include_waiting_xm)
 }
 
 /// Also lists the executed sites (function, offset) that have no single
@@ -166,25 +225,43 @@ pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate
 pub(crate) fn snapshot_with_saturated(
     data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32], saturated: &mut Vec<(u32, u32)>,
 ) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None, Some(saturated))
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None, Some(saturated), &[], false).0
 }
 
 /// The synchronous compiler only consumes native intrinsic hints. The taken
 /// scalar call already recorded its code index; no additional sampling sites.
 pub(crate) fn native_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids, true, None, None)
+    snapshot_calls(data, directory, base, program, ids, true, None, None, &[], false).0
 }
 
 pub(crate) fn snapshot_with_script(
     data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program,
     ids: &[u32], observations: &mut script::Capture,
 ) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, Some(observations), None)
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, Some(observations), None, &[], false).0
 }
 
-fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>, native_only: bool, mut observations: Option<&mut script::Capture>, mut saturated: Option<&mut Vec<(u32, u32)>>) -> Snapshot {
-    if !enabled() { return Snapshot::new(); }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservedTarget {
+    Local(u32),
+    CrossModule(CrossModuleTarget),
+}
+
+fn snapshot_calls(
+    data: &[u8],
+    directory: usize,
+    base: u32,
+    program: &crate::lazy::Program,
+    ids: impl Iterator<Item=u32>,
+    native_only: bool,
+    mut observations: Option<&mut script::Capture>,
+    mut saturated: Option<&mut Vec<(u32, u32)>>,
+    namespaces: &[LinkedNamespace<'_>],
+    include_waiting_xm: bool,
+) -> (Snapshot, Vec<CrossModuleTarget>) {
+    if !enabled() { return (Snapshot::new(), Vec::new()); }
     let mut out = Snapshot::new();
+    let mut xm_map: BTreeMap<CrossModuleTarget, usize> = BTreeMap::new();
     let profile = std::env::var_os("OFFSCRIPT_DIRECT_CALL_PROFILE").is_some();
     for id in ids {
         let Some(header) = word(data, directory + (base + id) as usize * 4).filter(|h| *h != 0) else { continue };
@@ -206,6 +283,7 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
             let opcode = data.get(pc).copied().map(|op| op.checked_sub(crate::tier0::FEEDBACK_CALL)
                 .and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(op));
             let ordinary = matches!(opcode, Some(op) if crate::tier0::ordinary_feedback_call(op));
+            let is_construct = matches!(opcode, Some(63 | 89));
             // Only an ordinary call's cell names a pair: two distinct source
             // descriptors. Both halves are validated as a monomorphic target
             // is, and recorded under the pair keys, or the site under none.
@@ -221,28 +299,64 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
             if native_only && !native { continue; }
             let offset = word(data, at + 4).and_then(|offset| anchor.checked_add(offset))
                 .and_then(|absolute| absolute.checked_sub(caller.candidate.start));
-            let observe = |raw: u32| {
+            let observe = |raw: u32, construct_call: bool| {
                 let source = (raw != 0 && raw < 0x8000_0000).then_some(raw as usize)?;
                 // An eager descriptor has no lazy-id word. Validate the whole
                 // descriptor before interpreting its following data as an id.
-                let target = word(data, source + 16)?.checked_sub(base)?;
-                let function = program.function(target as usize)?;
-                let record = word(data, directory + (base + target) as usize * 4).filter(|p| *p != 0)?;
+                let global_id = word(data, source + 16)?;
+                if let Some(target) = global_id.checked_sub(base)
+                    && let Some(function) = program.function(target as usize)
+                {
+                    let record = word(data, directory + global_id as usize * 4).filter(|p| *p != 0)?;
+                    let flags = word(data, record as usize + 20)?;
+                    let script = program.scripts.get(function.candidate.script as usize)?;
+                    let script_header = word(data, source + 8).and_then(|back| source.checked_sub(back as usize))?;
+                    if word(data, source) != Some(function.candidate.start_unit)
+                        || word(data, script_header) != Some(script.identity.0 as u32)
+                        || word(data, script_header + 4) != Some((script.identity.0 >> 32) as u32)
+                        || word(data, script_header + 8) != Some(script.identity.1) { return None; }
+                    let span = (function.candidate.script == 0)
+                        .then_some((function.candidate.start, function.candidate.end));
+                    return Some((ObservedTarget::Local(target), flags, function.candidate.kind.clone(), function.expected_arguments, span));
+                }
+                if namespaces.is_empty() { return None; }
+                let ns_at = namespaces.partition_point(|ns| ns.base <= global_id);
+                let ns = ns_at.checked_sub(1).and_then(|i| namespaces.get(i))?;
+                if ns.base == base { return None; }
+                let local_id = global_id - ns.base;
+                if local_id >= (1 << 30) { return None; }
+                let function = ns.program.function(local_id as usize)?;
+                let record = word(data, directory + global_id as usize * 4).filter(|p| *p != 0)?;
+                let threshold = word(data, record as usize + 12)?;
+                if threshold == u32::MAX || (threshold != 0 && !include_waiting_xm) { return None; }
                 let flags = word(data, record as usize + 20)?;
-                let script = program.scripts.get(function.candidate.script as usize)?;
+                if flags & 0x300 != 0 { return None; }
+                let script = ns.program.scripts.get(function.candidate.script as usize)?;
                 let script_header = word(data, source + 8).and_then(|back| source.checked_sub(back as usize))?;
                 if word(data, source) != Some(function.candidate.start_unit)
                     || word(data, script_header) != Some(script.identity.0 as u32)
                     || word(data, script_header + 4) != Some((script.identity.0 >> 32) as u32)
                     || word(data, script_header + 8) != Some(script.identity.1) { return None; }
-                let span = (function.candidate.script == 0)
-                    .then_some((function.candidate.start, function.candidate.end));
-                Some((target, flags, function.candidate.kind.clone(), function.expected_arguments, span))
+                use jawsm::lazy::LazyKind::{Arrow, BaseConstructor, Declaration, DerivedConstructor, Expression, Method};
+                let eligible = if construct_call {
+                    constructs() && matches!(function.candidate.kind, Declaration | Expression | BaseConstructor | DerivedConstructor)
+                } else {
+                    matches!(function.candidate.kind, Arrow | Declaration | Expression | Method)
+                };
+                if !eligible { return None; }
+                let xm = CrossModuleTarget {
+                    script_identity: script.identity,
+                    local_id,
+                    expected_arguments: function.expected_arguments,
+                    arrow: function.candidate.kind == Arrow,
+                    construct: construct_call,
+                };
+                Some((ObservedTarget::CrossModule(xm), flags, function.candidate.kind.clone(), function.expected_arguments, None))
             };
-            let observed = observe(raw);
+            let observed = observe(raw, is_construct && pair.is_none());
             let selected = observed.as_ref().filter(|(_, flags, _, _, _)| flags & 0x300 == 0).filter(|_| offset.is_some());
             let second = pair.filter(|_| raw != u32::MAX && selected.is_some())
-                .and_then(|(_, second)| observe(second))
+                .and_then(|(_, second)| observe(second, false))
                 .filter(|(target, flags, _, _, _)| flags & 0x300 == 0 && selected.is_some_and(|first| first.0 != *target));
             if script_caller && raw != 0
                 && ordinary
@@ -260,10 +374,15 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                     (caller.candidate.start, caller.candidate.end, offset), target);
             }
             if profile {
+                let profile_id = |t: &ObservedTarget| match t {
+                    ObservedTarget::Local(id) => Some(*id),
+                    ObservedTarget::CrossModule(xm) => Some(xm.local_id),
+                };
                 eprintln!("offscript-call-profile: {}", serde_json::json!({"caller": id, "site": offset,
                     "opcode": opcode, "state": if raw == 0 { "unseen" } else if raw == u32::MAX { "poly" } else if pair.is_some() { "bimorphic" } else if raw >= 0x8000_0000 { "native" } else { "mono" },
-                    "target": selected.map(|(target, _, _, _, _)| target), "observed_target": observed.as_ref().map(|(target, _, _, _, _)| target),
-                    "second_target": second.as_ref().map(|(target, _, _, _, _)| target),
+                    "target": selected.and_then(|(target, _, _, _, _)| profile_id(target)), "observed_target": observed.as_ref().and_then(|(target, _, _, _, _)| profile_id(target)),
+                    "second_target": second.as_ref().and_then(|(target, _, _, _, _)| profile_id(target)),
+                    "cross_module": selected.is_some_and(|(target, _, _, _, _)| matches!(target, ObservedTarget::CrossModule(_))),
                     "kind": observed.as_ref().map(|(_, _, kind, _, _)| format!("{kind:?}")),
                     "arity": observed.as_ref().map(|(_, _, _, arity, _)| arity), "suspended": observed.as_ref().is_some_and(|(_, flags, _, _, _)| flags & 0x300 != 0)}));
             }
@@ -276,17 +395,44 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                     named = true;
                 }
             }
+            let assign = |xm_map: &mut BTreeMap<CrossModuleTarget, usize>, target: ObservedTarget| -> u32 {
+                match target {
+                    ObservedTarget::Local(id) => id,
+                    ObservedTarget::CrossModule(xm) => {
+                        let next = xm_map.len();
+                        let slot = *xm_map.entry(xm).or_insert(next);
+                        xm_tag(slot)
+                    }
+                }
+            };
             if let (Some(offset), Some((target, _, _, _, _)), Some(opcode)) = (offset, selected, opcode) {
                 let sites = out.entry(id).or_insert_with(Vec::new);
                 let before = sites.len();
                 match second {
-                    Some((second, _, _, _, _)) if offset & PAIR_KEYS == 0 => sites.extend([
-                        Site { offset: offset | FIRST_TARGET, target: *target, construct: false },
-                        Site { offset: offset | SECOND_TARGET, target: second, construct: false },
-                    ]),
+                    Some((second, _, _, _, _)) if offset & PAIR_KEYS == 0 => {
+                        let need = usize::from(matches!(target, ObservedTarget::CrossModule(xm) if !xm_map.contains_key(xm)))
+                            + usize::from(matches!(second, ObservedTarget::CrossModule(ref xm) if !xm_map.contains_key(xm)));
+                        if xm_map.len() + need <= MAX_XM_TARGETS {
+                            let first_id = assign(&mut xm_map, *target);
+                            let second_id = assign(&mut xm_map, second);
+                            sites.extend([
+                                Site { offset: offset | FIRST_TARGET, target: first_id, construct: false },
+                                Site { offset: offset | SECOND_TARGET, target: second_id, construct: false },
+                            ]);
+                        }
+                    }
                     // An unusable second target leaves the site polymorphic.
                     _ if pair.is_some() => {}
-                    _ => sites.push(Site { offset, target: *target, construct: matches!(opcode, 63 | 89) }),
+                    _ => {
+                        let fits = match target {
+                            ObservedTarget::Local(_) => true,
+                            ObservedTarget::CrossModule(xm) => xm_map.contains_key(xm) || xm_map.len() < MAX_XM_TARGETS,
+                        };
+                        if fits {
+                            let target_id = assign(&mut xm_map, *target);
+                            sites.push(Site { offset, target: target_id, construct: matches!(opcode, 63 | 89) });
+                        }
+                    }
                 }
                 named |= sites.len() != before;
             }
@@ -295,7 +441,25 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
             }
         }
     }
-    out
+    if xm_map.is_empty() {
+        return (out, Vec::new());
+    }
+    // Canonicalize cross-module slots in deterministic sorted order so cache
+    // digests do not depend on traversal order.
+    let mut xm_targets = Vec::with_capacity(xm_map.len());
+    let mut remap = vec![0usize; xm_map.len()];
+    for (sorted_slot, (xm, tmp_slot)) in xm_map.into_iter().enumerate() {
+        xm_targets.push(xm);
+        remap[tmp_slot] = sorted_slot;
+    }
+    for sites in out.values_mut() {
+        for site in sites {
+            if let Some(tmp_slot) = xm_slot(site.target) {
+                site.target = xm_tag(remap[tmp_slot]);
+            }
+        }
+    }
+    (out, xm_targets)
 }
 
 /// One non-rooting code index per distinct external target used by a batch.
@@ -309,6 +473,13 @@ pub(crate) fn external_entries(module: &mut tarnik_ast::WatModule, feedback: &Bo
         }).collect();
     for id in ids {
         let global = format!("$fs_external_code_{id}");
+        module.globals.insert(global.clone().into(), Global { name: global.into(), ty: T::I32, mutable: true, init: vec![W::i32_const(-1)] });
+    }
+    let xm_slots: std::collections::BTreeSet<usize> = feedback.values().flat_map(|sites| sites.values())
+        .filter_map(|name| xm_target(&name.body))
+        .collect();
+    for slot in xm_slots {
+        let global = format!("$fs_external_code_xm_{slot}");
         module.globals.insert(global.clone().into(), Global { name: global.into(), ty: T::I32, mutable: true, init: vec![W::i32_const(-1)] });
     }
 }
@@ -333,6 +504,16 @@ mod tests {
         assert_eq!(native_target(&native_body(0x1234, "Array_find")), Some((0x1234, "Array_find")));
         assert_eq!(native_target("fs_external_body_12"), None);
         assert_eq!(PAIR_KEYS, 0xc000_0000, "two key bits above every real offset");
+        for slot in [0usize, 1, MAX_XM_TARGETS - 1] {
+            let tagged = xm_tag(slot);
+            assert_eq!(xm_slot(tagged), Some(slot));
+            assert!(native_code(tagged).is_none() && pair_address(tagged).is_none() && !wasm_source(tagged) && tagged != u32::MAX);
+            assert!(tagged >= 0x8000_0000, "never a local function id");
+            assert_eq!(xm_target(&xm_body(slot)), Some(slot));
+        }
+        for raw in [0, 1, 0x7fff_ffff, 0x8000_0000, PAIR_TAG, XM_END, WASM_SOURCE_MIN, u32::MAX] {
+            assert!(xm_slot(raw).is_none(), "{raw:#x}");
+        }
     }
 
     /// A site that sees two targets before tier-up snapshots both, the

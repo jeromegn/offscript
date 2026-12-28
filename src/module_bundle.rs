@@ -84,7 +84,14 @@ fn literal_type(options: &Expression<'_>) -> u8 {
     }
 }
 
-struct Imports { requests: Vec<Request>, discover_requests: bool, async_iteration: bool, http_body_api: bool, unsupported_phase: bool }
+struct Imports {
+    requests: Vec<Request>,
+    discover_requests: bool,
+    async_iteration: bool,
+    http_body_api: bool,
+    unsupported_phase: bool,
+    unbounded_dynamic_import: bool,
+}
 // Requests expose these methods without an explicit reference to any of
 // the Web Stream or multipart constructors. Collect names in the existing
 // module walk, following the same static-name policy as global Web APIs.
@@ -99,6 +106,7 @@ pub(crate) fn uses_http_body_api(program: &Program<'_>) -> bool {
         async_iteration: false,
         http_body_api: false,
         unsupported_phase: false,
+        unbounded_dynamic_import: false,
     };
     imports.visit_program(program);
     imports.http_body_api
@@ -123,12 +131,16 @@ impl<'a> Visit<'a> for Imports {
     }
     fn visit_import_expression(&mut self, call: &ImportExpression<'a>) {
         self.unsupported_phase |= call.phase.is_some();
-        if let Expression::StringLiteral(source) = &call.source && self.discover_requests {
-            self.requests.push(Request {
-                specifier: specifier(source),
-                kind: call.options.as_ref().map_or(0, literal_type),
-                static_import: false,
-            });
+        if let Expression::StringLiteral(source) = &call.source {
+            if self.discover_requests {
+                self.requests.push(Request {
+                    specifier: specifier(source),
+                    kind: call.options.as_ref().map_or(0, literal_type),
+                    static_import: false,
+                });
+            }
+        } else {
+            self.unbounded_dynamic_import = true;
         }
         walk::walk_import_expression(self, call);
     }
@@ -254,7 +266,14 @@ fn requests(source: &str, name: &str) -> Result<Vec<Request>> {
         let kind = crate::oxc_module::attributes(clause);
         requests.push(Request { specifier: specifier(source), kind: if kind > 2 { 0 } else { kind }, static_import: true });
     }
-    let mut imports = Imports { requests, discover_requests: true, async_iteration: false, http_body_api: false, unsupported_phase: false };
+    let mut imports = Imports {
+        requests,
+        discover_requests: true,
+        async_iteration: false,
+        http_body_api: false,
+        unsupported_phase: false,
+        unbounded_dynamic_import: false,
+    };
     imports.visit_program(&parsed.program);
     Ok(imports.requests)
 }
@@ -403,6 +422,12 @@ struct Needs {
     http_body_api: bool,
     meta: bool,
     import: bool,
+    /// True when any module has a non-literal `import(expr)` (or an in-memory
+    /// `Graph` has any dynamic `import()`), so any bundled module's namespace
+    /// object may be observed dynamically.
+    unbounded_dynamic_import: bool,
+    /// Target keys resolved by literal `import('...')` calls in the bundle.
+    dynamic_import_targets: std::collections::HashSet<String>,
     namespace: bool,
     regexp: bool,
     normalizer: bool,
@@ -470,7 +495,14 @@ fn analyze(source: &str, name: &str, units: bool, origin: Origin, needs: &mut Ne
             }
         }
     }
-    let mut imports = Imports { requests, discover_requests, async_iteration: false, http_body_api: false, unsupported_phase: false };
+    let mut imports = Imports {
+        requests,
+        discover_requests,
+        async_iteration: false,
+        http_body_api: false,
+        unsupported_phase: false,
+        unbounded_dynamic_import: false,
+    };
     imports.visit_program(&parsed.program);
     ensure!(!imports.unsupported_phase, "{name}: unsupported import phase");
     if needs.top_level_await_in.is_none() && crate::oxc_module::has_top_level_await(&parsed.program) {
@@ -481,6 +513,7 @@ fn analyze(source: &str, name: &str, units: bool, origin: Origin, needs: &mut Ne
     needs.meta |= !parsed.module_record.import_metas.is_empty();
     let import = !parsed.module_record.dynamic_imports.is_empty();
     needs.import |= import;
+    needs.unbounded_dynamic_import |= imports.unbounded_dynamic_import || (import && matches!(origin, Origin::Graph));
     needs.namespace |= import;
     // Linked graphs use the precompiled runtime; these flags only select the
     // optional engines of a whole-module bundle.
@@ -554,6 +587,9 @@ fn graph(entry: &Path, units: bool, mut needs: Needs, node: bool, mut capture: O
                         continue;
                     }
                 };
+                if !static_import {
+                    needs.dynamic_import_targets.insert(target_key.clone());
+                }
                 table.insert(format!("{key}\0{specifier}\0{request_kind}"), target_key.clone());
                 if seen.insert(target_key) {
                     queue.push_back((target, request_kind));
@@ -602,12 +638,15 @@ __es.module_set_file_urls({base});
 const RESOLVE: &str = r#"function __fsBundleResolve(referrer, specifier) {
   if (specifier.slice(0, 2) !== './' && specifier.slice(0, 3) !== '../') return undefined;
   var parts = referrer.split('/'); parts.pop();
+  var root = parts.length > 0 && parts[0] === '' ? 1 : 0;
   var segments = specifier.split('/');
   for (var i = 0; i < segments.length; i++) {
     var segment = segments[i];
     if (segment === '.' || segment === '') continue;
-    if (segment === '..' && parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
-    else parts.push(segment);
+    if (segment === '..') {
+      if (parts.length > root && parts[parts.length - 1] !== '..') parts.pop();
+      else if (root === 0) parts.push(segment);
+    } else parts.push(segment);
   }
   return parts.join('/');
 }"#;
@@ -679,6 +718,459 @@ __es.module_set_file_urls({base});
         "__fsDrain();",
         "__es.module_check();",
     ], options)
+}
+
+/// Static bundling budget for a hybrid linked Node server super-unit. Modules
+/// beyond this budget (and all dynamic `createRequire` / computed `import()`
+/// targets) seamlessly fall through to the runtime's filesystem Node loader.
+const MAX_NODE_BUNDLE_MODULES: usize = 256;
+const MAX_NODE_BUNDLE_BYTES: usize = 12 << 20;
+
+/// Read a module for a linked Node super-bundle. CommonJS files use
+/// `node_cjs::wrap_for_require` so `require(...)` keeps exact synchronous
+/// on-call evaluation order (e.g., after `process.chdir(__dirname)`) and
+/// delegates to the runtime's live filesystem loader.
+fn node_bundle_file_source(
+    kind: u8,
+    path: &Path,
+    resolver: &node_resolve::Resolver,
+    entry: bool,
+) -> Result<String> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    match kind {
+        1 => {
+            serde_json::from_str::<serde_json::Value>(&text)
+                .with_context(|| format!("{}: not JSON", path.display()))?;
+            Ok(format!("export default __es.module_parse({});", serde_json::Value::String(text)))
+        }
+        2 => Ok(format!("export default {};", serde_json::Value::String(text))),
+        _ if node_cjs::is_commonjs(resolver, path, &text)
+            || (entry && node_cjs::is_required_commonjs(path, &text)) =>
+        {
+            node_cjs::wrap_for_require(&text, path)
+        }
+        _ => Ok(text),
+    }
+}
+
+/// Discover the bounded static ESM + literal `import()` graph for a linked Node
+/// server super-bundle. Every file module is keyed by its canonical absolute
+/// path so `import.meta.url` matches unbundled `serve` (`file:///...`) and
+/// `fileURLToPath` / `createRequire(import.meta.url)` resolve against the real
+/// project directory. `node:*` built-ins, `.wasm` and `.node` files, and
+/// anything past the static budget stay out of the bundle table and delegate to
+/// the shared runtime's host loader (preserving singleton identity across ESM
+/// and dynamic `createRequire`).
+fn node_bundle_graph(entry: &Path) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, Vec<PathBuf>)> {
+    let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
+    let mut modules = Vec::new();
+    let mut paths = Vec::new();
+    let mut table = BTreeMap::new();
+    let mut needs = Needs::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = VecDeque::from([(entry.clone(), 0u8)]);
+    let entry_key = entry.to_string_lossy().into_owned();
+    seen.insert(entry_key);
+    let resolver = node_resolve::Resolver::new();
+    let mut total_bytes = 0usize;
+    while let Some((path, kind)) = queue.pop_front() {
+        let key = typed_key(&path.to_string_lossy(), kind);
+        let source = node_bundle_file_source(kind, &path, &resolver, path == entry)?;
+        total_bytes = total_bytes.saturating_add(source.len());
+        let name = path.display().to_string();
+        let requests = analyze(&source, &name, true, Origin::File, &mut needs)?;
+        if kind == 0 {
+            for Request { specifier, kind: request_kind, static_import } in requests {
+                if request_kind == 0 && crate::node_compat::resolve_builtin(&specifier).is_some() {
+                    // Delegate built-ins to the runtime host loader so ESM and
+                    // createRequire always observe the same singleton records.
+                    continue;
+                }
+                let target = match resolve(&resolver, &path, &specifier) {
+                    Ok(Some(target)) => target,
+                    Ok(None) | Err(_) => continue,
+                };
+                if request_kind == 0
+                    && target.extension().is_some_and(|e| e == "wasm" || e == "node")
+                {
+                    continue;
+                }
+                let target_key = typed_key(&target.to_string_lossy(), request_kind);
+                if seen.contains(&target_key) {
+                    if !static_import {
+                        needs.dynamic_import_targets.insert(target_key.clone());
+                    }
+                    table.insert(format!("{key}\0{specifier}\0{request_kind}"), target_key);
+                    continue;
+                }
+                let target_len = std::fs::metadata(&target)
+                    .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
+                    .unwrap_or(usize::MAX);
+                if modules.len() + queue.len() + 1 >= MAX_NODE_BUNDLE_MODULES
+                    || total_bytes.saturating_add(target_len) > MAX_NODE_BUNDLE_BYTES
+                {
+                    // Beyond budget: leave out of the static bundle table so
+                    // the runtime host loader handles it on demand.
+                    continue;
+                }
+                if !static_import {
+                    needs.dynamic_import_targets.insert(target_key.clone());
+                }
+                table.insert(format!("{key}\0{specifier}\0{request_kind}"), target_key.clone());
+                seen.insert(target_key);
+                queue.push_back((target, request_kind));
+            }
+        }
+        modules.push(Module { key, source });
+        paths.push(path);
+    }
+    ensure!(!modules.is_empty(), "empty Node module bundle");
+    ensure!(modules.len() <= u16::MAX as usize, "too many modules");
+    Ok((modules, table, needs, paths))
+}
+
+/// Loader installed inside a hybrid linked Node super-bundle: resolves bundled
+/// modules directly from `__fsModuleMap` (already registered as precompiled
+/// Wasm functions in this unit) and seamlessly falls back to `__fsHostCompile`
+/// (the runtime's live Node filesystem/built-in loader) for `node:*` built-ins,
+/// dynamic `import(expr)`, and out-of-budget modules.
+fn node_bundle_loader(table: &BTreeMap<String, String>) -> Result<String> {
+    Ok(format!(
+        r#"(function () {{
+var __fsBundleTable = {table};
+var __fsModuleMap = __es.module_map;
+var __fsHostCompile;
+{resolve}
+__fsHostCompile = __es.module_set_compile(function (kind, referrer, specifier) {{
+  var type = kind >> 8;
+  if ((kind & 255) === 6) {{
+    if (referrer in __fsModuleMap) return __fsModuleMap[referrer];
+    if (typeof __fsHostCompile === 'function') return __fsHostCompile(kind, referrer, specifier);
+  }}
+  var key = __fsBundleTable[referrer + '\u0000' + specifier + '\u0000' + type];
+  if (key === undefined && type === 0 && specifier in __fsModuleMap) key = specifier;
+  if (key === undefined && (type & 15) === type) {{
+    key = __fsBundleResolve(referrer, specifier);
+    if (key !== undefined && type === 1) key = 'json:' + key;
+    if (key !== undefined && type === 2) key = 'text:' + key;
+  }}
+  if (key !== undefined && key in __fsModuleMap) return key;
+  if (typeof __fsHostCompile === 'function') return __fsHostCompile(kind, referrer, specifier);
+  throw new TypeError('The module ' + specifier + ' is not in this bundle');
+}});
+__es.module_set_file_urls('');
+}})();"#,
+        table = serde_json::to_string(table)?,
+        resolve = RESOLVE,
+    ))
+}
+
+/// Cache proven constant and settled module-scope / cross-module import reads
+/// in unit-local Wasm globals before `bindings::optimize_lazy` runs.
+///
+/// The cold miss branch keeps the exact `scope_prefix; key; call $get_variable`
+/// (or `$fs_proven_module_read` / `$fs_proven_import_read`) sequence untouched
+/// and passes only the loaded `anyref` value to a tiny global-store helper that
+/// does not touch `$scope`, so `bindings::optimize_lazy` still promotes every
+/// function's local variables to Wasm locals.
+fn bundle_cache_reads(
+    translator: &mut jawsm::WasmTranslator,
+    placements: &[Placement],
+    settles: bool,
+) {
+    use tarnik_ast::{Global, Signature, WasmType as T, WatFunction, WatInstruction as W};
+
+    // `GeneratorFunctionsTransformer` splits `W::Block` nodes inside JS
+    // generator / async-generator bodies assuming void block signatures; leave
+    // those rare suspended bodies on their original reads.
+    let suspended_generators: std::collections::HashSet<&str> = translator
+        .generator_functions
+        .iter()
+        .chain(&translator.async_generator_functions)
+        .map(String::as_str)
+        .collect();
+    let module = &mut translator.module;
+    let const_i32 = crate::scope_storage::constants(module);
+    let all_defined: Vec<String> = module.functions().into_iter().map(|f| f.name.to_string()).collect();
+    let mut created = std::collections::HashSet::<String>::new();
+    let mut label_id = 0usize;
+
+    let ensure_cache = |module: &mut tarnik_ast::WatModule,
+                        created: &mut std::collections::HashSet<String>,
+                        mod_idx: usize,
+                        tag: char,
+                        key: i32,
+                        settled: bool|
+     -> (String, String, String) {
+        let val_g = format!("$fs_bundle_c_m{mod_idx}_{tag}{key}");
+        let hit_g = format!("{val_g}_hit");
+        let store_name = format!("fs_bundle_c_m{mod_idx}_{tag}{key}_set");
+        if created.insert(store_name.clone()) {
+            module.globals.insert(
+                val_g.as_str().into(),
+                Global {
+                    name: val_g.as_str().into(),
+                    ty: T::Anyref,
+                    mutable: true,
+                    init: vec![W::ref_null_any()],
+                },
+            );
+            module.globals.insert(
+                hit_g.as_str().into(),
+                Global {
+                    name: hit_g.as_str().into(),
+                    ty: T::I32,
+                    mutable: true,
+                    init: vec![W::i32_const(0)],
+                },
+            );
+            let mut func = WatFunction::new(&store_name);
+            func.add_param("$v", &T::Anyref);
+            func.add_result(T::Anyref);
+            let store_ops = vec![
+                W::local_get("$v"),
+                W::global_set(val_g.as_str()),
+                W::i32_const(1),
+                W::global_set(hit_g.as_str()),
+            ];
+            if settled {
+                func.add_instructions(vec![
+                    W::global_get(crate::module_sites::EVALUATED),
+                    W::r#if(store_ops, None),
+                    W::local_get("$v"),
+                ]);
+            } else {
+                func.add_instructions(store_ops);
+                func.add_instruction(W::local_get("$v"));
+            }
+            module.add_function(func);
+        }
+        (val_g, hit_g, format!("${store_name}"))
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite_list(
+        list: &mut Vec<W>,
+        mod_idx: usize,
+        placement: &Placement,
+        settles: bool,
+        const_i32: &std::collections::BTreeMap<String, i32>,
+        pending: &mut Vec<(char, i32, bool)>,
+        label_id: &mut usize,
+    ) {
+        let mut out = Vec::with_capacity(list.len());
+        for mut insn in std::mem::take(list) {
+            crate::late_cleanup::for_each_list(&mut insn, |child| {
+                rewrite_list(child, mod_idx, placement, settles, const_i32, pending, label_id);
+            });
+            if let W::Call(callee) = &insn
+                && out.len() >= 2
+                && let Some(key) = key_from_insn(out.last().unwrap(), const_i32)
+                && let Some(sc_len) = scope_prefix_len(&out[..out.len() - 1])
+            {
+                let spec: Option<(char, bool)> = match callee.as_str() {
+                    "$get_variable" => {
+                        if placement.constants.contains(&key) {
+                            Some(('c', false))
+                        } else if placement.import_constants.contains(&key) {
+                            Some(('i', false))
+                        } else if settles && placement.settled.contains(&key) {
+                            Some(('c', true))
+                        } else if settles && placement.import_settled.contains(&key) {
+                            Some(('i', true))
+                        } else {
+                            None
+                        }
+                    }
+                    c if c == crate::module_sites::STABLE_READ => {
+                        if placement.all_constants.contains(&key) {
+                            Some(('c', false))
+                        } else if settles && placement.all_settled.contains(&key) {
+                            Some(('c', true))
+                        } else {
+                            None
+                        }
+                    }
+                    c if c == crate::module_sites::IMPORT_READ => {
+                        if placement.all_import_constants.contains(&key) {
+                            Some(('i', false))
+                        } else if settles && placement.all_import_settled.contains(&key) {
+                            Some(('i', true))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((tag, settled)) = spec {
+                    let key_insn = out.pop().unwrap();
+                    let sc_ops: Vec<W> = out.drain(out.len() - sc_len..).collect();
+                    pending.push((tag, key, settled));
+                    *label_id += 1;
+                    let label = format!("$fs_bc_{}", *label_id);
+                    let val_g = format!("$fs_bundle_c_m{mod_idx}_{tag}{key}");
+                    let hit_g = format!("{val_g}_hit");
+                    let store_fn = format!("$fs_bundle_c_m{mod_idx}_{tag}{key}_set");
+                    let mut block_ops = Vec::with_capacity(sc_ops.len() + 5);
+                    block_ops.push(W::global_get(hit_g.as_str()));
+                    block_ops.push(W::r#if(
+                        vec![W::global_get(val_g.as_str()), W::br(label.as_str())],
+                        None,
+                    ));
+                    block_ops.extend(sc_ops);
+                    block_ops.push(key_insn);
+                    block_ops.push(insn);
+                    block_ops.push(W::call(store_fn.as_str()));
+                    out.push(W::block(
+                        label,
+                        Signature {
+                            params: Vec::new(),
+                            result: Some(T::Anyref),
+                        },
+                        block_ops,
+                    ));
+                    continue;
+                }
+            }
+            out.push(insn);
+        }
+        *list = out;
+    }
+
+    for (mod_idx, placement) in placements.iter().enumerate() {
+        let own_set: std::collections::HashSet<&str> =
+            placement.functions.iter().map(String::as_str).collect();
+        let mut top_set = std::collections::HashSet::<String>::new();
+        if let Some(top) = &placement.top_fn {
+            top_set.insert(top.clone());
+            if let Some(f) = module.get_function(top) {
+                let mut refs = Vec::new();
+                collect_ref_funcs(&f.body.borrow(), &mut refs);
+                for r in refs {
+                    if !own_set.contains(r.as_str()) {
+                        top_set.insert(r);
+                    }
+                }
+            }
+            for def in &all_defined {
+                if !top_set.contains(def)
+                    && !own_set.contains(def.as_str())
+                    && crate::wasm_names::derived_base(def).is_some_and(|b| top_set.contains(b))
+                {
+                    top_set.insert(def.clone());
+                }
+            }
+        }
+        let mut pending = Vec::new();
+        for f in &placement.functions {
+            if top_set.contains(f) || suspended_generators.contains(f.as_str()) {
+                continue;
+            }
+            if let Some(func) = module.get_function_mut(f) {
+                rewrite_list(
+                    &mut func.body.borrow_mut(),
+                    mod_idx,
+                    placement,
+                    settles,
+                    &const_i32,
+                    &mut pending,
+                    &mut label_id,
+                );
+            }
+        }
+        for (tag, key, settled) in pending {
+            ensure_cache(module, &mut created, mod_idx, tag, key, settled);
+        }
+    }
+}
+
+/// Compile a Node.js server's static ESM + literal `import()` graph into ONE
+/// linked Wasm super-unit against the precompiled PGO `node-module` runtime
+/// (`offscript serve --link bundle`).
+///
+/// Unlike `--link whole`, the super-unit stays small (no duplicated JS runtime)
+/// and links against the precompiled PGO runtime while keeping live Node
+/// filesystem/CJS/ESM fallback (`createRequire`, computed `import()`, and
+/// out-of-budget modules) active.
+pub fn compile_node_server_bundle(
+    entry: &Path,
+    options: crate::JavascriptOptions,
+) -> Result<(crate::Artifact, Vec<PathBuf>)> {
+    let (modules, table, needs, paths) = node_bundle_graph(entry)?;
+    let asynchronous = needs.top_level_await_in.is_some();
+    let loader = node_bundle_loader(&table)?;
+    let link = format!(
+        "__es.module_link_entry({}, '');",
+        serde_json::to_string(&modules[0].key)?
+    );
+    let artifact = crate::units::on_compiler_thread(move || {
+        let runtime = crate::units::runtime_metadata(crate::units::Variant::Script, options)?;
+        let mut sources = Vec::with_capacity(modules.len() + 6);
+        sources.push(loader.as_str());
+        let first = sources.len();
+        sources.extend(modules.iter().map(|_| ""));
+        let after_modules = sources.len();
+        sources.push(link.as_str());
+        sources.push("__es.module_evaluate_entry();");
+        let drain = (!asynchronous).then(|| {
+            sources.push(SETTLED);
+            sources.len()
+        });
+        sources.push("__fsDrain();");
+        sources.push("__es.module_check();");
+
+        let mut failure: Option<anyhow::Error> = None;
+        let mut lowered: Vec<Lowered> = Vec::with_capacity(modules.len());
+        let mut cached = false;
+        let artifact = runtime.compile(&sources, |translator, index| {
+            if index == 0 {
+                translator.source_table.hide_script(jawsm::script_identity(loader.as_str()));
+                return;
+            }
+            if Some(index) == drain {
+                evaluated(translator);
+            }
+            if index == after_modules && !cached && failure.is_none() {
+                cached = true;
+                let (placements, _) = placements(
+                    &modules,
+                    &table,
+                    std::mem::take(&mut lowered),
+                    drain.is_some(),
+                    needs.unbounded_dynamic_import,
+                    &needs.dynamic_import_targets,
+                );
+                bundle_cache_reads(translator, &placements, drain.is_some());
+                return;
+            }
+            let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else {
+                return;
+            };
+            if failure.is_some() {
+                return;
+            }
+            translator.module_vars.clear();
+            translator.module_constants.clear();
+            let before = translator.translated_functions.len();
+            let result = crate::oxc_module::translate(translator, &module.source, &module.key, lowered.len())
+                .map(|facts| lowered.push(Lowered::new(translator, before, facts, &module.source)))
+                .map_err(|error| anyhow::anyhow!("{}: {error}", module.key));
+            translator.module_vars.clear();
+            translator.module_constants.clear();
+            if result.is_ok() {
+                crate::script_sources::set_name(jawsm::script_identity(&module.source), &module.key);
+            }
+            if let Err(error) = result {
+                failure = Some(error);
+            }
+        });
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        artifact
+    })?;
+    crate::preparation_memory::release();
+    Ok((artifact, paths))
 }
 
 /// Compile the module graph at `entry` into one whole module.
@@ -1315,7 +1807,14 @@ fn compile_whole(
                     crate::embedding::install_module_host(&mut translator.module);
                     export_vm_bridge_functions(&mut translator.module);
                 }
-                let (placements, calls) = placements(&modules, &table, lowered, drain.is_some(), needs.import);
+                let (placements, calls) = placements(
+                    &modules,
+                    &table,
+                    lowered,
+                    drain.is_some(),
+                    needs.unbounded_dynamic_import,
+                    &needs.dynamic_import_targets,
+                );
                 PLACEMENTS.with(|pending| *pending.borrow_mut() = Some(placements));
                 CALLS.with(|pending| *pending.borrow_mut() = Some(calls));
                 let artifact = crate::backend::finish_javascript(translator, options);
@@ -2905,7 +3404,8 @@ fn placements(
     table: &BTreeMap<String, String>,
     lowered: Vec<Lowered>,
     settles: bool,
-    has_dynamic_import: bool,
+    has_unbounded_dynamic_import: bool,
+    dynamic_import_targets: &std::collections::HashSet<String>,
 ) -> (Vec<Placement>, ModuleCalls) {
     use crate::oxc_module::{Export, Stability};
     let index: std::collections::HashMap<&str, usize> = modules.iter().enumerate().map(|(i, m)| (m.key.as_str(), i)).collect();
@@ -2922,28 +3422,57 @@ fn placements(
         }
     };
     // Modules whose namespace object may be observed (`import * as`, `export *`,
-    // `export * as`, or dynamic `import()`): keep their exported mutable bindings
-    // authoritative in `$Scope` (unexported private bindings are still promoted).
-    let mut namespace_observed = vec![has_dynamic_import; lowered.len()];
-    if !has_dynamic_import {
+    // `export * as`, literal `import('...')` targets, or any module when an
+    // unbounded dynamic `import(expr)` exists): keep their exported mutable
+    // bindings authoritative in `$Scope` (unexported private bindings are still
+    // promoted). Propagate transitively through indirect/star re-exports.
+    let mut namespace_observed = vec![has_unbounded_dynamic_import; lowered.len()];
+    if !has_unbounded_dynamic_import {
+        let mut obs_queue = VecDeque::new();
+        let mut mark_observed = |t: usize, observed: &mut [bool], q: &mut VecDeque<usize>| {
+            if !observed[t] {
+                observed[t] = true;
+                q.push_back(t);
+            }
+        };
+        for target_key in dynamic_import_targets {
+            if let Some(&t) = index.get(target_key.as_str()) {
+                mark_observed(t, &mut namespace_observed, &mut obs_queue);
+            }
+        }
         for (module, own) in lowered.iter().enumerate() {
             for imp in &own.facts.imports {
                 if imp.name.is_none()
                     && let Some(t) = target(module, imp.request)
                 {
-                    namespace_observed[t] = true;
+                    mark_observed(t, &mut namespace_observed, &mut obs_queue);
                 }
             }
             for (_, exp) in &own.facts.exports {
                 if let Export::Indirect { request, name: None } = exp
                     && let Some(t) = target(module, *request)
                 {
-                    namespace_observed[t] = true;
+                    mark_observed(t, &mut namespace_observed, &mut obs_queue);
                 }
             }
             for &star in &own.facts.stars {
                 if let Some(t) = target(module, star) {
-                    namespace_observed[t] = true;
+                    mark_observed(t, &mut namespace_observed, &mut obs_queue);
+                }
+            }
+        }
+        while let Some(module) = obs_queue.pop_front() {
+            let own = &lowered[module];
+            for (_, exp) in &own.facts.exports {
+                if let Export::Indirect { request, .. } = exp
+                    && let Some(t) = target(module, *request)
+                {
+                    mark_observed(t, &mut namespace_observed, &mut obs_queue);
+                }
+            }
+            for &star in &own.facts.stars {
+                if let Some(t) = target(module, star) {
+                    mark_observed(t, &mut namespace_observed, &mut obs_queue);
                 }
             }
         }
@@ -3269,6 +3798,160 @@ mod tests {
         // The linked bundle runs against the tests' shared runtime.
         let linked = super::compile_linked(&root.join("linked.mjs")).unwrap();
         assert_eq!(crate::units::testing::try_run_unit(&linked.wasm, None).unwrap(), "héllo ☃ 😀 10 ünï 2\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn literal_dynamic_import_only_marks_its_target_namespace_observed() {
+        let root = std::env::temp_dir().join(format!(
+            "offscript-ns-narrow-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        // `counter.mjs` exports a mutated `let` binding and is only statically named-imported.
+        std::fs::write(
+            root.join("counter.mjs"),
+            "export let count = 0;\nexport function bump() { count = count + 1; return count; }\n",
+        )
+        .unwrap();
+        // `lazy.mjs` is the target of a literal `import('./lazy.mjs')` — its namespace IS observed.
+        std::fs::write(
+            root.join("lazy.mjs"),
+            "export let lazyVal = 10;\nexport function setLazy(v) { lazyVal = v; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("main.mjs"),
+            r#"
+            import { count, bump } from './counter.mjs';
+            const first = bump();
+            const second = count;
+            const mod = await import('./lazy.mjs');
+            mod.setLazy(42);
+            console.log(first, second, mod.lazyVal);
+            "#,
+        )
+        .unwrap();
+        let artifact = super::compile(&root.join("main.mjs"), Default::default()).unwrap();
+        let output = crate::run_program(
+            &artifact.wasm,
+            crate::RunOptions { stream_output: false, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(output, "1 1 42\n");
+        let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        let func_body = |prefix: &str| -> String {
+            wat.match_indices(&format!("(func ${prefix}"))
+                .map(|(start, _)| {
+                    let end = wat[start + 1..]
+                        .find("\n  (func ")
+                        .map_or(wat.len(), |end| start + 1 + end);
+                    &wat[start..end]
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // `counter.mjs`'s exported `let count` must be promoted to a direct Wasm global
+        // (`global.set` inside `bump`), even though `main.mjs` has a literal `import('./lazy.mjs')`.
+        let bump_wat = func_body("fs_scalar_body_bump");
+        assert!(
+            bump_wat.contains("global.set"),
+            "expected counter.mjs exported mutable binding to promote despite literal dynamic import:\n{bump_wat}"
+        );
+        // `lazy.mjs` IS the target of `import('./lazy.mjs')`, so its exported `let lazyVal`
+        // must remain in `$Scope` (not promoted to a direct Wasm global in `setLazy`).
+        let lazy_wat = func_body("fs_scalar_body_setLazy");
+        assert!(
+            !lazy_wat.contains("global.set"),
+            "expected lazy.mjs exported mutable binding to stay in $Scope:\n{lazy_wat}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn node_server_bundle_preserves_file_urls_literal_imports_and_create_require_order() {
+        let root = std::env::temp_dir().join(format!(
+            "offscript-node-super-bundle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("helper.mjs"),
+            r#"
+            export const FACTOR = 7;
+            export let settled;
+            settled = 6;
+            export function compute(x) { return x * FACTOR + settled; }
+            export function helperUrl() { return import.meta.url; }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            sub.join("lazy.mjs"),
+            "export const tag = 'lazy-ok';\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("dynamic.cjs"),
+            r#"
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const marker = fs.readFileSync(path.join(process.cwd(), 'marker.txt'), 'utf8').trim();
+            module.exports = { marker, cwd: process.cwd() };
+            "#,
+        )
+        .unwrap();
+        std::fs::write(sub.join("marker.txt"), "chdir-before-require-ok\n").unwrap();
+        std::fs::write(
+            root.join("entry.mjs"),
+            r#"
+            import path from 'node:path';
+            import { fileURLToPath } from 'node:url';
+            import module from 'node:module';
+            import { compute, helperUrl } from './sub/helper.mjs';
+
+            const entryFile = fileURLToPath(import.meta.url);
+            const entryDir = path.dirname(entryFile);
+            const require = module.createRequire(import.meta.url);
+            const origCwd = process.cwd();
+            process.chdir(path.join(entryDir, 'sub'));
+            const dyn = require('./dynamic.cjs');
+            process.chdir(origCwd);
+
+            const lazy = await import('./sub/lazy.mjs');
+            console.log(
+              compute(3),
+              lazy.tag,
+              dyn.marker,
+              entryFile.endsWith('/entry.mjs'),
+              fileURLToPath(helperUrl()).endsWith('/sub/helper.mjs')
+            );
+            "#,
+        )
+        .unwrap();
+        let node_opts = crate::JavascriptOptions {
+            node_compat: true,
+            host_fetch: cfg!(feature = "http"),
+            ..Default::default()
+        };
+        let (artifact, paths) =
+            super::compile_node_server_bundle(&root.join("entry.mjs"), node_opts).unwrap();
+        assert_eq!(paths.len(), 3, "expected entry + helper + lazy in static bundle");
+        let output = crate::run_program(
+            &artifact.wasm,
+            crate::RunOptions { stream_output: false, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(output, "27 lazy-ok chdir-before-require-ok true true\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

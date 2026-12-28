@@ -28969,23 +28969,38 @@ pub fn generate_module() -> WatModule {
             return -1;
         }
 
+        // Scalar fallback for StaticString pair scanning; `ecmascript::strings`
+        // replaces this body with an 8-unit `i16x8` SIMD loop plus scalar tail.
+        fn fs_static_scan_pair(offset: i32, first: i32, second: i32, start: i32, last: i32) -> i32 {
+            let pair: i32 = first | (second << 16);
+            let i: i32 = start;
+            while i <= last {
+                if memory::<i32>[offset + i * 2] == pair { return i; }
+                i += 1;
+            }
+            return -1;
+        }
+
+        // High-frequency ASCII separators/letters in HTML, JSON, URLs, and JS:
+        // `' '`, `'"'`, `'-'`, `'/'`, `'<'`, `'_'`, `'a'`, `'e'`, `'i'`, `'n'`,
+        // `'o'`, `'r'`, `'s'`, `'t'`. When `first` is frequent and `second` is
+        // not, anchoring the bulk memchr scan on `second` skips far more bytes.
+        fn fs_is_freq_byte(c: i32) -> i32 {
+            if c >= 32 && c < 64 { return (268476421 & (1 << (c - 32))) != 0; }
+            if c >= 95 && c < 127 { return (3769413 & (1 << (c - 95))) != 0; }
+            return 0;
+        }
+
         // As fs_text_scan, for two adjacent units; `last + 1` is within the
-        // text. A long range skips to the next `first` with the bulk search.
-        // The 16 units from there are then read here, so a frequent first
-        // unit does not restart the search at each of its occurrences.
-        // Check two starts per step. Their shared unit rules out both
-        // starts when it matches neither part of the needle. Only check
-        // the second start within the search range, including on slices.
+        // text. A long range skips to the next anchor byte with the bulk search.
+        // The 16 units from there are then read here, so a frequent byte does
+        // not restart the search at each of its occurrences.
+        // Check two starts per step on the first-anchor path. Their shared unit
+        // rules out both starts when it matches neither part of the needle.
+        // Only check starts within the search range, including on slices.
         fn fs_text_scan_pair(text: anyref, first: i32, second: i32, start: i32, last: i32) -> i32 {
             if ref_test!(text, StaticString) {
-                let offset: i32 = (text as StaticString).offset;
-                let pair: i32 = first | (second << 16);
-                let i: i32 = start;
-                while i <= last {
-                    if memory::<i32>[offset + i * 2] == pair { return i; }
-                    i += 1;
-                }
-                return -1;
+                return fs_static_scan_pair((text as StaticString).offset, first, second, start, last);
             }
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
@@ -28997,6 +29012,27 @@ pub fn generate_module() -> WatModule {
             if ref_test!(data, StringBytes) {
                 if (first | second) >= 256 { return -1; }
                 let bytes: StringBytes = data as StringBytes;
+                if first != second && fs_is_freq_byte(first) != 0 && fs_is_freq_byte(second) == 0 {
+                    let cur: i32 = at + 1;
+                    let limit: i32 = end + 1;
+                    while cur < limit {
+                        if limit - cur > 16 {
+                            cur = fs_units_index_of_u8(bytes, second, cur, limit);
+                            if cur < 0 { return -1; }
+                            if bytes[cur - 1] == first { return cur - 1 - from; }
+                            cur += 1;
+                        }
+                        stop = cur + 16;
+                        if stop > limit { stop = limit; }
+                        while cur < stop {
+                            if bytes[cur] == second {
+                                if bytes[cur - 1] == first { return cur - 1 - from; }
+                            }
+                            cur += 1;
+                        }
+                    }
+                    return -1;
+                }
                 while at < end {
                     if end - at > 16 {
                         at = fs_units_index_of_u8(bytes, first, at, end);
@@ -45760,10 +45796,12 @@ pub fn generate_module() -> WatModule {
         // that the body returns such a binding, and fs_learn_getter stores
         // the place once a call has found it.
         fn fs_call_getter(getter: Function, receiver: anyref) -> anyref {
-            let binding: i32 = getter.builtin;
-            if (binding & 96) == 96 {
-                // Without a source descriptor these bits are an arity.
-                if (getter.strict & 16) != 0 {
+            if (getter.strict & 16) != 0 {
+                // JS getter (has a source descriptor; never one of the 4 native
+                // intrinsic getters below). Check captured-binding fast paths
+                // and tail-call directly without testing receiver types.
+                let binding: i32 = getter.builtin;
+                if (binding & 96) == 96 {
                     if fs_call_budget > 0 {
                         let environment: Scope = getter.scope;
                         let depth: i32 = (binding >> 7) & 63;
@@ -45778,26 +45816,10 @@ pub fn generate_module() -> WatModule {
                         // The private uninitialized marker, as fs_lexical_read.
                         if !((bound as i31ref) == (4 as i31ref)) { return bound; }
                     }
+                } else if (binding & 268435424) == 160 {
+                    return fs_learn_getter(getter, receiver);
                 }
-            }
-            // Bits 5 and 7 set, the rest of bits 6..27 clear.
-            if (binding & 268435424) == 160 {
-                if (getter.strict & 16) != 0 { return fs_learn_getter(getter, receiver); }
-            }
-            if ref_test!(receiver, Symbol) && !ref_test!(fs_symbol_description_getter, null) {
-                if getter == (fs_symbol_description_getter as Function) { return (receiver as Symbol).description; }
-            }
-            if ref_test!(receiver, Object) {
-                let inner: anyref = (receiver as Object).value;
-                if ref_test!(inner, CollectionTable) {
-                    let table: CollectionTable = inner as CollectionTable;
-                    let set: i32 = table.flags & 1;
-                    let size_getter: Nullable<Function> = fs_map_size_getter;
-                    if set { size_getter = fs_set_size_getter; }
-                    if !ref_test!(size_getter, null) {
-                        if getter == (size_getter as Function) { return new_number(table.size as f64); }
-                    }
-                }
+                return call_function(getter, receiver, fs_empty_js_args, null);
             }
             if !ref_test!(fs_typedarray_length_getter, null) {
                 if getter == (fs_typedarray_length_getter as Function) && fs_is_uint8array(receiver) {
@@ -45806,7 +45828,30 @@ pub fn generate_module() -> WatModule {
                     return new_number(length as f64);
                 }
             }
-            return call_function(getter, receiver, create_arguments_0(), null);
+            if !ref_test!(fs_map_size_getter, null) {
+                if getter == (fs_map_size_getter as Function) && ref_test!(receiver, Object) {
+                    let inner: anyref = (receiver as Object).value;
+                    if ref_test!(inner, CollectionTable) {
+                        let table: CollectionTable = inner as CollectionTable;
+                        if (table.flags & 1) == 0 { return new_number(table.size as f64); }
+                    }
+                }
+            }
+            if !ref_test!(fs_set_size_getter, null) {
+                if getter == (fs_set_size_getter as Function) && ref_test!(receiver, Object) {
+                    let inner: anyref = (receiver as Object).value;
+                    if ref_test!(inner, CollectionTable) {
+                        let table: CollectionTable = inner as CollectionTable;
+                        if (table.flags & 1) != 0 { return new_number(table.size as f64); }
+                    }
+                }
+            }
+            if !ref_test!(fs_symbol_description_getter, null) {
+                if getter == (fs_symbol_description_getter as Function) && ref_test!(receiver, Symbol) {
+                    return (receiver as Symbol).description;
+                }
+            }
+            return call_function(getter, receiver, fs_empty_js_args, null);
         }
 
         // The code index of a closure: call_protocol::install_getter_code
@@ -45826,7 +45871,7 @@ pub fn generate_module() -> WatModule {
         fn fs_learn_getter(getter: Function, receiver: anyref) -> anyref {
             let code: i32 = fs_function_code(getter);
             fs_getter_read_code = code;
-            let value: anyref = call_function(getter, receiver, create_arguments_0(), null);
+            let value: anyref = call_function(getter, receiver, fs_empty_js_args, null);
             let answer: i32 = fs_getter_read_code;
             fs_getter_read_code = -1;
             // Code zero would encode its reply as -1, the idle marker
@@ -62456,32 +62501,220 @@ pub fn generate_module() -> WatModule {
             while i<a.length { let x: i32=fs_string_code(a,i); let y: i32=fs_string_code(b,i); if x>=65&&x<=90 { x+=32; } if y>=65&&y<=90 { y+=32; } if x!=y { return 0; } i+=1; } return 1;
         }
         fn fs_web_hdr_byte(value: anyref) -> String {
-            let s: String = ToString(value); let i: i32 = 0;
-            while i < s.length { if fs_string_code(s,i) > 255 { fs_web_hdr_fail(); } i += 1; }
+            let s: String = ToString(value);
+            let data: anyref = fs_string_flat(s);
+            if ref_test!(data, StringBytes) { return s; }
+            let chars: StringChars = data as StringChars;
+            let from: i32 = s.info & FS_STRING_START;
+            let end: i32 = from + s.length;
+            let i: i32 = from;
+            while i < end { if chars[i] > 255 { fs_web_hdr_fail(); } i += 1; }
             return s;
         }
         fn fs_web_hdr_token(c: i32) -> i32 {
-            return (c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==33||c==35||c==36||c==37||c==38||c==39||c==42||c==43||c==45||c==46||c==94||c==95||c==96||c==124||c==126;
+            if c < 32 || c >= 128 { return 0; }
+            if c < 64 { return (67071226 & (1 << (c - 32))) != 0; }
+            if c < 96 { return (-939524098 & (1 << (c - 64))) != 0; }
+            return (1476395007 & (1 << (c - 96))) != 0;
         }
         fn fs_web_hdr_name(s: String) -> String {
-            if s.length==0 { fs_web_hdr_fail(); }
-            let i: i32=0; let upper: i32=0;
-            while i<s.length { let c: i32=fs_string_code(s,i); if !fs_web_hdr_token(c) { fs_web_hdr_fail(); } if c>=65&&c<=90 { upper=1; } i+=1; }
+            let len: i32 = s.length;
+            if len == 0 { fs_web_hdr_fail(); }
+            let data: anyref = fs_string_flat(s);
+            let from: i32 = s.info & FS_STRING_START;
+            let i: i32 = 0; let upper: i32 = 0;
+            if ref_test!(data, StringBytes) {
+                let src: StringBytes = data as StringBytes;
+                while i < len {
+                    let c: i32 = src[from + i];
+                    if !fs_web_hdr_token(c) { fs_web_hdr_fail(); }
+                    if c >= 65 && c <= 90 { upper = 1; }
+                    i += 1;
+                }
+                if !upper { return s; }
+                let bytes: StringBytes = [0; len]; i = 0;
+                while i < len { let c: i32 = src[from + i]; if c >= 65 && c <= 90 { c += 32; } bytes[i] = c; i += 1; }
+                return fs_string_wrap(bytes, len, 1);
+            }
+            let chars: StringChars = data as StringChars;
+            while i < len {
+                let c: i32 = chars[from + i];
+                if !fs_web_hdr_token(c) { fs_web_hdr_fail(); }
+                if c >= 65 && c <= 90 { upper = 1; }
+                i += 1;
+            }
             if !upper { return s; }
-            let bytes: StringBytes=[0;s.length]; i=0;
-            while i<s.length { let c: i32=fs_string_code(s,i); if c>=65&&c<=90 { c+=32; } bytes[i]=c; i+=1; }
-            return fs_string_wrap(bytes,s.length,1);
+            let bytes: StringBytes = [0; len]; i = 0;
+            while i < len { let c: i32 = chars[from + i]; if c >= 65 && c <= 90 { c += 32; } bytes[i] = c; i += 1; }
+            return fs_string_wrap(bytes, len, 1);
         }
         fn fs_web_hdr_space(c: i32) -> i32 { return c==9||c==10||c==13||c==32; }
         fn fs_web_hdr_value(s: String) -> String {
-            let start: i32=0; let end: i32=s.length;
-            while start<end&&fs_web_hdr_space(fs_string_code(s,start)) { start+=1; }
-            while end>start&&fs_web_hdr_space(fs_string_code(s,end-1)) { end-=1; }
-            let i: i32=start; while i<end { let c: i32=fs_string_code(s,i); if c==0||c==10||c==13 { fs_web_hdr_fail(); } i+=1; }
-            if start==0&&end==s.length { return s; } return fs_string_substring(s,start,end);
+            let len: i32 = s.length;
+            let start: i32 = 0; let end: i32 = len;
+            let data: anyref = fs_string_flat(s);
+            let from: i32 = s.info & FS_STRING_START;
+            if ref_test!(data, StringBytes) {
+                let src: StringBytes = data as StringBytes;
+                while start < end && fs_web_hdr_space(src[from + start]) { start += 1; }
+                while end > start && fs_web_hdr_space(src[from + end - 1]) { end -= 1; }
+                let i: i32 = start;
+                while i < end {
+                    let c: i32 = src[from + i];
+                    if c <= 13 && (c == 0 || c == 10 || c == 13) { fs_web_hdr_fail(); }
+                    i += 1;
+                }
+            } else {
+                let chars: StringChars = data as StringChars;
+                while start < end && fs_web_hdr_space(chars[from + start]) { start += 1; }
+                while end > start && fs_web_hdr_space(chars[from + end - 1]) { end -= 1; }
+                let i: i32 = start;
+                while i < end {
+                    let c: i32 = chars[from + i];
+                    if c <= 13 && (c == 0 || c == 10 || c == 13) { fs_web_hdr_fail(); }
+                    i += 1;
+                }
+            }
+            if start == 0 && end == len { return s; }
+            return fs_string_substring(s, start, end);
+        }
+        // Returns `null` (JS `undefined`) on invalid/empty name; preserves
+        // StaticString or String without allocation when already lowercase.
+        fn fs_web_hdr_fast_name(value: anyref) -> anyref {
+            if ref_test!(value, StaticString) {
+                let lit: StaticString = value as StaticString;
+                let len: i32 = lit.length;
+                if len == 0 { return null; }
+                let off: i32 = lit.offset;
+                let i: i32 = 0; let upper: i32 = 0;
+                while i < len {
+                    let c: i32 = memory::<u16>[off + i * 2];
+                    if !fs_web_hdr_token(c) { return null; }
+                    if c >= 65 && c <= 90 { upper = 1; }
+                    i += 1;
+                }
+                if !upper { return value; }
+                let out: StringBytes = [0; len]; i = 0;
+                while i < len { let c: i32 = memory::<u16>[off + i * 2]; if c >= 65 && c <= 90 { c += 32; } out[i] = c; i += 1; }
+                return fs_string_wrap(out, len, 1);
+            }
+            if !ref_test!(value, String) { return null; }
+            let s: String = value as String;
+            let len: i32 = s.length;
+            if len == 0 { return null; }
+            let data: anyref = fs_string_flat(s);
+            let from: i32 = s.info & FS_STRING_START;
+            let i: i32 = 0; let upper: i32 = 0;
+            if ref_test!(data, StringBytes) {
+                let src: StringBytes = data as StringBytes;
+                while i < len {
+                    let c: i32 = src[from + i];
+                    if !fs_web_hdr_token(c) { return null; }
+                    if c >= 65 && c <= 90 { upper = 1; }
+                    i += 1;
+                }
+                if !upper { return value; }
+                let out: StringBytes = [0; len]; i = 0;
+                while i < len { let c: i32 = src[from + i]; if c >= 65 && c <= 90 { c += 32; } out[i] = c; i += 1; }
+                return fs_string_wrap(out, len, 1);
+            }
+            let chars: StringChars = data as StringChars;
+            while i < len {
+                let c: i32 = chars[from + i];
+                if !fs_web_hdr_token(c) { return null; }
+                if c >= 65 && c <= 90 { upper = 1; }
+                i += 1;
+            }
+            if !upper { return value; }
+            let out: StringBytes = [0; len]; i = 0;
+            while i < len { let c: i32 = chars[from + i]; if c >= 65 && c <= 90 { c += 32; } out[i] = c; i += 1; }
+            return fs_string_wrap(out, len, 1);
+        }
+        // Returns `null` (JS `undefined`) on invalid value (> 255 or interior
+        // NUL/CR/LF); trims leading/trailing HTTP whitespace (TAB/LF/CR/SP).
+        fn fs_web_hdr_fast_value(value: anyref) -> anyref {
+            if ref_test!(value, StaticString) {
+                let lit: StaticString = value as StaticString;
+                let len: i32 = lit.length;
+                let off: i32 = lit.offset;
+                let start: i32 = 0; let end: i32 = len;
+                while start < end {
+                    let c: i32 = memory::<u16>[off + start * 2];
+                    if c > 255 { return null; }
+                    if !fs_web_hdr_space(c) { break; }
+                    start += 1;
+                }
+                while end > start {
+                    let c: i32 = memory::<u16>[off + (end - 1) * 2];
+                    if c > 255 { return null; }
+                    if !fs_web_hdr_space(c) { break; }
+                    end -= 1;
+                }
+                let i: i32 = start;
+                while i < end {
+                    let c: i32 = memory::<u16>[off + i * 2];
+                    if c > 255 || (c <= 13 && (c == 0 || c == 10 || c == 13)) { return null; }
+                    i += 1;
+                }
+                if start == 0 && end == len { return value; }
+                return fs_string_substring(ToString(value), start, end);
+            }
+            if !ref_test!(value, String) { return null; }
+            let s: String = value as String;
+            let len: i32 = s.length;
+            let start: i32 = 0; let end: i32 = len;
+            let data: anyref = fs_string_flat(s);
+            let from: i32 = s.info & FS_STRING_START;
+            if ref_test!(data, StringBytes) {
+                let src: StringBytes = data as StringBytes;
+                while start < end && fs_web_hdr_space(src[from + start]) { start += 1; }
+                while end > start && fs_web_hdr_space(src[from + end - 1]) { end -= 1; }
+                let i: i32 = start;
+                while i < end {
+                    let c: i32 = src[from + i];
+                    if c <= 13 && (c == 0 || c == 10 || c == 13) { return null; }
+                    i += 1;
+                }
+            } else {
+                let chars: StringChars = data as StringChars;
+                while start < end {
+                    let c: i32 = chars[from + start];
+                    if c > 255 { return null; }
+                    if !fs_web_hdr_space(c) { break; }
+                    start += 1;
+                }
+                while end > start {
+                    let c: i32 = chars[from + end - 1];
+                    if c > 255 { return null; }
+                    if !fs_web_hdr_space(c) { break; }
+                    end -= 1;
+                }
+                let i: i32 = start;
+                while i < end {
+                    let c: i32 = chars[from + i];
+                    if c > 255 || (c <= 13 && (c == 0 || c == 10 || c == 13)) { return null; }
+                    i += 1;
+                }
+            }
+            if start == 0 && end == len { return value; }
+            return fs_string_substring(s, start, end);
         }
         fn fs_web_hdr_compare(a: String, b: String) -> i32 {
-            let i: i32=0; while i<a.length&&i<b.length { let x: i32=fs_string_code(a,i); let y: i32=fs_string_code(b,i); if x!=y { return x-y; } i+=1; } return a.length-b.length;
+            let alen: i32 = a.length; let blen: i32 = b.length;
+            let limit: i32 = alen; if blen < limit { limit = blen; }
+            let da: anyref = fs_string_flat(a);
+            let db: anyref = fs_string_flat(b);
+            let fa: i32 = a.info & FS_STRING_START;
+            let fb: i32 = b.info & FS_STRING_START;
+            let i: i32 = 0;
+            if ref_test!(da, StringBytes) && ref_test!(db, StringBytes) {
+                let ba: StringBytes = da as StringBytes;
+                let bb: StringBytes = db as StringBytes;
+                while i < limit { let x: i32 = ba[fa + i]; let y: i32 = bb[fb + i]; if x != y { return x - y; } i += 1; }
+                return alen - blen;
+            }
+            while i < limit { let x: i32 = fs_string_code(a, i); let y: i32 = fs_string_code(b, i); if x != y { return x - y; } i += 1; }
+            return alen - blen;
         }
         fn fs_web_hdr_record(value: anyref) -> AnyrefArray {
             if ref_test!(value,Object) { let data: anyref=(value as Object).value;
@@ -65386,6 +65619,8 @@ pub fn generate_module() -> WatModule {
                 if fs_string_equals(uppercase,create_string_from_array("GET"))||fs_string_equals(uppercase,create_string_from_array("HEAD"))||fs_string_equals(uppercase,create_string_from_array("OPTIONS"))||fs_string_equals(uppercase,create_string_from_array("POST"))||fs_string_equals(uppercase,create_string_from_array("PUT"))||fs_string_equals(uppercase,create_string_from_array("DELETE")) { return uppercase; } return s;
             }
             if op==20 { return fs_web_fetch_url_list(fs_web_url_parse(value,null)); }
+            if op==21 { return fs_web_hdr_fast_name(value); }
+            if op==23 { return fs_web_hdr_fast_value(value); }
             if op==31 { return new_number((ToInt32(value)&65535) as f64); }
             if op==22 { let status: i32=ToInt32(value)&65535; if status<200||status>599 { throw!(JSException,create_error(data!("RangeError"),create_empty_string())); } return new_number(status as f64); }
             if op==24 { return fs_web_blob_lookup(value); }

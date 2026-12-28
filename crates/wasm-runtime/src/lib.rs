@@ -890,6 +890,8 @@ pub const SYMBOL_TEST: u8 = 4;
 pub const SYMBOL_AND: u8 = 8;
 pub const SYMBOL_OR: u8 = 16;
 pub const SYMBOL_XOR: u8 = 32;
+/// `(target, key, value) -> ()`: store `value` into `target[key]`.
+pub const SYMBOL_STORE: u8 = 64;
 
 /// Whether call sites are marked (`OFFSCRIPT_CALL_SITES=0` turns it off,
 /// for comparing generated code).

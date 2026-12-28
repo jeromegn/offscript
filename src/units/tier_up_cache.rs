@@ -33,7 +33,11 @@ mod history;
 mod groups;
 pub(crate) use groups::{DemandGroup, DemandGroups};
 pub use history::TierUpHistory;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 use super::{FileStore, Variant};
 pub(crate) use groups::{BatchPlans, GroupSource};
 use sha2::{Digest, Sha256};
@@ -44,6 +48,308 @@ const RECORD_LIMIT: u64 = 64 << 20;
 const FILE_LIMIT: u64 = super::NATIVE_LIMIT + RECORD_LIMIT + 4;
 const INDEX_LIMIT: u64 = 4 << 20;
 pub(crate) const INDEX_ENTRIES: usize = 4096;
+
+/// Process-wide in-memory cache of verified, immutable (uncounted) `.tier`
+/// `wasmtime::Module` handles so multi-worker servers share one `mmap` VMA and
+/// one Cranelift metadata allocation per promoted unit instead of mapping and
+/// deserializing each `.tier` file once per worker.
+///
+/// Counted (block-counter instrumented) modules are never inserted here: they
+/// carry per-module mutable counters and are transient until layout training
+/// replaces them with an immutable learned-layout module.
+const MAX_SHARED_TIER_MODULES: usize = 384;
+const MAX_SHARED_CODE_BYTES: usize = 48 << 20;
+const MAX_SHARED_ENGINES: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn file_identity(file: &std::fs::File) -> Option<FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        Some(FileIdentity { dev: meta.dev(), ino: meta.ino() })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+fn module_image_bytes(module: &wasmtime::Module) -> usize {
+    let range = module.image_range();
+    range.end.addr().saturating_sub(range.start.addr())
+}
+
+fn tier_stats_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_TIER_STATS").is_some())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SharedTierStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub entries: usize,
+    pub bytes: usize,
+}
+
+struct SharedTierEntry {
+    /// Immutable file inode identity on Unix. While `module` stays in this
+    /// table, its file-backed `mmap` keeps the kernel inode alive, preventing
+    /// inode number reuse by any newly written file.
+    file_id: Option<FileIdentity>,
+    /// SHA-256 of the native prefix (`0..len`) from the checked `.tier` trailer.
+    hash: [u8; 32],
+    /// Native prefix byte length.
+    len: usize,
+    /// True if `sha256(prefix[0..len]) == hash` was cryptographically proven
+    /// (either written directly from `NativeImage::bytes` or verified during
+    /// `CachedImage::load`).
+    verified: bool,
+    /// Accounted native image bytes.
+    bytes: usize,
+    /// Shared, immutable (`offscript_block_counters().is_none()`) native module.
+    module: wasmtime::Module,
+}
+
+struct SharedTierState {
+    entries: VecDeque<SharedTierEntry>,
+    bytes: usize,
+}
+
+struct SharedTierModules {
+    max_entries: usize,
+    max_bytes: usize,
+    max_engines: usize,
+    state: Mutex<SharedTierState>,
+}
+
+impl SharedTierModules {
+    const fn new(max_entries: usize, max_bytes: usize, max_engines: usize) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            max_engines,
+            state: Mutex::new(SharedTierState {
+                entries: VecDeque::new(),
+                bytes: 0,
+            }),
+        }
+    }
+
+    fn lookup_by_file(
+        &self,
+        engine: &wasmtime::Engine,
+        file_id: FileIdentity,
+        hash: [u8; 32],
+        len: usize,
+        require_verified: bool,
+    ) -> Option<wasmtime::Module> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let at = state.entries.iter().rposition(|entry| {
+            entry.file_id == Some(file_id)
+                && entry.len == len
+                && entry.hash == hash
+                && (!require_verified || entry.verified)
+                && wasmtime::Engine::same(entry.module.engine(), engine)
+        })?;
+        let entry = state.entries.remove(at).unwrap();
+        let hit = entry.module.clone();
+        state.entries.push_back(entry);
+        Some(hit)
+    }
+
+    fn lookup_by_hash(
+        &self,
+        engine: &wasmtime::Engine,
+        hash: [u8; 32],
+        len: usize,
+        require_verified: bool,
+    ) -> Option<wasmtime::Module> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let at = state.entries.iter().rposition(|entry| {
+            entry.len == len
+                && entry.hash == hash
+                && (!require_verified || entry.verified)
+                && wasmtime::Engine::same(entry.module.engine(), engine)
+        })?;
+        let entry = state.entries.remove(at).unwrap();
+        let hit = entry.module.clone();
+        state.entries.push_back(entry);
+        Some(hit)
+    }
+
+    fn insert(
+        &self,
+        file_id: Option<FileIdentity>,
+        hash: [u8; 32],
+        len: usize,
+        verified: bool,
+        module: wasmtime::Module,
+    ) {
+        if module.offscript_block_counters().is_some() {
+            return;
+        }
+        let bytes = module_image_bytes(&module).max(len);
+        if bytes > self.max_bytes || self.max_entries == 0 || self.max_engines == 0 {
+            return;
+        }
+        let engine = module.engine().clone();
+        let evicted = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut evicted = Vec::new();
+            // Deduplicate any existing entry for this Engine + inode or (hash, len).
+            let mut index = 0;
+            while index < state.entries.len() {
+                let same_engine = wasmtime::Engine::same(state.entries[index].module.engine(), &engine);
+                let duplicate = same_engine
+                    && ((file_id.is_some() && state.entries[index].file_id == file_id)
+                        || (state.entries[index].hash == hash && state.entries[index].len == len));
+                if duplicate {
+                    let old = state.entries.remove(index).unwrap();
+                    state.bytes -= old.bytes;
+                    evicted.push(old);
+                } else {
+                    index += 1;
+                }
+            }
+            state.bytes += bytes;
+            state.entries.push_back(SharedTierEntry {
+                file_id,
+                hash,
+                len,
+                verified,
+                bytes,
+                module,
+            });
+            // Cap distinct retained Engines (most recently used survive) so old
+            // server/test Engines and their Modules are promptly reclaimed.
+            let mut recent_engines: Vec<wasmtime::Engine> = Vec::new();
+            for entry in state.entries.iter().rev() {
+                let candidate = entry.module.engine();
+                if !recent_engines.iter().any(|e| wasmtime::Engine::same(e, candidate)) {
+                    recent_engines.push(candidate.clone());
+                }
+            }
+            if recent_engines.len() > self.max_engines {
+                recent_engines.truncate(self.max_engines);
+                let mut i = 0;
+                while i < state.entries.len() {
+                    let keep = recent_engines
+                        .iter()
+                        .any(|e| wasmtime::Engine::same(e, state.entries[i].module.engine()));
+                    if keep {
+                        i += 1;
+                    } else {
+                        let old = state.entries.remove(i).unwrap();
+                        state.bytes -= old.bytes;
+                        evicted.push(old);
+                    }
+                }
+            }
+            // Enforce entry and byte caps, preferring to evict foreign-Engine
+            // entries before displacing entries belonging to the active Engine.
+            while state.entries.len() > self.max_entries || state.bytes > self.max_bytes {
+                let victim = state
+                    .entries
+                    .iter()
+                    .position(|entry| !wasmtime::Engine::same(entry.module.engine(), &engine))
+                    .unwrap_or(0);
+                let old = state.entries.remove(victim).unwrap();
+                state.bytes -= old.bytes;
+                evicted.push(old);
+            }
+            evicted
+        };
+        // Drop evicted Modules outside the lock so munmap / unwind deregistration
+        // never blocks concurrent workers.
+        drop(evicted);
+    }
+
+    fn trim(&self, engine: &wasmtime::Engine) -> usize {
+        let Ok(mut state) = self.state.try_lock() else {
+            return 0;
+        };
+        let mut removed = Vec::new();
+        let mut freed = 0;
+        let mut i = 0;
+        while i < state.entries.len() {
+            if wasmtime::Engine::same(state.entries[i].module.engine(), engine) {
+                let old = state.entries.remove(i).unwrap();
+                state.bytes -= old.bytes;
+                freed += old.bytes;
+                removed.push(old);
+            } else {
+                i += 1;
+            }
+        }
+        drop(state);
+        drop(removed);
+        freed
+    }
+
+    fn usage(&self) -> (usize, usize) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.bytes, state.entries.len())
+    }
+}
+
+static SHARED_TIER_MODULES: SharedTierModules = SharedTierModules::new(
+    MAX_SHARED_TIER_MODULES,
+    MAX_SHARED_CODE_BYTES,
+    MAX_SHARED_ENGINES,
+);
+static SHARED_TIER_HITS: AtomicU64 = AtomicU64::new(0);
+static SHARED_TIER_MISSES: AtomicU64 = AtomicU64::new(0);
+
+fn shared_tier_modules() -> &'static SharedTierModules {
+    &SHARED_TIER_MODULES
+}
+
+pub(crate) fn shared_tier_stats() -> SharedTierStats {
+    let (bytes, entries) = SHARED_TIER_MODULES.usage();
+    SharedTierStats {
+        hits: SHARED_TIER_HITS.load(Ordering::Relaxed),
+        misses: SHARED_TIER_MISSES.load(Ordering::Relaxed),
+        entries,
+        bytes,
+    }
+}
+
+pub(crate) fn trim(engine: &wasmtime::Engine) -> usize {
+    SHARED_TIER_MODULES.trim(engine)
+}
+
+fn record_shared_tier_hit(len: usize) {
+    let hits = SHARED_TIER_HITS.fetch_add(1, Ordering::Relaxed) + 1;
+    if tier_stats_enabled() {
+        let (bytes, entries) = SHARED_TIER_MODULES.usage();
+        let misses = SHARED_TIER_MISSES.load(Ordering::Relaxed);
+        eprintln!(
+            "offscript-tier-shared-module: {}",
+            serde_json::json!({
+                "hit": true,
+                "len": len,
+                "hits": hits,
+                "misses": misses,
+                "entries": entries,
+                "bytes": bytes,
+            })
+        );
+    }
+}
+
+fn record_shared_tier_miss() {
+    SHARED_TIER_MISSES.fetch_add(1, Ordering::Relaxed);
+}
 
 /// `OFFSCRIPT_TIER_CACHE=0` disables it, as does `OFFSCRIPT_LAZY_NATIVE_CACHE=0`.
 pub(crate) fn enabled() -> bool {
@@ -268,9 +574,20 @@ impl CachedImage {
 
     fn load(mut self, engine: &wasmtime::Engine) -> Option<wasmtime::Module> {
         use std::io::{Read, Seek};
+        let adaptive = engine.offscript_supports_block_counters();
+        let file_id = file_identity(&self.file);
+        // Fast path: reuse an already mapped, verified, immutable Module for
+        // this exact immutable inode and Engine without re-reading, re-hashing,
+        // or creating a duplicate mmap VMA.
+        if let Some(id) = file_id
+            && let Some(module) = shared_tier_modules().lookup_by_file(engine, id, self.hash, self.len, adaptive)
+        {
+            record_shared_tier_hit(self.len);
+            return Some(module);
+        }
         // Adaptive engines can replace running code. Bind replacements to
         // the exact Wasm. Ordinary trusted loads keep demand paging.
-        if engine.offscript_supports_block_counters() {
+        if adaptive {
             self.file.rewind().ok()?;
             let mut digest = Sha256::new();
             let mut buffer = [0; 16 << 10];
@@ -282,10 +599,24 @@ impl CachedImage {
                 left -= chunk.len();
             }
             if digest.finalize().as_slice() != self.hash { return None; }
+            if let Some(module) = shared_tier_modules().lookup_by_hash(engine, self.hash, self.len, true) {
+                record_shared_tier_hit(self.len);
+                return Some(module);
+            }
+        } else if file_id.is_none()
+            && let Some(module) = shared_tier_modules().lookup_by_hash(engine, self.hash, self.len, false)
+        {
+            record_shared_tier_hit(self.len);
+            return Some(module);
         }
         // SAFETY: as for map_native, FileStore verified the private immutable
         // file. The checked trailer binds the size of its native prefix.
-        unsafe { wasmtime::Module::deserialize_open_file_prefix(engine, self.file, self.len) }.ok()
+        let module = unsafe { wasmtime::Module::deserialize_open_file_prefix(engine, self.file, self.len) }.ok()?;
+        record_shared_tier_miss();
+        if module.offscript_block_counters().is_none() {
+            shared_tier_modules().insert(file_id, self.hash, self.len, adaptive, module.clone());
+        }
+        Some(module)
     }
 
     #[cfg(feature = "adaptive-codegen")]
@@ -754,6 +1085,8 @@ impl Identity {
             return Err(image);
         };
         drop(record);
+        let file_id = file_identity(&file);
+        let hash = image.hash;
         // SAFETY: the file is our own immutable inode, opened before the
         // rename. Only the complete image from Wasmtime is mapped as code.
         let Ok(mapped) = (unsafe { wasmtime::Module::deserialize_open_file_prefix(image.engine, file, len) }) else {
@@ -762,6 +1095,11 @@ impl Identity {
         // The mapping now owns the code. Avoid retaining a second copy
         // through index lock contention or cache eviction.
         drop(image);
+        // Share freshly published immutable (uncounted) modules in memory so
+        // sibling workers reuse this exact mapping without re-hashing or mmap.
+        if mapped.offscript_block_counters().is_none() {
+            shared_tier_modules().insert(file_id, hash, len, true, mapped.clone());
+        }
         // A Node module can remember which hot batches shared this compile.
         // Never add a module to the ordinary script replay index.
         if self.module_feedback.is_some() {
@@ -1152,5 +1490,207 @@ mod tests {
         assert!(decode_index(&legacy(&encode_index(&entries), b"fstierI5")).is_none());
         let unsorted = vec![Entry { param_tags: Box::default(), heat: 1, ids: vec![2, 1], batches: vec![2, 1], param_digest: [0; 32] }];
         assert!(decode_index(&encode_index(&unsorted)).is_none());
+    }
+
+    #[test]
+    fn shared_tier_modules_dedup_bounds_and_evicts_old_engines() {
+        let engine_a = wasmtime::Engine::default();
+        let engine_b = wasmtime::Engine::default();
+        let weak_a = engine_a.weak();
+        let make = |engine: &wasmtime::Engine, n: u32| {
+            let wasm = wat::parse_str(format!("(module (func (export \"f\") (result i32) i32.const {n}))")).unwrap();
+            wasmtime::Module::new(engine, &wasm).unwrap()
+        };
+        let hash = |n: u8| [n; 32];
+        #[cfg(unix)]
+        let fid = |ino: u64| Some(FileIdentity { dev: 1, ino });
+        #[cfg(not(unix))]
+        let fid = |_: u64| None;
+
+        // Entry cap + LRU recency refresh + engine cap reclamation.
+        let cache = SharedTierModules::new(2, 64 << 20, 1);
+        let m1 = make(&engine_a, 1);
+        let m2 = make(&engine_a, 2);
+        let m3 = make(&engine_a, 3);
+        cache.insert(fid(1), hash(1), 64, true, m1.clone());
+        cache.insert(fid(2), hash(2), 64, true, m2.clone());
+        assert_eq!(cache.usage().1, 2);
+        // Refresh m1 via lookup so m2 becomes the LRU victim.
+        let hit = cache.lookup_by_hash(&engine_a, hash(1), 64, true).unwrap();
+        assert!(wasmtime::Module::same(&hit, &m1));
+        assert!(cache.lookup_by_hash(&engine_b, hash(1), 64, true).is_none(), "distinct Engine must miss");
+        cache.insert(fid(3), hash(3), 64, true, m3.clone());
+        assert_eq!(cache.usage().1, 2);
+        assert!(cache.lookup_by_hash(&engine_a, hash(1), 64, true).is_some(), "refreshed entry survived");
+        assert!(cache.lookup_by_hash(&engine_a, hash(2), 64, true).is_none(), "LRU victim evicted");
+        assert!(cache.lookup_by_hash(&engine_a, hash(3), 64, true).is_some());
+
+        // Byte cap strictly enforced (also rejects single entry exceeding max_bytes).
+        let tiny_cap = module_image_bytes(&m1).max(64);
+        let byte_cache = SharedTierModules::new(16, tiny_cap, 2);
+        byte_cache.insert(fid(10), hash(10), tiny_cap + 1, true, m1.clone());
+        assert_eq!(byte_cache.usage().1, 0, "oversized entry rejected");
+        byte_cache.insert(fid(11), hash(11), 64, true, m1.clone());
+        assert_eq!(byte_cache.usage().1, 1);
+        byte_cache.insert(fid(12), hash(12), 64, true, m2.clone());
+        assert_eq!(byte_cache.usage().1, 1, "byte cap evicted oldest entry");
+        assert!(byte_cache.lookup_by_hash(&engine_a, hash(11), 64, true).is_none());
+        assert!(byte_cache.lookup_by_hash(&engine_a, hash(12), 64, true).is_some());
+        drop(byte_cache);
+
+        // Dropping external refs to engine_a and inserting for engine_b (max_engines = 1)
+        // must immediately evict engine_a's Modules and reclaim engine_a.
+        drop((hit, m1, m2, m3, engine_a));
+        assert!(weak_a.upgrade().is_some(), "cache still holds engine_a via its Modules");
+        let mb = make(&engine_b, 9);
+        cache.insert(fid(9), hash(9), 64, true, mb.clone());
+        assert!(weak_a.upgrade().is_none(), "evicted old Engine must be reclaimed immediately");
+        assert_eq!(cache.usage().1, 1);
+        assert!(cache.lookup_by_hash(&engine_b, hash(9), 64, true).is_some());
+        assert!(cache.trim(&engine_b) > 0);
+        assert_eq!(cache.usage(), (0, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_tier_modules_end_to_end_reuses_published_and_rejects_corruption() {
+        let mut config = crate::runtime_config();
+        config.offscript_accept_block_counters(true);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let other_engine = wasmtime::Engine::new(&config).unwrap();
+        let wasm = wat::parse_str(
+            "(module (func (export \"run\") (param i32) (result i32) local.get 0 i32.const 7 i32.add))",
+        )
+        .unwrap();
+        let module = wasmtime::Module::new(&engine, &wasm).unwrap();
+        assert!(module.offscript_block_counters().is_none());
+        let unit = Arc::new(crate::dynamic::ScriptUnit {
+            cache_ownership: None,
+            position_independent: true,
+            wasm: wasm.clone(),
+            data: vec![],
+            names: vec![],
+            data_start: 0,
+            table_length: 0,
+            names_digest: [0; 32],
+            dependencies: vec![],
+        });
+        let options = Default::default();
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(
+            Variant::Script,
+            options,
+            "function sharedTierEndToEnd() { return 7; }".to_owned(),
+            0,
+            crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX),
+                ..Default::default()
+            },
+        );
+        let program = crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program;
+        let dir = std::env::temp_dir().join(format!("offscript-shared-tier-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let writer = Identity::with_files(
+            FileStore::for_test(&dir).unwrap(),
+            "-test",
+            &engine,
+            Variant::Script,
+            options,
+            &program,
+            0,
+            None,
+        )
+        .unwrap();
+        let entry = Entry {
+            param_tags: Box::default(),
+            heat: 1,
+            ids: vec![0],
+            batches: vec![0],
+            param_digest: [0; 32],
+        };
+        let hits_before = shared_tier_stats().hits;
+        let mapped = writer
+            .store(&entry, true, [0; 32], &unit, &module, false)
+            .expect("published uncounted tier module");
+
+        // Multiple sibling Stores/threads loading the same .tier record reuse
+        // the exact same underlying wasmtime::Module without re-mapping.
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let dir = dir.clone();
+                let engine = engine.clone();
+                let program = program.clone();
+                let entry = entry.clone();
+                let mapped = mapped.clone();
+                std::thread::spawn(move || {
+                    let reader = Identity::with_files(
+                        FileStore::for_test(&dir).unwrap(),
+                        "-test",
+                        &engine,
+                        Variant::Script,
+                        options,
+                        &program,
+                        0,
+                        None,
+                    )
+                    .unwrap();
+                    let (_, loaded) = reader.load(&engine, &entry, true, [0; 32]).unwrap();
+                    assert!(
+                        wasmtime::Module::same(&loaded, &mapped),
+                        "worker {i} must reuse the exact published Module"
+                    );
+                    let mut store = wasmtime::Store::new(&engine, ());
+                    let inst = wasmtime::Instance::new(&mut store, &loaded, &[]).unwrap();
+                    let run = inst.get_typed_func::<i32, i32>(&mut store, "run").unwrap();
+                    assert_eq!(run.call(&mut store, i).unwrap(), i + 7);
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(shared_tier_stats().hits >= hits_before + 4);
+
+        // CachedImage::uncounted also hits the shared module for learned-layout replacements.
+        let files = writer.files.as_ref().unwrap();
+        let name = writer.record_name(&entry.ids, true, [0; 32]);
+        let (cached_img, _) = CachedImage::read(files, &name, &mut Vec::new()).unwrap();
+        let uncounted = cached_img.uncounted(&engine, Some([0xff; 32])).unwrap();
+        assert!(wasmtime::Module::same(&uncounted, &mapped));
+
+        // A different Engine never hits the cached Module.
+        let other_reader = Identity::with_files(
+            FileStore::for_test(&dir).unwrap(),
+            "-test",
+            &other_engine,
+            Variant::Script,
+            options,
+            &program,
+            0,
+            None,
+        )
+        .unwrap();
+        let (_, other_loaded) = other_reader.load(&other_engine, &entry, true, [0; 32]).unwrap();
+        assert!(!wasmtime::Module::same(&other_loaded, &mapped));
+
+        // Corrupting the prefix while keeping the original trailer creates a new
+        // inode, misses SharedTierModules, fails SHA-256 verification, and returns None.
+        let original = files.read(&name, FILE_LIMIT).unwrap();
+        let native_len = module.serialize().unwrap().len();
+        let other_wasm = wat::parse_str(
+            "(module (func (export \"run\") (param i32) (result i32) local.get 0 i32.const 9 i32.add))",
+        )
+        .unwrap();
+        let mut wrong = wasmtime::Module::new(&engine, &other_wasm).unwrap().serialize().unwrap();
+        assert_eq!(wrong.len(), native_len);
+        wrong.extend_from_slice(&original[native_len..]);
+        files.write(&name, &wrong).unwrap();
+        assert!(
+            writer.load(&engine, &entry, true, [0; 32]).is_none(),
+            "tampered prefix with intact trailer must miss shared cache and fail verification"
+        );
+
+        let _ = trim(&engine);
+        let _ = trim(&other_engine);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

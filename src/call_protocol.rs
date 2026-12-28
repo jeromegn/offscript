@@ -2598,6 +2598,8 @@ fn direct_calls(
             let name = &target.body;
             if let Some(id) = name.strip_prefix("fs_external_body_").and_then(|v| v.parse::<i32>().ok()) {
                 feedback_targets.insert(name.clone(), (-id - 1, name.clone()));
+            } else if let Some(slot) = crate::call_feedback::xm_target(name) {
+                feedback_targets.insert(name.clone(), (xm_code(slot), name.clone()));
             }
             continue;
         };
@@ -3353,7 +3355,7 @@ fn direct_calls(
                                 script_numbers.insert((scalar.clone(), numeric_return));
                             }
                         }
-                        let expected = if *code < 0 { W::global_get(format!("$fs_external_code_{}", -code - 1)) }
+                        let expected = if *code < 0 { W::global_get(external_global_name(*code)) }
                             else { expected_code(*code, relocatable, &clones, &mut used_external) };
                         // Outside loops, a plain scalar call that did not inline
                         // can use the same published entry its guard just proved.
@@ -3399,7 +3401,7 @@ fn direct_calls(
                             }
                         }
                         if protocol {
-                            if *code < 0 { construct_external.insert(-code - 1); }
+                            if *code < 0 && xm_code_slot(*code).is_none() { construct_external.insert(-code - 1); }
                             if crate::call_feedback::construct_outline() && numbers.is_none() && !split {
                                 let key = (*code, scalar.clone());
                                 let index = construct_entries.len();
@@ -3415,7 +3417,10 @@ fn direct_calls(
                         if use_feedback {
                             speculative += 1;
                             if whole_script { script_guards += 1; }
-                            if *code < 0 { external_sites += 1; *used_external.entry(-code - 1).or_default() += 1; }
+                            if *code < 0 {
+                                external_sites += 1;
+                                if xm_code_slot(*code).is_none() { *used_external.entry(-code - 1).or_default() += 1; }
+                            }
                             if construct { construct_sites += 1; if protocol { construct_protocol_sites += 1; } }
                             if crate::call_feedback::stats() {
                                 if construct {
@@ -3713,7 +3718,7 @@ fn install_construct_entry(module: &mut WatModule, entry: &str, code: i32, scala
     direct.extend((0..4).map(|i| W::local_get(format!("$a{i}"))));
     direct.extend([W::local_get("$count"), W::local_get("$meta")]);
     if code < 0 {
-        direct.extend([W::global_get(format!("$fs_external_code_{}", -code - 1)),
+        direct.extend([W::global_get(external_global_name(code)),
             W::CallIndirect { table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into() }]);
     } else { direct.push(W::call(format!("${scalar}"))); }
     direct.push(W::local_set(DIRECT_RESULT));
@@ -4394,6 +4399,28 @@ fn expected_code(code: i32, relocatable: bool, clones: &HashMap<i32, i32>, used_
     }
 }
 
+/// Disjoint negative code-index range for cross-module external direct calls
+/// (`code < XM_CODE_BASE`), keeping same-module external ids (`-id - 1`) in
+/// `-0x4000_0000..=-1`.
+const XM_CODE_BASE: i32 = -0x4000_0000;
+
+fn xm_code(slot: usize) -> i32 {
+    XM_CODE_BASE - 1 - slot as i32
+}
+
+fn xm_code_slot(code: i32) -> Option<usize> {
+    (code < XM_CODE_BASE).then(|| (XM_CODE_BASE - 1 - code) as usize)
+}
+
+fn external_global_name(code: i32) -> String {
+    debug_assert!(code < 0);
+    if let Some(slot) = xm_code_slot(code) {
+        format!("$fs_external_code_xm_{slot}")
+    } else {
+        format!("$fs_external_code_{}", -code - 1)
+    }
+}
+
 fn scalar_table_call(index: W) -> [W; 2] {
     [index, W::CallIndirect { table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into() }]
 }
@@ -4434,7 +4461,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         direct.push(W::local_set(DIRECT_RESULT));
     };
     if *code < 0 {
-        let global = format!("$fs_external_code_{}", -code - 1);
+        let global = external_global_name(*code);
         let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
         if arrow_this {
             direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")]);
@@ -4444,7 +4471,9 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
         direct.extend(scalar_table_call(W::global_get(&global)));
         store_result(&mut direct, state.plain_split);
-        *state.used_external.entry(-code - 1).or_default() += 1;
+        if xm_code_slot(*code).is_none() {
+            *state.used_external.entry(-code - 1).or_default() += 1;
+        }
         return (W::global_get(global), false, false, direct);
     }
     let agnostic = site.marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);

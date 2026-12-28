@@ -33,23 +33,24 @@ pub(super) const TARGETS_PER_UNIT: usize = 256;
 const UNITS: usize = 1024;
 const TARGETS: usize = 8192;
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     // A chain's callees are often promoted after their caller.
-    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_LATE_CALLS").as_deref() == Ok("1") || crate::spec_inline::chain::enabled())
+    *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_LATE_CALLS").as_deref() != Ok("0") || crate::spec_inline::chain::enabled())
 }
 
-/// Whether `id` still runs in tier 0. An installed function has threshold 0,
-/// or no header at all if it was still deferred when it was installed.
+/// Whether `id` still runs in tier 0. An installed function has threshold 0
+/// (or no header at all if it was still deferred when it was installed), and
+/// a cancelled function has threshold `u32::MAX`.
 pub(super) fn waiting(data: &[u8], directory: usize, base: u32, id: u32) -> bool {
     let Some(index) = base.checked_add(id) else { return false };
     read_u32(data, directory + index as usize * 4).is_ok_and(|record| record != 0
-        && read_u32(data, record as usize + 12).is_ok_and(|threshold| threshold != 0))
+        && read_u32(data, record as usize + 12).is_ok_and(|threshold| threshold != 0 && threshold != u32::MAX))
 }
 
 /// The ordinary call targets seen by `ids` (sorted) that are in neither this
-/// batch nor an installed one, sorted. An arrow's body must be in the unit to
-/// show that it ignores its receiver, so it qualifies only as a possible clone.
+/// batch nor an installed one, sorted. Includes arrow functions, whose direct
+/// call sites pass the closure's lexical receiver (`Function.$this`).
 pub(super) fn targets(
     data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program,
     ids: &[u32], calls: &crate::call_feedback::Snapshot,
@@ -57,11 +58,16 @@ pub(super) fn targets(
     let mut seen = std::collections::BTreeSet::new();
     for site in calls.values().flatten() {
         let target = site.target;
-        // Tagged built-ins and Wasm targets are not function ids.
+        // Tagged built-ins, cross-module slots, and Wasm targets are not local function ids.
         if !site.construct && target < 0x8000_0000 && ids.binary_search(&target).is_err()
             && waiting(data, directory, base, target)
-            && program.function(target as usize)
-                .is_some_and(|f| f.candidate.kind != jawsm::lazy::LazyKind::Arrow || crate::spec_inline::chain::enabled())
+            && program.function(target as usize).is_some_and(|f| matches!(
+                f.candidate.kind,
+                jawsm::lazy::LazyKind::Arrow
+                    | jawsm::lazy::LazyKind::Declaration
+                    | jawsm::lazy::LazyKind::Expression
+                    | jawsm::lazy::LazyKind::Method
+            ))
         {
             seen.insert(target);
             if seen.len() == TARGETS_PER_UNIT { break; }
@@ -103,15 +109,26 @@ struct Caller {
     waiting: Vec<u32>,
 }
 
-/// The installed units with unbound cells, by namespace.
+struct XmCaller {
+    caller_base: u32,
+    instance: wasmtime::Instance,
+    /// Cross-module targets not installed yet: `(slot, local_id)` in `target_base`.
+    waiting: Vec<(i32, u32)>,
+}
+
+/// The installed units with unbound cells, by target namespace.
 #[derive(Default)]
 pub(super) struct Callers {
     by_base: std::collections::HashMap<u32, Vec<Caller>>,
+    xm_by_base: std::collections::HashMap<u32, Vec<XmCaller>>,
     units: usize,
     targets: usize,
     /// Totals for `OFFSCRIPT_TIER_STATS`.
     installed: usize,
     bound: usize,
+    xm_immediate_bound: usize,
+    xm_late_installed: usize,
+    xm_late_bound: usize,
     dropped: usize,
 }
 
@@ -126,6 +143,49 @@ impl Callers {
             }
             keep
         });
+        self.xm_by_base.retain(|target_base, callers| {
+            if dead.contains(target_base) {
+                *units -= callers.len();
+                *targets -= callers.iter().map(|c| c.waiting.len()).sum::<usize>();
+                return false;
+            }
+            callers.retain(|caller| {
+                let keep = !dead.contains(&caller.caller_base);
+                if !keep {
+                    *units -= 1;
+                    *targets -= caller.waiting.len();
+                }
+                keep
+            });
+            !callers.is_empty()
+        });
+    }
+
+    pub(super) fn release(&mut self, gone: &[wasmtime::Instance]) {
+        if gone.is_empty() { return; }
+        let (units, targets) = (&mut self.units, &mut self.targets);
+        self.by_base.retain(|_, callers| {
+            callers.retain(|caller| {
+                let keep = !gone.contains(&caller.instance);
+                if !keep {
+                    *units -= 1;
+                    *targets -= caller.waiting.len();
+                }
+                keep
+            });
+            !callers.is_empty()
+        });
+        self.xm_by_base.retain(|_, callers| {
+            callers.retain(|caller| {
+                let keep = !gone.contains(&caller.instance);
+                if !keep {
+                    *units -= 1;
+                    *targets -= caller.waiting.len();
+                }
+                keep
+            });
+            !callers.is_empty()
+        });
     }
 
     fn add(&mut self, base: u32, instance: wasmtime::Instance, waiting: Vec<u32>) {
@@ -137,6 +197,17 @@ impl Callers {
         self.units += 1;
         self.targets += waiting.len();
         self.by_base.entry(base).or_default().push(Caller { instance, waiting });
+    }
+
+    fn add_xm(&mut self, target_base: u32, caller_base: u32, instance: wasmtime::Instance, waiting: Vec<(i32, u32)>) {
+        if waiting.is_empty() { return; }
+        if self.units == UNITS || waiting.len() > TARGETS - self.targets {
+            self.dropped += 1;
+            return;
+        }
+        self.units += 1;
+        self.targets += waiting.len();
+        self.xm_by_base.entry(target_base).or_default().push(XmCaller { caller_base, instance, waiting });
     }
 
     /// Stop waiting for targets that are installed now. Returns the units to
@@ -161,13 +232,36 @@ impl Callers {
         (instances, found)
     }
 
+    /// Stop waiting for cross-module targets in `base` that are installed now.
+    /// Returns `(caller_instance, ready_(slot, local_id)s)` to bind via `offscript.xm.bind`.
+    fn take_xm_installed(&mut self, data: &[u8], directory: usize, base: u32) -> Vec<(wasmtime::Instance, Vec<(i32, u32)>)> {
+        let mut ready = Vec::new();
+        let Some(callers) = self.xm_by_base.get_mut(&base) else { return ready };
+        callers.retain_mut(|caller| {
+            let before = caller.waiting.len();
+            let mut done = Vec::new();
+            caller.waiting.retain(|&(slot, local_id)| {
+                let wait = waiting(data, directory, base, local_id);
+                if !wait { done.push((slot, local_id)); }
+                wait
+            });
+            if !done.is_empty() { ready.push((caller.instance, done)); }
+            self.targets -= before - caller.waiting.len();
+            let keep = !caller.waiting.is_empty();
+            if !keep { self.units -= 1; }
+            keep
+        });
+        if callers.is_empty() { self.xm_by_base.remove(&base); }
+        ready
+    }
+
     #[cfg(test)]
     fn counts(&self) -> (usize, usize) { (self.units, self.targets) }
 }
 
 /// After an installation in namespace `base` published its functions: bind
-/// earlier callers to them, then follow `unit` for the `targets` it still
-/// lacks. Its own link already bound those installed since its dispatch.
+/// earlier callers (both same-module and cross-module) to them, then follow
+/// `unit` for the same-module `targets` it still lacks.
 pub(super) fn installed<T: crate::embedding::Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     directory: usize, base: u32, unit: Option<wasmtime::Instance>, mut targets: Vec<u32>,
@@ -175,17 +269,30 @@ pub(super) fn installed<T: crate::embedding::Host>(
     let (data, host) = memory.data_and_store_mut(&mut *store);
     let callers = &mut host.offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().late;
     let (instances, found) = callers.take_installed(data, directory, base);
+    let xm_ready = callers.take_xm_installed(data, directory, base);
     if let Some(unit) = unit {
         targets.retain(|&id| waiting(data, directory, base, id));
         callers.add(base, unit, targets);
     }
-    if instances.is_empty() { return Ok(()); }
+    if instances.is_empty() && xm_ready.is_empty() { return Ok(()); }
     for instance in &instances {
         // The unit is linked, so this only repeats lookups. It runs no
         // JavaScript. As for any link error, the caller discards the realm.
         instance.get_typed_func::<(), ()>(&mut *store, "offscript.dynamic.link")
             .and_then(|link| link.call(&mut *store, ()))
             .map_err(|e| anyhow::anyhow!("bind late calls: {e:#}"))?;
+    }
+    let mut xm_found = 0usize;
+    let mut xm_bound = 0usize;
+    for (instance, slots) in &xm_ready {
+        let bind = instance.get_typed_func::<(i32, i32), i32>(&mut *store, "offscript.xm.bind")
+            .map_err(|e| anyhow::anyhow!("bind late cross-module calls: {e:#}"))?;
+        for &(slot, local_id) in slots {
+            xm_found += 1;
+            let code = bind.call(&mut *store, (slot, (base + local_id) as i32))
+                .map_err(|e| anyhow::anyhow!("bind late cross-module slot {slot}: {e:#}"))?;
+            if code >= 0 { xm_bound += 1; }
+        }
     }
     if tier_stats() {
         // A published body without a plain scalar entry leaves -1.
@@ -196,10 +303,110 @@ pub(super) fn installed<T: crate::embedding::Host>(
         let callers = &mut store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().late;
         callers.installed += found.len();
         callers.bound += bound;
+        callers.xm_late_installed += xm_found;
+        callers.xm_late_bound += xm_bound;
         eprintln!("offscript-late-calls: {}", serde_json::json!({
             "base": base, "units": instances.len(), "installed": found.len(), "bound": bound,
+            "xm_units": xm_ready.len(), "xm_installed": xm_found, "xm_bound": xm_bound,
             "total_installed": callers.installed, "total_bound": callers.bound,
+            "total_xm_late_bound": callers.xm_late_bound,
             "waiting_units": callers.units, "waiting_targets": callers.targets, "dropped_units": callers.dropped,
+        }));
+    }
+    Ok(())
+}
+
+/// Bind a newly linked unit's self-describing cross-module link table
+/// (`offscript.xm.{count,meta,bind}`). Already-installed callees bind
+/// immediately; callees still in Tier 0 are registered for late rebinding
+/// when `late::enabled()` is true.
+pub(super) fn bind_cross_module<T: crate::embedding::Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>, memory: wasmtime::Memory,
+    directory: usize, caller_base: u32, unit: wasmtime::Instance,
+) -> Result<()> {
+    let Ok(count_fn) = unit.get_typed_func::<(), i32>(&mut *store, "offscript.xm.count") else {
+        return Ok(());
+    };
+    let count = count_fn.call(&mut *store, ()).map_err(|e| anyhow::anyhow!("xm count: {e:#}"))?;
+    if count <= 0 { return Ok(()); }
+    let meta_fn = unit.get_typed_func::<i32, (i64, i32, i32)>(&mut *store, "offscript.xm.meta")
+        .map_err(|e| anyhow::anyhow!("xm meta: {e:#}"))?;
+    let bind_fn = unit.get_typed_func::<(i32, i32), i32>(&mut *store, "offscript.xm.bind")
+        .map_err(|e| anyhow::anyhow!("xm bind: {e:#}"))?;
+    let mut entries = Vec::with_capacity(count as usize);
+    for slot in 0..count {
+        let (id0, id1, packed) = meta_fn.call(&mut *store, slot)
+            .map_err(|e| anyhow::anyhow!("xm meta({slot}): {e:#}"))?;
+        if packed < 0 { continue; }
+        let local_id = (packed as u32) & 0x3fff_ffff;
+        entries.push((slot, (id0 as u64, id1 as u32), local_id));
+    }
+    let mut immediate: Vec<(i32, i32)> = Vec::new();
+    let mut deferred: std::collections::BTreeMap<u32, Vec<(i32, u32)>> = std::collections::BTreeMap::new();
+    {
+        let (data, host) = memory.data_and_store_mut(&mut *store);
+        let state = host.offscript_mut().dynamic.as_mut().unwrap();
+        let lazy_scripts = &state.lazy_scripts;
+        // Build an identity -> index map only when both tables are non-trivial.
+        let index_map: Option<std::collections::HashMap<(u64, u32), usize>> = (entries.len() > 4 && lazy_scripts.len() > 32).then(|| {
+            let mut map = std::collections::HashMap::with_capacity(lazy_scripts.len());
+            for (i, ns) in lazy_scripts.iter().enumerate() {
+                if ns.dynamic_key.is_some() || !ns.program.tiered { continue; }
+                for script in &ns.program.scripts {
+                    map.entry(script.identity).or_insert(i);
+                }
+            }
+            map
+        });
+        let find_base = |identity: (u64, u32), local_id: u32| -> Option<u32> {
+            let matches = |ns: &crate::dynamic::lazy_script::Linked| -> bool {
+                ns.dynamic_key.is_none()
+                    && ns.program.tiered
+                    && ns.program.function(local_id as usize).is_some_and(|f| {
+                        ns.program.scripts.get(f.candidate.script as usize)
+                            .is_some_and(|sc| sc.identity == identity)
+                    })
+            };
+            if let Some(map) = &index_map {
+                let &idx = map.get(&identity)?;
+                let ns = &lazy_scripts[idx];
+                if matches(ns) { return Some(ns.base); }
+            }
+            lazy_scripts.iter().find(|ns| matches(ns)).map(|ns| ns.base)
+        };
+        for &(slot, identity, local_id) in &entries {
+            let Some(other_base) = find_base(identity, local_id) else { continue };
+            let Some(global_id) = other_base.checked_add(local_id).and_then(|id| i32::try_from(id).ok()) else { continue };
+            if waiting(data, directory, other_base, local_id) {
+                if enabled() {
+                    deferred.entry(other_base).or_default().push((slot, local_id));
+                }
+            } else {
+                immediate.push((slot, global_id));
+            }
+        }
+        if !deferred.is_empty() {
+            let callers = &mut state.background.as_mut().unwrap().late;
+            for (other_base, slots) in &deferred {
+                callers.add_xm(*other_base, caller_base, unit, slots.clone());
+            }
+        }
+    }
+    let mut bound_now = 0usize;
+    for &(slot, global_id) in &immediate {
+        let code = bind_fn.call(&mut *store, (slot, global_id))
+            .map_err(|e| anyhow::anyhow!("xm bind({slot}, {global_id}): {e:#}"))?;
+        if code >= 0 { bound_now += 1; }
+    }
+    if tier_stats() {
+        let deferred_count: usize = deferred.values().map(Vec::len).sum();
+        let callers = &mut store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().late;
+        callers.xm_immediate_bound += bound_now;
+        eprintln!("offscript-xm-calls: {}", serde_json::json!({
+            "base": caller_base, "slots": entries.len(), "immediate": immediate.len(),
+            "bound": bound_now, "deferred": deferred_count,
+            "total_xm_immediate_bound": callers.xm_immediate_bound,
+            "waiting_units": callers.units, "waiting_targets": callers.targets,
         }));
     }
     Ok(())
@@ -238,12 +445,19 @@ mod tests {
 
     #[cfg(feature = "http")]
     fn run_child(test: &str, option: &str) {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("dynamic::background::late::tests::{test}"), "--ignored", "--nocapture"])
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", &format!("dynamic::background::late::tests::{test}"), "--ignored", "--nocapture"])
             .env_remove("OFFSCRIPT_LATE_CALLS").env_remove("OFFSCRIPT_CROSS_CALL").env_remove("OFFSCRIPT_CHAIN_OPT")
-            .env(option, "1").env("OFFSCRIPT_DIRECT_CALL_STATS", "1")
-            .env_remove("OFFSCRIPT_DIRECT_CALLS").env_remove("OFFSCRIPT_TIER_THRESHOLD")
-            .output().unwrap();
+            .env("OFFSCRIPT_DIRECT_CALL_STATS", "1")
+            .env_remove("OFFSCRIPT_DIRECT_CALLS").env_remove("OFFSCRIPT_TIER_THRESHOLD");
+        if option == "OFFSCRIPT_CROSS_CALL" {
+            // Test cross-call inline mode without late call rebinding.
+            cmd.env("OFFSCRIPT_LATE_CALLS", "0");
+        }
+        if !option.is_empty() {
+            cmd.env(option, "1");
+        }
+        let output = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && stdout.contains("1 passed"),
             "stdout:\n{stdout}\nstderr:\n{}", String::from_utf8_lossy(&output.stderr));
@@ -517,5 +731,368 @@ mod tests {
         // The second round runs with every cache of the first one filled.
         for _ in 0..2 { turn(&mut store, verify); }
         assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected.repeat(2));
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn late_calls_default_on_binds_arrows_and_respects_opt_out() {
+        // Default ON (OFFSCRIPT_LATE_CALLS unset)
+        run_child("late_default_and_arrows_child", "");
+        // Explicit opt-out OFFSCRIPT_LATE_CALLS=0
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "dynamic::background::late::tests::late_opt_out_child", "--ignored", "--nocapture"])
+            .env("OFFSCRIPT_LATE_CALLS", "0")
+            .env_remove("OFFSCRIPT_CHAIN_OPT")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"),
+            "stdout:\n{stdout}\nstderr:\n{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    #[ignore = "run by late_calls_default_on_binds_arrows_and_respects_opt_out"]
+    fn late_opt_out_child() {
+        assert!(!enabled(), "OFFSCRIPT_LATE_CALLS=0 must disable late calls");
+        assert!(crate::units::optimization_tag().contains("-nlc"),
+            "optimization_tag must distinguish OFFSCRIPT_LATE_CALLS=0: {}", crate::units::optimization_tag());
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    #[ignore = "run by late_calls_default_on_binds_arrows_and_respects_opt_out"]
+    fn late_default_and_arrows_child() {
+        use super::super::tests::turn;
+        type Store = wasmtime::Store<crate::host::Host>;
+        assert!(enabled(), "late calls must default to ON");
+        assert!(!crate::units::optimization_tag().contains("-nlc"));
+        const SOURCES: &[(&str, &str)] = &[("late_arrow.mjs", "
+            const hostObj = {
+                bias: 100,
+                makeArrow() {
+                    return (x) => this.bias + x;
+                },
+            };
+            const arrow = hostObj.makeArrow();
+            function caller(f, x, go) { return go ? f(x) : 0; }
+            globalThis.arrow = arrow;
+            globalThis.caller = caller;
+        ")];
+        let request = |store: &mut Store| {
+            let mut requests = take_tier_up_requests(store).unwrap();
+            assert_eq!(requests.len(), 1);
+            requests.pop().unwrap()
+        };
+        let install = |store: &mut Store, request: TierUpRequest| {
+            let compiled = request.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(store, compiled).unwrap());
+        };
+        let waiting = |store: &Store| {
+            store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().late.counts()
+        };
+        let hits = |store: &mut Store| {
+            let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+            runtime.get_global(&mut *store, "global/fs_feedback_hits").unwrap().get(&mut *store).i64().unwrap()
+        };
+        let mut store = super::super::http::tests::modules(64, SOURCES, false);
+        // Heat caller first while arrow is still Tier 0.
+        turn(&mut store, "caller(arrow, 1, true); caller(arrow, 1, false);");
+        let caller_req = request(&mut store);
+        assert_eq!(caller_req.request.compiled_call_targets.len(), 1,
+            "arrow target must be included in late targets");
+        install(&mut store, caller_req);
+        assert_eq!(waiting(&store), (1, 1));
+        let before = hits(&mut store);
+        turn(&mut store, "print(caller(arrow, 5, true)); print(caller(arrow, 6, true));");
+        assert_eq!(hits(&mut store), before, "arrow is still interpreted");
+        // Now promote arrow -> late rebinding binds the caller's arrow cell!
+        let arrow_req = request(&mut store);
+        install(&mut store, arrow_req);
+        assert_eq!(waiting(&store), (0, 0));
+        // One call initializes the existing closure's native code index.
+        turn(&mut store, "caller(arrow, 0, true);");
+        let before = hits(&mut store);
+        turn(&mut store, "print(caller(arrow, 7, true)); print(caller(arrow, 8, true));");
+        assert_eq!(hits(&mut store), before + 2, "late-bound arrow must take the direct path");
+        // Calling arrow as a method on a wrong receiver still preserves lexical `this`!
+        turn(&mut store, "const wrong = { bias: -999, f: arrow }; print(caller(wrong.f, 9, true));");
+        assert_eq!(hits(&mut store), before + 3);
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), "105\n106\n107\n108\n109\n");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn cross_module_direct_and_late_calls_work_across_namespaces() {
+        run_child("cross_module_calls_child", "");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    #[ignore = "run by cross_module_direct_and_late_calls_work_across_namespaces"]
+    fn cross_module_calls_child() {
+        use super::super::tests::turn;
+        type Store = wasmtime::Store<crate::host::Host>;
+        assert!(enabled() && crate::call_feedback::stats() && crate::dynamic::tiered_modules());
+        const SOURCES: &[(&str, &str)] = &[
+            ("mod_a.mjs", "
+                import { add, withDefault, oneArg, lexArrow, plainArrow, Point, ClassPoint, boom } from 'mod_b.mjs';
+                import { mul, altArrow } from 'mod_c.mjs';
+                function localAdd(x) { return x + 1000; }
+                function callMono(a, b, go) { return go ? add(a, b) : 0; }
+                function callUnder(x, go) { return go ? withDefault(x) : 0; }
+                function callOver(x, go) { return go ? oneArg(x, 99, 100) : 0; }
+                function callLexArrow(x, go) { return go ? lexArrow(x) : ''; }
+                function callPlainArrow(x, go) { return go ? plainArrow(x) : 0; }
+                function callBimorphicXmXm(f, x, go) { return go ? f(x) : 0; }
+                function callBimorphicLocalXm(f, x, go) { return go ? f(x) : 0; }
+                function callCtor(x, y, go) { return go ? new Point(x, y) : null; }
+                function callClassCtor(x, y, go) { return go ? new ClassPoint(x, y) : null; }
+                function callDynamic(f, a, b, go) { return go ? f(a, b) : 0; }
+                function callBoom(x, go) { return go ? boom(x) : 0; }
+                Object.assign(globalThis, {
+                    add, withDefault, oneArg, mul, localAdd, lexArrow, plainArrow, altArrow, Point, ClassPoint, boom,
+                    callMono, callUnder, callOver, callLexArrow, callPlainArrow,
+                    callBimorphicXmXm, callBimorphicLocalXm, callCtor, callClassCtor, callDynamic, callBoom,
+                });
+            "),
+            ("mod_b.mjs", "
+                export function add(a, b) { return a + b; }
+                export function withDefault(a, b = 10) { return a + b; }
+                export function oneArg(a) { return a * 3; }
+                const holder = {
+                    tag: 'MODB',
+                    bias: 50,
+                    build() { return (x) => this.tag + ':' + (this.bias + x); },
+                };
+                export const lexArrow = holder.build();
+                export const plainArrow = (x) => x * 4;
+                export function Point(x, y) { this.x = x; this.y = y; }
+                export class ClassPoint {
+                    constructor(x, y) { this.x = x; this.y = y; }
+                }
+                export function boom(x) {
+                    if (x < 0) throw new Error('boom:' + x);
+                    return x + 1;
+                }
+            "),
+            ("mod_c.mjs", "
+                export function mul(a, b) { return a * b; }
+                export const altArrow = (x) => x * 5;
+            "),
+        ];
+        let drain_all = |store: &mut Store, saw_xm_exports: &mut bool| -> usize {
+            let mut count = 0;
+            for req in take_tier_up_requests(store).unwrap() {
+                let has_xm = !req.xm_targets.is_empty();
+                let compiled = req.compile(store.engine(), |engine, wasm, full| {
+                    if has_xm {
+                        let wat = wasmprinter::print_bytes(wasm)?;
+                        assert!(wat.contains("\"offscript.xm.count\""), "missing offscript.xm.count");
+                        assert!(wat.contains("\"offscript.xm.meta\""), "missing offscript.xm.meta");
+                        assert!(wat.contains("\"offscript.xm.bind\""), "missing offscript.xm.bind");
+                        assert!(wat.contains("$fs_external_code_xm_0"), "missing xm code global");
+                        *saw_xm_exports = true;
+                    }
+                    crate::units::script_module(engine, wasm, full)
+                }).unwrap();
+                assert!(install_tier_up(store, compiled).unwrap());
+                count += 1;
+            }
+            count
+        };
+        let waiting = |store: &Store| {
+            store.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().late.counts()
+        };
+        let hits = |store: &mut Store| {
+            let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+            runtime.get_global(&mut *store, "global/fs_feedback_hits").unwrap().get(&mut *store).i64().unwrap()
+        };
+        let construct_hits = |store: &mut Store| {
+            let runtime = store.data().offscript().dynamic.as_ref().unwrap().runtime;
+            runtime.get_global(&mut *store, "global/fs_feedback_construct_hits").unwrap().get(&mut *store).i64().unwrap()
+        };
+
+        // Threshold 4 gives bimorphic sites room to see both targets before promotion.
+        let mut store = super::super::http::tests::modules_with_threshold(64, SOURCES, false, 4);
+        let mut saw_xm_exports = false;
+
+        // 1. Heat ALL callers in mod_a FIRST while every callee in mod_b and mod_c is still Tier 0!
+        turn(&mut store, "
+            callMono(1, 2, true); callMono(1, 2, false); callMono(1, 2, false); callMono(1, 2, false);
+            callUnder(5, true); callUnder(5, false); callUnder(5, false); callUnder(5, false);
+            callOver(5, true); callOver(5, false); callOver(5, false); callOver(5, false);
+            callLexArrow(5, true); callLexArrow(5, false); callLexArrow(5, false); callLexArrow(5, false);
+            callPlainArrow(5, true); callPlainArrow(5, false); callPlainArrow(5, false); callPlainArrow(5, false);
+            callBimorphicXmXm(plainArrow, 2, true); callBimorphicXmXm(altArrow, 2, true);
+            callBimorphicXmXm(plainArrow, 2, false); callBimorphicXmXm(altArrow, 2, false);
+            callBimorphicLocalXm(localAdd, 2, true); callBimorphicLocalXm(plainArrow, 2, true);
+            callBimorphicLocalXm(localAdd, 2, false); callBimorphicLocalXm(plainArrow, 2, false);
+            callCtor(1, 2, true); callCtor(1, 2, false); callCtor(1, 2, false); callCtor(1, 2, false);
+            callClassCtor(3, 4, true); callClassCtor(3, 4, false); callClassCtor(3, 4, false); callClassCtor(3, 4, false);
+            callDynamic(add, 2, 3, true); callDynamic(add, 2, 3, false); callDynamic(add, 2, 3, false); callDynamic(add, 2, 3, false);
+            callBoom(1, true); callBoom(1, false); callBoom(1, false); callBoom(1, false);
+        ");
+        let promoted_callers = drain_all(&mut store, &mut saw_xm_exports);
+        assert!(promoted_callers >= 1 && saw_xm_exports, "callers must promote with offscript.xm.* exports");
+        assert!(waiting(&store).1 > 0, "mod_a callers must wait on mod_b and mod_c callees: {:?}", waiting(&store));
+
+        // 2. Call while callees are still Tier 0: results must be exact, 0 direct hits.
+        let before = hits(&mut store);
+        turn(&mut store, "
+            print(callMono(3, 4, true));
+            print(callUnder(7, true));
+            print(callOver(6, true));
+            print(callLexArrow(4, true));
+            print(callPlainArrow(3, true));
+            print(callBimorphicXmXm(plainArrow, 3, true) + ' ' + callBimorphicXmXm(altArrow, 3, true));
+            print(callBimorphicLocalXm(localAdd, 3, true) + ' ' + callBimorphicLocalXm(plainArrow, 3, true));
+            const p1 = callCtor(5, 6, true); print(p1.x + ',' + p1.y);
+            const p2 = callClassCtor(7, 8, true); print(p2.x + ',' + p2.y);
+            print(callDynamic(add, 10, 20, true));
+            print(callBoom(5, true));
+        ");
+        assert_eq!(hits(&mut store), before, "callees are still interpreted");
+
+        // 3. Now heat and promote all callees in mod_b, mod_c, and localAdd in mod_a!
+        turn(&mut store, "
+            for (let i = 0; i < 6; i++) {
+                add(1, i); withDefault(i); oneArg(i); lexArrow(i); plainArrow(i);
+                mul(2, i); altArrow(i); localAdd(i);
+                new Point(i, i); new ClassPoint(i, i); boom(i);
+            }
+        ");
+        let promoted_callees = drain_all(&mut store, &mut saw_xm_exports);
+        assert!(promoted_callees >= 2, "mod_b and mod_c must promote");
+        assert_eq!(waiting(&store), (0, 0), "all cross-module and local late targets must bind");
+
+        // Warm one call each so existing Tier-0 closures pick up their published native code index.
+        turn(&mut store, "
+            callMono(1, 1, true); callUnder(1, true); callOver(1, true);
+            callLexArrow(1, true); callPlainArrow(1, true);
+            callBimorphicXmXm(plainArrow, 1, true); callBimorphicXmXm(altArrow, 1, true);
+            callBimorphicLocalXm(localAdd, 1, true); callBimorphicLocalXm(plainArrow, 1, true);
+            callCtor(1, 1, true); callClassCtor(1, 1, true);
+            callDynamic(add, 1, 1, true); callBoom(1, true);
+        ");
+        store.gc(None).unwrap();
+
+        // 4. Verify EVERY cross-module call now takes the direct fast path!
+        let before_hits = hits(&mut store);
+        let before_ctors = construct_hits(&mut store);
+        turn(&mut store, "
+            print(callMono(30, 40, true));
+            print(callUnder(7, true));
+            print(callOver(6, true));
+            print(callLexArrow(4, true));
+            print(callPlainArrow(3, true));
+            print(callBimorphicXmXm(plainArrow, 3, true) + ' ' + callBimorphicXmXm(altArrow, 3, true));
+            print(callBimorphicLocalXm(localAdd, 3, true) + ' ' + callBimorphicLocalXm(plainArrow, 3, true));
+            const q1 = callCtor(9, 10, true); print(q1.x + ',' + q1.y);
+            const q2 = callClassCtor(11, 12, true); print(q2.x + ',' + q2.y);
+            print(callDynamic(add, 10, 20, true));
+            print(callDynamic(mul, 10, 20, true));
+            try { callDynamic(42, 1, 2, true); } catch (e) { print(e.constructor.name); }
+            try { callBoom(-3, true); } catch (e) {
+                print(e.message + ' ' + e.stack.includes('boom') + ' ' + e.stack.includes('callBoom'));
+            }
+        ");
+        let gained_hits = hits(&mut store) - before_hits;
+        let gained_ctors = construct_hits(&mut store) - before_ctors;
+        // 12 direct calls (mono, under, over, lexArrow, plainArrow, 2x xm-xm, 2x local-xm,
+        // function ctor `new Point`, dynamic(add), boom); `new ClassPoint` uses an eager
+        // class source descriptor and stays on the general path, and dynamic(mul)/dynamic(42) miss.
+        assert_eq!(gained_hits, 12, "all 12 cross-module direct calls must hit (got {gained_hits})");
+        assert_eq!(gained_ctors, 1, "cross-module function constructor must hit (got {gained_ctors})");
+
+        let expected_before = "7\n17\n18\nMODB:54\n12\n12 15\n1003 12\n5,6\n7,8\n30\n6\n";
+        let expected_after = "70\n17\n18\nMODB:54\n12\n12 15\n1003 12\n9,10\n11,12\n30\n200\nTypeError\nboom:-3 true true\n";
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), format!("{expected_before}{expected_after}"));
+
+        // 5. Verify retiring EITHER caller_base OR target_base cleans up cross-module waiters!
+        for retire_caller in [true, false] {
+            let mut store = super::super::http::tests::modules(64, SOURCES, false);
+            turn(&mut store, "callMono(1, 2, true); callMono(1, 2, false);");
+            let mut reqs = take_tier_up_requests(&mut store).unwrap();
+            assert_eq!(reqs.len(), 1);
+            let req = reqs.pop().unwrap();
+            let caller_base = req.request.id_base;
+            let compiled = req.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+            assert_eq!(waiting(&store), (1, 1));
+            let target_base = *store.data().offscript().dynamic.as_ref().unwrap()
+                .background.as_ref().unwrap().late.xm_by_base.keys().next().unwrap();
+            assert_ne!(caller_base, target_base);
+            let dead = if retire_caller { caller_base } else { target_base };
+            retire_namespaces(&mut store, &[dead].into());
+            assert_eq!(waiting(&store), (0, 0), "retiring {} must clear cross-module waiters",
+                if retire_caller { "caller" } else { "target" });
+        }
+    }
+
+    #[cfg(all(feature = "http", feature = "adaptive-codegen"))]
+    #[test]
+    fn rebind_late_calls_and_xm_exports_preserve_layout_fingerprint() {
+        use super::super::tests::turn;
+        const SOURCES: &[(&str, &str)] = &[
+            ("layout_a.mjs", "
+                import { extFn } from 'layout_b.mjs';
+                function localFn(x) { return x + 1; }
+                function caller(x, go) { return go ? localFn(x) + extFn(x) : 0; }
+                globalThis.caller = caller; globalThis.localFn = localFn; globalThis.extFn = extFn;
+            "),
+            ("layout_b.mjs", "
+                export function extFn(x) { return x * 2; }
+            "),
+        ];
+        let mut store = super::super::http::tests::modules(64, SOURCES, false);
+        if !store.engine().offscript_supports_block_counters() { return; }
+        turn(&mut store, "caller(3, true); caller(3, false);");
+        let mut reqs = take_tier_up_requests(&mut store).unwrap();
+        assert_eq!(reqs.len(), 1);
+        let req = reqs.pop().unwrap();
+        // Compile the exact same TierUpRequest twice to verify deterministic Wasm bytes
+        // with both rebind_late_calls and offscript.xm.* exports.
+        let mut wasm1 = Vec::new();
+        let mut wasm2 = Vec::new();
+        let _ = req.compile(store.engine(), |engine, wasm, full| {
+            wasm1 = wasm.to_vec();
+            crate::units::script_module(engine, wasm, full)
+        }).unwrap();
+        let compiled = req.compile(store.engine(), |engine, wasm, full| {
+            wasm2 = wasm.to_vec();
+            crate::units::script_module(engine, wasm, full)
+        }).unwrap();
+        assert_eq!(wasm1, wasm2, "rebind_late_calls and offscript.xm.* must produce identical Wasm across passes");
+        // Verify counted -> learned compilation and live replace_unit_code keep bound cells intact!
+        let trainer = wasmtime::OffscriptTrainer::new(store.engine()).unwrap();
+        let (counted_bytes, _rec) = trainer.precompile(&wasm1, 0).unwrap();
+        let counted_module = unsafe { wasmtime::Module::deserialize(store.engine(), &counted_bytes) }.unwrap();
+        let counted_compiled = CompiledTierUp {
+            publish: None,
+            ticket: compiled.ticket,
+            unit: compiled.unit.clone(),
+            module: counted_module.clone(),
+            cached: false,
+            whole: None,
+        };
+        assert!(install_tier_up(&mut store, counted_compiled).unwrap());
+        let instance = store.data().offscript().dynamic.as_ref().unwrap().script_instances.last().unwrap().0;
+        // Promote localFn and extFn so both late cells bind on `instance`.
+        turn(&mut store, "for (let i = 0; i < 4; i++) { localFn(i); extFn(i); }");
+        for r in take_tier_up_requests(&mut store).unwrap() {
+            let c = r.compile(store.engine(), crate::units::script_module).unwrap();
+            assert!(install_tier_up(&mut store, c).unwrap());
+        }
+        // Run hot calls to populate block counters, then compile learned layout and hot-swap.
+        turn(&mut store, "let s = 0; for (let i = 0; i < 100; i++) s += caller(i, true); print(s);");
+        let mut builder = wasmtime::CodeBuilder::new(store.engine());
+        builder.wasm_binary(&wasm1, None).unwrap();
+        builder.offscript_block_layout(&counted_module).unwrap();
+        let learned_bytes = builder.compile_module_serialized().unwrap();
+        let learned_module = unsafe { wasmtime::Module::deserialize(store.engine(), &learned_bytes) }.unwrap();
+        let swapped = unsafe { replace_unit_code(&mut store, instance, &learned_module) }.unwrap();
+        assert!(swapped, "learned layout replacement must succeed on unit with rebind_late_calls + offscript.xm.*");
+        turn(&mut store, "print(caller(10, true));");
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), "14950\n31\n");
     }
 }

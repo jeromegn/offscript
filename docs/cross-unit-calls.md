@@ -1,9 +1,54 @@
 # Calls between promoted units
 
-Two independent experiments target calls left after specialization. Both
-default to off. Each combination has its own compiled cache entries.
+## Late call rebinding and arrow targets (default on)
 
-## Join a method read and a call
+A promoted unit calls a function in another unit of the same module through a
+private mutable `i32` cell (`$fs_external_code_<id>`, initialized to `-1`).
+When a caller promotes before its callee, the cell starts unbound and calls fall
+back to `fs_call_scalarN`. By default (`OFFSCRIPT_LATE_CALLS=1`, opt out with
+`OFFSCRIPT_LATE_CALLS=0`), each module request also includes observed targets
+that are still interpreted — including arrow functions, whose direct sites pass
+the closure's lexical receiver (`Function.$this`) after the code guard.
+
+When a later installation publishes a waited-on function, the Store re-runs the
+caller's `offscript.dynamic.link` export, which refreshes only cells still `< 0`
+without recompiling or holding any GC references.
+
+## Portable cross-module direct JS calls
+
+Calls across linked ES module namespaces (for example `nitro` -> `h3` ->
+`radix3` -> `@vue/server-renderer` or `next-server` -> `app-render` ->
+`react-dom-server`) resolve targets across the Store's loaded namespaces in
+`call_feedback::snapshot_with_namespaces`. Each distinct cross-module target
+(up to 128 per unit, supporting monomorphic sites, bimorphic local/cross-module
+pairs, arrows, and constructors) is represented by a portable descriptor:
+`(script_identity, local_id, expected_arguments, arrow, construct)` — with no
+Store-local namespace base or GC root.
+
+Units with cross-module targets emit `$fs_external_code_xm_<slot>` cells
+(initialized to `-1`) and a self-describing link table:
+
+- `offscript.xm.count() -> i32`: number of cross-module slots in this unit.
+- `offscript.xm.meta(slot) -> (i64, i32, i32)`: 96-bit `script_identity` plus
+  `local_id | (construct << 30)`.
+- `offscript.xm.bind(slot, global_id) -> i32`: monotonically fills an unbound
+  (`-1`) slot via `$fs_lazy_scalar_code` (or `$fs_lazy_construct_scalar_code`
+  when `construct` is set).
+
+Because the link table is embedded in the Wasm module itself, `.tier` native
+images loaded cold from disk cache bind cleanly to the new Store's live module
+bases without recompiling. Targets already promoted bind immediately at unit
+installation; targets still in Tier 0 register in `late::Callers` under the
+target namespace and bind automatically via `offscript.xm.bind` when that module
+promotes. Retiring either the caller or target namespace releases its waiter
+entries.
+
+## Optional experiments
+
+Two independent experiments target residual calls left after specialization.
+Both default to off. Each combination has its own compiled cache entries.
+
+### Join a method read and a call
 
 With `OFFSCRIPT_METHOD_PAIR=1`, promoted code can use one helper for
 `object.method(args)`. Sites of the same arity in a unit share the helper.
@@ -17,7 +62,7 @@ the read. A getter must still run before any observable argument effect.
 The compiler also rules out local writes that an exception handler or later
 code might see. Loop sites that already use a local method reader keep it.
 
-## Enter a closure across a unit boundary
+### Enter a closure across a unit boundary
 
 With `OFFSCRIPT_CROSS_CALL=1`, the caller can check the live closure and
 call through its code table directly. This saves a trip through the shared
@@ -35,7 +80,9 @@ returns and Map and Set intrinsics keep their existing paths.
 ## Check coverage
 
 `OFFSCRIPT_TIER_STATS=1` reports compiled sites in `offscript-method-pairs`,
-`offscript-direct-calls` (the `cross_unit` field) and `offscript-cross-calls`.
+`offscript-direct-calls` (the `cross_unit` field), `offscript-cross-calls`,
+`offscript-xm-calls` (immediate and deferred cross-module bindings), and
+`offscript-late-calls` (same-module and cross-module late rebindings).
 A compiled site might never run. Add `OFFSCRIPT_GUARD_STATS=1` to count
 executions during adaptive training. `offscript-guard-counts` reports method
 calls by arity, own and inherited slot hits, general call fallbacks, and

@@ -133,21 +133,73 @@ type Shared = std::sync::Arc<(Unit, wasmtime::Module)>;
 // entry just before its next use. While workers are starting, permit more
 // small units under the same byte limit. Store-owned state is never shared.
 const STARTUP_ENTRIES: usize = 1024;
+// Multi-worker servers flush the large startup cache once every worker is
+// ready. Dynamic route chunks loaded on the first requests afterward still
+// cross all workers, so keep a strictly bounded post-startup LRU per active
+// multi-worker Engine (zero GC/Store roots).
+const POST_STARTUP_ENTRIES: usize = 64;
+const POST_STARTUP_BYTES: usize = 4 << 20;
+const MAX_POST_STARTUP_ENGINES: usize = 4;
+
+static POST_STARTUP_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POST_STARTUP_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PostStartupStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub entries: usize,
+    pub bytes: usize,
+}
 
 type Entry = ([u8; 32], Shared, usize);
 struct Reuse {
     entries: std::collections::VecDeque<Entry>,
     bytes: usize,
     starting: Vec<wasmtime::Engine>,
+    /// Weak handles for Engines that completed multi-worker startup
+    /// (`StartupReuse` with `workers > 1`). Weak so an unused or failed
+    /// Engine is never retained.
+    post_startup_engines: Vec<wasmtime::EngineWeak>,
+    /// Strictly bounded post-startup LRU (`<= POST_STARTUP_ENTRIES` and
+    /// `<= POST_STARTUP_BYTES`) for lazy route chunks loaded after startup.
+    post_startup: std::collections::VecDeque<Entry>,
+    post_startup_bytes: usize,
 }
 
 static REUSE: std::sync::Mutex<Reuse> = std::sync::Mutex::new(Reuse {
     entries: std::collections::VecDeque::new(),
     bytes: 0,
     starting: Vec::new(),
+    post_startup_engines: Vec::new(),
+    post_startup: std::collections::VecDeque::new(),
+    post_startup_bytes: 0,
 });
 
 impl Reuse {
+    fn is_starting(&self, engine: &wasmtime::Engine) -> bool {
+        self.starting.iter().any(|e| wasmtime::Engine::same(e, engine))
+    }
+
+    fn is_post_startup(&self, engine: &wasmtime::Engine) -> bool {
+        !self.is_starting(engine)
+            && self.post_startup_engines.iter().any(|weak| {
+                weak.upgrade().is_some_and(|e| wasmtime::Engine::same(&e, engine))
+            })
+    }
+
+    fn register_post_startup(&mut self, engine: &wasmtime::Engine) {
+        self.post_startup_engines.retain(|weak| weak.upgrade().is_some());
+        if !self.post_startup_engines.iter().any(|weak| {
+            weak.upgrade().is_some_and(|e| wasmtime::Engine::same(&e, engine))
+        }) {
+            if self.post_startup_engines.len() >= MAX_POST_STARTUP_ENGINES {
+                self.post_startup_engines.remove(0);
+            }
+            self.post_startup_engines.push(engine.weak());
+        }
+    }
+
     fn remove(&mut self, digest: &[u8; 32]) -> Option<Entry> {
         let at = self.entries.iter().position(|(key, _, _)| key == digest)?;
         let entry = self.entries.remove(at)?;
@@ -155,10 +207,85 @@ impl Reuse {
         Some(entry)
     }
 
+    fn remove_post_startup(&mut self, digest: &[u8; 32]) -> Option<Entry> {
+        let at = self.post_startup.iter().position(|(key, _, _)| key == digest)?;
+        let entry = self.post_startup.remove(at)?;
+        self.post_startup_bytes -= entry.2;
+        Some(entry)
+    }
+
+    fn remove_all(&mut self, digest: &[u8; 32]) -> Vec<Entry> {
+        let mut removed = Vec::new();
+        while let Some(entry) = self.remove(digest) {
+            removed.push(entry);
+        }
+        while let Some(entry) = self.remove_post_startup(digest) {
+            removed.push(entry);
+        }
+        removed
+    }
+
+    fn lookup(&mut self, engine: &wasmtime::Engine, digest: &[u8; 32]) -> Option<Shared> {
+        if let Some((_, unit, _)) = self.entries.iter().find(|(key, unit, _)| {
+            key == digest && wasmtime::Engine::same(unit.1.engine(), engine)
+        }) {
+            return Some(unit.clone());
+        }
+        if let Some(at) = self.post_startup.iter().position(|(key, unit, _)| {
+            key == digest && wasmtime::Engine::same(unit.1.engine(), engine)
+        }) {
+            let entry = self.post_startup.remove(at).unwrap();
+            let hit = entry.1.clone();
+            self.post_startup.push_back(entry);
+            POST_STARTUP_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Some(hit);
+        }
+        if self.is_post_startup(engine) {
+            POST_STARTUP_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        None
+    }
+
     /// Returns what it displaced, to be destroyed outside the lock.
     fn insert(&mut self, digest: [u8; 32], unit: Shared, bytes: usize) -> Vec<Entry> {
+        let engine = unit.1.engine().clone();
+        if self.is_post_startup(&engine) {
+            let mut removed = Vec::new();
+            // Evict any post-startup entries from a different Engine so a replaced
+            // multi-worker server/test Engine is never pinned by this table.
+            let mut i = 0;
+            while i < self.post_startup.len() {
+                if !wasmtime::Engine::same(self.post_startup[i].1.1.engine(), &engine) {
+                    let old = self.post_startup.remove(i).unwrap();
+                    self.post_startup_bytes -= old.2;
+                    removed.push(old);
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(at) = self.post_startup.iter().position(|(key, existing, _)| {
+                *key == digest && wasmtime::Engine::same(existing.1.engine(), &engine)
+            }) {
+                let old = self.post_startup.remove(at).unwrap();
+                self.post_startup_bytes -= old.2;
+                removed.push(old);
+            }
+            if bytes > POST_STARTUP_BYTES {
+                return removed;
+            }
+            self.post_startup.push_back((digest, unit, bytes));
+            self.post_startup_bytes += bytes;
+            while self.post_startup.len() > POST_STARTUP_ENTRIES
+                || self.post_startup_bytes > POST_STARTUP_BYTES
+            {
+                let entry = self.post_startup.pop_front().unwrap();
+                self.post_startup_bytes -= entry.2;
+                removed.push(entry);
+            }
+            return removed;
+        }
         let mut removed: Vec<Entry> = self.remove(&digest).into_iter().collect();
-        let starting = self.starting.iter().any(|e| wasmtime::Engine::same(e, unit.1.engine()));
+        let starting = self.is_starting(&engine);
         let entries = if starting { STARTUP_ENTRIES } else { REUSE_ENTRIES };
         self.entries.push_back((digest, unit, bytes));
         self.bytes += bytes;
@@ -181,33 +308,51 @@ impl Reuse {
                 self.entries.push_back(entry);
             }
         }
+        for _ in 0..self.post_startup.len() {
+            let entry = self.post_startup.pop_front().unwrap();
+            if wasmtime::Engine::same(entry.1.1.engine(), engine) {
+                self.post_startup_bytes -= entry.2;
+                released.push(entry);
+            } else {
+                self.post_startup.push_back(entry);
+            }
+        }
         released
     }
 }
 
 /// Held until the last worker is ready, including on early startup failure.
 #[cfg(any(test, all(feature = "http", not(offscript_compact))))]
-pub(crate) struct StartupReuse(wasmtime::Engine);
+pub(crate) struct StartupReuse {
+    engine: wasmtime::Engine,
+    multi_worker: bool,
+}
 
 #[cfg(any(test, all(feature = "http", not(offscript_compact))))]
 impl StartupReuse {
     pub(crate) fn new(engine: &wasmtime::Engine, workers: usize) -> Self {
-        if workers > 1 {
+        let multi_worker = workers > 1;
+        if multi_worker {
             REUSE.lock().unwrap_or_else(|e| e.into_inner()).starting.push(engine.clone());
         }
-        Self(engine.clone())
+        Self { engine: engine.clone(), multi_worker }
     }
 }
 
 #[cfg(any(test, all(feature = "http", not(offscript_compact))))]
 impl Drop for StartupReuse {
     fn drop(&mut self) {
-        let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = reuse.starting.iter().position(|e| wasmtime::Engine::same(e, &self.0)) {
-            reuse.starting.swap_remove(at);
-        }
-        let released = reuse.release(&self.0);
-        drop(reuse);
+        let released = {
+            let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(at) = reuse.starting.iter().position(|e| wasmtime::Engine::same(e, &self.engine)) {
+                reuse.starting.swap_remove(at);
+            }
+            let released = reuse.release(&self.engine);
+            if self.multi_worker {
+                reuse.register_post_startup(&self.engine);
+            }
+            released
+        };
         drop(released);
     }
 }
@@ -219,12 +364,21 @@ pub(crate) fn release(engine: &wasmtime::Engine) {
     drop(released);
 }
 
+pub(crate) fn post_startup_stats() -> PostStartupStats {
+    let reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
+    PostStartupStats {
+        hits: POST_STARTUP_HITS.load(std::sync::atomic::Ordering::Relaxed),
+        misses: POST_STARTUP_MISSES.load(std::sync::atomic::Ordering::Relaxed),
+        entries: reuse.post_startup.len(),
+        bytes: reuse.post_startup_bytes,
+    }
+}
+
 /// A unit this process holds for `digest`, compiled for `engine` (a module
 /// belongs to its engine; another engine with the same configuration has
 /// the same digest).
 pub(crate) fn reused(engine: &wasmtime::Engine, digest: &[u8; 32]) -> Option<Shared> {
-    REUSE.lock().unwrap_or_else(|e| e.into_inner()).entries.iter()
-        .find(|(key, unit, _)| key == digest && wasmtime::Engine::same(unit.1.engine(), engine)).map(|(_, unit, _)| unit.clone())
+    REUSE.lock().unwrap_or_else(|e| e.into_inner()).lookup(engine, digest)
 }
 
 pub(crate) fn keep(digest: [u8; 32], unit: Shared) {
@@ -237,13 +391,18 @@ pub(crate) fn keep(digest: [u8; 32], unit: Shared) {
 
 /// Evict this Engine's reuse references. Store-owned instances/modules stay alive.
 pub(crate) fn trim(engine: &wasmtime::Engine) -> usize {
-    let Ok(mut reuse) = REUSE.try_lock() else { return 0 };
-    let before = reuse.bytes;
-    let released = reuse.release(engine);
-    let bytes = before - reuse.bytes;
-    drop(reuse);
-    drop(released);
-    bytes
+    let module_bytes = match REUSE.try_lock() {
+        Ok(mut reuse) => {
+            let before = reuse.bytes + reuse.post_startup_bytes;
+            let released = reuse.release(engine);
+            let bytes = before - (reuse.bytes + reuse.post_startup_bytes);
+            drop(reuse);
+            drop(released);
+            bytes
+        }
+        Err(_) => 0,
+    };
+    module_bytes + super::tier_up_cache::trim(engine)
 }
 
 pub(crate) fn deferred_bodies_name(digest: &[u8; 32]) -> Option<String> {
@@ -382,7 +541,7 @@ pub(crate) fn retire_if_eager(eager: &[u8; 32], lazy: &[u8; 32]) {
 fn evict_reuse(digest: &[u8; 32]) {
     let removed = {
         let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
-        reuse.remove(digest)
+        reuse.remove_all(digest)
     };
     drop(removed);
 }
@@ -441,6 +600,7 @@ mod tests {
         };
         let mut reuse = Reuse {
             entries: Default::default(), bytes: 0, starting: vec![starting.clone()],
+            post_startup_engines: Default::default(), post_startup: Default::default(), post_startup_bytes: 0,
         };
         let graph = REUSE_ENTRIES + 44;
         // The second worker asks in the same order and finds everything.
@@ -580,5 +740,102 @@ mod tests {
         let mut long = record.clone();
         long[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode(&long).is_none());
+    }
+
+    #[test]
+    fn post_startup_lru_reuses_route_chunks_within_strict_bounds_and_evicts_old_engines() {
+        let key = |n: usize| {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            key
+        };
+        let engine_a = wasmtime::Engine::default();
+        let engine_b = wasmtime::Engine::default();
+        let weak_a = engine_a.weak();
+        let unit_a = empty_unit(&engine_a);
+        let unit_b = empty_unit(&engine_b);
+
+        // Private Reuse instance for deterministic bounds/LRU/eviction assertions.
+        let mut reuse = Reuse {
+            entries: Default::default(),
+            bytes: 0,
+            starting: Vec::new(),
+            post_startup_engines: Vec::new(),
+            post_startup: Default::default(),
+            post_startup_bytes: 0,
+        };
+        reuse.register_post_startup(&engine_a);
+        reuse.register_post_startup(&engine_b);
+
+        // Oversized single chunk (> POST_STARTUP_BYTES) is never admitted.
+        assert!(reuse.insert(key(999), unit_a.clone(), POST_STARTUP_BYTES + 1).is_empty());
+        assert_eq!((reuse.post_startup.len(), reuse.post_startup_bytes), (0, 0));
+
+        // Entry cap (64) with LRU recency refresh on lookup.
+        for n in 0..POST_STARTUP_ENTRIES {
+            assert!(reuse.insert(key(n), unit_a.clone(), 1024).is_empty());
+        }
+        assert_eq!(
+            (reuse.post_startup.len(), reuse.post_startup_bytes),
+            (POST_STARTUP_ENTRIES, POST_STARTUP_ENTRIES * 1024)
+        );
+        // Refresh key(0) via lookup so key(1) becomes the LRU victim.
+        let hit = reuse.lookup(&engine_a, &key(0)).expect("LRU hit on key(0)");
+        assert!(std::sync::Arc::ptr_eq(&hit, &unit_a));
+        assert!(reuse.lookup(&engine_b, &key(0)).is_none(), "different engine must miss");
+        assert_eq!(reuse.insert(key(POST_STARTUP_ENTRIES), unit_a.clone(), 1024).len(), 1);
+        assert!(reuse.lookup(&engine_a, &key(0)).is_some(), "refreshed entry survived");
+        assert!(reuse.lookup(&engine_a, &key(1)).is_none(), "oldest unrefreshed entry evicted");
+        assert_eq!(reuse.post_startup.len(), POST_STARTUP_ENTRIES);
+
+        // Byte cap (4 MiB) strictly enforced.
+        let chunk = POST_STARTUP_BYTES / 2;
+        reuse.insert(key(1000), unit_a.clone(), chunk);
+        reuse.insert(key(1001), unit_a.clone(), chunk);
+        assert_eq!(reuse.post_startup.len(), 2);
+        assert_eq!(reuse.post_startup_bytes, POST_STARTUP_BYTES);
+        reuse.insert(key(1002), unit_a.clone(), chunk);
+        assert_eq!(reuse.post_startup.len(), 2);
+        assert_eq!(reuse.post_startup_bytes, POST_STARTUP_BYTES);
+        assert!(reuse.lookup(&engine_a, &key(1000)).is_none());
+        assert!(reuse.lookup(&engine_a, &key(1001)).is_some());
+        assert!(reuse.lookup(&engine_a, &key(1002)).is_some());
+
+        // Inserting for a new multi-worker Engine immediately evicts and drops the old Engine's entries.
+        drop(hit);
+        drop(unit_a);
+        drop(engine_a);
+        // Only `reuse.post_startup` still pinned `engine_a`.
+        assert!(weak_a.upgrade().is_some());
+        let evicted = reuse.insert(key(2000), unit_b.clone(), 1024);
+        assert_eq!(evicted.len(), 2);
+        drop(evicted);
+        assert!(weak_a.upgrade().is_none(), "old multi-worker Engine must be reclaimed");
+        assert_eq!((reuse.post_startup.len(), reuse.post_startup_bytes), (1, 1024));
+        assert!(reuse.lookup(&engine_b, &key(2000)).is_some());
+
+        // End-to-end StartupReuse -> post-startup sharing -> trim release.
+        let srv_engine = wasmtime::Engine::default();
+        let startup_key = [0xb1; 32];
+        let route_key = [0xb2; 32];
+        let startup_unit = empty_unit(&srv_engine);
+        let route_unit = empty_unit(&srv_engine);
+        {
+            let _guard = StartupReuse::new(&srv_engine, 4);
+            keep(startup_key, startup_unit);
+            assert!(reused(&srv_engine, &startup_key).is_some());
+        }
+        // Startup entries are flushed on drop.
+        assert!(reused(&srv_engine, &startup_key).is_none());
+        // Post-startup route chunk loaded by worker 0 is reused in memory by sibling workers.
+        keep(route_key, route_unit.clone());
+        let reused_route = reused(&srv_engine, &route_key).expect("post-startup hit");
+        assert!(std::sync::Arc::ptr_eq(&reused_route, &route_unit));
+        assert!(wasmtime::Module::same(&reused_route.1, &route_unit.1));
+        assert!(reused(&engine_b, &route_key).is_none());
+        // trim() drops all post-startup references for this engine.
+        let freed = trim(&srv_engine);
+        assert!(freed >= route_unit.0.bytes());
+        assert!(reused(&srv_engine, &route_key).is_none());
     }
 }
