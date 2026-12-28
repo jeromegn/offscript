@@ -393,9 +393,9 @@ pub(crate) fn comparison(name: &str) -> Option<Option<&'static str>> {
     Some(match base {
         "strict_equal" | "loose_equal" | "less_than" | "less_than_or_equal" | "greater_than"
         | "greater_than_or_equal" => None,
-        // `"key" in object` (oxc's literal-key form and its site variant)
-        // returns new_boolean's i31 0 or 1.
-        "fs_query_in" | "fs_query_in_at" => None,
+        // `"key" in object` (oxc's literal-key form, named form, and dynamic `in`)
+        // returns i31 0 or 1.
+        "fs_query_in" | "fs_query_in_at" | "operator_in" | "fs_operator_in_named" => None,
         // Likewise every return of instance_of; a hook's goes through ToBoolean.
         "instance_of" => None,
         // Not inverted helpers: their generated bodies compare directly.
@@ -431,6 +431,7 @@ fn boolean_i32(w: &W) -> bool {
                     | "fs_typeof_is_undefined" | "fs_loose_equal_literal"
                     | "fs_is_small_integer" | "fs_ordinary_callable"
                     | "fs_string_equals" | "fs_memory_equals" | "compare_string_and_static_string"
+                    | "fs_has_property_key" | "fs_has_named_property"
                 )
                 || crate::numeric_locals::is_value_truthy(name)
         }
@@ -780,11 +781,26 @@ fn value_end(output: &[W]) -> usize {
     end
 }
 
-fn canonical_boolean_call(name: &str) -> bool {
+/// Calls whose return type is `i31ref` and whose value is always `0` or `1`
+/// (never null or `2`). Safe to unbox directly with `i31.get_u`.
+fn boolean_i31_call(name: &str) -> bool {
     comparison(name).is_some()
+        || matches!(
+            name,
+            "$new_boolean"
+                | "$fs_delete_property_value"
+                | "$fs_delete_property_raw"
+                | "$fs_delete_identifier"
+                | "$fs_delete_global_binding"
+                | "$fs_with_delete_identifier"
+                | "$fs_delete_result"
+        )
+}
+
+fn canonical_boolean_call(name: &str) -> bool {
+    boolean_i31_call(name)
         || is_to_boolean_call(name)
         || is_logical_not_call(name)
-        || name == "$fs_delete_property_value"
 }
 
 fn producer_fact(slice: &[W], facts: &FactMap, for_in_strings: bool) -> Option<LocalFact> {
@@ -1124,6 +1140,24 @@ fn boolean_tests_flow(
             continue;
         }
 
+        if matches!(&instruction, W::Call(name) if is_to_boolean_call(name)) {
+            let end = value_end(&output);
+            let already_bool = match &output[..end] {
+                [.., W::Call(c)] if canonical_boolean_call(c) => true,
+                [.., W::I32Const(1), W::I32And, W::RefI31] => true,
+                [.., boolean, W::RefI31] if boolean_i32(boolean) => true,
+                [.., W::LocalGet(name) | W::LocalTee(name)]
+                    if facts.get(name) == Some(&LocalFact::Bool) =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            if already_bool {
+                count += 1;
+                continue;
+            }
+        }
         if matches!(&instruction, W::Call(name) if is_logical_not_call(name)) {
             let end = value_end(&output);
             match &output[..end] {
@@ -1141,7 +1175,7 @@ fn boolean_tests_flow(
                     count += 1;
                     continue;
                 }
-                [.., W::Call(name)] if comparison(name).is_some() => {
+                [.., W::Call(name)] if boolean_i31_call(name) => {
                     output.extend([W::I31GetU, W::I32Eqz, W::ref_i31()]);
                     count += 1;
                     continue;
@@ -1235,15 +1269,11 @@ fn boolean_tests_flow(
                     output.push(W::I31GetU);
                     count += 1;
                 }
-                [.., W::Call(name)] if comparison(name).is_some() => {
+                [.., W::Call(name)] if boolean_i31_call(name) => {
                     if let Some(Some(positive)) = comparison(name) {
                         output[end - 1] = W::call(positive);
                         negate = !negate;
                     }
-                    output.push(W::I31GetU);
-                    count += 1;
-                }
-                [.., W::Call(name)] if name == "$fs_delete_property_value" => {
                     output.push(W::I31GetU);
                     count += 1;
                 }
@@ -1640,6 +1670,7 @@ impl GuardContext<'_, '_, '_> {
                         "$fs_regex_tested"
                             | "$fs_array_boolean"
                             | "$fs_cse_done"
+                            | "$fs_cic_done"
                             | "$fs_split_done"
                             | "$fs_store_done"
                     ) => {}
@@ -2729,5 +2760,52 @@ mod fused_tests {
         assert!(text.contains("i31.get_u"), "{text}");
         assert!(text.contains("i32.const 1"), "{text}");
         assert!(text.contains("struct.get $String $length"), "{text}");
+    }
+
+    #[test]
+    fn boolean_producers_and_redundant_to_boolean_elide_truthiness_tree() {
+        let mut locals = crate::name_collections::NameSet::default();
+        locals.insert("$flag".into());
+        let mut body = vec![
+            // operator_in -> i31.get_u
+            W::call("$operator_in"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            // fs_operator_in_named -> i31.get_u
+            W::call("$fs_operator_in_named"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            // instance_of -> i31.get_u
+            W::call("$instance_of"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            // fs_delete_property_raw + logical_not -> i31.get_u i32.eqz ref.i31
+            W::call("$fs_delete_property_raw"),
+            W::call("$logical_not"),
+            W::Drop,
+            // ToBoolean(instance_of(...)) -> elided completely
+            W::call("$instance_of"),
+            W::call("$ToBoolean"),
+            W::local_set("$flag"),
+            W::local_get("$flag"),
+            W::call("$ToBoolean"),
+            W::Drop,
+            // fs_has_property_key -> ref.i31 -> cast_ref_to_i32_bool folds to direct i32
+            W::call("$fs_has_property_key"),
+            W::ref_i31(),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+        ];
+        let mut facts = FactMap::default();
+        let (folded, falls) = boolean_tests_flow(&mut body, &locals, &mut facts, false, true);
+        assert!(falls);
+        assert_eq!(folded, 7, "all 7 boolean tests/elisions should fold");
+        let mut f = WatFunction::new("t");
+        f.set_body(body);
+        let text = f.to_string();
+        assert!(!text.contains("$cast_ref_to_i32_bool"), "{text}");
+        assert!(!text.contains("$ToBoolean"), "{text}");
+        assert!(!text.contains("$logical_not"), "{text}");
+        assert_eq!(text.matches("i31.get_u").count(), 4, "{text}");
     }
 }

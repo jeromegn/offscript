@@ -9,6 +9,10 @@ pub(super) struct Cursor {
     key: Name,
     index: Name,
     fold: Option<Fold>,
+    /// True when neither `source`, `key`, nor `index` is ever written inside
+    /// the loop body, allowing every `source[key]` read in the body (including
+    /// inside branches and after calls) to use the live shape-guarded slot read.
+    all_reads: bool,
 }
 
 struct Fold {
@@ -98,6 +102,27 @@ fn fold(ops: &[W], source: &str, key: &str, keys: &Name, len: &Name) -> Option<F
     })
 }
 
+fn has_read(code: &[W], source: &str, key: &str) -> bool {
+    for i in 0..code.len() {
+        if read(&code[i..], source, key) {
+            return true;
+        }
+        if matches!(&code[i], W::Block { label, .. } if label == "$cursor_hit") {
+            continue;
+        }
+        let mut found = false;
+        crate::late_cleanup::for_each_list(&code[i], |nested| {
+            if !found {
+                found = has_read(nested, source, key);
+            }
+        });
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn detect(
     ops: &[W],
     source: &Name,
@@ -109,22 +134,31 @@ pub(super) fn detect(
     // A captured source can still be a direct Wasm local. Require the
     // same unmodified local at snapshot creation and at the read. If a
     // closure can replace it, lazy lowering emits a scope reload instead,
-    // which cannot match prefix(). Keep the key and fold output ordinary
-    // locals since the fold writes them without updating a captured scope.
+    // which never matches `LocalGet(source)`. Keep the key and fold output
+    // ordinary locals since the fold writes them without updating a captured scope.
     if source == key
-        || !(binding(source) || source.starts_with("$fs_lazy_v_"))
+        || !(binding(source)
+            || source.starts_with("$fs_lazy_v_")
+            || source.starts_with("$fs_scalar_arg"))
         || !binding(key)
-        || !prefix(ops, source, key)
         || changed(ops, source)
+        || changed(ops, index)
     {
         return None;
     }
+    let key_unchanged = !changed(ops, key);
     let fold = fold(ops, source, key, keys, len);
+    if fold.is_none()
+        && !((key_unchanged && has_read(ops, source, key)) || prefix(ops, source, key))
+    {
+        return None;
+    }
     Some(Cursor {
         source: source.clone(),
         key: key.clone(),
         index: index.clone(),
         fold,
+        all_reads: key_unchanged,
     })
 }
 
@@ -138,47 +172,57 @@ pub(super) fn locals(f: &mut WatFunction, n: usize, fold: bool) {
         );
         f.add_local_exact(format!("$cursor_sum{n}"), T::F64);
         f.add_local_exact(format!("$cursor_i{n}"), T::I32);
-    } else {
-        f.add_local_exact(format!("$cursor_value{n}"), T::Anyref);
     }
 }
 
 impl Cursor {
     fn rewrite_read(&self, body: &mut Vec<W>, n: usize) -> bool {
-        for i in 0..body.len() {
+        let mut rewritten = false;
+        let mut i = 0;
+        while i < body.len() {
             if read(&body[i..], &self.source, &self.key) {
-                let value = format!("$cursor_value{n}");
                 let hit = W::Identifier(flat_body(&format!("
                     local.get $cursor_obj{n} br_on_null $cursor_miss
                     struct.get $Object $shape local.get $cursor_shape{n} ref.eq i32.eqz br_if $cursor_miss
                     local.get $cursor_obj{n} struct.get $Object $values local.get {}
-                    array.get $PropertyValuesArray local.set {value} br $cursor_hit
+                    array.get $PropertyValuesArray br $cursor_hit
                 ", self.index)));
                 let mut check = vec![W::block("$cursor_miss", Signature::default(), vec![hit])];
                 check.extend(body.drain(i..i + 3));
-                check.push(W::local_set(&value));
-                body.splice(
-                    i..i,
-                    [
-                        W::block("$cursor_hit", Signature::default(), check),
-                        W::local_get(&value),
-                        W::ref_null_any(),
-                        W::local_set(&value),
-                    ],
+                body.insert(
+                    i,
+                    W::block(
+                        "$cursor_hit",
+                        Signature { params: Vec::new(), result: Some(T::Anyref) },
+                        check,
+                    ),
                 );
-                return true;
+                rewritten = true;
+                if !self.all_reads {
+                    return true;
+                }
+                i += 1;
+                continue;
+            }
+            if matches!(&body[i], W::Block { label, .. } if label == "$cursor_hit") {
+                i += 1;
+                continue;
             }
             let mut found = false;
             crate::late_cleanup::for_each_list(&body[i], |nested| {
-                if !found {
-                    found = self.rewrite_read(nested, n);
+                if self.all_reads || !found {
+                    found |= self.rewrite_read(nested, n);
                 }
             });
             if found {
-                return true;
+                rewritten = true;
+                if !self.all_reads {
+                    return true;
+                }
             }
+            i += 1;
         }
-        false
+        rewritten
     }
 
     pub(super) fn emit(&self, code: &mut Vec<W>, at: usize, n: usize) -> bool {
@@ -301,4 +345,74 @@ pub(super) fn install(module: &mut tarnik_ast::WatModule) {
         local.get $snapshot ref.null $Object ref.null $PropertyShape
     "#)));
     module.add_function(f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_enumerated(src: &str, key: &str) -> Vec<W> {
+        vec![W::local_get(src), W::local_get(key), W::call("$fs_read_enumerated")]
+    }
+
+    #[test]
+    fn rewrites_post_call_and_nested_reads_when_key_unchanged() {
+        let source = Name::from("$fs_scalar_arg1");
+        let key = Name::from("$fs_lexical_prop");
+        let keys = Name::from("$oxc_for_in_keys-1");
+        let index = Name::from("$oxc_for_in_index-1");
+        let len = Name::from("$oxc_for_in_len-1");
+        let mut branch = read_enumerated("$fs_scalar_arg1", "$fs_lexical_prop");
+        branch.push(W::Drop);
+        let mut body = vec![
+            W::local_get("$fs_lexical_prop"),
+            W::call("$is_unsafe_key"),
+            W::r#if(branch, None),
+        ];
+        body.extend(read_enumerated("$fs_scalar_arg1", "$fs_lexical_prop"));
+        body.push(W::Drop);
+
+        let plan = detect(&body, &source, &key, &keys, &index, &len)
+            .expect("post-call and nested for..in reads should be eligible");
+        assert!(plan.all_reads);
+        assert!(plan.fold.is_none());
+        assert!(plan.rewrite_read(&mut body, 0));
+
+        let mut f = WatFunction::new("t");
+        f.set_body(body);
+        let text = f.to_string();
+        assert_eq!(text.matches("$cursor_hit").count(), 4, "2 block headers + 2 br hits: {text}");
+        assert_eq!(text.matches("array.get $PropertyValuesArray").count(), 2, "{text}");
+        assert!(!text.contains("$cursor_value"), "result-typed block needs no scratch local: {text}");
+    }
+
+    #[test]
+    fn reassigned_key_restricts_to_prefix_read() {
+        let source = Name::from("$fs_binding_obj");
+        let key = Name::from("$fs_lexical_k");
+        let keys = Name::from("$oxc_for_in_keys-1");
+        let index = Name::from("$oxc_for_in_index-1");
+        let len = Name::from("$oxc_for_in_len-1");
+        // Key reassigned before read -> must reject.
+        let mut body = vec![W::local_get("$fs_lexical_other"), W::local_set("$fs_lexical_k")];
+        body.extend(read_enumerated("$fs_binding_obj", "$fs_lexical_k"));
+        assert!(detect(&body, &source, &key, &keys, &index, &len).is_none());
+
+        // Prefix read followed by key reassignment -> allowed for prefix only.
+        let mut prefix_body = read_enumerated("$fs_binding_obj", "$fs_lexical_k");
+        prefix_body.extend([
+            W::local_set("$fs_lexical_v"),
+            W::local_get("$fs_lexical_other"),
+            W::local_set("$fs_lexical_k"),
+        ]);
+        prefix_body.extend(read_enumerated("$fs_binding_obj", "$fs_lexical_k"));
+        prefix_body.push(W::Drop);
+        let plan = detect(&prefix_body, &source, &key, &keys, &index, &len).unwrap();
+        assert!(!plan.all_reads);
+        assert!(plan.rewrite_read(&mut prefix_body, 0));
+        let mut f = WatFunction::new("t");
+        f.set_body(prefix_body);
+        let text = f.to_string();
+        assert_eq!(text.matches("array.get $PropertyValuesArray").count(), 1, "{text}");
+    }
 }

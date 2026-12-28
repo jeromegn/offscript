@@ -34,17 +34,17 @@ use crate::name_collections::{NameMap, NameSet};
 use std::collections::BTreeSet;
 use tarnik_ast::{Name, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
-const MAX_FUNC_SITES: usize = 20;
-const MAX_BATCH_SITES: usize = 96;
-const MAX_PO_LOCALS: usize = 6;
+const MAX_FUNC_SITES: usize = 6;
+const MAX_BATCH_SITES: usize = 14;
+const MAX_PO_LOCALS: usize = 3;
 const INVALID_SHAPE: i32 = i32::MIN;
+const MIN_LARGE_METHOD_SITES: usize = 6;
 
 pub(super) const DONE: &str = "$fs_cic_done";
 const MISS: &str = "$fs_cic_miss";
 const CAST: &str = "$fs_cic_cast";
 const OBJ: &str = "$fs_cic_obj";
 const SITE: &str = "$fs_cic_site";
-const VAL: &str = "$fs_cic_val";
 const SHAPE: &str = "$fs_cic_shape";
 const VALUES: &str = "$fs_cic_values";
 
@@ -55,7 +55,7 @@ const UNIT_METHOD_LARGE: &str = "$fs_unit_method_large";
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_COMPACT_IC").is_some_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_COMPACT_IC").is_none_or(|v| v != "0"))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -361,20 +361,43 @@ enum EmitMode {
 fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
     let mut hit = Vec::new();
     let invalidate_shape_on_miss;
+    let is_read = cand.kind == SiteKind::Read;
+    // Inline bimorphic 2nd-shape check only for hot loop read sites to keep
+    // non-loop sites tiny while catching 2-shape loop polymorphism inline.
+    let bimorphic = is_read && cand.in_loop;
+    let read_slot_check = format!(
+        "local.tee {SITE} i32.load offset=24 i32.eq
+         (block $fs_cic_slot (param i32) (result i32)
+           if local.get {SITE} i32.load offset=28 br $fs_cic_slot end
+           local.get {SITE} i32.load offset=8 i32.const -16 i32.eq
+           if
+             local.get {SITE} i32.load offset=4 local.tee {SITE} i32.const 6 i32.shr_u
+             local.get {SHAPE} i32.eq
+             if local.get {SITE} i32.const 63 i32.and br $fs_cic_slot end
+           end
+           br {MISS})"
+    );
     match mode {
         EmitMode::ReuseShape => {
             invalidate_shape_on_miss = true;
-            hit.push(W::local_get(SHAPE));
-            hit.push(cand.cell_op.clone());
-            hit.push(raw(&format!(
-                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
-                 local.get {VALUES} local.get {SITE} i32.load offset=28"
-            )));
+            if bimorphic {
+                hit.push(W::local_get(VALUES));
+                hit.push(W::local_get(SHAPE));
+                hit.push(cand.cell_op.clone());
+                hit.push(raw(&read_slot_check));
+            } else {
+                hit.push(W::local_get(SHAPE));
+                hit.push(cand.cell_op.clone());
+                hit.push(raw(&format!(
+                    "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                     local.get {VALUES} local.get {SITE} i32.load offset=28"
+                )));
+            }
         }
         EmitMode::Dominated { slot, save_shape } => {
             invalidate_shape_on_miss = save_shape;
             let po = po_local(slot);
-            let tee_shape = if save_shape { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_shape = if save_shape || bimorphic { format!(" local.tee {SHAPE}") } else { String::new() };
             let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
             hit.push(raw(&format!(
                 "local.get {po} br_on_null {MISS}
@@ -383,11 +406,19 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
                  struct.get $PropertyShape $id i32.const 1 i32.add{tee_shape}"
             )));
             hit.push(cand.cell_op.clone());
-            hit.push(raw(&format!(
-                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
-                 local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                 local.get {SITE} i32.load offset=28"
-            )));
+            if bimorphic {
+                hit.push(raw(&format!(
+                    "{read_slot_check} local.set {SITE}
+                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                     local.get {SITE}"
+                )));
+            } else {
+                hit.push(raw(&format!(
+                    "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                     local.get {SITE} i32.load offset=28"
+                )));
+            }
         }
         EmitMode::DecodeAndSave { slot, multi_write, save_shape } => {
             invalidate_shape_on_miss = save_shape;
@@ -397,7 +428,7 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
             } else {
                 String::new()
             };
-            let tee_shape = if save_shape { format!(" local.tee {SHAPE}") } else { String::new() };
+            let tee_shape = if save_shape || bimorphic { format!(" local.tee {SHAPE}") } else { String::new() };
             let tee_vals = if save_shape { format!(" local.tee {VALUES}") } else { String::new() };
             hit.push(raw(&format!(
                 "(block {CAST} (result (ref $Object))
@@ -411,11 +442,19 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
                 src = cand.orig_recv,
             )));
             hit.push(cand.cell_op.clone());
-            hit.push(raw(&format!(
-                "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
-                 local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                 local.get {SITE} i32.load offset=28"
-            )));
+            if bimorphic {
+                hit.push(raw(&format!(
+                    "{read_slot_check} local.set {SITE}
+                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                     local.get {SITE}"
+                )));
+            } else {
+                hit.push(raw(&format!(
+                    "local.tee {SITE} i32.load offset=24 i32.ne br_if {MISS}
+                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
+                     local.get {SITE} i32.load offset=28"
+                )));
+            }
         }
         EmitMode::Standalone { save_shape } => {
             invalidate_shape_on_miss = save_shape;
@@ -440,9 +479,7 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
     }
     match cand.kind {
         SiteKind::Read => {
-            hit.push(raw(&format!(
-                "array.get $PropertyValuesArray local.set {VAL} br {DONE}"
-            )));
+            hit.push(raw(&format!("array.get $PropertyValuesArray br {DONE}")));
         }
         SiteKind::Store => {
             hit.push(cand.val_op.clone().unwrap());
@@ -461,17 +498,16 @@ fn emit_site(cand: &Candidate, mode: EmitMode) -> Vec<W> {
     }
     body.push(cand.cell_op.clone());
     body.push(cand.call_op.clone());
-    if cand.kind == SiteKind::Read {
-        body.push(W::local_set(VAL));
-    }
     let mut out = Vec::new();
     if let Some(prefix) = &cand.prefix {
         out.push(prefix.clone());
     }
-    out.push(W::block(DONE, Signature::default(), body));
-    if cand.kind == SiteKind::Read {
-        out.push(W::local_get(VAL));
-    }
+    let sig = if is_read {
+        Signature { params: Vec::new(), result: Some(T::Anyref) }
+    } else {
+        Signature::default()
+    };
+    out.push(W::block(DONE, sig, body));
     out
 }
 
@@ -768,10 +804,61 @@ fn localize_methods_only(list: &mut [W]) -> usize {
     count
 }
 
+fn count_residual_calls(list: &[W], target: &str, in_loop: bool) -> (usize, bool) {
+    let mut count = 0;
+    let mut looped = false;
+    for w in list {
+        match w {
+            W::Call(callee) if callee == target => {
+                count += 1;
+                looped |= in_loop;
+            }
+            W::Block { label, .. }
+                if super::hot_reads::GUARDED.iter().any(|g| label == *g) || label == DONE => {}
+            W::Loop { .. } => {
+                for_each_list(w, |child| {
+                    let (c, l) = count_residual_calls(child, target, true);
+                    count += c;
+                    looped |= l;
+                });
+            }
+            W::Try { try_block, .. } => {
+                let (c, l) = count_residual_calls(&try_block.borrow(), target, in_loop);
+                count += c;
+                looped |= l;
+            }
+            other => {
+                for_each_list(other, |child| {
+                    let (c, l) = count_residual_calls(child, target, in_loop);
+                    count += c;
+                    looped |= l;
+                });
+            }
+        }
+    }
+    (count, looped)
+}
+
 pub(crate) fn run(module: &mut WatModule) -> Stats {
     let mut remaining = MAX_BATCH_SITES;
     let mut stats = Stats::default();
-    let localize_methods = !super::method_pair::enabled();
+    let can_large_read = module.is_frozen("fs_read_compact_miss");
+    let (method_calls, loop_methods) = if !super::method_pair::enabled() {
+        module
+            .own_function_values()
+            .filter(|f| body_name(&f.name).is_some())
+            .fold((0usize, false), |(tot, lp), f| {
+                let (c, l) = count_residual_calls(&f.body.borrow(), METHOD_AT, false);
+                (tot + c, lp || l)
+            })
+    } else {
+        (0, false)
+    };
+    // Amortize the ~808 B non-inlined `$fs_unit_method_large` helper across
+    // >= 6 large-body method sites or any loop-hot method site in real units
+    // (always enabled in bare unit tests where runtime helpers are not frozen).
+    let localize_methods = !super::method_pair::enabled()
+        && (!can_large_read || loop_methods || method_calls >= MIN_LARGE_METHOD_SITES);
     for function in module.functions_mut() {
         if body_name(&function.name).is_none() {
             continue;
@@ -785,17 +872,16 @@ pub(crate) fn run(module: &mut WatModule) -> Stats {
             *recv_counts.entry(s.receiver.clone()).or_default() += 1;
         }
         // Score candidates: keep loop sites and shallow repeated receivers;
-        // drop deep cold branches (`branch_depth > 3` outside loops unless
-        // receiver is very frequent) to keep `.text` compact and L1i hot.
+        // drop deep cold branches to keep `.text` compact and L1i hot.
         let mut scored: Vec<(usize, usize)> = surveyed
             .iter()
             .enumerate()
             .filter_map(|(idx, s)| {
                 let n = recv_counts.get(&s.receiver).copied().unwrap_or(0);
                 let eligible = if s.in_loop {
-                    s.branch_depth <= 6
+                    s.branch_depth <= 2
                 } else {
-                    (n >= 2 && s.branch_depth <= 3) || (n >= 4 && s.branch_depth <= 4)
+                    (n >= 2 && s.branch_depth <= 1) || (n >= 4 && s.branch_depth <= 2)
                 };
                 if !eligible {
                     return None;
@@ -882,9 +968,6 @@ pub(crate) fn run(module: &mut WatModule) -> Stats {
             remaining = remaining.saturating_sub(done.reads + done.stores);
             function.add_local_exact(OBJ, T::ref_null("$Object"));
             function.add_local_exact(SITE, T::I32);
-            if done.reads != 0 {
-                function.add_local_exact(VAL, T::Anyref);
-            }
             if used_shape {
                 function.add_local_exact(SHAPE, T::I32);
                 function.add_local_exact(VALUES, T::ref_null("$PropertyValuesArray"));
@@ -963,7 +1046,25 @@ mod tests {
         assert_eq!(text.matches("br_on_cast").count(), 1, "{text}");
         assert_eq!(text.matches("local.set $fs_po_0").count(), 1, "{text}");
         assert_eq!(text.matches("local.get $fs_po_0").count(), 1, "{text}");
+        assert_eq!(text.matches("local.get $fs_cic_values").count(), 1, "{text}");
         assert_eq!(text.matches("local.get $fs_cic_shape").count(), 1, "{text}");
+        assert!(!text.contains("(local $fs_cic_val "), "{text}");
+    }
+
+    #[test]
+    fn loop_repeated_read_emits_bimorphic_slot_check() {
+        let mut inner = read("$a", 10, 32);
+        inner.push(W::Drop);
+        inner.extend(read("$a", 20, 64));
+        inner.push(W::Drop);
+        let mut m = module(vec![W::r#loop("$l", inner)]);
+        let stats = run(&mut m);
+        assert_eq!(
+            stats,
+            Stats { functions: 1, reads: 2, stores: 0, dominated: 1, shape_reused: 1, methods: 0 }
+        );
+        let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+        assert_eq!(text.matches("i32.const -16").count(), 2, "{text}");
     }
 
     #[test]

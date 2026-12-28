@@ -681,6 +681,8 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
     let (mut local_entry, mut local_store, mut local_split, mut local_method) = (false, false, false, false);
     let (mut local_array_method, mut local_str_method) = (false, false);
     let (mut local_length_read, mut local_length_split) = (false, false);
+    let mut small_read_sites = 0usize;
+    let mut compact_loop_reads = false;
     for function in module.functions_mut() {
         let function_lengths = local_loop_lengths(&mut function.body.borrow_mut(), false);
         lengths |= function_lengths;
@@ -697,8 +699,9 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
         // loop sites go inline too (plain reads as well: an inline site's
         // growth leaves fewer entry calls inlined).
         if !small || loop_sites(&function.body.borrow(), false, speculative_copy) >= INLINE_LOOP_SITES {
-            let (reads, stores) = inline_loop_list(&mut function.body.borrow_mut(), false);
+            let (reads, stores) = inline_loop_list_with(&mut function.body.borrow_mut(), false, !local_splits);
             if reads > 0 {
+                compact_loop_reads |= !local_splits;
                 for (name, ty) in inline_split_locals() {
                     function.add_local_exact(name, ty);
                 }
@@ -720,7 +723,8 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
                 &array_methods,
                 &extra_string_methods,
             );
-            local_entry |= flags.reads;
+            local_entry |= flags.reads != 0;
+            small_read_sites += flags.reads;
             local_store |= flags.stores;
             local_split |= flags.split;
             local_method |= flags.methods;
@@ -739,8 +743,16 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
             if index != Index::Signed { element_reads::index_adapter(module, index, split); }
         }
     }
+    let use_cold_read_miss = !local_splits && (compact_loop_reads || small_read_sites >= 8);
     if local_entry {
-        module.add_function(if local_splits { local_read_entry() } else { compact_read_entry() });
+        module.add_function(if local_splits {
+            local_read_entry()
+        } else {
+            compact_read_entry_with(use_cold_read_miss)
+        });
+    }
+    if use_cold_read_miss {
+        install_cold_read_miss(module);
     }
     if local_method {
         module.add_function(method_sites::unit_method_entry("fs_unit_method_at", "$fs_read_method_at"));
@@ -953,6 +965,9 @@ fn length_typed_entry(name: &str, split: bool) -> tarnik_ast::WatFunction {
 
 
 pub(super) const LOCAL_READ: &str = "$fs_unit_read_at";
+pub(super) const LOCAL_READ_COMPACT_MISS: &str = "$fs_unit_read_compact_miss";
+const COLD_READ_MISS_TYPE: &str = "$fs_cold_read_miss_type";
+const COLD_READ_MISS_REF: &str = "$fs_cold_read_miss_ref";
 pub(super) const LOCAL_METHOD: &str = "$fs_unit_method_at";
 pub(super) const LOCAL_ARRAY_METHOD: &str = "$fs_unit_array_method_at";
 pub(super) const LOCAL_STRING_METHOD: &str = "$fs_unit_string_method_at";
@@ -980,7 +995,7 @@ fn method_name_set(module: &WatModule, names: &[&str]) -> std::collections::BTre
 
 #[derive(Default)]
 struct LocalSiteFlags {
-    reads: bool,
+    reads: usize,
     stores: bool,
     split: bool,
     methods: bool,
@@ -1008,7 +1023,7 @@ fn local_site_calls(
         match &mut list[idx] {
             W::Call(callee) if callee == "$fs_read_named_property_at" => {
                 list[idx] = W::call(LOCAL_READ);
-                flags.reads = true;
+                flags.reads += 1;
             }
             W::Call(callee) if callee == "$fs_native_string_method_at" || callee == "$fs_unit_string_method_at" => {
                 list[idx] = W::call(LOCAL_STRING_METHOD);
@@ -1056,7 +1071,7 @@ fn local_site_calls(
             W::Block { label, .. } if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" => {}
             instruction => crate::late_cleanup::for_each_list(instruction, |nested| {
                 let inner = local_site_calls(nested, splits, stores_enabled, lengths_enabled, array_names, string_names);
-                flags.reads |= inner.reads;
+                flags.reads += inner.reads;
                 flags.stores |= inner.stores;
                 flags.split |= inner.split;
                 flags.methods |= inner.methods;
@@ -1229,6 +1244,10 @@ fn local_store_other_shape() -> tarnik_ast::WatFunction {
 /// which reads a dictionary's own data at the cell's hint. Do not add arms
 /// here (see `tier_read_leaf_stays_inlinable`).
 fn compact_read_entry() -> tarnik_ast::WatFunction {
+    compact_read_entry_with(false)
+}
+
+pub(super) fn compact_read_entry_with(use_cold_miss: bool) -> tarnik_ast::WatFunction {
     let mut f = tarnik_ast::WatFunction::new(LOCAL_READ.trim_start_matches('$'));
     f.add_param("$target", &WasmType::Anyref);
     f.add_param("$name", &WasmType::I32);
@@ -1236,10 +1255,106 @@ fn compact_read_entry() -> tarnik_ast::WatFunction {
     f.add_result(WasmType::Anyref);
     f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
     f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::False));
-    f.add_instruction(W::Identifier(crate::allocator::flat_body(COMPACT_READ)));
+    let body = if !use_cold_miss {
+        COMPACT_READ.to_string()
+    } else {
+        COMPACT_READ.replace(
+            "return_call $fs_read_compact_miss",
+            &format!("global.get {COLD_READ_MISS_REF} return_call_ref {COLD_READ_MISS_TYPE}"),
+        )
+    };
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
     // As tree instructions: import selection sees the call.
     for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call("$fs_read_named_property_at")] {
         f.add_instruction(instruction);
+    }
+    f
+}
+
+/// Install `fs_unit_read_compact_miss` behind an immutable `ref.func` global
+/// so `compact_read_entry_with(true)` invokes it with `return_call_ref` and
+/// Cranelift never bottom-up inlines the PIC/absence handler back into
+/// `$fs_unit_read_at` (preserving `$fs_unit_read_at` inlining into small callers).
+pub(super) fn install_cold_read_miss(module: &mut WatModule) {
+    if module.get_function(LOCAL_READ_COMPACT_MISS.trim_start_matches('$')).is_none() {
+        module.add_function(unit_read_compact_miss());
+    }
+    if module.get_type_by_name(COLD_READ_MISS_TYPE).is_none() {
+        use tarnik_ast::{Nullable, Signature};
+        module.add_type(
+            COLD_READ_MISS_TYPE,
+            WasmType::Func {
+                name: None,
+                signature: Box::new(Signature {
+                    params: vec![
+                        (None, WasmType::Ref("$Object".into(), Nullable::False)),
+                        (None, WasmType::Ref("$PropertyShape".into(), Nullable::False)),
+                        (None, WasmType::I32),
+                        (None, WasmType::I32),
+                    ],
+                    result: Some(WasmType::Anyref),
+                }),
+            },
+        );
+    }
+    if !module.globals.contains_key(COLD_READ_MISS_REF) {
+        module.globals.insert(
+            COLD_READ_MISS_REF.into(),
+            Global {
+                name: COLD_READ_MISS_REF.into(),
+                ty: WasmType::r#ref(COLD_READ_MISS_TYPE),
+                mutable: false,
+                init: vec![W::ref_func(LOCAL_READ_COMPACT_MISS)],
+            },
+        );
+    }
+}
+
+/// Unit-local 4-way compact PIC handler for promoted units. Handles 2nd/3rd/4th
+/// shapes (`site[8] == -16`, packed in `site[4]`, `site[12]`, `site[16]`)
+/// without crossing into the runtime's `$fs_read_compact_miss`, while keeping
+/// zero per-site code growth in callers. Named with `_miss` so `branch_hints`
+/// marks branches to it cold.
+pub(super) fn unit_read_compact_miss() -> tarnik_ast::WatFunction {
+    use tarnik_ast::{Nullable, WatFunction};
+    let mut f = WatFunction::new(LOCAL_READ_COMPACT_MISS.trim_start_matches('$'));
+    f.add_param("$object", &WasmType::Ref("$Object".into(), Nullable::False));
+    f.add_param("$shape", &WasmType::Ref("$PropertyShape".into(), Nullable::False));
+    f.add_param("$name", &WasmType::I32);
+    f.add_param("$site", &WasmType::I32);
+    f.add_result(WasmType::Anyref);
+    for local in ["$shape_word", "$slot"] {
+        f.add_local_exact(local, WasmType::I32);
+    }
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $site i32.load offset=8 i32.const -16 i32.eq
+         if
+           local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+           (block $pic_miss
+             (block $pic_hit (result i32)
+               local.get $site i32.load offset=4 local.tee $slot i32.const 6 i32.shr_u
+               local.get $shape_word i32.eq
+               if local.get $slot br $pic_hit end
+               local.get $site i32.load offset=12 local.tee $slot i32.const 6 i32.shr_u
+               local.get $shape_word i32.eq
+               if local.get $slot br $pic_hit end
+               local.get $site i32.load offset=16 local.tee $slot i32.const 6 i32.shr_u
+               local.get $shape_word i32.eq
+               if local.get $slot br $pic_hit end
+               br $pic_miss)
+             i32.const 63 i32.and local.set $slot
+             local.get $object struct.get $PropertyMap $values local.get $slot
+             array.get $PropertyValuesArray return)
+         end",
+    )));
+    for op in [
+        W::local_get("$object"),
+        W::local_get("$shape"),
+        W::local_get("$name"),
+        W::local_get("$site"),
+        W::return_call("$fs_read_compact_miss"),
+    ] {
+        f.add_instruction(op);
     }
     f
 }
@@ -1325,12 +1440,12 @@ pub(crate) fn localize_linked_reads(module: &mut WatModule) {
     let mut totals = LocalSiteFlags::default();
     for f in module.functions_mut() {
         let flags = local_site_calls(&mut f.body.borrow_mut(), false, false, false, &array_methods, &extra_string_methods);
-        totals.reads |= flags.reads;
+        totals.reads += flags.reads;
         totals.methods |= flags.methods;
         totals.array_methods |= flags.array_methods;
         totals.string_methods |= flags.string_methods;
     }
-    if totals.reads { module.add_function(method_sites::entry(&LOCAL_READ[1..], "$fs_read_named_property_at")); }
+    if totals.reads != 0 { module.add_function(method_sites::entry(&LOCAL_READ[1..], "$fs_read_named_property_at")); }
     if totals.methods {
         module.add_function(method_sites::unit_method_entry("fs_unit_method_at", "$fs_read_method_at"));
     }
@@ -1479,7 +1594,16 @@ fn loop_sites(list: &[W], in_loop: bool, skip_typed_copy: bool) -> usize {
     count
 }
 
+#[cfg(test)]
 fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (usize, usize) {
+    inline_loop_list_with(list, in_loop, false)
+}
+
+fn inline_loop_list_with(
+    list: &mut tarnik_ast::InstructionsList,
+    in_loop: bool,
+    use_cold_miss: bool,
+) -> (usize, usize) {
     let (mut reads, mut stores) = (0, 0);
     let mut out: Vec<W> = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
@@ -1500,7 +1624,7 @@ fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (
             W::Call(callee) if address && (callee == "$fs_read_named_property_at" || callee == crate::element_reads::PROPERTY_SPLIT_AT) => {
                 let split = callee == crate::element_reads::PROPERTY_SPLIT_AT;
                 let address = out.pop().unwrap();
-                out.extend(inline_split_at(address, split));
+                out.extend(inline_split_at_with(address, split, use_cold_miss));
                 reads += 1;
                 continue;
             }
@@ -1515,7 +1639,7 @@ fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (
         }
         let nested = in_loop || matches!(instruction, W::Loop { .. });
         crate::late_cleanup::for_each_list(&instruction, |list| {
-            let (r, s) = inline_loop_list(list, nested);
+            let (r, s) = inline_loop_list_with(list, nested, use_cold_miss);
             reads += r;
             stores += s;
         });
@@ -1561,6 +1685,10 @@ fn inline_split_locals() -> [(&'static str, WasmType); 10] {
 /// With `split` false, `fs_read_named_property_at` instead: the recorded
 /// slot's value itself, whatever it holds.
 fn inline_split_at(address: W, split: bool) -> Vec<W> {
+    inline_split_at_with(address, split, false)
+}
+
+fn inline_split_at_with(address: W, split: bool, use_cold_miss: bool) -> Vec<W> {
     use tarnik_ast::{Nullable, Signature};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     // The found value on the stack: the result locals, then out. A split
@@ -1680,8 +1808,13 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
         W::Identifier("ref.as_non_null".into()),
         W::local_get("$fs_inline_split_name"),
         W::local_get(INLINE_SITE),
-        W::call("$fs_read_compact_miss"),
     ];
+    if use_cold_miss {
+        compact.push(W::global_get(COLD_READ_MISS_REF));
+        compact.push(W::Identifier(format!("call_ref {COLD_READ_MISS_TYPE}")));
+    } else {
+        compact.push(W::call("$fs_read_compact_miss"));
+    }
     // The typed miss already performed Get, including any getter. Split
     // its result here so a nonnumber cannot repeat that lookup.
     if split {

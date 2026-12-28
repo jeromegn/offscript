@@ -6459,7 +6459,7 @@ pub(crate) fn optimization_tag() -> &'static str {
         if !crate::loop_invariants::enabled() { tag.push_str("-nli"); }
         if !crate::unit_addresses::enabled() { tag.push_str("-nua"); }
         if !crate::symbol_flags::enabled() { tag.push_str("-nsf"); }
-        if crate::lookups::compact_ic::enabled() { tag.push_str("-cic"); }
+        if !crate::lookups::compact_ic::enabled() { tag.push_str("-ncic"); }
         if !crate::late_cleanup::flat_tobool_enabled() { tag.push_str("-nftb"); }
         if !crate::dynamic::late_calls_enabled() { tag.push_str("-nlc"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
