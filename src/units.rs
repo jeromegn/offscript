@@ -9042,6 +9042,7 @@ print('later lexical records ok');
             include_str!("../tests/js/dictionary-inherited-mutations.js"),
             include_str!("../tests/js/property-site-hints.js"),
             include_str!("../tests/js/name-filter-dispersion.js"),
+            include_str!("../tests/js/wave6-runtime-getters-apply-methods.js"),
         ];
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             for source in sources {

@@ -120,7 +120,7 @@ const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
 
 /// Dispatchers whose indirect calls reach only marked callees (others go
 /// through `fs_call_explicit`, which sets the globals).
-const DISPATCHERS: [&str; 11] = [
+const DISPATCHERS: [&str; 13] = [
     "call_function",
     "fs_call_scalar",
     "fs_call_scalar0",
@@ -132,6 +132,8 @@ const DISPATCHERS: [&str; 11] = [
     "fs_call_wide8",
     "fs_call_scalar_this",
     "fs_call_scalar_flip",
+    "fs_call_getter",
+    "fs_call_getter_leaf",
 ];
 
 /// Whether `name` (without `$`) is one of the `DISPATCHERS`, or a runtime
@@ -842,6 +844,15 @@ fn reference(signature: &str, index: &HashMap<Name, usize>, facts: &mut Facts) {
         } else {
             facts.observes = true;
         }
+    } else if signature == "$fs_getter_type" {
+        // Private immutable reference to `$fs_call_getter` keeping it out of
+        // `fs_read_compact_miss`'s inlining budget and 8-arg tail-call frame.
+        if let Some(&callee) = index.get(NameText::new("$fs_call_getter")) {
+            facts.callees.push(callee);
+        } else {
+            facts.observes = true;
+        }
+        facts.dispatches = true;
     } else {
         facts.observes |= enters_code(signature);
     }

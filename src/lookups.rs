@@ -2247,7 +2247,37 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     );
     // A direct compact data holder is cheaper than a validity-table probe:
     // the receiver shape proves absence and the holder shape fixes slot/flags.
-    let direct_slot = "local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $direct_miss
+    let has_getter_ref = module.get_function("fs_call_getter").is_some();
+    if has_getter_ref && !module.globals.contains_key("$fs_call_getter_ref") {
+        module.add_type(
+            "$fs_getter_type",
+            WasmType::Func {
+                name: None,
+                signature: Box::new(tarnik_ast::Signature {
+                    params: vec![
+                        (None, reference("$Function")),
+                        (None, WasmType::Anyref),
+                    ],
+                    result: Some(WasmType::Anyref),
+                }),
+            },
+        );
+        module.globals.insert(
+            "$fs_call_getter_ref".into(),
+            tarnik_ast::Global {
+                name: "$fs_call_getter_ref".into(),
+                ty: reference("$fs_getter_type"),
+                init: vec![W::RefFunc("$fs_call_getter".into())],
+                mutable: false,
+            },
+        );
+    }
+    let call_getter = if has_getter_ref {
+        "global.get $fs_call_getter_ref return_call_ref $fs_getter_type"
+    } else {
+        "return_call $fs_call_getter"
+    };
+    let direct_slot = format!("local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $direct_miss
          (block $direct_object (result (ref $Object))
            local.get $object struct.get $Object $own_prototype
            br_on_cast $direct_object anyref (ref $Object)
@@ -2273,8 +2303,17 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add
          local.tee $held_word local.get $site i32.load offset=16 i32.add i32.eqz
          if
-           local.get $holder local.get $site i32.load offset=4 local.get $target
-           return_call $fs_compact_value
+           local.get $holder struct.get $PropertyMap $values
+           local.get $site i32.load offset=4 array.get $PropertyValuesArray
+           local.tee $compact_value
+           (block $direct_acc (param anyref) (result (ref $AccessorMethod))
+             br_on_cast $direct_acc anyref (ref $AccessorMethod)
+             return)
+           struct.get $AccessorMethod $get
+           (block $direct_get (param (ref null $Function)) (result (ref $Function))
+             br_on_non_null $direct_get
+             ref.null any return)
+           local.get $target {call_getter}
          end
          ;; Different prototypes can share the receiver's own shape. A live
          ;; key hint preserves their cheap path without a chain-cache refill.
@@ -2288,10 +2327,14 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            ;; A negative direct-holder shape records an accessor. Always
            ;; load its live descriptor and pass the original receiver.
            local.get $site i32.const 0 local.get $held_word i32.sub i32.store offset=16
-           local.get $holder local.get $hint local.get $target return_call $fs_compact_value
+           local.get $compact_value ref.cast (ref $AccessorMethod) struct.get $AccessorMethod $get
+           (block $direct_hint_get (param (ref null $Function)) (result (ref $Function))
+             br_on_non_null $direct_hint_get
+             ref.null any return)
+           local.get $target {call_getter}
          end
          local.get $site local.get $held_word i32.store offset=16
-         local.get $compact_value return";
+         local.get $compact_value return");
     // The direct holder is the receiver's own prototype: another receiver
     // shape whose key filter proves that it lacks `name` reads it too.
     let direct_holder = format!(
@@ -2427,8 +2470,8 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         let neg = crate::allocator::flat_body(&format!(
             "(block $neg_miss
                local.get $record_word i32.const 0 i32.le_s br_if $neg_miss
-               local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $neg_miss
                local.get $site i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if $neg_miss
+               local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $neg_miss
                local.get $record_word local.get $shape_word i32.ne
                if
                  local.get $shape struct.get $PropertyShape $filter
@@ -2475,7 +2518,22 @@ local.get $object local.set $map
     {compact_hint}
     local.get $site i32.load offset=24 i32.const 0 local.get $shape_word i32.sub i32.eq
     if
-      local.get $object local.get $site i32.load offset=28 local.get $object return_call $fs_compact_value
+      local.get $shape struct.get $PropertyShape $attributes ref.is_null
+      if
+        local.get $object struct.get $PropertyMap $values
+        local.get $site i32.load offset=28 array.get $PropertyValuesArray return
+      end
+      local.get $object struct.get $PropertyMap $values
+      local.get $site i32.load offset=28 array.get $PropertyValuesArray
+      local.tee $compact_value
+      (block $own_acc (param anyref) (result (ref $AccessorMethod))
+        br_on_cast $own_acc anyref (ref $AccessorMethod)
+        return)
+      struct.get $AccessorMethod $get
+      (block $own_get (param (ref null $Function)) (result (ref $Function))
+        br_on_non_null $own_get
+        ref.null any return)
+      local.get $object {call_getter}
     end
     {other_layout})
   {inherited_primary}
@@ -2834,7 +2892,7 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
             function.add_local_exact(local, ty);
         }
         function.add_instruction(W::Identifier(body));
-        if inline_own && name == "fs_read_method_at" {
+        if name == "fs_read_method_at" {
             let mut general = function;
             general.name = "fs_read_method_general".into();
             if let Some(existing) = module.get_function_mut("fs_read_method_general") {
@@ -2842,16 +2900,21 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
             } else {
                 module.add_function(general);
             }
-            if module.get_function("fs_read_other_method_site").is_none() {
+            if inline_own && module.get_function("fs_read_other_method_site").is_none() {
                 module.add_function(method_sites::unit_array_method_entry(
                     "fs_read_other_method_site",
                     "$fs_read_method_nonobject",
                 ));
             }
-            let fast = method_sites::unit_method_entry(
-                "fs_read_method_at",
-                "$fs_read_method_general",
-            );
+            // Whole programs inline `unit_method_entry` into JavaScript callers.
+            // A separate runtime's callers cannot, so its one copy serves the
+            // other receivers in a single frame via `runtime_method_entry`.
+            let entry = if inline_own {
+                method_sites::unit_method_entry
+            } else {
+                method_sites::runtime_method_entry
+            };
+            let fast = entry("fs_read_method_at", "$fs_read_method_general");
             let stub = module.get_function_mut(name).context("property site stub")?;
             ensure!(stub.params.len() == fast.params.len(), "property site signature changed");
             stub.replace(fast);

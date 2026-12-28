@@ -1934,6 +1934,16 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             table.push(format!("${INVOKE_ENTRY}"));
             continue;
         }
+        if base.is_none() && name == "$Function_apply" && module.get_function("fs_apply_slow").is_some() {
+            stats.fallback += 1;
+            table.push(format!("${APPLY_ENTRY}"));
+            continue;
+        }
+        if base.is_none() && name == "$Reflect_apply" && module.get_function("fs_apply_slow").is_some() {
+            stats.fallback += 1;
+            table.push(format!("${REFLECT_APPLY_ENTRY}"));
+            continue;
+        }
         if base.is_none() {
             let bound = match name.as_str() {
                 "$BoundFunction_scalar_invoke" => Some(BOUND_ENTRY),
@@ -2113,7 +2123,13 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     for (global, function) in [
         (THROW, "$fs_throw_not_callable"),
         ("$fs_call_target_not_callable_ref", "$fs_call_target_not_callable"),
+        ("$fs_apply_target_not_callable_ref", "$fs_apply_target_not_callable"),
+        ("$fs_reflect_apply_target_not_callable_ref", "$fs_reflect_apply_target_not_callable"),
+        ("$fs_not_constructor_ref", "$fs_not_constructor"),
     ] {
+        if module.get_function(function.trim_start_matches('$')).is_none() {
+            continue;
+        }
         module.globals.insert(
             global.into(),
             tarnik_ast::Global {
@@ -2191,6 +2207,15 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     if module.get_function("Function_invoke").is_some() {
         module.add_function(invoke_entry());
     }
+    if module.get_function("fs_apply_slow").is_some() {
+        module.add_function(apply_object_entry());
+        if module.get_function("Function_apply").is_some() {
+            module.add_function(function_apply_entry());
+        }
+        if module.get_function("Reflect_apply").is_some() {
+            module.add_function(reflect_apply_entry());
+        }
+    }
     for (old, new, explicit) in [
         ("fs_call_explicit", "fs_call_scalar_explicit", true),
         // The cross-realm slow path of fs_call_explicit (docs/realms.md).
@@ -2216,6 +2241,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     scalar_apply_calls(module);
     crate::wide_calls::lower(module, base, program)?;
     specialize_variadic_js(module, base, program, &mut stats);
+    direct_getter_dispatch(module);
     reentry_calls(module, program);
     Ok(stats)
 }
@@ -2456,7 +2482,145 @@ fn reentry_calls(module: &mut WatModule, program: Option<&std::collections::BTre
     for (arity, missing) in used {
         module.add_function(reentry(arity, missing));
     }
-    module.add_function(reentry_cold());
+    if module.get_function(REENTRY_COLD).is_none() {
+        module.add_function(reentry_cold());
+    }
+}
+
+/// Replace `fs_call_getter` with a frameless direct 0-arg scalar dispatch for
+/// JS getters (`(getter.strict & 16) != 0`), avoiding the second dispatch
+/// through `$fs_call_reenter0` and its redundant `Function` cast and field
+/// loads. Intrinsic getters live in `fs_call_getter_intrinsic` and leaf
+/// budget-counted getters live in `fs_call_getter_leaf`, both tail-called so
+/// `fs_call_getter` itself has zero non-tail calls.
+fn direct_getter_dispatch(module: &mut WatModule) {
+    if module.is_frozen("fs_call_getter")
+        || module.get_function("fs_call_getter").is_none()
+        || module.get_function("fs_call_getter_intrinsic").is_none()
+        || module.get_function("fs_learn_getter").is_none()
+    {
+        return;
+    }
+    if module.get_function(REENTRY_COLD).is_none() {
+        module.add_function(reentry_cold());
+    }
+    let flip_bits = 1 | AGNOSTIC;
+    let mut leaf = WatFunction::new("fs_call_getter_leaf");
+    leaf.add_param("$getter", &T::r#ref("$Function"));
+    leaf.add_param("$receiver", &T::Anyref);
+    leaf.add_result(T::Anyref);
+    leaf.add_local_exact("$code", T::I32);
+    leaf.add_local_exact("$previous_budget", T::I32);
+    leaf.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $fs_call_budget local.tee $previous_budget i32.const 0 i32.le_s
+         if return_call $fs_call_depth_exceeded end
+         local.get $previous_budget i32.const 1 i32.sub global.set $fs_call_budget
+         local.get $getter struct.get $Function $scope
+         local.get $receiver
+         ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
+         local.get $getter struct.get $Function $func local.tee $code global.set {CODE}
+         local.get $code call_indirect {TABLE} (type {SIGNATURE})
+         local.get $previous_budget global.set $fs_call_budget"
+    )))]);
+    module.add_function(leaf);
+
+    let function = module.get_function_mut("fs_call_getter").unwrap();
+    let getter_param = function.params[0].0.clone().unwrap();
+    let receiver_param = function.params[1].0.clone().unwrap();
+    function.locals.clear();
+    function.locals_counters.clear();
+    for (local, ty) in [
+        ("$strict", T::I32),
+        ("$binding", T::I32),
+        ("$depth", T::I32),
+        ("$mismatch", T::I32),
+        ("$code", T::I32),
+        ("$env", T::r#ref("$Scope")),
+        ("$bound", T::Anyref),
+    ] {
+        function.add_local_exact(local, ty);
+    }
+    function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {getter} struct.get $Function $strict local.tee $strict
+         i32.const 16 i32.and i32.eqz
+         if
+           local.get {getter} local.get {receiver} return_call $fs_call_getter_intrinsic
+         end
+         local.get {getter} struct.get $Function $builtin local.tee $binding
+         i32.const 96 i32.and i32.const 96 i32.eq
+         if
+           global.get $fs_call_budget i32.const 0 i32.gt_s
+           if
+             local.get {getter} struct.get $Function $scope local.set $env
+             local.get $binding i32.const 7 i32.shr_s i32.const 63 i32.and local.set $depth
+             (block $walk_done
+               (loop $walk
+                 local.get $depth i32.eqz br_if $walk_done
+                 local.get $env struct.get $Scope $parent ref.cast (ref $Scope) local.set $env
+                 local.get $depth i32.const 1 i32.sub local.set $depth
+                 br $walk))
+             local.get $env struct.get $Scope $entries
+             local.get $binding i32.const 12 i32.shr_s i32.const 32766 i32.and i32.const 1 i32.add
+             array.get $EntriesArray local.tee $bound
+             ref.is_null if local.get $bound return end
+             (block $check_tdz
+               local.get $bound
+               (block $is_i31 (param anyref) (result (ref i31))
+                 br_on_cast $is_i31 anyref (ref i31)
+                 return)
+               i31.get_s i32.const 4 i32.ne if local.get $bound return end )
+           end
+         else
+           local.get $binding i32.const 268435424 i32.and i32.const 160 i32.eq
+           if
+             local.get {getter} local.get {receiver} return_call $fs_learn_getter
+           end
+         end
+         local.get {receiver} ref.is_null
+         local.get $binding i32.const 0 i32.lt_s
+         i32.or
+         if
+           local.get {getter} struct.get $Function $this local.set {receiver}
+         end
+         local.get $strict
+         global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
+         i32.xor local.tee $mismatch i32.const -256 i32.and
+         if
+           local.get {getter} local.get {receiver}
+           ref.null any ref.null any ref.null any ref.null any i32.const 0
+           return_call ${REENTRY_COLD}
+         end
+         local.get $mismatch i32.const {PLAIN} i32.and
+         if
+           local.get {getter} local.get {receiver}
+           ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
+           return_call $fs_call_scalar_explicit
+         end
+         local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq
+         if
+           local.get $binding i32.const {LEAF_BUILTIN} i32.and
+           if
+             local.get {getter} local.get {receiver}
+             ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
+             return_call $fs_call_scalar_explicit
+           end
+           local.get {getter} local.get {receiver}
+           ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
+           global.get {FLIP} return_call_ref {FLIP_TYPE}
+         end
+         local.get $binding i32.const {LEAF_BUILTIN} i32.and
+         if
+           local.get {getter} local.get {receiver} return_call $fs_call_getter_leaf
+         end
+         local.get {getter} struct.get $Function $scope
+         local.get {receiver}
+         ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
+         local.get {getter} struct.get $Function $func local.tee $code global.set {CODE}
+         local.get $code
+         return_call_indirect {TABLE} (type {SIGNATURE})",
+        getter = getter_param,
+        receiver = receiver_param,
+    )))]);
 }
 
 fn reentry_sites(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<(usize, bool)>) {
@@ -3022,6 +3186,190 @@ fn invoke_entry() -> WatFunction {
     function
 }
 
+/// `Function.prototype.apply` and `Reflect.apply` zero-allocation scalar
+/// entries: accept short dense `$Array`s (reference or numeric, length <= 4,
+/// no holes/properties/sparse_tail), unmapped `$ArgumentsObject`s (length <= 4),
+/// and null/undefined (for `Function.prototype.apply` only) without allocating
+/// either the call's `$JSArgs` wrapper or `CreateListFromArrayLike`'s `$JSArgs`.
+const APPLY_ENTRY: &str = "fs_scalar_function_apply";
+const REFLECT_APPLY_ENTRY: &str = "fs_scalar_reflect_apply";
+const APPLY_OBJECT: &str = "fs_scalar_apply_object";
+
+fn function_apply_entry() -> WatFunction {
+    let mut function = WatFunction::new(APPLY_ENTRY);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get $this
+         (block $fn (param anyref) (result (ref $Function))
+           br_on_cast $fn anyref (ref $Function)
+           drop
+           global.get $fs_apply_target_not_callable_ref
+           return_call_ref {THROW_TYPE})
+         local.get $fs_scalar_arg0
+         local.get $fs_scalar_arg1
+         i32.const 0
+         return_call ${APPLY_OBJECT}"
+    ))));
+    function
+}
+
+fn reflect_apply_entry() -> WatFunction {
+    let mut function = WatFunction::new(REFLECT_APPLY_ENTRY);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $not_construct
+           local.get $meta br_on_null $not_construct
+           ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target ref.is_null br_if $not_construct
+           global.get $fs_not_constructor_ref
+           return_call_ref {THROW_TYPE})
+         local.get $fs_scalar_arg0
+         (block $fn (param anyref) (result (ref $Function))
+           br_on_cast $fn anyref (ref $Function)
+           drop
+           global.get $fs_reflect_apply_target_not_callable_ref
+           return_call_ref {THROW_TYPE})
+         local.get $fs_scalar_arg1
+         local.get $fs_scalar_arg2
+         i32.const 1
+         return_call ${APPLY_OBJECT}"
+    ))));
+    function
+}
+
+fn apply_object_entry() -> WatFunction {
+    let mut function = WatFunction::new(APPLY_OBJECT);
+    function.add_param("$target", &T::r#ref("$Function"));
+    function.add_param("$new_this", &T::Anyref);
+    function.add_param("$source", &T::Anyref);
+    function.add_param("$is_reflect", &T::I32);
+    function.add_result(T::Anyref);
+    for (local, ty) in [
+        ("$fs_call_level", T::I32),
+        ("$len", T::I32),
+        ("$a0", T::Anyref),
+        ("$a1", T::Anyref),
+        ("$a2", T::Anyref),
+        ("$a3", T::Anyref),
+        ("$array", T::r#ref("$Array")),
+        ("$cells", T::r#ref("$AnyrefArray")),
+        ("$nums", T::r#ref("$F64Array")),
+        ("$args", T::r#ref("$ArgumentsObject")),
+        ("$values", T::r#ref("$JSArgs")),
+        ("$val", T::F64),
+    ] {
+        function.add_local_exact(local, ty);
+    }
+    let ref_elem = |i: usize| {
+        format!(
+            "local.get $cells i32.const {i} array.get $AnyrefArray local.set $a{i}
+             (block $ok{i}
+               local.get $a{i}
+               (block $i31_{i} (param anyref) (result (ref i31))
+                 br_on_cast $i31_{i} anyref (ref i31) drop br $ok{i})
+               i31.get_s i32.const 3 i32.eq br_if $slow)"
+        )
+    };
+    let num_elem = |i: usize| {
+        format!(
+            "local.get $nums i32.const {i} array.get $F64Array local.tee $val
+             i64.reinterpret_f64 i64.const 9219994337134247937 i64.eq br_if $slow
+             local.get $val struct.new $Number local.set $a{i}"
+        )
+    };
+    let arg_elem = |i: usize| format!("local.get $values i32.const {i} array.get $JSArgs local.set $a{i}");
+    let body = format!(
+        "call $fs_call_enter local.set $fs_call_level
+         (block $dispatch
+           (block $slow
+             (block $not_array
+               (block $is_array (result (ref $Array))
+                 local.get $source br_on_cast $is_array anyref (ref $Array) drop br $not_array)
+               local.tee $array struct.get $Array $sparse_tail br_if $slow
+               local.get $array struct.get $Array $properties ref.is_null i32.eqz br_if $slow
+               local.get $array struct.get $Array $length local.tee $len i32.const 4 i32.gt_u br_if $slow
+               local.get $len i32.eqz br_if $dispatch
+               (block $numeric (result (ref $F64Array))
+                 local.get $array struct.get $Array $numbers br_on_non_null $numeric
+                 local.get $array struct.get $Array $array local.set $cells
+                 {r0}
+                 local.get $len i32.const 1 i32.gt_s
+                 if
+                   {r1}
+                   local.get $len i32.const 2 i32.gt_s
+                   if
+                     {r2}
+                     local.get $len i32.const 3 i32.gt_s
+                     if {r3} end
+                   end
+                 end
+                 (br $dispatch))
+               local.set $nums
+               {n0}
+               local.get $len i32.const 1 i32.gt_s
+               if
+                 {n1}
+                 local.get $len i32.const 2 i32.gt_s
+                 if
+                   {n2}
+                   local.get $len i32.const 3 i32.gt_s
+                   if {n3} end
+                 end
+               end
+               (br $dispatch))
+             (block $not_args
+               (block $is_args (result (ref $ArgumentsObject))
+                 local.get $source br_on_cast $is_args anyref (ref $ArgumentsObject) drop br $not_args)
+               local.tee $args struct.get $ArgumentsObject $properties ref.is_null i32.eqz br_if $slow
+               local.get $args struct.get $ArgumentsObject $mapping ref.is_null i32.eqz br_if $slow
+               (block $has_vals (result (ref $JSArgs))
+                 local.get $args struct.get $ArgumentsObject $values br_on_non_null $has_vals br $slow)
+               local.tee $values array.len local.tee $len i32.const 4 i32.gt_u br_if $slow
+               local.get $len i32.eqz br_if $dispatch
+               {g0}
+               local.get $len i32.const 1 i32.gt_s
+               if
+                 {g1}
+                 local.get $len i32.const 2 i32.gt_s
+                 if
+                   {g2}
+                   local.get $len i32.const 3 i32.gt_s
+                   if {g3} end
+                 end
+               end
+               (br $dispatch))
+             local.get $is_reflect br_if $slow
+             local.get $source ref.is_null
+             if i32.const 0 local.set $len br $dispatch end
+             (block $not_null
+               local.get $source
+               (block $is_i31 (param anyref) (result (ref i31))
+                 br_on_cast $is_i31 anyref (ref i31) drop br $not_null)
+               i31.get_s i32.const 2 i32.eq
+               if i32.const 0 local.set $len br $dispatch end ) )
+           local.get $target local.get $new_this local.get $source local.get $is_reflect
+           call $fs_apply_slow
+           local.get $fs_call_level call $fs_call_leave return)
+         local.get $target local.get $new_this
+         local.get $a0 local.get $a1 local.get $a2 local.get $a3
+         local.get $len ref.null any
+         call $fs_call_scalar_this
+         local.get $fs_call_level call $fs_call_leave",
+        r0 = ref_elem(0), r1 = ref_elem(1), r2 = ref_elem(2), r3 = ref_elem(3),
+        n0 = num_elem(0), n1 = num_elem(1), n2 = num_elem(2), n3 = num_elem(3),
+        g0 = arg_elem(0), g1 = arg_elem(1), g2 = arg_elem(2), g3 = arg_elem(3),
+    );
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
+    function
+}
+
 /// A marked callee (`call_protocol`) whose strictness differs from the
 /// caller's: the call with only the strictness switched, and restored on
 /// every exit as `fs_call_explicit` restores it.
@@ -3353,6 +3701,65 @@ mod tests {
         assert!(
             counts[0] - counts[1] >= 1000,
             "allocation counts: {counts:?}"
+        );
+    }
+
+    #[test]
+    fn reflect_and_function_apply_eliminate_per_call_allocations() {
+        let source = r#"
+            function applyTarget(a, b) { for (var once = 0; once < 1; once++); return a; }
+            var applyReceiver = {};
+            var applyArgs = ["x", "y"];
+            function applyAllocationRun() {
+                var out;
+                for (var i = 0; i < 1000; i++) {
+                    out = Reflect.apply(applyTarget, applyReceiver, applyArgs);
+                    out = applyTarget.apply(applyReceiver, applyArgs);
+                }
+                return out;
+            }
+        "#;
+        let mut counts = Vec::new();
+        for optimize_call_arguments in [false, true] {
+            let mut artifact = crate::compile_javascript_with_options(
+                source,
+                crate::JavascriptOptions {
+                    optimize_call_arguments,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            artifact.wat.insert_str(
+                artifact.wat.rfind(')').unwrap(),
+                r#"
+                (func (export "exercise")
+                    global.get $global_scope ref.as_non_null ref.null any
+                    call $create_arguments_0 ref.null any
+                    call $applyAllocationRun-1 drop)
+            "#,
+            );
+            let engine = crate::host::engine(false).unwrap();
+            let module = wasmtime::Module::new(
+                &engine,
+                crate::benchmark::instrument_allocations(&artifact.wat),
+            )
+            .unwrap();
+            let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            store.gc(None).unwrap();
+            let counter = instance
+                .get_global(&mut store, "offscript.allocations")
+                .unwrap();
+            let before = counter.get(&mut store).i64().unwrap();
+            instance
+                .get_typed_func::<(), ()>(&mut store, "exercise")
+                .unwrap()
+                .call(&mut store, ())
+                .unwrap();
+            counts.push(counter.get(&mut store).i64().unwrap() - before);
+        }
+        assert!(
+            counts[1] < 50 && counts[0] - counts[1] >= 3000,
+            "expected zero per-call apply allocations: {counts:?}"
         );
     }
 }
