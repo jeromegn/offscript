@@ -1,0 +1,41 @@
+url1: http://n/api/hello?name=Robin&lang=en#top http://n http:   n n  /api/hello ?name=Robin&lang=en #top
+url1.params: Robin en null
+cache-indep: http://n/mutated http://n/ true
+mutBase: http://n/x?a=1 https://other.example:9090/x?a=1 https://other.example:9090/dir/?q=2#frag https://other.example:9090/dir/sub/page?k=v
+customOwn: https://override.example/dir/page
+customPrim: https://prim.example/base/item
+subBase: https://sub.example/root/leaf
+auth: http://127.0.0.1:8080 http: user pass 127.0.0.1:8080 127.0.0.1 8080 /a/b ?k=1 #sec
+relFromAuth: http://user:pass@127.0.0.1:8080/next?z=9 http://127.0.0.1:8080 127.0.0.1:8080 user
+ipv6: https://[::1]:4443 [::1]:4443 [::1] 4443
+emptyQH: "" ""
+rope: http://n/api/users?name=Robin&role=admin#details /api/users ?name=Robin&role=admin #details
+dotseg: http://n/a/c/d?x=1
+schemeRel: http://cdn.example/js/app.js
+canParse: true http://n/ok?x=1
+protoOverride: https://proto-override.example/p/q
+protoRestored: http://n/restored
+sp-entries: a=1,b=hello world,c=foo bar,empty=,a=2
+sp-keys: a,b,c,empty,a
+sp-vals: 1,hello world,foo bar,,2
+sp-forEach: ctx:a:1:true|ctx:b:hello world:true|ctx:c:foo bar:true|ctx:empty::true|ctx:a:2:true
+live: false:x=1|false:y=2|false:z=3|true:|false:w=4
+url-getter-typeerror: true
+proxy-compact: production undefined production undefined undefined from-proto proxy proxy
+proxy-dict: prod-dict val_42 undefined val_59 undefined function true
+proxy-proto: true
+match: / | / | undefined | undefined |idx= 0 |in= true
+match: /api/hello?name=Robin | /api/hello | ?name=Robin | undefined |idx= 0 |in= true
+match: /api/hello?name=Robin#section | /api/hello | ?name=Robin | #section |idx= 0 |in= true
+match: /just/path#hash | /just/path | undefined | #hash |idx= 0 |in= true
+match: /dynamic/segment?x=1&y=2 | /dynamic/segment | ?x=1&y=2 | undefined |idx= 0 |in= true
+match:null "/bad#line\nbreak"
+alt: /api/json ?name=Robin 0 / undefined 0
+global: abc,def lastIndex= 0
+sticky: abc lastIndex= 7
+nonglobal-li: foo 2 lastIndex= 7
+obs-li: abc calls= 1
+named-d: /hello world [[0,12],[0,6],[7,12]]
+patched-sym: patched-match:hi
+patched-exec: patched-exec:hi
+restored-match: /ok
