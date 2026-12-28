@@ -115,4 +115,5 @@ const r3 = diamondJoinsAndLoops(true, 12) + diamondJoinsAndLoops(false, 12);
 const r4 = forInInvariantSource(50);
 const r5 = nullableArraySkipped(false) * 1000 + nullableArraySkipped(true);
 const r6 = closureAndArrayHoist(64);
-console.log([r1, r2, r3, r4, r5, r6].join(","));
+const r7 = JSON.parse(JSON.stringify(Array.from({ length: 60 }, (_, i) => "prop" + i).join(" "))).split(" ").length;
+console.log([r1, r2, r3, r4, r5, r6, r7].join(","));
