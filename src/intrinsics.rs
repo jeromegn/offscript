@@ -1833,3 +1833,801 @@ pub(crate) fn localize_strings(module: &mut WatModule, entries: &crate::function
         module.add_function(f);
     }
 }
+
+pub(crate) fn fn_call_lowering_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_FN_CALL_LOWERING").is_none_or(|v| v != "0"))
+}
+
+const UNIT_FN_CALL_SLOT_GLOBAL: &str = "$fs_unit_fn_call_slot";
+const WHOLE_FN_CALL_SLOT_GLOBAL: &str = "$fs_whole_fn_call_slot";
+
+/// Direct promoted-unit `fn.call(thisArg, a0..a3)` lowering: eliminates
+/// `$fs_unit_query_method` cross-module checks, `$fs_call_own_query_at` /
+/// `$fs_intrinsic_call_3` / `$fs_scalar_function_call` intermediate frames,
+/// and `$fs_call_wide` `$JSArgs` allocations for 5-arg `.call`, dispatching
+/// `PLAIN` targets via a tail `return_call_indirect $fs_scalar_code_table`.
+pub(crate) fn localize_function_calls(
+    module: &mut WatModule,
+    entries: &crate::function_tables::RuntimeEntries,
+    has_scalar_this: bool,
+) {
+    if !has_scalar_this { return; }
+    let Some(fn_call_code) = entries.get("$Function_call") else { return };
+    let has_own_code = entries.get("$Object_hasOwnProperty");
+    let prop_enum_code = entries.get("$Object_propertyIsEnumerable");
+    lower_function_calls(module, fn_call_code, has_own_code, prop_enum_code, None, true);
+}
+
+/// Whole-program companion to `localize_function_calls`, restricting rewrites
+/// to the program's own functions.
+pub(crate) fn lower_function_calls_whole(
+    module: &mut WatModule,
+    entries: &[tarnik_ast::Name],
+    program: Option<&std::collections::BTreeSet<String>>,
+) {
+    let find = |name: &str| entries.iter().position(|e| e == name).and_then(|i| i32::try_from(i).ok());
+    let Some(fn_call_code) = find("$Function_call") else { return };
+    let has_own_code = find("$Object_hasOwnProperty");
+    let prop_enum_code = find("$Object_propertyIsEnumerable");
+    lower_function_calls(module, fn_call_code, has_own_code, prop_enum_code, program, false);
+}
+
+fn lower_function_calls(
+    module: &mut WatModule,
+    fn_call_code: i32,
+    has_own_code: Option<i32>,
+    prop_enum_code: Option<i32>,
+    program: Option<&std::collections::BTreeSet<String>>,
+    is_unit: bool,
+) {
+    if !fn_call_lowering_enabled()
+        || module.get_function("fs_call_scalar").is_none()
+        || module.get_function("fs_read_method_at").is_none()
+        || !module.globals.contains_key("$global_function_prototype")
+        || !module.globals.contains_key("$fs_realm_tag")
+        || !module.globals.contains_key("$global_strict_mode")
+        || (!is_unit && (module.get_function("fs_call_scalar_this").is_none()
+            || !module.globals.contains_key("$fs_scalar_code")))
+    {
+        return;
+    }
+    let call_bytes: Vec<u8> = "call".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let Some(call_offset) = module.data_offset_of(&call_bytes).and_then(|o| i32::try_from(o).ok()) else {
+        return;
+    };
+    let shift = ((call_offset as u32).wrapping_mul(-1028477387i32 as u32) >> 26) & 63;
+    let call_key_bit = (1u64 << shift) as i64;
+    let has_wide = module.get_function("fs_call_wide").is_some();
+    let has_wide8 = module.get_function("fs_call_wide8").is_some();
+    let has_unit_own_query_5 = module.get_function("fs_unit_own_query_5").is_some();
+    let has_call_own_query_at = module.get_function("fs_call_own_query_at").is_some();
+
+    fn site_expr_len(list: &[W], at: usize) -> Option<usize> {
+        if let Some([W::GlobalGet(n), W::I32Const(_), W::I32Add]) = list.get(at..at + 3)
+            && n.starts_with("$fs_unit_data_")
+        {
+            return Some(3);
+        }
+        match list.get(at)? {
+            W::I32Const(_) => Some(1),
+            W::GlobalGet(n) if n.starts_with("$fs_unit_data_") => Some(1),
+            _ => None,
+        }
+    }
+    fn site_expr_back_len(list: &[W], end_inclusive: usize) -> Option<usize> {
+        if end_inclusive >= 2
+            && let [W::GlobalGet(n), W::I32Const(_), W::I32Add] = &list[end_inclusive - 2..=end_inclusive]
+            && n.starts_with("$fs_unit_data_")
+        {
+            return Some(3);
+        }
+        match list.get(end_inclusive)? {
+            W::I32Const(_) => Some(1),
+            W::GlobalGet(n) if n.starts_with("$fs_unit_data_") => Some(1),
+            _ => None,
+        }
+    }
+    fn is_arg_temp(name: &str) -> bool {
+        name.strip_prefix("$arg")
+            .is_some_and(|rest| {
+                rest.is_empty()
+                    || rest.starts_with('-')
+                    || rest.starts_with('_')
+                    || rest.bytes().all(|b| b.is_ascii_digit())
+            })
+    }
+    fn is_pure_global(name: &str, module: &WatModule) -> bool {
+        name.starts_with("$fs_constant_string_")
+            || name.starts_with("$fs_constant_number_")
+            || name.starts_with("$fs_unit_data_")
+            || matches!(name, "$global_null" | "$global_undefined" | "$global_object")
+            || module.globals.get(name).is_some_and(|g| !g.mutable)
+    }
+    fn pure_op(w: &W, recv: &str, callee: &str, module: &WatModule) -> Option<(isize, isize)> {
+        match w {
+            W::LocalGet(l) if l.as_str() != callee => Some((0, 1)),
+            W::GlobalGet(g) if is_pure_global(g.as_str(), module) => Some((0, 1)),
+            W::I32Const(_) | W::I64Const(_) | W::F64Const(_) | W::RefNull(_) => Some((0, 1)),
+            W::RefI31 => Some((1, 1)),
+            W::StructNew(ty) if ty == "$Number" => Some((1, 1)),
+            W::Call(c) if matches!(c.as_str(), "$fs_box_number" | "$new_number" | "$new_boolean") => Some((1, 1)),
+            W::LocalSet(l) if l.as_str() != recv && l.as_str() != callee && is_arg_temp(l.as_str()) => Some((1, 0)),
+            W::LocalTee(l) if l.as_str() != recv && l.as_str() != callee && is_arg_temp(l.as_str()) => Some((1, 1)),
+            W::Drop => Some((1, 0)),
+            W::Nop => Some((0, 0)),
+            W::F64ConvertI32S | W::F64ConvertI32U | W::F64Neg | W::F64Floor | W::F64Trunc => Some((1, 1)),
+            W::F64Add | W::F64Sub | W::F64Mul | W::F64Div | W::I32Add | W::I32Sub | W::I32Mul | W::I32And | W::I32Or | W::I32Xor | W::I32Shl | W::I32ShrS | W::I32ShrU => Some((2, 1)),
+            _ => None,
+        }
+    }
+    fn check_pure(ops: &[W], recv: &str, callee: &str, expected: isize, module: &WatModule) -> bool {
+        let mut depth: isize = 0;
+        for op in ops {
+            let Some((pops, pushes)) = pure_op(op, recv, callee, module) else { return false };
+            if depth < pops { return false; }
+            depth = depth - pops + pushes;
+        }
+        depth == expected
+    }
+    fn count_local_gets(list: &[W], counts: &mut std::collections::HashMap<tarnik_ast::Name, usize>) {
+        for w in list {
+            match w {
+                W::LocalGet(l) => *counts.entry(l.clone()).or_default() += 1,
+                W::Identifier(raw) => {
+                    for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                        if tok.starts_with("$callee") {
+                            *counts.entry(tok.into()).or_default() += 2;
+                        }
+                    }
+                }
+                _ => {
+                    for nested in tarnik_ast::rewrite::nested_lists(w) {
+                        count_local_gets(&nested.borrow(), counts);
+                    }
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Used {
+        method: bool,
+        unit_call: [bool; 6],
+        fused_call: [bool; 6],
+        wide8_fallback: bool,
+    }
+
+    enum FusedMatch {
+        Standard { site_len: usize, split_at: usize, q: usize, arity: usize, arg_end: usize },
+        OwnQuery { site_len: usize, split_at: usize, q: usize, arg_end: usize, qsite: Vec<W> },
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite(
+        module: &WatModule,
+        list: &mut Vec<W>,
+        call_offset: i32,
+        has_wide: bool,
+        has_wide8: bool,
+        is_unit: bool,
+        get_counts: &std::collections::HashMap<tarnik_ast::Name, usize>,
+        call_locals: &mut std::collections::HashSet<tarnik_ast::Name>,
+        used: &mut Used,
+    ) {
+        let mut p = 0;
+        while p < list.len() {
+            // Pattern A: Fused pure-argument `fn.call(a0..a_{k-1})` (k in 0..=5).
+            let mut fused = None;
+            if p + 6 < list.len()
+                && let W::LocalTee(recv) = &list[p]
+                && matches!(&list[p + 1], W::I32Const(n) if *n == call_offset)
+                && let Some(site_len) = site_expr_len(list, p + 2)
+                && p + 3 + site_len < list.len()
+                && matches!(&list[p + 2 + site_len], W::Call(m) if matches!(m.as_str(), "$fs_unit_query_method" | "$fs_query_method_at"))
+                && let W::LocalSet(callee) = &list[p + 3 + site_len]
+                && recv != callee
+                && callee.starts_with("$callee")
+                && get_counts.get(callee).copied() == Some(1)
+            {
+                let after_set = p + 4 + site_len;
+                let limit = (after_set + 48).min(list.len());
+                for split_at in after_set..limit.saturating_sub(2) {
+                    if matches!(&list[split_at], W::LocalGet(c) if c == callee)
+                        && matches!(&list[split_at + 1], W::LocalGet(r) if r == recv)
+                        && check_pure(&list[after_set..split_at], recv.as_str(), callee.as_str(), 0, module)
+                    {
+                        for q in (split_at + 2)..limit {
+                            match &list[q] {
+                                W::Call(c) if c == "$fs_call_scalar" && q >= split_at + 8 => {
+                                    if list[q - 1] == W::ref_null_any()
+                                        && let W::I32Const(arity @ 0..=4) = list[q - 2]
+                                    {
+                                        let arity = arity as usize;
+                                        let pad = 4 - arity;
+                                        let arg_end = q - 2 - pad;
+                                        if arg_end >= split_at + 2
+                                            && list[arg_end..q - 2].iter().all(|w| *w == W::ref_null_any())
+                                            && check_pure(&list[split_at + 2..arg_end], recv.as_str(), callee.as_str(), arity as isize, module)
+                                        {
+                                            fused = Some(FusedMatch::Standard { site_len, split_at, q, arity, arg_end });
+                                            break;
+                                        }
+                                    }
+                                }
+                                W::Call(c) if c == "$fs_intrinsic_call_3" => {
+                                    if check_pure(&list[split_at + 2..q], recv.as_str(), callee.as_str(), 3, module) {
+                                        fused = Some(FusedMatch::Standard { site_len, split_at, q, arity: 3, arg_end: q });
+                                        break;
+                                    }
+                                }
+                                W::Call(c) if matches!(c.as_str(), "$fs_unit_own_query_5" | "$fs_call_own_query_at") && q >= split_at + 5 => {
+                                    if let Some(qlen) = site_expr_back_len(list, q - 1)
+                                        && q >= split_at + 4 + qlen
+                                        && list[q - qlen - 1] == W::I32Const(5)
+                                        && list[q - qlen - 2] == W::I32Const(0)
+                                    {
+                                        let arg_end = q - qlen - 2;
+                                        if check_pure(&list[split_at + 2..arg_end], recv.as_str(), callee.as_str(), 2, module) {
+                                            let qsite = list[q - qlen..q].to_vec();
+                                            fused = Some(FusedMatch::OwnQuery { site_len, split_at, q, arg_end, qsite });
+                                            break;
+                                        }
+                                    }
+                                }
+                                W::Call(c) if has_wide && c == "$fs_call_wide" && q >= split_at + 10 => {
+                                    if list[q - 1] == W::ref_null_any()
+                                        && list[q - 2] == W::I32Const(5)
+                                        && list[q - 3] == W::ref_null_any()
+                                        && check_pure(&list[split_at + 2..q - 3], recv.as_str(), callee.as_str(), 5, module)
+                                    {
+                                        fused = Some(FusedMatch::Standard { site_len, split_at, q, arity: 5, arg_end: q - 3 });
+                                        break;
+                                    }
+                                }
+                                W::Call(c) if has_wide8 && c == "$fs_call_wide8" && q >= split_at + 12 => {
+                                    if list[q - 1] == W::ref_null_any()
+                                        && list[q - 2] == W::I32Const(5)
+                                        && list[q - 5..q - 2].iter().all(|w| *w == W::ref_null_any())
+                                        && check_pure(&list[split_at + 2..q - 5], recv.as_str(), callee.as_str(), 5, module)
+                                    {
+                                        used.wide8_fallback = true;
+                                        fused = Some(FusedMatch::Standard { site_len, split_at, q, arity: 5, arg_end: q - 5 });
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some(matched) = fused {
+                let recv_name = match &list[p] { W::LocalTee(r) => r.clone(), _ => unreachable!() };
+                let name_op = list[p + 1].clone();
+                let (site_len, split_at, q, arity, arg_end, extra) = match matched {
+                    FusedMatch::Standard { site_len, split_at, q, arity, arg_end } => (site_len, split_at, q, arity, arg_end, None),
+                    FusedMatch::OwnQuery { site_len, split_at, q, arg_end, qsite } => (site_len, split_at, q, 2, arg_end, Some(qsite)),
+                };
+                used.fused_call[arity] = true;
+                let site_ops = list[p + 2..p + 2 + site_len].to_vec();
+                let mid = list[p + 4 + site_len..split_at].to_vec();
+                let arg_ops = list[split_at + 2..arg_end].to_vec();
+                let mut rep = Vec::with_capacity(mid.len() + arg_ops.len() + site_ops.len() + 8);
+                rep.push(W::LocalSet(recv_name.clone()));
+                rep.extend(mid);
+                rep.push(W::LocalGet(recv_name));
+                rep.extend(arg_ops);
+                rep.push(name_op);
+                rep.extend(site_ops);
+                if let Some(qsite) = extra {
+                    rep.extend(qsite);
+                }
+                let fused_prefix = if is_unit { "$fs_fused_fn_call_" } else { "$fs_whole_fused_fn_call_" };
+                rep.push(W::call(format!("{fused_prefix}{arity}")));
+                let rep_len = rep.len();
+                list.splice(p..=q, rep);
+                p += rep_len;
+                continue;
+            }
+
+            // Pattern B: Non-fused `.call` method read (`$fs_unit_query_method` / `$fs_query_method_at`).
+            if p + 2 < list.len()
+                && matches!(&list[p], W::I32Const(n) if *n == call_offset)
+                && let Some(site_len) = site_expr_len(list, p + 1)
+                && p + 1 + site_len < list.len()
+                && matches!(&list[p + 1 + site_len], W::Call(m) if matches!(m.as_str(), "$fs_unit_query_method" | "$fs_query_method_at"))
+            {
+                let call_at = p + 1 + site_len;
+                list[call_at] = W::call(if is_unit { "$fs_unit_fn_call_method" } else { "$fs_whole_fn_call_method" });
+                used.method = true;
+                if let Some(W::LocalSet(callee) | W::LocalTee(callee)) = list.get(call_at + 1) {
+                    call_locals.insert(callee.clone());
+                    p = call_at + 2;
+                } else {
+                    p = call_at + 1;
+                }
+                continue;
+            }
+
+            // Pattern C: Non-fused `.call` call dispatch.
+            if let W::Call(c) = &list[p] {
+                let call_prefix = if is_unit { "$fs_unit_fn_call_" } else { "$fs_whole_fn_call_" };
+                if c == "$fs_intrinsic_call_3" {
+                    list[p] = W::call(format!("{call_prefix}3"));
+                    used.unit_call[3] = true;
+                    p += 1;
+                    continue;
+                }
+                if c == "$fs_call_scalar" && !call_locals.is_empty() && p >= 8
+                    && list[p - 1] == W::ref_null_any()
+                    && let W::I32Const(arity @ 0..=4) = list[p - 2]
+                {
+                    let arity = arity as usize;
+                    let pad = 4 - arity;
+                    if p >= pad + 2
+                        && list[p - 2 - pad..p - 2].iter().all(|w| *w == W::ref_null_any())
+                        && let Some(slices) = crate::call_protocol::operand_slices(module, &list[..p], 8)
+                        && let [W::LocalGet(callee)] = slices[0]
+                        && call_locals.contains(callee)
+                    {
+                        let cut = p - 2 - pad;
+                        list.splice(cut..=p, [W::call(format!("{call_prefix}{arity}"))]);
+                        used.unit_call[arity] = true;
+                        p = cut + 1;
+                        continue;
+                    }
+                }
+                if has_wide && c == "$fs_call_wide" && !call_locals.is_empty() && p >= 10
+                    && list[p - 1] == W::ref_null_any()
+                    && list[p - 2] == W::I32Const(5)
+                    && list[p - 3] == W::ref_null_any()
+                    && let Some(slices) = crate::call_protocol::operand_slices(module, &list[..p], 10)
+                    && let [W::LocalGet(callee)] = slices[0]
+                    && call_locals.contains(callee)
+                {
+                    let cut = p - 3;
+                    list.splice(cut..=p, [W::call(format!("{call_prefix}5"))]);
+                    used.unit_call[5] = true;
+                    p = cut + 1;
+                    continue;
+                }
+                if has_wide8 && c == "$fs_call_wide8" && !call_locals.is_empty() && p >= 12
+                    && list[p - 1] == W::ref_null_any()
+                    && list[p - 2] == W::I32Const(5)
+                    && list[p - 5..p - 2].iter().all(|w| *w == W::ref_null_any())
+                    && let Some(slices) = crate::call_protocol::operand_slices(module, &list[..p], 12)
+                    && let [W::LocalGet(callee)] = slices[0]
+                    && call_locals.contains(callee)
+                {
+                    let cut = p - 5;
+                    list.splice(cut..=p, [W::call(format!("{call_prefix}5"))]);
+                    used.unit_call[5] = true;
+                    used.wide8_fallback = true;
+                    p = cut + 1;
+                    continue;
+                }
+            }
+
+            if let W::LocalSet(l) | W::LocalTee(l) = &list[p] {
+                call_locals.remove(l);
+            }
+
+            for nested in tarnik_ast::rewrite::nested_lists(&list[p]) {
+                rewrite(module, &mut nested.borrow_mut(), call_offset, has_wide, has_wide8, is_unit, get_counts, call_locals, used);
+            }
+            p += 1;
+        }
+    }
+
+    let own: Vec<tarnik_ast::Name> = module
+        .functions()
+        .iter()
+        .filter(|f| {
+            let n = f.name.as_str();
+            if n.starts_with("fs_intrinsic_")
+                || n.starts_with("fs_native_")
+                || n.starts_with("fs_fused_")
+                || n.starts_with("fs_unit_")
+                || n.starts_with("fs_whole_")
+                || n.starts_with("fs_local_")
+                || n.starts_with("fs_scalar_function_")
+                || n.starts_with("fs_scalar_invoke")
+                || n.starts_with("fs_scalar_apply")
+                || n.starts_with("fs_call_")
+                || n.starts_with("fs_query_")
+                || n.starts_with("fs_read_")
+                || n.starts_with("Function_")
+            {
+                return false;
+            }
+            program.is_none_or(|p| p.contains(n.trim_start_matches("fs_scalar_body_")))
+        })
+        .map(|f| f.name.clone())
+        .collect();
+
+    let mut used = Used::default();
+    for name in &own {
+        let body = module.get_function(name).unwrap().body.clone();
+        let mut get_counts = std::collections::HashMap::new();
+        count_local_gets(&body.borrow(), &mut get_counts);
+        let mut call_locals = std::collections::HashSet::new();
+        rewrite(module, &mut body.borrow_mut(), call_offset, has_wide, has_wide8, is_unit, &get_counts, &mut call_locals, &mut used);
+    }
+
+    let plain = crate::call_protocol::PLAIN;
+    let agnostic = crate::call_protocol::AGNOSTIC;
+    let mask = !(255 ^ plain);
+    let flip_bits = 1 | agnostic;
+
+    let dispatch_fn = |this_expr: &str, forwarded: &str, fwd_count: usize| -> String {
+        format!(
+            "local.get $fn struct.get $Function $strict
+             global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {plain} i32.or
+             i32.xor local.tee $flags
+             i32.const {mask} i32.and
+             local.get $flags i32.const {flip_bits} i32.and i32.const 1 i32.eq
+             i32.or
+             if
+               local.get $fn {this_expr} {forwarded} i32.const {fwd_count} ref.null any
+               return_call $fs_call_scalar_this
+             end
+             local.get $fn struct.get $Function $scope
+             local.get $fn struct.get $Function $builtin i32.const 0 i32.lt_s
+             if (result anyref) local.get $fn struct.get $Function $this else {this_expr} end
+             {forwarded} i32.const {fwd_count} ref.null any
+             local.get $fn struct.get $Function $func local.tee $code global.set $fs_scalar_code
+             local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)"
+        )
+    };
+
+    // Upgrade `$fs_unit_own_query_5` miss path so non-hasOwnProperty 2-arg `.call`
+    // sites (e.g. string-literal 2nd arg or side-effecting args) skip all 6 fallback frames.
+    if has_unit_own_query_5 && let (Some(has_own), Some(prop_enum)) = (has_own_code, prop_enum_code)
+        && let Some(q5) = module.get_function_mut("fs_unit_own_query_5")
+    {
+        let tail = "local.get $func local.get $receiver local.get $a local.get $b local.get $name local.get $mode local.get $site return_call $fs_call_own_query_at";
+        let mut patched = false;
+        {
+            let mut body = q5.body.borrow_mut();
+            if let Some(W::Identifier(text)) = body.last_mut()
+                && let Some(prefix) = text.trim_end().strip_suffix(tail)
+            {
+                let disp = dispatch_fn("local.get $a", "local.get $b ref.null any ref.null any ref.null any", 1);
+                let new_body = format!(
+                    "{prefix}
+                     block $slow
+                       (block $cf (result (ref $Function))
+                         local.get $func br_on_cast $cf anyref (ref $Function) drop br $slow)
+                       local.tee $fn struct.get $Function $func i32.const {fn_call_code} i32.ne br_if $slow
+                       local.get $fn struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $slow
+                       (block $rf (result (ref $Function))
+                         local.get $receiver br_on_cast $rf anyref (ref $Function) drop br $slow)
+                       local.tee $fn struct.get $Function $func local.tee $code
+                       i32.const {has_own} i32.eq local.get $code i32.const {prop_enum} i32.eq i32.or br_if $slow
+                       local.get $name if local.get $name call $offset_to_string local.set $b end
+                       {disp}
+                     end
+                     {tail}"
+                );
+                *text = crate::allocator::flat_body(&new_body);
+                patched = true;
+            }
+        }
+        if patched {
+            q5.add_local_exact("$fn", T::r#ref("$Function"));
+        }
+    }
+
+    let slot_global = if is_unit { UNIT_FN_CALL_SLOT_GLOBAL } else { WHOLE_FN_CALL_SLOT_GLOBAL };
+    let method_name = if is_unit { "fs_unit_fn_call_method" } else { "fs_whole_fn_call_method" };
+    let need_slot_global = used.method || used.fused_call.iter().any(|&b| b);
+    if need_slot_global && !module.globals.contains_key(slot_global) {
+        module.globals.insert(
+            slot_global.into(),
+            tarnik_ast::Global {
+                name: slot_global.into(),
+                ty: T::I32,
+                mutable: true,
+                init: vec![W::I32Const(1)],
+            },
+        );
+    }
+
+    if used.method && module.get_function(method_name).is_none() {
+        crate::ecmascript::raw(
+            module,
+            method_name,
+            &[("$target", T::Anyref), ("$name", T::I32), ("$site", T::I32)],
+            Some(T::Anyref),
+            &[
+                ("$fn", T::r#ref("$Function")),
+                ("$proto", T::r#ref("$Function")),
+                ("$map", T::r#ref("$PropertyMap")),
+                ("$prop", T::r#ref("$Property")),
+                ("$slot", T::I32),
+                ("$val", T::Anyref),
+            ],
+            &format!(
+                "(block $miss
+                   (block $f (result (ref $Function))
+                     local.get $target br_on_cast $f anyref (ref $Function) drop br $miss)
+                   local.tee $fn struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $miss
+                   (block $no_own
+                     (block $pm (result (ref $PropertyMap))
+                       local.get $fn struct.get $Function $properties
+                       br_on_cast $pm anyref (ref $PropertyMap) drop br $no_own)
+                     struct.get $PropertyMap $shape br_on_null $miss
+                     struct.get $PropertyShape $filter i64.const {call_key_bit} i64.and i64.eqz i32.eqz br_if $miss)
+                   (block $p (result (ref $Function))
+                     local.get $fn struct.get $Function $own_prototype
+                     br_on_cast $p anyref (ref $Function) drop br $miss)
+                   local.tee $proto global.get $global_function_prototype ref.eq i32.eqz br_if $miss
+                   (block $pm2 (result (ref $PropertyMap))
+                     local.get $proto struct.get $Function $properties
+                     br_on_cast $pm2 anyref (ref $PropertyMap) drop br $miss)
+                   local.tee $map
+                   global.get {slot_global} local.tee $slot
+                   local.get $map struct.get $PropertyMap $size i32.ge_u br_if $miss
+                   (block $compact (result (ref $PropertyShape))
+                     local.get $map struct.get $PropertyMap $shape br_on_non_null $compact
+                     local.get $map struct.get $PropertyMap $entries local.get $slot array.get $PropertyEntriesArray
+                     br_on_null $miss local.tee $prop
+                     struct.get $Property $key local.get $name i32.ne br_if $miss
+                     local.get $prop struct.get $Property $flags i32.const 24 i32.and br_if $miss
+                     local.get $prop struct.get $Property $value return)
+                   struct.get $PropertyShape $keys local.get $slot array.get $I32Array local.get $name i32.ne br_if $miss
+                   local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray
+                   local.tee $val ref.test (ref $AccessorMethod) br_if $miss
+                   local.get $val return)
+                 local.get $target local.get $name local.get $site call $fs_read_method_at local.set $val
+                 local.get $site i32.load offset=8 i32.const -7 i32.eq
+                 if local.get $site i32.load offset=4 global.set {slot_global} end
+                 local.get $val"
+            ),
+        );
+    }
+
+    let arg_names = ["$a0", "$a1", "$a2", "$a3", "$a4"];
+    let call_fn_prefix = if is_unit { "fs_unit_fn_call_" } else { "fs_whole_fn_call_" };
+    let fused_fn_prefix = if is_unit { "fs_fused_fn_call_" } else { "fs_whole_fused_fn_call_" };
+    for arity in 0..=5 {
+        let name = format!("{call_fn_prefix}{arity}");
+        if used.unit_call[arity] && module.get_function(&name).is_none() {
+            let mut params = vec![("$func", T::Anyref), ("$this", T::Anyref)];
+            for &a in &arg_names[..arity] {
+                params.push((a, T::Anyref));
+            }
+            let (this_expr, fwd_count) = if arity == 0 {
+                ("ref.null any", 0)
+            } else {
+                ("local.get $a0", arity - 1)
+            };
+            let mut forwarded = String::new();
+            for i in 0..4 {
+                if i < fwd_count {
+                    forwarded.push_str(&format!("local.get {} ", arg_names[i + 1]));
+                } else {
+                    forwarded.push_str("ref.null any ");
+                }
+            }
+            let disp = dispatch_fn(this_expr, &forwarded, fwd_count);
+            let fallback = if arity <= 4 {
+                let mut fb = String::from("local.get $func local.get $this ");
+                for i in 0..4 {
+                    if i < arity {
+                        fb.push_str(&format!("local.get {} ", arg_names[i]));
+                    } else {
+                        fb.push_str("ref.null any ");
+                    }
+                }
+                fb.push_str(&format!("i32.const {arity} ref.null any return_call $fs_call_scalar"));
+                fb
+            } else if used.wide8_fallback || !has_wide {
+                "local.get $func local.get $this local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 ref.null any ref.null any ref.null any i32.const 5 ref.null any return_call $fs_call_wide8".to_string()
+            } else {
+                "local.get $func local.get $this local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 ref.null any i32.const 5 ref.null any return_call $fs_call_wide".to_string()
+            };
+            crate::ecmascript::raw(
+                module,
+                &name,
+                &params,
+                Some(T::Anyref),
+                &[("$fn", T::r#ref("$Function")), ("$flags", T::I32), ("$code", T::I32)],
+                &format!(
+                    "(block $miss
+                       (block $c (result (ref $Function))
+                         local.get $func br_on_cast $c anyref (ref $Function) drop br $miss)
+                       local.tee $fn struct.get $Function $func i32.const {fn_call_code} i32.ne br_if $miss
+                       local.get $fn struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $miss
+                       (block $t (result (ref $Function))
+                         local.get $this br_on_cast $t anyref (ref $Function) drop br $miss)
+                       local.set $fn
+                       {disp})
+                     {fallback}"
+                ),
+            );
+        }
+
+        let fused_name = format!("{fused_fn_prefix}{arity}");
+        if used.fused_call[arity] && module.get_function(&fused_name).is_none() {
+            let mut params = vec![("$target", T::Anyref)];
+            for &a in &arg_names[..arity] {
+                params.push((a, T::Anyref));
+            }
+            params.push(("$name", T::I32));
+            params.push(("$site", T::I32));
+            if arity == 2 {
+                params.push(("$qsite", T::I32));
+            }
+            let (this_expr, fwd_count) = if arity == 0 {
+                ("ref.null any", 0)
+            } else {
+                ("local.get $a0", arity - 1)
+            };
+            let mut forwarded = String::new();
+            for i in 0..4 {
+                if i < fwd_count {
+                    forwarded.push_str(&format!("local.get {} ", arg_names[i + 1]));
+                } else {
+                    forwarded.push_str("ref.null any ");
+                }
+            }
+            let disp = dispatch_fn(this_expr, &forwarded, fwd_count);
+            let own_query_target = if has_unit_own_query_5 {
+                "$fs_unit_own_query_5"
+            } else if has_call_own_query_at {
+                "$fs_call_own_query_at"
+            } else {
+                "$fs_call_scalar"
+            };
+            let own_query_check = if arity == 2
+                && let (Some(has_own), Some(prop_enum)) = (has_own_code, prop_enum_code)
+                && own_query_target != "$fs_call_scalar"
+            {
+                format!(
+                    "local.get $fn struct.get $Function $func local.tee $code
+                     i32.const {has_own} i32.eq local.get $code i32.const {prop_enum} i32.eq i32.or
+                     if
+                       local.get $callee local.get $target local.get $a0 local.get $a1
+                       i32.const 0 i32.const 5 local.get $qsite
+                       return_call {own_query_target}
+                     end"
+                )
+            } else {
+                String::new()
+            };
+            let fallback = if arity == 2 && own_query_target != "$fs_call_scalar" {
+                format!(
+                    "local.get $callee local.get $target local.get $a0 local.get $a1
+                     i32.const 0 i32.const 5 local.get $qsite return_call {own_query_target}"
+                )
+            } else if arity <= 4 {
+                let mut fb = String::from("local.get $callee local.get $target ");
+                for i in 0..4 {
+                    if i < arity {
+                        fb.push_str(&format!("local.get {} ", arg_names[i]));
+                    } else {
+                        fb.push_str("ref.null any ");
+                    }
+                }
+                fb.push_str(&format!("i32.const {arity} ref.null any return_call $fs_call_scalar"));
+                fb
+            } else if used.wide8_fallback || !has_wide {
+                "local.get $callee local.get $target local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 ref.null any ref.null any ref.null any i32.const 5 ref.null any return_call $fs_call_wide8".to_string()
+            } else {
+                "local.get $callee local.get $target local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 ref.null any i32.const 5 ref.null any return_call $fs_call_wide".to_string()
+            };
+            crate::ecmascript::raw(
+                module,
+                &fused_name,
+                &params,
+                Some(T::Anyref),
+                &[
+                    ("$fn", T::r#ref("$Function")),
+                    ("$proto", T::r#ref("$Function")),
+                    ("$map", T::r#ref("$PropertyMap")),
+                    ("$prop", T::r#ref("$Property")),
+                    ("$callee", T::Anyref),
+                    ("$slot", T::I32),
+                    ("$flags", T::I32),
+                    ("$code", T::I32),
+                ],
+                &format!(
+                    "(block $miss
+                       (block $f (result (ref $Function))
+                         local.get $target br_on_cast $f anyref (ref $Function) drop br $miss)
+                       local.tee $fn struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $miss
+                       (block $no_own
+                         (block $pm (result (ref $PropertyMap))
+                           local.get $fn struct.get $Function $properties
+                           br_on_cast $pm anyref (ref $PropertyMap) drop br $no_own)
+                         struct.get $PropertyMap $shape br_on_null $miss
+                         struct.get $PropertyShape $filter i64.const {call_key_bit} i64.and i64.eqz i32.eqz br_if $miss)
+                       (block $p (result (ref $Function))
+                         local.get $fn struct.get $Function $own_prototype
+                         br_on_cast $p anyref (ref $Function) drop br $miss)
+                       local.tee $proto global.get $global_function_prototype ref.eq i32.eqz br_if $miss
+                       (block $pm2 (result (ref $PropertyMap))
+                         local.get $proto struct.get $Function $properties
+                         br_on_cast $pm2 anyref (ref $PropertyMap) drop br $miss)
+                       local.tee $map
+                       global.get {slot_global} local.tee $slot
+                       local.get $map struct.get $PropertyMap $size i32.ge_u br_if $miss
+                       (block $got (result anyref)
+                         (block $compact (result (ref $PropertyShape))
+                           local.get $map struct.get $PropertyMap $shape br_on_non_null $compact
+                           local.get $map struct.get $PropertyMap $entries local.get $slot array.get $PropertyEntriesArray
+                           br_on_null $miss local.tee $prop
+                           struct.get $Property $key local.get $name i32.ne br_if $miss
+                           local.get $prop struct.get $Property $flags i32.const 24 i32.and br_if $miss
+                           local.get $prop struct.get $Property $value br $got)
+                         struct.get $PropertyShape $keys local.get $slot array.get $I32Array local.get $name i32.ne br_if $miss
+                         local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray)
+                       local.set $callee
+                       (block $cf (result (ref $Function))
+                         local.get $callee br_on_cast $cf anyref (ref $Function) drop br $miss)
+                       local.tee $proto struct.get $Function $func i32.const {fn_call_code} i32.ne br_if $miss
+                       local.get $proto struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $miss
+                       {own_query_check}
+                       {disp})
+                     local.get $target local.get $name local.get $site call $fs_read_method_at local.set $callee
+                     local.get $site i32.load offset=8 i32.const -7 i32.eq
+                     if local.get $site i32.load offset=4 global.set {slot_global} end
+                     {fallback}"
+                ),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn promoted_unit_lowers_function_call_sites() {
+        let source = r#"
+            function call0(f) { return f.call(); }
+            function call1(f, t) { return f.call(t); }
+            function call2(f, t, a) { return f.call(t, a); }
+            function call2Lit(f, t) { return f.call(t, "k"); }
+            function call3(f, t, a, b) { return f.call(t, a, b); }
+            function call4(f, t, a, b, c) { return f.call(t, a, b, c); }
+            function call5(f, t, a, b, c, d) { return f.call(t, a, b, c, d); }
+            function callEffect(f, g, a) { return f.call(g(), a); }
+            const ctx = { v: 10 };
+            function add(a, b, c, d) { return (this ? this.v : 0) + (a || 0) + (b || 0) + (c || 0) + (d || 0); }
+            function key(k) { return this.v + ":" + k; }
+            const orig = Function.prototype.call;
+            const r = [
+                call0(() => 7),
+                call1(add, ctx),
+                call2(add, ctx, 1),
+                call2Lit(key, ctx),
+                call3(add, ctx, 1, 2),
+                call4(add, ctx, 1, 2, 3),
+                call5(add, ctx, 1, 2, 3, 4),
+                callEffect(add, () => { Function.prototype.call = () => 999; return ctx; }, 5),
+                call2(add, ctx, 5),
+            ];
+            Function.prototype.call = orig;
+            console.log(r.join(","));
+        "#;
+        let wasm = crate::units::testing::unit(source);
+        let mut imports = std::collections::BTreeSet::new();
+        for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+            if let wasmparser::Payload::ImportSection(reader) = payload.unwrap() {
+                for group in reader {
+                    for import in group.unwrap() {
+                        imports.insert(import.unwrap().1.name.to_owned());
+                    }
+                }
+            }
+        }
+        assert!(imports.contains("func/fs_call_scalar_this"), "expected direct fn.call lowering import; got {imports:?}");
+        assert!(imports.contains("table/fs_scalar_code_table"), "expected direct indirect dispatch table");
+        assert!(!imports.contains("func/fs_intrinsic_call_3"), "expected 3-arg .call lowered away from fs_intrinsic_call_3");
+        let output = crate::units::testing::try_run_unit(&wasm, None).unwrap();
+        assert_eq!(output.trim(), "7,10,11,10:k,13,16,20,15,999");
+    }
+}

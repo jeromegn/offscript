@@ -1,0 +1,33 @@
+trace-warm: 80
+trace-0: undefined|undefined|undefined
+trace-1: a|undefined|undefined
+trace-2: a|b|undefined
+trace-3: a|b|c
+trace-4: a|b|c
+trace-5: a|b|c
+trace-8: 1|2|3
+lead-warm: 80
+lead-empty: p:def:0:[]
+lead-undef: p:def:0:[7]
+captured: cap:hello:world cap:none:undefined
+idx-warm: 80
+idx-0: h:empty
+idx-1: h:1:only:undefined:undefined
+idx-2: h:2:x:y:undefined
+parsePath-warm: 80
+parsePath-bare: /only||
+parsePath-query: /p|?x=2|
+num-warm: 80
+num-holey: 1.5|99|2|true|undefined|4.5
+ref-holey: a fb 2 true undefined d
+custom-own-iter: 100 200 def
+set: s1 s2 s3
+gen-throw: boom closed: 1
+ret-arr: 1 2 calls: 1
+ret-trace: r1|r2|r3 calls: 2
+proto-holey: x from-proto z thisLen: 3
+proto-oob-rest: h:1:first:from-proto:undefined thisLen: 1
+patched-next-arr: hi! yo! calls: 2
+patched-next-trace: p!|q!|r!
+patched-iter-arr: override-0 override-1 none
+patched-iter-trace: override-0|override-1|undefined

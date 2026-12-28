@@ -10938,8 +10938,19 @@ pub fn generate_module() -> WatModule {
                     // Not own: the target's prototype chain, with the proxy
                     // as receiver.
                     let parent: anyref = (target as Object).own_prototype;
-                    if ref_test!(parent, null) { return null; }
+                    if ref_test!(parent, null) || fs_chain_lacks(parent, name) { return null; }
                     return fs_reflect_get(parent, fs_name_text(name), receiver);
+                }
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object;
+                        let own: Nullable<Property> = propertymap_get(map, name);
+                        if !ref_test!(own, null) { return get_value_of_property(own, receiver); }
+                        let parent: anyref = object.own_prototype;
+                        if ref_test!(parent, null) || fs_chain_lacks(parent, name) { return null; }
+                        return fs_reflect_get(parent, fs_name_text(name), receiver);
+                    }
                 }
                 return fs_reflect_get(target, fs_name_text(name), receiver);
             }
@@ -10951,6 +10962,40 @@ pub fn generate_module() -> WatModule {
             let target: anyref = record.target;
             let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
             if ref_test!(trap, null) {
+                if ref_test!(key, String) && ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object;
+                        if !ref_test!(map.interner, null) {
+                            let own: Nullable<Property> = fs_own_string_entry(map, key as String);
+                            if !ref_test!(own, null) { return get_value_of_property(own, receiver); }
+                        }
+                        let offset: i32 = fs_string_key_offset(key);
+                        if offset > 0 {
+                            let layout: Nullable<PropertyShape> = map.shape;
+                            if !ref_test!(layout, null) {
+                                let slot: i32 = fs_compact_slot(map, offset);
+                                if slot >= 0 {
+                                    let shape: PropertyShape = layout as PropertyShape;
+                                    if ref_test!(shape.attributes, null) {
+                                        let values: PropertyValuesArray = map.values;
+                                        return values[slot];
+                                    }
+                                    return fs_compact_value(map, slot, receiver);
+                                }
+                            } else {
+                                let own: Nullable<Property> = propertymap_get(map, offset);
+                                if !ref_test!(own, null) { return get_value_of_property(own, receiver); }
+                            }
+                            let parent: anyref = object.own_prototype;
+                            if ref_test!(parent, null) || fs_chain_lacks(parent, offset) { return null; }
+                            return fs_reflect_get(parent, key, receiver);
+                        }
+                        let parent: anyref = object.own_prototype;
+                        if ref_test!(parent, null) || fs_chain_has_no_interners(parent) { return null; }
+                        return fs_reflect_get(parent, key, receiver);
+                    }
+                }
                 return fs_reflect_get(target, key, receiver);
             }
             return fs_proxy_get_trapped(record, trap as Function, key, 0, receiver);
@@ -26730,6 +26775,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_rx_recent_text: anyref = null;
         static mut fs_rx_recent_id: anyref = null;
         static mut fs_rx_recent_result: anyref = null;
+        static mut fs_regex_captures_recent_base: i32 = -1;
+        static mut fs_regex_zero: Nullable<Number> = null;
 
         // The low byte holds (mode << 1) | matched. Higher bits count
         // consecutive misses at this slot, including collisions. A negative
@@ -26739,7 +26786,13 @@ pub fn generate_module() -> WatModule {
             let raw: anyref = fs_rx_recent_result;
             if ref_test!(raw, null) { return -1; }
             let id: i64 = record.handle;
-            let slot: i32 = (id as i32) & 63;
+            if id == 0 as i64 { return -1; }
+            let is_str: i32 = ref_test!(text, String);
+            let text_len: i32 = 0;
+            if is_str { text_len = (text as String).length; }
+            else if ref_test!(text, StaticString) { text_len = (text as StaticString).length; }
+            else { return -1; }
+            let slot: i32 = ((id as i32) ^ (text_len * 17)) & 63;
             let base: i32 = slot * 9;
             let entries: I32Array = raw as I32Array;
             let tag: i32 = entries[base];
@@ -26747,18 +26800,36 @@ pub fn generate_module() -> WatModule {
                 entries[base] = tag + 1;
                 return -2;
             }
-            if ((tag & 255) >> 1) != mode || id == 0 as i64 { return -1; }
+            if ((tag & 255) >> 1) != mode { return -1; }
             if (fs_rx_recent_id as I64Array)[slot] != id { return -1; }
-            if !ref_test!(text, String) { return -1; }
-            let held: String = (fs_rx_recent_text as AnyrefArray)[slot] as String;
-            let input: String = text as String;
-            if input.length != held.length || !ref_test!(input.data, StringBytes) { return -1; }
-            if fs_string_equals(input, held) == 0 { return -1; }
+            let held_any: anyref = (fs_rx_recent_text as AnyrefArray)[slot];
+            if is_str {
+                if !ref_test!(held_any, String) { return -1; }
+                let input: String = text as String;
+                let held: String = held_any as String;
+                if !(input == held) {
+                    if input.length != held.length || !ref_test!(input.data, StringBytes) { return -1; }
+                    if fs_string_equals(input, held) == 0 { return -1; }
+                }
+            } else {
+                if !ref_test!(held_any, StaticString) { return -1; }
+                let lit: StaticString = text as StaticString;
+                let held_lit: StaticString = held_any as StaticString;
+                if lit.offset != held_lit.offset || lit.length != held_lit.length { return -1; }
+                if fs_unit_data_start != 0 && lit.offset >= fs_unit_data_start { return -1; }
+            }
             if tag >= 256 { entries[base] = tag & 255; }
             if (tag & 1) == 0 { return 0; }
             if need_captures == 0 { return 1; }
+            if mode < 2 {
+                // Single-match callers read directly from fs_rx_recent_result,
+                // avoiding fs_regex_engine_captures() and linear-memory copies.
+                fs_regex_captures_recent_base = base + 1;
+                return 1;
+            }
             // The engine's offset buffer grows but never shrinks. The
             // original match reserved at least this many capture pairs.
+            fs_regex_captures_recent_base = -1;
             let count: i32 = (record.groups + 1) * 2;
             let dest: i32 = fs_regex_engine_captures();
             let i: i32 = 0;
@@ -26766,17 +26837,26 @@ pub fn generate_module() -> WatModule {
                 fs_regex_memory::<i32>[dest + i * 4] = entries[base + i + 1];
                 i += 1;
             }
-            if mode >= 2 { fs_regex_batch_pointer = dest; }
-            else { fs_regex_captures_pointer = dest; }
+            fs_regex_batch_pointer = dest;
             return 1;
         }
 
         fn fs_rx_remember(record: RegExpRecord, text: anyref, mode: i32, found: i32) {
-            if found > 1 || found < 0 || record.groups > 3 || !ref_test!(text, String) { return; }
-            let input: String = text as String;
-            if input.length > 64 || !ref_test!(input.data, StringBytes) { return; }
-            let bytes: StringBytes = input.data as StringBytes;
-            if len!(bytes) > 128 { return; }
+            if found > 1 || found < 0 || record.groups > 3 { return; }
+            let text_len: i32 = 0;
+            if ref_test!(text, String) {
+                let input: String = text as String;
+                text_len = input.length;
+                if text_len > 64 || !ref_test!(input.data, StringBytes) { return; }
+                let bytes: StringBytes = input.data as StringBytes;
+                if len!(bytes) > 128 { return; }
+            } else if ref_test!(text, StaticString) {
+                let lit: StaticString = text as StaticString;
+                text_len = lit.length;
+                if text_len > 64 || (fs_unit_data_start != 0 && lit.offset >= fs_unit_data_start) { return; }
+            } else {
+                return;
+            }
             if ref_test!(fs_rx_recent_id, null) {
                 let subjects: AnyrefArray = [null; 64];
                 let ids: I64Array = [0 as i64; 64];
@@ -26785,7 +26865,7 @@ pub fn generate_module() -> WatModule {
                 fs_rx_recent_id = ids;
                 fs_rx_recent_result = entries;
             }
-            let slot: i32 = (record.handle as i32) & 63;
+            let slot: i32 = ((record.handle as i32) ^ (text_len * 17)) & 63;
             let id_array: I64Array = fs_rx_recent_id as I64Array;
             let texts: AnyrefArray = fs_rx_recent_text as AnyrefArray;
             let offsets: I32Array = fs_rx_recent_result as I32Array;
@@ -26824,7 +26904,10 @@ pub fn generate_module() -> WatModule {
             let units: i32 = fs_regex_load_subject(text);
             let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, 0, sticky);
             if found < 0 { found = fs_regex_run_again(record, found, units, 0, sticky); }
-            if found > 0 && need_captures != 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
+            if found > 0 && need_captures != 0 {
+                fs_regex_captures_recent_base = -1;
+                fs_regex_captures_pointer = fs_regex_engine_captures();
+            }
             if hit == -1 { fs_rx_remember(record, text, sticky, found); }
             return found;
         }
@@ -26871,10 +26954,15 @@ pub fn generate_module() -> WatModule {
 
         // Point fs_regex_capture at match `index` of the last batch.
         fn fs_regex_select_match(record: RegExpRecord, index: i32) {
+            fs_regex_captures_recent_base = -1;
             fs_regex_captures_pointer = fs_regex_batch_pointer + index * (record.groups + 1) * 8;
         }
 
         fn fs_regex_capture(index: i32) -> i32 {
+            let rbase: i32 = fs_regex_captures_recent_base;
+            if rbase >= 0 {
+                return (fs_rx_recent_result as I32Array)[rbase + index];
+            }
             return fs_regex_memory::<i32>[fs_regex_captures_pointer + index * 4];
         }
 
@@ -26894,19 +26982,43 @@ pub fn generate_module() -> WatModule {
             let size: i32 = groups + 1;
             let hole: i31ref = 3 as i31ref;
             let elements: AnyrefArray = [hole; size | 3];
-            let caps: i32 = fs_regex_captures_pointer;
-            let index: i32 = 0;
-            while index <= groups {
-                let start: i32 = fs_regex_memory::<i32>[caps + index * 8];
-                if start >= 0 {
-                    elements[index] = fs_indexed_slice(text, start, fs_regex_memory::<i32>[caps + index * 8 + 4], length);
-                } else {
-                    elements[index] = null;
+            let rbase: i32 = fs_regex_captures_recent_base;
+            let match_start: i32 = 0;
+            if rbase >= 0 {
+                let entries: I32Array = fs_rx_recent_result as I32Array;
+                match_start = entries[rbase];
+                let index: i32 = 0;
+                while index <= groups {
+                    let start: i32 = entries[rbase + index * 2];
+                    if start >= 0 {
+                        elements[index] = fs_indexed_slice(text, start, entries[rbase + index * 2 + 1], length);
+                    } else {
+                        elements[index] = null;
+                    }
+                    index += 1;
                 }
-                index += 1;
+            } else {
+                let caps: i32 = fs_regex_captures_pointer;
+                match_start = fs_regex_memory::<i32>[caps];
+                let index: i32 = 0;
+                while index <= groups {
+                    let start: i32 = fs_regex_memory::<i32>[caps + index * 8];
+                    if start >= 0 {
+                        elements[index] = fs_indexed_slice(text, start, fs_regex_memory::<i32>[caps + index * 8 + 4], length);
+                    } else {
+                        elements[index] = null;
+                    }
+                    index += 1;
+                }
             }
             let result: Array = fs_array_from_literal(elements, size);
-            let index_value: anyref = new_number(fs_regex_memory::<i32>[caps] as f64);
+            let index_value: anyref = null;
+            if match_start == 0 {
+                if ref_test!(fs_regex_zero, null) { fs_regex_zero = new_number(0.0); }
+                index_value = fs_regex_zero;
+            } else {
+                index_value = new_number(match_start as f64);
+            }
             let groups_value: anyref = null;
             if ref_test!(record.names, AnyrefArray) {
                 groups_value = fs_regex_groups_object(record, elements);
@@ -26914,10 +27026,7 @@ pub fn generate_module() -> WatModule {
             let cached: Nullable<PropertyShape> = fs_match_array_shape;
             if !ref_test!(cached, null) && (record.bits & 1) == 0 {
                 // index, input and groups, as the defines below leave them.
-                let values: PropertyValuesArray = [null; 3];
-                values[0] = index_value;
-                values[1] = text;
-                values[2] = groups_value;
+                let values: PropertyValuesArray = [index_value, text, groups_value];
                 result.properties = PropertyMap {
                     key_filter: 0,
                     entries: fs_empty_property_entries,
@@ -26947,7 +27056,7 @@ pub fn generate_module() -> WatModule {
                 let indices: Array = create_array(groups + 1);
                 let pairs: AnyrefArray = fs_array_cells(indices);
                 let pair_values: AnyrefArray = [null; groups + 1];
-                index = 0;
+                let index: i32 = 0;
                 while index <= groups {
                     let start: i32 = fs_regex_capture(index * 2);
                     if start >= 0 {
@@ -27155,6 +27264,7 @@ pub fn generate_module() -> WatModule {
                 return null;
             }
             let caps: i32 = fs_regex_engine_captures();
+            fs_regex_captures_recent_base = -1;
             fs_regex_captures_pointer = caps;
             fs_regexp_set_last_index_cell(obj, null, fs_regex_memory::<i32>[caps + 4] as f64);
             return record;
@@ -27679,7 +27789,23 @@ pub fn generate_module() -> WatModule {
             let text: anyref = fs_regex_to_string(string);
             let bits: i32 = fs_regexp_fast_bits(this);
             if bits >= 0 {
-                if (bits & 2) == 0 { return fs_regexp_builtin_exec(this, text); }
+                if (bits & 2) == 0 {
+                    if (bits & 128) == 0 {
+                        let obj: Object = this as Object;
+                        let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                        if !ref_test!(fast_shape, null) && !ref_test!(obj.shape, null) {
+                            if (obj.shape as PropertyShape) == (fast_shape as PropertyShape) {
+                                let values: PropertyValuesArray = obj.values;
+                                if ref_test!(values[0], Number) {
+                                    let record: RegExpRecord = obj.value as RegExpRecord;
+                                    if fs_regex_run(record, text, 0, 1) <= 0 { let no_match: i31ref = 2 as i31ref; return no_match; }
+                                    return fs_regex_match_array(record, text);
+                                }
+                            }
+                        }
+                    }
+                    return fs_regexp_builtin_exec(this, text);
+                }
                 // No guest code runs during a built-in global scan. Its
                 // private cursor leaves the receiver at the initial zero.
                 fs_regexp_set_last_index(this, 0.0);
@@ -29925,6 +30051,38 @@ pub fn generate_module() -> WatModule {
             let cell: i32 = 3;
             if match_result != 0 { cell = 0; }
             if is_object(pattern_arg) {
+                if match_result != 0 && ref_test!(pattern_arg, Object) {
+                    let obj: Object = pattern_arg as Object;
+                    if ref_test!(obj.value, RegExpRecord) && ref_test!(obj.own_prototype, Object) && ref_test!(fs_regexp_prototype, Object) {
+                        if (obj.own_prototype as Object) == (fs_regexp_prototype as Object) {
+                            if fs_regexp_own_symbols(obj) == 0 && fs_regexp_symbol_intact(0) != 0 {
+                                let text: anyref = this;
+                                if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
+                                let fast_shape: Nullable<PropertyShape> = fs_regexp_shape;
+                                if !ref_test!(fast_shape, null) && !ref_test!(obj.shape, null) && ref_test!(obj.own_prototype, Object) {
+                                    if (obj.shape as PropertyShape) == (fast_shape as PropertyShape) &&
+                                       (obj.own_prototype as Object) == (fs_regexp_prototype as Object) &&
+                                       fs_regexp_prototype_intact(10) != 0 {
+                                        let record: RegExpRecord = obj.value as RegExpRecord;
+                                        let bits: i32 = record.bits;
+                                        if (bits & 130) == 0 {
+                                            let values: PropertyValuesArray = obj.values;
+                                            if ref_test!(values[0], Number) {
+                                                if fs_regex_run(record, text, 0, 1) <= 0 { let no_match: i31ref = 2 as i31ref; return no_match; }
+                                                return fs_regex_match_array(record, text);
+                                            }
+                                            return fs_regexp_builtin_exec(obj, text);
+                                        }
+                                        if (bits & 2) == 0 { return fs_regexp_builtin_exec(obj, text); }
+                                        fs_regexp_set_last_index(obj, 0.0);
+                                        return fs_regexp_match_global(obj, text, (bits & 96) != 0);
+                                    }
+                                }
+                                return fs_regexp_match_method(pattern_arg, text);
+                            }
+                        }
+                    }
+                }
                 if fs_regexp_dispatches(pattern_arg, cell) {
                     if match_result != 0 { return fs_regexp_match_method(pattern_arg, this); }
                     return fs_regexp_search_method(pattern_arg, this);
@@ -58995,6 +59153,14 @@ pub fn generate_module() -> WatModule {
         static mut fs_web_url_iterator_proto: anyref = null;
         static mut fs_web_url_brand: anyref = null;
         static mut fs_web_url_params_brand: anyref = null;
+        static mut fs_web_url_proto_shape: Nullable<PropertyShape> = null;
+        static mut fs_web_url_to_string_fn: Nullable<Function> = null;
+        static mut fs_web_url_to_string_slot: i32 = -1;
+        static mut fs_web_url_cache_keys: Nullable<AnyrefArray> = null;
+        static mut fs_web_url_cache_hrefs: Nullable<AnyrefArray> = null;
+        static mut fs_web_url_cache_offsets: Nullable<AnyrefArray> = null;
+        static mut fs_web_url_cache_flags: Nullable<I32Array> = null;
+        static mut fs_web_url_cache_next: i32 = 0;
         // Private lists and fresh result arrays use CreateDataProperty,
         // never assignment through a replaceable Array prototype.
         fn fs_web_url_array_set(array: anyref, index: i32, value: anyref) {
@@ -59469,38 +59635,217 @@ pub fn generate_module() -> WatModule {
             let word: i31ref=special as i31ref; let record: AnyrefArray=[s,offsets,word,null,fs_web_url_brand]; return record;
         }
 
+        fn fs_web_url_cache_lookup(input: String) -> anyref {
+            if ref_test!(fs_web_url_cache_keys, null) { return null; }
+            let keys: AnyrefArray = fs_web_url_cache_keys as AnyrefArray;
+            let i: i32 = 0;
+            while i < 4 {
+                let k: anyref = keys[i];
+                if ref_test!(k, String) {
+                    let ks: String = k as String;
+                    let matched: i32 = ks == input;
+                    if !matched && ks.length == input.length { matched = fs_string_equals(ks, input); }
+                    if matched {
+                        let hrefs: AnyrefArray = fs_web_url_cache_hrefs as AnyrefArray;
+                        let offs: AnyrefArray = fs_web_url_cache_offsets as AnyrefArray;
+                        let flags: I32Array = fs_web_url_cache_flags as I32Array;
+                        let word: i31ref = flags[i] as i31ref;
+                        let record: AnyrefArray = [hrefs[i], offs[i], word, null, fs_web_url_brand];
+                        return record;
+                    }
+                }
+                i += 1;
+            }
+            return null;
+        }
+        fn fs_web_url_cache_store(input: String, record: AnyrefArray) {
+            if input.length > 64 { return; }
+            if !ref_test!(input.data, StringBytes) { return; }
+            if len!(input.data as StringBytes) > 128 { return; }
+            if ref_test!(fs_web_url_cache_keys, null) {
+                fs_web_url_cache_keys = [null; 4];
+                fs_web_url_cache_hrefs = [null; 4];
+                fs_web_url_cache_offsets = [null; 4];
+                fs_web_url_cache_flags = [0; 4];
+                fs_web_url_cache_next = 0;
+            }
+            let slot: i32 = fs_web_url_cache_next & 3;
+            fs_web_url_cache_next = (slot + 1) & 3;
+            (fs_web_url_cache_keys as AnyrefArray)[slot] = input;
+            (fs_web_url_cache_hrefs as AnyrefArray)[slot] = record[0];
+            (fs_web_url_cache_offsets as AnyrefArray)[slot] = record[1];
+            (fs_web_url_cache_flags as I32Array)[slot] = (record[2] as i31ref) as i32;
+        }
+        fn fs_web_url_base_record(b: anyref) -> anyref {
+            if !ref_test!(b, Object) { return null; }
+            let obj: Object = b as Object;
+            if obj.size != 0 || !ref_test!(obj.interner, null) { return null; }
+            if ref_test!(fs_web_url_proto, null) || !ref_test!(obj.own_prototype, Object) { return null; }
+            let proto: Object = fs_web_url_proto as Object;
+            if !((obj.own_prototype as Object) == proto) { return null; }
+            let value: anyref = obj.value;
+            if !ref_test!(value, AnyrefArray) { return null; }
+            let state: AnyrefArray = value as AnyrefArray;
+            let brand: anyref = fs_web_url_brand;
+            if len!(state) != 5 || ref_test!(brand, null) { return null; }
+            if !ref_test!(state[4], WeakCollection) { return null; }
+            if !((state[4] as WeakCollection) == (brand as WeakCollection)) { return null; }
+            if ref_test!(fs_web_url_proto_shape, null) || ref_test!(proto.shape, null) || fs_web_url_to_string_slot < 0 { return null; }
+            if !((proto.shape as PropertyShape) == (fs_web_url_proto_shape as PropertyShape)) { return null; }
+            let values: PropertyValuesArray = proto.values;
+            let fn_val: anyref = values[fs_web_url_to_string_slot];
+            if !ref_test!(fn_val, Function) || ref_test!(fs_web_url_to_string_fn, null) { return null; }
+            if !((fn_val as Function) == (fs_web_url_to_string_fn as Function)) { return null; }
+            let pi: Nullable<Interner> = fs_map_interner(proto);
+            if !ref_test!(pi, null) {
+                let pcold: Interner = pi as Interner;
+                if pcold.sym_size > 1 { return null; }
+                if pcold.sym_size == 1 {
+                    let syms: SymPropertyEntriesArray = pcold.sym_entries;
+                    let first: Nullable<SymPropertyMapEntry> = syms[0];
+                    if ref_test!(first, null) { return null; }
+                    if !((first as SymPropertyMapEntry).key == (symbol_to_string_tag as Symbol)) { return null; }
+                }
+            }
+            if !ref_test!(proto.own_prototype, Object) || ref_test!(global_object_prototype, null) { return null; }
+            let op: Object = global_object_prototype as Object;
+            if !((proto.own_prototype as Object) == op) || !ref_test!(op.own_prototype, null) { return null; }
+            let oi: Nullable<Interner> = fs_map_interner(op);
+            if !ref_test!(oi, null) {
+                if (oi as Interner).sym_size != 0 { return null; }
+            }
+            return state;
+        }
         fn fs_web_url_relative_fast(raw_s: anyref, base: anyref) -> anyref {
             let s: String=raw_s as String;
             if ref_test!(base,null) { return null; } let r: AnyrefArray=base as AnyrefArray;
             let flags: i32=((r[2] as i31ref) as i32); if flags==0||flags>=6 { return null; }
             let flat: anyref=fs_string_flat(s); if !ref_test!(flat,StringBytes) { return null; }
-            let bytes: StringBytes=flat as StringBytes; let from: i32=fs_string_start(s); let at: i32=0; let segment: i32=0; let path: i32=1;
-            while at<s.length { let c: i32=bytes[from+at];
+            let bytes: StringBytes=flat as StringBytes; let from: i32=fs_string_start(s); let n: i32=s.length;
+            let offsets: I32Array=r[1] as I32Array; let original: String=r[0] as String;
+            let storage: anyref=fs_string_flat(original); if !ref_test!(storage,StringBytes) { return null; }
+            let source: StringBytes=storage as StringBytes; let origin: i32=fs_string_start(original);
+            // Single-pass resolution for root-relative ('/...') and query-relative ('?...')
+            // URLs against a special base, avoiding a redundant full-URL re-scan.
+            if n>0 {
+                let first: i32=bytes[from];
+                if first==47 {
+                    let double_slash: i32=0;
+                    if n>1 { double_slash=bytes[from+1]==47; }
+                    if double_slash { return null; }
+                    let at: i32=1; let segment: i32=1;
+                    while at<n {
+                        let c: i32=bytes[from+at];
+                        if c==63||c==35 { break; }
+                        if c<=32||c>126||c==34||c==60||c==62||c==92||c==94||c==96||c==123||c==125||c==37 { return null; }
+                        if c==47 {
+                            let seg_len: i32=at-segment;
+                            if seg_len==1 { if bytes[from+segment]==46 { return null; } }
+                            else if seg_len==2 { if bytes[from+segment]==46&&bytes[from+segment+1]==46 { return null; } }
+                            segment=at+1;
+                        }
+                        at+=1;
+                    }
+                    let tail_len: i32=at-segment;
+                    if tail_len==1 { if bytes[from+segment]==46 { return null; } }
+                    else if tail_len==2 { if bytes[from+segment]==46&&bytes[from+segment+1]==46 { return null; } }
+                    let path_end: i32=at; let query: i32=-1; let fragment: i32=-1;
+                    if at<n {
+                        if bytes[from+at]==63 {
+                            at+=1; query=at;
+                            while at<n {
+                                let c: i32=bytes[from+at];
+                                if c==35 { break; }
+                                if c<=32||c>126||c==34||c==39||c==60||c==62 { return null; }
+                                at+=1;
+                            }
+                        }
+                    }
+                    let query_end: i32=at;
+                    if at<n {
+                        if bytes[from+at]==35 {
+                            at+=1; fragment=at;
+                            while at<n {
+                                let c: i32=bytes[from+at];
+                                if c<=32||c>126||c==34||c==60||c==62||c==96 { return null; }
+                                at+=1;
+                            }
+                        }
+                    }
+                    let cut: i32=offsets[10];
+                    let length: i32=cut+n;
+                    let out: StringBytes=[0;length];
+                    array_copy(StringBytes,StringBytes,out,0,source,origin,cut);
+                    array_copy(StringBytes,StringBytes,out,cut,bytes,from,n);
+                    let next_offsets: I32Array=[0;16];
+                    array_copy(I32Array,I32Array,next_offsets,0,offsets,0,10);
+                    next_offsets[10]=cut;
+                    next_offsets[11]=cut+path_end;
+                    if query>=0 { next_offsets[12]=cut+query; } else { next_offsets[12]=-1; }
+                    next_offsets[13]=cut+query_end;
+                    if fragment>=0 { next_offsets[14]=cut+fragment; } else { next_offsets[14]=-1; }
+                    next_offsets[15]=length;
+                    let word: i31ref=flags as i31ref;
+                    let record: AnyrefArray=[fs_string_wrap(out,length,1),next_offsets,word,null,fs_web_url_brand];
+                    return record;
+                }
+                if first==63 {
+                    let at: i32=1; let query: i32=1; let fragment: i32=-1;
+                    while at<n {
+                        let c: i32=bytes[from+at];
+                        if c==35 { break; }
+                        if c<=32||c>126||c==34||c==39||c==60||c==62 { return null; }
+                        at+=1;
+                    }
+                    let query_end: i32=at;
+                    if at<n {
+                        if bytes[from+at]==35 {
+                            at+=1; fragment=at;
+                            while at<n {
+                                let c: i32=bytes[from+at];
+                                if c<=32||c>126||c==34||c==60||c==62||c==96 { return null; }
+                                at+=1;
+                            }
+                        }
+                    }
+                    let cut: i32=offsets[11];
+                    let length: i32=cut+n;
+                    let out: StringBytes=[0;length];
+                    array_copy(StringBytes,StringBytes,out,0,source,origin,cut);
+                    array_copy(StringBytes,StringBytes,out,cut,bytes,from,n);
+                    let next_offsets: I32Array=[0;16];
+                    array_copy(I32Array,I32Array,next_offsets,0,offsets,0,12);
+                    next_offsets[12]=cut+query;
+                    next_offsets[13]=cut+query_end;
+                    if fragment>=0 { next_offsets[14]=cut+fragment; } else { next_offsets[14]=-1; }
+                    next_offsets[15]=length;
+                    let word: i31ref=flags as i31ref;
+                    let record: AnyrefArray=[fs_string_wrap(out,length,1),next_offsets,word,null,fs_web_url_brand];
+                    return record;
+                }
+            }
+            let at: i32=0; let path: i32=1;
+            while at<n { let c: i32=bytes[from+at];
                 if c==63||c==35 { path=0; }
                 if c<=32||c>126||c==34||c==39||c==60||c==62||c==92||c==96 { return null; }
                 if path&&(c==37||c==58||c==94||c==123||c==125) { return null; }
                 at+=1;
             }
-            if s.length>1&&bytes[from]==47&&bytes[from+1]==47 { return null; }
-            let offsets: I32Array=r[1] as I32Array; let original: String=r[0] as String; let storage: anyref=fs_string_flat(original); let source: StringBytes=storage as StringBytes; let origin: i32=fs_string_start(original);
             let cut: i32=offsets[11]; let start: i32=0;
-            if s.length==0||bytes[from]==35 { cut=original.length; if offsets[14]>=0 { cut=offsets[14]-1; } }
-            else if bytes[from]!=63 {
-                if bytes[from]==47 { cut=offsets[10]; }
-                else {
-                    while cut>offsets[10]&&source[origin+cut-1]!=47 { cut-=1; }
-                    while start<s.length {
-                        let remaining: i32=s.length-start;
-                        if bytes[from+start]!=46 { break; }
-                        if remaining==1||(remaining>1&&bytes[from+start+1]==47) { start+=1; if start<s.length { start+=1; } continue; }
-                        if bytes[from+start+1]!=46 { break; }
-                        if remaining>2&&bytes[from+start+2]!=47 { break; }
-                        if cut>offsets[10]+1 { cut-=1; while cut>offsets[10]+1&&source[origin+cut-1]!=47 { cut-=1; } }
-                        start+=2; if start<s.length { start+=1; }
-                    }
+            if n==0||bytes[from]==35 { cut=original.length; if offsets[14]>=0 { cut=offsets[14]-1; } }
+            else {
+                while cut>offsets[10]&&source[origin+cut-1]!=47 { cut-=1; }
+                while start<n {
+                    let remaining: i32=n-start;
+                    if bytes[from+start]!=46 { break; }
+                    if remaining==1||(remaining>1&&bytes[from+start+1]==47) { start+=1; if start<n { start+=1; } continue; }
+                    if bytes[from+start+1]!=46 { break; }
+                    if remaining>2&&bytes[from+start+2]!=47 { break; }
+                    if cut>offsets[10]+1 { cut-=1; while cut>offsets[10]+1&&source[origin+cut-1]!=47 { cut-=1; } }
+                    start+=2; if start<n { start+=1; }
                 }
             }
-            let length: i32=cut+s.length-start; let out: StringBytes=[0;length]; array_copy(StringBytes,StringBytes,out,0,source,origin,cut); array_copy(StringBytes,StringBytes,out,cut,bytes,from+start,s.length-start);
+            let length: i32=cut+n-start; let out: StringBytes=[0;length]; array_copy(StringBytes,StringBytes,out,0,source,origin,cut); array_copy(StringBytes,StringBytes,out,cut,bytes,from+start,n-start);
             return fs_web_url_fast(fs_string_wrap(out,length,1));
         }
         fn fs_web_url_parse(raw_input: anyref, base: anyref) -> anyref {
@@ -59508,7 +59853,16 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_url_parse_input(raw_input: anyref, base: anyref, report_relative: i32) -> anyref {
             let input: String=raw_input as String;
-            let quick: anyref=fs_web_url_fast(input); if !ref_test!(quick,null) { return quick; }
+            let no_base: i32=ref_test!(base,null);
+            if no_base && input.length<=64 {
+                let cached: anyref=fs_web_url_cache_lookup(input);
+                if !ref_test!(cached,null) { return cached; }
+            }
+            let quick: anyref=fs_web_url_fast(input);
+            if !ref_test!(quick,null) {
+                if no_base { fs_web_url_cache_store(input,quick as AnyrefArray); }
+                return quick;
+            }
             quick=fs_web_url_relative_fast(input,base); if !ref_test!(quick,null) { return quick; }
             // Strip leading/trailing C0/space, then remove tabs/newlines.
             let start: i32=0; let end: i32=input.length;
@@ -59574,7 +59928,9 @@ pub fn generate_module() -> WatModule {
             at=path_end;
             if fs_web_url_char(s,at)==63 { at+=1; let from: i32=at; while at<s.length && fs_web_url_char(s,at)!=35 { at+=1; } let set: i32=2; if special { set=3; } p[6]=fs_web_url_encode(fs_string_substring(s,from,at),set); }
             if fs_web_url_char(s,at)==35 { p[7]=fs_web_url_encode(fs_string_substring(s,at+1,s.length),1); }
-            return fs_web_url_pack(p);
+            let packed: AnyrefArray=fs_web_url_pack(p);
+            if no_base { fs_web_url_cache_store(input,packed); }
+            return packed;
         }
         // offsets are pairs for scheme, user, password, hostname, port, path,
         // query and fragment. -1 distinguishes an absent query/fragment/host.
@@ -59612,6 +59968,10 @@ pub fn generate_module() -> WatModule {
             p[9]=new_boolean((((r[2] as i31ref) as i32)&8)!=0); return p;
         }
         fn fs_web_url_usv(value: anyref) -> String {
+            if ref_test!(value,String) {
+                let existing: String=value as String;
+                if ref_test!(existing.data,StringBytes) { return existing; }
+            }
             let s: String=ToString(value); let flat: anyref=fs_string_flat(s); if ref_test!(flat,StringBytes) { return s; }
             let chars: StringChars=flat as StringChars; let from: i32=fs_string_start(s); let i: i32=0; let bad: i32=0;
             while i<s.length { let c: i32=chars[from+i]; if c>=0xd800&&c<=0xdbff { let low: i32=fs_web_url_char(s,i+1); if low>=0xdc00&&low<=0xdfff { i+=1; } else { bad=1; break; } } else if c>=0xdc00&&c<=0xdfff { bad=1; break; } i+=1; }
@@ -59648,7 +60008,45 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_url_params_list(raw_s: anyref) -> Array {
             let s: String=raw_s as String;
-            let list: Array=create_array(0); let start: i32=0; let at: i32=start;
+            let list: Array=create_array(0);
+            if s.length==0 { return list; }
+            let flat: anyref=fs_string_flat(s);
+            if ref_test!(flat,StringBytes) {
+                let bytes: StringBytes=flat as StringBytes; let from: i32=fs_string_start(s); let n: i32=s.length;
+                let start: i32=0; let at: i32=0; let eq: i32=-1; let name_dirty: i32=0; let val_dirty: i32=0;
+                while at<=n {
+                    let sep: i32=at==n;
+                    let c: i32=0;
+                    if !sep {
+                        c=bytes[from+at];
+                        sep=c==38;
+                    }
+                    if sep {
+                        if at>start {
+                            let name: String=create_empty_string();
+                            let value: String=create_empty_string();
+                            if eq<0 {
+                                name=fs_string_substring(s,start,at);
+                                if name_dirty { name=fs_web_url_decode(name,1); }
+                            } else {
+                                name=fs_string_substring(s,start,eq);
+                                if name_dirty { name=fs_web_url_decode(name,1); }
+                                value=fs_string_substring(s,eq+1,at);
+                                if val_dirty { value=fs_web_url_decode(value,1); }
+                            }
+                            fs_web_url_array_set(list,list.length,name); fs_web_url_array_set(list,list.length,value);
+                        }
+                        start=at+1; eq=-1; name_dirty=0; val_dirty=0;
+                    } else if c==61 && eq<0 {
+                        eq=at;
+                    } else if c>=128 || c==37 || c==43 {
+                        if eq<0 { name_dirty=1; } else { val_dirty=1; }
+                    }
+                    at+=1;
+                }
+                return list;
+            }
+            let start: i32=0; let at: i32=start;
             while at<=s.length { if at==s.length || fs_web_url_char(s,at)==38 {
                 if at>start { let eq: i32=start; while eq<at && fs_web_url_char(s,eq)!=61 { eq+=1; }
                     let name: String=fs_web_url_decode(fs_string_substring(s,start,eq),1); let value: String=create_empty_string(); if eq<at { value=fs_web_url_decode(fs_string_substring(s,eq+1,at),1); }
@@ -59766,8 +60164,10 @@ pub fn generate_module() -> WatModule {
         fn fs_web_url_origin(raw_r: anyref) -> String {
             let r: AnyrefArray=raw_r as AnyrefArray;
             let special: i32=((r[2] as i31ref) as i32)&7; if special>0 && special<6 {
-                let scheme: String=fs_web_url_component(r,0); let host: String=fs_web_url_component(r,3); let port: String=fs_web_url_component(r,4);
-                let out: String=fs_string_concat(fs_string_concat(scheme,create_string_from_array("://")),host); if port.length>0 { out=fs_string_concat(fs_string_concat(out,create_string_from_array(":")),port); } return out;
+                let offsets: I32Array=r[1] as I32Array;
+                let href: String=r[0] as String;
+                if offsets[2]==offsets[6] { return fs_string_substring(href,0,offsets[9]); }
+                return fs_string_concat(fs_string_substring(href,0,offsets[1]+3),fs_string_substring(href,offsets[6],offsets[9]));
             }
             if fs_web_url_is(fs_web_url_component(r,0),69) { let inner: anyref=fs_web_url_parse(fs_web_url_component(r,5),null); if !ref_test!(inner,null) { let inner_record: AnyrefArray=inner as AnyrefArray; let sp: i32=((inner_record[2] as i31ref) as i32)&7; if sp==1||sp==2||sp==6 { return fs_web_url_origin(inner as AnyrefArray); } } }
             return fs_web_url_string(67);
@@ -59776,10 +60176,57 @@ pub fn generate_module() -> WatModule {
             let r: AnyrefArray=raw_r as AnyrefArray;
             if kind==0 { return r[0]; } if kind==1 { return fs_web_url_origin(r); }
             if kind==11 { if ref_test!(r[3],null) { r[3]=fs_web_url_params_new(fs_web_url_params_list(fs_web_url_component(r,6)),r,null); } return r[3]; }
-            if kind==2 { return fs_string_concat(fs_web_url_component(r,0),create_string_from_array(":")); }
-            if kind==5 { let host: String=fs_web_url_component(r,3); let port: String=fs_web_url_component(r,4); if port.length>0 { return fs_string_concat(fs_string_concat(host,create_string_from_array(":")),port); } return host; }
-            let index: i32=kind-2; if kind>=6 { index=kind-3; } let s: String=fs_web_url_component(r,index);
-            if s.length>0 { if kind==9 { return fs_string_concat(create_string_from_array("?"),s); } if kind==10 { return fs_string_concat(create_string_from_array("#"),s); } } return s;
+            let offsets: I32Array=r[1] as I32Array; let href: String=r[0] as String;
+            if kind==2 { return fs_string_substring(href,0,offsets[1]+1); }
+            if kind==5 { if offsets[6]<0 { return create_empty_string(); } return fs_string_substring(href,offsets[6],offsets[9]); }
+            if kind==9 { if offsets[12]>0 && offsets[13]>offsets[12] { return fs_string_substring(href,offsets[12]-1,offsets[13]); } return create_empty_string(); }
+            if kind==10 { if offsets[14]>0 && offsets[15]>offsets[14] { return fs_string_substring(href,offsets[14]-1,offsets[15]); } return create_empty_string(); }
+            let index: i32=kind-2; if kind>=6 { index=kind-3; }
+            let from: i32=offsets[index*2]; if from<0 { return create_empty_string(); }
+            return fs_string_substring(href,from,offsets[index*2+1]);
+        }
+        fn fs_web_url_getter_fast(getter: Function, receiver: anyref) -> anyref {
+            if !ref_test!(receiver,Object) { return null; }
+            let value: anyref=(receiver as Object).value;
+            if !ref_test!(value,AnyrefArray) { return null; }
+            let state: AnyrefArray=value as AnyrefArray;
+            let brand: anyref=fs_web_url_brand;
+            if len!(state)!=5 || ref_test!(brand,null) { return null; }
+            if !ref_test!(state[4],WeakCollection) { return null; }
+            if !((state[4] as WeakCollection)==(brand as WeakCollection)) { return null; }
+            let kind: i32=fs_web_url_kind(getter.scope);
+            if kind<0 || kind>=12 { return null; }
+            if kind==0 { return state[0]; }
+            let offsets: I32Array=state[1] as I32Array;
+            let href: String=state[0] as String;
+            if kind==1 {
+                let special: i32=((state[2] as i31ref) as i32)&7;
+                if special>0 && special<6 {
+                    if offsets[2]==offsets[6] { return fs_string_substring(href,0,offsets[9]); }
+                    return fs_string_concat(fs_string_substring(href,0,offsets[1]+3),fs_string_substring(href,offsets[6],offsets[9]));
+                }
+                return null;
+            }
+            if kind==11 {
+                if !ref_test!(state[3],null) { return state[3]; }
+                if ref_test!(fs_web_url_params_proto,null) || ref_test!(fs_web_url_params_brand,null) { return null; }
+                if ((getter.strict ^ fs_realm_tag) & -256)!=0 { return null; }
+                let q_from: i32=offsets[12];
+                let q_str: String=create_empty_string();
+                if q_from>=0 { q_str=fs_string_substring(href,q_from,offsets[13]); }
+                let list: Array=fs_web_url_params_list(q_str);
+                let pstate: AnyrefArray=[list,state,fs_web_url_params_brand];
+                let obj: Object=fs_new_object(fs_web_url_params_proto,pstate);
+                state[3]=obj;
+                return obj;
+            }
+            if kind==2 { return fs_string_substring(href,0,offsets[1]+1); }
+            if kind==5 { if offsets[6]<0 { return create_empty_string(); } return fs_string_substring(href,offsets[6],offsets[9]); }
+            if kind==9 { if offsets[12]>0 && offsets[13]>offsets[12] { return fs_string_substring(href,offsets[12]-1,offsets[13]); } return create_empty_string(); }
+            if kind==10 { if offsets[14]>0 && offsets[15]>offsets[14] { return fs_string_substring(href,offsets[14]-1,offsets[15]); } return create_empty_string(); }
+            let index: i32=kind-2; if kind>=6 { index=kind-3; }
+            let from: i32=offsets[index*2]; if from<0 { return create_empty_string(); }
+            return fs_string_substring(href,from,offsets[index*2+1]);
         }
         fn fs_web_url_compare(a: String, b: String) -> i32 {
             let i: i32=0; while i<a.length && i<b.length { let x: i32=fs_string_code(a,i); let y: i32=fs_string_code(b,i); if x!=y { return x-y; } i+=1; } return a.length-b.length;
@@ -59814,7 +60261,13 @@ pub fn generate_module() -> WatModule {
             if kind==90 || kind==91 || kind==92 {
                 if kind==90 && !is_new_target(meta) { fs_web_url_fail(); } if kind!=90 { fs_require_call(meta); } if len!(arguments)==0 { fs_web_url_fail(); }
                 let s: String=fs_web_url_usv(arg); let b: anyref=second_argument_or_null(arguments); let base: anyref=null;
-                if !ref_test!(b,null) { base=fs_web_url_parse(fs_web_url_usv(b),null); if ref_test!(base,null) { if kind==91 { return new_boolean(0); } if kind==92 { return fs_web_url_null(); } fs_web_url_fail(); } }
+                if !ref_test!(b,null) {
+                    base=fs_web_url_base_record(b);
+                    if ref_test!(base,null) {
+                        base=fs_web_url_parse(fs_web_url_usv(b),null);
+                        if ref_test!(base,null) { if kind==91 { return new_boolean(0); } if kind==92 { return fs_web_url_null(); } fs_web_url_fail(); }
+                    }
+                }
                 let parsed_record: anyref=fs_web_url_parse(s,base); if kind==91 { return new_boolean(!ref_test!(parsed_record,null)); } if ref_test!(parsed_record,null) { if kind==92 { return fs_web_url_null(); } fs_web_url_fail(); }
                 fs_web_url_ensure(0); return fs_web_url_new(parsed_record as AnyrefArray,meta);
             }
@@ -59824,21 +60277,40 @@ pub fn generate_module() -> WatModule {
             if kind>=20&&kind<=30 { let r: AnyrefArray=fs_web_url_this(this,0); let value: String=fs_web_url_usv(arg); fs_web_url_set(r,kind-20,value); return null; }
             if kind==40||kind==41 { let record: AnyrefArray=fs_web_url_this(this,0); return record[0]; }
             if kind==80 {
-                if !ref_test!(this,Object)||!ref_test!((this as Object).value,AnyrefArray) { fs_web_url_fail(); }
+                if !ref_test!(this,Object) { fs_web_url_fail(); }
+                if !ref_test!((this as Object).value,AnyrefArray) { fs_web_url_fail(); }
                 let iterator: AnyrefArray=(this as Object).value as AnyrefArray; if len!(iterator)!=3 { fs_web_url_fail(); }
-                let state: AnyrefArray=fs_web_url_this(iterator[0],1); let list: Array=state[0] as Array; let index: i32=ToInt32(iterator[1]);
+                let state: AnyrefArray=fs_web_url_this(iterator[0],1); let list: Array=state[0] as Array; let index: i32=(iterator[1] as i31ref) as i32;
                 // URLSearchParams iterators stay live when a later append
                 // makes the current index valid again.
-                if index>=list.length { return fs_iterator_result(null,1); } iterator[1]=new_number((index+2) as f64); let which: i32=ToInt32(iterator[2]);
+                if index>=list.length { return fs_iterator_result(null,1); }
+                let next_index: i31ref=(index+2) as i31ref;
+                iterator[1]=next_index;
+                let which: i32=(iterator[2] as i31ref) as i32;
                 if which==0 { return fs_iterator_result(get_array_element(list,index),0); } if which==1 { return fs_iterator_result(get_array_element(list,index+1),0); }
                 let pair: Array=create_array(2); fs_web_url_array_set(pair,0,get_array_element(list,index)); fs_web_url_array_set(pair,1,get_array_element(list,index+1)); return fs_iterator_result(pair,0);
             }
             let state: AnyrefArray=fs_web_url_this(this,1); let list: Array=state[0] as Array;
             if kind==44 { return new_number((list.length/2) as f64); }
             if kind==60 { return fs_web_url_params_serialize(list); }
-            if kind>=54&&kind<=56 { let iterator: AnyrefArray=[this,new_number(0.0),new_number((kind-54) as f64)]; return fs_new_object(fs_web_url_iterator_proto,iterator); }
+            if kind>=54&&kind<=56 {
+                let zero_i31: i31ref=0 as i31ref;
+                let which_i31: i31ref=(kind-54) as i31ref;
+                let iterator: AnyrefArray=[this,zero_i31,which_i31];
+                return fs_new_object(fs_web_url_iterator_proto,iterator);
+            }
             if kind==52 { fs_web_url_params_sort(list); fs_web_url_params_update(state); return null; }
-            if kind==53 { if !ref_test!(arg,Function) { fs_web_url_fail(); } let i: i32=0; while i<(state[0] as Array).length { list=state[0] as Array; let args: JSArgs=[get_array_element(list,i+1),get_array_element(list,i),this]; call_function(arg,second_argument_or_null(arguments),args,null); i+=2; } return null; }
+            if kind==53 {
+                if !ref_test!(arg,Function) { fs_web_url_fail(); }
+                let this_arg: anyref=second_argument_or_null(arguments);
+                let i: i32=0;
+                while i<(state[0] as Array).length {
+                    list=state[0] as Array;
+                    fs_call_callback3(arg,this_arg,get_array_element(list,i+1),get_array_element(list,i),this);
+                    i+=2;
+                }
+                return null;
+            }
             if len!(arguments)==0 { fs_web_url_fail(); } let name: String=fs_web_url_usv(arg); let selected_value: anyref=null; let match_value: i32=0;
             if kind==46||kind==51 { if len!(arguments)<2 { fs_web_url_fail(); } selected_value=fs_web_url_usv(second_argument_or_null(arguments)); }
             if (kind==47||kind==50)&&!ref_test!(second_argument_or_null(arguments),null) { selected_value=fs_web_url_usv(second_argument_or_null(arguments)); match_value=1; }
@@ -59886,7 +60358,14 @@ pub fn generate_module() -> WatModule {
                     if i!=1&&i!=11 { let name: i32=30+i; if i>1 { name-=1; } setter=fs_web_url_function(20+i,name,1); flags=flags|PROPERTY_IS_SETTER; }
                     set_property(proto,fs_web_url_text(6+i),Property {value:AccessorMethod {get:fs_web_url_function(i,18+i,0),set:setter},flags:flags,key:0}); i+=1;
                 }
-                fs_web_url_property(proto,40,40,0); fs_web_url_property(proto,41,41,0); fs_web_url_property(ctor,42,91,1); fs_web_url_property(ctor,43,92,1);
+                let to_str_fn: Function=fs_web_url_function(40,40,0);
+                fs_web_url_to_string_fn=to_str_fn;
+                set_property(proto,fs_web_url_text(40),Property {value:to_str_fn,flags:PROPERTY_WRITABLE|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+                fs_web_url_property(proto,41,41,0); fs_web_url_property(ctor,42,91,1); fs_web_url_property(ctor,43,92,1);
+                if !ref_test!(proto.shape,null) {
+                    let slot: i32=fs_compact_slot(proto,fs_web_url_text(40));
+                    if slot>=0 { fs_web_url_proto_shape=proto.shape; fs_web_url_to_string_slot=slot; }
+                }
             } else {
                 set_property(proto,fs_web_url_text(44),Property {value:AccessorMethod {get:fs_web_url_function(44,45,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
                 let i: i32=46; while i<=56 { let arity: i32=1; if i==46||i==51 { arity=2; } if i==52||i>=54 { arity=0; } fs_web_url_property(proto,i,i,arity); i+=1; }

@@ -2241,7 +2241,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     scalar_apply_calls(module);
     crate::wide_calls::lower(module, base, program)?;
     specialize_variadic_js(module, base, program, &mut stats);
-    direct_getter_dispatch(module);
+    direct_getter_dispatch(module, &entries, base);
     reentry_calls(module, program);
     Ok(stats)
 }
@@ -2493,7 +2493,40 @@ fn reentry_calls(module: &mut WatModule, program: Option<&std::collections::BTre
 /// loads. Intrinsic getters live in `fs_call_getter_intrinsic` and leaf
 /// budget-counted getters live in `fs_call_getter_leaf`, both tail-called so
 /// `fs_call_getter` itself has zero non-tail calls.
-fn direct_getter_dispatch(module: &mut WatModule) {
+fn direct_getter_dispatch(module: &mut WatModule, entries: &[tarnik_ast::Name], base: Option<usize>) {
+    if base.is_none()
+        && !module.is_frozen("fs_call_getter_intrinsic")
+        && module.get_function("fs_web_url_getter_fast").is_some()
+    {
+        if let Some(url_code) = entries
+            .iter()
+            .position(|name| name.trim_start_matches('$') == "fs_web_url_call")
+        {
+            if let Some(intrinsic) = module.get_function_mut("fs_call_getter_intrinsic") {
+                if !intrinsic
+                    .locals
+                    .contains_key(tarnik_ast::NameText::new("$fs_url_getter_fast"))
+                {
+                    let getter_param = intrinsic.params[0].0.clone().unwrap();
+                    let receiver_param = intrinsic.params[1].0.clone().unwrap();
+                    intrinsic.add_local_exact("$fs_url_getter_fast", T::Anyref);
+                    let mut body = detach(&intrinsic.body.borrow());
+                    body.insert(
+                        0,
+                        W::Identifier(crate::allocator::flat_body(&format!(
+                            "local.get {getter_param} struct.get $Function $func i32.const {url_code} i32.eq
+                             if
+                               local.get {getter_param} local.get {receiver_param} call $fs_web_url_getter_fast
+                               local.tee $fs_url_getter_fast ref.is_null i32.eqz
+                               if local.get $fs_url_getter_fast return end
+                             end"
+                        ))),
+                    );
+                    intrinsic.set_body(body);
+                }
+            }
+        }
+    }
     if module.is_frozen("fs_call_getter")
         || module.get_function("fs_call_getter").is_none()
         || module.get_function("fs_call_getter_intrinsic").is_none()

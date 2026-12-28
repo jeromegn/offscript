@@ -140,7 +140,12 @@ const DISPATCHERS: [&str; 13] = [
 /// re-entry frontend (`call_arguments::reentry_calls`), which gives every
 /// unmarked callee the protocol in the same way.
 fn is_dispatcher(name: &str) -> bool {
-    DISPATCHERS.contains(&name) || name.starts_with(crate::call_arguments::REENTRY)
+    DISPATCHERS.contains(&name)
+        || name.starts_with(crate::call_arguments::REENTRY)
+        || name.starts_with("fs_unit_fn_call_")
+        || name.starts_with("fs_fused_fn_call_")
+        || name.starts_with("fs_whole_fn_call_")
+        || name.starts_with("fs_whole_fused_fn_call_")
 }
 
 /// Runtime helpers that perform `Set(O, P, V, true)`: the specification
@@ -1478,6 +1483,11 @@ fn mark_inner(
     }
     let natives = native_targets(feedback.filter(|_| base != 0 && !whole_script && crate::call_feedback::natives()), imported, strictness_imports);
     crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, poly_methods, inferred, &module_inferred, &arrows, &sites, feedback, &natives, native_wasm, whole_script, &graph, calls, &mut stats));
+    if base == 0 && program.is_some() && module.unit_table_base.is_none() {
+        crate::timings::time("call protocol: function call lowering", || {
+            crate::intrinsics::lower_function_calls_whole(module, &entries, program);
+        });
+    }
     Ok(stats)
 }
 

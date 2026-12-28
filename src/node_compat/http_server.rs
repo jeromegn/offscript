@@ -641,7 +641,7 @@ fn append_field_cached(
         {
             Ok(cached.value.clone())
         } else {
-            hyper::header::HeaderValue::try_from(value).map(|v| {
+            hyper::header::HeaderValue::from_bytes(raw).map(|v| {
                 let mut bytes = [0u8; 32];
                 bytes[..raw.len()].copy_from_slice(raw);
                 *cached_date = Some(CachedDate {
@@ -655,7 +655,7 @@ fn append_field_cached(
     } else if let Some(v) = static_header_value_bytes(value.as_bytes()) {
         Ok(v)
     } else {
-        hyper::header::HeaderValue::try_from(value)
+        hyper::header::HeaderValue::from_bytes(value.as_bytes())
     };
     let added = match header_value {
         Ok(value) => fields.try_append(name, value).is_ok(),

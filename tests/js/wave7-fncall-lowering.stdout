@@ -1,0 +1,12 @@
+strict-arities: undef[0]: C[0]: C[1]:1 C[1]:lit C[2]:1,2 C[3]:1,2,3 C[4]:1,2,3,4 C[5]:1,2,3,4,5
+sloppy-arities: global[0]: C[0]: C[1]:1 C[1]:lit C[2]:1,2 C[3]:1,2,3 C[4]:1,2,3,4 C[5]:1,2,3,4,5
+cross-strict: global:1 global:2 object:42:3 object:hi:4 undefined:undefined:5 object:null:6 number:42:7 string:hi:8
+arrow-bound: LEX: LEX:1 LEX:1,2 LEX:1,2,3,4 BND:p0 BND:p0,a BND:p0,a,b
+proxy: K:1:2 trapGet(K,3,4) call trapApply(K:5:6) trapBoth(K:7:8) call
+own-call: 15 own:10:6 dict:10:7 18 added:10:9 21
+subclass: 22 sub:20:3
+eval-order: E:1 mutProto:E:2 E:3 E:4 mutOwn:E:5 E:6 1 E:7
+non-callable: TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+overflow-stack: RangeError 42 true
+own-queries-poly: true true false true false S:0:a|L:1:a|A:a|S:99:a|O:4:a|true
+webpack-factory: 1040
