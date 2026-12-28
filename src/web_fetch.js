@@ -11,55 +11,9 @@ const call0=__es.call0, call1=__es.call1, call2=__es.call2, index=__es.define_ar
 const newPromise=__es.promise_new, fulfill=__es.promise_fulfill, resolvePromise=__es.promise_resolve, rejectPromise=__es.promise_reject;
 const promiseResolve=__es.promise_resolve_intrinsic, performThen=__es.promise_perform_then;
 const abortOp=__es.streams_abort, parse=JSON.parse, stringify=JSON.stringify;
-const TypeErrorCtor=TypeError, RangeErrorCtor=RangeError, Uint8ArrayCtor=Uint8Array;
+const TypeErrorCtor=TypeError, RangeErrorCtor=RangeError;
 const tag=Symbol.toStringTag, iteratorSymbol=Symbol.iterator;
 function define(o,k,d){setPrototype(d,null);return defineIntrinsic(o,k,d)}
-
-const TOKEN_LUT=new Uint8ArrayCtor(128);
-(function(){
- const extra="!#$%&'*+-.^_`|~";
- for(let i=0;i<extra.length;i++){const c=extra.charCodeAt(i);TOKEN_LUT[c]=c}
- for(let c=48;c<=57;c++)TOKEN_LUT[c]=c;
- for(let c=97;c<=122;c++)TOKEN_LUT[c]=c;
- for(let c=65;c<=90;c++)TOKEN_LUT[c]=c+32;
-})();
-function fastHeaderName(s){
- const n=s.length;
- if(n===0)return undefined;
- let upper=false;
- for(let i=0;i<n;i++){
-  const c=s.charCodeAt(i);
-  if(c>=128)return undefined;
-  const m=TOKEN_LUT[c];
-  if(m===0)return undefined;
-  if(m!==c)upper=true;
- }
- return upper?s.toLowerCase():s;
-}
-function isHttpSpace(c){return c===32||c===9||c===10||c===13}
-function fastHeaderValue(s){
- if(s==='text/html; charset=UTF-8'||s==='application/json'||s==='text/plain;charset=UTF-8'||
-    s==='text/plain; charset=UTF-8'||s==='application/json; charset=UTF-8')return s;
- const n=s.length;
- let start=0,end=n;
- while(start<end){
-  const c=s.charCodeAt(start);
-  if(c>255)return undefined;
-  if(!isHttpSpace(c))break;
-  start++;
- }
- while(end>start){
-  const c=s.charCodeAt(end-1);
-  if(c>255)return undefined;
-  if(!isHttpSpace(c))break;
-  end--;
- }
- for(let i=start;i<end;i++){
-  const c=s.charCodeAt(i);
-  if(c>255||c===0||c===10||c===13)return undefined;
- }
- return start===0&&end===n?s:s.slice(start,end);
-}
 
 let classes;
 // Set by the VM HTTP bridge (`vmEgress(_, 2)`): string bodies turned into
@@ -394,9 +348,10 @@ function applyResponseInit(s,init){
    if(count===1){
     const v=headers[rawK];
     const vs=typeof v==='string'?v:op(18,v,undefined);
-    const lk=(rawK==='Content-Type'||rawK==='content-type')?'content-type':fastHeaderName(rawK);
+    const lk=(rawK==='Content-Type'||rawK==='content-type')?'content-type':op(21,rawK,undefined);
     if(lk===undefined)op(47,'Invalid header name',undefined);
-    const cv=fastHeaderValue(vs);
+    const cv=(vs==='text/html; charset=UTF-8'||vs==='application/json'||vs==='text/plain;charset=UTF-8'||
+              vs==='text/plain; charset=UTF-8'||vs==='application/json; charset=UTF-8')?vs:op(23,vs,undefined);
     if(cv===undefined)op(47,'Invalid header value',undefined);
     s.singleK=lk;s.singleV=cv;
    }else if(count>1){

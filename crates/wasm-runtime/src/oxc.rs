@@ -4433,6 +4433,7 @@ impl WasmTranslator {
                     );
                 }
                 let enumeration = self.oxc_is_enumerated_key(expression);
+                let symbol = !enumeration && self.oxc_symbol_key(object, expression);
                 let mut prefix = self.oxc_expression(object);
                 prefix.push(W::local_set(&receiver));
                 prefix.extend(self.oxc_expression(expression));
@@ -4441,18 +4442,36 @@ impl WasmTranslator {
                     prefix.extend([W::local_get(&receiver), W::local_get(&key),
                         W::call("$fs_reference_key"), W::local_set(&key)]);
                 }
+                if symbol {
+                    self.module_symbol_helpers |= crate::SYMBOL_STORE;
+                    if will_read {
+                        self.module_symbol_helpers |= crate::SYMBOL_READ;
+                    }
+                }
                 (
                     prefix,
                     vec![
                         W::local_get(&receiver),
                         W::local_get(&key),
-                        W::call(if enumeration { "$fs_read_enumerated" } else { "$get_property_or_array_value" }),
+                        W::call(if enumeration {
+                            "$fs_read_enumerated"
+                        } else if symbol && will_read {
+                            "$fs_symbol_read"
+                        } else {
+                            "$get_property_or_array_value"
+                        }),
                     ],
                     vec![
                         W::local_get(&receiver),
                         W::local_get(&key),
                         W::local_get(value),
-                        W::call(if enumeration { "$fs_write_enumerated" } else { "$set_property_or_array_value" }),
+                        W::call(if enumeration {
+                            "$fs_write_enumerated"
+                        } else if symbol {
+                            "$fs_symbol_store"
+                        } else {
+                            "$set_property_or_array_value"
+                        }),
                     ],
                 )
             }

@@ -44,7 +44,7 @@ const LOOKUP: &str = "block $miss
     br $scan
   end
 end
-local.get $target local.get $key return_call $get_property_or_array_value";
+MISS";
 
 const READ: &str = "local.get $entry struct.get $SymPropertyMapEntry $value
   struct.get $Property $value local.tee $value ref.test (ref $AccessorMethod) br_if $miss
@@ -55,6 +55,18 @@ const CELL: &str = "local.get $entry struct.get $SymPropertyMapEntry $value
   local.tee $property struct.get $Property $flags i32.const 257 i32.and i32.const 1 i32.ne br_if $miss
   local.get $property struct.get $Property $value ref.test (ref $Number) i32.eqz br_if $miss
   local.get $property return";
+
+/// Overwrite an own writable, unpinned, non-accessor symbol property in place.
+/// Missing properties, non-writable/frozen descriptors, accessors, pinned
+/// protectors, and exotic targets fall back to `$set_property_or_array_value`.
+const STORE: &str = "local.get $entry struct.get $SymPropertyMapEntry $value
+  local.tee $property struct.get $Property $flags i32.const 257 i32.and i32.const 1 i32.ne br_if $miss
+  local.get $property struct.get $Property $value ref.test (ref $AccessorMethod) br_if $miss
+  local.get $property local.get $value struct.set $Property $value
+  return";
+
+const MISS_GET: &str = "local.get $target local.get $key return_call $get_property_or_array_value";
+const MISS_SET: &str = "local.get $target local.get $key local.get $value return_call $set_property_or_array_value";
 
 /// ToInt32 of the f64 on the stack, which it keeps in `$number`.
 const INT32: &str = "local.tee $number i32.trunc_sat_f64_s local.tee $bits
@@ -97,20 +109,30 @@ local.get $result";
 /// Add the helpers that `used` (`jawsm::SYMBOL_*`) names and the unit lacks.
 pub(crate) fn install(module: &mut WatModule, used: u8) {
     if used == 0 { return; }
-    let mut add = |bit: u8, name: &str, params: &[(&str, T)], result: T, locals: &[(&str, T)], body: &dyn Fn() -> String| {
+    let mut add = |bit: u8, name: &str, params: &[(&str, T)], result: Option<T>, locals: &[(&str, T)], body: &dyn Fn() -> String| {
         if used & bit != 0 && module.get_function(name).is_none() {
-            crate::ecmascript::raw(module, name, params, Some(result), locals, &body());
+            crate::ecmascript::raw(module, name, params, result, locals, &body());
         }
     };
     let property = [("$target", T::Anyref), ("$key", T::Anyref)];
+    let store_params = [("$target", T::Anyref), ("$key", T::Anyref), ("$value", T::Anyref)];
     let lookup = [
         ("$object", T::r#ref("$Object")), ("$cold", T::r#ref("$Interner")), ("$symbol", T::r#ref("$Symbol")),
         ("$entries", T::r#ref("$SymPropertyEntriesArray")), ("$entry", T::r#ref("$SymPropertyMapEntry")),
         ("$index", T::I32), ("$property", T::r#ref("$Property")), ("$value", T::Anyref),
     ];
-    add(jawsm::SYMBOL_READ, "fs_symbol_read", &property, T::Anyref, &lookup, &|| LOOKUP.replace("FOUND", READ));
-    add(jawsm::SYMBOL_CELL, "fs_symbol_cell", &property, T::Anyref, &lookup, &|| LOOKUP.replace("FOUND", CELL));
-    add(jawsm::SYMBOL_TEST, "fs_symbol_test", &[("$value", T::Anyref), ("$mask", T::I32)], T::I32,
+    let store_locals = [
+        ("$object", T::r#ref("$Object")), ("$cold", T::r#ref("$Interner")), ("$symbol", T::r#ref("$Symbol")),
+        ("$entries", T::r#ref("$SymPropertyEntriesArray")), ("$entry", T::r#ref("$SymPropertyMapEntry")),
+        ("$index", T::I32), ("$property", T::r#ref("$Property")),
+    ];
+    add(jawsm::SYMBOL_READ, "fs_symbol_read", &property, Some(T::Anyref), &lookup,
+        &|| LOOKUP.replace("FOUND", READ).replace("MISS", MISS_GET));
+    add(jawsm::SYMBOL_CELL, "fs_symbol_cell", &property, Some(T::Anyref), &lookup,
+        &|| LOOKUP.replace("FOUND", CELL).replace("MISS", MISS_GET));
+    add(jawsm::SYMBOL_STORE, "fs_symbol_store", &store_params, None, &store_locals,
+        &|| LOOKUP.replace("FOUND", STORE).replace("MISS", MISS_SET));
+    add(jawsm::SYMBOL_TEST, "fs_symbol_test", &[("$value", T::Anyref), ("$mask", T::I32)], Some(T::I32),
         &[("$number", T::F64), ("$bits", T::I32)], &|| TEST.replace("INT32", INT32));
     for (bit, name, operation, generic) in [
         (jawsm::SYMBOL_AND, "fs_symbol_and", "i32.and", "$fs_bit_and"),
@@ -118,7 +140,7 @@ pub(crate) fn install(module: &mut WatModule, used: u8) {
         (jawsm::SYMBOL_XOR, "fs_symbol_xor", "i32.xor", "$fs_bit_xor"),
     ] {
         add(bit, name,
-            &[("$target", T::Anyref), ("$key", T::Anyref), ("$cell", T::Anyref), ("$mask", T::I32)], T::Anyref,
+            &[("$target", T::Anyref), ("$key", T::Anyref), ("$cell", T::Anyref), ("$mask", T::I32)], Some(T::Anyref),
             &[("$property", T::r#ref("$Property")), ("$old", T::r#ref("$Number")), ("$number", T::F64),
               ("$bits", T::I32), ("$updated", T::F64), ("$result", T::Anyref)],
             &|| UPDATE.replace("INT32", INT32).replace("OPERATION", operation).replace("GENERIC", generic));

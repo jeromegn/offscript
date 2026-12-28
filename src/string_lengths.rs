@@ -1210,7 +1210,16 @@ const EQUAL_LITERAL: &str = "block $other (result anyref)
                     local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
                     i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq if i32.const 1 return end
                     ref.null any
-                end drop local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
+                end drop
+                block $not_bytes (result anyref)
+                    local.get $text struct.get $String $data br_on_cast_fail $not_bytes anyref (ref $StringBytes)
+                    local.get $text struct.get $String $info i32.const 536870911 i32.and
+                    array.get_u $StringBytes
+                    local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
+                    local.get $length i32.const 1 i32.eq if i32.const 1 return end
+                    ref.null any
+                end drop
+                local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
             end drop
             block $not_string (result anyref)
                 local.get $value br_on_cast_fail $not_string anyref (ref $StaticString) local.tee $literal
@@ -1230,7 +1239,16 @@ const EQUAL_LITERAL_CANONICAL: &str = "block $other (result anyref)
                 block $fallback (result anyref)
                     local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
                     i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq return
-                end drop local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
+                end drop
+                block $not_bytes (result anyref)
+                    local.get $text struct.get $String $data br_on_cast_fail $not_bytes anyref (ref $StringBytes)
+                    local.get $text struct.get $String $info i32.const 536870911 i32.and
+                    array.get_u $StringBytes
+                    local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
+                    local.get $length i32.const 1 i32.eq if i32.const 1 return end
+                    ref.null any
+                end drop
+                local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
             end drop
             block $not_string (result anyref)
                 local.get $value br_on_cast_fail $not_string anyref (ref $StaticString) local.tee $literal
@@ -1243,8 +1261,10 @@ const EQUAL_LITERAL_CANONICAL: &str = "block $other (result anyref)
 /// Unit-local `fs_equal_literal`: compiled Wasm literal comparisons always pass
 /// a canonical name offset for `$length > 0`, so an atomized `$String` decides
 /// both equality and inequality locally in O(1). Length mismatches, non-strings,
-/// exact `$StaticString` matches, and first-unit `$StaticString` mismatches also
-/// settle locally without crossing into the runtime.
+/// exact `$StaticString` matches, and first-unit `$StaticString` or flat
+/// `$StringBytes` mismatches also settle locally without crossing into the
+/// runtime. Keep this body compact so callers with many `===` branches stay
+/// well within Cranelift's inlining budget.
 pub(crate) fn equal_literal() -> tarnik_ast::WatFunction {
     let mut f = tarnik_ast::WatFunction::new("fs_equal_literal");
     for (name, ty) in [("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)] {
@@ -1262,6 +1282,15 @@ pub(crate) fn equal_literal() -> tarnik_ast::WatFunction {
              local.get $text struct.get $String $length_box
              br_on_cast_fail $no_atom anyref (ref i31)
              i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq return
+           end drop
+           block $no_bytes (result anyref)
+             local.get $text struct.get $String $data
+             br_on_cast_fail $no_bytes anyref (ref $StringBytes)
+             local.get $text struct.get $String $info i32.const 536870911 i32.and
+             array.get_u $StringBytes
+             local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
+             local.get $length i32.const 1 i32.eq if i32.const 1 return end
+             ref.null any
            end drop
            local.get $text local.get $offset local.get $length return_call $fs_literal_rest
          end
@@ -1288,6 +1317,15 @@ pub(crate) fn install_literal_rest(module: &mut WatModule) {
         "block $other (result anyref)
            local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
            struct.get $String $length local.get $length i32.ne if i32.const 0 return end
+           local.get $length i32.eqz if i32.const 1 return end
+           block $not_bytes (result anyref)
+             local.get $text struct.get $String $data br_on_cast_fail $not_bytes anyref (ref $StringBytes)
+             local.get $text struct.get $String $info i32.const 536870911 i32.and
+             array.get_u $StringBytes
+             local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
+             local.get $length i32.const 1 i32.eq if i32.const 1 return end
+             ref.null any
+           end drop
            local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
          end drop local.get $value local.get $offset local.get $length return_call $fs_equal_literal");
 }

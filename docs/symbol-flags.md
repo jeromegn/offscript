@@ -23,6 +23,7 @@ The key must resolve to a top-level `const` initialized by `Symbol(...)` or
 | Source | Compiled as |
 |---|---|
 | `o[k]` | `fs_symbol_read` |
+| `o[k] = value` | `fs_symbol_store` |
 | `o[k] & mask` | the read, then `fs_symbol_test`, which returns an i32 |
 | `(o[k] & mask) === constant`, and `==`, `!==`, `!=` | the same, then an integer comparison |
 | `o[k] \|= mask`, and `&=`, `^=` | `fs_symbol_cell`, then one helper that computes and stores |
@@ -42,9 +43,12 @@ calls in between need no invalidation.
 
 - The helpers handle an Object without an internal value that owns the symbol.
   A Proxy has an internal value. For a read the property must not be an
-  accessor. For an update it must be writable and hold a Number.
+  accessor. For a store (`fs_symbol_store`) the property must be writable,
+  unpinned (`(flags & 257) == 1`), and not an accessor. For a flag update it
+  must also hold a Number.
 - Anything else calls the generic read, operator and store, with the receiver
-  and key already evaluated. Getters, setters and traps run as often as before.
+  and key already evaluated. Getters, setters, first-time insertions, pinned
+  protector bumps, non-writable rejections, and Proxy traps run as before.
 - The initializer only selects sites. If a program replaced `Symbol`, the key
   fails the type test. An update then converts it once, as before.
 - A mask's constants are checked for initialization after the read and before
@@ -63,9 +67,10 @@ calls in between need no invalidation.
   all. The rest are generic.
 - Not in modules with a direct `eval`, and not for imported symbols or
   constants.
-- Generators and async functions use only the shorter read.
+- Generators and async functions use only the shorter read and store.
 - Only the listed operators and operand order. `mask & o[k]` gets the shorter
-  read alone. Other compound assignments, such as `+=` and `??=`, are generic.
+  read alone. Other compound assignments, such as `+=` and `??=`, use the
+  shorter read and store around the generic operator.
 - An absent or inherited property is looked up by the helper and then again by
   the generic read.
 - The speculative inliner does not know the helpers, so it can decline a small

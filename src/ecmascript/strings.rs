@@ -1,8 +1,101 @@
 //! Bulk string operations over UTF-16, entirely in Wasm.
 use super::raw;
-use tarnik_ast::{WasmType as T, WatModule};
+use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
+
+fn tail_call_returns(instructions: &mut Vec<W>, targets: &[&str]) {
+    let mut i = 0;
+    while i < instructions.len() {
+        match &instructions[i] {
+            W::Block { instructions: nested, .. } | W::Loop { instructions: nested, .. } => {
+                tail_call_returns(&mut nested.borrow_mut(), targets);
+            }
+            W::If { then, r#else } => {
+                tail_call_returns(&mut then.borrow_mut(), targets);
+                if let Some(body) = r#else {
+                    tail_call_returns(&mut body.borrow_mut(), targets);
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                tail_call_returns(&mut try_block.borrow_mut(), targets);
+                for (_, body) in catches {
+                    tail_call_returns(&mut body.borrow_mut(), targets);
+                }
+                if let Some(body) = catch_all {
+                    tail_call_returns(&mut body.borrow_mut(), targets);
+                }
+            }
+            W::Call(name)
+                if i + 1 < instructions.len()
+                    && matches!(instructions[i + 1], W::Return)
+                    && targets.contains(&name.as_str()) =>
+            {
+                let target = name.clone();
+                instructions.splice(i..=i + 1, [W::ReturnCall(target)]);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
 
 pub(crate) fn install(module: &mut WatModule) {
+    // Turn `call $call_function; return` / `call $fs_learn_getter; return` in
+    // `fs_call_getter` into tail calls so `call_arguments::reentry_calls`
+    // lowers them to `return_call $fs_call_reenter0` (zero frame overhead).
+    if !module.is_frozen("fs_call_getter")
+        && let Some(function) = module.get_function_mut("fs_call_getter")
+    {
+        tail_call_returns(
+            &mut function.body.borrow_mut(),
+            &["$call_function", "$fs_learn_getter"],
+        );
+    }
+    // 16-byte `i16x8` SIMD pair scan over UTF-16 StaticString linear memory
+    // (8 candidate pairs per iteration, zero `v128` locals) with scalar tail.
+    if !module.is_frozen("fs_static_scan_pair")
+        && let Some(function) = module.get_function_mut("fs_static_scan_pair")
+    {
+        function.locals.clear();
+        function.add_local_exact("$i", T::I32);
+        function.add_local_exact("$ptr", T::I32);
+        function.add_local_exact("$mask", T::I32);
+        function.add_local_exact("$pair", T::I32);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            local.get $start local.set $i
+            local.get $offset local.get $start i32.const 1 i32.shl i32.add local.set $ptr
+            block $tail
+                loop $wide
+                    local.get $last local.get $i i32.sub i32.const 7 i32.lt_s br_if $tail
+                    local.get $ptr v128.load align=1
+                    local.get $first i16x8.splat i16x8.eq
+                    local.get $ptr v128.load offset=2 align=1
+                    local.get $second i16x8.splat i16x8.eq
+                    v128.and i16x8.bitmask local.tee $mask
+                    if
+                        local.get $i local.get $mask i32.ctz i32.add return
+                    end
+                    local.get $i i32.const 8 i32.add local.set $i
+                    local.get $ptr i32.const 16 i32.add local.set $ptr
+                    br $wide
+                end
+            end
+            local.get $first local.get $second i32.const 16 i32.shl i32.or local.set $pair
+            block $done
+                loop $scalar
+                    local.get $i local.get $last i32.gt_s br_if $done
+                    local.get $ptr i32.load align=1 local.get $pair i32.eq
+                    if local.get $i return end
+                    local.get $i i32.const 1 i32.add local.set $i
+                    local.get $ptr i32.const 2 i32.add local.set $ptr
+                    br $scalar
+                end
+            end
+            i32.const -1
+            "#,
+        )));
+    }
     // The runtime's fs_regex_copy_memory (a literal's code units for the
     // regular expression engine) as one memory.copy between the memories.
     if let Some(function) = module.get_function_mut("fs_regex_copy_memory") {
@@ -460,6 +553,20 @@ pub(crate) fn install(module: &mut WatModule) {
         f64.convert_i32_s call $new_number
     "#,
     );
+    // Branchless 128-bit RFC 9110 `tchar` membership check (0 data bytes):
+    // low 64 bits (0..63) = 0x03ff6cfa00000000, high 64 bits (64..127) = 0x57ffffffc7fffffe.
+    // `i64.shr_u` masks the shift amount by 63, so `c` directly indexes either half.
+    const TCHAR_CHECK: &str = r#"
+        local.get $c i32.const 128 i32.ge_u if ref.null any return end
+        i64.const 6341068274398134270
+        i64.const 288068722172624896
+        local.get $c i32.const 64 i32.ge_u select
+        local.get $c i64.extend_i32_u i64.shr_u
+        i64.const 1 i64.and i64.eqz if ref.null any return end
+        local.get $uppercase
+        local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u
+        i32.or local.set $uppercase
+    "#;
     raw(
         module,
         "fs_http_header_name",
@@ -469,53 +576,93 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$length", T::I32),
             ("$i", T::I32),
             ("$c", T::I32),
-            ("$lower", T::I32),
             ("$uppercase", T::I32),
+            ("$offset", T::I32),
+            ("$lit", T::r#ref("$StaticString")),
+            ("$str", T::r#ref("$String")),
+            ("$data", T::Anyref),
+            ("$bytes", T::r#ref("$StringBytes")),
+            ("$chars", T::r#ref("$StringChars")),
             ("$out", T::r#ref("$StringBytes")),
         ],
-        r#"
-        local.get $text ref.test (ref $StaticString)
-        local.get $text ref.test (ref $String) i32.or i32.eqz
-        if ref.null any return end
-        local.get $text call $fs_http_string_length local.set $length
-        block $done loop $chars
-            local.get $i local.get $length i32.ge_u br_if $done
-            local.get $text local.get $i call $fs_http_string_code local.set $c
-            local.get $c local.set $lower
-            local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u
-            if
-                local.get $c i32.const 32 i32.add local.set $lower
-                i32.const 1 local.set $uppercase
+        &format!(
+            r#"
+        block $not_static (result anyref)
+            local.get $text br_on_cast_fail $not_static anyref (ref $StaticString) local.tee $lit
+            struct.get $StaticString $length local.set $length
+            local.get $lit struct.get $StaticString $offset local.set $offset
+            block $s_done loop $s_chars
+                local.get $i local.get $length i32.ge_u br_if $s_done
+                local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u align=1 local.set $c
+                {TCHAR_CHECK}
+                local.get $i i32.const 1 i32.add local.set $i br $s_chars
+            end end
+            local.get $uppercase i32.eqz if local.get $text return end
+            local.get $length array.new_default $StringBytes local.set $out
+            i32.const 0 local.set $i
+            loop $s_copy
+                local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u align=1 local.set $c
+                local.get $out local.get $i
+                local.get $c i32.const 32 i32.add local.get $c
+                local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u select
+                array.set $StringBytes
+                local.get $i i32.const 1 i32.add local.tee $i local.get $length i32.lt_u br_if $s_copy
             end
-            block $valid
-                local.get $lower i32.const 97 i32.ge_u local.get $lower i32.const 122 i32.le_u i32.and br_if $valid
-                local.get $c i32.const 48 i32.ge_u local.get $c i32.const 57 i32.le_u i32.and br_if $valid
-                local.get $c i32.const 33 i32.eq br_if $valid
-                local.get $c i32.const 35 i32.ge_u local.get $c i32.const 39 i32.le_u i32.and br_if $valid
-                local.get $c i32.const 42 i32.eq br_if $valid
-                local.get $c i32.const 43 i32.eq br_if $valid
-                local.get $c i32.const 45 i32.eq br_if $valid
-                local.get $c i32.const 46 i32.eq br_if $valid
-                local.get $c i32.const 94 i32.ge_u local.get $c i32.const 96 i32.le_u i32.and br_if $valid
-                local.get $c i32.const 124 i32.eq br_if $valid
-                local.get $c i32.const 126 i32.eq br_if $valid
-                ref.null any return
-            end
-            local.get $i i32.const 1 i32.add local.set $i br $chars
-        end end
-        local.get $uppercase i32.eqz if local.get $text return end
-        local.get $length array.new_default $StringBytes local.set $out
-        i32.const 0 local.set $i
-        loop $copy
-            local.get $text local.get $i call $fs_http_string_code local.set $c
-            local.get $out local.get $i
-            local.get $c i32.const 32 i32.add local.get $c
-            local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u select
-            array.set $StringBytes
-            local.get $i i32.const 1 i32.add local.tee $i local.get $length i32.lt_u br_if $copy
+            local.get $out local.get $length i32.const 1 return_call $fs_string_wrap
         end
-        local.get $out local.get $length i32.const 1 call $fs_string_wrap
-    "#,
+        block $not_string (param anyref) (result anyref)
+            br_on_cast_fail $not_string anyref (ref $String) local.tee $str
+            struct.get $String $data local.tee $data
+            ref.test (ref $StringRope)
+            if
+                local.get $str call $fs_string_flat local.set $data
+            end
+            local.get $str struct.get $String $length local.set $length
+            local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $offset
+            block $not_bytes (result anyref)
+                local.get $data br_on_cast_fail $not_bytes anyref (ref $StringBytes) local.set $bytes
+                block $b_done loop $b_chars
+                    local.get $i local.get $length i32.ge_u br_if $b_done
+                    local.get $bytes local.get $offset local.get $i i32.add array.get_u $StringBytes local.set $c
+                    {TCHAR_CHECK}
+                    local.get $i i32.const 1 i32.add local.set $i br $b_chars
+                end end
+                local.get $uppercase i32.eqz if local.get $text return end
+                local.get $length array.new_default $StringBytes local.set $out
+                i32.const 0 local.set $i
+                loop $b_copy
+                    local.get $bytes local.get $offset local.get $i i32.add array.get_u $StringBytes local.set $c
+                    local.get $out local.get $i
+                    local.get $c i32.const 32 i32.add local.get $c
+                    local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u select
+                    array.set $StringBytes
+                    local.get $i i32.const 1 i32.add local.tee $i local.get $length i32.lt_u br_if $b_copy
+                end
+                local.get $out local.get $length i32.const 1 return_call $fs_string_wrap
+            end
+            ref.cast (ref $StringChars) local.set $chars
+            block $c_done loop $c_chars
+                local.get $i local.get $length i32.ge_u br_if $c_done
+                local.get $chars local.get $offset local.get $i i32.add array.get_u $StringChars local.set $c
+                {TCHAR_CHECK}
+                local.get $i i32.const 1 i32.add local.set $i br $c_chars
+            end end
+            local.get $uppercase i32.eqz if local.get $text return end
+            local.get $length array.new_default $StringBytes local.set $out
+            i32.const 0 local.set $i
+            loop $c_copy
+                local.get $chars local.get $offset local.get $i i32.add array.get_u $StringChars local.set $c
+                local.get $out local.get $i
+                local.get $c i32.const 32 i32.add local.get $c
+                local.get $c i32.const 65 i32.sub i32.const 26 i32.lt_u select
+                array.set $StringBytes
+                local.get $i i32.const 1 i32.add local.tee $i local.get $length i32.lt_u br_if $c_copy
+            end
+            local.get $out local.get $length i32.const 1 return_call $fs_string_wrap
+        end drop
+        ref.null any
+    "#
+        ),
     );
     // Node accepts HTAB, visible ASCII and obs-text. Fetch allows additional
     // control characters and trims whitespace, so keep its value path separate.
@@ -525,26 +672,80 @@ pub(crate) fn install(module: &mut WatModule) {
             "fs_node_invalid_header_char",
             &[("$text", T::Anyref)],
             Some(T::I32),
-            &[("$length", T::I32), ("$i", T::I32), ("$c", T::I32)],
+            &[
+                ("$length", T::I32),
+                ("$i", T::I32),
+                ("$c", T::I32),
+                ("$offset", T::I32),
+                ("$lit", T::r#ref("$StaticString")),
+                ("$str", T::r#ref("$String")),
+                ("$data", T::Anyref),
+                ("$bytes", T::r#ref("$StringBytes")),
+                ("$chars", T::r#ref("$StringChars")),
+            ],
             r#"
-            local.get $text ref.test (ref $StaticString)
-            local.get $text ref.test (ref $String) i32.or i32.eqz
-            if i32.const 1 return end
-            local.get $text call $fs_http_string_length local.set $length
-            block $done loop $chars
-                local.get $i local.get $length i32.ge_u br_if $done
-                local.get $text local.get $i call $fs_http_string_code local.set $c
-                local.get $c i32.const 32 i32.sub i32.const 224 i32.ge_u
-                local.get $c i32.const 9 i32.ne i32.and
-                local.get $c i32.const 127 i32.eq i32.or
-                if i32.const 1 return end
-                local.get $i i32.const 1 i32.add local.set $i br $chars
-            end end
-            i32.const 0
+            block $not_static (result anyref)
+                local.get $text br_on_cast_fail $not_static anyref (ref $StaticString) local.tee $lit
+                struct.get $StaticString $length local.set $length
+                local.get $lit struct.get $StaticString $offset local.set $offset
+                block $s_done loop $s_chars
+                    local.get $i local.get $length i32.ge_u br_if $s_done
+                    local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u align=1 local.set $c
+                    local.get $c i32.const 32 i32.sub i32.const 224 i32.ge_u
+                    local.get $c i32.const 9 i32.ne i32.and
+                    local.get $c i32.const 127 i32.eq i32.or
+                    if i32.const 1 return end
+                    local.get $i i32.const 1 i32.add local.set $i br $s_chars
+                end end
+                i32.const 0 return
+            end
+            block $not_string (param anyref) (result anyref)
+                br_on_cast_fail $not_string anyref (ref $String) local.tee $str
+                struct.get $String $data local.tee $data
+                ref.test (ref $StringRope)
+                if
+                    local.get $str call $fs_string_flat local.set $data
+                end
+                local.get $str struct.get $String $length local.set $length
+                local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $offset
+                block $not_bytes (result anyref)
+                    local.get $data br_on_cast_fail $not_bytes anyref (ref $StringBytes) local.set $bytes
+                    block $b_done loop $b_chars
+                        local.get $i local.get $length i32.ge_u br_if $b_done
+                        local.get $bytes local.get $offset local.get $i i32.add array.get_u $StringBytes local.set $c
+                        local.get $c i32.const 32 i32.lt_u
+                        local.get $c i32.const 9 i32.ne i32.and
+                        local.get $c i32.const 127 i32.eq i32.or
+                        if i32.const 1 return end
+                        local.get $i i32.const 1 i32.add local.set $i br $b_chars
+                    end end
+                    i32.const 0 return
+                end
+                ref.cast (ref $StringChars) local.set $chars
+                block $c_done loop $c_chars
+                    local.get $i local.get $length i32.ge_u br_if $c_done
+                    local.get $chars local.get $offset local.get $i i32.add array.get_u $StringChars local.set $c
+                    local.get $c i32.const 32 i32.sub i32.const 224 i32.ge_u
+                    local.get $c i32.const 9 i32.ne i32.and
+                    local.get $c i32.const 127 i32.eq i32.or
+                    if i32.const 1 return end
+                    local.get $i i32.const 1 i32.add local.set $i br $c_chars
+                end end
+                i32.const 0 return
+            end drop
+            i32.const 1
         "#,
         );
         install_node_buffer_helpers(module);
     }
+    const HEADER_VAL_TRIM: &str = r#"
+        local.get $c i32.const 32 i32.eq local.get $c i32.const 9 i32.eq i32.or
+        if
+            local.get $i local.get $start i32.eq if local.get $start i32.const 1 i32.add local.set $start end
+        else
+            local.get $i i32.const 1 i32.add local.set $end
+        end
+    "#;
     raw(
         module,
         "fs_http_header_value",
@@ -556,25 +757,81 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$c", T::I32),
             ("$start", T::I32),
             ("$end", T::I32),
+            ("$offset", T::I32),
+            ("$lit", T::r#ref("$StaticString")),
+            ("$str", T::r#ref("$String")),
+            ("$data", T::Anyref),
+            ("$bytes", T::r#ref("$StringBytes")),
+            ("$chars", T::r#ref("$StringChars")),
         ],
-        r#"
-        local.get $text call $fs_http_string_length local.set $length
-        block $done loop $chars
-            local.get $i local.get $length i32.ge_u br_if $done
-            local.get $text local.get $i call $fs_http_string_code local.set $c
-            local.get $c i32.eqz local.get $c i32.const 10 i32.eq i32.or
-            local.get $c i32.const 13 i32.eq i32.or local.get $c i32.const 255 i32.gt_u i32.or
-            if ref.null any return end
-            local.get $c i32.const 32 i32.eq local.get $c i32.const 9 i32.eq i32.or
+        &format!(
+            r#"
+        block $not_static (result anyref)
+            local.get $text br_on_cast_fail $not_static anyref (ref $StaticString) local.tee $lit
+            struct.get $StaticString $length local.set $length
+            local.get $lit struct.get $StaticString $offset local.set $offset
+            block $s_done loop $s_chars
+                local.get $i local.get $length i32.ge_u br_if $s_done
+                local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u align=1 local.set $c
+                local.get $c i32.const 255 i32.gt_u if ref.null any return end
+                local.get $c i32.const 13 i32.le_u
+                if
+                    local.get $c i32.eqz local.get $c i32.const 10 i32.eq i32.or
+                    local.get $c i32.const 13 i32.eq i32.or
+                    if ref.null any return end
+                end
+                {HEADER_VAL_TRIM}
+                local.get $i i32.const 1 i32.add local.set $i br $s_chars
+            end end
+            local.get $start i32.eqz local.get $end local.get $length i32.eq i32.and
+            if local.get $text return end
+            local.get $text local.get $start local.get $end return_call $fs_http_string_slice
+        end
+        ref.cast (ref $String) local.tee $str
+        struct.get $String $data local.tee $data
+        ref.test (ref $StringRope)
+        if
+            local.get $str call $fs_string_flat local.set $data
+        end
+        local.get $str struct.get $String $length local.set $length
+        local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $offset
+        block $not_bytes (result anyref)
+            local.get $data br_on_cast_fail $not_bytes anyref (ref $StringBytes) local.set $bytes
+            block $b_done loop $b_chars
+                local.get $i local.get $length i32.ge_u br_if $b_done
+                local.get $bytes local.get $offset local.get $i i32.add array.get_u $StringBytes local.set $c
+                local.get $c i32.const 13 i32.le_u
+                if
+                    local.get $c i32.eqz local.get $c i32.const 10 i32.eq i32.or
+                    local.get $c i32.const 13 i32.eq i32.or
+                    if ref.null any return end
+                end
+                {HEADER_VAL_TRIM}
+                local.get $i i32.const 1 i32.add local.set $i br $b_chars
+            end end
+            local.get $start i32.eqz local.get $end local.get $length i32.eq i32.and
+            if local.get $text return end
+            local.get $text local.get $start local.get $end return_call $fs_http_string_slice
+        end
+        ref.cast (ref $StringChars) local.set $chars
+        block $c_done loop $c_chars
+            local.get $i local.get $length i32.ge_u br_if $c_done
+            local.get $chars local.get $offset local.get $i i32.add array.get_u $StringChars local.set $c
+            local.get $c i32.const 255 i32.gt_u if ref.null any return end
+            local.get $c i32.const 13 i32.le_u
             if
-                local.get $i local.get $start i32.eq if local.get $start i32.const 1 i32.add local.set $start end
-            else
-                local.get $i i32.const 1 i32.add local.set $end
+                local.get $c i32.eqz local.get $c i32.const 10 i32.eq i32.or
+                local.get $c i32.const 13 i32.eq i32.or
+                if ref.null any return end
             end
-            local.get $i i32.const 1 i32.add local.set $i br $chars
+            {HEADER_VAL_TRIM}
+            local.get $i i32.const 1 i32.add local.set $i br $c_chars
         end end
-        local.get $text local.get $start local.get $end call $fs_http_string_slice
-    "#,
+        local.get $start i32.eqz local.get $end local.get $length i32.eq i32.and
+        if local.get $text return end
+        local.get $text local.get $start local.get $end return_call $fs_http_string_slice
+    "#
+        ),
     );
 }
 
