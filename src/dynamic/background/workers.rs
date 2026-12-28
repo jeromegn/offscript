@@ -1,7 +1,7 @@
 //! Bounded, lazily started workers and Store-thread safe-point installation.
 use super::*;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 
@@ -38,6 +38,8 @@ struct Flight {
 static FLIGHTS: std::sync::Mutex<Vec<Flight>> = std::sync::Mutex::new(Vec::new());
 const MAX_FLIGHTS: usize = 64;
 const MAX_FOLLOWERS: usize = 64;
+static FLIGHT_FOLLOWERS: AtomicU64 = AtomicU64::new(0);
+static GROUP_LOADS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(PartialEq, Eq)]
 enum Admission { Independent, Owner, Follower }
@@ -62,6 +64,25 @@ fn publish(owner: TierUpTicket, result: &Result<CompiledTierUp>) {
         let at = flights.iter().position(|f| f.owner == owner).unwrap();
         flights.swap_remove(at)
     };
+    let delivered = if result.is_ok() { flight.followers.len() as u64 } else { 0 };
+    if delivered != 0 {
+        let total = FLIGHT_FOLLOWERS.fetch_add(delivered, Ordering::Relaxed) + delivered;
+        if tier_stats() {
+            let shared = crate::units::tier_up_cache::shared_tier_stats();
+            eprintln!(
+                "offscript-tier-worker-share: {}",
+                serde_json::json!({
+                    "kind": "flight",
+                    "followers": delivered,
+                    "flight_followers": total,
+                    "shared_hits": shared.hits,
+                    "shared_misses": shared.misses,
+                    "shared_entries": shared.entries,
+                    "shared_bytes": shared.bytes,
+                })
+            );
+        }
+    }
     // No module, Engine or channel is retained after publication. Like a
     // disk hit, another Store's result must pass local dependency validation.
     for dest in flight.followers {
@@ -271,6 +292,94 @@ fn live_stores_split_a_waiting_batch_and_share_the_claimed_unit() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// When Worker 0 finishes compiling and publishing an uncounted tier-up unit
+/// before Worker 1 dispatches the same record (so Worker 1 misses `FLIGHTS`),
+/// Worker 1 still reuses Worker 0's exact mapped `wasmtime::Module` via
+/// `tier_up_cache`'s process-wide `SharedTierModules` without re-mapping.
+#[cfg(all(test, feature = "http", unix))]
+#[test]
+fn sequential_worker_loads_share_cached_native_module() {
+    use crate::units::tier_up_cache::TEST_STORE;
+    if !crate::dynamic::tiered_modules()
+        || !crate::units::module_cache::enabled()
+        || !crate::units::tier_up_cache::enabled()
+    {
+        return;
+    }
+    const SOURCES: &[(&str, &str)] = &[(
+        "seq-share.mjs",
+        "export function compute(x) { return (x * 3) + 1; } globalThis.compute = compute;",
+    )];
+    let directory = super::tests::cache_directory("node-seq-share");
+    let on_worker = |work: Box<dyn FnOnce() -> Result<CompiledTierUp> + Send>| {
+        crate::units::on_compiler_thread(|| {
+            TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+            let result = work();
+            TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+            result
+        })
+        .unwrap()
+    };
+    let launch = || {
+        let mut store = super::http::tests::modules(64, SOURCES, true);
+        crate::dynamic::configure_node_tiering(&mut store);
+        store
+            .data_mut()
+            .embedded
+            .dynamic
+            .as_mut()
+            .unwrap()
+            .background
+            .as_mut()
+            .unwrap()
+            .http_promotions = None;
+        super::tests::turn(&mut store, "compute(1); compute(2);");
+        let mut req = take_tier_up_requests(&mut store).unwrap().pop().unwrap();
+        // Force non-counted publication (same steady-state path as learned-layout / ordinary tier-up).
+        #[cfg(feature = "adaptive-codegen")]
+        {
+            req.learn = false;
+        }
+        (store, req)
+    };
+    let (mut a, mut req_a) = launch();
+    let (mut b, mut req_b) = launch();
+    let engine = a.engine().clone();
+    assert!(wasmtime::Engine::same(&engine, b.engine()));
+
+    let hits_before = crate::units::tier_up_cache::shared_tier_stats().hits;
+    let engine_a = engine.clone();
+    let compiled_a = on_worker(Box::new(move || {
+        let _ = req_a.prepare_worker_cache(&engine_a);
+        req_a.compile_on_worker(&engine_a, None, crate::units::script_module)
+    }));
+    assert!(!compiled_a.cached);
+    let mod_a = compiled_a.module.clone();
+    assert!(mod_a.offscript_block_counters().is_none());
+    assert!(install_tier_up(&mut a, compiled_a).unwrap());
+
+    // Worker B arrives after Worker A's flight has already finished.
+    let engine_b = engine.clone();
+    let compiled_b = on_worker(Box::new(move || {
+        let _ = req_b.prepare_worker_cache(&engine_b);
+        req_b.compile_on_worker(&engine_b, None, crate::units::script_module)
+    }));
+    assert!(compiled_b.cached);
+    assert!(
+        wasmtime::Module::same(&compiled_b.module, &mod_a),
+        "sequential worker must reuse Worker A's exact mapped wasmtime::Module"
+    );
+    assert!(crate::units::tier_up_cache::shared_tier_stats().hits > hits_before);
+    assert!(install_tier_up(&mut b, compiled_b).unwrap());
+
+    super::tests::turn(&mut a, "print(compute(10));");
+    super::tests::turn(&mut b, "print(compute(10));");
+    assert_eq!(a.data().stdout, b"31\n");
+    assert_eq!(b.data().stdout, b"31\n");
+    let _ = crate::units::tier_up_cache::trim(&engine);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 pub(super) struct Workers {
     engine: wasmtime::Engine,
     native: Arc<Native>,
@@ -417,6 +526,30 @@ impl Compiler {
                         crate::runtime_cache::watch::release();
                         #[cfg(feature = "adaptive-codegen")]
                         super::learn::expire(idle);
+                        if tier_stats() {
+                            let shared = crate::units::tier_up_cache::shared_tier_stats();
+                            let followers = FLIGHT_FOLLOWERS.load(Ordering::Relaxed);
+                            let groups = GROUP_LOADS.load(Ordering::Relaxed);
+                            let post = crate::units::module_cache::post_startup_stats();
+                            if shared.hits + shared.misses + followers + groups + post.hits + post.misses != 0 {
+                                eprintln!(
+                                    "offscript-tier-worker-share: {}",
+                                    serde_json::json!({
+                                        "kind": "idle_summary",
+                                        "flight_followers": followers,
+                                        "group_loads": groups,
+                                        "shared_hits": shared.hits,
+                                        "shared_misses": shared.misses,
+                                        "shared_entries": shared.entries,
+                                        "shared_bytes": shared.bytes,
+                                        "post_startup_hits": post.hits,
+                                        "post_startup_misses": post.misses,
+                                        "post_startup_entries": post.entries,
+                                        "post_startup_bytes": post.bytes,
+                                    })
+                                );
+                            }
+                        }
                         return;
                     }
                     wait = if left.is_zero() { idle } else { left };
@@ -738,7 +871,24 @@ fn dispatch_to<T: crate::embedding::Host>(
                 if let Some(record) = request.prepare_worker_cache(&engine) {
                     // Its facts were checked for this Store alone: it joins no
                     // flight, and no other Store receives it.
-                    if let Some(hit) = request.load_group(&engine, &record) { return Some(Ok(hit)); }
+                    if let Some(hit) = request.load_group(&engine, &record) {
+                        let groups = GROUP_LOADS.fetch_add(1, Ordering::Relaxed) + 1;
+                        if tier_stats() {
+                            let shared = crate::units::tier_up_cache::shared_tier_stats();
+                            eprintln!(
+                                "offscript-tier-worker-share: {}",
+                                serde_json::json!({
+                                    "kind": "group",
+                                    "group_loads": groups,
+                                    "shared_hits": shared.hits,
+                                    "shared_misses": shared.misses,
+                                    "shared_entries": shared.entries,
+                                    "shared_bytes": shared.bytes,
+                                })
+                            );
+                        }
+                        return Some(Ok(hit));
+                    }
                     admission = admit(&engine, record, &dest);
                     if admission == Admission::Follower { return None; }
                 }
