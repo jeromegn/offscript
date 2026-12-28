@@ -2031,12 +2031,15 @@ fn take_requests<T: crate::embedding::Host>(
             let header = read_u32(data, directory + (pending.base + target) as usize * 4).unwrap_or(0);
             header != 0 && read_u32(data, header as usize + 12).ok() == Some(0)
         };
-        // Post-warmup Tier-2 super-units (`Origin::Consolidate`) are Store-private
-        // (`!worker_cache && !cached`) so they can bake live linear-memory IC cell
-        // shape/slot observations without polluting multi-worker `.tier` caches.
+        // Keep `worker_cache` enabled for `Origin::Consolidate` whenever module
+        // caching is active so consolidated Tier-2 super-units retain near-code
+        // direct `call rel32` runtime linking (`link_runtime`), adaptive block
+        // layout PGO (`learn`), and multi-worker `.tier` VMA sharing (while still
+        // harvesting portable `read_feedback` hints and install-time
+        // `preseeded_ic_cells`; Store-specific constant-shape IDs only bake when
+        // `!worker_cache`).
         let worker_cache = match pending.origin {
-            Origin::Demand => module,
-            Origin::Consolidate => false,
+            Origin::Demand | Origin::Consolidate => module,
             #[cfg(feature = "http")]
             Origin::Http { disk_cache } => disk_cache,
         };
@@ -2193,7 +2196,8 @@ fn take_requests<T: crate::embedding::Host>(
                             let Some(cell) = data.get(cell_at..cell_at + crate::lookups::SITE_BYTES) else {
                                 continue;
                             };
-                            if crate::lookups::compact_ic::enabled()
+                            if !worker_cache
+                                && crate::lookups::compact_ic::enabled()
                                 && let Some(own) = crate::lookups::compact_ic::harvest_own_cell(cell)
                             {
                                 fn_harvested.insert((site.name_bytes.clone(), occ), own);
