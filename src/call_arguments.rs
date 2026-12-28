@@ -2242,6 +2242,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     crate::wide_calls::lower(module, base, program)?;
     specialize_variadic_js(module, base, program, &mut stats);
     direct_getter_dispatch(module, &entries, base);
+    direct_async_resume_dispatch(module);
     reentry_calls(module, program);
     Ok(stats)
 }
@@ -2472,7 +2473,10 @@ fn reentry_name(arity: usize, missing: bool) -> String {
 fn reentry_calls(module: &mut WatModule, program: Option<&std::collections::BTreeSet<String>>) {
     let mut used = std::collections::BTreeSet::new();
     for function in module.functions() {
-        if program.is_none_or(|program| !program.contains(function.name.as_str())) {
+        if program.is_none_or(|program| {
+            !program.contains(function.name.as_str())
+                && !program.contains(crate::call_protocol::program_function(&function.name))
+        }) {
             reentry_sites(&mut function.body.borrow_mut(), &mut used);
         }
     }
@@ -2656,6 +2660,75 @@ fn direct_getter_dispatch(module: &mut WatModule, entries: &[tarnik_ast::Name], 
     )))]);
 }
 
+/// Direct 0-arg scalar dispatch for `fs_async_resume(resume, rejected, value)`:
+/// `fs_async_resume` already sets `global_strict_mode = resume.strict & 1` and
+/// wraps the invocation in `try ... catch(JSException)`. When `resume` is a
+/// same-realm `PLAIN` continuation (`fs_async_plain_continuation`), invoke its
+/// `$fs_scalar_code_table` slot directly (counting `LEAF_BUILTIN`) instead of
+/// going through `$fs_call_reenter0`.
+fn direct_async_resume_dispatch(module: &mut WatModule) {
+    if module.is_frozen("fs_async_resume")
+        || module.get_function("fs_async_resume").is_none()
+        || module.get_function("fs_call_depth_exceeded").is_none()
+    {
+        return;
+    }
+    let function = module.get_function_mut("fs_async_resume").unwrap();
+    let Some(resume_param) = function.params.first().and_then(|(name, _)| name.clone()) else {
+        return;
+    };
+    function.add_local_exact("$code", T::I32);
+    function.add_local_exact("$resume_budget", T::I32);
+    let mask = !(0xff ^ PLAIN);
+    let fast = vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {resume} struct.get $Function $builtin i32.const {LEAF_BUILTIN} i32.and
+         if
+           global.get $fs_call_budget local.tee $resume_budget i32.const 0 i32.le_s
+           if
+             call $fs_call_depth_exceeded drop
+           else
+             local.get $resume_budget i32.const 1 i32.sub global.set $fs_call_budget
+             local.get {resume} struct.get $Function $scope
+             local.get {resume} struct.get $Function $this
+             ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
+             local.get {resume} struct.get $Function $func local.tee $code global.set {CODE}
+             local.get $code call_indirect {TABLE} (type {SIGNATURE}) drop
+             local.get $resume_budget global.set $fs_call_budget
+           end
+         else
+           local.get {resume} struct.get $Function $scope
+           local.get {resume} struct.get $Function $this
+           ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
+           local.get {resume} struct.get $Function $func local.tee $code global.set {CODE}
+           local.get $code call_indirect {TABLE} (type {SIGNATURE}) drop
+         end",
+        resume = resume_param,
+    )))];
+    let slow = vec![
+        W::local_get(&resume_param),
+        W::ref_null_any(),
+        W::global_get("$fs_empty_js_args"),
+        W::ref_null_any(),
+        W::call("$call_function"),
+        W::Drop,
+    ];
+    let dispatch = vec![
+        W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get {resume} struct.get $Function $strict
+             global.get $fs_realm_tag i32.const {PLAIN} i32.or i32.xor
+             i32.const {mask} i32.and i32.eqz",
+            resume = resume_param,
+        ))),
+        W::r#if(fast, Some(slow)),
+    ];
+    for op in function.body.borrow_mut().iter_mut() {
+        if let W::Try { try_block, .. } = op {
+            *try_block.borrow_mut() = dispatch;
+            break;
+        }
+    }
+}
+
 fn reentry_sites(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<(usize, bool)>) {
     let mut at = 0;
     while at < list.len() {
@@ -2748,9 +2821,16 @@ fn reentry(arity: usize, missing: bool) -> WatFunction {
              local.get $function local.get $this {slots} return_call ${REENTRY_COLD}
            end
            local.get $mismatch i32.const {PLAIN} i32.and
-           local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq i32.or
            if
              local.get $function local.get $this {slots} ref.null any return_call $fs_call_scalar_explicit
+           end
+           local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq
+           if
+             local.get $builtin_flags i32.const {LEAF_BUILTIN} i32.and
+             if
+               local.get $function local.get $this {slots} ref.null any return_call $fs_call_scalar_explicit
+             end
+             local.get $function local.get $this {slots} ref.null any global.get {FLIP} return_call_ref {FLIP_TYPE}
            end
            local.get $builtin_flags i32.const {LEAF_BUILTIN} i32.and
            if

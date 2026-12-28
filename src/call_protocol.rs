@@ -79,6 +79,13 @@ const BINDING: i32 = 1 << 10;
 /// `fs_learn_getter` stores after a call. Bit 7 of `Function.builtin`, with
 /// bit 6 clear.
 const NAMED_BINDING: i32 = 1 << 11;
+/// Instead of `BINDING` or `NAMED_BINDING`: a 4-slot `PLAIN` scalar body that
+/// never reads `$fs_scalar_arg1..3` or `$fs_scalar_count`. Stored in bit 8 of
+/// `Function.builtin` (with bits 6..7 clear) when `Function.strict` bit 4
+/// (`has_site`) is set, and in bit 27 of `Function.builtin` via
+/// `fs_function_with_strict` when `has_site` is clear, allowing
+/// `new Promise(resolve => ...)` to skip allocating the unused `reject` closure.
+const ONE_ARG: i32 = 1 << 12;
 const BINDING_DEPTHS: usize = 1 << 6;
 const BINDING_SLOTS: usize = 1 << 14;
 /// Every creation-constant bit of the proof, and where the closure has them.
@@ -120,7 +127,7 @@ const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
 
 /// Dispatchers whose indirect calls reach only marked callees (others go
 /// through `fs_call_explicit`, which sets the globals).
-const DISPATCHERS: [&str; 13] = [
+const DISPATCHERS: [&str; 14] = [
     "call_function",
     "fs_call_scalar",
     "fs_call_scalar0",
@@ -134,6 +141,7 @@ const DISPATCHERS: [&str; 13] = [
     "fs_call_scalar_flip",
     "fs_call_getter",
     "fs_call_getter_leaf",
+    "fs_async_resume",
 ];
 
 /// Whether `name` (without `$`) is one of the `DISPATCHERS`, or a runtime
@@ -314,10 +322,35 @@ struct HomeScope<'a> {
     program: Option<&'a BTreeSet<String>>,
 }
 
+/// Map a lowered scalar body or `async_lower` block/resume/settle helper back
+/// to the source function name recorded in `program` / `ModuleCalls::owners`.
+pub(crate) fn program_function(name: &str) -> &str {
+    let bare = name.trim_start_matches('$');
+    let bare = bare.strip_prefix("fs_scalar_body_").unwrap_or(bare);
+    if let Some(rest) = bare.strip_prefix("fs_async_") {
+        if let Some(owner) = rest.strip_suffix("_settle") {
+            return owner;
+        }
+        let rest = rest
+            .strip_suffix("_resume")
+            .or_else(|| rest.strip_suffix("_continuation"))
+            .unwrap_or(rest);
+        if let Some((owner, block)) = rest.rsplit_once("_b")
+            && !owner.is_empty()
+            && !block.is_empty()
+            && block.bytes().all(|b| b.is_ascii_digit())
+        {
+            return owner;
+        }
+    }
+    bare
+}
+
 impl HomeScope<'_> {
     fn owns(&self, name: &str) -> bool {
-        self.program.is_none_or(|program| program.contains(name)
-            || name.strip_prefix("fs_scalar_body_").is_some_and(|name| program.contains(name)))
+        self.program.is_none_or(|program| {
+            program.contains(name) || program.contains(program_function(name))
+        })
     }
 }
 
@@ -1097,6 +1130,42 @@ fn captured_binding(function: &tarnik_ast::WatFunction) -> i32 {
     }
 }
 
+/// Whether `function` is an 8-parameter (4-slot) scalar body that never
+/// references argument slots `1..=3` or `$fs_scalar_count`, so passing a
+/// 1-argument list `(arg0)` produces the exact same behavior as `(arg0, arg1)`.
+fn ignores_after_first_arg(function: &tarnik_ast::WatFunction) -> bool {
+    if function.params.len() != 8
+        || function.results.as_slice() != [tarnik_ast::WasmType::Anyref]
+    {
+        return false;
+    }
+    let [Some(p3), Some(p4), Some(p5), Some(p6)] = [
+        function.params[3].0.as_deref(),
+        function.params[4].0.as_deref(),
+        function.params[5].0.as_deref(),
+        function.params[6].0.as_deref(),
+    ] else {
+        return false;
+    };
+    let forbidden = [p3, p4, p5, p6];
+    fn touches(list: &[W], forbidden: &[&str; 4]) -> bool {
+        list.iter().any(|w| {
+            (match w {
+                W::LocalGet(local) | W::LocalSet(local) | W::LocalTee(local) => {
+                    forbidden.contains(&local.as_str())
+                }
+                W::Identifier(text) => forbidden.iter().any(|name| text.contains(name)),
+                _ => false,
+            }) || {
+                let mut found = false;
+                children(w, |block| found |= touches(&block.borrow(), forbidden));
+                found
+            }
+        })
+    }
+    !touches(&function.body.borrow(), &forbidden)
+}
+
 /// Where the body's one call is, if the whole body is `return reader(scope,
 /// name, cell)`, with `reader` a module site's entry and `scope` the
 /// closure's own. Anything else ends the proof: a second effect, another
@@ -1342,11 +1411,15 @@ fn mark_inner(
     // Plain leaf codes eligible for guarded speculative inlining (`spec_inline`).
     let mut leaf_codes = BTreeSet::new();
     let elide_leaf_budget = leaf_budget_elision();
+    let wide_entries = module
+        .function_tables
+        .get(tarnik_ast::NameText::new("$fs_wide_code_table"))
+        .map(|t| t.functions.clone());
     for (code, constants) in &sites {
-        let name = usize::try_from(*code)
+        let index = usize::try_from(*code)
             .ok()
-            .and_then(|code| code.checked_sub(base))
-            .and_then(|index| entries.get(index));
+            .and_then(|code| code.checked_sub(base));
+        let name = index.and_then(|index| entries.get(index));
         // One strictness per body: the receiver conversion depends on it.
         let Some(body) = name
             .and_then(|name| executed(&graph, name))
@@ -1399,6 +1472,15 @@ fn mark_inner(
         if getters.get(NameText::new(&body)) == Some(code) {
             bits |= NAMED_BINDING;
         }
+        if extra_vec.is_none()
+            && bits & (BINDING | NAMED_BINDING) == 0
+            && wide_entries
+                .as_ref()
+                .is_none_or(|t| index.and_then(|i| t.get(i)).is_some_and(|w| w == "$fs_wide_narrow"))
+            && module.get_function(&body).is_some_and(ignores_after_first_arg)
+        {
+            bits |= ONE_ARG;
+        }
         // A body without the budget is small enough for Cranelift to inline
         // into its callers, which removes its frame from `Error.stack` and
         // moves the caller's position. Only a leaf that can neither throw nor
@@ -1443,8 +1525,10 @@ fn mark_inner(
             .unwrap()
             .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
     }
-    let (inferred, module_inferred) = inferred_binding_targets(module, &graph, &entries, base, &marks, calls);
-    let methods = direct_method_targets(module, &graph, &entries, base, &marks);
+    let (inferred, module_inferred) = inferred_binding_targets(module, &graph, &entries, base, &marks, calls, false);
+    let (wide_inferred, module_wide_inferred) = inferred_binding_targets(module, &graph, &entries, base, &marks, calls, true);
+    let methods = direct_method_targets(module, &graph, &entries, base, &marks, false);
+    let wide_methods = direct_method_targets(module, &graph, &entries, base, &marks, true);
     let poly_methods = poly_method_targets(module, &graph, &entries, base, &marks);
     let arrows = arrow_codes(&graph);
     stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins, &agnostic));
@@ -1482,7 +1566,7 @@ fn mark_inner(
         }
     }
     let natives = native_targets(feedback.filter(|_| base != 0 && !whole_script && crate::call_feedback::natives()), imported, strictness_imports);
-    crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, poly_methods, inferred, &module_inferred, &arrows, &sites, feedback, &natives, native_wasm, whole_script, &graph, calls, &mut stats));
+    crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, wide_methods, poly_methods, inferred, &module_inferred, wide_inferred, &module_wide_inferred, &arrows, &sites, feedback, &natives, native_wasm, whole_script, &graph, calls, &mut stats));
     if base == 0 && program.is_some() && module.unit_table_base.is_none() {
         crate::timings::time("call protocol: function call lowering", || {
             crate::intrinsics::lower_function_calls_whole(module, &entries, program);
@@ -1789,57 +1873,6 @@ fn module_targets(
 /// An eight-slot body's parameters: scope, receiver, slots, count, metadata.
 const WIDE_PARAMS: usize = 4 + crate::wide_calls::WIDTH;
 
-/// A `$fs_call_wide8` site (callee, receiver, eight slots, count, metadata)
-/// whose callee local holds a name bound to one marked eight-slot body calls
-/// that body directly when the callee is that function (`fs_direct_target`),
-/// and keeps the site otherwise. The guard reads the binding's current
-/// value, so a reassigned binding takes the generic call; the body counts its
-/// own frame, as through the frontend. `None` leaves the site unchanged.
-fn wide_direct_call(
-    arguments: &[&[W]],
-    instruction: &W,
-    callees: &HashMap<String, CalleeHint>,
-    wide_targets: &HashMap<i32, (i32, String)>,
-    module_wide: Option<&HashMap<i32, (i32, String)>>,
-    marks: &BTreeMap<i32, i32>,
-    relocatable: bool,
-    inline: bool,
-) -> Option<(Vec<W>, Option<(&'static str, bool, bool)>)> {
-    let [func, this, rest @ ..] = arguments else { return None };
-    let [W::LocalGet(local)] = func else { return None };
-    if *this != [W::ref_null_any()] || rest.len() != WIDE_PARAMS - 2 || !rest.iter().all(|a| duplicable(a)) {
-        return None;
-    }
-    let id = match callees.get(local.as_str()) {
-        Some(CalleeHint::Named(id, false)) => *id,
-        Some(_) => return None,
-        None => binding_name(local)?,
-    };
-    let (code, scalar) = module_wide.and_then(|targets| targets.get(&id)).or_else(|| wide_targets.get(&id))?;
-    let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
-    let (guard, local_guard) = if agnostic {
-        ("$fs_local_direct_agnostic_target", Some(("$fs_local_direct_agnostic_target", true, false)))
-    } else {
-        ("$fs_direct_target", None)
-    };
-    let expected = if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
-    let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
-    generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
-    let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
-    // As in wide_calls::frontend, a null receiver selects Function.this.
-    direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")]);
-    direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
-    direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
-    if inline {
-        let dispatch = inline_target(func, expected, agnostic, false, false, direct, generic);
-        return Some((vec![dispatch, W::local_get(DIRECT_RESULT)], None));
-    }
-    let mut code_list = func.to_vec();
-    code_list.extend([expected, W::call(guard), W::local_tee(DIRECT_CALLEE),
-        W::ref_test(tarnik_ast::WasmType::NullRef), W::r#if(generic, Some(direct)), W::local_get(DIRECT_RESULT)]);
-    Some((code_list, local_guard))
-}
-
 /// Function names with exactly two distinct marked scalar bodies, for 2-target
 /// polymorphic direct-call dispatch in loops.
 fn poly_direct_targets(
@@ -1905,6 +1938,7 @@ fn poly_direct_targets(
 fn inferred_binding_targets(
     module: &WatModule, graph: &Graph, entries: &[Name], base: usize, marks: &BTreeMap<i32, i32>,
     calls: Option<&crate::module_bundle::ModuleCalls>,
+    wide: bool,
 ) -> (HashMap<i32, (i32, String)>, Vec<HashMap<i32, (i32, String)>>) {
     let mut candidates = HashMap::<i32, Option<i32>>::new();
     // In a whole program of modules, by the module defining the closure:
@@ -1965,7 +1999,8 @@ fn inferred_binding_targets(
     let target = |code: i32| -> Option<(i32, String)> {
         let entry = entries.get((code as usize).checked_sub(base)?)?;
         let body = format!("fs_scalar_body_{}", entry.trim_start_matches('$'));
-        if graph.own(&body)?.reads_receiver || module.get_function_exact(&body)?.params.len() > 8 { return None; }
+        let len = module.get_function_exact(&body)?.params.len();
+        if graph.own(&body)?.reads_receiver || (if wide { len != WIDE_PARAMS } else { len > 8 }) { return None; }
         Some((code, body))
     };
     let global = candidates.into_iter().filter_map(|(key, code)| Some((key, target(code?)?))).collect();
@@ -2026,6 +2061,33 @@ fn literal_method(end: &[W]) -> Option<i32> {
         {
             key.i32_identity()
         }
+        [W::GlobalGet(pooled), W::Call(name), ..]
+            if assigned_methods() && name == "$fs_literal_name" =>
+        {
+            pooled
+                .strip_prefix("$fs_constant_string_")
+                .and_then(|s| s.split_once('_'))
+                .and_then(|(offset, _)| offset.parse::<i32>().ok())
+        }
+        _ => None,
+    }
+}
+
+/// Strip the creation metadata (`$fs_function_with_site` or
+/// `$fs_function_with_strict` + optional `$fs_function_with_length`) after a
+/// `$new_function` site so method installation patterns match with or without
+/// embedded source descriptors.
+fn after_creation_metadata(tail: &[W]) -> Option<&[W]> {
+    match tail {
+        [site, W::Call(with), rest @ ..] if with == "$fs_function_with_site" && address(site) => {
+            Some(rest)
+        }
+        [W::Call(with), W::I32Const(_), W::Call(length), rest @ ..]
+            if with == "$fs_function_with_strict" && length == "$fs_function_with_length" =>
+        {
+            Some(rest)
+        }
+        [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => Some(rest),
         _ => None,
     }
 }
@@ -2036,15 +2098,14 @@ fn literal_method(end: &[W]) -> Option<i32> {
 fn direct_method_targets(
     module: &WatModule, graph: &Graph, entries: &[Name], base: usize,
     marks: &BTreeMap<i32, i32>,
+    wide: bool,
 ) -> HashMap<i32, (i32, String)> {
     let mut candidates: HashMap<i32, Option<i32>> = HashMap::new();
     for site in graph.facts.iter().flat_map(|facts| &facts.sites) {
         if site.strict.is_none() || !marks.contains_key(&site.code) { continue; }
         let list = site.list.borrow();
-        let end = match &list[site.at + 4..] {
-            [site, W::Call(with), rest @ ..] if with == "$fs_function_with_site" && address(site) => rest,
-            [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => rest,
-            _ => continue,
+        let Some(end) = list.get(site.at + 4..).and_then(after_creation_metadata) else {
+            continue;
         };
         let key = match end {
             [W::Call(non), W::Call(define), ..]
@@ -2086,7 +2147,8 @@ fn direct_method_targets(
         let entry = usize::try_from(code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
         let scalar = format!("fs_scalar_body_{}", entry.trim_start_matches('$'));
         let body = module.get_function_exact(&scalar)?;
-        (body.params.len() <= 8).then_some((key, (code, scalar)))
+        let len_ok = if wide { body.params.len() == WIDE_PARAMS } else { body.params.len() <= 8 };
+        len_ok.then_some((key, (code, scalar)))
     }).collect()
 }
 
@@ -2101,10 +2163,8 @@ fn poly_method_targets(
     for site in graph.facts.iter().flat_map(|facts| &facts.sites) {
         if site.strict.is_none() || !marks.contains_key(&site.code) { continue; }
         let list = site.list.borrow();
-        let end = match &list[site.at + 4..] {
-            [site, W::Call(with), rest @ ..] if with == "$fs_function_with_site" && address(site) => rest,
-            [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => rest,
-            _ => continue,
+        let Some(end) = list.get(site.at + 4..).and_then(after_creation_metadata) else {
+            continue;
         };
         let key = match end {
             [W::Call(non), W::Call(define), ..]
@@ -2514,7 +2574,11 @@ fn proven_non_null_receiver(prefix: &[W], func: &[W], this: &[W]) -> bool {
                         if matches_recv(r)
                             && matches!(
                                 read.as_str(),
-                                "$fs_read_method_at" | "$fs_local_string_method_at" | "$fs_unit_method_at"
+                                "$fs_read_method_at"
+                                    | "$fs_local_string_method_at"
+                                    | "$fs_native_string_method_at"
+                                    | "$fs_read_other_method_site"
+                                    | "$fs_unit_method_at"
                             ) =>
                     {
                         true
@@ -2629,9 +2693,12 @@ fn direct_calls(
     scalar_functions: &[tarnik_ast::Name],
     slot_names: &std::collections::HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
     mut methods: HashMap<i32, (i32, String)>,
+    mut wide_methods: HashMap<i32, (i32, String)>,
     poly_methods: HashMap<i32, [(i32, String); 2]>,
     inferred: HashMap<i32, (i32, String)>,
     module_inferred: &[HashMap<i32, (i32, String)>],
+    wide_inferred: HashMap<i32, (i32, String)>,
+    module_wide_inferred: &[HashMap<i32, (i32, String)>],
     arrows: &BTreeSet<i32>,
     strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
     feedback: Option<&crate::call_feedback::Bodies>,
@@ -2648,7 +2715,9 @@ fn direct_calls(
     // A unit whose only calls are intrinsic sites declares no frontend.
     let intrinsic_sites = jawsm::intrinsics::INTRINSICS.iter()
         .any(|intrinsic| collection_intrinsic(intrinsic.helper).is_some() && module.get_function(intrinsic.helper.trim_start_matches('$')).is_some());
-    if (module.get_function("fs_call_scalar").is_none() && !intrinsic_sites)
+    if (module.get_function("fs_call_scalar").is_none()
+        && module.get_function(crate::wide_calls::FRONTEND.trim_start_matches('$')).is_none()
+        && !intrinsic_sites)
         || !(unit_helpers || module.get_function("fs_direct_target").is_some())
     {
         return;
@@ -2656,26 +2725,26 @@ fn direct_calls(
     let mut targets = direct_targets(module, entries, base, marks);
     // Like narrow calls, the direct arm is visible to the live tier's
     // table rewrite. The identity guard keeps the generic wide fallback.
-    let wide_targets = wide_direct_targets(module, entries, base, marks);
+    let mut wide_targets = wide_direct_targets(module, entries, base, marks);
     let poly_targets = poly_direct_targets(module, entries, base, marks);
     let new_bindings: BTreeSet<_> = inferred.keys().filter(|key| !targets.contains_key(key)).copied().collect();
     for (key, target) in inferred { targets.entry(key).or_insert(target); }
+    let new_wide_bindings: BTreeSet<_> = wide_inferred.keys().filter(|key| !wide_targets.contains_key(key)).copied().collect();
+    for (key, target) in wide_inferred { wide_targets.entry(key).or_insert(target); }
     // A whole program of modules resolves names in each caller's module
     // first (`module_targets`), and calls built-ins through their aliases'
     // intrinsics (`ModuleCalls::aliases`).
     let (module_direct, module_wide, module_aliases) = match calls {
         Some(calls) => (
             module_targets(module, entries, base, marks, false, calls, module_inferred),
-            module_targets(module, entries, base, marks, true, calls, &[]),
+            module_targets(module, entries, base, marks, true, calls, module_wide_inferred),
             calls.aliases.iter().map(|aliases| aliases.iter().copied().collect::<HashMap<i32, &'static str>>()).collect(),
         ),
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
     let caller_module = |name: &str| -> Option<usize> {
         let calls = calls?;
-        let bare = name.trim_start_matches('$');
-        let bare = bare.strip_prefix("fs_scalar_body_").unwrap_or(bare);
-        calls.owners.get(bare).map(|&module| module as usize)
+        calls.owners.get(program_function(name)).map(|&module| module as usize)
     };
     // A literal can publish an existing named function as a differently
     // named method. Conflicting initializers have no useful static target.
@@ -2686,11 +2755,19 @@ fn direct_calls(
         }).or_insert(Some(binding));
     }
     let mut new_methods = BTreeSet::new();
+    let mut new_wide_methods = BTreeSet::new();
     for (key, binding) in aliases {
-        if methods.contains_key(&key) { continue; }
-        if let Some(target) = binding.and_then(|binding| targets.get(&binding)) {
+        if !methods.contains_key(&key)
+            && let Some(target) = binding.and_then(|binding| targets.get(&binding))
+        {
             methods.insert(key, target.clone());
             new_methods.insert(key);
+        }
+        if !wide_methods.contains_key(&key)
+            && let Some(target) = binding.and_then(|binding| wide_targets.get(&binding))
+        {
+            wide_methods.insert(key, target.clone());
+            new_wide_methods.insert(key);
         }
     }
     let construct_targets: BTreeSet<&str> = feedback.into_iter().flat_map(|table| table.values()).flat_map(|sites| sites.values())
@@ -2725,6 +2802,50 @@ fn direct_calls(
             _ => { feedback_targets.insert(target.body.clone(), (-id - 1, format!("fs_external_body_{id}"))); }
         }
     }
+    // True when `code` has a 12-param wide scalar body, false when `code` has a
+    // pure 4-slot (`$fs_wide_narrow`) 8-param scalar body that ignores args 4..7.
+    // Entries with `$fs_wide_fallback` (such as `specialize_variadic_js` rest/args
+    // bodies) are excluded so 5-8-arg calls never bypass vector construction.
+    let wide_table = module
+        .function_tables
+        .get(tarnik_ast::NameText::new("$fs_wide_code_table"))
+        .map(|t| t.functions.clone());
+    let wide_eligibility: HashMap<i32, bool> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let code = i32::try_from(base + index).ok()?;
+            if !marks.contains_key(&code) {
+                return None;
+            }
+            let bare = entry.trim_start_matches('$');
+            let scalar = format!("fs_scalar_body_{bare}");
+            let body = module.get_function(&scalar)?;
+            match wide_table.as_ref().and_then(|t| t.get(index)).map(|n| n.as_str()) {
+                Some(w) if w == format!("${scalar}") && body.params.len() == WIDE_PARAMS => {
+                    Some((code, true))
+                }
+                Some("$fs_wide_narrow") if body.params.len() == 8 => Some((code, false)),
+                None if body.params.len() == WIDE_PARAMS => Some((code, true)),
+                None if body.params.len() == 8 => Some((code, false)),
+                _ => None,
+            }
+        })
+        .collect();
+    let wide_feedback_targets: HashMap<String, (i32, String, bool)> = entries
+        .iter()
+        .enumerate()
+        .filter(|_| feedback.is_some())
+        .filter_map(|(index, name)| {
+            let bare = name.trim_start_matches('$');
+            if script_targets.as_ref().is_some_and(|names| !names.contains(bare)) {
+                return None;
+            }
+            let code = i32::try_from(base + index).ok()?;
+            let &is_wide = wide_eligibility.get(&code)?;
+            Some((bare.to_owned(), (code, format!("fs_scalar_body_{bare}"), is_wide)))
+        })
+        .collect();
     let code_targets: HashMap<i32, String> = entries
         .iter()
         .enumerate()
@@ -2736,7 +2857,7 @@ fn direct_calls(
         })
         .collect();
     let module_direct_empty = module_direct.iter().chain(&module_wide).all(HashMap::is_empty) && module_aliases.iter().all(HashMap::is_empty);
-    if targets.is_empty() && module_direct_empty && wide_targets.is_empty() && methods.is_empty() && poly_targets.is_empty() && poly_methods.is_empty() && code_targets.is_empty() && feedback.is_none() && !native_wasm && !census {
+    if targets.is_empty() && module_direct_empty && wide_targets.is_empty() && wide_methods.is_empty() && methods.is_empty() && poly_targets.is_empty() && poly_methods.is_empty() && code_targets.is_empty() && feedback.is_none() && !native_wasm && !census {
         return;
     }
     // Entries that let an inlined body read a module's bindings.
@@ -2775,12 +2896,11 @@ fn direct_calls(
     let mut names: Vec<tarnik_ast::Name> = scalar_functions
         .iter()
         .filter(|name| !module.is_frozen(name))
-        // In a whole program, only its own functions (and their scalar
-        // bodies): see `mark`'s `program`.
+        // In a whole program, only its own functions (and their scalar /
+        // lowered async bodies): see `mark`'s `program`.
         .filter(|name| {
             program.is_none_or(|program| {
-                let name = name.trim_start_matches("fs_scalar_body_");
-                program.contains(name)
+                program.contains(name.as_str()) || program.contains(program_function(name))
             })
         })
         .cloned()
@@ -2793,17 +2913,20 @@ fn direct_calls(
     let mut script_positions = BTreeMap::new();
     if let Some(feedback) = feedback.filter(|_| whole_script) {
         for name in &names {
-            let Some(sites) = feedback.get(name.trim_start_matches("fs_scalar_body_")) else { continue; };
+            let Some(sites) = feedback.get(program_function(name)) else { continue; };
             let mut positions = std::collections::VecDeque::new();
             feedback_positions(&module.get_function(name).unwrap().body.borrow(), None, false, &mut positions);
             let loops = positions.iter().filter(|(at, in_loop)| *in_loop && at.is_some_and(|at| {
-                sites.get(&at).is_some_and(|target| feedback_targets.contains_key(&target.body))
+                sites.get(&at).is_some_and(|target| {
+                    feedback_targets.contains_key(&target.body)
+                        || wide_feedback_targets.contains_key(&target.body)
+                })
             })).count();
             script_positions.insert(name.clone(), (positions, loops));
         }
         names.sort_by_cached_key(|name| {
             let loops = script_positions.get(name).map_or(0, |(_, loops)| *loops);
-            let sites = feedback.get(name.trim_start_matches("fs_scalar_body_")).map_or(0, BTreeMap::len);
+            let sites = feedback.get(program_function(name)).map_or(0, BTreeMap::len);
             (std::cmp::Reverse(loops != 0), std::cmp::Reverse(sites))
         });
     } else if !leaf_codes.is_empty() {
@@ -2838,7 +2961,7 @@ fn direct_calls(
     let first_targets = || feedback.into_iter().flat_map(|table| table.values())
         .flat_map(|sites| sites.iter().filter(|(at, _)| **at & crate::call_feedback::SECOND_TARGET == 0).map(|(_, target)| target));
     let supplied = first_targets().count();
-    let no_scalar = first_targets().filter(|name| !feedback_targets.contains_key(&name.body) && !name.body.starts_with("fs_wasm_source_") && !natives.contains_key(&name.body)).count();
+    let no_scalar = first_targets().filter(|name| !feedback_targets.contains_key(&name.body) && !wide_feedback_targets.contains_key(&name.body) && !name.body.starts_with("fs_wasm_source_") && !natives.contains_key(&name.body)).count();
     let mut plain_split = false;
     let mut local_guards = BTreeSet::new();
     let mut spec_inlined_total = 0usize;
@@ -2877,7 +3000,7 @@ fn direct_calls(
                 .or_insert_with(|| (POLY_SITES_PER_FUNCTION, has_wasm(sites)));
             (Some(sites), remaining, wasm)
         } else {
-            let sites = feedback.and_then(|table| table.get(name.trim_start_matches("fs_scalar_body_")));
+            let sites = feedback.and_then(|table| table.get(program_function(&name)));
             (sites, POLY_SITES_PER_FUNCTION, sites.is_some_and(has_wasm))
         };
         let (mut positions, mut loop_sites) = script_positions.remove(&name).unwrap_or_else(|| {
@@ -2888,7 +3011,10 @@ fn direct_calls(
             (positions, 0)
         });
         // Entries slots the bindings pass resolved to a function's name.
-        let slots = slot_names.get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_"))).map_or(&[][..], Vec::as_slice);
+        let slots = slot_names
+            .get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_")))
+            .or_else(|| slot_names.get(tarnik_ast::NameText::new(program_function(&name))))
+            .map_or(&[][..], Vec::as_slice);
         let mut callees: HashMap<String, CalleeHint> = HashMap::new();
         let i32_locals=if native_wasm || wasm_feedback {
             wasm_i32_locals(function)
@@ -2945,7 +3071,16 @@ fn direct_calls(
                         {
                             id.i32_identity().map(|id| CalleeHint::Named(id, false))
                         }
-                        [.., id, _, W::Call(read)] if read == "$fs_read_method_at" || read == "$fs_local_string_method_at" || read == "$fs_unit_method_at" => {
+                        [.., id, _, W::Call(read)]
+                            if matches!(
+                                read.as_str(),
+                                "$fs_read_method_at"
+                                    | "$fs_local_string_method_at"
+                                    | "$fs_native_string_method_at"
+                                    | "$fs_read_other_method_site"
+                                    | "$fs_unit_method_at"
+                            ) =>
+                        {
                             id.i32_identity().map(|id| CalleeHint::Named(id, true))
                         }
                         [.., id, W::Call(read)] if read == "$fs_get_call_property" => {
@@ -2997,7 +3132,7 @@ fn direct_calls(
                                 || (!method && (wide_targets.contains_key(&id) || own_wide.is_some_and(|wide| wide.contains_key(&id))
                                     || own_aliases.is_some_and(|aliases| aliases.contains_key(&id))))
                                 || poly_targets.contains_key(&id)
-                                || (method && (methods.contains_key(&id) || poly_methods.contains_key(&id))) =>
+                                || (method && (methods.contains_key(&id) || wide_methods.contains_key(&id) || poly_methods.contains_key(&id))) =>
                         {
                             callees.insert(local.to_string(), CalleeHint::Named(id, method));
                         }
@@ -3009,21 +3144,220 @@ fn direct_calls(
                         }
                     }
                 }
-                W::Call(call) if call == crate::wide_calls::FRONTEND && (!wide_targets.is_empty() || own_wide.is_some()) => {
+                W::Call(call) if call == crate::wide_calls::FRONTEND => {
+                    if census { stats.call_candidates += 1; }
+                    let position = positions.pop_front().and_then(|(position, _)| position);
+                    let raw_observed = position.and_then(|at| function_feedback?.get(&at));
+                    if whole_script && in_loop && raw_observed.is_some_and(|target| wide_feedback_targets.contains_key(&target.body)) {
+                        loop_sites = loop_sites.saturating_sub(1);
+                    }
+                    let observed_target = raw_observed.filter(|target| {
+                        let reserved = if in_loop { 0 } else { loop_sites };
+                        !target.construct
+                            && (!whole_script
+                                || (script_guards + reserved < script::GUARDS_PER_FUNCTION
+                                    && speculative < script::GUARDS_PER_UNIT
+                                    && caller_insns <= script::MAX_CALLER_INSNS))
+                    });
+                    let observed = observed_target.and_then(|target| wide_feedback_targets.get(&target.body));
+                    if observed.is_some() { observed_sites += 1; }
+                    if observed.is_none()
+                        && callees.is_empty()
+                        && wide_targets.is_empty()
+                        && own_wide.is_none()
+                        && wide_methods.is_empty()
+                        && targets.is_empty()
+                        && own_direct.is_none()
+                    {
+                        return Some(instruction);
+                    }
                     // A linked unit imports the eight-slot frontend. Its
                     // declaration lives in the runtime, so stack_effect
                     // can report zero operands even at a complete site.
                     let Some(original) = operand_slices(rewriter.module(), rewriter.output(), WIDE_PARAMS) else {
                         return Some(instruction);
                     };
-                    let inline = expand_static && inline_guards != 0 && sites < 32;
-                    let Some((code_list, guard)) = wide_direct_call(&original, &instruction, callees, &wide_targets, own_wide, marks, relocatable, inline) else {
+                    if original.last().is_none_or(|meta| *meta != [W::ref_null_any()])
+                        || !matches!(original[0], [W::LocalGet(_)])
+                        || !duplicable(original[1])
+                        || !original[2..].iter().all(|a| duplicable(a))
+                    {
+                        return Some(instruction);
+                    }
+                    let [W::LocalGet(local)] = original[0] else {
                         return Some(instruction);
                     };
-                    if inline { inline_guards -= 1; }
-                    if let Some(guard) = guard { local_guards.insert(guard); }
+                    let null_this = original[1] == [W::ref_null_any()];
+                    let wide_target_of = |id: &i32| {
+                        own_wide
+                            .and_then(|targets| targets.get(id))
+                            .or_else(|| if own_imports.contains(id) { None } else { wide_targets.get(id) })
+                    };
+                    let narrow_ok = |t: &(i32, String)| wide_eligibility.get(&t.0) == Some(&false);
+                    let hinted = callees
+                        .get(local.as_str())
+                        .cloned()
+                        .or_else(|| {
+                            binding_name(local)
+                                .filter(|id| wide_target_of(id).is_some() || target_of(id).is_some_and(narrow_ok))
+                                .map(|id| CalleeHint::Named(id, false))
+                        })
+                        .and_then(|hint| match hint {
+                            CalleeHint::Direct(target) => {
+                                (null_this && narrow_ok(&target)).then_some((target, false, false, false))
+                            }
+                            CalleeHint::Named(id, method) => {
+                                if !method && !null_this {
+                                    return None;
+                                }
+                                if method {
+                                    if (in_loop || !new_wide_methods.contains(&id))
+                                        && let Some(target) = wide_methods.get(&id)
+                                    {
+                                        return Some((target.clone(), true, true, new_wide_methods.contains(&id)));
+                                    }
+                                    if (in_loop || !new_methods.contains(&id))
+                                        && let Some(target) = methods.get(&id).filter(|t| narrow_ok(t))
+                                    {
+                                        return Some((target.clone(), false, true, new_methods.contains(&id)));
+                                    }
+                                }
+                                if let Some(target) = own_wide.and_then(|t| t.get(&id)).or_else(|| {
+                                    (!own_imports.contains(&id) && (in_loop || !new_wide_bindings.contains(&id)))
+                                        .then(|| wide_targets.get(&id))
+                                        .flatten()
+                                }) {
+                                    return Some((target.clone(), true, method, method));
+                                }
+                                let narrow = own_direct
+                                    .and_then(|t| t.get(&id))
+                                    .or_else(|| {
+                                        (!own_imports.contains(&id) && (in_loop || !new_bindings.contains(&id)))
+                                            .then(|| targets.get(&id))
+                                            .flatten()
+                                    })
+                                    .filter(|t| narrow_ok(t))?;
+                                Some((narrow.clone(), false, method, method))
+                            }
+                            CalleeHint::Pair(..) => None,
+                        });
+                    if observed.is_some_and(|obs| hinted.as_ref().is_some_and(|(h, ..)| h.0 == obs.0)) {
+                        static_sites += 1;
+                    }
+                    let use_feedback = observed.is_some_and(|obs| {
+                        if whole_script {
+                            hinted.is_none()
+                        } else {
+                            hinted.as_ref().is_none_or(|(h, ..)| h.0 != obs.0)
+                        }
+                    });
+                    let resolved = if use_feedback {
+                        observed.map(|(code, scalar, is_wide)| {
+                            let is_arrow = arrows.contains(code) || observed_target.is_some_and(|t| t.arrow);
+                            let reads_receiver = graph.own(scalar).is_none_or(|facts| facts.reads_receiver);
+                            let arrow_this = is_arrow && reads_receiver;
+                            let receiver_guard = whole_script && reads_receiver && !is_arrow;
+                            ((*code, scalar.clone()), *is_wide, true, receiver_guard, arrow_this)
+                        })
+                    } else {
+                        hinted.map(|(target, is_wide, method, receiver_guard)| {
+                            let is_arrow = arrows.contains(&target.0);
+                            let reads_receiver = graph.own(&target.1).is_none_or(|facts| facts.reads_receiver);
+                            let arrow_this = is_arrow && reads_receiver;
+                            let receiver_guard = if arrow_this { false } else { receiver_guard };
+                            (target, is_wide, method, receiver_guard, arrow_this)
+                        })
+                    };
+                    let Some(((code, scalar), is_wide, method, receiver_guard, arrow_this)) = resolved else {
+                        return Some(instruction);
+                    };
+                    let agnostic = marks.get(&code).is_some_and(|bits| bits & AGNOSTIC != 0);
+                    if method && !agnostic {
+                        let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
+                            if values.len() != 1 { return None; }
+                            let entry = usize::try_from(*code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
+                            Some((entry.trim_start_matches('$'), values.first()? & 1 != 0))
+                        }).collect());
+                        let caller_strict = strictness.get(program_function(&name)).copied();
+                        let target_strict = strictness_sites.get(&code).filter(|values| values.len() == 1)
+                            .and_then(|values| values.first()).map(|value| value & 1 != 0);
+                        if caller_strict.zip(target_strict).is_none_or(|(caller, target)| caller != target) {
+                            return Some(instruction);
+                        }
+                    }
+                    let guard = match (agnostic, receiver_guard) {
+                        (false, false) => "$fs_direct_target",
+                        (true, false) => "$fs_local_direct_agnostic_target",
+                        (false, true) => "$fs_local_method_target",
+                        (true, true) => "$fs_local_method_agnostic_target",
+                    };
+                    let mut inline = (base != 0 || calls.is_some()) && in_loop && !use_feedback;
+                    if !inline && expand_static && inline_guards != 0 && sites < 32 && !use_feedback {
+                        inline_guards -= 1;
+                        inline = true;
+                    }
+                    if !inline && (agnostic || receiver_guard) {
+                        local_guards.insert((guard, agnostic, receiver_guard));
+                    }
+                    let expected = if relocatable {
+                        W::global_get(format!("$fs_unit_code_{code}"))
+                    } else {
+                        W::i32_const(code)
+                    };
+                    let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
+                    generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
+                    let mut direct = vec![
+                        W::local_get(DIRECT_CALLEE),
+                        W::struct_get("$Function", "$scope"),
+                    ];
+                    if null_this || arrow_this {
+                        direct.extend([
+                            W::local_get(DIRECT_CALLEE),
+                            W::struct_get("$Function", "$this"),
+                        ]);
+                    } else {
+                        direct.extend(original[1].iter().cloned());
+                    }
+                    if is_wide {
+                        direct.extend(original[2..].iter().flat_map(|operand| operand.iter().cloned()));
+                    } else {
+                        direct.extend(original[2..6].iter().flat_map(|operand| operand.iter().cloned()));
+                        direct.extend(original[10..12].iter().flat_map(|operand| operand.iter().cloned()));
+                    }
+                    let keep_frame = whole_script && use_feedback && !is_wide && graph.can_throw(&scalar);
+                    if keep_frame {
+                        direct.extend(scalar_table_call(expected.clone()));
+                    } else {
+                        direct.push(W::call(format!("${scalar}")));
+                    }
+                    direct.push(W::local_set(DIRECT_RESULT));
+                    if use_feedback {
+                        speculative += 1;
+                        if whole_script { script_guards += 1; }
+                        if crate::call_feedback::stats() {
+                            direct.splice(0..0, crate::call_feedback::increment("hits"));
+                            generic.splice(0..0, crate::call_feedback::increment("misses"));
+                        }
+                    }
+                    let mut code_list = Vec::new();
+                    if inline {
+                        code_list.push(inline_target(original[0], expected, agnostic, receiver_guard, false, direct, generic));
+                    } else {
+                        code_list.extend_from_slice(original[0]);
+                        code_list.extend([
+                            expected,
+                            W::call(guard),
+                            W::local_tee(DIRECT_CALLEE),
+                            W::ref_test(tarnik_ast::WasmType::NullRef),
+                            W::r#if(generic, Some(direct)),
+                        ]);
+                    }
+                    code_list.push(W::local_get(DIRECT_RESULT));
                     let operands = original.iter().map(|operand| operand.len()).sum();
                     caller_insns += crate::global_records::instruction_count(&code_list).saturating_sub(operands + 1);
+                    if whole_script && use_feedback {
+                        stats.script_code_bytes += crate::numeric_locals::estimated_wasm_bytes(&code_list) + 128;
+                    }
                     rewriter.replace_tail(operands, code_list);
                     sites += 1;
                     return None;
@@ -3072,7 +3406,7 @@ fn direct_calls(
                             }).collect());
                             // Sloppy runtime built-ins (`strict & 1 == 0`) always
                             // miss `$fs_local_method_target` in strict callers.
-                            strictness.get(name.trim_start_matches("fs_scalar_body_")).copied() != Some(true)
+                            strictness.get(program_function(&name)).copied() != Some(true)
                         };
                         if strict_match {
                             let split = call == crate::numeric_returns::CALL;
@@ -3259,7 +3593,7 @@ fn direct_calls(
                                     let entry = usize::try_from(*code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
                                     Some((entry.trim_start_matches('$'), values.first()? & 1 != 0))
                                 }).collect());
-                                let caller_strict = strictness.get(name.trim_start_matches("fs_scalar_body_")).copied();
+                                let caller_strict = strictness.get(program_function(&name)).copied();
                                 let target_strict = strictness_sites.get(code).filter(|values| values.len() == 1)
                                     .and_then(|values| values.first()).map(|value| value & 1 != 0);
                                 usable &= caller_strict.zip(target_strict).is_some_and(|(caller, target)| caller == target);
@@ -3944,7 +4278,7 @@ fn feedback_positions(code: &[W], inherited: Option<u32>, in_loop: bool, out: &m
         positions[i] = next;
     }
     for (instruction, position) in code.iter().zip(positions) {
-        if matches!(instruction, W::Call(name) if name == "$fs_call_scalar" || name == crate::numeric_returns::CALL || collection_intrinsic(name).is_some()) { out.push_back((position, in_loop)); }
+        if matches!(instruction, W::Call(name) if name == "$fs_call_scalar" || name == crate::wide_calls::FRONTEND || name == crate::numeric_returns::CALL || collection_intrinsic(name).is_some()) { out.push_back((position, in_loop)); }
         let nested_loop = inner_loop(instruction, in_loop);
         children(instruction, |child| feedback_positions(&child.borrow(), position, nested_loop, out));
     }
@@ -6015,5 +6349,84 @@ mod tests {
             assert!(guard.contains("select (result (ref null $Function))"), "{guard}");
             assert!(!guard.contains("\n  if"), "direct_target should use select instead of if:\n{guard}");
         }
+    }
+
+    #[test]
+    fn program_function_maps_async_blocks_continuations_and_scalar_bodies() {
+        assert_eq!(program_function("$middleStep-1"), "middleStep-1");
+        assert_eq!(program_function("fs_scalar_body_middleStep-1"), "middleStep-1");
+        assert_eq!(program_function("fs_async_middleStep-1_b0"), "middleStep-1");
+        assert_eq!(program_function("fs_async_middleStep-1_b12_resume"), "middleStep-1");
+        assert_eq!(
+            program_function("fs_scalar_body_fs_async_middleStep-1_b0_resume"),
+            "middleStep-1"
+        );
+        assert_eq!(
+            program_function("fs_async_middleStep-1_b0_continuation"),
+            "middleStep-1"
+        );
+        assert_eq!(program_function("fs_async_middleStep-1_settle"), "middleStep-1");
+        // Runtime async helpers must never match user function names.
+        for runtime_fn in [
+            "fs_async_resume",
+            "fs_async_await",
+            "fs_async_continuation",
+            "fs_async_plain_continuation",
+            "fs_async_start",
+            "fs_async_settle",
+        ] {
+            assert_eq!(program_function(runtime_fn), runtime_fn);
+        }
+    }
+
+    #[test]
+    fn whole_program_async_continuations_and_wide_calls_specialize_cleanly() {
+        let source = r#"
+            "use strict";
+            function wide6(a, b, c, d, e, f) { return a + b + c + d + e + f; }
+            const wideArrow7 = (a, b, c, d, e, f, g) => a + b + c + d + e + f + g;
+            function narrow2(a, b) { return a + b; }
+            function narrowRest(a, b, ...rest) { return a + b + rest.length; }
+            const box = {
+                wideMethod6(a, b, c, d, e, f) { return a + b + c + d + e + f; }
+            };
+            class Widget {
+                push(a, b, c, d, e, f, g) { return a + b + c + d + e + f + g; }
+            }
+            const widget = new Widget();
+            async function leaf(x) { return x + 1; }
+            async function driver(x) {
+                const a = await leaf(x);
+                const p = await new Promise((resolve) => resolve(a + 1));
+                return wide6(p, 1, 2, 3, 4, 5)
+                    + wideArrow7(p, 1, 2, 3, 4, 5, 6)
+                    + box.wideMethod6(p, 1, 2, 3, 4, 5)
+                    + widget.push(p, 1, 2, 3, 4, 5, 6)
+                    + narrow2(p, 1, 2, 3, 4, 5)
+                    + narrowRest(p, 1, 2, 3, 4, 5);
+            }
+            driver(10).then((v) => console.log(v));
+        "#;
+        let artifact = crate::compile_javascript(source).unwrap();
+        let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        assert!(
+            wat.contains("call $fs_async_plain_continuation"),
+            "whole-program async continuation should be marked PLAIN"
+        );
+        // Post-await block `fs_async_driver-*_b*` should directly call wide6, wideArrow7, wideMethod6, widget.push, and narrow2.
+        assert!(wat.contains("call $fs_scalar_body_wide6-"), "expected direct call to wide6");
+        let anon_direct = wat.matches("call $fs_scalar_body_function-").count();
+        assert!(
+            anon_direct >= 3,
+            "expected direct calls to wideArrow7, box.wideMethod6, and widget.push (got {anon_direct})"
+        );
+        assert!(wat.contains("call $fs_scalar_body_narrow2-"), "expected direct call to narrow2 from wide site");
+        let output = crate::run_program(
+            &artifact.wasm,
+            crate::RunOptions { fuel: None, stream_output: false, ..Default::default() },
+        )
+        .unwrap();
+        // a = 11, p = 12 => wide6=27, wideArrow7=33, wideMethod6=27, widget.push=33, narrow2=13, narrowRest=12+1+4=17 => 150
+        assert_eq!(output, "150\n");
     }
 }

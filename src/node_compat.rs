@@ -439,6 +439,11 @@ pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> an
     {
         module.add_export("offscript.node.tcp_deliver", "func", "$fs_node_tcp_deliver");
     }
+    if module.get_function("fs_node_tcp_deliver_drain").is_some()
+        && !module.exports.iter().any(|(name, _, _)| name == "offscript.node.tcp_deliver_drain")
+    {
+        module.add_export("offscript.node.tcp_deliver_drain", "func", "$fs_node_tcp_deliver_drain");
+    }
     // Hosts deliver socket events between turns and then drain microtasks
     // and `process.nextTick`s; whole-program builds export no `func/*`, while
     // split runtimes add `func/fs_promise_drain` later in `units.rs`.

@@ -1949,7 +1949,11 @@ impl BetweenTurnGc {
 pub(crate) struct Driver {
     #[cfg(not(offscript_compact))]
     between_turn_gc: Option<BetweenTurnGc>,
+    runtime: Instance,
     drain: TypedFunc<(), ()>,
+    deliver_drain: Option<TypedFunc<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>>,
+    #[cfg(not(offscript_compact))]
+    atomics_waiters: Option<wasmtime::Global>,
     rx: mpsc::Receiver<Event>,
     // IDs of ended connections. Each one the guest knows is sent once.
     ended: mpsc::UnboundedReceiver<u64>,
@@ -1985,6 +1989,13 @@ pub(crate) fn captured(
         binary_requests: listener.binary_requests,
     };
     let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
+    let deliver_drain = runtime
+        .get_typed_func::<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>(
+            &mut *store,
+            "offscript.node.tcp_deliver_drain",
+        )
+        .ok();
+    let atomics_waiters = runtime.get_global(&mut *store, "global/fs_atomics_waiters");
     // Tokio allocates queue storage in blocks as requests arrive. Admission
     // on the outer HTTP server bounds the queued and pending total.
     wasmtime::ensure!(
@@ -2002,7 +2013,10 @@ pub(crate) fn captured(
         },
         Driver {
             between_turn_gc,
+            runtime,
             drain,
+            deliver_drain,
+            atomics_waiters,
             rx,
             ended,
             rid: 0,
@@ -2017,6 +2031,14 @@ pub(crate) fn captured(
 
 pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Result<()> {
     let drain = runtime.get_typed_func::<(), ()>(&mut *store, "offscript.node.promise_drain")?;
+    let deliver_drain = runtime
+        .get_typed_func::<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>(
+            &mut *store,
+            "offscript.node.tcp_deliver_drain",
+        )
+        .ok();
+    #[cfg(not(offscript_compact))]
+    let atomics_waiters = runtime.get_global(&mut *store, "global/fs_atomics_waiters");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -2025,7 +2047,11 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
     let mut driver = Driver {
         #[cfg(not(offscript_compact))]
         between_turn_gc: None,
+        runtime: *runtime,
         drain,
+        deliver_drain,
+        #[cfg(not(offscript_compact))]
+        atomics_waiters,
         rx,
         ended,
         rid: 0,
@@ -2038,11 +2064,134 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
     rt.block_on(driver.run(store))
 }
 
+#[cfg(not(offscript_compact))]
+const ATOMICS_DEFER_POLL: i32 = 1 << 30;
+#[cfg(not(offscript_compact))]
+const ATOMICS_COUNT_MASK: i32 = 0x3fff_ffff;
+
+#[cfg(not(offscript_compact))]
+fn sync_poll_gate(
+    store: &mut Store<Cli>,
+    atomics_waiters: &Option<wasmtime::Global>,
+    allow_defer: bool,
+) -> wasmtime::Result<()> {
+    let Some(global) = atomics_waiters else {
+        return Ok(());
+    };
+    let defer = if allow_defer {
+        if !store.data().shared.has_pending() {
+            return Ok(());
+        }
+        !store.data().shared.has_ready_waiters()
+            && store
+                .data()
+                .shared
+                .next_wait_deadline()
+                .is_none_or(|d| d > std::time::Instant::now() + Duration::from_millis(10))
+    } else {
+        false
+    };
+    let raw = global.get(&mut *store).unwrap_i32();
+    let count = raw & ATOMICS_COUNT_MASK;
+    let wanted = if count == 0 {
+        0
+    } else if defer {
+        count | ATOMICS_DEFER_POLL
+    } else {
+        count
+    };
+    if wanted != raw {
+        global.set(&mut *store, wasmtime::Val::I32(wanted))?;
+    }
+    Ok(())
+}
+
+// Fused single-crossing socket event delivery + microtask/nextTick/immediate drain.
+// Falls back to separate `deliver_event` + `drain` calls if the runtime lacks
+// `offscript.node.tcp_deliver_drain` or the socket belongs to a different instance.
+#[allow(clippy::too_many_arguments)]
+fn deliver_event_drain(
+    store: &mut Store<Cli>,
+    runtime: Instance,
+    drain: &TypedFunc<(), ()>,
+    deliver_drain: &Option<TypedFunc<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>>,
+    id: TcpId,
+    event: i32,
+    meta: Option<&[u8]>,
+    bytes: Option<&[u8]>,
+    remove_before: bool,
+) -> wasmtime::Result<bool> {
+    if let Some(fused) = deliver_drain {
+        let mut scope = RootScope::new(&mut *store);
+        let mut s = scope.as_context_mut();
+        let matched = s
+            .data_mut()
+            .offscript_mut()
+            .node_state_opt_mut()
+            .and_then(|node| node.io.sockets.get(&id))
+            .map(|entry| (entry.bridge.runtime == runtime, entry.bridge.clone(), entry.realm));
+        let Some((same_runtime, bridge, realm)) = matched else {
+            return Ok(false);
+        };
+        if same_runtime {
+            let callback = s
+                .data_mut()
+                .offscript_mut()
+                .node_state_opt_mut()
+                .and_then(|node| node.io.sockets.get(&id))
+                .unwrap()
+                .callback
+                .clone()
+                .to_rooted(&mut s);
+            let mut allocate = |data: &[u8]| -> wasmtime::Result<Rooted<ArrayRef>> {
+                wasmtime::ensure!(data.len() <= i32::MAX as usize, "TCP buffer too large");
+                s.data_mut().runtime_charge(data.len())?;
+                ArrayRef::new_from_i8_slice(&mut s, &bridge.bytes, data)
+            };
+            let meta_arr = meta.map(&mut allocate).transpose()?;
+            let bytes_arr = bytes.map(&mut allocate).transpose()?;
+            if remove_before {
+                if let Some(node) = s.data_mut().offscript_mut().node_state_opt_mut() {
+                    node.io.sockets.remove(&id);
+                }
+            }
+            if let Err(err) = fused.call(
+                &mut s,
+                (
+                    callback,
+                    event,
+                    meta_arr.map(Into::into),
+                    bytes_arr.map(Into::into),
+                ),
+            ) {
+                let removed = s
+                    .data_mut()
+                    .offscript_mut()
+                    .node_state_opt_mut()
+                    .and_then(|node| node.io.sockets.remove(&id));
+                if removed.is_some() {
+                    s.data_mut().tcp_destroy(realm, id);
+                }
+                return Err(err);
+            }
+            return Ok(true);
+        }
+    }
+    if deliver_event(&mut *store, id, event, meta, bytes, remove_before)? {
+        drain.call(&mut *store, ())?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 // Tell the guest that a connection has ended, as ticket zero. The guest
 // destroys its Socket, and any request that is still in progress.
 fn deliver_ended(
     store: &mut Store<Cli>,
+    runtime: Instance,
     drain: &TypedFunc<(), ()>,
+    deliver_drain: &Option<TypedFunc<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>>,
     id: u64,
 ) -> wasmtime::Result<()> {
     let state = servers(store);
@@ -2055,9 +2204,17 @@ fn deliver_ended(
     let mut out = &mut digits[..];
     serde_json::to_writer(&mut out, &id)?;
     let len = 20 - out.len();
-    if deliver_event(&mut *store, listener, 0, Some(&digits[..len]), None, retire)? {
-        drain.call(&mut *store, ())?;
-    }
+    deliver_event_drain(
+        &mut *store,
+        runtime,
+        drain,
+        deliver_drain,
+        listener,
+        0,
+        Some(&digits[..len]),
+        None,
+        retire,
+    )?;
     Ok(())
 }
 
@@ -2077,7 +2234,11 @@ impl Driver {
     /// outstanding tickets and queued requests survive in the Store and Driver.
     pub(crate) async fn run(&mut self, store: &mut Store<Cli>) -> wasmtime::Result<()> {
         let Self {
+            runtime,
             drain,
+            deliver_drain,
+            #[cfg(not(offscript_compact))]
+            atomics_waiters,
             rx,
             ended,
             rid,
@@ -2126,6 +2287,8 @@ impl Driver {
                     .map_err(|e| wasmtime::format_err!("{e:#}"))?
                     != 0
                 {
+                    #[cfg(not(offscript_compact))]
+                    sync_poll_gate(&mut *store, atomics_waiters, true)?;
                     drain.call(&mut *store, ())?;
                     #[cfg(not(offscript_compact))]
                     crate::dynamic::poll_node_tier_up(&mut *store)
@@ -2188,6 +2351,8 @@ impl Driver {
                     while rx.try_recv().is_ok() {}
                     while connections.join_next().await.is_some() {}
                 }
+                #[cfg(not(offscript_compact))]
+                sync_poll_gate(&mut *store, atomics_waiters, false)?;
                 return Ok(());
             }
             // For a captured listener between synchronous requests, only the
@@ -2205,7 +2370,9 @@ impl Driver {
                     biased;
                     Some(id) = ended.recv() => {
                         begin_turn(store);
-                        deliver_ended(store, drain, id)?;
+                        #[cfg(not(offscript_compact))]
+                        sync_poll_gate(&mut *store, atomics_waiters, true)?;
+                        deliver_ended(store, *runtime, drain, deliver_drain, id)?;
                         continue;
                     }
                     event = rx.recv() => event,
@@ -2214,6 +2381,8 @@ impl Driver {
                 tokio::select! {
                     _ = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => {
                         begin_turn(store);
+                        #[cfg(not(offscript_compact))]
+                        sync_poll_gate(&mut *store, atomics_waiters, false)?;
                         drain.call(&mut *store, ())?;
                         continue;
                     }
@@ -2229,9 +2398,9 @@ impl Driver {
                         if finish { state.retire(ticket); }
                         let retire = finish && state.can_release(listener);
                         begin_turn(store);
-                        if deliver_event(&mut *store, listener, code, meta, body.as_deref(), retire)? {
-                            drain.call(&mut *store, ())?;
-                        } else {
+                        #[cfg(not(offscript_compact))]
+                        sync_poll_gate(&mut *store, atomics_waiters, true)?;
+                        if !deliver_event_drain(&mut *store, *runtime, drain, deliver_drain, listener, code, meta, body.as_deref(), retire)? {
                             servers(store).retire(ticket);
                         }
                         continue;
@@ -2259,7 +2428,9 @@ impl Driver {
                     }
                     Some(id) = ended.recv() => {
                         begin_turn(store);
-                        deliver_ended(store, drain, id)?;
+                        #[cfg(not(offscript_compact))]
+                        sync_poll_gate(&mut *store, atomics_waiters, true)?;
+                        deliver_ended(store, *runtime, drain, deliver_drain, id)?;
                         continue;
                     }
                     event = rx.recv() => event,
@@ -2268,6 +2439,8 @@ impl Driver {
                 }
             };
             let Some(event) = event else {
+                #[cfg(not(offscript_compact))]
+                sync_poll_gate(&mut *store, atomics_waiters, false)?;
                 return Ok(());
             };
             if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
@@ -2316,6 +2489,8 @@ impl Driver {
                     break;
                 }
             }
+            #[cfg(not(offscript_compact))]
+            sync_poll_gate(&mut *store, atomics_waiters, true)?;
             let delivered = if let Some(target) = event.simple {
                 // All existing event metadata is JSON. A leading slash
                 // identifies a raw ASCII target. A present zero-length data
@@ -2326,8 +2501,11 @@ impl Driver {
                     link: event.link,
                     bytes: event.meta,
                 });
-                let result = deliver_event(
+                let result = deliver_event_drain(
                     &mut *store,
+                    *runtime,
+                    drain,
+                    deliver_drain,
                     event.listener,
                     *rid as i32,
                     Some(target.as_bytes()),
@@ -2339,8 +2517,11 @@ impl Driver {
             } else {
                 servers(store).announce(event.listener, event.link.as_ref());
                 let first = (!event.body.is_empty()).then_some(event.body.as_ref());
-                deliver_event(
+                deliver_event_drain(
                     &mut *store,
+                    *runtime,
+                    drain,
+                    deliver_drain,
                     event.listener,
                     *rid as i32,
                     Some(&event.meta),
@@ -2348,9 +2529,7 @@ impl Driver {
                     false,
                 )?
             };
-            if delivered {
-                drain.call(&mut *store, ())?;
-            } else {
+            if !delivered {
                 servers(store).retire(*rid);
             }
         }
