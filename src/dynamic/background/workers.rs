@@ -31,6 +31,9 @@ impl Destination {
 struct Flight {
     owner: TierUpTicket,
     engine: wasmtime::Engine,
+    /// What the owner links the module to. The record name leaves it out,
+    /// since stored code is not linked.
+    runtime: Option<wasmtime::OffscriptWeakModule>,
     record: String,
     followers: Vec<Destination>,
 }
@@ -44,17 +47,28 @@ static GROUP_LOADS: AtomicU64 = AtomicU64::new(0);
 #[derive(PartialEq, Eq)]
 enum Admission { Independent, Owner, Follower }
 
-fn admit(engine: &wasmtime::Engine, record: String, dest: &Destination) -> Admission {
+fn admit(
+    engine: &wasmtime::Engine,
+    runtime: Option<wasmtime::OffscriptWeakModule>,
+    record: String,
+    dest: &Destination,
+) -> Admission {
     let mut flights = FLIGHTS.lock().unwrap();
     if let Some(flight) = flights.iter_mut().find(|f| {
-        f.record == record && wasmtime::Engine::same(&f.engine, engine)
+        f.record == record
+            && wasmtime::Engine::same(&f.engine, engine)
+            && match (&f.runtime, &runtime) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.ptr_eq(b),
+                _ => false,
+            }
     }) {
         if flight.followers.len() == MAX_FOLLOWERS { return Admission::Independent; }
         flight.followers.push(dest.clone());
         return Admission::Follower;
     }
     if flights.len() == MAX_FLIGHTS { return Admission::Independent; }
-    flights.push(Flight { owner: dest.ticket, engine: engine.clone(), record, followers: Vec::new() });
+    flights.push(Flight { owner: dest.ticket, engine: engine.clone(), runtime, record, followers: Vec::new() });
     Admission::Owner
 }
 
@@ -103,25 +117,57 @@ fn publish(owner: TierUpTicket, result: &Result<CompiledTierUp>) {
     }
 }
 
+/// Tests run at once and share `FLIGHTS`, so each needs its own serials.
+#[cfg(test)]
+fn test_destination(serial: u64) -> (Destination, mpsc::Receiver<Completion>) {
+    let (done, rx) = mpsc::sync_channel(1);
+    (Destination {
+        ticket: TierUpTicket { store: u64::MAX, serial },
+        done, ready: Arc::new(AtomicBool::new(false)),
+    }, rx)
+}
+
+#[cfg(test)]
+#[test]
+fn workers_share_only_verified_flights_of_their_runtime() {
+    let engine = crate::units::testing::engine();
+    let module = || wasmtime::Module::new(engine, b"\0asm\x01\0\0\0").unwrap();
+    let (runtime, other) = (module(), module());
+    let destinations: Vec<_> = (11..17).map(test_destination).collect();
+    let admit = |at: usize, runtime: Option<&wasmtime::Module>| {
+        admit(engine, runtime.map(|m| m.offscript_weak()), "runtime-flight-test".into(), &destinations[at].0)
+    };
+    // Unlinked code, and code linked to each runtime, travel separately.
+    let targets = [None, Some(&runtime), Some(&other)];
+    for (at, target) in targets.into_iter().enumerate() {
+        assert!(admit(at, target) == Admission::Owner);
+    }
+    for (at, target) in targets.into_iter().enumerate() {
+        assert!(admit(at + 3, target) == Admission::Follower);
+    }
+    for owner in 0..3 {
+        publish(destinations[owner].0.ticket, &Err(anyhow::anyhow!("failed {owner}")));
+        let (ticket, result) = destinations[owner + 3].1.try_recv().unwrap();
+        assert_eq!(ticket, destinations[owner + 3].0.ticket);
+        assert_eq!(result.err().unwrap().to_string(), format!("failed {owner}"));
+        for later in owner + 4..6 {
+            assert!(!destinations[later].0.ready.load(Ordering::Acquire));
+        }
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn module_flights_share_only_same_engine_and_release_waiters() {
-    let destination = |serial| {
-        let (done, rx) = mpsc::sync_channel(1);
-        (Destination {
-            ticket: TierUpTicket { store: u64::MAX, serial },
-            done, ready: Arc::new(AtomicBool::new(false)),
-        }, rx)
-    };
     let engine = crate::units::testing::engine();
     let other = wasmtime::Engine::default();
-    let (owner, _) = destination(1);
-    let (second, _) = destination(2);
-    let (peer, rx) = destination(3);
+    let (owner, _) = test_destination(1);
+    let (second, _) = test_destination(2);
+    let (peer, rx) = test_destination(3);
     let record = "module-flight-test";
-    assert!(admit(engine, record.into(), &owner) == Admission::Owner);
-    assert!(admit(&other, record.into(), &second) == Admission::Owner);
-    assert!(admit(engine, record.into(), &peer) == Admission::Follower);
+    assert!(admit(engine, None, record.into(), &owner) == Admission::Owner);
+    assert!(admit(&other, None, record.into(), &second) == Admission::Owner);
+    assert!(admit(engine, None, record.into(), &peer) == Admission::Follower);
     publish(second.ticket, &Err(anyhow::anyhow!("independent failure")));
     assert!(!peer.ready.load(Ordering::Acquire));
     let unit = Arc::new(ScriptUnit {
@@ -143,8 +189,8 @@ fn module_flights_share_only_same_engine_and_release_waiters() {
     drop(hit);
     assert_eq!(Arc::strong_count(&unit), 1);
     // A compiler failure also removes the flight and completes each ticket.
-    assert!(admit(engine, record.into(), &owner) == Admission::Owner);
-    assert!(admit(engine, record.into(), &peer) == Admission::Follower);
+    assert!(admit(engine, None, record.into(), &owner) == Admission::Owner);
+    assert!(admit(engine, None, record.into(), &peer) == Admission::Follower);
     publish(owner.ticket, &Err(anyhow::anyhow!("failed")));
     assert!(rx.try_recv().unwrap().1.is_err());
 }
@@ -238,7 +284,7 @@ fn live_stores_split_a_waiting_batch_and_share_the_claimed_unit() {
         let (done, results) = mpsc::sync_channel(1);
         (Destination { ticket, done, ready: Arc::new(AtomicBool::new(false)) }, results)
     };
-    assert!(admit(&engine, record.clone(), &destination(owner.ticket()).0) == Admission::Owner);
+    assert!(admit(&engine, None, record.clone(), &destination(owner.ticket()).0) == Admission::Owner);
 
     // B dispatches now. Every waiting function leaves once, on one of two tickets.
     let mut requests = take_tier_up_requests(&mut b).unwrap();
@@ -254,7 +300,7 @@ fn live_stores_split_a_waiting_batch_and_share_the_claimed_unit() {
 
     assert!(prepare(&mut pair, &engine) == record, "the same unit");
     let (peer, results) = destination(pair.ticket());
-    assert!(admit(&engine, record.clone(), &peer) == Admission::Follower);
+    assert!(admit(&engine, None, record.clone(), &peer) == Admission::Follower);
     drop(pair);
     // The new function does not wait for A.
     assert!(prepare(&mut fresh, &engine) != record);
@@ -889,7 +935,10 @@ fn dispatch_to<T: crate::embedding::Host>(
                         }
                         return Some(Ok(hit));
                     }
-                    admission = admit(&engine, record, &dest);
+                    let runtime = request.cache.as_ref()
+                        .and_then(|cache| cache.link_runtime.as_ref())
+                        .map(|runtime| runtime.offscript_weak());
+                    admission = admit(&engine, runtime, record, &dest);
                     if admission == Admission::Follower { return None; }
                 }
                 Some(request.compile_on_worker(&engine, reclaim, |engine, wasm, full| native(engine, wasm, full)))

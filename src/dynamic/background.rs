@@ -557,6 +557,9 @@ pub struct TierUpRequest {
     cache: Option<Arc<crate::units::tier_up_cache::Identity>>,
     replay_digest: Option<[u8; 32]>,
     worker_cache: bool,
+    /// Tiered server units can call their own runtime directly via `call rel32`.
+    /// Keep the code alive on the compiler worker without borrowing any Store data.
+    link_runtime: Option<wasmtime::Module>,
     groups: Option<ModuleGroups>,
     /// Only part of a planned group is hot, and its whole unit is stored.
     whole: Option<Box<WholeGroup>>,
@@ -759,6 +762,7 @@ impl TierUpRequest {
         };
         #[cfg(feature = "adaptive-codegen")]
         if self.learn { cache.bind_learning(); }
+        cache.link_runtime = self.link_runtime.clone();
         if module {
             // Built-ins without frontend lowering cannot affect the unit.
             // Drop those observations before naming *and* compiling it so a
@@ -1459,6 +1463,8 @@ fn take_requests<T: crate::embedding::Host>(
         .get_cached_table(&mut store, export_key!("table/fs_js_code_table"))
         .map_or(0, |t| t.size(&store) as usize);
     let directory = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
+    let link_runtime = store.engine().offscript_links_imports()
+        .then(|| runtime.module(&store).clone());
     let (data, host) = memory.data_and_store_mut(&mut store);
     let state = host.offscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
@@ -1656,6 +1662,7 @@ fn take_requests<T: crate::embedding::Host>(
             batches: pending.batches.clone(),
             cache: index.map(|index| index.identity.clone()),
             worker_cache,
+            link_runtime: link_runtime.clone(),
             groups,
             #[cfg(feature = "adaptive-codegen")]
             learn,

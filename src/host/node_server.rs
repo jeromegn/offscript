@@ -359,6 +359,11 @@ impl NodeServerProgram {
                 let (runtime, options) =
                     crate::units::script_runtime_module_with_hint(&engine, &id, true)?;
                 anyhow::ensure!(options.node_compat, "expected a Node script runtime");
+                // Before workers and heaps fill the space beside the runtime.
+                // Placement never changes an artifact, so no cache key has it.
+                if lazy.is_some() && crate::http::prepared::near_units_enabled() {
+                    engine.offscript_reserve_near(&runtime);
+                }
                 (Some(runtime), options)
             }
             None => (None, crate::JavascriptOptions::default()),

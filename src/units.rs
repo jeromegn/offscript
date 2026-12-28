@@ -40,7 +40,7 @@ pub use table_names::TableNames;
 // Version 25 adds the module registration recipe and generator handoff.
 const VERSION: u32 = 25;
 /// Precedes every name a runtime exports for units.
-const IMPORT_NAMESPACE: &str = "offscript-runtime:";
+pub(crate) const IMPORT_NAMESPACE: &str = "offscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
 /// The scratch area after static data, as `lookups::reserve_scratch` keeps it.
 pub(crate) const SCRATCH_BYTES: usize = 65_536 - 30_000;

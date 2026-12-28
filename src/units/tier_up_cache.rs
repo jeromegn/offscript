@@ -31,6 +31,7 @@
 //! and records in a bounded TierUpHistory shared by the host's Stores.
 mod history;
 mod groups;
+mod linked;
 pub(crate) use groups::{DemandGroup, DemandGroups};
 pub use history::TierUpHistory;
 use std::collections::VecDeque;
@@ -366,6 +367,8 @@ thread_local! {
 
 /// One program namespace's cache identity.
 pub(crate) struct Identity {
+    /// Optional target for in-memory linking. Cached files remain relocatable.
+    pub(crate) link_runtime: Option<wasmtime::Module>,
     stem: String,
     source: (u64, u32),
     files: Option<FileStore>,
@@ -516,6 +519,7 @@ impl Observed {
 /// requests. Keep neither an open directory nor a process history alive.
 #[cfg(feature = "adaptive-codegen")]
 pub(crate) struct LayoutKey {
+    link_runtime: Option<wasmtime::Module>,
     stem: String,
     source: (u64, u32),
     module_feedback: Option<[u8; 32]>,
@@ -533,6 +537,7 @@ impl LayoutKey {
         #[cfg(not(test))]
         let files = FileStore::open()?;
         Some(Identity {
+            link_runtime: self.link_runtime.clone(),
             stem: self.stem.clone(), source: self.source,
             module_feedback: self.module_feedback, files: Some(files), history: None,
             profile: self.profile.clone(), record: self.record,
@@ -546,6 +551,53 @@ pub(crate) struct CachedImage {
     file: std::fs::File,
     len: usize,
     hash: [u8; 32],
+}
+
+/// Only a checked immutable cache entry or the compiler's just-published
+/// artifact can be mapped here. Address-dependent edits happen on private
+/// pages before publication. The file can be reused after a restart.
+///
+/// `hash` is the SHA-256 of the native prefix, which the caller verified if the
+/// engine supports block counters.
+unsafe fn map_prefix(
+    engine: &wasmtime::Engine,
+    file: std::fs::File,
+    len: usize,
+    hash: &[u8; 32],
+    target: Option<&wasmtime::Module>,
+) -> wasmtime::Result<wasmtime::Module> {
+    // SAFETY: the caller checked the native image and its length.
+    unsafe {
+        if let Some(runtime) = target
+            && engine.offscript_links_imports()
+            && let Some(module) = linked::SHARED.get_or_load(engine, runtime, hash, len, || {
+                let load = || -> wasmtime::Result<_> {
+                    let duplicate = file.try_clone()?;
+                    wasmtime::Module::offscript_deserialize_open_file_prefix(engine, duplicate, len, runtime)
+                };
+                match load() {
+                    Ok(module) => {
+                        if tier_stats_enabled() && module.offscript_block_counters().is_none() {
+                            eprintln!("unit links {:?}", engine.offscript_import_link_stats());
+                        }
+                        Some(module)
+                    }
+                    Err(error) => {
+                        static WARN: std::sync::Once = std::sync::Once::new();
+                        if std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
+                            WARN.call_once(|| {
+                                eprintln!("unit links unavailable, retrying with indirect calls: {error:#}");
+                            });
+                        }
+                        None
+                    }
+                }
+            })
+        {
+            return Ok(module);
+        }
+        wasmtime::Module::deserialize_open_file_prefix(engine, file, len)
+    }
 }
 
 impl CachedImage {
@@ -572,14 +624,17 @@ impl CachedImage {
         Some((Self { file, len: prefix.try_into().ok()?, hash }, fields))
     }
 
-    fn load(mut self, engine: &wasmtime::Engine) -> Option<wasmtime::Module> {
+    fn load(mut self, engine: &wasmtime::Engine, target: Option<&wasmtime::Module>) -> Option<wasmtime::Module> {
         use std::io::{Read, Seek};
         let adaptive = engine.offscript_supports_block_counters();
+        let linking = target.is_some() && engine.offscript_links_imports();
         let file_id = file_identity(&self.file);
-        // Fast path: reuse an already mapped, verified, immutable Module for
-        // this exact immutable inode and Engine without re-reading, re-hashing,
-        // or creating a duplicate mmap VMA.
-        if let Some(id) = file_id
+        // Fast path for unlinked loads: reuse an already mapped, verified,
+        // immutable Module for this exact immutable inode and Engine.
+        // Linked loads share via `linked::SHARED` keyed on `(hash, len, runtime)`
+        // (weak references so private-page budget charges drop promptly).
+        if !linking
+            && let Some(id) = file_id
             && let Some(module) = shared_tier_modules().lookup_by_file(engine, id, self.hash, self.len, adaptive)
         {
             record_shared_tier_hit(self.len);
@@ -599,11 +654,14 @@ impl CachedImage {
                 left -= chunk.len();
             }
             if digest.finalize().as_slice() != self.hash { return None; }
-            if let Some(module) = shared_tier_modules().lookup_by_hash(engine, self.hash, self.len, true) {
+            if !linking
+                && let Some(module) = shared_tier_modules().lookup_by_hash(engine, self.hash, self.len, true)
+            {
                 record_shared_tier_hit(self.len);
                 return Some(module);
             }
-        } else if file_id.is_none()
+        } else if !linking
+            && file_id.is_none()
             && let Some(module) = shared_tier_modules().lookup_by_hash(engine, self.hash, self.len, false)
         {
             record_shared_tier_hit(self.len);
@@ -611,20 +669,27 @@ impl CachedImage {
         }
         // SAFETY: as for map_native, FileStore verified the private immutable
         // file. The checked trailer binds the size of its native prefix.
-        let module = unsafe { wasmtime::Module::deserialize_open_file_prefix(engine, self.file, self.len) }.ok()?;
-        record_shared_tier_miss();
-        if module.offscript_block_counters().is_none() {
-            shared_tier_modules().insert(file_id, self.hash, self.len, adaptive, module.clone());
+        let module = unsafe { map_prefix(engine, self.file, self.len, &self.hash, target) }.ok()?;
+        if !linking {
+            record_shared_tier_miss();
+            if module.offscript_block_counters().is_none() {
+                shared_tier_modules().insert(file_id, self.hash, self.len, adaptive, module.clone());
+            }
         }
         Some(module)
     }
 
     #[cfg(feature = "adaptive-codegen")]
-    pub(crate) fn uncounted(self, engine: &wasmtime::Engine, counted: Option<[u8; 32]>) -> Option<wasmtime::Module> {
+    pub(crate) fn uncounted(
+        self,
+        engine: &wasmtime::Engine,
+        counted: Option<[u8; 32]>,
+        target: Option<&wasmtime::Module>,
+    ) -> Option<wasmtime::Module> {
         // Never skip validation to accept a replacement. Bypass only our
         // own counting image, which cannot be used as a replacement.
         if counted == Some(self.hash) || !engine.offscript_supports_block_counters() { return None; }
-        let module = self.load(engine)?;
+        let module = self.load(engine, target)?;
         module.offscript_block_counters().is_none().then_some(module)
     }
 }
@@ -732,7 +797,7 @@ impl Entry {
 impl Identity {
     #[cfg(feature = "adaptive-codegen")]
     pub(crate) fn layout_key(&self) -> LayoutKey {
-        LayoutKey { stem: self.stem.clone(), source: self.source, module_feedback: self.module_feedback,
+        LayoutKey { link_runtime: self.link_runtime.clone(), stem: self.stem.clone(), source: self.source, module_feedback: self.module_feedback,
             profile: self.profile.clone(), record: self.record }
     }
 
@@ -823,10 +888,12 @@ impl Identity {
         digest.update([crate::param_feedback::value_facts() as u8, crate::param_feedback::string_facts() as u8]);
         digest.update(crate::units::optimization_tag().as_bytes());
         digest.update(super::engine_content_hash(engine).as_bytes());
+        // Not part of the engine's hash: artifacts with import stubs differ.
+        if engine.offscript_links_imports() { digest.update(b"import links v2"); }
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.
         let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest));
-        Some(Self { stem, source: program.scripts.first()?.identity, files, history, module_feedback: None, profile: None, record: None })
+        Some(Self { link_runtime: None, stem, source: program.scripts.first()?.identity, files, history, module_feedback: None, profile: None, record: None })
     }
 
     /// Move to the namespace of units that count their blocks until they are
@@ -950,7 +1017,7 @@ impl Identity {
         let (image, (stored_ids, metadata, wasm, _)) =
             CachedImage::read(files, &self.record_name(ids, full, param_digest), &mut bytes)?;
         if stored_ids != ids { return None; }
-        let (unit, module) = Self::restore(engine, image, metadata, wasm)?;
+        let (unit, module) = self.restore(engine, image, metadata, wasm)?;
         if let Some(history) = &self.history {
             let mut stored = history_entry();
             if stored.param_digest != param_digest { stored.param_tags = Box::default(); }
@@ -961,12 +1028,12 @@ impl Identity {
     }
 
     /// A checked record's unit, with the native code it names.
-    fn restore(engine: &wasmtime::Engine, image: CachedImage, metadata: &[u8], wasm: &[u8])
+    fn restore(&self, engine: &wasmtime::Engine, image: CachedImage, metadata: &[u8], wasm: &[u8])
         -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)>
     {
         let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
         if !unit.position_independent { return None; }
-        let module = image.load(engine)?;
+        let module = image.load(engine, self.link_runtime.as_ref())?;
         if unit.wasm.is_empty() && module.offscript_block_counters().is_some() { return None; }
         Some((Arc::new(unit), module))
     }
@@ -991,11 +1058,11 @@ impl Identity {
         if stored_ids != ids { return None; }
         let profile = Profile::decode(profile, ids)?;
         if !serves(&profile) { return None; }
-        let (unit, module) = Self::restore(engine, image, metadata, wasm)?;
+        let (unit, module) = self.restore(engine, image, metadata, wasm)?;
         // Later writes of this unit must keep the name and facts just read, not
         // take those of the hot part.
         let bound = Self {
-            stem: self.stem.clone(), source: self.source, files: None, history: None,
+            link_runtime: self.link_runtime.clone(), stem: self.stem.clone(), source: self.source, files: None, history: None,
             module_feedback: self.module_feedback, profile: Some(Arc::new(profile)), record: Some(record),
         };
         Some((unit, module, bound))
@@ -1087,17 +1154,19 @@ impl Identity {
         drop(record);
         let file_id = file_identity(&file);
         let hash = image.hash;
+        let linking = self.link_runtime.is_some() && image.engine.offscript_links_imports();
         // SAFETY: the file is our own immutable inode, opened before the
         // rename. Only the complete image from Wasmtime is mapped as code.
-        let Ok(mapped) = (unsafe { wasmtime::Module::deserialize_open_file_prefix(image.engine, file, len) }) else {
+        let Ok(mapped) = (unsafe { map_prefix(image.engine, file, len, &hash, self.link_runtime.as_ref()) }) else {
             return Err(image);
         };
         // The mapping now owns the code. Avoid retaining a second copy
         // through index lock contention or cache eviction.
         drop(image);
-        // Share freshly published immutable (uncounted) modules in memory so
-        // sibling workers reuse this exact mapping without re-hashing or mmap.
-        if mapped.offscript_block_counters().is_none() {
+        // Share freshly published immutable (uncounted) unlinked modules in
+        // memory so sibling workers reuse this exact mapping without re-hashing
+        // or mmap. Linked modules are already shared weakly via `linked::SHARED`.
+        if !linking && mapped.offscript_block_counters().is_none() {
             shared_tier_modules().insert(file_id, hash, len, true, mapped.clone());
         }
         // A Node module can remember which hot batches shared this compile.
@@ -1342,7 +1411,7 @@ mod tests {
         assert!(loaded.wasm == unit.wasm && mapped.offscript_block_counters().is_none());
         // A layout job that opened the previous inode still sees its original
         // counters even though the same name now holds different native code.
-        assert!(old.load(&engine).unwrap().offscript_block_counters().is_some());
+        assert!(old.load(&engine, None).unwrap().offscript_block_counters().is_some());
         assert_eq!(mapped.serialize().unwrap(), laid_out.serialize().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1654,7 +1723,7 @@ mod tests {
         let files = writer.files.as_ref().unwrap();
         let name = writer.record_name(&entry.ids, true, [0; 32]);
         let (cached_img, _) = CachedImage::read(files, &name, &mut Vec::new()).unwrap();
-        let uncounted = cached_img.uncounted(&engine, Some([0xff; 32])).unwrap();
+        let uncounted = cached_img.uncounted(&engine, Some([0xff; 32]), None).unwrap();
         assert!(wasmtime::Module::same(&uncounted, &mapped));
 
         // A different Engine never hits the cached Module.
@@ -1691,6 +1760,212 @@ mod tests {
 
         let _ = trim(&engine);
         let _ = trim(&other_engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[test]
+    fn units_that_link_imports_have_their_own_records() {
+        let options = Default::default();
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(Variant::Script, options,
+            "function linkProbe() { return 1; }".to_owned(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let program = crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program;
+        let dir = std::env::temp_dir().join(format!("offscript-tier-cache-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let stem = |limit| {
+            let mut config = crate::runtime_config();
+            config.offscript_link_imports(crate::units::IMPORT_NAMESPACE, limit);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            Identity::with_files(FileStore::for_test(&dir).unwrap(), "-test", &engine,
+                Variant::Script, options, &program, 0, None).unwrap().stem
+        };
+        assert_ne!(stem(0), stem(1 << 20));
+        // The budget changes no code.
+        assert_eq!(stem(1 << 20), stem(8 << 20));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[test]
+    fn workers_share_only_verified_code_linked_to_their_runtime() {
+        use wasmtime::{Engine, Module};
+        let mut config = crate::runtime_config();
+        config.offscript_accept_block_counters(true);
+        config.offscript_link_imports(crate::units::IMPORT_NAMESPACE, 1 << 20);
+        let engine = Engine::new(&config).unwrap();
+        let other_engine = Engine::new(&config).unwrap();
+        unsafe { config.cranelift_flag_enable("enable_block_counters"); }
+        let training = Engine::new(&config).unwrap();
+        let empty = |engine: &Engine| Module::new(engine, b"\0asm\x01\0\0\0").unwrap();
+        let (runtime, other_runtime, foreign) = (empty(&engine), empty(&engine), empty(&other_engine));
+
+        let wasm = wat::parse_str("(module (func (export \"run\") (param i32) (result i32)
+            local.get 0 if (result i32) i32.const 1 else i32.const 2 end))").unwrap();
+        let learned = Module::new(&engine, &wasm).unwrap();
+        // SAFETY: Wasmtime just produced these bytes.
+        let counted = unsafe { Module::deserialize(&engine, training.precompile_module(&wasm).unwrap()) }.unwrap();
+        let unit = Arc::new(crate::dynamic::ScriptUnit { cache_ownership: None, position_independent: true,
+            wasm, data: vec![], names: vec![], data_start: 0, table_length: 0,
+            names_digest: [0; 32], dependencies: vec![] });
+        let options = Default::default();
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(Variant::Script, options,
+            "function sharedProbe() { return 1; }".to_owned(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let program = crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program;
+        let dir = std::env::temp_dir().join(format!("offscript-tier-cache-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let worker = |engine: &Engine, runtime: Option<&Module>| {
+            let mut identity = Identity::with_files(FileStore::for_test(&dir).unwrap(), "-test", engine,
+                Variant::Script, options, &program, 0, None).unwrap();
+            identity.link_runtime = runtime.cloned();
+            identity
+        };
+        let entry = Entry { param_tags: Box::default(), heat: 1, ids: vec![0], batches: vec![0], param_digest: [0; 32] };
+        let load = |engine: &Engine, runtime: Option<&Module>| {
+            worker(engine, runtime).load(engine, &entry, true, [0; 32]).map(|(_, module)| module)
+        };
+
+        // The publisher, a later reader and a second publisher.
+        let first = worker(&engine, Some(&runtime)).store(&entry, true, [0; 32], &unit, &learned, false).unwrap();
+        assert!(Module::same(&first, &load(&engine, Some(&runtime)).unwrap()));
+        let again = worker(&engine, Some(&runtime)).store(&entry, true, [0; 32], &unit, &learned, false).unwrap();
+        assert!(Module::same(&first, &again));
+
+        assert!(!Module::same(&first, &load(&engine, Some(&other_runtime)).unwrap()));
+        assert!(!Module::same(&first, &load(&engine, None).unwrap()), "an ordinary load");
+        // A runtime of another engine cannot be linked to, but the code loads.
+        for target in [&foreign, &runtime] {
+            let module = load(&other_engine, Some(target)).unwrap();
+            assert!(!Module::same(&first, &module) && Engine::same(module.engine(), &other_engine));
+        }
+
+        // The file is still proven when the module could be shared.
+        let identity = worker(&engine, Some(&runtime));
+        let files = identity.files.as_ref().unwrap();
+        let name = identity.record_name(&entry.ids, true, [0; 32]);
+        let original = files.read(&name, FILE_LIMIT).unwrap();
+        let mut damaged = original.clone();
+        damaged[learned.serialize().unwrap().len() / 2] ^= 1;
+        files.write(&name, &damaged).unwrap();
+        assert!(load(&engine, Some(&runtime)).is_none());
+        files.write(&name, &original).unwrap();
+
+        // Nothing but the users keeps the module.
+        let weak = first.offscript_weak();
+        drop((first, again));
+        assert!(weak.is_expired());
+        assert!(load(&engine, Some(&runtime)).is_some(), "mapped again");
+
+        // Counting code belongs to one worker.
+        let counting = identity.store(&entry, true, [0; 32], &unit, &counted, false).unwrap();
+        let reader = load(&engine, Some(&runtime)).unwrap();
+        assert!(counting.offscript_block_counters().is_some() && reader.offscript_block_counters().is_some());
+        assert!(!Module::same(&counting, &reader));
+        let _ = trim(&engine);
+        let _ = trim(&other_engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[test]
+    fn workers_share_only_verified_links_with_one_charge() {
+        use wasmtime::{Engine, Instance, Module, OffscriptTrainer, Store};
+        let mut config = crate::runtime_config();
+        config.offscript_accept_block_counters(true);
+        config.offscript_link_imports(crate::units::IMPORT_NAMESPACE, 1 << 20);
+        let runtime_wasm = wat::parse_str("(module (func (export \"add\") (param i32) (result i32)
+            local.get 0 i32.const 3 i32.add))").unwrap();
+        let wasm = wat::parse_str(format!("(module
+            (import \"{}test\" \"add\" (func $add (param i32) (result i32)))
+            (func (export \"run\") (param i32) (result i32) local.get 0 call $add))",
+            crate::units::IMPORT_NAMESPACE)).unwrap();
+        // One worker's Store, which ends with the call.
+        let run = |runtime: &Module, module: &Module| {
+            let mut store = Store::new(module.engine(), ());
+            let runtime = Instance::new(&mut store, runtime, &[]).unwrap();
+            let add = runtime.get_func(&mut store, "add").unwrap();
+            let unit = Instance::new(&mut store, module, &[add.into()]).unwrap();
+            let run = unit.get_typed_func::<i32, i32>(&mut store, "run").unwrap();
+            for _ in 0..100 { assert_eq!(run.call(&mut store, 4).unwrap(), 7); }
+        };
+
+        let engine = Engine::new(&config).unwrap();
+        // Verify both learned and unprofiled (initial/warm) modules link calls.
+        let (counted, _) = OffscriptTrainer::new(&engine).unwrap().precompile(&wasm, 0).unwrap();
+        // SAFETY: the engine's trainer just produced these bytes.
+        let counted = unsafe { Module::deserialize(&engine, counted) }.unwrap();
+        run(&Module::new(&engine, &runtime_wasm).unwrap(), &counted);
+        let learned = Module::new_with_block_layout(&engine, &wasm, &counted).unwrap();
+        let initial = Module::new(&engine, &wasm).unwrap();
+        let unit = Arc::new(crate::dynamic::ScriptUnit { cache_ownership: None, position_independent: true,
+            wasm, data: vec![], names: vec![], data_start: 0, table_length: 0,
+            names_digest: [0; 32], dependencies: vec![] });
+        let options = Default::default();
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(Variant::Script, options,
+            "function chargeProbe() { return 1; }".to_owned(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let program = crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap().program;
+        let dir = std::env::temp_dir().join(format!("offscript-tier-cache-charge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let worker = |engine: &Engine, runtime: Option<&Module>| {
+            let mut identity = Identity::with_files(FileStore::for_test(&dir).unwrap(), "-test", engine,
+                Variant::Script, options, &program, 0, None).unwrap();
+            identity.link_runtime = runtime.cloned();
+            identity
+        };
+        let entry = Entry { param_tags: Box::default(), heat: 1, ids: vec![0], batches: vec![0], param_digest: [0; 32] };
+
+        for candidate in [&learned, &initial] {
+            worker(&engine, None).store(&entry, true, [0; 32], &unit, candidate, false).unwrap();
+            let _ = trim(&engine);
+
+            // Another test can take the address space beside the runtime. Then the
+            // call keeps its stub and nothing is charged, so try a new engine.
+            let linked = (0..50).any(|_| {
+                let engine = Engine::new(&config).unwrap();
+                let runtime = Module::new(&engine, &runtime_wasm).unwrap();
+                engine.offscript_reserve_near(&runtime);
+                let load = |target: Option<&Module>| {
+                    worker(&engine, target).load(&engine, &entry, true, [0; 32]).unwrap().1
+                };
+                let stats = || engine.offscript_import_link_stats();
+                let single = load(Some(&runtime));
+                if stats().far > 0 { return false; }
+                let charge = stats().private_bytes;
+                assert!(charge > 0 && stats().bound == 1, "{:?}", stats());
+                run(&runtime, &single);
+                // The ordinary load has no charge and accepts any runtime.
+                let plain = load(None);
+                run(&Module::new(&engine, &runtime_wasm).unwrap(), &plain);
+                assert_eq!(stats().private_bytes, charge);
+                drop(single);
+                assert_eq!(stats().private_bytes, 0);
+
+                // Two workers at once, whether or not both have to map the file.
+                let start = std::sync::Barrier::new(2);
+                let get = || { start.wait(); load(Some(&runtime)) };
+                let (first, second) = std::thread::scope(|scope| {
+                    let other = scope.spawn(get);
+                    (get(), other.join().unwrap())
+                });
+                if stats().far > 0 { return false; }
+                assert!(Module::same(&first, &second));
+                assert_eq!(stats().private_bytes, charge, "one charge for both");
+                run(&runtime, &first);
+                drop(first);
+                assert_eq!(stats().private_bytes, charge, "still in use");
+                run(&runtime, &second);
+                drop(second);
+                assert_eq!(stats().private_bytes, 0);
+                let _ = trim(&engine);
+                true
+            });
+            assert!(linked, "the unit was never placed near its runtime");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

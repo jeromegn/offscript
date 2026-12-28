@@ -621,7 +621,7 @@ fn compile_layout(publish: &Publish, replay_only: bool) -> Finish {
         return Finish::Lost;
     };
     // Another worker or process may have laid out exactly this Wasm.
-    if let Some(module) = image.uncounted(before.engine(), publish.permit.counted) {
+    if let Some(module) = image.uncounted(before.engine(), publish.permit.counted, cache.link_runtime.as_ref()) {
         // Even a delayed or refused installation will reuse this layout.
         // Release any recording now, before backing off for another attempt.
         let unused = locked(&publish.permit.emission).take();
@@ -689,6 +689,13 @@ fn compile_layout(publish: &Publish, replay_only: bool) -> Finish {
     }
 }
 
+/// Whether the units installed so far reach the runtime directly.
+fn report_links(engine: &Engine) {
+    if verbose() && engine.offscript_links_imports() {
+        eprintln!("unit links {:?}", engine.offscript_import_link_stats());
+    }
+}
+
 /// Between requests: install a finished layout, then start the next one due.
 pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
     let Some(learning) = store
@@ -702,7 +709,7 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
         return;
     };
     learning.turns += 1;
-    if let Some((job, module, kept)) = learning.collect() {
+    if let Some((job, mut module, kept)) = learning.collect() {
         let known = store
             .data()
             .offscript()
@@ -718,8 +725,25 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
         }
         // SAFETY: `compile` checked that this is the instance's exact Wasm,
         // compiled for the engine of its module.
-        let replaced =
+        let mut replaced =
             known.then(|| unsafe { replace_unit_code(&mut *store, job.instance, &module) });
+        // On a link mismatch (e.g. a different runtime instance in this Store),
+        // retry once with the exact same verified image loaded without direct
+        // import links so the instance still leaves counting code behind.
+        if let Some(Err(_)) = &replaced
+            && store.engine().offscript_links_imports()
+            && let Some(cache) = job.publish.key.open()
+            && let Some((unit, image)) = cache
+                .stored(&job.publish.entry.ids, job.publish.full, job.publish.param_digest)
+                .filter(|(unit, _)| Sha256::digest(&unit.wasm).as_slice() == job.publish.wasm.as_slice())
+            && let Some(unlinked) = image.uncounted(store.engine(), job.publish.permit.counted, None)
+        {
+            // SAFETY: same checked Wasm image, reloaded without direct import links.
+            replaced = Some(unsafe { replace_unit_code(&mut *store, job.instance, &unlinked) });
+            if matches!(replaced, Some(Ok(true))) {
+                module = unlinked;
+            }
+        }
         let learning = store
             .data_mut()
             .offscript_mut()
@@ -746,6 +770,7 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
                             "functions": job.publish.entry.ids.len(),
                         })
                     );
+                    report_links(store.engine());
                 }
             }
             Some(Ok(false)) => learning.refuse(job, kept),
@@ -783,6 +808,7 @@ pub(super) fn tick<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
             );
         }
         queue.observe = None;
+        report_links(store.engine());
         return;
     };
     if learning.turns % 4096 == 0 && tier_stats() {

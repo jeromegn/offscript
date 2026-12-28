@@ -95,6 +95,11 @@ impl TieredApplication {
             runtime.exports().any(|e| e.name() == "offscript.http.dispatch"),
             "linked runtime lacks HTTP dispatch"
         );
+        // Reserve near-code address space right after loading the runtime so
+        // later tier units can bind direct `call rel32` into the runtime.
+        if near_units_enabled() {
+            engine.offscript_reserve_near(&runtime);
+        }
         if let TieredEntry::Modules(modules) = &entry {
             modules.prepare_startup(&engine, &lazy);
         }
@@ -110,13 +115,13 @@ pub fn engine() -> Result<wasmtime::Engine> {
 
 /// Override the initial per-store heap capacity; this is not a growth limit.
 pub fn engine_with_gc_heap(initial_bytes: Option<u64>) -> Result<wasmtime::Engine> {
-    configured_engine(initial_bytes, true, false)
+    configured_engine(initial_bytes, true, false, false)
 }
 
 /// Load trusted precompiled modules without initializing a compiler in the
 /// serving process. Raw Wasm and source compilation still use the normal engine.
 pub fn engine_for_precompiled(initial_bytes: Option<u64>) -> Result<wasmtime::Engine> {
-    configured_engine(initial_bytes, false, false)
+    configured_engine(initial_bytes, false, false, false)
 }
 
 /// Only a source server with between-request installation points can learn.
@@ -124,12 +129,49 @@ pub fn engine_for_precompiled(initial_bytes: Option<u64>) -> Result<wasmtime::En
 pub(crate) fn tiered_server_engine(heap: u64) -> Result<wasmtime::Engine> {
     let learn = cfg!(feature = "adaptive-codegen")
         && std::env::var_os("OFFSCRIPT_ADAPTIVE").as_deref() != Some(std::ffi::OsStr::new("0"));
-    configured_engine(Some(heap), true, learn)
+    configured_engine(Some(heap), true, learn, true)
 }
 
-fn configured_engine(initial_bytes: Option<u64>, compilation: bool, learn: bool) -> Result<wasmtime::Engine> {
+/// Default budget (in MiB) for private pages created by direct unit->runtime
+/// `call rel32` linking on Linux x86-64. `OFFSCRIPT_UNIT_LINK=0` disables it.
+const DEFAULT_UNIT_LINK_MIB: usize = 32;
+
+/// `OFFSCRIPT_NEAR_UNITS=0` disables reserving a recyclable 256 MiB near-code
+/// virtual address window beside the shared runtime on Linux x86-64.
+pub(crate) fn near_units_enabled() -> bool {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return false;
+    }
+    std::env::var_os("OFFSCRIPT_NEAR_UNITS").is_none_or(|v| v != "0")
+}
+
+/// `OFFSCRIPT_UNIT_LINK=N`: tiered units call the shared runtime directly via
+/// `call rel32` up to `N` MiB of private code pages per engine. Defaults to 32
+/// MiB on Linux x86-64 (`0` disables); always disabled on other targets.
+fn unit_link_limit() -> Option<usize> {
+    // An unsupported target must also keep the ordinary cache key and avoid
+    // retaining the runtime for a binding step that would do nothing.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return None;
+    }
+    let mib: usize = match std::env::var("OFFSCRIPT_UNIT_LINK") {
+        Ok(raw) => raw.parse().ok()?,
+        Err(_) => DEFAULT_UNIT_LINK_MIB,
+    };
+    mib.checked_mul(1 << 20).filter(|&limit| limit != 0)
+}
+
+fn configured_engine(
+    initial_bytes: Option<u64>,
+    compilation: bool,
+    learn: bool,
+    link_imports: bool,
+) -> Result<wasmtime::Engine> {
     let mut config = crate::runtime_config();
     config.offscript_accept_block_counters(learn);
+    if link_imports && let Some(limit) = unit_link_limit() {
+        config.offscript_link_imports(crate::units::IMPORT_NAMESPACE, limit);
+    }
     config.epoch_interruption(true);
     if std::env::var_os("OFFSCRIPT_HTTP_PROFILE").is_some() {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
