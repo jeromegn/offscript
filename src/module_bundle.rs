@@ -1132,7 +1132,7 @@ pub fn compile_node_server_bundle(
             }
             if index == after_modules && !cached && failure.is_none() {
                 cached = true;
-                let (placements, _) = placements(
+                let (placements, calls) = placements(
                     &modules,
                     &table,
                     std::mem::take(&mut lowered),
@@ -1141,6 +1141,7 @@ pub fn compile_node_server_bundle(
                     &needs.dynamic_import_targets,
                 );
                 bundle_cache_reads(translator, &placements, drain.is_some());
+                CALLS.with(|pending| *pending.borrow_mut() = Some(calls));
                 return;
             }
             let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else {
@@ -1164,6 +1165,7 @@ pub fn compile_node_server_bundle(
                 failure = Some(error);
             }
         });
+        CALLS.with(|pending| pending.borrow_mut().take());
         if let Some(error) = failure {
             return Err(error);
         }
@@ -3429,7 +3431,7 @@ fn placements(
     let mut namespace_observed = vec![has_unbounded_dynamic_import; lowered.len()];
     if !has_unbounded_dynamic_import {
         let mut obs_queue = VecDeque::new();
-        let mut mark_observed = |t: usize, observed: &mut [bool], q: &mut VecDeque<usize>| {
+        let mark_observed = |t: usize, observed: &mut [bool], q: &mut VecDeque<usize>| {
             if !observed[t] {
                 observed[t] = true;
                 q.push_back(t);

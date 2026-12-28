@@ -1208,7 +1208,17 @@ pub(crate) fn mark_with_feedback(
     native_wasm: bool,
     whole_script: bool,
 ) -> Result<Stats> {
-    mark_inner(module, base, imported, strictness_imports, unit_helpers, program, feedback, constructors, native_wasm, whole_script, None)
+    let calls = crate::module_bundle::take_calls();
+    let stats = mark_inner(module, base, imported, strictness_imports, unit_helpers, program, feedback, constructors, native_wasm, whole_script, calls.as_ref())?;
+    if let Some(calls) = &calls
+        && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some()
+    {
+        eprintln!("offscript-module-calls: {}", serde_json::json!({
+            "modules": calls.imports.len(), "plain": stats.plain, "leaf_inlined": stats.inlined,
+            "direct": stats.direct, "aliases": stats.aliases,
+        }));
+    }
+    Ok(stats)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2843,6 +2853,23 @@ fn direct_calls(
                             read.strip_prefix("$fs_global_read_")
                                 .and_then(|s| s.parse::<i32>().ok())
                                 .map(|id| CalleeHint::Named(id, false))
+                        }
+                        [.., W::Block { instructions, .. }]
+                            if instructions.borrow().last().is_some_and(|w| {
+                                matches!(w, W::Call(n) if n.starts_with("$fs_bundle_c_m") && n.ends_with("_set"))
+                            }) =>
+                        {
+                            let borrowed = instructions.borrow();
+                            if let Some(W::Call(n)) = borrowed.last() {
+                                n.strip_prefix("$fs_bundle_c_m")
+                                    .and_then(|s| s.split_once('_'))
+                                    .and_then(|(_, rest)| rest.strip_suffix("_set"))
+                                    .and_then(|rest| rest.strip_prefix('c').or_else(|| rest.strip_prefix('i')))
+                                    .and_then(|k| k.parse::<i32>().ok())
+                                    .map(|id| CalleeHint::Named(id, false))
+                            } else {
+                                None
+                            }
                         }
                         [.., W::LocalGet(src)] => {
                             callees.get(src.as_str()).cloned()
