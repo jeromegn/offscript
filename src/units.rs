@@ -1789,6 +1789,10 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         // compact manifest text mapped without allocating this name set.
         let context = runtime.call_context();
         stats = time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback, constructors, native_wasm, whole_script))?;
+        let code_entries = runtime.code_entries()?;
+        let has_scalar_this = runtime.manifest.functions.get("$fs_call_scalar_this").is_some()
+            && runtime.manifest.globals.get("$fs_scalar_code").is_some();
+        time("function call lowering", || crate::intrinsics::localize_function_calls(module, code_entries, has_scalar_this));
     }
     crate::wasm_import_entries::scalar_bridges(module);
     Ok(stats)
@@ -2277,6 +2281,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(b" scalar-bound-construction-v1\0");
     digest.update(optimization_tag().as_bytes());
     digest.update(b" direct-agnostic-method-call-guard-v2\0");
+    digest.update(b" direct-fn-call-lowering-v1\0");
     digest.update([u8::from(crate::call_feedback::script::enabled())]);
     digest.update([
         u8::from(crate::call_feedback::enabled()),
@@ -6462,6 +6467,7 @@ pub(crate) fn optimization_tag() -> &'static str {
         if !crate::lookups::compact_ic::enabled() { tag.push_str("-ncic"); }
         if !crate::late_cleanup::flat_tobool_enabled() { tag.push_str("-nftb"); }
         if !crate::dynamic::late_calls_enabled() { tag.push_str("-nlc"); }
+        if !crate::intrinsics::fn_call_lowering_enabled() { tag.push_str("-nfcl"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
         tag
     })
