@@ -36,7 +36,9 @@ const TARGETS: usize = 8192;
 /// (`late` or `xm`) in `node_demand` server mode so `1x/request` callees of
 /// already-promoted hot callers promote and bind during normal warmup.
 const NODE_WAITING_REMAINING: u32 = 24;
-const MAX_ACCELERATED_PER_INSTALL: usize = 32;
+const MAX_ACCELERATED_PER_INSTALL: usize = 12;
+const MAX_ACCELERATED_PER_STORE: usize = 48;
+const MIN_ACCELERATED_CALL_COUNT: u32 = 16;
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -306,6 +308,9 @@ fn accelerate_waiting_targets(
         if record == 0 {
             continue;
         }
+        if !read_u32(data, record as usize + 8).is_ok_and(|c| c >= MIN_ACCELERATED_CALL_COUNT) {
+            continue;
+        }
         let Some((start, end)) = program.function_span(local_id as usize) else { continue };
         if super::node_heat_floor(end.saturating_sub(start) as usize) > 0 {
             continue;
@@ -351,7 +356,8 @@ pub(super) fn installed<T: crate::embedding::Host>(
         (instances, found, xm_ready)
     };
     if !targets.is_empty() {
-        let mut budget = MAX_ACCELERATED_PER_INSTALL;
+        let already = state.background.as_ref().unwrap().late.accelerated;
+        let mut budget = MAX_ACCELERATED_PER_INSTALL.min(MAX_ACCELERATED_PER_STORE.saturating_sub(already));
         let clamped = {
             let queue = state.background.as_ref().unwrap();
             accelerate_waiting_targets(
@@ -492,7 +498,8 @@ pub(super) fn bind_cross_module<T: crate::embedding::Host>(
                 }
             }
             let function_tables = state.options.optimize_function_tables;
-            let mut budget = MAX_ACCELERATED_PER_INSTALL;
+            let already = state.background.as_ref().unwrap().late.accelerated;
+            let mut budget = MAX_ACCELERATED_PER_INSTALL.min(MAX_ACCELERATED_PER_STORE.saturating_sub(already));
             let mut total_clamped = 0usize;
             {
                 let queue = state.background.as_ref().unwrap();

@@ -926,9 +926,17 @@ pub struct CompiledTierUp {
 }
 
 /// Bounded worker->installer side table of placed 32-byte property IC layouts
-/// keyed by `ticket.serial`, keeping `CompiledTierUp`'s struct fields untouched
-/// across sibling modules (`workers.rs`, `visit.rs`).
-fn stash_compiled_ic_layout(serial: u64, layout: Vec<crate::lookups::compact_ic::FunctionIcLayout>) {
+/// keyed by `(ticket.store, ticket.serial)` (and verified against `id_base`),
+/// keeping `CompiledTierUp`'s struct fields untouched across sibling modules
+/// (`workers.rs`, `visit.rs`) while isolating concurrent multi-worker Stores.
+type StashedIcLayoutMap =
+    std::collections::HashMap<(u64, u64), (u32, Vec<crate::lookups::compact_ic::FunctionIcLayout>)>;
+
+fn stash_compiled_ic_layout(
+    ticket: TierUpTicket,
+    id_base: u32,
+    layout: Vec<crate::lookups::compact_ic::FunctionIcLayout>,
+) {
     if layout.is_empty() {
         return;
     }
@@ -937,23 +945,25 @@ fn stash_compiled_ic_layout(serial: u64, layout: Vec<crate::lookups::compact_ic:
     if guard.len() >= 1024 {
         guard.clear();
     }
-    guard.insert(serial, layout);
+    guard.insert((ticket.store, ticket.serial), (id_base, layout));
 }
 
-fn take_compiled_ic_layout(serial: u64) -> Vec<crate::lookups::compact_ic::FunctionIcLayout> {
+fn take_compiled_ic_layout(
+    ticket: TierUpTicket,
+    expected_base: u32,
+) -> Vec<crate::lookups::compact_ic::FunctionIcLayout> {
     let Some(map) = COMPILED_IC_LAYOUTS.get() else {
         return Vec::new();
     };
-    map.lock().unwrap().remove(&serial).unwrap_or_default()
+    match map.lock().unwrap().remove(&(ticket.store, ticket.serial)) {
+        Some((stashed_base, layout)) if stashed_base == expected_base => layout,
+        _ => Vec::new(),
+    }
 }
 
-static COMPILED_IC_LAYOUTS: OnceLock<
-    std::sync::Mutex<std::collections::HashMap<u64, Vec<crate::lookups::compact_ic::FunctionIcLayout>>>,
-> = OnceLock::new();
+static COMPILED_IC_LAYOUTS: OnceLock<std::sync::Mutex<StashedIcLayoutMap>> = OnceLock::new();
 
-fn compiled_ic_layouts()
--> &'static std::sync::Mutex<std::collections::HashMap<u64, Vec<crate::lookups::compact_ic::FunctionIcLayout>>>
-{
+fn compiled_ic_layouts() -> &'static std::sync::Mutex<StashedIcLayoutMap> {
     COMPILED_IC_LAYOUTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -989,7 +999,7 @@ impl TierUpRequest {
         let (unit, dependencies, ic_layout) = crate::units::on_compiler_thread(|| {
             self.frontend_with_layout(&*crate::units::runtime_metadata(self.variant, self.options)?)
         })?;
-        stash_compiled_ic_layout(self.ticket.serial, ic_layout);
+        stash_compiled_ic_layout(self.ticket, self.request.id_base, ic_layout);
         self.compile_native(unit, dependencies, engine, native)
     }
 
@@ -1208,7 +1218,7 @@ impl TierUpRequest {
         crate::load_timings::mark("tier frontend done");
         let frontend = started.map(|started| thread_cpu_ms() - started);
         let (wasm, data, names) = (unit.wasm.len(), unit.data.len(), unit.names.len());
-        stash_compiled_ic_layout(self.ticket.serial, ic_layout);
+        stash_compiled_ic_layout(self.ticket, self.request.id_base, ic_layout);
         let compiled = self.compile_native(unit, dependencies, engine, native);
         crate::load_timings::mark("tier native done");
         if let (Some(started), Some(frontend), Ok(compiled)) = (started, frontend, &compiled) {
@@ -2155,7 +2165,7 @@ fn take_requests<T: crate::embedding::Host>(
                     reads.insert(id, saved_reads.clone());
                 }
             }
-            if state.options.optimize_lookups && !saved.fragments.is_empty() {
+            if !worker_cache && state.options.optimize_lookups && !saved.fragments.is_empty() {
                 let canon_names: std::collections::HashMap<&[u8], i32> = if crate::tier0::read_feedback::enabled() {
                     names
                         .iter()
@@ -2885,7 +2895,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             .filter(|_| arena_end <= mem_data_start)
             .unwrap_or(mem_data_start)
     };
-    let compiled_ic_layout = take_compiled_ic_layout(compiled.ticket.serial);
+    let compiled_ic_layout = take_compiled_ic_layout(compiled.ticket, base);
     let stats = tier_stats().then(thread_cpu_ms);
     let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
     let mut preseeded_ic_cells = 0usize;
@@ -2939,6 +2949,12 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                     let Some(&old_rel) = old_sites.get(&(s.kind, s.name_bytes.as_slice(), occ)) else {
                         continue;
                     };
+                    if (s.rel_offset as usize)
+                        .checked_add(crate::lookups::SITE_BYTES)
+                        .is_none_or(|end| end > compiled.unit.data.len())
+                    {
+                        continue;
+                    }
                     let (Some(old_at), Some(new_at)) = (
                         (old_data_start as usize).checked_add(old_rel as usize),
                         (unit_physical_data_start as usize).checked_add(s.rel_offset as usize),
@@ -2951,6 +2967,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                     let mut buf = [0u8; crate::lookups::SITE_BYTES];
                     buf.copy_from_slice(src_slice);
                     if let Some(dst_slice) = mem_data.get_mut(new_at..new_at + crate::lookups::SITE_BYTES)
+                        && dst_slice.iter().all(|&b| b == 0)
                         && crate::lookups::compact_ic::preseed_scalar_cell(&buf, dst_slice)
                     {
                         preseeded_ic_cells += 1;
