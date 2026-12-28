@@ -111,6 +111,9 @@ All handlers can make outbound requests. Serve only trusted applications.
 
   --link runtime          Require interpreter-first startup for Fetch.
                           Compile loaded Node modules eagerly in Node mode.
+  --link bundle           Bundle a Node server's static ESM graph into one
+                          linked super-unit against the shared runtime while
+                          keeping dynamic require/import fallback active.
   --link whole            Compile the program together before listening.
   --listen IP:PORT        Address to listen on (default 127.0.0.1:8000).
   --tls-cert FILE         Enable HTTPS with a PEM certificate chain, leaf first.
