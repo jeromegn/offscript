@@ -576,6 +576,10 @@ pub fn generate_module() -> WatModule {
             map: mut Nullable<PropertyMap>,
             record: mut Nullable<Property>,
             slot: mut i32,
+            // Learned compact PropertyValuesArray pre-size for plain instances:
+            // negative during the first 4 constructions as -((rem << 8) | max_size),
+            // then locked to 0 (empty/exotic) or 4..=FS_SHAPE_KEYS.
+            capacity: mut i32,
         }
 
         // Materialized only by Function.prototype.bind; ordinary functions do
@@ -1619,7 +1623,7 @@ pub fn generate_module() -> WatModule {
            }
 
         fn fs_new_site() -> NewSite {
-            return NewSite { constructor: null, fast: null, metadata: null, prototype: null, map: null, record: null, slot: 0 };
+            return NewSite { constructor: null, fast: null, metadata: null, prototype: null, map: null, record: null, slot: 0, capacity: -1024 };
         }
 
         fn fs_new_site_defer_receiver(site: Nullable<NewSite>, value: anyref) -> i32 {
@@ -1640,6 +1644,7 @@ pub fn generate_module() -> WatModule {
         fn fs_new_site_fill(site: NewSite, constructor: Function) {
             site.constructor = constructor;
             site.metadata = fs_create_constructor_metadata(constructor);
+            site.capacity = -1024;
             fs_new_site_record(site, constructor);
         }
 
@@ -1649,6 +1654,7 @@ pub fn generate_module() -> WatModule {
             site.fast = null;
             site.map = null;
             site.record = null;
+            site.slot = 0;
             // The Proxy constructor makes its result without
             // OrdinaryCreateFromConstructor: it never reads its own
             // "prototype" (it has none) and discards the instance, so the
@@ -1656,6 +1662,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(fs_proxy_constructor, null) {
                 if constructor == (fs_proxy_constructor as Function) {
                     site.prototype = global_object_prototype;
+                    site.capacity = 0;
                     site.fast = constructor;
                     return;
                 }
@@ -1672,12 +1679,48 @@ pub fn generate_module() -> WatModule {
             if ref_test!(value, AccessorMethod) { return; }
             if candidate.flags & (PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE) == 0 && is_object(value) {
                 site.prototype = value;
-                site.fast = constructor;
+                // Sentinel -2 marks a permanent object prototype cached in
+                // `site.prototype`. Keep `site.fast` null while learning or
+                // when pre-sizing (> 4 slots) so `fs_new_instance` pre-allocates
+                // the compact values array in one shot.
+                site.slot = -2;
+                if site.capacity >= 0 && site.capacity <= 4 {
+                    site.fast = constructor;
+                }
                 return;
             }
             site.map = map;
             site.record = candidate;
             site.slot = i;
+        }
+
+        // Track max final compact property count across the first 4
+        // constructions at a `NewSite`, then lock `site.capacity`.
+        fn fs_new_site_learn(site: NewSite, returned: anyref, instance: Object) {
+            let raw: i32 = 0 - site.capacity;
+            let rem: i32 = raw >> 8;
+            let max_size: i32 = raw & 255;
+            if !is_object(returned) && !ref_test!(instance.shape, null) && ref_test!(instance.value, null) {
+                let sz: i32 = instance.size;
+                if sz > max_size { max_size = sz; }
+            }
+            rem -= 1;
+            if rem > 0 {
+                site.capacity = 0 - ((rem << 8) | max_size);
+                return;
+            }
+            let locked: i32 = 0;
+            if max_size > 4 {
+                if max_size <= 6 { locked = 6; }
+                else {
+                    locked = (max_size + 3) & -4;
+                    if locked > FS_SHAPE_KEYS { locked = FS_SHAPE_KEYS; }
+                }
+            }
+            site.capacity = locked;
+            if site.slot == -2 && locked == 0 {
+                site.fast = site.constructor;
+            }
         }
 
         // OrdinaryCreateFromConstructor for an ordinary `new` site that missed
@@ -1691,7 +1734,7 @@ pub fn generate_module() -> WatModule {
             let prototype: anyref = null;
             // A single-exit lookup keeps allocation in one machine-code block.
             while 1 != 0 {
-                if !ref_test!(site.fast, null) {
+                if !ref_test!(site.fast, null) || site.slot == -2 {
                     prototype = site.prototype;
                     break;
                 }
@@ -1717,7 +1760,7 @@ pub fn generate_module() -> WatModule {
             if !is_object(prototype) { prototype = global_object_prototype; }
             // One allocation after lookup avoids a prototype write barrier and
             // keeps the receiver out of the lookup's GC root spills.
-            return fs_new_object(prototype, null);
+            return fs_new_object_sized(prototype, null, site.capacity);
         }
 
         fn fs_current_constructor(meta: anyref) -> anyref {
@@ -2174,7 +2217,7 @@ pub fn generate_module() -> WatModule {
 
             set_property(object, data!("indexOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_indexOf, null), data!("indexOf"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("lastIndexOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_lastIndexOf, null), data!("lastIndexOf"), 1),
@@ -2182,7 +2225,7 @@ pub fn generate_module() -> WatModule {
             });
             set_property(object, data!("includes"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_includes, null), data!("includes"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("toString"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_toString, null), data!("toString"), 0),
@@ -2191,7 +2234,7 @@ pub fn generate_module() -> WatModule {
 
             set_property(object, data!("join"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_join, null), data!("join"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
 
             set_property(object, data!("at"), Property {
@@ -21170,6 +21213,35 @@ pub fn generate_module() -> WatModule {
             }
             return 1;
         }
+        // Pin every own property of an intrinsic prototype map (compact or
+        // dictionary) so user overwrites, redefinitions, or deletions bump
+        // fs_pin_epoch without changing observable descriptor attributes.
+        fn fs_pin_prototype_map(map: PropertyMap) {
+            if !ref_test!(map.shape, null) {
+                fs_pin_compact_map(map);
+                return;
+            }
+            let entries: PropertyEntriesArray = map.entries;
+            let i: i32 = 0;
+            while i < map.size {
+                if !ref_test!(entries[i], null) {
+                    let entry: Property = entries[i] as Property;
+                    entry.flags = entry.flags | PROPERTY_PINNED;
+                }
+                i += 1;
+            }
+        }
+        // Called once at the end of realm prelude initialization so prelude-
+        // installed Array.prototype.{push,pop,shift,slice,map,forEach,filter}
+        // and String.prototype.{toLowerCase,toUpperCase} carry PROPERTY_PINNED.
+        fn fs_pin_builtin_prototypes() {
+            if !ref_test!(global_array_prototype, null) {
+                fs_pin_prototype_map(global_array_prototype as Object);
+            }
+            if !ref_test!(global_string_prototype, null) {
+                fs_pin_prototype_map(global_string_prototype as Object);
+            }
+        }
         fn fs_node_shape_pinned(shape: PropertyShape) -> i32 {
             return fs_shape_pinned(shape);
         }
@@ -24545,7 +24617,7 @@ pub fn generate_module() -> WatModule {
             let trim: Function = fs_named_builtin(new_function(global_scope as Scope, String_trim, null), data!("trim"), 0);
             let trim_start: Function = fs_named_builtin(new_function(global_scope as Scope, String_trimStart, null), data!("trimStart"), 0);
             let trim_end: Function = fs_named_builtin(new_function(global_scope as Scope, String_trimEnd, null), data!("trimEnd"), 0);
-            set_property(object, data!("trim"), Property { value: trim, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("trim"), Property { value: trim, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0 });
             set_property(object, data!("trimStart"), Property { value: trim_start, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(object, data!("trimEnd"), Property { value: trim_end, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(object, data!("trimLeft"), Property { value: trim_start, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
@@ -24567,7 +24639,7 @@ pub fn generate_module() -> WatModule {
 
             set_property(object, data!("substring"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_substring, null), data!("substring"), 2),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("substr"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_substr, null), data!("substr"), 2),
@@ -24579,7 +24651,7 @@ pub fn generate_module() -> WatModule {
             });
             set_property(object, data!("codePointAt"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_codePointAt, null), data!("codePointAt"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
 
             set_property(object, data!("valueOf"), Property {
@@ -24593,15 +24665,15 @@ pub fn generate_module() -> WatModule {
             });
             set_property(object, data!("charCodeAt"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_charCodeAt, null), data!("charCodeAt"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("slice"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_slice, null), data!("slice"), 2),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("indexOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_indexOf, null), data!("indexOf"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("lastIndexOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_lastIndexOf, null), data!("lastIndexOf"), 1),
@@ -24609,15 +24681,15 @@ pub fn generate_module() -> WatModule {
             });
             set_property(object, data!("includes"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_includes, null), data!("includes"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("startsWith"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_startsWith, null), data!("startsWith"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("endsWith"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_endsWith, null), data!("endsWith"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0
             });
             set_property(object, data!("repeat"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_repeat, null), data!("repeat"), 1),
@@ -28315,8 +28387,9 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
             });
             fs_regex_method(constructor, data!("escape"), fs_named_builtin(new_function(global_scope as Scope, RegExp_escape, null), data!("escape"), 1));
-            let exec: Function = fs_regex_method(prototype, data!("exec"), fs_named_builtin(new_function(global_scope as Scope, RegExp_exec, null), data!("exec"), 1));
-            fs_regex_method(prototype, data!("test"), fs_named_builtin(new_function(global_scope as Scope, RegExp_test, null), data!("test"), 1));
+            let exec: Function = fs_named_builtin(new_function(global_scope as Scope, RegExp_exec, null), data!("exec"), 1);
+            set_property(prototype, data!("exec"), Property { value: exec, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0 });
+            set_property(prototype, data!("test"), Property { value: fs_named_builtin(new_function(global_scope as Scope, RegExp_test, null), data!("test"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0 });
             fs_regex_method(prototype, data!("toString"), fs_named_builtin(new_function(global_scope as Scope, RegExp_toString, null), data!("toString"), 0));
             fs_regex_method(prototype, data!("compile"), fs_named_builtin(new_function(global_scope as Scope, RegExp_compile, null), data!("compile"), 2));
             fs_regex_getter(prototype, data!("flags"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_flags, null), data!("get flags"), 0));
@@ -32091,6 +32164,17 @@ pub fn generate_module() -> WatModule {
             return instance;
         }
 
+        fn fs_constructor_result_site(returned: anyref, instance: Object, site: Nullable<NewSite>) -> anyref {
+            if !ref_test!(site, null) {
+                let s: NewSite = site as NewSite;
+                if s.capacity < 0 { fs_new_site_learn(s, returned, instance); }
+            }
+            if is_object(returned) {
+                return returned;
+            }
+            return instance;
+        }
+
            fn fs_super_constructor_result(returned: anyref, receiver: anyref) -> anyref {
                if is_object(returned) { return returned; }
                if is_object(receiver) { return receiver; }
@@ -32964,6 +33048,28 @@ pub fn generate_module() -> WatModule {
             return fs_string_wrap(units, count, 1);
         }
 
+        // Portable fallback bodies replaced by SIMD/SWAR scanners in
+        // `src/ecmascript/strings.rs`.
+        fn fs_json_scan_static_ascii(offset: i32, length: i32) -> i32 {
+            let i: i32 = 0;
+            while i < length {
+                let code: i32 = memory::<u16>[offset + (i << 1)];
+                if code < 32 || code >= 128 || code == 34 || code == 92 { return i; }
+                i += 1;
+            }
+            return length;
+        }
+
+        fn fs_json_scan_bytes(bytes: StringBytes, from: i32, end: i32) -> i32 {
+            let i: i32 = from;
+            while i < end {
+                let code: i32 = bytes[i];
+                if code < 32 || code == 34 || code == 92 { return i; }
+                i += 1;
+            }
+            return end;
+        }
+
         // Whether JSON.stringify can quote `text` without escaping a unit.
         fn fs_json_plain(text: String) -> i32 {
             let data: anyref = fs_string_flat(text);
@@ -32972,12 +33078,7 @@ pub fn generate_module() -> WatModule {
             let i: i32 = from;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < end {
-                    let code: i32 = bytes[i];
-                    if code < 32 || code == 34 || code == 92 { return 0; }
-                    i += 1;
-                }
-                return 1;
+                return fs_json_scan_bytes(bytes, from, end) == end;
             }
             let chars: StringChars = data as StringChars;
             while i < end {
@@ -34176,8 +34277,29 @@ pub fn generate_module() -> WatModule {
                 let literal: StaticString = value as StaticString;
                 let start: i32 = literal.offset;
                 let slen: i32 = literal.length;
+                let ascii_len: i32 = 0;
+                if slen >= 8 {
+                    ascii_len = fs_json_scan_static_ascii(start, slen);
+                    if ascii_len == slen {
+                        fs_json_reserve(slen + 2, 0);
+                        let pos: i32 = fs_json_out_length;
+                        if fs_json_out_wide {
+                            let wide_dst: StringChars = fs_json_out_chars;
+                            wide_dst[pos] = 34;
+                            fs_string_units_from_memory(wide_dst, pos + 1, start, slen);
+                            wide_dst[pos + 1 + slen] = 34;
+                        } else {
+                            let byte_dst: StringBytes = fs_json_out_bytes;
+                            byte_dst[pos] = 34;
+                            fs_string_narrow_from_memory(byte_dst, pos + 1, start, slen);
+                            byte_dst[pos + 1 + slen] = 34;
+                        }
+                        fs_json_out_length = pos + 2 + slen;
+                        return;
+                    }
+                }
                 let stop: i32 = start + slen * 2;
-                let scan: i32 = start;
+                let scan: i32 = start + (ascii_len << 1);
                 let sbits: i32 = 0;
                 while scan < stop {
                     let code: i32 = memory::<u16>[scan];
@@ -34249,10 +34371,14 @@ pub fn generate_module() -> WatModule {
             let i: i32 = from;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < end {
-                    let code: i32 = bytes[i];
-                    if code < 32 || code == 34 || code == 92 { break; }
-                    i += 1;
+                if count >= 8 {
+                    i = fs_json_scan_bytes(bytes, from, end);
+                } else {
+                    while i < end {
+                        let code: i32 = bytes[i];
+                        if code < 32 || code == 34 || code == 92 { break; }
+                        i += 1;
+                    }
                 }
                 fs_json_reserve(count + 2, 0);
                 if (text.info & FS_STRING_ASCII) == 0 { fs_json_out_ascii = 0; }
@@ -34271,9 +34397,17 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let out_bytes: StringBytes = fs_json_out_bytes;
                     out_bytes[length] = 34;
-                    if plain <= 16 {
-                        let m: i32 = 0;
-                        while m < plain { out_bytes[length + 1 + m] = bytes[from + m]; m += 1; }
+                    if plain <= 4 {
+                        if plain >= 1 {
+                            out_bytes[length + 1] = bytes[from];
+                            if plain >= 2 {
+                                out_bytes[length + 2] = bytes[from + 1];
+                                if plain >= 3 {
+                                    out_bytes[length + 3] = bytes[from + 2];
+                                    if plain == 4 { out_bytes[length + 4] = bytes[from + 3]; }
+                                }
+                            }
+                        }
                     } else {
                         array_copy(StringBytes, StringBytes, out_bytes, length + 1, bytes, from, plain);
                     }
@@ -37462,6 +37596,28 @@ pub fn generate_module() -> WatModule {
                 identity: 0,
                 shape: shape,
                 values: fs_empty_property_values,
+                own_prototype: prototype,
+                value: value,
+            };
+        }
+
+        // Ordinary object with pre-sized compact PropertyValuesArray when
+        // `capacity > 0` (learned by `NewSite` slack tracking).
+        fn fs_new_object_sized(prototype: anyref, value: anyref, capacity: i32) -> Object {
+            let shape: Nullable<PropertyShape> = null;
+            let values: PropertyValuesArray = fs_empty_property_values;
+            if fs_compact_properties_enabled {
+                shape = fs_empty_property_shape;
+                if capacity > 0 { values = [null; capacity]; }
+            }
+            return Object {
+                key_filter: 0,
+                entries: fs_empty_property_entries,
+                size: 0,
+                interner: null,
+                identity: 0,
+                shape: shape,
+                values: values,
                 own_prototype: prototype,
                 value: value,
             };
@@ -42371,7 +42527,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_collection_method(target: Object, name: i32, callable: Function, length: i32) -> Function {
             let method: Function = fs_lazy_builtin(callable, name, length);
-            set_property(target, name, Property { value: method, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(target, name, Property { value: method, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE | PROPERTY_PINNED, key: 0 });
             return method;
         }
 
@@ -51853,6 +52009,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current, Object) {
                     let level: Object = current as Object;
                     if level == wanted { return 1 as i31ref; }
+                    if !ref_test!(global_object_prototype, null) && level == (global_object_prototype as Object) { return 0 as i31ref; }
                     current = level.own_prototype;
                     if !ref_test!(level.value, null) {
                         if ref_test!(level.value, ProxyRecord) { current = get_own_prototype(level); }
@@ -51946,10 +52103,23 @@ pub fn generate_module() -> WatModule {
                                 }
                             }
                             if ref_test!(wanted, Object) {
-                                if !ref_test!(instance, Object) {
-                                    if !is_object(instance) { return 0 as i31ref; }
+                                let target_proto: Object = wanted as Object;
+                                if ref_test!(instance, Object) {
+                                    let obj: Object = instance as Object;
+                                    if ref_test!(obj.value, null) || !ref_test!(obj.value, ProxyRecord) {
+                                        let proto: anyref = obj.own_prototype;
+                                        if ref_test!(proto, Object) {
+                                            let p: Object = proto as Object;
+                                            if p == target_proto { return 1 as i31ref; }
+                                            if !ref_test!(global_object_prototype, null) && p == (global_object_prototype as Object) { return 0 as i31ref; }
+                                        } else if ref_test!(proto, null) || is_null(proto) {
+                                            return 0 as i31ref;
+                                        }
+                                    }
+                                    return fs_prototype_chain_has(instance, target_proto);
                                 }
-                                return fs_prototype_chain_has(instance, wanted as Object);
+                                if !is_object(instance) { return 0 as i31ref; }
+                                return fs_prototype_chain_has(instance, target_proto);
                             }
                         }
                     }
@@ -56691,12 +56861,16 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(first, Object) { return 0; }
             if ((first as Object).identity & (FS_MAP_WATCHED | FS_MAP_ID_MASK)) != prototype { return 0; }
             let size: i32 = object.size;
-            if size == 0 {
+            let count: i32 = len!(values);
+            let current_values: PropertyValuesArray = object.values;
+            let cap: i32 = len!(current_values);
+            if size == 0 && cap < count {
                 object.values = values;
+            } else if size + count <= cap {
+                array_copy(PropertyValuesArray, PropertyValuesArray, current_values, size, values, 0, count);
             } else {
-                let count: i32 = len!(values);
                 let grown: PropertyValuesArray = [null; size + count];
-                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, object.values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, current_values, 0, size); }
                 array_copy(PropertyValuesArray, PropertyValuesArray, grown, size, values, 0, count);
                 object.values = grown;
             }
@@ -56721,9 +56895,9 @@ pub fn generate_module() -> WatModule {
             let size: i32 = object.size;
             let final_count: i32 = (final_shape as PropertyShape).count & 127;
             let target_values: PropertyValuesArray = object.values;
-            if final_count != size {
+            if final_count > len!(target_values) {
                 target_values = [null; final_count];
-                array_copy(PropertyValuesArray, PropertyValuesArray, target_values, 0, object.values, 0, size);
+                if size != 0 { array_copy(PropertyValuesArray, PropertyValuesArray, target_values, 0, object.values, 0, size); }
                 object.values = target_values;
             }
             let positions: I32Array = slots as I32Array;

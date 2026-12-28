@@ -331,7 +331,7 @@ fn flat_string_equality(module: &mut WatModule) {
          if local.get $second struct.get $String $hash local.tee $other
             if local.get $hash local.get $other i32.ne if i32.const 0 return end end end
          local.get $first local.get $second local.get $length return_call $fs_equal_flat_units");
-    let mut locals = vec![("$left_start", T::I32), ("$right_start", T::I32), ("$at", T::I32), ("$end", T::I32)];
+    let mut locals = vec![("$left_start", T::I32), ("$right_start", T::I32), ("$at", T::I32), ("$end", T::I32), ("$tag", T::Anyref)];
     let mut body = String::from("
         local.get $first struct.get $String $info i32.const 536870911 i32.and local.set $left_start
         local.get $second struct.get $String $info i32.const 536870911 i32.and local.set $right_start");
@@ -364,13 +364,14 @@ fn flat_string_equality(module: &mut WatModule) {
                         block $same4_done_{kind} loop $same4_{kind}
                             local.get $at i32.const 4 i32.add local.get $end i32.gt_u br_if $same4_done_{kind}
                             local.get {left} local.get $at array.get_u {ty}
-                            local.get {right} local.get $at array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $at array.get_u {ty} i32.xor
                             local.get {left} local.get $at i32.const 1 i32.add array.get_u {ty}
-                            local.get {right} local.get $at i32.const 1 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $at i32.const 1 i32.add array.get_u {ty} i32.xor i32.or
                             local.get {left} local.get $at i32.const 2 i32.add array.get_u {ty}
-                            local.get {right} local.get $at i32.const 2 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $at i32.const 2 i32.add array.get_u {ty} i32.xor i32.or
                             local.get {left} local.get $at i32.const 3 i32.add array.get_u {ty}
-                            local.get {right} local.get $at i32.const 3 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $at i32.const 3 i32.add array.get_u {ty} i32.xor i32.or
+                            if i32.const 0 return end
                             local.get $at i32.const 4 i32.add local.set $at br $same4_{kind}
                         end end
                         block $same_done_{kind} loop $same_{kind}
@@ -397,13 +398,14 @@ fn flat_string_equality(module: &mut WatModule) {
                         block $shifted4_done_{kind} loop $shifted4_{kind}
                             local.get $left_start i32.const 4 i32.add local.get $end i32.gt_u br_if $shifted4_done_{kind}
                             local.get {left} local.get $left_start array.get_u {ty}
-                            local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $right_start array.get_u {ty} i32.xor
                             local.get {left} local.get $left_start i32.const 1 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start i32.const 1 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $right_start i32.const 1 i32.add array.get_u {ty} i32.xor i32.or
                             local.get {left} local.get $left_start i32.const 2 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start i32.const 2 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $right_start i32.const 2 i32.add array.get_u {ty} i32.xor i32.or
                             local.get {left} local.get $left_start i32.const 3 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start i32.const 3 i32.add array.get_u {ty} i32.ne if i32.const 0 return end
+                            local.get {right} local.get $right_start i32.const 3 i32.add array.get_u {ty} i32.xor i32.or
+                            if i32.const 0 return end
                             local.get $left_start i32.const 4 i32.add local.set $left_start
                             local.get $right_start i32.const 4 i32.add local.set $right_start br $shifted4_{kind}
                         end end
@@ -425,6 +427,25 @@ fn flat_string_equality(module: &mut WatModule) {
                    local.get $second local.get $first struct.get $String $info struct.set $String $info
                 else local.get $first local.get {right} struct.set $String $data
                    local.get $first local.get $second struct.get $String $info struct.set $String $info end
+            end
+            local.get $first struct.get $String $length_box local.tee $tag ref.test (ref i31)
+            if
+                local.get $second struct.get $String $length_box ref.is_null
+                if local.get $second local.get $tag struct.set $String $length_box end
+            else
+                local.get $second struct.get $String $length_box local.tee $tag ref.test (ref i31)
+                if
+                    local.get $first struct.get $String $length_box ref.is_null
+                    if local.get $first local.get $tag struct.set $String $length_box end
+                end
+            end
+            local.get $first struct.get $String $hash local.tee $at
+            if
+                local.get $second struct.get $String $hash i32.eqz
+                if local.get $second local.get $at struct.set $String $hash end
+            else
+                local.get $second struct.get $String $hash local.tee $at
+                if local.get $first local.get $at struct.set $String $hash end
             end
             i32.const 1 return
         end"));
@@ -685,6 +706,19 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         flat_string_equality(module);
         let canonical_only = module.get_function("fs_equal_remaining").is_none()
             && module.get_function("fs_tier0_apply_string_literal").is_none();
+        if canonical_only {
+            crate::ecmascript::raw(
+                module,
+                "fs_string_units_equal_canonical",
+                &[("$text", T::r#ref("$String")), ("$offset", T::I32), ("$length", T::I32)],
+                Some(T::I32),
+                &[],
+                "i32.const 0",
+            );
+            if let Some(f) = module.get_function_mut("fs_string_units_equal_canonical") {
+                crate::ecmascript::strings::populate_string_units_equal_memory(f, true);
+            }
+        }
         crate::ecmascript::raw(module, "fs_equal_literal",
             &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)], Some(T::I32),
             &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))],
@@ -1232,6 +1266,8 @@ const EQUAL_LITERAL: &str = "block $other (result anyref)
 /// In a whole module without tier-0 raw eval literals or `fs_equal_remaining`,
 /// every non-empty `fs_equal_literal` offset is a unique canonical name offset,
 /// so an atomized `$String` decides both equality and inequality in O(1).
+/// Keep this body compact and tail-calling so Cranelift inlines it cleanly
+/// without allocating a stack frame.
 const EQUAL_LITERAL_CANONICAL: &str = "block $other (result anyref)
                 local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
                 struct.get $String $length local.get $length i32.ne if i32.const 0 return end
@@ -1248,7 +1284,7 @@ const EQUAL_LITERAL_CANONICAL: &str = "block $other (result anyref)
                     local.get $length i32.const 1 i32.eq if i32.const 1 return end
                     ref.null any
                 end drop
-                local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
+                local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_canonical
             end drop
             block $not_string (result anyref)
                 local.get $value br_on_cast_fail $not_string anyref (ref $StaticString) local.tee $literal
@@ -1308,26 +1344,32 @@ pub(crate) fn equal_literal() -> tarnik_ast::WatFunction {
     f
 }
 
-/// Continuation for a linked unit that has already tested its name hint.
-/// All sites and units share the content comparison in the runtime.
+/// Continuation for a linked unit that has already tested length, atom hint,
+/// and first unit (`equal_literal`). On a content match for an un-atomized
+/// `$String`, lazily stamps the canonical offset into `$length_box` so future
+/// `===` checks settle in O(1).
 pub(crate) fn install_literal_rest(module: &mut WatModule) {
     crate::ecmascript::raw(module, "fs_literal_rest",
         &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)], Some(T::I32),
         &[("$text", T::r#ref("$String"))],
         "block $other (result anyref)
            local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
-           struct.get $String $length local.get $length i32.ne if i32.const 0 return end
-           local.get $length i32.eqz if i32.const 1 return end
-           block $not_bytes (result anyref)
-             local.get $text struct.get $String $data br_on_cast_fail $not_bytes anyref (ref $StringBytes)
-             local.get $text struct.get $String $info i32.const 536870911 i32.and
-             array.get_u $StringBytes
-             local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
-             local.get $length i32.const 1 i32.eq if i32.const 1 return end
-             ref.null any
-           end drop
-           local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
-         end drop local.get $value local.get $offset local.get $length return_call $fs_equal_literal");
+           local.get $offset local.get $length call $fs_string_units_equal_memory
+           if
+             local.get $text struct.get $String $length_box ref.is_null
+             local.get $offset i32.const 1 i32.sub i32.const 33554431 i32.lt_u i32.and
+             if
+               local.get $text local.get $offset i32.const 6 i32.shl i32.const 63 i32.or
+               ref.i31 struct.set $String $length_box
+             end
+             i32.const 1 return
+           end
+           i32.const 0 return
+         end
+         block $not_static (param anyref) (result anyref)
+           br_on_cast_fail $not_static anyref (ref $StaticString)
+           struct.get $StaticString $offset local.get $offset local.get $length return_call $fs_memory_equals
+         end drop i32.const 0");
 }
 
 #[cfg(test)]

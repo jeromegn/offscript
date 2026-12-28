@@ -96,6 +96,133 @@ pub(crate) fn install(module: &mut WatModule) {
             "#,
         )));
     }
+    // 8-unit `v128` `i16x8` SIMD JSON ASCII scan over UTF-16 StaticString linear
+    // memory (zero `v128` locals): stops at the first unit < 32, >= 128, '"' (34),
+    // or '\' (92), returning its UTF-16 index (or `$length` if all plain ASCII).
+    if !module.is_frozen("fs_json_scan_static_ascii")
+        && let Some(function) = module.get_function_mut("fs_json_scan_static_ascii")
+    {
+        function.locals.clear();
+        function.add_local_exact("$i", T::I32);
+        function.add_local_exact("$ptr", T::I32);
+        function.add_local_exact("$mask", T::I32);
+        function.add_local_exact("$c", T::I32);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            local.get $offset local.set $ptr
+            block $tail
+                loop $wide
+                    local.get $length local.get $i i32.sub i32.const 8 i32.lt_s br_if $tail
+                    local.get $ptr v128.load align=1
+                    v128.const i16x8 32 32 32 32 32 32 32 32 i16x8.sub
+                    v128.const i16x8 96 96 96 96 96 96 96 96 i16x8.ge_u
+                    local.get $ptr v128.load align=1
+                    v128.const i16x8 34 34 34 34 34 34 34 34 i16x8.eq
+                    v128.or
+                    local.get $ptr v128.load align=1
+                    v128.const i16x8 92 92 92 92 92 92 92 92 i16x8.eq
+                    v128.or
+                    i16x8.bitmask local.tee $mask
+                    if
+                        local.get $i local.get $mask i32.ctz i32.add return
+                    end
+                    local.get $i i32.const 8 i32.add local.set $i
+                    local.get $ptr i32.const 16 i32.add local.set $ptr
+                    br $wide
+                end
+            end
+            block $done
+                loop $scalar
+                    local.get $i local.get $length i32.ge_u br_if $done
+                    local.get $ptr i32.load16_u align=1 local.tee $c
+                    i32.const 32 i32.sub i32.const 96 i32.ge_u
+                    local.get $c i32.const 34 i32.eq i32.or
+                    local.get $c i32.const 92 i32.eq i32.or
+                    if local.get $i return end
+                    local.get $i i32.const 1 i32.add local.set $i
+                    local.get $ptr i32.const 2 i32.add local.set $ptr
+                    br $scalar
+                end
+            end
+            local.get $length
+            "#,
+        )));
+    }
+    // 8-byte `i64` SWAR JSON escape scanner over flat `$StringBytes`: stops at
+    // the first byte < 32, '"' (34), or '\' (92), preserving all Latin-1 bytes
+    // (128..=255) without false positives.
+    if !module.is_frozen("fs_json_scan_bytes")
+        && let Some(function) = module.get_function_mut("fs_json_scan_bytes")
+    {
+        function.locals.clear();
+        function.add_local_exact("$i", T::I32);
+        function.add_local_exact("$c", T::I32);
+        function.add_local_exact("$w", T::I64);
+        function.add_local_exact("$x", T::I64);
+        function.add_local_exact("$q", T::I64);
+        function.add_local_exact("$s", T::I64);
+        function.add_local_exact("$hit", T::I64);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            local.get $from local.set $i
+            block $tail
+                loop $wide
+                    local.get $end local.get $i i32.sub i32.const 8 i32.lt_s br_if $tail
+                    local.get $bytes local.get $i array.get_u $StringBytes
+                    local.get $bytes local.get $i i32.const 1 i32.add array.get_u $StringBytes i32.const 8 i32.shl i32.or
+                    local.get $bytes local.get $i i32.const 2 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
+                    local.get $bytes local.get $i i32.const 3 i32.add array.get_u $StringBytes i32.const 24 i32.shl i32.or
+                    i64.extend_i32_u
+                    local.get $bytes local.get $i i32.const 4 i32.add array.get_u $StringBytes
+                    local.get $bytes local.get $i i32.const 5 i32.add array.get_u $StringBytes i32.const 8 i32.shl i32.or
+                    local.get $bytes local.get $i i32.const 6 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
+                    local.get $bytes local.get $i i32.const 7 i32.add array.get_u $StringBytes i32.const 24 i32.shl i32.or
+                    i64.extend_i32_u i64.const 32 i64.shl i64.or
+                    local.tee $w
+                    i64.const -2242545357980376864 i64.and local.tee $x
+                    i64.const 72340172838076673 i64.sub
+                    local.get $x i64.const -1 i64.xor i64.and
+                    local.get $w i64.const 2459565876494606882 i64.xor local.tee $q
+                    i64.const 72340172838076673 i64.sub
+                    local.get $q i64.const -1 i64.xor i64.and i64.or
+                    local.get $w i64.const 6655295901103053916 i64.xor local.tee $s
+                    i64.const 72340172838076673 i64.sub
+                    local.get $s i64.const -1 i64.xor i64.and i64.or
+                    i64.const -9187201950435737472 i64.and local.tee $hit
+                    i64.const 0 i64.ne
+                    if
+                        local.get $i local.get $hit i64.ctz i32.wrap_i64 i32.const 3 i32.shr_u i32.add return
+                    end
+                    local.get $i i32.const 8 i32.add local.set $i
+                    br $wide
+                end
+            end
+            block $done
+                loop $scalar
+                    local.get $i local.get $end i32.ge_u br_if $done
+                    local.get $bytes local.get $i array.get_u $StringBytes local.tee $c
+                    i32.const 32 i32.lt_u
+                    local.get $c i32.const 34 i32.eq i32.or
+                    local.get $c i32.const 92 i32.eq i32.or
+                    if local.get $i return end
+                    local.get $i i32.const 1 i32.add local.set $i
+                    br $scalar
+                end
+            end
+            local.get $end
+            "#,
+        )));
+    }
+    // Pointer-incremented 4-unit single-branch (`xor | xor`) comparison of flat
+    // `$String` units against UTF-16 linear memory, preserving first-2 + last-2
+    // early exits and avoiding `StringRope` checks on the common `$StringBytes` path.
+    if !module.is_frozen("fs_string_units_equal_memory")
+        && let Some(function) = module.get_function_mut("fs_string_units_equal_memory")
+    {
+        populate_string_units_equal_memory(function, false);
+    }
     // The runtime's fs_regex_copy_memory (a literal's code units for the
     // regular expression engine) as one memory.copy between the memories.
     if let Some(function) = module.get_function_mut("fs_regex_copy_memory") {
@@ -1944,4 +2071,145 @@ fn install_node_buffer_helpers(module: &mut WatModule) {
         call $fs_uint8array_wrap
         "#,
     );
+}
+
+/// Populate `fs_string_units_equal_memory` (or its canonical-stamping sibling
+/// `fs_string_units_equal_canonical`) with a pointer-incremented 4-unit
+/// single-branch (`xor | xor`) comparator preserving first-2 + last-2 early
+/// exits and keeping the flat `$StringBytes` path free of `StringRope` checks.
+pub(crate) fn populate_string_units_equal_memory(
+    function: &mut tarnik_ast::WatFunction,
+    stamp_canonical: bool,
+) {
+    function.locals.clear();
+    function.add_local_exact("$data", T::Anyref);
+    function.add_local_exact("$bytes", T::r#ref("$StringBytes"));
+    function.add_local_exact("$chars", T::r#ref("$StringChars"));
+    function.add_local_exact("$from", T::I32);
+    function.add_local_exact("$p", T::I32);
+    function.add_local_exact("$ptr", T::I32);
+    function.add_local_exact("$end", T::I32);
+    function.add_local_exact("$end4", T::I32);
+    function.body.borrow_mut().clear();
+    let self_name = if stamp_canonical {
+        "$fs_string_units_equal_canonical"
+    } else {
+        "$fs_string_units_equal_memory"
+    };
+    let on_match = if stamp_canonical {
+        "local.get $text struct.get $String $length_box ref.is_null
+         local.get $offset i32.const 1 i32.sub i32.const 33554431 i32.lt_u i32.and
+         if
+             local.get $text local.get $offset i32.const 6 i32.shl i32.const 63 i32.or
+             ref.i31 struct.set $String $length_box
+         end
+         i32.const 1"
+    } else {
+        "i32.const 1"
+    };
+    let wat = format!(
+        r#"
+        local.get $length i32.eqz if i32.const 1 return end
+        local.get $text struct.get $String $data local.set $data
+        local.get $text struct.get $String $info i32.const 536870911 i32.and local.set $from
+        block $matched
+            block $not_bytes (result anyref)
+                local.get $data br_on_cast_fail $not_bytes anyref (ref $StringBytes) local.set $bytes
+                local.get $length i32.const 1 i32.eq
+                if
+                    local.get $bytes local.get $from array.get_u $StringBytes
+                    local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
+                    br $matched
+                end
+                local.get $bytes local.get $from array.get_u $StringBytes
+                local.get $bytes local.get $from i32.const 1 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
+                local.get $offset i32.load align=1 i32.ne if i32.const 0 return end
+                local.get $length i32.const 2 i32.eq if br $matched end
+                local.get $length i32.const 2 i32.sub local.tee $p
+                local.get $from i32.add local.set $end
+                local.get $bytes local.get $end array.get_u $StringBytes
+                local.get $bytes local.get $end i32.const 1 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
+                local.get $offset local.get $p i32.const 1 i32.shl i32.add i32.load align=1
+                i32.ne if i32.const 0 return end
+                local.get $length i32.const 4 i32.le_u if br $matched end
+                local.get $from i32.const 2 i32.add local.set $p
+                local.get $offset i32.const 4 i32.add local.set $ptr
+                local.get $end i32.const 2 i32.sub local.set $end4
+                block $b4_done
+                    loop $b4
+                        local.get $p local.get $end4 i32.ge_u br_if $b4_done
+                        local.get $bytes local.get $p array.get_u $StringBytes
+                        local.get $bytes local.get $p i32.const 1 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
+                        local.get $ptr i32.load align=1 i32.xor
+                        local.get $bytes local.get $p i32.const 2 i32.add array.get_u $StringBytes
+                        local.get $bytes local.get $p i32.const 3 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
+                        local.get $ptr i32.load offset=4 align=1 i32.xor
+                        i32.or
+                        if i32.const 0 return end
+                        local.get $p i32.const 4 i32.add local.set $p
+                        local.get $ptr i32.const 8 i32.add local.set $ptr
+                        br $b4
+                    end
+                end
+                local.get $p local.get $end i32.lt_u
+                if
+                    local.get $bytes local.get $p array.get_u $StringBytes
+                    local.get $bytes local.get $p i32.const 1 i32.add array.get_u $StringBytes i32.const 16 i32.shl i32.or
+                    local.get $ptr i32.load align=1 i32.ne if i32.const 0 return end
+                end
+                br $matched
+            end
+            block $not_rope (param anyref) (result anyref)
+                br_on_cast_fail $not_rope anyref (ref $StringRope) drop
+                local.get $text call $fs_string_flatten drop
+                local.get $text local.get $offset local.get $length return_call {self_name}
+            end
+            ref.cast (ref $StringChars) local.set $chars
+            local.get $length i32.const 1 i32.eq
+            if
+                local.get $chars local.get $from array.get_u $StringChars
+                local.get $offset i32.load16_u align=1 i32.ne if i32.const 0 return end
+                br $matched
+            end
+            local.get $chars local.get $from array.get_u $StringChars
+            local.get $chars local.get $from i32.const 1 i32.add array.get_u $StringChars i32.const 16 i32.shl i32.or
+            local.get $offset i32.load align=1 i32.ne if i32.const 0 return end
+            local.get $length i32.const 2 i32.eq if br $matched end
+            local.get $length i32.const 2 i32.sub local.tee $p
+            local.get $from i32.add local.set $end
+            local.get $chars local.get $end array.get_u $StringChars
+            local.get $chars local.get $end i32.const 1 i32.add array.get_u $StringChars i32.const 16 i32.shl i32.or
+            local.get $offset local.get $p i32.const 1 i32.shl i32.add i32.load align=1
+            i32.ne if i32.const 0 return end
+            local.get $length i32.const 4 i32.le_u if br $matched end
+            local.get $from i32.const 2 i32.add local.set $p
+            local.get $offset i32.const 4 i32.add local.set $ptr
+            local.get $end i32.const 2 i32.sub local.set $end4
+            block $c4_done
+                loop $c4
+                    local.get $p local.get $end4 i32.ge_u br_if $c4_done
+                    local.get $chars local.get $p array.get_u $StringChars
+                    local.get $chars local.get $p i32.const 1 i32.add array.get_u $StringChars i32.const 16 i32.shl i32.or
+                    local.get $ptr i32.load align=1 i32.xor
+                    local.get $chars local.get $p i32.const 2 i32.add array.get_u $StringChars
+                    local.get $chars local.get $p i32.const 3 i32.add array.get_u $StringChars i32.const 16 i32.shl i32.or
+                    local.get $ptr i32.load offset=4 align=1 i32.xor
+                    i32.or
+                    if i32.const 0 return end
+                    local.get $p i32.const 4 i32.add local.set $p
+                    local.get $ptr i32.const 8 i32.add local.set $ptr
+                    br $c4
+                end
+            end
+            local.get $p local.get $end i32.lt_u
+            if
+                local.get $chars local.get $p array.get_u $StringChars
+                local.get $chars local.get $p i32.const 1 i32.add array.get_u $StringChars i32.const 16 i32.shl i32.or
+                local.get $ptr i32.load align=1 i32.ne if i32.const 0 return end
+            end
+        end
+        {on_match}
+        "#
+    );
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&wat)));
 }

@@ -6359,7 +6359,8 @@ impl WasmTranslator {
             W::local_set(&returned), W::local_get(&deferred), W::I32Eqz,
             W::r#if(vec![
                 W::local_get(&returned), W::local_get(&instance),
-                W::ref_cast(WasmType::r#ref("$Object")), W::call("$constructor_result"),
+                W::ref_cast(WasmType::r#ref("$Object")), W::local_get(&site),
+                W::call("$fs_constructor_result_site"),
                 W::local_set(&returned),
             ], None),
             W::local_get(&returned),
