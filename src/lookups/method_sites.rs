@@ -156,6 +156,177 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
     f
 }
 
+// The runtime's method entry. One frame serves the receivers that used to
+// pass through up to three: Objects, Maps, Sets, WeakMaps and WeakSets by the
+// cell's own, watched or direct-prototype record, and Functions (own statics
+// plus inherited Function.prototype methods like call/apply/bind), Arrays and
+// strings by a slot hint. Each arm proves that the receiver lacks the name (or
+// owns it), then reads the holder's live value, so a replaced, deleted or
+// redefined method needs no invalidation here. It writes nothing. Every miss
+// tail-calls `general` or `fs_read_function_at`.
+pub(super) fn runtime_method_entry(name: &str, general: &str) -> WatFunction {
+    let mut f = reader(name);
+    for (local, ty) in [
+        ("$object", T::r#ref("$Object")),
+        ("$function", T::r#ref("$Function")),
+        ("$array", T::r#ref("$Array")),
+        ("$map", T::r#ref("$PropertyMap")),
+        ("$shape", T::r#ref("$PropertyShape")),
+        ("$property", T::r#ref("$Property")),
+        ("$value", T::Anyref),
+        ("$word", T::I32),
+        ("$plan", T::I32),
+        ("$hint", T::I32),
+    ] {
+        f.add_local_exact(local, ty);
+    }
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&runtime_method_body())));
+    f.add_instruction(W::local_get("$target"));
+    f.add_instruction(W::local_get("$name"));
+    f.add_instruction(W::local_get("$site"));
+    f.add_instruction(W::return_call(general));
+    f
+}
+
+fn runtime_method_body() -> String {
+    // `$entry` and `$compact` take a map that holds the name if its live key
+    // at `$hint` is the name. The Object arm reaches `$entry` only, with a
+    // dictionary; the others choose between the two forms.
+    let form = "local.get $map local.get $map struct.get $PropertyMap $shape ref.is_null br_if $entry br $compact";
+    let first_prototype = "(block $first (result (ref $Object))
+             local.get $object struct.get $Object $own_prototype
+             br_on_cast $first anyref (ref $Object) drop br $miss)";
+    // Everything fs_plain_object_value rejects (and all typed arrays).
+    let plain = ["$ProxyRecord", "$Uint8ArrayRecord", "$String", "$StaticString"]
+        .map(|ty| format!("local.get $value ref.test (ref {ty}) br_if $miss"))
+        .join(" ");
+    let key_bit = inline_key_bit("$name");
+    let object = format!("
+      local.tee $object struct.get $Object $value
+      (block $plain (param anyref)
+        local.tee $value ref.is_null br_if $plain
+        local.get $value ref.test (ref $CollectionTable) br_if $plain
+        local.get $value ref.test (ref $WeakCollection) br_if $plain
+        {plain})
+      (block $dictionary
+        local.get $object struct.get $PropertyMap $shape br_on_null $dictionary
+        local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $word
+        (block $direct
+          local.get $site i32.load offset=24 local.tee $hint local.get $word i32.eq
+          if
+            local.get $object struct.get $PropertyMap $values
+            local.get $site i32.load offset=28 array.get $PropertyValuesArray return
+          end
+          local.get $hint i32.const 65535 i32.and local.get $word i32.ne br_if $direct
+          {first_prototype}
+          local.tee $object struct.get $PropertyMap $identity i32.const 536870911 i32.and
+          local.get $hint i32.const 16 i32.shr_s i32.ne br_if $miss
+          local.get $site i32.load offset=28 local.tee $plan i32.const 7 i32.shr_u
+          global.get $fs_watch_epoch i32.ne br_if $miss
+          (block $held
+            local.get $plan i32.const 64 i32.and i32.eqz br_if $held
+            {first_prototype}
+            local.set $object)
+          local.get $object struct.get $PropertyMap $values
+          local.get $plan i32.const 63 i32.and array.get $PropertyValuesArray return)
+        local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $miss
+        local.get $site i32.load offset=8 local.tee $hint local.get $word i32.ne
+        if
+          local.get $hint i32.const 0 i32.le_s br_if $miss
+          local.get $shape struct.get $PropertyShape $filter {key_bit}
+          i64.and i64.const 0 i64.ne br_if $miss
+        end
+        {first_prototype}
+        local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+        local.get $site i32.load offset=4 local.set $hint
+        (block $dictionary_holder
+          local.get $object struct.get $PropertyMap $shape br_on_null $dictionary_holder
+          struct.get $PropertyShape $id i32.const 1 i32.add
+          local.get $site i32.load offset=16 i32.ne br_if $miss
+          local.get $object struct.get $PropertyMap $values local.get $hint
+          array.get $PropertyValuesArray return)
+        local.get $object br $entry)
+      local.get $object
+      local.get $site i32.load local.set $hint");
+    // A Function's own property (`Object.keys`) or inherited Function.prototype
+    // method (`f.call`, `f.apply`, `f.bind`) when mark -7 proved a non-metadata
+    // name in single-realm mode.
+    let function = format!("
+          local.tee $function struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $miss
+          (block $fn_proto
+            (block $own (result (ref $PropertyMap))
+              local.get $function struct.get $Function $properties
+              br_on_cast $own anyref (ref $PropertyMap) drop br $fn_proto)
+            local.set $map
+            local.get $function struct.get $Function $builtin i32.const 96 i32.and i32.const 64 i32.eq br_if $miss
+            (block $own_read
+              local.get $site i32.load offset=8 i32.const -7 i32.ne br_if $own_read
+              global.get $fs_realm_count br_if $own_read
+              local.get $map struct.get $PropertyMap $shape br_on_null $own_read
+              struct.get $PropertyShape $filter {key_bit} i64.and i64.const 0 i64.eq br_if $fn_proto)
+            local.get $site i32.load local.set $hint {form})
+          local.get $site i32.load offset=8 i32.const -7 i32.ne br_if $miss
+          global.get $fs_realm_count br_if $miss
+          (block $proto_fn (result (ref $Function))
+            local.get $function struct.get $Function $own_prototype
+            br_on_cast $proto_fn anyref (ref $Function) drop br $miss)
+          local.tee $function struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $miss
+          (block $proto_map (result (ref $PropertyMap))
+            local.get $function struct.get $Function $properties
+            br_on_cast $proto_map anyref (ref $PropertyMap) drop br $miss)
+          local.set $map local.get $site i32.load offset=4 local.set $hint {form}");
+    // The -2 and -3 marks prove that the name is neither `length` nor an
+    // index (fs_read_primitive_holder_fill), hence no own property of a
+    // string, nor of an Array without a map of named ones.
+    let primitive = format!("
+        (block $holder (result (ref $Object))
+          (block $string
+            (block $array_case (result (ref $Array))
+              local.get $target br_on_cast $array_case anyref (ref $Array) drop br $string)
+            local.tee $array struct.get $Array $properties ref.is_null i32.eqz br_if $miss
+            local.get $site i32.load offset=8 i32.const -2 i32.ne br_if $miss
+            local.get $array struct.get $Array $own_prototype
+            br_on_cast $holder anyref (ref $Object) drop br $miss)
+          local.get $site i32.load offset=8 i32.const -3 i32.ne br_if $miss
+          (block $text
+            local.get $target ref.test (ref $String) br_if $text
+            local.get $target ref.test (ref $StaticString) i32.eqz br_if $miss)
+          global.get $global_string_prototype br_on_null $miss)
+        local.tee $map struct.get $PropertyMap $value ref.test (ref $ProxyRecord) br_if $miss
+        local.get $site i32.load offset=4 local.set $hint {form}");
+    format!("
+      (block $miss
+       (block $compact (result (ref $PropertyMap))
+        (block $entry (result (ref $PropertyMap))
+         (block $object_case (result (ref $Object))
+          local.get $target br_on_cast $object_case anyref (ref $Object) drop
+          (block $primitive
+           (block $function_case (result (ref $Function))
+            local.get $target br_on_cast $function_case anyref (ref $Function) drop br $primitive)
+           {function})
+          {primitive})
+         {object})
+        local.set $map
+        local.get $hint local.get $map struct.get $PropertyMap $size i32.ge_u br_if $miss
+        local.get $map struct.get $PropertyMap $entries local.get $hint array.get $PropertyEntriesArray
+        br_on_null $miss local.tee $property
+        struct.get $Property $key local.get $name i32.ne br_if $miss
+        local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
+        local.get $property struct.get $Property $value return)
+       local.set $map
+       local.get $hint local.get $map struct.get $PropertyMap $size i32.ge_u br_if $miss
+       (block $layout (result (ref $PropertyShape))
+        local.get $map struct.get $PropertyMap $shape br_on_non_null $layout br $miss)
+       struct.get $PropertyShape $keys local.get $hint array.get $I32Array local.get $name i32.ne br_if $miss
+       local.get $map struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray
+       local.tee $value ref.test (ref $AccessorMethod) br_if $miss
+       local.get $value return)
+      (block $not_function
+       (block $function_case (result (ref $Function))
+        local.get $target br_on_cast $function_case anyref (ref $Function) drop br $not_function)
+       local.get $name local.get $site return_call $fs_read_function_at)")
+}
+
 // Compact own and depth-1 watched-prototype method leaf (<= 50 CLIF ops so
 // small callers inline it). Accepts ordinary objects, collections, weak
 // collections, and RegExps; tail-calls `general` on miss.

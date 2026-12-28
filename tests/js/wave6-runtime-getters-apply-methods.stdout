@@ -1,0 +1,17 @@
+getters-box: object:false:7 number:7 object:true:NaN undefined:undefined object:false:9 number:9
+getters-cross: object:false:NaN object:[object Object] arrow  true RangeError
+getters-mut: d0 g1:1 g2:1 undefined d1 undefined
+getters-proto: sub:42 base:42 sub:42 bound:99 trapped:pfn:5 2 3 4 desc v1 v2 ReferenceError
+apply-ref: T:0: T:2:a,b T:4:a,b,c,d T:6:a,b,c,d,e,f
+apply-num: T:1:1 T:4:1,2,3,4 T:5:1,2,3,4,5
+apply-nullish: T:0: T:0: T:0: TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+apply-holes: T:3:a,proto1,c T:3:a,proto1,c T:3:a,undefined,c T:3:a,undefined,c T:3:10,proto1,30 T:3:10,proto1,30 4 T:3:a,undefined,c T:3:a,undefined,c
+apply-special: T:2:own0,y T:2:own0,y T:2:p0,p1 length,0,1 T:3:k0,k1,k2 T:3:k0,k1,k2
+apply-args: T:0:/T:0: T:2:1,2/T:2:1,2 T:4:1,2,3,4/T:4:1,2,3,4 T:5:1,2,3,4,5/T:5:1,2,3,4,5 T:2:mutA,origB/T:2:mutA,origB T:2:undefined,y
+apply-errors: TypeError TypeError 0 TypeError TypeError
+apply-targets: global:1:2 object:5:3:4 arr:u:v B:3:p0,p1,p2 P(T:1:q) RangeError
+methods-obj: own1 rep1 get1 TypeError M2 B3 shadow3 B3 dp4 dp'4 dc4
+methods-col: 10 true 20 true own-wm 30
+methods-arr-str: a-b b39 5 e expando c-d
+methods-fn: stat5 stat5 id6 mat6 id7 mat7 id8 own-call6 fresh6  fKeep
+poly-reads: 600 6000 6000 acc:A pacc:P p1,p2,frz,acc:A,pacc:P,undefined

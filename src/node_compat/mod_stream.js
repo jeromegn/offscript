@@ -49,12 +49,41 @@ const FunctionPrototypeSymbolHasInstance = Function.prototype[SymbolHasInstance]
 const PromiseResolve = (value) => Promise.resolve(value);
 const PromiseReject = (reason) => Promise.reject(reason);
 const isArrayBufferView = ArrayBuffer.isView;
+const nativeIsUint8Array = typeof __es.node_is_uint8_array === 'function' ? __es.node_is_uint8_array : null;
+const call0 = __es.call0;
+const call1 = __es.call1;
+const call2 = __es.call2;
+const call3 = __es.call3;
+const eventOn = EE.prototype.on;
+const eventRemoveListener = EE.prototype.removeListener;
+const eventEmit = EE.prototype.emit;
+const eventListenerCount = EE.prototype.listenerCount;
 const getTypedArrayTag = ObjectGetOwnPropertyDescriptor(
   Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
 const kCustomPromisify = Symbol.for('nodejs.util.promisify.custom');
 
-function isUint8Array(value) {
+const isUint8Array = nativeIsUint8Array !== null ? nativeIsUint8Array : function isUint8Array(value) {
   return isArrayBufferView(value) && getTypedArrayTag.call(value) === 'Uint8Array';
+};
+
+function hasReadableListeners(self) {
+  if (self.listenerCount === eventListenerCount) {
+    const events = self._events;
+    if (events === undefined) return false;
+    const list = events.readable;
+    return list !== undefined && (typeof list === 'function' || list.length > 0);
+  }
+  return self.listenerCount('readable') > 0;
+}
+
+function hasDataListeners(self) {
+  if (self.listenerCount === eventListenerCount) {
+    const events = self._events;
+    if (events === undefined) return false;
+    const list = events.data;
+    return list !== undefined && (typeof list === 'function' || list.length > 0);
+  }
+  return self.listenerCount('data') > 0;
 }
 
 const nop = () => {};
@@ -162,6 +191,10 @@ const kClosed = 1 << 5;
 const kCloseEmitted = 1 << 6;
 const kErrored = 1 << 7;
 const kConstructed = 1 << 8;
+const S_DESTROYED_OR_ERRORED = kDestroyed | kErrored;
+const S_DESTROYED_CLOSED = kDestroyed | kClosed;
+const S_DESTROYED_CONSTRUCTED = kDestroyed | kConstructed;
+const S_ERROR_OR_CLOSE_EMITTED = kErrorEmitted | kCloseEmitted;
 // Private HTTP presets. Skip the general options walk while keeping the
 // mutable stream state, buffers and callbacks private to each message.
 const httpIncoming = Symbol('httpIncoming');
@@ -509,7 +542,7 @@ function _destroy(self, err, cb, method) {
 // with no effect, if destroy() itself has more to do.
 function destroyHttpWritable(stream, method, release) {
   const state = stream._writableState;
-  if ((state[kState] & (kDestroyed | kConstructed | W_BUFFERED | W_ON_FINISHED)) !== kConstructed ||
+  if ((state[kState] & W_HTTP_DESTROY_MASK) !== kConstructed ||
       stream._readableState !== undefined) return false;
   destroyHttpMessage(stream, state, method, release);
   return true;
@@ -517,7 +550,7 @@ function destroyHttpWritable(stream, method, release) {
 
 function destroyHttpReadable(stream, method, release) {
   const state = stream._readableState;
-  if ((state[kState] & (kDestroyed | kConstructed)) !== kConstructed ||
+  if ((state[kState] & S_DESTROYED_CONSTRUCTED) !== kConstructed ||
       stream._writableState !== undefined) return false;
   destroyHttpMessage(stream, state, method, release);
   return true;
@@ -530,7 +563,7 @@ function destroyHttpMessage(stream, state, method, release) {
     current = stream._destroy;
     if (current === method && release(stream)) {
       state[kState] |= kClosed;
-      nextTick(emitCloseNT, stream);
+      nextTick(emitHttpCloseNT, stream, state);
       return;
     }
   } catch (err) {
@@ -538,6 +571,65 @@ function destroyHttpMessage(stream, state, method, release) {
     return;
   }
   _destroy(stream, null, undefined, current);
+}
+
+// Fast-path destroy for a pristine HTTP (res, req) pair whose hooks and
+// ownership were already validated by resFinishNT. Marks both destroyed+closed
+// in one write each and shares a single 2-arg nextTick (no args array) unless
+// res has a 'close' listener (which preserves res-then-req tick isolation).
+function destroyHttpPair(res, req) {
+  const wState = res._writableState;
+  const rState = req._readableState;
+  if (!wState || !rState) return false;
+  const wf = wState[kState];
+  const rf = rState[kState];
+  if ((wf & W_HTTP_DESTROY_MASK) !== kConstructed ||
+      (rf & S_DESTROYED_CONSTRUCTED) !== kConstructed) {
+    return false;
+  }
+  wState[kState] = wf | S_DESTROYED_CLOSED;
+  rState[kState] = rf | S_DESTROYED_CLOSED;
+  nextTick(emitHttpPairCloseNT, res, req);
+  return true;
+}
+
+function emitHttpCloseNT(stream, state) {
+  const flags = state[kState] | kCloseEmitted;
+  state[kState] = flags;
+  if ((flags & kEmitClose) !== 0) {
+    const emitFn = stream.emit;
+    if (emitFn !== eventEmit) {
+      call1(emitFn, stream, 'close');
+    } else {
+      const events = stream._events;
+      if (events !== undefined && events.close !== undefined) call1(emitFn, stream, 'close');
+    }
+  }
+}
+
+function emitHttpPairCloseNT(res, req) {
+  const wState = res._writableState;
+  const wf = wState[kState] | kCloseEmitted;
+  wState[kState] = wf;
+  if ((wf & kEmitClose) !== 0) {
+    const wEmit = res.emit;
+    const wEvents = res._events;
+    if (wEmit !== eventEmit || (wEvents !== undefined && wEvents.close !== undefined)) {
+      nextTick(emitHttpCloseNT, req, req._readableState);
+      call1(wEmit, res, 'close');
+      return;
+    }
+  }
+  const rState = req._readableState;
+  const rf = rState[kState] | kCloseEmitted;
+  rState[kState] = rf;
+  if ((rf & kEmitClose) !== 0) {
+    const rEmit = req.emit;
+    const rEvents = req._events;
+    if (rEmit !== eventEmit || (rEvents !== undefined && rEvents.close !== undefined)) {
+      call1(rEmit, req, 'close');
+    }
+  }
 }
 
 function emitErrorCloseNT(self, err) {
@@ -548,10 +640,25 @@ function emitErrorCloseNT(self, err) {
 function emitCloseNT(self) {
   const r = self._readableState;
   const w = self._writableState;
-  if (w) w[kState] |= kCloseEmitted;
-  if (r) r[kState] |= kCloseEmitted;
-  if ((w && (w[kState] & kEmitClose) !== 0) || (r && (r[kState] & kEmitClose) !== 0)) {
-    self.emit('close');
+  let emitClose = false;
+  if (w !== undefined) {
+    const wf = w[kState] | kCloseEmitted;
+    w[kState] = wf;
+    if ((wf & kEmitClose) !== 0) emitClose = true;
+  }
+  if (r !== undefined) {
+    const rf = r[kState] | kCloseEmitted;
+    r[kState] = rf;
+    if ((rf & kEmitClose) !== 0) emitClose = true;
+  }
+  if (emitClose) {
+    const emitFn = self.emit;
+    if (emitFn !== eventEmit) {
+      call1(emitFn, self, 'close');
+    } else {
+      const events = self._events;
+      if (events !== undefined && events.close !== undefined) call1(emitFn, self, 'close');
+    }
   }
 }
 
@@ -783,6 +890,34 @@ const kDataListening = 1 << 27;
 const kEndScheduled = 1 << 28;
 const kEofReadablePending = 1 << 29;
 
+// Precomputed combined ReadableState bitmasks (avoids runtime fs_bit_or/not).
+const R_FLOW_DIRECT_MASK = kFlowing | kSync | kDataListening;
+const R_FLOW_DIRECT_WANT = kFlowing | kDataListening;
+const R_MAYBE_READ_MASK = kReadingMore | kReading | kConstructed;
+const R_CLEAR_READABLE_MASK = ~(kEmittedReadable | kEofReadablePending);
+const R_CAN_READ_MASK = kReading | kEnded | kDestroyed | kErrored | kConstructed;
+const R_READING_SYNC = kReading | kSync;
+const R_NOT_READING = ~kReading;
+const R_NOT_SYNC = ~kSync;
+const R_NOT_NEED_READABLE = ~kNeedReadable;
+const R_NOT_EMITTED_READABLE = ~kEmittedReadable;
+const R_NOT_END_SCHEDULED = ~kEndScheduled;
+const R_NOT_RESUME_SCHEDULED = ~kResumeScheduled;
+const R_NOT_PAUSED = ~kPaused;
+const R_NOT_FLOWING = ~kFlowing;
+const R_HAS_FLOWING_MASK = kHasFlowing | kFlowing;
+const R_FLOWING_OR_ENDED = kFlowing | kEnded;
+const R_FLOWING_OR_READING = kFlowing | kReading;
+const R_FLOWING_OR_NEED_READABLE = kFlowing | kNeedReadable;
+const R_END_EMITTED_OR_SCHEDULED = kEndEmitted | kEndScheduled;
+const R_ENDED_AND_SCHEDULED = kEnded | kEndScheduled;
+const R_END_CHECK_MASK = kErrored | kCloseEmitted | kEndEmitted;
+const R_END_EMITTED_OR_READABLE_LISTENING = kEndEmitted | kReadableListening;
+const R_READABLE_LISTEN_SET = kReadableListening | kNeedReadable | kHasFlowing;
+const R_READABLE_LISTEN_CLEAR = ~(kFlowing | kEmittedReadable);
+const R_HAS_PAUSED_SET = kHasPaused | kPaused;
+const R_READING_OR_ENDED = kReading | kEnded;
+
 function makeBitMapDescriptor(bit) {
   return {
     __proto__: null,
@@ -1002,9 +1137,12 @@ Readable.prototype[kAsyncDispose] = async function () {
 // true if you should write() some more.
 Readable.prototype.push = function (chunk, encoding) {
   const state = this._readableState;
-  return (state[kState] & kObjectMode) === 0 ?
-    readableAddChunkPushByteMode(this, state, chunk, encoding) :
-    readableAddChunkPushObjectMode(this, state, chunk, encoding);
+  if ((state[kState] & kObjectMode) === 0) {
+    return encoding === undefined ?
+      readablePushByte(this, state, chunk) :
+      readableAddChunkPushByteMode(this, state, chunk, encoding);
+  }
+  return readableAddChunkPushObjectMode(this, state, chunk, encoding);
 };
 
 // Unshift should *always* be something directly out of read().
@@ -1017,7 +1155,7 @@ Readable.prototype.unshift = function (chunk, encoding) {
 
 function readableAddChunkUnshiftByteMode(stream, state, chunk, encoding) {
   if (chunk === null) {
-    state[kState] &= ~kReading;
+    state[kState] &= R_NOT_READING;
     onEofChunk(stream, state);
     return false;
   }
@@ -1030,9 +1168,11 @@ function readableAddChunkUnshiftByteMode(stream, state, chunk, encoding) {
         chunk = Buffer.from(chunk, encoding);
       }
     }
-  } else if (isArrayBufferView(chunk)) {
+  } else if (chunk instanceof Buffer) {
+    // Already a Buffer.
+  } else if ((nativeIsUint8Array !== null && nativeIsUint8Array(chunk)) || isArrayBufferView(chunk)) {
     chunk = uint8ArrayToBuffer(chunk);
-  } else if (chunk !== undefined && !(chunk instanceof Buffer)) {
+  } else if (chunk !== undefined) {
     errorOrDestroy(stream, ERR_INVALID_ARG_TYPE(
       'chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk));
     return false;
@@ -1043,7 +1183,7 @@ function readableAddChunkUnshiftByteMode(stream, state, chunk, encoding) {
 
 function readableAddChunkUnshiftObjectMode(stream, state, chunk) {
   if (chunk === null) {
-    state[kState] &= ~kReading;
+    state[kState] &= R_NOT_READING;
     onEofChunk(stream, state);
     return false;
   }
@@ -1051,31 +1191,84 @@ function readableAddChunkUnshiftObjectMode(stream, state, chunk) {
 }
 
 function readableAddChunkUnshiftValue(stream, state, chunk) {
-  if ((state[kState] & kEndEmitted) !== 0) {
+  const flags = state[kState];
+  if ((flags & kEndEmitted) !== 0) {
     errorOrDestroy(stream, ERR_STREAM_UNSHIFT_AFTER_END_EVENT());
-  } else if ((state[kState] & (kDestroyed | kErrored)) !== 0) {
+  } else if ((flags & S_DESTROYED_OR_ERRORED) !== 0) {
     return false;
   } else {
-    addChunk(stream, state, chunk, true);
+    addChunkFront(stream, state, chunk);
   }
+  return canPushMore(state);
+}
+
+// 3-arg scalar fast path for push(chunk) without explicit encoding.
+function readablePushByte(stream, state, chunk) {
+  if (chunk === null) {
+    state[kState] &= R_NOT_READING;
+    onEofChunk(stream, state);
+    return false;
+  }
+  let flags = state[kState];
+  let keepEncoding = false;
+  if (chunk instanceof Buffer) {
+    // Already a Buffer.
+  } else if (typeof chunk === 'string') {
+    const enc = (flags & kDefaultUTF8Encoding) !== 0 ? 'utf8' : state[kDefaultEncodingValue];
+    const stateEncoding = (flags & kEncoding) !== 0 ? state[kEncodingValue] : null;
+    if (stateEncoding !== enc) chunk = Buffer.from(chunk, enc);
+    else keepEncoding = true;
+  } else if ((nativeIsUint8Array !== null && nativeIsUint8Array(chunk)) || isArrayBufferView(chunk)) {
+    chunk = uint8ArrayToBuffer(chunk);
+  } else if (chunk !== undefined) {
+    errorOrDestroy(stream, ERR_INVALID_ARG_TYPE(
+      'chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk));
+    return false;
+  }
+  if (!chunk || chunk.length <= 0) {
+    flags &= R_NOT_READING;
+    state[kState] = flags;
+    if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
+      state[kState] = flags | kReadingMore;
+      nextTick(maybeReadMore_, stream, state);
+    }
+    return (flags & kEnded) === 0 && (state.length < state.highWaterMark || state.length === 0);
+  }
+  if ((flags & kEnded) !== 0) {
+    errorOrDestroy(stream, ERR_STREAM_PUSH_AFTER_EOF());
+    return false;
+  }
+  if ((flags & S_DESTROYED_OR_ERRORED) !== 0) return false;
+  flags &= R_NOT_READING;
+  state[kState] = flags;
+  if ((flags & kDecoder) !== 0 && !keepEncoding) {
+    chunk = state[kDecoderValue].write(chunk);
+    if (chunk.length === 0) {
+      maybeReadMore(stream, state);
+      return canPushMore(state);
+    }
+  }
+  addChunk(stream, state, chunk);
   return canPushMore(state);
 }
 
 function readableAddChunkPushByteMode(stream, state, chunk, encoding) {
   if (chunk === null) {
-    state[kState] &= ~kReading;
+    state[kState] &= R_NOT_READING;
     onEofChunk(stream, state);
     return false;
   }
+  let flags = state[kState];
   if (typeof chunk === 'string') {
-    encoding = encoding || state.defaultEncoding;
-    if (state.encoding !== encoding) {
+    encoding = encoding || ((flags & kDefaultUTF8Encoding) !== 0 ? 'utf8' : state[kDefaultEncodingValue]);
+    const stateEncoding = (flags & kEncoding) !== 0 ? state[kEncodingValue] : null;
+    if (stateEncoding !== encoding) {
       chunk = Buffer.from(chunk, encoding);
       encoding = '';
     }
   } else if (chunk instanceof Buffer) {
     encoding = '';
-  } else if (isArrayBufferView(chunk)) {
+  } else if ((nativeIsUint8Array !== null && nativeIsUint8Array(chunk)) || isArrayBufferView(chunk)) {
     chunk = uint8ArrayToBuffer(chunk);
     encoding = '';
   } else if (chunk !== undefined) {
@@ -1084,43 +1277,50 @@ function readableAddChunkPushByteMode(stream, state, chunk, encoding) {
     return false;
   }
   if (!chunk || chunk.length <= 0) {
-    state[kState] &= ~kReading;
-    maybeReadMore(stream, state);
-    return canPushMore(state);
+    flags &= R_NOT_READING;
+    state[kState] = flags;
+    if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
+      state[kState] = flags | kReadingMore;
+      nextTick(maybeReadMore_, stream, state);
+    }
+    return (flags & kEnded) === 0 && (state.length < state.highWaterMark || state.length === 0);
   }
-  if ((state[kState] & kEnded) !== 0) {
+  if ((flags & kEnded) !== 0) {
     errorOrDestroy(stream, ERR_STREAM_PUSH_AFTER_EOF());
     return false;
   }
-  if ((state[kState] & (kDestroyed | kErrored)) !== 0) return false;
-  state[kState] &= ~kReading;
-  if ((state[kState] & kDecoder) !== 0 && !encoding) {
+  if ((flags & S_DESTROYED_OR_ERRORED) !== 0) return false;
+  flags &= R_NOT_READING;
+  state[kState] = flags;
+  if ((flags & kDecoder) !== 0 && !encoding) {
     chunk = state[kDecoderValue].write(chunk);
     if (chunk.length === 0) {
       maybeReadMore(stream, state);
       return canPushMore(state);
     }
   }
-  addChunk(stream, state, chunk, false);
+  addChunk(stream, state, chunk);
   return canPushMore(state);
 }
 
 function readableAddChunkPushObjectMode(stream, state, chunk, encoding) {
   if (chunk === null) {
-    state[kState] &= ~kReading;
+    state[kState] &= R_NOT_READING;
     onEofChunk(stream, state);
     return false;
   }
-  if ((state[kState] & kEnded) !== 0) {
+  let flags = state[kState];
+  if ((flags & kEnded) !== 0) {
     errorOrDestroy(stream, ERR_STREAM_PUSH_AFTER_EOF());
     return false;
   }
-  if ((state[kState] & (kDestroyed | kErrored)) !== 0) return false;
-  state[kState] &= ~kReading;
-  if ((state[kState] & kDecoder) !== 0 && !encoding) {
+  if ((flags & S_DESTROYED_OR_ERRORED) !== 0) return false;
+  flags &= R_NOT_READING;
+  state[kState] = flags;
+  if ((flags & kDecoder) !== 0 && !encoding) {
     chunk = state[kDecoderValue].write(chunk);
   }
-  addChunk(stream, state, chunk, false);
+  addChunk(stream, state, chunk);
   return canPushMore(state);
 }
 
@@ -1132,27 +1332,51 @@ function canPushMore(state) {
     (state.length < state.highWaterMark || state.length === 0);
 }
 
-function addChunk(stream, state, chunk, addToFront) {
-  if ((state[kState] & (kFlowing | kSync | kDataListening)) === (kFlowing | kDataListening) &&
-      state.length === 0) {
-    // Use the guard to avoid creating `Set()` repeatedly when we have
-    // multiple pipes.
-    if ((state[kState] & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
+// 3-arg scalar push path (addToFront === false).
+function addChunk(stream, state, chunk) {
+  let flags = state[kState];
+  if ((flags & R_FLOW_DIRECT_MASK) === R_FLOW_DIRECT_WANT && state.length === 0) {
+    if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
     else state.awaitDrainWriters = null;
-    state[kState] |= kDataEmitted;
+    state[kState] = flags | kDataEmitted;
     stream.emit('data', chunk);
+    flags = state[kState];
   } else {
-    // Update the buffer info.
-    state.length += (state[kState] & kObjectMode) !== 0 ? 1 : chunk.length;
-    if (addToFront) {
-      if (state.bufferIndex > 0) state.buffer[--state.bufferIndex] = chunk;
-      else state.buffer.unshift(chunk); // Slow path
-    } else {
-      state.buffer.push(chunk);
+    state.length += (flags & kObjectMode) !== 0 ? 1 : chunk.length;
+    state.buffer.push(chunk);
+    if ((flags & kNeedReadable) !== 0) {
+      emitReadable(stream);
+      flags = state[kState];
     }
-    if ((state[kState] & kNeedReadable) !== 0) emitReadable(stream);
   }
-  maybeReadMore(stream, state);
+  if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
+    state[kState] = flags | kReadingMore;
+    nextTick(maybeReadMore_, stream, state);
+  }
+}
+
+// 3-arg scalar unshift path (addToFront === true).
+function addChunkFront(stream, state, chunk) {
+  let flags = state[kState];
+  if ((flags & R_FLOW_DIRECT_MASK) === R_FLOW_DIRECT_WANT && state.length === 0) {
+    if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
+    else state.awaitDrainWriters = null;
+    state[kState] = flags | kDataEmitted;
+    stream.emit('data', chunk);
+    flags = state[kState];
+  } else {
+    state.length += (flags & kObjectMode) !== 0 ? 1 : chunk.length;
+    if (state.bufferIndex > 0) state.buffer[--state.bufferIndex] = chunk;
+    else state.buffer.unshift(chunk); // Slow path
+    if ((flags & kNeedReadable) !== 0) {
+      emitReadable(stream);
+      flags = state[kState];
+    }
+  }
+  if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
+    state[kState] = flags | kReadingMore;
+    nextTick(maybeReadMore_, stream, state);
+  }
 }
 
 Readable.prototype.isPaused = function () {
@@ -1214,32 +1438,138 @@ function howMuchToRead(n, state) {
   return (state[kState] & kEnded) !== 0 ? state.length : 0;
 }
 
+function callRead(stream, hwm) {
+  try {
+    stream._read(hwm);
+  } catch (err) {
+    errorOrDestroy(stream, err);
+  }
+}
+
 // You can override either this method, or the async _read(n) below.
 Readable.prototype.read = function (n) {
-  // Same as parseInt(undefined, 10), however V8 7.3 performance regressed
-  // in this scenario, so we are doing it manually.
-  if (n === undefined) {
-    n = NaN;
-  } else if (!NumberIsInteger(n)) {
-    n = NumberParseInt(n, 10);
-  }
   const state = this._readableState;
+
+  // Fast path for flow() / stream.read() (n === undefined): skip integer
+  // parsing, hwm resize, read(0) handling, howMuchToRead() and fromList()
+  // calls, and keep kState in a local register.
+  if (n === undefined) {
+    let flags = state[kState] & R_CLEAR_READABLE_MASK;
+    state[kState] = flags;
+    let stateLength = state.length;
+    let want;
+    if (stateLength === 0) {
+      want = 0;
+    } else if ((flags & kObjectMode) !== 0) {
+      want = 1;
+    } else if ((flags & kFlowing) !== 0) {
+      want = state.buffer[state.bufferIndex].length;
+    } else {
+      want = stateLength;
+    }
+
+    if (want === 0 && (flags & kEnded) !== 0) {
+      if (stateLength === 0) endReadable(this);
+      return null;
+    }
+
+    if ((flags & R_CAN_READ_MASK) === kConstructed &&
+        ((flags & kNeedReadable) !== 0 || stateLength === 0 || stateLength - want < state.highWaterMark)) {
+      flags |= R_READING_SYNC;
+      if (stateLength === 0) flags |= kNeedReadable;
+      state[kState] = flags;
+      callRead(this, state.highWaterMark);
+      flags = state[kState] & R_NOT_SYNC;
+      state[kState] = flags;
+      stateLength = state.length;
+      if ((flags & kReading) === 0) {
+        if (stateLength === 0) {
+          want = 0;
+        } else if ((flags & kObjectMode) !== 0) {
+          want = 1;
+        } else if ((flags & kFlowing) !== 0) {
+          want = state.buffer[state.bufferIndex].length;
+        } else {
+          want = stateLength;
+        }
+      }
+    }
+
+    let ret;
+    if (want > 0 && stateLength > 0) {
+      const buf = state.buffer;
+      let idx = state.bufferIndex;
+      const first = buf[idx];
+      if ((flags & kObjectMode) !== 0 || ((flags & kDecoder) === 0 && want === first.length)) {
+        ret = first;
+        buf[idx++] = null;
+        const len = buf.length;
+        if (idx === len) {
+          buf.length = 0;
+          state.bufferIndex = 0;
+        } else if (idx > 1024) {
+          buf.splice(0, idx);
+          state.bufferIndex = 0;
+        } else {
+          state.bufferIndex = idx;
+        }
+      } else {
+        ret = fromList(want, state);
+      }
+    } else {
+      ret = null;
+    }
+
+    if (ret === null) {
+      if (stateLength <= state.highWaterMark) {
+        flags |= kNeedReadable;
+        state[kState] = flags;
+      }
+    } else {
+      stateLength -= want;
+      state.length = stateLength;
+      if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
+      else state.awaitDrainWriters = null;
+    }
+
+    if (stateLength === 0) {
+      if ((flags & kEnded) === 0) {
+        flags |= kNeedReadable;
+        state[kState] = flags;
+      } else {
+        endReadable(this);
+        flags = state[kState];
+      }
+    }
+
+    if (ret !== null && (flags & S_ERROR_OR_CLOSE_EMITTED) === 0) {
+      state[kState] = flags | kDataEmitted;
+      this.emit('data', ret);
+    }
+
+    return ret;
+  }
+
+  let flags = state[kState];
+  if (n !== 0) {
+    if (!NumberIsInteger(n)) n = NumberParseInt(n, 10);
+    if (n > state.highWaterMark) state.highWaterMark = computeNewHighWaterMark(n);
+    if (n !== 0) {
+      flags &= R_CLEAR_READABLE_MASK;
+      state[kState] = flags;
+    }
+  }
   const nOrig = n;
-
-  // If we're asking for more than the current hwm, then raise the hwm.
-  if (n > state.highWaterMark) state.highWaterMark = computeNewHighWaterMark(n);
-
-  if (n !== 0) state[kState] &= ~(kEmittedReadable | kEofReadablePending);
 
   // If we're doing read(0) to trigger a readable event, but we
   // already have a bunch of data in the buffer, then just trigger
   // the 'readable' event and move on.
-  const stateLength = state.length;
+  let stateLength = state.length;
   if (n === 0 &&
-      (state[kState] & kNeedReadable) !== 0 &&
+      (flags & kNeedReadable) !== 0 &&
       ((state.highWaterMark !== 0 ? stateLength >= state.highWaterMark : stateLength > 0) ||
-       (state[kState] & kEnded) !== 0)) {
-    if (stateLength === 0 && (state[kState] & kEnded) !== 0) endReadable(this);
+       (flags & kEnded) !== 0)) {
+    if (stateLength === 0 && (flags & kEnded) !== 0) endReadable(this);
     else emitReadable(this);
     return null;
   }
@@ -1247,45 +1577,27 @@ Readable.prototype.read = function (n) {
   n = howMuchToRead(n, state);
 
   // If we've ended, and we're now clear, then finish it up.
-  if (n === 0 && (state[kState] & kEnded) !== 0) {
-    if (state.length === 0) endReadable(this);
+  if (n === 0 && (flags & kEnded) !== 0) {
+    if (stateLength === 0) endReadable(this);
     return null;
   }
 
-  // All the actual chunk generation logic needs to be
-  // *below* the call to _read.  The reason is that in certain
-  // synthetic stream cases, such as passthrough streams, _read
-  // may be a completely synchronous operation which may change
-  // the state of the read buffer, providing enough data when
-  // before there was *not* enough.
+  let doRead = (flags & kNeedReadable) !== 0;
+  if (stateLength === 0 || stateLength - n < state.highWaterMark) doRead = true;
 
-  // if we need a readable event, then we need to do some reading.
-  let doRead = (state[kState] & kNeedReadable) !== 0;
-
-  // If we currently have less than the highWaterMark, then also read some.
-  if (state.length === 0 || state.length - n < state.highWaterMark) doRead = true;
-
-  // However, if we've ended, then there's no point, if we're already
-  // reading, then it's unnecessary, if we're constructing we have to wait,
-  // and if we're destroyed or errored, then it's not allowed,
-  if ((state[kState] & (kReading | kEnded | kDestroyed | kErrored | kConstructed)) !== kConstructed) {
+  if ((flags & R_CAN_READ_MASK) !== kConstructed) {
     doRead = false;
   } else if (doRead) {
-    state[kState] |= kReading | kSync;
-    // If the length is currently zero, then we *need* a readable event.
-    if (state.length === 0) state[kState] |= kNeedReadable;
+    flags |= R_READING_SYNC;
+    if (stateLength === 0) flags |= kNeedReadable;
+    state[kState] = flags;
 
-    // Call internal read method
-    try {
-      this._read(state.highWaterMark);
-    } catch (err) {
-      errorOrDestroy(this, err);
-    }
-    state[kState] &= ~kSync;
+    callRead(this, state.highWaterMark);
+    flags = state[kState] & R_NOT_SYNC;
+    state[kState] = flags;
+    stateLength = state.length;
 
-    // If _read pushed data synchronously, then `reading` will be false,
-    // and we need to re-evaluate how much data we can return to the user.
-    if ((state[kState] & kReading) === 0) n = howMuchToRead(nOrig, state);
+    if ((flags & kReading) === 0) n = howMuchToRead(nOrig, state);
   }
 
   let ret;
@@ -1293,25 +1605,30 @@ Readable.prototype.read = function (n) {
   else ret = null;
 
   if (ret === null) {
-    state[kState] |= state.length <= state.highWaterMark ? kNeedReadable : 0;
+    if (stateLength <= state.highWaterMark) {
+      flags |= kNeedReadable;
+      state[kState] = flags;
+    }
     n = 0;
   } else {
-    state.length -= n;
-    if ((state[kState] & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
+    stateLength -= n;
+    state.length = stateLength;
+    if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
     else state.awaitDrainWriters = null;
   }
 
-  if (state.length === 0) {
-    // If we have nothing in the buffer, then we want to know
-    // as soon as we *do* get something into the buffer.
-    if ((state[kState] & kEnded) === 0) state[kState] |= kNeedReadable;
-
-    // If we tried to read() past the EOF, then emit end on the next tick.
-    if (nOrig !== n && (state[kState] & kEnded) !== 0) endReadable(this);
+  if (stateLength === 0) {
+    if ((flags & kEnded) === 0) {
+      flags |= kNeedReadable;
+      state[kState] = flags;
+    } else if (nOrig !== n) {
+      endReadable(this);
+      flags = state[kState];
+    }
   }
 
-  if (ret !== null && (state[kState] & (kErrorEmitted | kCloseEmitted)) === 0) {
-    state[kState] |= kDataEmitted;
+  if (ret !== null && (flags & S_ERROR_OR_CLOSE_EMITTED) === 0) {
+    state[kState] = flags | kDataEmitted;
     this.emit('data', ret);
   }
 
@@ -1333,15 +1650,14 @@ function onEofChunk(stream, state) {
   if ((state[kState] & kSync) !== 0) {
     // If we are sync and have no data, wait until the next tick to emit
     // readable so that the 'end' event fires after.
-    if ((state[kState] & (kFlowing | kNeedReadable)) !== 0 || stream.listenerCount('readable') > 0) {
+    if ((state[kState] & R_FLOWING_OR_NEED_READABLE) !== 0 || hasReadableListeners(stream)) {
       emitReadable(stream);
     } else {
       state[kState] |= kEofReadablePending;
     }
   } else {
     // Emit 'readable' now to make sure it gets picked up.
-    state[kState] &= ~kNeedReadable;
-    state[kState] |= kEmittedReadable;
+    state[kState] = (state[kState] & R_NOT_NEED_READABLE) | kEmittedReadable;
     // We have to emit readable now that we are EOF. Modules
     // in the ecosystem (e.g. dicer) rely on this event being sync.
     emitReadable_(stream);
@@ -1353,19 +1669,26 @@ function onEofChunk(stream, state) {
 // a nextTick recursion warning, but that's not so bad.
 function emitReadable(stream) {
   const state = stream._readableState;
-  state[kState] &= ~kNeedReadable;
-  if ((state[kState] & kEmittedReadable) === 0) {
-    state[kState] |= kEmittedReadable;
+  const flags = state[kState] & R_NOT_NEED_READABLE;
+  if ((flags & kEmittedReadable) === 0) {
+    state[kState] = flags | kEmittedReadable;
     nextTick(emitReadable_, stream);
+  } else {
+    state[kState] = flags;
   }
 }
 
 function emitReadable_(stream) {
   const state = stream._readableState;
-  if ((state[kState] & (kDestroyed | kErrored)) === 0 &&
-      (state.length || (state[kState] & kEnded) !== 0)) {
-    stream.emit('readable');
-    state[kState] &= ~kEmittedReadable;
+  let flags = state[kState];
+  if ((flags & S_DESTROYED_OR_ERRORED) === 0 &&
+      (state.length || (flags & kEnded) !== 0)) {
+    const emitFn = stream.emit;
+    if (emitFn !== eventEmit || (stream._events !== undefined && stream._events.readable !== undefined)) {
+      call1(emitFn, stream, 'readable');
+    }
+    flags = state[kState] & R_NOT_EMITTED_READABLE;
+    state[kState] = flags;
   }
 
   // The stream needs another readable event if:
@@ -1374,10 +1697,10 @@ function emitReadable_(stream) {
   // 2. It is not ended.
   // 3. It is below the highWaterMark, so we can schedule
   //    another readable later.
-  state[kState] |=
-    (state[kState] & (kFlowing | kEnded)) === 0 &&
-    state.length <= state.highWaterMark ? kNeedReadable : 0;
-  flow(stream);
+  if ((flags & R_FLOWING_OR_ENDED) === 0 && state.length <= state.highWaterMark) {
+    state[kState] = flags | kNeedReadable;
+  }
+  flow(stream, state);
 }
 
 // At this point, the user has presumably seen the 'readable' event,
@@ -1387,15 +1710,16 @@ function emitReadable_(stream) {
 // However, if we're not ended, or reading, and the length < hwm,
 // then go ahead and try to read some more preemptively.
 function maybeReadMore(stream, state) {
-  if ((state[kState] & (kReadingMore | kReading | kConstructed)) === kConstructed) {
-    state[kState] |= kReadingMore;
+  const flags = state[kState];
+  if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
+    state[kState] = flags | kReadingMore;
     nextTick(maybeReadMore_, stream, state);
   }
 }
 
 function maybeReadMore_(stream, state) {
   // Attempt to read more data if we should.
-  while ((state[kState] & (kReading | kEnded)) === 0 &&
+  while ((state[kState] & R_READING_OR_ENDED) === 0 &&
          (state.length < state.highWaterMark ||
           ((state[kState] & kFlowing) !== 0 && state.length === 0))) {
     const len = state.length;
@@ -1619,29 +1943,42 @@ Readable.prototype.unpipe = function (dest) {
   return this;
 };
 
+const streamProto = Stream.prototype;
+
 // Set up data events if they are asked for
 // Ensure readable listeners eventually get something.
 Readable.prototype.on = function (ev, fn) {
-  const res = Stream.prototype.on.call(this, ev, fn);
-  const state = this._readableState;
+  const res = call2(streamProto.on, this, ev, fn);
 
   if (ev === 'data') {
-    state[kState] |= kDataListening;
-
-    // Update readableListening so that resume() may be a no-op
-    // a few lines down. This is needed to support once('readable').
-    state[kState] |= this.listenerCount('readable') > 0 ? kReadableListening : 0;
-
-    // Try start flowing on next tick if stream isn't explicitly paused.
-    if ((state[kState] & (kHasFlowing | kFlowing)) !== kHasFlowing) this.resume();
+    const state = this._readableState;
+    if (this.listenerCount === eventListenerCount) {
+      let flags = state[kState] | kDataListening;
+      if ((flags & kReadableListening) === 0) {
+        const events = this._events;
+        if (events !== undefined) {
+          const list = events.readable;
+          if (list !== undefined && (typeof list === 'function' || list.length > 0)) {
+            flags |= kReadableListening;
+          }
+        }
+      }
+      state[kState] = flags;
+      if ((flags & R_HAS_FLOWING_MASK) !== kHasFlowing) this.resume();
+    } else {
+      state[kState] |= kDataListening;
+      state[kState] |= this.listenerCount('readable') > 0 ? kReadableListening : 0;
+      if ((state[kState] & R_HAS_FLOWING_MASK) !== kHasFlowing) this.resume();
+    }
   } else if (ev === 'readable') {
-    if ((state[kState] & (kEndEmitted | kReadableListening)) === 0) {
-      state[kState] |= kReadableListening | kNeedReadable | kHasFlowing;
-      state[kState] &= ~(kFlowing | kEmittedReadable);
+    const state = this._readableState;
+    const flags = state[kState];
+    if ((flags & R_END_EMITTED_OR_READABLE_LISTENING) === 0) {
+      state[kState] = (flags | R_READABLE_LISTEN_SET) & R_READABLE_LISTEN_CLEAR;
       if (state.length) {
         emitReadable(this);
       } else {
-        if ((state[kState] & kEofReadablePending) !== 0) {
+        if ((flags & kEofReadablePending) !== 0) {
           state[kState] &= ~kEofReadablePending;
           emitReadable(this);
         }
@@ -1655,8 +1992,7 @@ Readable.prototype.on = function (ev, fn) {
 Readable.prototype.addListener = Readable.prototype.on;
 
 Readable.prototype.removeListener = function (ev, fn) {
-  const state = this._readableState;
-  const res = Stream.prototype.removeListener.call(this, ev, fn);
+  const res = call2(streamProto.removeListener, this, ev, fn);
 
   if (ev === 'readable') {
     // We need to check if there is someone still listening to
@@ -1666,8 +2002,8 @@ Readable.prototype.removeListener = function (ev, fn) {
     // resume within the same tick will have no
     // effect.
     nextTick(updateReadableListening, this);
-  } else if (ev === 'data' && this.listenerCount('data') === 0) {
-    state[kState] &= ~kDataListening;
+  } else if (ev === 'data' && !hasDataListeners(this)) {
+    this._readableState[kState] &= ~kDataListening;
   }
 
   return res;
@@ -1692,20 +2028,24 @@ Readable.prototype.removeAllListeners = function (ev) {
 
 function updateReadableListening(self) {
   const state = self._readableState;
+  let flags = state[kState];
 
-  if (self.listenerCount('readable') > 0) state[kState] |= kReadableListening;
-  else state[kState] &= ~kReadableListening;
+  if (hasReadableListeners(self)) flags |= kReadableListening;
+  else flags &= ~kReadableListening;
 
-  if ((state[kState] & (kHasPaused | kPaused | kResumeScheduled)) === (kHasPaused | kResumeScheduled)) {
+  if ((flags & (kHasPaused | kPaused | kResumeScheduled)) === (kHasPaused | kResumeScheduled)) {
     // Flowing needs to be set to true now, otherwise
     // the upcoming resume will not flow.
-    state[kState] |= kHasFlowing | kFlowing;
+    state[kState] = flags | kHasFlowing | kFlowing;
 
     // Crude way to check if we should resume.
-  } else if ((state[kState] & kDataListening) !== 0) {
+  } else if ((flags & kDataListening) !== 0) {
+    state[kState] = flags;
     self.resume();
-  } else if ((state[kState] & kReadableListening) === 0) {
-    state[kState] &= ~(kHasFlowing | kFlowing);
+  } else if ((flags & kReadableListening) === 0) {
+    state[kState] = flags & ~(kHasFlowing | kFlowing);
+  } else {
+    state[kState] = flags;
   }
 }
 
@@ -1717,23 +2057,29 @@ function nReadingNextTick(self) {
 // If the user uses them, then switch into old mode.
 Readable.prototype.resume = function () {
   const state = this._readableState;
-  if ((state[kState] & kFlowing) === 0) {
+  let flags = state[kState];
+  if ((flags & kFlowing) === 0) {
     // We flow only if there is no one listening
     // for readable, but we still have to call
     // resume().
-    state[kState] |= kHasFlowing;
-    if ((state[kState] & kReadableListening) === 0) state[kState] |= kFlowing;
-    else state[kState] &= ~kFlowing;
-    resume(this, state);
+    flags |= kHasFlowing;
+    if ((flags & kReadableListening) === 0) flags |= kFlowing;
+    else flags &= R_NOT_FLOWING;
+    if ((flags & kResumeScheduled) === 0) {
+      flags |= kResumeScheduled;
+      state[kState] = (flags | kHasPaused) & R_NOT_PAUSED;
+      nextTick(resume_, this, state);
+      return this;
+    }
   }
-  state[kState] |= kHasPaused;
-  state[kState] &= ~kPaused;
+  state[kState] = (flags | kHasPaused) & R_NOT_PAUSED;
   return this;
 };
 
 function resume(stream, state) {
-  if ((state[kState] & kResumeScheduled) === 0) {
-    state[kState] |= kResumeScheduled;
+  const flags = state[kState];
+  if ((flags & kResumeScheduled) === 0) {
+    state[kState] = flags | kResumeScheduled;
     nextTick(resume_, stream, state);
   }
 }
@@ -1741,25 +2087,31 @@ function resume(stream, state) {
 function resume_(stream, state) {
   if ((state[kState] & kReading) === 0) stream.read(0);
 
-  state[kState] &= ~kResumeScheduled;
-  stream.emit('resume');
-  flow(stream);
-  if ((state[kState] & (kFlowing | kReading)) === kFlowing) stream.read(0);
+  state[kState] &= R_NOT_RESUME_SCHEDULED;
+  const emitFn = stream.emit;
+  if (emitFn !== eventEmit || (stream._events !== undefined && stream._events.resume !== undefined)) {
+    call1(emitFn, stream, 'resume');
+  }
+  flow(stream, state);
+  if ((state[kState] & R_FLOWING_OR_READING) === kFlowing) stream.read(0);
 }
 
 Readable.prototype.pause = function () {
   const state = this._readableState;
-  if ((state[kState] & (kHasFlowing | kFlowing)) !== kHasFlowing) {
-    state[kState] |= kHasFlowing;
-    state[kState] &= ~kFlowing;
-    this.emit('pause');
+  const flags = state[kState];
+  if ((flags & R_HAS_FLOWING_MASK) !== kHasFlowing) {
+    state[kState] = (flags | kHasFlowing) & R_NOT_FLOWING;
+    const emitFn = this.emit;
+    if (emitFn !== eventEmit || (this._events !== undefined && this._events.pause !== undefined)) {
+      call1(emitFn, this, 'pause');
+    }
   }
-  state[kState] |= kHasPaused | kPaused;
+  state[kState] |= R_HAS_PAUSED_SET;
   return this;
 };
 
-function flow(stream) {
-  const state = stream._readableState;
+function flow(stream, state) {
+  if (state === undefined) state = stream._readableState;
   while ((state[kState] & kFlowing) !== 0 && stream.read() !== null);
 }
 
@@ -2125,31 +2477,36 @@ Readable._fromList = fromList;
 
 function endReadable(stream) {
   const state = stream._readableState;
-  if ((state[kState] & (kEndEmitted | kEndScheduled)) === 0) {
-    state[kState] |= kEnded | kEndScheduled;
+  const flags = state[kState];
+  if ((flags & R_END_EMITTED_OR_SCHEDULED) === 0) {
+    state[kState] = flags | R_ENDED_AND_SCHEDULED;
     nextTick(endReadableNT, state, stream);
   }
 }
 
 function endReadableNT(state, stream) {
-  state[kState] &= ~kEndScheduled;
+  let flags = state[kState] & R_NOT_END_SCHEDULED;
+  state[kState] = flags;
 
   // Check that we didn't get one last unshift.
-  if ((state[kState] & (kErrored | kCloseEmitted | kEndEmitted)) === 0 && state.length === 0) {
-    state[kState] |= kEndEmitted;
-    stream.emit('end');
+  if ((flags & R_END_CHECK_MASK) === 0 && state.length === 0) {
+    state[kState] = flags | kEndEmitted;
+    const emitFn = stream.emit;
+    if (emitFn !== eventEmit || (stream._events !== undefined && stream._events.end !== undefined)) {
+      call1(emitFn, stream, 'end');
+    }
 
-    if (stream.writable && stream.allowHalfOpen === false) {
+    if (stream.allowHalfOpen === false && stream.writable) {
       nextTick(endWritableNT, stream);
-    } else if (state.autoDestroy) {
+    } else if ((state[kState] & kAutoDestroy) !== 0) {
       // In case of duplex streams we need a way to detect
       // if the writable side is ready for autoDestroy as well.
       const wState = stream._writableState;
       const autoDestroy = !wState || (
-        wState.autoDestroy &&
+        (wState[kState] & kAutoDestroy) !== 0 &&
         // We don't expect the writable to ever 'finish'
         // if writable is explicitly set to false.
-        (wState.finished || wState.writable === false)
+        ((wState[kState] & W_FINISHED) !== 0 || (wState[kState] & W_HAS_AND_WRITABLE) === W_HAS_WRITABLE)
       );
 
       if (autoDestroy) stream.destroy();
@@ -2403,6 +2760,25 @@ const W_HTTP_INITIAL = W_SYNC | kConstructed | kEmitClose | W_DECODE_STRINGS |
   W_DEFAULT_UTF8_ENCODING | W_ALL_BUFFERS | W_ALL_NOOP;
 // The same state once end() returns after its only packet was accepted.
 const W_HTTP_SENT = (W_HTTP_INITIAL & ~W_SYNC) | W_ENDING | W_FINAL_CALLED | W_PREFINISHED | W_ENDED;
+// Precomputed combined WritableState bitmasks.
+const W_HTTP_DESTROY_MASK = kDestroyed | kConstructed | W_BUFFERED | W_ON_FINISHED;
+const W_FAST_WRITE_MASK = W_WRITING | kErrored | W_CORKED | kConstructed;
+const W_START_WRITE = W_WRITING | W_SYNC | W_EXPECT_WRITE_CB;
+const W_END_WRITE_MASK = ~(W_WRITING | W_EXPECT_WRITE_CB | W_WRITE_CB);
+const W_NOT_SYNC = ~W_SYNC;
+const W_NOT_ALL_BUFFERS = ~W_ALL_BUFFERS;
+const W_NOT_ALL_NOOP = ~W_ALL_NOOP;
+const W_HAS_AND_WRITABLE = W_HAS_WRITABLE | W_WRITABLE;
+const W_AFTER_WRITE_TICK_SET = W_AFTER_WRITE_PENDING | W_AFTER_WRITE_TICK_INFO;
+const W_NEED_DRAIN_MASK = W_ENDING | W_NEED_DRAIN | kDestroyed;
+const W_NEED_FINISH_MASK = W_ENDING | kDestroyed | kConstructed | W_FINISHED | W_WRITING |
+  kErrorEmitted | kCloseEmitted | kErrored | W_BUFFERED;
+const W_NEED_FINISH_WANT = W_ENDING | kConstructed;
+const W_PREFINISH_OR_FINAL = W_PREFINISHED | W_FINAL_CALLED;
+const W_FINAL_SYNC = W_FINAL_CALLED | W_SYNC;
+const W_ENDING_OR_ERRORED = W_ENDING | kErrored;
+const W_CLEAR_BUF_MASK = kDestroyed | W_BUFFER_PROCESSING | W_CORKED | W_BUFFERED | kConstructed;
+const W_CLEAR_BUF_WANT = W_BUFFERED | kConstructed;
 
 // node:http validates all the constructors and prototypes before entering
 // these initializers. Build the ordinary stream states in their final shapes,
@@ -2428,6 +2804,7 @@ function initHttpWritable(stream, finish) {
   setPrototypeOf(state, WritableState.prototype);
   state[kState] = W_HTTP_INITIAL;
   state[kBufferedValue] = null;
+  state[kWriteCbValue] = null;
   stream._writableState = state;
   initHttpEvents(stream, finish);
 }
@@ -2447,6 +2824,7 @@ function WritableState(options, stream, isDuplex) {
     this.onwrite = (er) => onwrite(stream, er);
     this.writelen = 0;
     this[kBufferedValue] = null;
+    this[kWriteCbValue] = null;
     this.bufferedIndex = 0;
     this.pendingcb = 0;
     return;
@@ -2504,6 +2882,7 @@ function WritableState(options, stream, isDuplex) {
   this.writelen = 0;
 
   resetBuffer(this);
+  this[kWriteCbValue] = null;
 
   // Number of pending user-supplied write callbacks
   // this must be 0 before 'finish' can be emitted.
@@ -2672,33 +3051,37 @@ function _write(stream, chunk, encoding, cb) {
 
   if (chunk === null) throw ERR_STREAM_NULL_VALUES();
 
-  if ((state[kState] & kObjectMode) === 0) {
-    if (!encoding) {
-      encoding = (state[kState] & W_DEFAULT_UTF8_ENCODING) !== 0 ? 'utf8' : state.defaultEncoding;
-    } else if (encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-      throw ERR_UNKNOWN_ENCODING(encoding);
-    }
-
+  const flags = state[kState];
+  if ((flags & kObjectMode) === 0) {
     if (typeof chunk === 'string') {
-      if (encoding === 'buffer') throw ERR_UNKNOWN_ENCODING(encoding);
-      if ((state[kState] & W_DECODE_STRINGS) !== 0) {
+      if (!encoding) {
+        encoding = (flags & W_DEFAULT_UTF8_ENCODING) !== 0 ? 'utf8' : state[kDefaultEncodingValue];
+      } else if (encoding === 'buffer' || !Buffer.isEncoding(encoding)) {
+        throw ERR_UNKNOWN_ENCODING(encoding);
+      }
+      if ((flags & W_DECODE_STRINGS) !== 0) {
         chunk = Buffer.from(chunk, encoding);
         encoding = 'buffer';
       }
-    } else if (chunk instanceof Buffer) {
-      encoding = 'buffer';
-    } else if (isArrayBufferView(chunk)) {
-      chunk = uint8ArrayToBuffer(chunk);
-      encoding = 'buffer';
     } else {
-      throw ERR_INVALID_ARG_TYPE('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk);
+      if (encoding && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
+        throw ERR_UNKNOWN_ENCODING(encoding);
+      }
+      if (chunk instanceof Buffer) {
+        encoding = 'buffer';
+      } else if ((nativeIsUint8Array !== null && nativeIsUint8Array(chunk)) || isArrayBufferView(chunk)) {
+        chunk = uint8ArrayToBuffer(chunk);
+        encoding = 'buffer';
+      } else {
+        throw ERR_INVALID_ARG_TYPE('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk);
+      }
     }
   }
 
   let err;
-  if ((state[kState] & W_ENDING) !== 0) {
+  if ((flags & W_ENDING) !== 0) {
     err = ERR_STREAM_WRITE_AFTER_END();
-  } else if ((state[kState] & kDestroyed) !== 0) {
+  } else if ((flags & kDestroyed) !== 0) {
     err = ERR_STREAM_DESTROYED('write');
   }
 
@@ -2711,7 +3094,73 @@ function _write(stream, chunk, encoding, cb) {
   return writeOrBuffer(stream, state, chunk, encoding, cb);
 }
 
+// 3-arg scalar fast path for Writable.prototype.write(chunk) with no encoding/cb.
+function writeDefault(stream, state, chunk) {
+  if (chunk === null) throw ERR_STREAM_NULL_VALUES();
+  let flags = state[kState];
+  let encoding = 'buffer';
+  if ((flags & kObjectMode) === 0) {
+    if (chunk instanceof Buffer) {
+      // Already a Buffer.
+    } else if (typeof chunk === 'string') {
+      encoding = (flags & W_DEFAULT_UTF8_ENCODING) !== 0 ? 'utf8' : state[kDefaultEncodingValue];
+      if ((flags & W_DECODE_STRINGS) !== 0) {
+        chunk = Buffer.from(chunk, encoding);
+        encoding = 'buffer';
+      }
+    } else if ((nativeIsUint8Array !== null && nativeIsUint8Array(chunk)) || isArrayBufferView(chunk)) {
+      chunk = uint8ArrayToBuffer(chunk);
+    } else {
+      throw ERR_INVALID_ARG_TYPE('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk);
+    }
+  } else {
+    encoding = undefined;
+  }
+
+  let err;
+  if ((flags & W_ENDING) !== 0) {
+    err = ERR_STREAM_WRITE_AFTER_END();
+  } else if ((flags & kDestroyed) !== 0) {
+    err = ERR_STREAM_DESTROYED('write');
+  }
+  if (err) {
+    nextTick(nop, err);
+    errorOrDestroy(stream, err, true);
+    return false;
+  }
+
+  state.pendingcb++;
+  const len = (flags & kObjectMode) !== 0 ? 1 : chunk.length;
+  state.length += len;
+
+  if ((flags & W_FAST_WRITE_MASK) !== kConstructed) {
+    if ((flags & W_BUFFERED) === 0) {
+      flags |= W_BUFFERED;
+      state[kBufferedValue] = [];
+    }
+    state[kBufferedValue].push({ chunk, encoding, callback: nop });
+    if ((flags & W_ALL_BUFFERS) !== 0 && encoding !== 'buffer') flags &= W_NOT_ALL_BUFFERS;
+    state[kState] = flags;
+  } else {
+    state.writelen = len;
+    state[kState] = flags | W_START_WRITE;
+    stream._write(chunk, encoding, state.onwrite);
+    flags = state[kState] & W_NOT_SYNC;
+    state[kState] = flags;
+  }
+
+  const ret = state.length < state.highWaterMark || state.length === 0;
+  if (!ret) {
+    flags |= W_NEED_DRAIN;
+    state[kState] = flags;
+  }
+  return ret && (flags & S_DESTROYED_OR_ERRORED) === 0;
+}
+
 Writable.prototype.write = function (chunk, encoding, cb) {
+  if (encoding === undefined && cb === undefined) {
+    return writeDefault(this, this._writableState, chunk);
+  }
   if (encoding != null && typeof encoding === 'function') {
     cb = encoding;
     encoding = null;
@@ -2746,44 +3195,57 @@ Writable.prototype.setDefaultEncoding = function setDefaultEncoding(encoding) {
 // in the queue, and wait our turn.  Otherwise, call _write
 // If we return false, then we need a drain event, so set that flag.
 function writeOrBuffer(stream, state, chunk, encoding, callback) {
-  const len = (state[kState] & kObjectMode) !== 0 ? 1 : chunk.length;
+  let flags = state[kState];
+  const len = (flags & kObjectMode) !== 0 ? 1 : chunk.length;
 
   state.length += len;
 
-  if ((state[kState] & (W_WRITING | kErrored | W_CORKED | kConstructed)) !== kConstructed) {
-    if ((state[kState] & W_BUFFERED) === 0) {
-      state[kState] |= W_BUFFERED;
+  if ((flags & W_FAST_WRITE_MASK) !== kConstructed) {
+    if ((flags & W_BUFFERED) === 0) {
+      flags |= W_BUFFERED;
       state[kBufferedValue] = [];
     }
 
     state[kBufferedValue].push({ chunk, encoding, callback });
-    if ((state[kState] & W_ALL_BUFFERS) !== 0 && encoding !== 'buffer') state[kState] &= ~W_ALL_BUFFERS;
-    if ((state[kState] & W_ALL_NOOP) !== 0 && callback !== nop) state[kState] &= ~W_ALL_NOOP;
+    if ((flags & W_ALL_BUFFERS) !== 0 && encoding !== 'buffer') flags &= W_NOT_ALL_BUFFERS;
+    if ((flags & W_ALL_NOOP) !== 0 && callback !== nop) flags &= W_NOT_ALL_NOOP;
+    state[kState] = flags;
   } else {
     state.writelen = len;
-    if (callback !== nop) state.writecb = callback;
-    state[kState] |= W_WRITING | W_SYNC | W_EXPECT_WRITE_CB;
+    if (callback !== nop) {
+      state[kWriteCbValue] = callback;
+      flags |= W_WRITE_CB;
+    }
+    state[kState] = flags | W_START_WRITE;
     stream._write(chunk, encoding, state.onwrite);
-    state[kState] &= ~W_SYNC;
+    flags = state[kState] & W_NOT_SYNC;
+    state[kState] = flags;
   }
 
   const ret = state.length < state.highWaterMark || state.length === 0;
 
-  if (!ret) state[kState] |= W_NEED_DRAIN;
+  if (!ret) {
+    flags |= W_NEED_DRAIN;
+    state[kState] = flags;
+  }
 
   // Return false if errored or destroyed in order to break
   // any synchronous while(stream.write(data)) loops.
-  return ret && (state[kState] & (kDestroyed | kErrored)) === 0;
+  return ret && (flags & S_DESTROYED_OR_ERRORED) === 0;
 }
 
 function doWrite(stream, state, writev, len, chunk, encoding, cb) {
+  let flags = state[kState];
   state.writelen = len;
-  if (cb !== nop) state.writecb = cb;
-  state[kState] |= W_WRITING | W_SYNC | W_EXPECT_WRITE_CB;
-  if ((state[kState] & kDestroyed) !== 0) state.onwrite(ERR_STREAM_DESTROYED('write'));
+  if (cb !== nop) {
+    state[kWriteCbValue] = cb;
+    flags |= W_WRITE_CB;
+  }
+  state[kState] = flags | W_START_WRITE;
+  if ((flags & kDestroyed) !== 0) state.onwrite(ERR_STREAM_DESTROYED('write'));
   else if (writev) stream._writev(chunk, state.onwrite);
   else stream._write(chunk, encoding, state.onwrite);
-  state[kState] &= ~W_SYNC;
+  state[kState] &= W_NOT_SYNC;
 }
 
 function onwriteError(stream, state, er, cb) {
@@ -2801,17 +3263,19 @@ function onwriteError(stream, state, er, cb) {
 
 function onwrite(stream, er) {
   const state = stream._writableState;
+  let flags = state[kState];
 
-  if ((state[kState] & W_EXPECT_WRITE_CB) === 0) {
+  if ((flags & W_EXPECT_WRITE_CB) === 0) {
     errorOrDestroy(stream, ERR_MULTIPLE_CALLBACK());
     return;
   }
 
-  const sync = (state[kState] & W_SYNC) !== 0;
-  const cb = (state[kState] & W_WRITE_CB) !== 0 ? state[kWriteCbValue] : nop;
+  const sync = (flags & W_SYNC) !== 0;
+  const cb = (flags & W_WRITE_CB) !== 0 ? state[kWriteCbValue] : nop;
 
-  state.writecb = null;
-  state[kState] &= ~(W_WRITING | W_EXPECT_WRITE_CB);
+  state[kWriteCbValue] = null;
+  flags &= W_END_WRITE_MASK;
+  state[kState] = flags;
   state.length -= state.writelen;
   state.writelen = 0;
 
@@ -2819,9 +3283,9 @@ function onwrite(stream, er) {
     // Avoid V8 leak, https://github.com/nodejs/node/pull/34103#issuecomment-652002364
     er.stack; // eslint-disable-line no-unused-expressions
 
-    if ((state[kState] & kErrored) === 0) {
+    if ((flags & kErrored) === 0) {
       state[kErroredValue] = er;
-      state[kState] |= kErrored;
+      state[kState] = flags | kErrored;
     }
 
     // In case of duplex streams we need to notify the readable side of the
@@ -2833,36 +3297,39 @@ function onwrite(stream, er) {
     if (sync) nextTick(onwriteError, stream, state, er, cb);
     else onwriteError(stream, state, er, cb);
   } else {
-    if ((state[kState] & W_BUFFERED) !== 0) clearBuffer(stream, state);
+    if ((flags & W_BUFFERED) !== 0) {
+      clearBuffer(stream, state);
+      flags = state[kState];
+    }
 
     if (sync) {
-      const needDrain = (state[kState] & W_NEED_DRAIN) !== 0 && state.length === 0;
+      const needDrain = (flags & W_NEED_DRAIN) !== 0 && state.length === 0;
       // Node.js evaluates `state & kDestroyed !== 0` here, which by operator
       // precedence tests the object-mode bit; keep that for identical timing.
-      const needTick = needDrain || (state[kState] & 1) !== 0 || cb !== nop;
+      const needTick = needDrain || (flags & 1) !== 0 || cb !== nop;
 
       // It is a common case that the callback passed to .write() is always
       // the same. In that case, we do not schedule a new nextTick(), but
       // rather just increase a counter, to improve performance and avoid
       // memory allocations.
       if (cb === nop) {
-        if ((state[kState] & W_AFTER_WRITE_PENDING) === 0 && needTick) {
+        if ((flags & W_AFTER_WRITE_PENDING) === 0 && needTick) {
           nextTick(afterWrite, stream, state, 1, cb);
-          state[kState] |= W_AFTER_WRITE_PENDING;
+          state[kState] = flags | W_AFTER_WRITE_PENDING;
         } else {
           state.pendingcb--;
-          if ((state[kState] & W_ENDING) !== 0) finishMaybe(stream, state, true);
+          if ((flags & W_ENDING) !== 0) finishMaybe(stream, state, true);
         }
-      } else if ((state[kState] & W_AFTER_WRITE_TICK_INFO) !== 0 &&
+      } else if ((flags & W_AFTER_WRITE_TICK_INFO) !== 0 &&
                  state[kAfterWriteTickInfoValue].cb === cb) {
         state[kAfterWriteTickInfoValue].count++;
       } else if (needTick) {
         state[kAfterWriteTickInfoValue] = { count: 1, cb, stream, state };
         nextTick(afterWriteTick, state[kAfterWriteTickInfoValue]);
-        state[kState] |= (W_AFTER_WRITE_PENDING | W_AFTER_WRITE_TICK_INFO);
+        state[kState] = flags | W_AFTER_WRITE_TICK_SET;
       } else {
         state.pendingcb--;
-        if ((state[kState] & W_ENDING) !== 0) finishMaybe(stream, state, true);
+        if ((flags & W_ENDING) !== 0) finishMaybe(stream, state, true);
       }
     } else {
       afterWrite(stream, state, 1, cb);
@@ -3054,17 +3521,7 @@ Writable.prototype.end = function (chunk, encoding, cb) {
 };
 
 function needFinish(state) {
-  return ((state[kState] & (
-    W_ENDING |
-    kDestroyed |
-    kConstructed |
-    W_FINISHED |
-    W_WRITING |
-    kErrorEmitted |
-    kCloseEmitted |
-    kErrored |
-    W_BUFFERED
-  )) === (W_ENDING | kConstructed) && state.length === 0);
+  return (state[kState] & W_NEED_FINISH_MASK) === W_NEED_FINISH_WANT && state.length === 0;
 }
 
 function onFinish(stream, state, err) {
@@ -3078,7 +3535,10 @@ function onFinish(stream, state, err) {
     errorOrDestroy(stream, err, (state[kState] & W_SYNC) !== 0);
   } else if (needFinish(state)) {
     state[kState] |= W_PREFINISHED;
-    stream.emit('prefinish');
+    const emitFn = stream.emit;
+    if (emitFn !== eventEmit || (stream._events !== undefined && stream._events.prefinish !== undefined)) {
+      call1(emitFn, stream, 'prefinish');
+    }
     // Backwards compat. Don't check state.sync here.
     // Some streams assume 'finish' will be emitted
     // asynchronously relative to _final callback.
@@ -3098,11 +3558,12 @@ function finalCallback(stream, state) {
 }
 
 function prefinish(stream, state) {
-  if ((state[kState] & (W_PREFINISHED | W_FINAL_CALLED)) !== 0) return;
+  const flags = state[kState];
+  if ((flags & W_PREFINISH_OR_FINAL) !== 0) return;
 
   const final = stream._final;
-  if (typeof final === 'function' && (state[kState] & kDestroyed) === 0) {
-    state[kState] |= W_FINAL_CALLED | W_SYNC;
+  if (typeof final === 'function' && (flags & kDestroyed) === 0) {
+    state[kState] = flags | W_FINAL_SYNC;
     state.pendingcb++;
 
     try {
@@ -3114,7 +3575,7 @@ function prefinish(stream, state) {
           sendHttpResponse(stream);
           onFinish(stream, state);
         } else {
-          ReflectApply(method, stream, [finalCallback(stream, state)]);
+          call1(method, stream, finalCallback(stream, state));
         }
       } else {
         stream._final(finalCallback(stream, state));
@@ -3123,10 +3584,13 @@ function prefinish(stream, state) {
       onFinish(stream, state, err);
     }
 
-    state[kState] &= ~W_SYNC;
+    state[kState] &= W_NOT_SYNC;
   } else {
-    state[kState] |= W_FINAL_CALLED | W_PREFINISHED;
-    stream.emit('prefinish');
+    state[kState] = flags | W_PREFINISH_OR_FINAL;
+    const emitFn = stream.emit;
+    if (emitFn !== eventEmit || (stream._events !== undefined && stream._events.prefinish !== undefined)) {
+      call1(emitFn, stream, 'prefinish');
+    }
   }
 }
 
@@ -3152,21 +3616,25 @@ function finishMaybeNT(stream, state) {
 
 function finish(stream, state) {
   state.pendingcb--;
-  state[kState] |= W_FINISHED;
+  const flags = state[kState] | W_FINISHED;
+  state[kState] = flags;
 
-  callFinishedCallbacks(state, null);
+  if ((flags & W_ON_FINISHED) !== 0) callFinishedCallbacks(state, null);
 
-  stream.emit('finish');
+  const emitFn = stream.emit;
+  if (emitFn !== eventEmit || (stream._events !== undefined && stream._events.finish !== undefined)) {
+    call1(emitFn, stream, 'finish');
+  }
 
   if ((state[kState] & kAutoDestroy) !== 0) {
     // In case of duplex streams we need a way to detect
     // if the readable side is ready for autoDestroy as well.
     const rState = stream._readableState;
     const autoDestroy = !rState || (
-      rState.autoDestroy &&
+      (rState[kState] & kAutoDestroy) !== 0 &&
       // We don't expect the readable to ever 'end'
       // if readable is explicitly set to false.
-      (rState.endEmitted || rState.readable === false)
+      ((rState[kState] & kEndEmitted) !== 0 || rState.readable === false)
     );
     if (autoDestroy) stream.destroy();
   }
@@ -3176,9 +3644,6 @@ function finish(stream, state) {
 // one pending callback: queue 'finish', then register the callback.
 function finishHttpPacket(stream, cb) {
   const state = stream._writableState;
-  // onwrite clears writecb before scheduling finish. Its backing symbol is
-  // visible to Reflect.ownKeys even after clearing the flag in kState.
-  state[kWriteCbValue] = null;
   nextTick(finish, stream, state);
   if (typeof cb === 'function') {
     state[kState] |= W_ON_FINISHED;
@@ -3496,7 +3961,7 @@ function Transform(options) {
   // We have implemented the _read method, and done the other things
   // that Readable wants before the first _read call, so unset the
   // sync guard flag.
-  this._readableState.sync = false;
+  this._readableState[kState] &= ~kSync;
 
   this[kCallback] = null;
 
@@ -3534,7 +3999,7 @@ function transformFinal(cb) {
 }
 
 function transformPrefinish() {
-  if (this._final !== transformFinal) transformFinal.call(this);
+  if (this._final !== transformFinal) call0(transformFinal, this);
 }
 
 Transform.prototype._final = transformFinal;
@@ -3543,12 +4008,34 @@ Transform.prototype._transform = function (chunk, encoding, callback) {
   throw ERR_METHOD_NOT_IMPLEMENTED('_transform()');
 };
 
+function passThroughTransform(chunk, encoding, cb) {
+  cb(null, chunk);
+}
+
 Transform.prototype._write = function (chunk, encoding, callback) {
   const rState = this._readableState;
   const wState = this._writableState;
   const length = rState.length;
+  const transform = this._transform;
 
-  this._transform(chunk, encoding, (err, val) => {
+  // Fast path for PassThrough (zero closure allocation, zero indirect _transform call).
+  if (transform === passThroughTransform) {
+    if (chunk != null) this.push(chunk);
+    if ((rState[kState] & kEnded) !== 0) {
+      nextTick(callback);
+    } else if (
+      (wState[kState] & W_ENDED) !== 0 ||
+      length === rState.length ||
+      rState.length < rState.highWaterMark
+    ) {
+      callback();
+    } else {
+      this[kCallback] = callback;
+    }
+    return;
+  }
+
+  call3(transform, this, chunk, encoding, (err, val) => {
     if (err) {
       callback(err);
       return;
@@ -3556,13 +4043,13 @@ Transform.prototype._write = function (chunk, encoding, callback) {
 
     if (val != null) this.push(val);
 
-    if (rState.ended) {
+    if ((rState[kState] & kEnded) !== 0) {
       // If user has called this.push(null) we have to
       // delay the callback to properly propagate the new
       // state.
       nextTick(callback);
     } else if (
-      wState.ended || // Backwards compat.
+      (wState[kState] & W_ENDED) !== 0 || // Backwards compat.
       length === rState.length || // Backwards compat.
       rState.length < rState.highWaterMark
     ) {
@@ -3591,9 +4078,7 @@ function PassThrough(options) {
 ObjectSetPrototypeOf(PassThrough.prototype, Transform.prototype);
 ObjectSetPrototypeOf(PassThrough, Transform);
 
-PassThrough.prototype._transform = function (chunk, encoding, cb) {
-  cb(null, chunk);
-};
+PassThrough.prototype._transform = passThroughTransform;
 
 // ---------------------------------------------------------------------------
 // internal/streams/duplexpair
@@ -5973,7 +6458,7 @@ core.streams = {
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
   writableEnd: Writable.prototype.end, canEndInOnePacket, canFastHttpWrite,
   writableDestroy: Writable.prototype.destroy, readableDestroy: Readable.prototype.destroy,
-  destroyHttpWritable, destroyHttpReadable,
+  destroyHttpWritable, destroyHttpReadable, destroyHttpPair,
   WritableState, finishHttpPacket, kWritableState: kState, W_HTTP_INITIAL, W_HTTP_SENT,
   W_HTTP_FAST_MASK, kHttpConstructed: kConstructed, W_HTTP_SYNC: W_SYNC,
   eos, destroyer, errorOrDestroy, addAbortSignal, pipelineImpl,

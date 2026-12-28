@@ -6,6 +6,10 @@
 
   const ObjectDefineProperty = Object.defineProperty;
   const ReflectApply = Reflect.apply;
+  const call0 = __es.call0;
+  const call1 = __es.call1;
+  const call2 = __es.call2;
+  const call3 = __es.call3;
   // Capture the realm's intrinsic before user code can replace Function.
   // vm.compileFunction follows exactly the same dynamic compilation policy.
   const FunctionConstructor = Function;
@@ -456,10 +460,10 @@
 
     if (typeof handler === 'function') {
       let result;
-      if (argc <= 0) result = handler.call(this);
-      else if (argc === 1) result = handler.call(this, a1);
-      else if (argc === 2) result = handler.call(this, a1, a2);
-      else if (argc === 3) result = handler.call(this, a1, a2, a3);
+      if (argc <= 0) result = call0(handler, this);
+      else if (argc === 1) result = call1(handler, this, a1);
+      else if (argc === 2) result = call2(handler, this, a1, a2);
+      else if (argc === 3) result = call3(handler, this, a1, a2, a3);
       else {
         if (args === undefined) args = Array.prototype.slice.call(arguments, 1);
         result = ReflectApply(handler, this, args);
@@ -469,26 +473,35 @@
       }
     } else {
       const len = handler.length;
-      // Servers often have two request handlers (framework + lifecycle),
-      // and responses two finish listeners. Snapshot both before either
-      // runs, so adding/removing listeners during emit still affects only
-      // the next dispatch. Keep promise rejection handling on the full path.
-      if (len === 2 && !capture && argc <= 2) {
-        const first = handler[0], second = handler[1];
-        if (argc <= 0) { first.call(this); second.call(this); }
-        else if (argc === 1) { first.call(this, a1); second.call(this, a1); }
-        else { first.call(this, a1, a2); second.call(this, a1, a2); }
-        return true;
+      // Servers often have two or three request/finish/close listeners.
+      // Snapshot them before any runs, so adding/removing listeners during emit
+      // still affects only the next dispatch. Keep promise rejection handling
+      // on the full path.
+      if (!capture && argc <= 2) {
+        if (len === 2) {
+          const first = handler[0], second = handler[1];
+          if (argc <= 0) { call0(first, this); call0(second, this); }
+          else if (argc === 1) { call1(first, this, a1); call1(second, this, a1); }
+          else { call2(first, this, a1, a2); call2(second, this, a1, a2); }
+          return true;
+        }
+        if (len === 3) {
+          const first = handler[0], second = handler[1], third = handler[2];
+          if (argc <= 0) { call0(first, this); call0(second, this); call0(third, this); }
+          else if (argc === 1) { call1(first, this, a1); call1(second, this, a1); call1(third, this, a1); }
+          else { call2(first, this, a1, a2); call2(second, this, a1, a2); call2(third, this, a1, a2); }
+          return true;
+        }
       }
       const listeners = arrayClone(handler);
       if (argc > 3 && args === undefined) args = Array.prototype.slice.call(arguments, 1);
       for (let i = 0; i < len; ++i) {
         const listener = listeners[i];
         let result;
-        if (argc <= 0) result = listener.call(this);
-        else if (argc === 1) result = listener.call(this, a1);
-        else if (argc === 2) result = listener.call(this, a1, a2);
-        else if (argc === 3) result = listener.call(this, a1, a2, a3);
+        if (argc <= 0) result = call0(listener, this);
+        else if (argc === 1) result = call1(listener, this, a1);
+        else if (argc === 2) result = call2(listener, this, a1, a2);
+        else if (argc === 3) result = call3(listener, this, a1, a2, a3);
         else result = ReflectApply(listener, this, args);
         if (capture && result !== undefined && result !== null) {
           addCatch(this, result, type, args !== undefined ? args : Array.prototype.slice.call(arguments, 1));
@@ -560,7 +573,7 @@
       if (!fired) {
         target.removeListener(type, wrapped);
         fired = true;
-        if (arguments.length === 0) return listener.call(target);
+        if (arguments.length === 0) return call0(listener, target);
         return ReflectApply(listener, target, arguments);
       }
     }

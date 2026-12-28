@@ -3678,20 +3678,124 @@ pub fn generate_module() -> WatModule {
             return call_function(callee, receiver, create_arguments_3(first,second,list), null);
         }
 
+        fn fs_apply_target_not_callable() -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("apply target is not callable")));
+            return null;
+        }
+
+        fn fs_reflect_apply_target_not_callable() -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.apply target must be callable")));
+            return null;
+        }
+
+        fn fs_not_constructor() -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function is not a constructor")));
+            return null;
+        }
+
+        // Slow fallback shared by Function.prototype.apply (is_reflect == 0)
+        // and Reflect.apply (is_reflect != 0) when the argument list is not a
+        // short dense Array or unmapped ArgumentsObject (or exceeds 4 items).
+        fn fs_apply_slow(target: Function, new_this: anyref, source: anyref, is_reflect: i32) -> anyref {
+            if is_reflect != 0 {
+                if !is_object(source) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("argumentsList must be an object")));
+                }
+                let mut reflect_length: f64;
+                if ref_test!(source, Array) {
+                    reflect_length = fs_array_length(source as Array) as f64;
+                } else {
+                    let reflect_len_val: Number = ToIntegerOrInfinity(get_property_value(source, data!("length")));
+                    reflect_length = reflect_len_val.value;
+                }
+                if reflect_length > 65536.0 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("construct supports at most 65536 arguments")));
+                }
+                let mut reflect_size: i32 = 0;
+                if reflect_length > 0.0 { reflect_size = reflect_length as i32; }
+                if reflect_size <= 4 && (target.strict & 32) != 0 {
+                    return fs_apply_dispatch(target, new_this, source, reflect_size);
+                }
+                let reflect_list: JSArgs = [null; reflect_size];
+                let mut reflect_i: i32 = 0;
+                while reflect_i < reflect_size {
+                    reflect_list[reflect_i] = fs_apply_get_index(source, reflect_i);
+                    reflect_i += 1;
+                }
+                return fs_call_explicit(target, new_this, reflect_list, null);
+            }
+            if !is_object(source) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("apply arguments must be an object")));
+            }
+            if ref_test!(source, ArgumentsObject) {
+                let args: ArgumentsObject = source as ArgumentsObject;
+                if ref_test!(args.properties, null) {
+                    let values: JSArgs = args.values as JSArgs;
+                    let args_size: i32 = len!(values);
+                    if args_size <= 65536 {
+                        if args_size <= 4 && (target.strict & 32) != 0 {
+                            return fs_apply_dispatch(target, new_this, args, args_size);
+                        }
+                        let args_list: JSArgs = [null; args_size];
+                        if ref_test!(args.mapping, null) {
+                            array_copy(JSArgs, JSArgs, args_list, 0, values, 0, args_size);
+                        } else {
+                            let args_i: i32 = 0;
+                            while args_i < args_size { args_list[args_i] = fs_arguments_index_value(args, args_i); args_i += 1; }
+                        }
+                        return fs_call_explicit(target, new_this, args_list, null);
+                    }
+                }
+            }
+            // LengthOfArrayLike, with an explicit implementation limit. Keep the
+            // normalized length unboxed and never cast an unchecked f64 to i32.
+            // Reading length once also preserves changes made by indexed getters.
+            let mut length: f64;
+            if ref_test!(source, Array) { length = fs_array_length(source as Array) as f64; }
+            else {
+                let mut length_value: anyref = get_property_value(source, data!("length"));
+                if ref_test!(length_value, Number) { length = (length_value as Number).value; }
+                else {
+                    length_value = ToPrimitive(length_value, TO_PRIMITIVE_NUMBER);
+                    if ref_test!(length_value, BigInt) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert a BigInt length to a number")));
+                    }
+                    length = ToNumber(length_value).value;
+                }
+            }
+            let mut size: i32 = 0;
+            if length > 0.0 {
+                length = trunc!(length);
+                if length > 65536.0 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("apply supports at most 65536 arguments")));
+                }
+                size = length as i32;
+            }
+            if size <= 4 && (target.strict & 32) != 0 {
+                return fs_apply_dispatch(target, new_this, source, size);
+            }
+            let new_args: JSArgs = [null; size];
+            let i: i32 = 0;
+            while i < size {
+                new_args[i] = fs_apply_get_index(source, i);
+                i += 1;
+            }
+            return fs_call_explicit(target, new_this, new_args, null);
+        }
+
         fn Reflect_apply(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
             // Callability is checked before CreateListFromArrayLike observes
             // the argument list, as required by Reflect.apply.
             if !ref_test!(target, Function) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.apply target must be callable")));
+                return fs_reflect_apply_target_not_callable();
             }
             let this_argument: anyref = null;
             if len!(arguments) > 1 { this_argument = arguments[1]; }
             let argument_source: anyref = null;
             if len!(arguments) > 2 { argument_source = arguments[2]; }
-            let argument_list: JSArgs = fs_create_list_from_array_like(argument_source);
-            return fs_call_explicit(target as Function, this_argument, argument_list, null);
+            return fs_apply_slow(target as Function, this_argument, argument_source, 1);
         }
 
         fn JAWSM_Call3_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -24139,78 +24243,14 @@ pub fn generate_module() -> WatModule {
         fn Function_apply(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // Check callability before any observable access to the argument list.
             if !ref_test!(this, Function) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("apply target is not callable")));
+                return fs_apply_target_not_callable();
             }
             let new_this: anyref = first_argument_or_null(arguments);
             let source: anyref = second_argument_or_null(arguments);
             if is_null_or_undefined(source) {
-                return call_function(this, new_this, create_arguments_0(), null);
+                return fs_call_explicit(this as Function, new_this, fs_empty_js_args, null);
             }
-            if !is_object(source) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("apply arguments must be an object")));
-            }
-
-            if ref_test!(source, ArgumentsObject) {
-                let args: ArgumentsObject = source as ArgumentsObject;
-                if ref_test!(args.properties, null) {
-                    let values: JSArgs = args.values as JSArgs;
-                    let size: i32 = len!(values);
-                    if size <= 65536 {
-                        if size <= 4 && (this as Function).strict & 32 != 0 {
-                            return fs_apply_dispatch(this as Function, new_this, args, size);
-                        }
-                        // An escaping source or re-entrant callee can change the
-                        // snapshot. The target must own an independent argument list.
-                        let list: JSArgs = [null; size];
-                        if ref_test!(args.mapping, null) {
-                            array_copy(JSArgs, JSArgs, list, 0, values, 0, size);
-                        } else {
-                            let i: i32 = 0;
-                            while i < size { list[i] = fs_arguments_index_value(args, i); i += 1; }
-                        }
-                        return fs_call_explicit(this as Function, new_this, list, null);
-                    }
-                }
-            }
-            // LengthOfArrayLike, with an explicit implementation limit. Keep the
-            // normalized length unboxed and never cast an unchecked f64 to i32.
-            // Reading length once also preserves changes made by indexed getters.
-            let mut length: f64;
-            if ref_test!(source, Array) { length = fs_array_length(source as Array) as f64; }
-            else {
-                let mut length_value: anyref = get_property_value(source, data!("length"));
-                if ref_test!(length_value, Number) { length = (length_value as Number).value; }
-                else {
-                    length_value = ToPrimitive(length_value, TO_PRIMITIVE_NUMBER);
-                    if ref_test!(length_value, BigInt) {
-                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert a BigInt length to a number")));
-                    }
-                    length = ToNumber(length_value).value;
-                }
-            }
-            let mut size: i32 = 0;
-            if length > 0.0 {
-                length = trunc!(length);
-                if length > 65536.0 {
-                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("apply supports at most 65536 arguments")));
-                }
-                size = length as i32;
-            }
-
-            // Keep the buffer fallback inline: extracting it would add a
-            // call frame to wide lists and arguments-observing targets.
-            if size <= 4 {
-                if (this as Function).strict & 32 != 0 {
-                    return fs_apply_dispatch(this as Function, new_this, source, size);
-                }
-            }
-            let new_args: JSArgs = [null; size];
-            let i: i32 = 0;
-            while i < size {
-                new_args[i] = fs_apply_get_index(source, i);
-                i += 1;
-            }
-            return fs_call_explicit(this as Function, new_this, new_args, null);
+            return fs_apply_slow(this as Function, new_this, source, 0);
         }
 
         // The scalar-argument pass adds a vector-free entry for small lists
@@ -44017,8 +44057,8 @@ pub fn generate_module() -> WatModule {
             let saved: i32 = memory::<i32>[site + 24];
             if shape_word <= FS_SHAPE_NARROW_LIMIT + 1 && saved > 0 && saved <= FS_SHAPE_NARROW_LIMIT + 1 && saved != shape_word {
                 let mode: i32 = memory::<i32>[site + 8];
-                // A view accessor's record (-33 to -35) gives way.
-                if mode == 0 || mode <= -32 {
+                // An unrecorded (-1) or view accessor's record (-33 to -35) gives way.
+                if mode == 0 || mode == -1 || mode <= -32 {
                     memory::<i32>[site + 4] = (shape_word << 6) | slot;
                     memory::<i32>[site + 12] = 0;
                     memory::<i32>[site + 16] = 0;
@@ -44555,7 +44595,12 @@ pub fn generate_module() -> WatModule {
                     // names a slot; each hit checks its current key and flags.
                     if ref_test!(holder, Function) {
                         let held_function: Function = holder as Function;
-                        let use_hint: i32 = fs_realm_count == 0;
+                        // Keep mark -7 exclusive to non-metadata names so
+                        // runtime_method_entry can trust it on unmaterialized
+                        // functions without shadowing own name/length/prototype.
+                        let non_meta: i32 = name != data!("name") && name != data!("length")
+                            && name != data!("prototype") && name != data!("caller") && name != data!("arguments");
+                        let use_hint: i32 = non_meta && fs_realm_count == 0;
                         if !use_hint && !ref_test!(global_function_prototype, null) {
                             use_hint = held_function == (global_function_prototype as Function)
                                 && (name == data!("call") || name == data!("apply"));
@@ -45977,6 +46022,12 @@ pub fn generate_module() -> WatModule {
                 }
                 return call_function(getter, receiver, fs_empty_js_args, null);
             }
+            return fs_call_getter_intrinsic(getter, receiver);
+        }
+
+        // Native intrinsic getter fast paths kept out of fs_call_getter so the
+        // JS getter entry stays frameless (zero non-tail calls).
+        fn fs_call_getter_intrinsic(getter: Function, receiver: anyref) -> anyref {
             if !ref_test!(fs_typedarray_length_getter, null) {
                 if getter == (fs_typedarray_length_getter as Function) && fs_is_uint8array(receiver) {
                     let length: i32 = fs_typedarray_live_length(fs_uint8array_record(receiver));
