@@ -610,6 +610,21 @@ pub fn precompile_runtimes(
     precompile_profile(engine, out_dir, targets, None)
 }
 
+/// Optional application-guided block-layout overlay for `offscript precompile`.
+#[derive(Clone, Debug, Default)]
+pub struct PrecompileTrainOptions {
+    pub node_entry: Option<PathBuf>,
+    pub paths: Option<String>,
+    pub headers: Option<String>,
+    pub rounds: Option<usize>,
+}
+
+impl PrecompileTrainOptions {
+    pub fn has_overlay(&self) -> bool {
+        self.node_entry.is_some()
+    }
+}
+
 /// The bootstrap CLI knows which workload matches its engine configuration.
 /// Custom embedder configurations keep the ordinary compilation path.
 #[doc(hidden)]
@@ -619,9 +634,36 @@ pub fn precompile_profile(
     targets: &[RuntimeTarget],
     profile: Option<Profile>,
 ) -> Result<()> {
+    precompile_profile_with_options(
+        engine,
+        out_dir,
+        targets,
+        profile,
+        &PrecompileTrainOptions::default(),
+    )
+}
+
+#[doc(hidden)]
+pub fn precompile_profile_with_options(
+    engine: &Engine,
+    out_dir: &Path,
+    targets: &[RuntimeTarget],
+    profile: Option<Profile>,
+    train_options: &PrecompileTrainOptions,
+) -> Result<()> {
     #[cfg(unix)]
     {
         ensure!(!targets.is_empty(), "select at least one runtime");
+        if train_options.has_overlay() {
+            let has_node_http = profile == Some(Profile::Http)
+                && targets
+                    .iter()
+                    .any(|t| t.variant == crate::units::Variant::Script && t.options.node_compat && t.options.host_fetch);
+            ensure!(
+                has_node_http,
+                "--train-node requires --config http with a script+host_fetch+node_compat runtime target"
+            );
+        }
         std::fs::create_dir_all(out_dir).context("create precompiled output directory")?;
         let path = std::path::absolute(out_dir)?;
         let files = crate::runtime_cache::FileStore::distribution(&path, true)?;
@@ -629,7 +671,14 @@ pub fn precompile_profile(
             .read(&index_name(), INDEX_LIMIT)
             .and_then(|bytes| decode_index(&bytes))
             .unwrap_or_default();
-        crate::units::precompile_distribution(engine, &files, &mut index, targets, profile)?;
+        crate::units::precompile_distribution_with_options(
+            engine,
+            &files,
+            &mut index,
+            targets,
+            profile,
+            train_options,
+        )?;
         publish(
             engine,
             &files,
@@ -644,7 +693,7 @@ pub fn precompile_profile(
     }
     #[cfg(not(unix))]
     {
-        let _ = (engine, out_dir, targets, profile);
+        let _ = (engine, out_dir, targets, profile, train_options);
         anyhow::bail!("secure precompiled distributions currently require Unix")
     }
 }
@@ -658,7 +707,16 @@ pub(crate) fn publish(
     wasm: &[u8],
     quick: bool,
 ) -> Result<()> {
-    publish_module(engine, files, index, key, wasm, quick, None)
+    publish_module(
+        engine,
+        files,
+        index,
+        key,
+        wasm,
+        quick,
+        None,
+        &PrecompileTrainOptions::default(),
+    )
 }
 
 #[cfg(unix)]
@@ -667,6 +725,7 @@ fn compile_artifact(
     wasm: &[u8],
     quick: bool,
     runtime: Option<(Profile, RuntimeTarget)>,
+    train_options: &PrecompileTrainOptions,
 ) -> Result<Vec<u8>> {
     #[cfg(all(
         feature = "probe-package-layout",
@@ -674,8 +733,9 @@ fn compile_artifact(
     ))]
     if !quick
         && let Some((profile, target)) = runtime
-        && let Some(native) = crate::runtime_layout::train(engine, profile, target, wasm)
-            .with_context(|| format!("training {profile:?} {}", target.describe()))?
+        && let Some(native) =
+            crate::runtime_layout::train_with_options(engine, profile, target, wasm, train_options)
+                .with_context(|| format!("training {profile:?} {}", target.describe()))?
     {
         return Ok(native);
     }
@@ -685,13 +745,19 @@ fn compile_artifact(
     )))]
     if !quick
         && runtime.is_some()
-        && (std::env::var_os("OFFSCRIPT_LAYOUT_TRAIN_NODE").is_some_and(|v| !v.is_empty())
+        && (train_options.has_overlay()
+            || std::env::var_os("OFFSCRIPT_LAYOUT_TRAIN_NODE").is_some_and(|v| !v.is_empty())
             || std::env::var_os("OFFSCRIPT_LAYOUT_OVERLAY").is_some_and(|v| !v.is_empty()))
     {
         anyhow::bail!(
             "app-guided runtime layout training requires building offscript with --features probe-package-layout"
         );
     }
+    #[cfg(not(all(
+        feature = "probe-package-layout",
+        not(feature = "embed-precompiled-runtimes")
+    )))]
+    let _ = train_options;
     let _ = runtime;
     wasmtime::CodeBuilder::new(engine)
         .wasm_binary(wasm, None)
@@ -708,8 +774,9 @@ pub(crate) fn publish_module(
     wasm: &[u8],
     quick: bool,
     runtime: Option<(Profile, RuntimeTarget)>,
+    train_options: &PrecompileTrainOptions,
 ) -> Result<()> {
-    let native = compile_artifact(engine, wasm, quick, runtime)?;
+    let native = compile_artifact(engine, wasm, quick, runtime, train_options)?;
     // A trained runtime has the same source and compatibility keys as an
     // untrained one. Give different machine code distinct extraction paths.
     let digest = crate::units::sha256(if runtime.is_some() {
@@ -769,6 +836,7 @@ mod tests {
                 &wasm,
                 false,
                 Some((Profile::Default, RuntimeTarget::default())),
+                &PrecompileTrainOptions::default(),
             )
             .unwrap();
             let entries = &index["runtime"];

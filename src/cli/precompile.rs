@@ -6,6 +6,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut runtime_specs: Vec<String> = Vec::new();
     let mut host_fetch = false;
     let mut node_compat = false;
+    let mut train_options = offscript::precompiled::PrecompileTrainOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--out" => out = Some(PathBuf::from(args.next().context("--out DIR")?)),
@@ -30,8 +31,42 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             }
             "--host-fetch" => host_fetch = true,
             "--node" | "--node-compat" => node_compat = true,
+            "--train-node" => {
+                train_options.node_entry = Some(PathBuf::from(
+                    args.next().context("--train-node ENTRY")?,
+                ));
+            }
+            "--train-paths" => {
+                train_options.paths = Some(
+                    args.next()
+                        .context("--train-paths PATH[,METHOD PATH...]")?,
+                );
+            }
+            "--train-headers" => {
+                train_options.headers = Some(
+                    args.next()
+                        .context("--train-headers NAME:VALUE[,NAME:VALUE...]")?,
+                );
+            }
+            "--train-rounds" => {
+                let raw = args.next().context("--train-rounds N")?;
+                let rounds: usize = raw
+                    .parse()
+                    .with_context(|| format!("invalid --train-rounds '{raw}'"))?;
+                ensure!(rounds >= 1, "--train-rounds must be >= 1");
+                train_options.rounds = Some(rounds);
+            }
             _ => bail!("unknown precompile argument {arg}"),
         }
+    }
+    if (train_options.paths.is_some()
+        || train_options.headers.is_some()
+        || train_options.rounds.is_some())
+        && train_options.node_entry.is_none()
+        && std::env::var_os("OFFSCRIPT_LAYOUT_TRAIN_NODE").is_none_or(|v| v.is_empty())
+        && std::env::var_os("OFFSCRIPT_LAYOUT_OVERLAY").is_none_or(|v| v.is_empty())
+    {
+        bail!("--train-paths, --train-headers, and --train-rounds require --train-node ENTRY");
     }
     let out = out.context("precompile requires --out DIR")?;
     ensure!(
@@ -55,7 +90,13 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut config = offscript::engine_profile(profile);
     offscript::configure_precompile_target(&mut config, target)?;
     let engine = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    offscript::precompiled::precompile_profile(&engine, &out, &targets, Some(profile))?;
+    offscript::precompiled::precompile_profile_with_options(
+        &engine,
+        &out,
+        &targets,
+        Some(profile),
+        &train_options,
+    )?;
     let profile_label = match profile {
         offscript::Profile::Default => "default",
         offscript::Profile::Cli => "CLI",

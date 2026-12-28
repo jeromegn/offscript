@@ -28,7 +28,7 @@ mod preparation;
 mod precompiled;
 use precompiled::{distribution_stem, runtime_key, engine_key, shell_key, entry_key};
 #[cfg(unix)]
-pub(crate) use precompiled::precompile_distribution;
+pub(crate) use precompiled::precompile_distribution_with_options;
 pub(crate) use precompiled::{precompile_private, private_is_precompiled};
 pub use preparation::{RuntimePreparation, runtime_preparation};
 #[cfg(test)]

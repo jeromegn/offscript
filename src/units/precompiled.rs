@@ -54,12 +54,13 @@ fn private_intl_batch_name(engine: &wasmtime::Engine, parts: crate::intl_partiti
 }
 
 #[cfg(unix)]
-pub(crate) fn precompile_distribution(
+pub(crate) fn precompile_distribution_with_options(
     engine: &wasmtime::Engine,
     files: &FileStore,
     index: &mut crate::precompiled::Index,
     targets: &[crate::precompiled::RuntimeTarget],
     profile: Option<crate::precompiled::Profile>,
+    train_options: &crate::precompiled::PrecompileTrainOptions,
 ) -> Result<()> {
     for target in targets {
         let crate::precompiled::RuntimeTarget { variant, options } = *target;
@@ -80,6 +81,7 @@ pub(crate) fn precompile_distribution(
                 image.as_ref(),
                 false,
                 profile.map(|profile| (profile, *target)),
+                train_options,
             )?;
             let entry = script_record::template(&runtime, 0, 0)?;
             let code_end = script_record::read(&entry)?

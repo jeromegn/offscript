@@ -398,21 +398,22 @@ fn log_layout_stats(
 /// ordinary second compilation for larger runtimes and unsupported ISAs.
 const RECORDING_BYTES: usize = 64 << 20;
 
-pub(crate) fn train(
+pub(crate) fn train_with_options(
     engine: &Engine,
     profile: Profile,
     target: RuntimeTarget,
     wasm: &[u8],
+    train_options: &crate::precompiled::PrecompileTrainOptions,
 ) -> Result<Option<Vec<u8>>> {
     let Some(exercise) = workload(profile, target) else {
         return Ok(None);
     };
     if std::env::var("OFFSCRIPT_PRECOMPILE_LAYOUT").as_deref() == Ok("0") {
         return Ok(None);
-    }
+    };
     let stats_mode = StatsMode::from_env();
     let overlay = if is_node_http_target(profile, target) {
-        node::OverlayConfig::from_env()?
+        node::OverlayConfig::resolve(train_options)?
     } else {
         None
     };
@@ -585,6 +586,19 @@ mod tests {
         );
         assert!(node::parse_overlay_paths("").is_err());
         assert!(node::parse_overlay_paths("no-leading-slash").is_err());
+
+        let resolved = node::OverlayConfig::resolve(&crate::precompiled::PrecompileTrainOptions {
+            node_entry: Some(std::path::PathBuf::from("server.mjs")),
+            paths: Some("/, POST /api/items".into()),
+            headers: Some("x-env:prod, accept-language:en".into()),
+            rounds: Some(12),
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(resolved.entry, std::path::PathBuf::from("server.mjs"));
+        assert_eq!(resolved.steps.len(), 2);
+        assert_eq!(resolved.headers.get("x-env").map(String::as_str), Some("prod"));
+        assert_eq!(resolved.rounds, 12);
     }
 
     #[test]

@@ -100,35 +100,63 @@ fn parse_overlay_headers(raw: &str) -> Result<BTreeMap<String, String>> {
 }
 
 impl OverlayConfig {
-    pub(super) fn from_env() -> Result<Option<Self>> {
-        let entry = std::env::var_os("OFFSCRIPT_LAYOUT_TRAIN_NODE")
-            .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var_os("OFFSCRIPT_LAYOUT_OVERLAY").filter(|v| !v.is_empty()));
+    pub(super) fn resolve(
+        options: &crate::precompiled::PrecompileTrainOptions,
+    ) -> Result<Option<Self>> {
+        let entry = options
+            .node_entry
+            .clone()
+            .or_else(|| {
+                std::env::var_os("OFFSCRIPT_LAYOUT_TRAIN_NODE")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                std::env::var_os("OFFSCRIPT_LAYOUT_OVERLAY")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            });
         let Some(entry) = entry else {
             return Ok(None);
         };
-        let raw_paths = std::env::var("OFFSCRIPT_LAYOUT_TRAIN_PATHS")
-            .ok()
+        let raw_paths = options
+            .paths
+            .clone()
             .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("OFFSCRIPT_LAYOUT_TRAIN_PATHS")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
             .unwrap_or_else(|| "/".to_owned());
         let steps = parse_overlay_paths(&raw_paths)?;
-        let headers = match std::env::var("OFFSCRIPT_LAYOUT_TRAIN_HEADERS") {
-            Ok(raw) if !raw.trim().is_empty() => parse_overlay_headers(&raw)?,
-            _ => BTreeMap::new(),
-        };
-        let rounds = match std::env::var("OFFSCRIPT_LAYOUT_TRAIN_ROUNDS") {
-            Ok(raw) if !raw.trim().is_empty() => {
-                let parsed: usize = raw
-                    .trim()
-                    .parse()
-                    .with_context(|| format!("invalid OFFSCRIPT_LAYOUT_TRAIN_ROUNDS='{raw}'"))?;
-                ensure!(parsed >= 1, "OFFSCRIPT_LAYOUT_TRAIN_ROUNDS must be >= 1");
-                parsed
+        let headers = if let Some(raw) = options.headers.as_deref().filter(|v| !v.trim().is_empty())
+        {
+            parse_overlay_headers(raw)?
+        } else {
+            match std::env::var("OFFSCRIPT_LAYOUT_TRAIN_HEADERS") {
+                Ok(raw) if !raw.trim().is_empty() => parse_overlay_headers(&raw)?,
+                _ => BTreeMap::new(),
             }
-            _ => DEFAULT_OVERLAY_ROUNDS,
+        };
+        let rounds = if let Some(rounds) = options.rounds {
+            ensure!(rounds >= 1, "--train-rounds must be >= 1");
+            rounds
+        } else {
+            match std::env::var("OFFSCRIPT_LAYOUT_TRAIN_ROUNDS") {
+                Ok(raw) if !raw.trim().is_empty() => {
+                    let parsed: usize = raw
+                        .trim()
+                        .parse()
+                        .with_context(|| format!("invalid OFFSCRIPT_LAYOUT_TRAIN_ROUNDS='{raw}'"))?;
+                    ensure!(parsed >= 1, "OFFSCRIPT_LAYOUT_TRAIN_ROUNDS must be >= 1");
+                    parsed
+                }
+                _ => DEFAULT_OVERLAY_ROUNDS,
+            }
         };
         Ok(Some(Self {
-            entry: PathBuf::from(entry),
+            entry,
             steps,
             headers,
             rounds,
