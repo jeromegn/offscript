@@ -120,6 +120,374 @@ pub fn returned_rest_length(params: &FormalParameters<'_>, statements: &[Stateme
         Expression::Identifier(id) if id.name == rest.name)).then(|| params.items.len() as i32)
 }
 
+fn is_pure_pattern_literal(e: &Expression<'_>) -> bool {
+    match e.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_) => true,
+        Expression::UnaryExpression(u) if u.operator == U::Void => matches!(
+            u.argument.get_inner_expression(),
+            Expression::NumericLiteral(_)
+                | Expression::StringLiteral(_)
+                | Expression::BooleanLiteral(_)
+                | Expression::NullLiteral(_)
+        ),
+        _ => false,
+    }
+}
+
+fn const_nonneg_i32(e: &Expression<'_>) -> Option<i32> {
+    let Expression::NumericLiteral(n) = e.get_inner_expression() else {
+        return None;
+    };
+    if !n.value.is_finite() || n.value < 0.0 || n.value > i32::MAX as f64 || n.value.fract() != 0.0 {
+        return None;
+    }
+    Some(n.value as i32)
+}
+
+fn is_fast_array_pattern(p: &ArrayPattern<'_>) -> bool {
+    if p.elements.len() > 32 {
+        return false;
+    }
+    let elements_ok = p.elements.iter().all(|el| match el {
+        None => true,
+        Some(BindingPattern::BindingIdentifier(_)) => true,
+        Some(BindingPattern::AssignmentPattern(ap)) => {
+            matches!(ap.left, BindingPattern::BindingIdentifier(_))
+                && is_pure_pattern_literal(&ap.right)
+        }
+        _ => false,
+    });
+    let rest_ok = p
+        .rest
+        .as_ref()
+        .is_none_or(|r| matches!(r.argument, BindingPattern::BindingIdentifier(_)));
+    elements_ok && rest_ok
+}
+
+enum ElidedRest<'a, 'b> {
+    /// A single top-level `const/let/var [e0, e1, ...] = rest_id;` consumes the
+    /// rest parameter, which is otherwise unused anywhere in the function.
+    Destructure {
+        start: i32,
+        stmt_index: usize,
+        kind: VarType,
+        pattern: &'b ArrayPattern<'a>,
+    },
+    /// `rest_id` is never mutated, captured, or passed as a receiver; it is
+    /// either unused or read only via `rest_id.length` / `rest_id[const_i]`.
+    Indexed { name: &'a str, start: i32 },
+}
+
+fn rest_pattern_binds_name(p: &ArrayPattern<'_>, name: &str) -> bool {
+    let in_el = p.elements.iter().any(|el| match el {
+        Some(BindingPattern::BindingIdentifier(id)) => id.name == name,
+        Some(BindingPattern::AssignmentPattern(ap)) => {
+            matches!(&ap.left, BindingPattern::BindingIdentifier(id) if id.name == name)
+        }
+        _ => false,
+    });
+    let in_rest = p
+        .rest
+        .as_ref()
+        .is_some_and(|r| matches!(&r.argument, BindingPattern::BindingIdentifier(id) if id.name == name));
+    in_el || in_rest
+}
+
+fn rest_unused_outside(name: &str, statements: &[Statement<'_>], skip_index: usize) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Check<'a> {
+        name: &'a str,
+        valid: bool,
+        in_non_arrow_fn: bool,
+    }
+    impl<'a> Visit<'a> for Check<'_> {
+        fn visit_with_statement(&mut self, _: &WithStatement<'a>) {
+            self.valid = false;
+        }
+        fn visit_function(&mut self, f: &oxc_ast::ast::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if !self.valid {
+                return;
+            }
+            let prev = std::mem::replace(&mut self.in_non_arrow_fn, true);
+            walk::walk_function(self, f, flags);
+            self.in_non_arrow_fn = prev;
+        }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if !self.valid {
+                return;
+            }
+            if matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval") {
+                self.valid = false;
+                return;
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            if id.name == self.name {
+                self.valid = false;
+            }
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if id.name == self.name || (!self.in_non_arrow_fn && id.name == "arguments") {
+                self.valid = false;
+            }
+        }
+    }
+    let mut check = Check {
+        name,
+        valid: true,
+        in_non_arrow_fn: false,
+    };
+    for (idx, stmt) in statements.iter().enumerate() {
+        if idx == skip_index {
+            continue;
+        }
+        check.visit_statement(stmt);
+        if !check.valid {
+            return false;
+        }
+    }
+    true
+}
+
+fn rest_only_indexed_or_unused(name: &str, start: i32, statements: &[Statement<'_>]) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Check<'a> {
+        name: &'a str,
+        start: i32,
+        valid: bool,
+        in_nested: bool,
+        in_non_arrow_fn: bool,
+        in_target: bool,
+    }
+    impl Check<'_> {
+        fn is_rest_member(&self, e: &Expression<'_>) -> bool {
+            match e.get_inner_expression() {
+                Expression::StaticMemberExpression(m) => {
+                    matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == self.name)
+                }
+                Expression::ComputedMemberExpression(m) => {
+                    matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == self.name)
+                }
+                _ => false,
+            }
+        }
+    }
+    impl<'a> Visit<'a> for Check<'_> {
+        fn visit_with_statement(&mut self, _: &WithStatement<'a>) {
+            self.valid = false;
+        }
+        fn visit_function(&mut self, f: &oxc_ast::ast::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if !self.valid {
+                return;
+            }
+            let prev = std::mem::replace(&mut self.in_nested, true);
+            let prev_fn = std::mem::replace(&mut self.in_non_arrow_fn, true);
+            walk::walk_function(self, f, flags);
+            self.in_non_arrow_fn = prev_fn;
+            self.in_nested = prev;
+        }
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            if !self.valid {
+                return;
+            }
+            let prev = std::mem::replace(&mut self.in_nested, true);
+            walk::walk_arrow_function_expression(self, f);
+            self.in_nested = prev;
+        }
+        fn visit_class(&mut self, c: &Class<'a>) {
+            if !self.valid {
+                return;
+            }
+            let prev = std::mem::replace(&mut self.in_nested, true);
+            walk::walk_class(self, c);
+            self.in_nested = prev;
+        }
+        fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+            if !self.valid {
+                return;
+            }
+            let prev = std::mem::replace(&mut self.in_target, true);
+            walk::walk_assignment_target(self, target);
+            self.in_target = prev;
+        }
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            if !self.valid {
+                return;
+            }
+            let prev = std::mem::replace(&mut self.in_target, true);
+            walk::walk_simple_assignment_target(self, target);
+            self.in_target = prev;
+        }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if !self.valid {
+                return;
+            }
+            if matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval")
+                || self.is_rest_member(&call.callee)
+            {
+                self.valid = false;
+                return;
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_tagged_template_expression(&mut self, expr: &TaggedTemplateExpression<'a>) {
+            if !self.valid {
+                return;
+            }
+            if self.is_rest_member(&expr.tag) {
+                self.valid = false;
+                return;
+            }
+            walk::walk_tagged_template_expression(self, expr);
+        }
+        fn visit_unary_expression(&mut self, expr: &UnaryExpression<'a>) {
+            if !self.valid {
+                return;
+            }
+            if expr.operator == U::Delete && self.is_rest_member(&expr.argument) {
+                self.valid = false;
+                return;
+            }
+            walk::walk_unary_expression(self, expr);
+        }
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if !self.valid {
+                return;
+            }
+            if !self.in_nested && !self.in_target {
+                match e {
+                    Expression::StaticMemberExpression(m)
+                        if !m.optional
+                            && m.property.name == "length"
+                            && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == self.name) =>
+                    {
+                        return;
+                    }
+                    Expression::ComputedMemberExpression(m)
+                        if !m.optional
+                            && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == self.name) =>
+                    {
+                        if const_nonneg_i32(&m.expression)
+                            .and_then(|k| self.start.checked_add(k))
+                            .is_none()
+                        {
+                            self.valid = false;
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            walk::walk_expression(self, e);
+        }
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            if id.name == self.name {
+                self.valid = false;
+            }
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if id.name == self.name || (!self.in_non_arrow_fn && id.name == "arguments") {
+                self.valid = false;
+            }
+        }
+    }
+    let mut check = Check {
+        name,
+        start,
+        valid: true,
+        in_nested: false,
+        in_non_arrow_fn: false,
+        in_target: false,
+    };
+    for stmt in statements {
+        check.visit_statement(stmt);
+        if !check.valid {
+            return false;
+        }
+    }
+    true
+}
+
+fn analyze_elided_rest<'a, 'b>(
+    params: &'b FormalParameters<'a>,
+    statements: &'b [Statement<'a>],
+    has_rest_guard: bool,
+) -> Option<ElidedRest<'a, 'b>> {
+    let BindingPattern::BindingIdentifier(rest_id) = &params.rest.as_ref()?.rest.argument else {
+        return None;
+    };
+    if rest_id.name == "arguments" {
+        return None;
+    }
+    if params.items.iter().any(|p| {
+        !matches!(&p.pattern, BindingPattern::BindingIdentifier(id) if id.name != rest_id.name && id.name != "arguments")
+            || p.initializer
+                .as_ref()
+                .is_some_and(|e| !is_pure_pattern_literal(e))
+    }) {
+        return None;
+    }
+    let start = i32::try_from(params.items.len()).ok()?;
+    if has_rest_guard {
+        for (idx, stmt) in statements.iter().enumerate() {
+            let Statement::VariableDeclaration(decl) = stmt else {
+                continue;
+            };
+            if matches!(
+                decl.kind,
+                VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+            ) || decl.declarations.len() != 1
+            {
+                continue;
+            }
+            let d = &decl.declarations[0];
+            let Some(init) = d.init.as_ref() else {
+                continue;
+            };
+            if !matches!(init.get_inner_expression(), Expression::Identifier(id) if id.name == rest_id.name) {
+                continue;
+            }
+            let BindingPattern::ArrayPattern(pat) = &d.id else {
+                continue;
+            };
+            if !is_fast_array_pattern(pat)
+                || rest_pattern_binds_name(pat, rest_id.name.as_str())
+                || rest_pattern_binds_name(pat, "arguments")
+            {
+                continue;
+            }
+            if start.checked_add(pat.elements.len() as i32).is_none() {
+                continue;
+            }
+            if rest_unused_outside(rest_id.name.as_str(), statements, idx) {
+                let kind = match decl.kind {
+                    VariableDeclarationKind::Let => VarType::Let,
+                    VariableDeclarationKind::Const => VarType::Const,
+                    _ => VarType::Var,
+                };
+                return Some(ElidedRest::Destructure {
+                    start,
+                    stmt_index: idx,
+                    kind,
+                    pattern: pat,
+                });
+            }
+        }
+    }
+    if rest_only_indexed_or_unused(rest_id.name.as_str(), start, statements) {
+        return Some(ElidedRest::Indexed {
+            name: rest_id.name.as_str(),
+            start,
+        });
+    }
+    None
+}
+
 /// The entire body reads one property of its implicit arguments binding.
 pub fn returned_actual(statements: &[Statement<'_>]) -> Option<i32> {
     let [Statement::ReturnStatement(ret)] = statements else { return None };
@@ -1408,6 +1776,28 @@ impl WasmTranslator {
         // index can expose only the receiver, with no other observer of the alias.
         let rest_length = f.body.filter(|_| f.suspension == 0 && !env.derived && !env.constructor_hooks && env.preparation.is_none())
             .and_then(|body| returned_rest_length(f.params, &body.statements));
+        let has_rest_guard = self.module.get_function("fs_destructure_rest_guard").is_some();
+        let elided_rest = f
+            .body
+            .filter(|_| {
+                rest_length.is_none()
+                    && !borrowed
+                    && !direct_eval
+                    && !parameter_scope
+                    && f.suspension == 0
+                    && !env.derived
+                    && !env.constructor_hooks
+                    && env.preparation.is_none()
+                    && self.with_depth == 0
+            })
+            .and_then(|body| analyze_elided_rest(f.params, &body.statements, has_rest_guard));
+        let outer_elided_rest = std::mem::replace(
+            &mut self.elided_rest,
+            match &elided_rest {
+                Some(ElidedRest::Indexed { name, start }) => Some(((*name).to_owned(), *start)),
+                _ => None,
+            },
+        );
         let returned_actual = actual_body.and_then(returned_actual);
         let slice = actual_body.filter(|_| f.params.items.is_empty()).and_then(returned_actual_call).and_then(|call| match call {
             ActualCall::Slice(target, start) => Some((target, start)),
@@ -1417,7 +1807,7 @@ impl WasmTranslator {
             && actual_body.is_some_and(|body| returned_actual_call(body).is_none() && local_actuals(body, (!unmapped).then_some(f.params)));
         if local_actuals {
             self.current_function().add_local_exact("$fs_actual_object", WasmType::Anyref);
-        } else if env.own_arguments && returned_actual.is_none() && rest_length.is_none() && slice.is_none() {
+        } else if env.own_arguments && returned_actual.is_none() && rest_length.is_none() && slice.is_none() && elided_rest.is_none() {
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
                 W::local_get("$arguments"),
@@ -1461,7 +1851,12 @@ impl WasmTranslator {
             let code = self.oxc_pattern(&parameter.pattern, value, VarType::Param);
             self.current_function().add_instructions(code);
         }
-        if let Some(rest) = f.params.rest.as_ref().filter(|_| rest_length.is_none()) {
+        if let Some(rest) = f
+            .params
+            .rest
+            .as_ref()
+            .filter(|_| rest_length.is_none() && elided_rest.is_none())
+        {
             let value = vec![
                 W::local_get("$arguments"),
                 W::i32_const(f.params.items.len() as i32),
@@ -1607,11 +2002,23 @@ impl WasmTranslator {
             let resources = self.oxc_begin_resources(body.statements.iter());
             if let Some(resources) = resources {
                 let mut code = Vec::new();
-                for s in &body.statements { code.extend(self.oxc_statement(s)); }
+                for (idx, s) in body.statements.iter().enumerate() {
+                    match &elided_rest {
+                        Some(ElidedRest::Destructure {
+                            start,
+                            stmt_index,
+                            kind,
+                            pattern,
+                        }) if idx == *stmt_index => {
+                            code.extend(self.oxc_rest_destructure(*start, kind.clone(), pattern));
+                        }
+                        _ => code.extend(self.oxc_statement(s)),
+                    }
+                }
                 let code = self.oxc_end_resources(code, resources);
                 self.current_function().add_instructions(code);
             } else {
-                if let Some(view) = (self.optimize_scalar_arguments && f.suspension == 0 && env.preparation.is_none())
+                if let Some(view) = (self.optimize_scalar_arguments && f.suspension == 0 && env.preparation.is_none() && elided_rest.is_none())
                     .then(|| crate::intrinsics::own_queries::projection(&body.statements)).flatten()
                     .filter(|view| self.can_project_query(view))
                 {
@@ -1621,9 +2028,34 @@ impl WasmTranslator {
                 // A leading run of `this.name = value` (oxc_field_run).
                 let (start, run) = if !f.arrow && f.suspension == 0 { field_run(&body.statements, f.params) } else { (0, 0) };
                 let mut parts: Vec<InstructionsList> = Vec::with_capacity(body.statements.len());
-                parts.extend(body.statements[..start].iter().map(|s| self.oxc_statement(s)));
+                for (idx, s) in body.statements[..start].iter().enumerate() {
+                    match &elided_rest {
+                        Some(ElidedRest::Destructure {
+                            start: rest_start,
+                            stmt_index,
+                            kind,
+                            pattern,
+                        }) if idx == *stmt_index => {
+                            parts.push(self.oxc_rest_destructure(*rest_start, kind.clone(), pattern));
+                        }
+                        _ => parts.push(self.oxc_statement(s)),
+                    }
+                }
                 if run > 0 { parts.push(self.oxc_field_run(&body.statements[start..start + run])); }
-                parts.extend(body.statements[start + run..].iter().map(|s| self.oxc_statement(s)));
+                for (offset, s) in body.statements[start + run..].iter().enumerate() {
+                    let idx = start + run + offset;
+                    match &elided_rest {
+                        Some(ElidedRest::Destructure {
+                            start: rest_start,
+                            stmt_index,
+                            kind,
+                            pattern,
+                        }) if idx == *stmt_index => {
+                            parts.push(self.oxc_rest_destructure(*rest_start, kind.clone(), pattern));
+                        }
+                        _ => parts.push(self.oxc_statement(s)),
+                    }
+                }
                 let code = self.oxc_split_parts(parts);
                 self.current_function().add_instructions(code);
                 }
@@ -1676,6 +2108,7 @@ impl WasmTranslator {
         self.in_field_initializer = outer_field;
         self.strict = outer_strict;
         self.tier0_constructor_hooks = outer_hooks;
+        self.elided_rest = outer_elided_rest;
         // Pattern helpers initialize cells selected by the interpreter. The
         // declaration scope travels in meta; nested class static blocks own
         // their declarations and must keep ordinary declaration semantics.
@@ -4037,135 +4470,493 @@ impl WasmTranslator {
                 let source = self
                     .current_function()
                     .add_local("$pattern_source", WasmType::Anyref);
-                let iterator = self
-                    .current_function()
-                    .add_local("$pattern_iterator", WasmType::Anyref);
-                let next = self
-                    .current_function()
-                    .add_local("$pattern_next", WasmType::Anyref);
-                let step = self
-                    .current_function()
-                    .add_local("$pattern_step", WasmType::Anyref);
-                let value_local = self
-                    .current_function()
-                    .add_local("$pattern_value", WasmType::Anyref);
-                let done = self
-                    .current_function()
-                    .add_local("$pattern_done", WasmType::I32);
                 let mut code = value;
-                code.extend([W::local_set(&source), W::i32_const(1), W::local_set(&done)]);
-                let mut bindings = vec![
-                    W::local_get(&source),
-                    // An elision calls next with the iterator itself.
-                    W::call(if p.elements.iter().any(Option::is_none) { "$get_iterator" } else { "$fs_loop_iterator" }),
-                    W::local_set(&iterator),
-                    W::ref_null_any(),
-                    W::local_set(&source),
-                    W::local_get(&iterator),
-                    W::call("$get_iterator_next_method"),
-                    W::local_set(&next),
-                    W::i32_const(0),
-                    W::local_set(&done),
-                ];
-                for element in &p.elements {
-                    if element.is_none() {
-                        self.ensure_pattern_elision_step();
-                    }
-                    let reference = element.as_ref().and_then(|p| self.oxc_with_pattern_reference(p, &kind))
-                        .map(|(resolve, reference)| { bindings.extend(resolve); reference });
-                    bindings.extend(Self::pattern_iterator_step(
-                        &iterator,
-                        &next,
-                        &done,
-                        &step,
-                        &value_local,
-                        element.is_some(),
-                    ));
-                    if let Some(element) = element {
-                        if let Some(reference) = reference {
-                            bindings.extend(self.oxc_with_pattern_binding(element, vec![W::local_get(&value_local)], &reference));
-                        } else {
-                            bindings.extend(self.oxc_pattern(element, vec![W::local_get(&value_local)], kind.clone()));
-                        }
-                    }
-                }
-                let rest_array = p.rest.as_ref().map(|rest| {
-                    let array = self
+                code.push(W::local_set(&source));
+                let script_var = matches!(kind, VarType::Var)
+                    && (self.current_function().name == "init"
+                        || self
+                            .current_function()
+                            .locals
+                            .contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")));
+                let can_fast = !self.oxc_suspends()
+                    && self.with_depth == 0
+                    && !script_var
+                    && is_fast_array_pattern(p)
+                    && self.module.get_function("fs_destructure_array_guard").is_some();
+                if can_fast {
+                    let hoist = self.oxc_pattern_can_hoist(p, &kind);
+                    let fast_arr = self
                         .current_function()
-                        .add_local("$pattern_rest", WasmType::Anyref);
-                    let loop_label = format!("{array}_loop");
-                    let break_label = format!("{array}_break");
-                    let mut consume = vec![
-                        W::i32_const(0),
-                        W::call("$create_array"),
-                        W::local_set(&array),
-                    ];
-                    let mut iteration = vec![W::local_get(&done), W::br_if(&break_label)];
-                    iteration.extend(Self::pattern_iterator_step(
-                        &iterator,
-                        &next,
-                        &done,
-                        &step,
-                        &value_local,
-                        true,
-                    ));
-                    iteration.extend([
-                        W::local_get(&done),
-                        W::br_if(&break_label),
-                        W::local_get(&array),
-                        W::ref_cast(WasmType::r#ref("$Array")),
-                        W::local_get(&value_local),
-                        W::call("$fs_spread_append"),
-                        W::br(&loop_label),
-                    ]);
-                    consume.push(W::block(
-                        &break_label,
-                        Signature::default(),
-                        vec![W::r#loop(&loop_label, iteration)],
-                    ));
-                    consume.push(W::local_get(&array));
-                    bindings.extend(self.oxc_pattern(&rest.argument, consume, kind));
-                    array
-                });
-                code.extend(crate::finally::lower_with_completion(
-                    self.current_function(),
-                    bindings,
-                    |completion| {
-                        let mut cleanup = vec![
-                            W::ref_null_any(),
-                            W::local_set(&source),
-                            W::ref_null_any(),
-                            W::local_set(&next),
-                            W::ref_null_any(),
-                            W::local_set(&step),
-                            W::ref_null_any(),
-                            W::local_set(&value_local),
+                        .add_local("$pattern_fast_array", WasmType::ref_null("$Array"));
+                    let elem_locals: Vec<Option<tarnik_ast::Name>> = if hoist {
+                        p.elements
+                            .iter()
+                            .map(|el| {
+                                el.as_ref().map(|_| {
+                                    self.current_function()
+                                        .add_local("$pattern_fast_el", WasmType::Anyref)
+                                })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let rest_local = if hoist {
+                        p.rest.as_ref().map(|_| {
+                            self.current_function()
+                                .add_local("$pattern_fast_rest", WasmType::Anyref)
+                        })
+                    } else {
+                        None
+                    };
+                    let mut fast = vec![W::ref_null_any(), W::local_set(&source)];
+                    for (idx, element) in p.elements.iter().enumerate() {
+                        let Some(element) = element else { continue };
+                        let read = vec![
+                            W::local_get(&fast_arr),
+                            W::i32_const(idx as i32),
+                            W::call("$fs_destructure_array_get"),
                         ];
-                        if let Some(array) = rest_array {
-                            cleanup.extend([W::ref_null_any(), W::local_set(array)]);
+                        if hoist {
+                            fast.extend(read);
+                            fast.push(W::local_set(elem_locals[idx].as_ref().unwrap()));
+                        } else {
+                            fast.extend(self.oxc_pattern(element, read, kind.clone()));
                         }
-                        cleanup.extend([
-                            W::local_get(&done),
-                            W::I32Eqz,
-                            W::r#if(
-                                vec![
-                                    W::local_get(&iterator),
-                                    W::ref_null_any(),
-                                    W::local_set(&iterator),
-                                    W::local_get(completion),
-                                    W::i32_const(2),
-                                    W::I32Eq,
-                                    W::call("$fs_iterator_close"),
-                                ],
-                                Some(vec![W::ref_null_any(), W::local_set(&iterator)]),
-                            ),
-                        ]);
-                        cleanup
-                    },
-                ));
-                code
+                    }
+                    if let Some(rest) = &p.rest {
+                        let read = vec![
+                            W::local_get(&fast_arr),
+                            W::i32_const(p.elements.len() as i32),
+                            W::call("$fs_destructure_array_rest"),
+                        ];
+                        if hoist {
+                            fast.extend(read);
+                            fast.push(W::local_set(rest_local.as_ref().unwrap()));
+                        } else {
+                            fast.extend(self.oxc_pattern(&rest.argument, read, kind.clone()));
+                        }
+                    }
+                    fast.extend([
+                        W::ref_null(WasmType::ref_null("$Array")),
+                        W::local_set(&fast_arr),
+                    ]);
+                    let slow = self.oxc_array_pattern_iterator(
+                        p,
+                        &source,
+                        kind.clone(),
+                        hoist.then_some((elem_locals.as_slice(), rest_local.as_ref())),
+                    );
+                    code.extend([
+                        W::local_get(&source),
+                        W::i32_const(i32::from(p.rest.is_some())),
+                        W::call("$fs_destructure_array_guard"),
+                        W::local_tee(&fast_arr),
+                        W::ref_test(WasmType::NullRef),
+                        W::I32Eqz,
+                        W::r#if(fast, Some(slow)),
+                    ]);
+                    if hoist {
+                        code.extend(self.oxc_bind_hoisted_array_pattern(
+                            p,
+                            &elem_locals,
+                            rest_local.as_ref(),
+                            kind,
+                        ));
+                    }
+                    code
+                } else {
+                    code.extend(self.oxc_array_pattern_iterator(p, &source, kind, None));
+                    code
+                }
             }
         }
+    }
+
+    fn oxc_pattern_can_hoist(&mut self, p: &ArrayPattern<'_>, kind: &VarType) -> bool {
+        if !matches!(kind, VarType::Let | VarType::Const) {
+            return false;
+        }
+        let elements_ok = p.elements.iter().all(|el| match el {
+            None => true,
+            Some(BindingPattern::BindingIdentifier(id)) => {
+                self.oxc_binding_key(id.name.as_str()) >= crate::RENAMED_TAG
+            }
+            Some(BindingPattern::AssignmentPattern(ap)) => {
+                matches!(&ap.left, BindingPattern::BindingIdentifier(id)
+                    if self.oxc_binding_key(id.name.as_str()) >= crate::RENAMED_TAG)
+            }
+            _ => false,
+        });
+        let rest_ok = p.rest.as_ref().is_none_or(|r| {
+            matches!(&r.argument, BindingPattern::BindingIdentifier(id)
+                if self.oxc_binding_key(id.name.as_str()) >= crate::RENAMED_TAG)
+        });
+        elements_ok && rest_ok
+    }
+
+    fn oxc_bind_hoisted_array_pattern(
+        &mut self,
+        p: &ArrayPattern<'_>,
+        elem_locals: &[Option<tarnik_ast::Name>],
+        rest_local: Option<&tarnik_ast::Name>,
+        kind: VarType,
+    ) -> InstructionsList {
+        let mut code = Vec::new();
+        for (idx, element) in p.elements.iter().enumerate() {
+            let Some(element) = element else { continue };
+            let local = elem_locals[idx].as_ref().unwrap();
+            let target = match element {
+                BindingPattern::AssignmentPattern(ap) => {
+                    let mut fallback = self.oxc_expression(&ap.right);
+                    fallback.push(W::local_set(local));
+                    code.extend([
+                        W::local_get(local),
+                        W::RefTest(WasmType::NullRef),
+                        W::r#if(fallback, None),
+                    ]);
+                    &ap.left
+                }
+                other => other,
+            };
+            code.extend(self.oxc_pattern(target, vec![W::local_get(local)], kind.clone()));
+            code.extend([W::ref_null_any(), W::local_set(local)]);
+        }
+        if let Some(rest) = &p.rest {
+            let local = rest_local.unwrap();
+            code.extend(self.oxc_pattern(&rest.argument, vec![W::local_get(local)], kind));
+            code.extend([W::ref_null_any(), W::local_set(local)]);
+        }
+        code
+    }
+
+    fn oxc_array_pattern_iterator(
+        &mut self,
+        p: &ArrayPattern<'_>,
+        source: &tarnik_ast::Name,
+        kind: VarType,
+        hoisted: Option<(&[Option<tarnik_ast::Name>], Option<&tarnik_ast::Name>)>,
+    ) -> InstructionsList {
+        let iterator = self
+            .current_function()
+            .add_local("$pattern_iterator", WasmType::Anyref);
+        let next = self
+            .current_function()
+            .add_local("$pattern_next", WasmType::Anyref);
+        let step = self
+            .current_function()
+            .add_local("$pattern_step", WasmType::Anyref);
+        let value_local = self
+            .current_function()
+            .add_local("$pattern_value", WasmType::Anyref);
+        let done = self
+            .current_function()
+            .add_local("$pattern_done", WasmType::I32);
+        let mut code = vec![W::i32_const(1), W::local_set(&done)];
+        let mut bindings = vec![
+            W::local_get(source),
+            // An elision calls next with the iterator itself.
+            W::call(if p.elements.iter().any(Option::is_none) {
+                "$get_iterator"
+            } else {
+                "$fs_loop_iterator"
+            }),
+            W::local_set(&iterator),
+            W::ref_null_any(),
+            W::local_set(source),
+            W::local_get(&iterator),
+            W::call("$get_iterator_next_method"),
+            W::local_set(&next),
+            W::i32_const(0),
+            W::local_set(&done),
+        ];
+        for (idx, element) in p.elements.iter().enumerate() {
+            if element.is_none() {
+                self.ensure_pattern_elision_step();
+            }
+            let reference = if hoisted.is_some() {
+                None
+            } else {
+                element
+                    .as_ref()
+                    .and_then(|p| self.oxc_with_pattern_reference(p, &kind))
+                    .map(|(resolve, reference)| {
+                        bindings.extend(resolve);
+                        reference
+                    })
+            };
+            bindings.extend(Self::pattern_iterator_step(
+                &iterator,
+                &next,
+                &done,
+                &step,
+                &value_local,
+                element.is_some(),
+            ));
+            if let Some(element) = element {
+                if let Some((elem_locals, _)) = hoisted {
+                    bindings.extend([
+                        W::local_get(&value_local),
+                        W::local_set(elem_locals[idx].as_ref().unwrap()),
+                    ]);
+                } else if let Some(reference) = reference {
+                    bindings.extend(self.oxc_with_pattern_binding(
+                        element,
+                        vec![W::local_get(&value_local)],
+                        &reference,
+                    ));
+                } else {
+                    bindings.extend(self.oxc_pattern(
+                        element,
+                        vec![W::local_get(&value_local)],
+                        kind.clone(),
+                    ));
+                }
+            }
+        }
+        let rest_array = p.rest.as_ref().map(|rest| {
+            let array = self
+                .current_function()
+                .add_local("$pattern_rest", WasmType::Anyref);
+            let loop_label = format!("{array}_loop");
+            let break_label = format!("{array}_break");
+            let mut consume = vec![
+                W::i32_const(0),
+                W::call("$create_array"),
+                W::local_set(&array),
+            ];
+            let mut iteration = vec![W::local_get(&done), W::br_if(&break_label)];
+            iteration.extend(Self::pattern_iterator_step(
+                &iterator,
+                &next,
+                &done,
+                &step,
+                &value_local,
+                true,
+            ));
+            iteration.extend([
+                W::local_get(&done),
+                W::br_if(&break_label),
+                W::local_get(&array),
+                W::ref_cast(WasmType::r#ref("$Array")),
+                W::local_get(&value_local),
+                W::call("$fs_spread_append"),
+                W::br(&loop_label),
+            ]);
+            consume.push(W::block(
+                &break_label,
+                Signature::default(),
+                vec![W::r#loop(&loop_label, iteration)],
+            ));
+            consume.push(W::local_get(&array));
+            if let Some((_, rest_local)) = hoisted {
+                bindings.extend(consume);
+                bindings.push(W::local_set(rest_local.unwrap()));
+            } else {
+                bindings.extend(self.oxc_pattern(&rest.argument, consume, kind));
+            }
+            array
+        });
+        code.extend(crate::finally::lower_with_completion(
+            self.current_function(),
+            bindings,
+            |completion| {
+                let mut cleanup = vec![
+                    W::ref_null_any(),
+                    W::local_set(source),
+                    W::ref_null_any(),
+                    W::local_set(&next),
+                    W::ref_null_any(),
+                    W::local_set(&step),
+                    W::ref_null_any(),
+                    W::local_set(&value_local),
+                ];
+                if let Some(array) = rest_array {
+                    cleanup.extend([W::ref_null_any(), W::local_set(array)]);
+                }
+                if let Some((elem_locals, rest_local)) = hoisted {
+                    let mut clear_hoisted = Vec::new();
+                    for local in elem_locals.iter().flatten() {
+                        clear_hoisted.extend([W::ref_null_any(), W::local_set(local)]);
+                    }
+                    if let Some(rest_local) = rest_local {
+                        clear_hoisted.extend([W::ref_null_any(), W::local_set(rest_local)]);
+                    }
+                    if !clear_hoisted.is_empty() {
+                        cleanup.extend([
+                            W::local_get(completion),
+                            W::r#if(clear_hoisted, None),
+                        ]);
+                    }
+                }
+                cleanup.extend([
+                    W::local_get(&done),
+                    W::I32Eqz,
+                    W::r#if(
+                        vec![
+                            W::local_get(&iterator),
+                            W::ref_null_any(),
+                            W::local_set(&iterator),
+                            W::local_get(completion),
+                            W::i32_const(2),
+                            W::I32Eq,
+                            W::call("$fs_iterator_close"),
+                        ],
+                        Some(vec![W::ref_null_any(), W::local_set(&iterator)]),
+                    ),
+                ]);
+                cleanup
+            },
+        ));
+        code
+    }
+
+    fn oxc_rest_destructure(
+        &mut self,
+        start: i32,
+        kind: VarType,
+        p: &ArrayPattern<'_>,
+    ) -> InstructionsList {
+        let hoist = self.oxc_pattern_can_hoist(p, &kind);
+        let elem_locals: Vec<Option<tarnik_ast::Name>> = if hoist {
+            p.elements
+                .iter()
+                .map(|el| {
+                    el.as_ref().map(|_| {
+                        self.current_function()
+                            .add_local("$rest_fast_el", WasmType::Anyref)
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let rest_local = if hoist {
+            p.rest.as_ref().map(|_| {
+                self.current_function()
+                    .add_local("$rest_fast_tail", WasmType::Anyref)
+            })
+        } else {
+            None
+        };
+        let mut fast = Vec::new();
+        for (idx, element) in p.elements.iter().enumerate() {
+            let Some(element) = element else { continue };
+            let read = vec![
+                W::local_get("$arguments"),
+                W::i32_const(start + idx as i32),
+                W::call("$get_arguments_element"),
+            ];
+            if hoist {
+                fast.extend(read);
+                fast.push(W::local_set(elem_locals[idx].as_ref().unwrap()));
+            } else {
+                fast.extend(self.oxc_pattern(element, read, kind.clone()));
+            }
+        }
+        if let Some(rest) = &p.rest {
+            let read = vec![
+                W::local_get("$arguments"),
+                W::i32_const(start + p.elements.len() as i32),
+                W::call("$get_arguments_rest"),
+            ];
+            if hoist {
+                fast.extend(read);
+                fast.push(W::local_set(rest_local.as_ref().unwrap()));
+            } else {
+                fast.extend(self.oxc_pattern(&rest.argument, read, kind.clone()));
+            }
+        }
+        let source = self
+            .current_function()
+            .add_local("$pattern_source", WasmType::Anyref);
+        let mut slow = vec![
+            W::local_get("$arguments"),
+            W::i32_const(start),
+            W::call("$get_arguments_rest"),
+            W::local_set(&source),
+        ];
+        slow.extend(self.oxc_array_pattern_iterator(
+            p,
+            &source,
+            kind.clone(),
+            hoist.then_some((elem_locals.as_slice(), rest_local.as_ref())),
+        ));
+        let mut code = vec![
+            W::i32_const(i32::from(p.rest.is_some())),
+            W::call("$fs_destructure_rest_guard"),
+            W::r#if(fast, Some(slow)),
+        ];
+        if hoist {
+            code.extend(self.oxc_bind_hoisted_array_pattern(
+                p,
+                &elem_locals,
+                rest_local.as_ref(),
+                kind,
+            ));
+        }
+        code
+    }
+
+    fn oxc_elided_rest_length(&mut self, start: i32) -> InstructionsList {
+        if start == 0 {
+            return vec![
+                W::local_get("$arguments"),
+                W::ArrayLen,
+                W::F64ConvertI32U,
+                W::call("$new_number"),
+            ];
+        }
+        let count = self.current_function().add_local("$rest_count", WasmType::I32);
+        vec![
+            W::local_get("$arguments"),
+            W::ArrayLen,
+            W::local_tee(&count),
+            W::i32_const(start),
+            W::I32LtU,
+            W::r#if(vec![W::i32_const(start), W::local_set(&count)], None),
+            W::local_get(&count),
+            W::i32_const(start),
+            W::I32Sub,
+            W::F64ConvertI32U,
+            W::call("$new_number"),
+        ]
+    }
+
+    fn oxc_elided_rest_index(&mut self, start: i32, index: i32) -> InstructionsList {
+        let slot = start + index;
+        let result = self
+            .current_function()
+            .add_local("$rest_elem", WasmType::Anyref);
+        let in_bounds = vec![
+            W::local_get("$arguments"),
+            W::i32_const(slot),
+            W::call("$get_arguments_element"),
+            W::local_set(&result),
+        ];
+        let slow_oob = vec![
+            W::local_get("$arguments"),
+            W::i32_const(start),
+            W::call("$get_arguments_rest"),
+            W::F64Const(index as f64),
+            W::call("$new_number"),
+            W::call("$get_property_or_array_value"),
+            W::local_set(&result),
+        ];
+        let slow = vec![
+            W::local_get("$arguments"),
+            W::ArrayLen,
+            W::i32_const(slot),
+            W::I32GtU,
+            W::r#if(in_bounds.clone(), Some(slow_oob)),
+        ];
+        vec![
+            W::global_get("$fs_array_indexed_prototype_clean"),
+            W::r#if(in_bounds, Some(slow)),
+            W::local_get(&result),
+            W::ref_null_any(),
+            W::local_set(&result),
+        ]
     }
     fn oxc_variable(&mut self, s: &VariableDeclaration<'_>) -> InstructionsList {
         let mut c = vec![];
@@ -6781,6 +7572,29 @@ impl WasmTranslator {
                 && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$fs_actual_object")) => self.actual_read(None),
             Expression::ComputedMemberExpression(e) if actual_identifier(&e.object)
                 && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$fs_actual_object")) => self.actual_read(Some(&e.expression)),
+            Expression::StaticMemberExpression(e)
+                if !e.optional
+                    && e.property.name == "length"
+                    && self.elided_rest.as_ref().is_some_and(|(name, _)| {
+                        matches!(e.object.get_inner_expression(), Expression::Identifier(id) if id.name == name.as_str())
+                    }) =>
+            {
+                let start = self.elided_rest.as_ref().unwrap().1;
+                self.oxc_elided_rest_length(start)
+            }
+            Expression::ComputedMemberExpression(e)
+                if !e.optional
+                    && self.elided_rest.as_ref().is_some_and(|(name, start)| {
+                        matches!(e.object.get_inner_expression(), Expression::Identifier(id) if id.name == name.as_str())
+                            && const_nonneg_i32(&e.expression)
+                                .and_then(|k| start.checked_add(k))
+                                .is_some()
+                    }) =>
+            {
+                let start = self.elided_rest.as_ref().unwrap().1;
+                let index = const_nonneg_i32(&e.expression).unwrap();
+                self.oxc_elided_rest_index(start, index)
+            }
             Expression::StaticMemberExpression(e) => self.oxc_named_read(&e.object, e.property.name.as_str()),
             Expression::ComputedMemberExpression(e) => {
                 if let Some(name) = constant_key(&e.expression) { return self.oxc_named_read(&e.object, name); }

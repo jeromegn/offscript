@@ -70,6 +70,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     regexp::install(m);
     json_strings::install(m);
     async_lower::install(m, http);
+    install_destructure_helpers(m);
     let mut setup = WatFunction::new("fs_es_install");
     setup.add_local_exact("$object", T::Anyref);
     setup.add_instructions(vec![W::call("$create_object"), W::local_set("$object")]);
@@ -1088,6 +1089,300 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     // programs that can reach Intl get them (docs/intl.md).
     crate::intl::install(translator)?;
     Ok(())
+}
+
+/// Runtime helpers for guarded dense-Array destructuring and unescaped `...rest`
+/// parameter destructuring. Exported through the shared runtime manifest so
+/// script, module, lazy, and promoted Tier-2 units all reuse one compact copy.
+fn install_destructure_helpers(module: &mut tarnik_ast::WatModule) {
+    raw(
+        module,
+        "fs_destructure_rest_guard",
+        &[("$has_rest", T::I32)],
+        Some(T::I32),
+        &[
+            ("$pins", T::ref_null("$ArrayIterationPins")),
+            ("$checked", T::ref_null("$Object")),
+        ],
+        r#"
+        block $iter_ok
+          block $iter_slow
+            global.get $fs_array_iteration_pins
+            br_on_null $iter_slow
+            local.tee $pins
+            struct.get $ArrayIterationPins $pin_epoch
+            global.get $fs_pin_epoch
+            i32.ne
+            br_if $iter_slow
+            global.get $global_array_prototype
+            local.get $pins
+            struct.get $ArrayIterationPins $prototype
+            ref.eq
+            br_if $iter_ok
+          end
+          call $fs_array_iteration_intact
+          i32.eqz
+          if
+            i32.const 0
+            return
+          end
+        end
+        local.get $has_rest
+        i32.eqz
+        if
+          block $ret_ok
+            global.get $fs_array_return_epoch
+            global.get $fs_watch_epoch
+            i32.eq
+            global.get $fs_array_return_epoch
+            i32.const 0
+            i32.gt_s
+            i32.and
+            if
+              global.get $fs_array_return_checked
+              local.tee $checked
+              ref.is_null
+              i32.eqz
+              if
+                global.get $global_array_iterator_prototype
+                local.get $checked
+                ref.eq
+                br_if $ret_ok
+              end
+            end
+            global.get $global_array_iterator_prototype
+            call $fs_array_iterator_chain_lacks_return
+            return
+          end
+        end
+        i32.const 1
+        "#,
+    );
+    raw(
+        module,
+        "fs_destructure_array_guard",
+        &[("$source", T::Anyref), ("$has_rest", T::I32)],
+        Some(T::ref_null("$Array")),
+        &[
+            ("$arr", T::ref_null("$Array")),
+            ("$props", T::ref_null("$PropertyMap")),
+        ],
+        r#"
+        block $fail
+          global.get $fs_array_indexed_prototype_clean
+          i32.eqz
+          br_if $fail
+          block $is_array (result (ref $Array))
+            local.get $source
+            br_on_cast $is_array anyref (ref $Array)
+            drop
+            br $fail
+          end
+          local.tee $arr
+          struct.get $Array $sparse_tail
+          br_if $fail
+          global.get $global_array_prototype
+          br_on_null $fail
+          local.get $arr
+          struct.get $Array $own_prototype
+          block $proto_obj (param anyref) (result (ref $Object))
+            br_on_cast $proto_obj anyref (ref $Object)
+            drop
+            br $fail
+          end
+          ref.eq
+          i32.eqz
+          br_if $fail
+          block $props_ok
+            local.get $arr
+            struct.get $Array $properties
+            br_on_null $props_ok
+            local.tee $props
+            struct.get $PropertyMap $interner
+            ref.is_null
+            i32.eqz
+            br_if $fail
+            global.get $fs_match_array_shape
+            br_on_null $fail
+            local.get $props
+            struct.get $PropertyMap $shape
+            ref.eq
+            i32.eqz
+            br_if $fail
+          end
+          local.get $has_rest
+          call $fs_destructure_rest_guard
+          i32.eqz
+          br_if $fail
+          local.get $arr
+          return
+        end
+        ref.null $Array
+        "#,
+    );
+    raw(
+        module,
+        "fs_destructure_array_get",
+        &[("$arr", T::ref_null("$Array")), ("$index", T::I32)],
+        Some(T::Anyref),
+        &[("$v", T::Anyref), ("$n", T::F64)],
+        r#"
+        local.get $index
+        local.get $arr
+        struct.get $Array $length
+        i32.ge_u
+        if
+          ref.null any
+          return
+        end
+        block $numeric (result (ref $F64Array))
+          local.get $arr
+          struct.get $Array $numbers
+          br_on_non_null $numeric
+          local.get $arr
+          struct.get $Array $array
+          local.get $index
+          array.get $AnyrefArray
+          local.tee $v
+          block $not_i31 (param anyref) (result anyref)
+            br_on_cast_fail $not_i31 anyref (ref i31)
+            i31.get_u
+            i32.const 3
+            i32.eq
+            if
+              ref.null any
+              return
+            end
+            local.get $v
+            return
+          end
+          return
+        end
+        local.get $index
+        array.get $F64Array
+        local.tee $n
+        i64.reinterpret_f64
+        i64.const 9219994337134247937
+        i64.eq
+        if
+          ref.null any
+          return
+        end
+        local.get $n
+        struct.new $Number
+        "#,
+    );
+    raw(
+        module,
+        "fs_destructure_array_rest",
+        &[("$arr", T::ref_null("$Array")), ("$start", T::I32)],
+        Some(T::Anyref),
+        &[
+            ("$len", T::I32),
+            ("$count", T::I32),
+            ("$out", T::ref_null("$Array")),
+            ("$cells", T::ref_null("$AnyrefArray")),
+            ("$src_cells", T::ref_null("$AnyrefArray")),
+            ("$src_nums", T::ref_null("$F64Array")),
+            ("$i", T::I32),
+            ("$v", T::Anyref),
+            ("$n", T::F64),
+        ],
+        r#"
+        local.get $arr
+        struct.get $Array $length
+        local.tee $len
+        local.get $start
+        i32.le_u
+        if
+          i32.const 0
+          call $create_array
+          return
+        end
+        local.get $len
+        local.get $start
+        i32.sub
+        local.tee $count
+        call $create_array
+        local.tee $out
+        struct.get $Array $array
+        local.set $cells
+        block $boxed
+          local.get $arr
+          struct.get $Array $numbers
+          br_on_null $boxed
+          local.set $src_nums
+          loop $num_loop
+            local.get $i
+            local.get $count
+            i32.lt_u
+            if
+              local.get $cells
+              local.get $i
+              local.get $src_nums
+              local.get $start
+              local.get $i
+              i32.add
+              array.get $F64Array
+              local.tee $n
+              i64.reinterpret_f64
+              i64.const 9219994337134247937
+              i64.eq
+              if (result anyref)
+                ref.null any
+              else
+                local.get $n
+                struct.new $Number
+              end
+              array.set $AnyrefArray
+              local.get $i
+              i32.const 1
+              i32.add
+              local.set $i
+              br $num_loop
+            end
+          end
+          local.get $out
+          return
+        end
+        local.get $arr
+        struct.get $Array $array
+        local.set $src_cells
+        loop $ref_loop
+          local.get $i
+          local.get $count
+          i32.lt_u
+          if
+            local.get $cells
+            local.get $i
+            local.get $src_cells
+            local.get $start
+            local.get $i
+            i32.add
+            array.get $AnyrefArray
+            local.tee $v
+            block $not_i31 (param anyref) (result anyref)
+              br_on_cast_fail $not_i31 anyref (ref i31)
+              i31.get_u
+              i32.const 3
+              i32.eq
+              if (result anyref)
+                ref.null any
+              else
+                local.get $v
+              end
+            end
+            array.set $AnyrefArray
+            local.get $i
+            i32.const 1
+            i32.add
+            local.set $i
+            br $ref_loop
+          end
+        end
+        local.get $out
+        "#,
+    );
 }
 
 #[cfg(test)]

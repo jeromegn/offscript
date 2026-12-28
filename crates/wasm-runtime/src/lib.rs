@@ -833,6 +833,9 @@ pub struct WasmTranslator {
     /// active exception and cleanup handlers remain on the Wasm stack.
     tail_call_barrier_depth: usize,
     enumerated_key: Option<String>,
+    /// Unescaped `...rest` parameter lowered directly from `$arguments`
+    /// without allocating a rest `$Array` when only `.length` / `[const_i]` are read.
+    elided_rest: Option<(String, i32)>,
     /// Present only while translating the body of an explicit derived
     /// constructor. Nested ordinary functions get their own empty frame.
     pending_derived_constructor: bool,
@@ -1023,6 +1026,7 @@ impl WasmTranslator {
             tail_self_targets: Vec::new(),
             tail_call_barrier_depth: 0,
             enumerated_key: None,
+            elided_rest: None,
             pending_derived_constructor: false,
             tier0_constructor_hooks: false,
             derived_constructor_frames: Vec::new(),
