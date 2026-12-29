@@ -330,12 +330,16 @@ const TERMINAL_PROOF: &str = "block $allowed
           end";
 
 // Compare immutable flat storage directly. Once full equality has been
-// established, two non-owning views can share the smaller backing array.
-// The payload stays immutable and neither wrapper can retain a larger array.
+// established, a non-owning view (or full-capacity owner with zero spare tail)
+// can adopt the other string's smaller-or-equal backing array as a read-only
+// view while preserving any active append owner's bit 31 and neither wrapper
+// ever retaining a larger array.
 fn flat_string_equality(module: &mut WatModule) {
-    // Most probes compare the same primitive, different lengths, two atomized
-    // canonical names, or two already-hashed table keys. They need no
-    // backing-array temporaries.
+    // Most probes compare the same primitive, different lengths, two views
+    // sharing the same backing storage and start offset, two atomized
+    // canonical names, an atomized static name against a proven non-static
+    // dynamic string (bit 30 = 0x4000_0000 of String.info when fs_unit_names
+    // is 0), or two already-hashed table keys.
     crate::ecmascript::raw(module, "fs_string_equals",
         &[("$first", T::r#ref("$String")), ("$second", T::r#ref("$String"))],
         Some(T::I32), &[("$length", T::I32), ("$hash", T::I32), ("$other", T::I32)],
@@ -343,25 +347,56 @@ fn flat_string_equality(module: &mut WatModule) {
          local.get $first struct.get $String $length local.tee $length
          local.get $second struct.get $String $length i32.ne if i32.const 0 return end
          local.get $length i32.eqz if i32.const 1 return end
-         block $no_atoms (result anyref)
-           local.get $first struct.get $String $length_box br_on_cast_fail $no_atoms anyref (ref i31)
+         local.get $first struct.get $String $info
+         local.get $second struct.get $String $info i32.xor i32.const 536870911 i32.and i32.eqz
+         if
+           local.get $first struct.get $String $data ref.cast (ref null eq)
+           local.get $second struct.get $String $data ref.cast (ref null eq)
+           ref.eq if i32.const 1 return end
+         end
+         block $no_first_atom (result anyref)
+           local.get $first struct.get $String $length_box br_on_cast_fail $no_first_atom anyref (ref i31)
            i31.get_u i32.const 6 i32.shr_u local.set $hash
-           local.get $second struct.get $String $length_box br_on_cast_fail $no_atoms anyref (ref i31)
-           i31.get_u i32.const 6 i32.shr_u local.get $hash i32.eq return
+           block $no_second_atom (result anyref)
+             local.get $second struct.get $String $length_box br_on_cast_fail $no_second_atom anyref (ref i31)
+             i31.get_u i32.const 6 i32.shr_u local.get $hash i32.eq return
+           end drop
+           global.get $fs_unit_names i32.eqz
+           if
+             local.get $second struct.get $String $info i32.const 1073741824 i32.and
+             if i32.const 0 return end
+           end
+           ref.null any
          end drop
+         global.get $fs_unit_names i32.eqz
+         if
+           local.get $first struct.get $String $info i32.const 1073741824 i32.and
+           if
+             local.get $second struct.get $String $length_box ref.test (ref i31)
+             if i32.const 0 return end
+           end
+         end
          local.get $first struct.get $String $hash local.tee $hash
          if local.get $second struct.get $String $hash local.tee $other
             if local.get $hash local.get $other i32.ne if i32.const 0 return end end end
          local.get $first local.get $second local.get $length return_call $fs_equal_flat_units");
-    let mut locals = vec![("$left_start", T::I32), ("$right_start", T::I32), ("$at", T::I32), ("$end", T::I32), ("$tag", T::Anyref)];
+    let mut locals = vec![
+        ("$left_start", T::I32),
+        ("$right_start", T::I32),
+        ("$at", T::I32),
+        ("$end", T::I32),
+        ("$tag", T::Anyref),
+    ];
     let mut body = String::from("
         local.get $first struct.get $String $info i32.const 536870911 i32.and local.set $left_start
         local.get $second struct.get $String $info i32.const 536870911 i32.and local.set $right_start");
     for (kind, ty) in [("bytes", "$StringBytes"), ("wide", "$StringChars")] {
-        let left = format!("$left_{kind}");
-        let right = format!("$right_{kind}");
-        let (a, b) = if kind == "bytes" { ("$left_bytes", "$right_bytes") } else { ("$left_wide", "$right_wide") };
-        locals.extend([(a, T::r#ref(ty)), (b, T::r#ref(ty))]);
+        let (left, right) = if kind == "bytes" {
+            ("$left_bytes", "$right_bytes")
+        } else {
+            ("$left_wide", "$right_wide")
+        };
+        locals.extend([(left, T::r#ref(ty)), (right, T::r#ref(ty))]);
         body.push_str(&format!("
         block $other_{kind}
             block $a_{kind} (result (ref {ty}))
@@ -396,11 +431,11 @@ fn flat_string_equality(module: &mut WatModule) {
                             if i32.const 0 return end
                             local.get $at i32.const 4 i32.add local.set $at br $same4_{kind}
                         end end
-                        block $same_done_{kind} loop $same_{kind}
-                            local.get $at local.get $end i32.ge_u br_if $same_done_{kind}
+                        block $same1_done_{kind} loop $same1_{kind}
+                            local.get $at local.get $end i32.ge_u br_if $same1_done_{kind}
                             local.get {left} local.get $at array.get_u {ty}
                             local.get {right} local.get $at array.get_u {ty} i32.ne if i32.const 0 return end
-                            local.get $at i32.const 1 i32.add local.set $at br $same_{kind}
+                            local.get $at i32.const 1 i32.add local.set $at br $same1_{kind}
                         end end
                     end
                 end
@@ -409,46 +444,57 @@ fn flat_string_equality(module: &mut WatModule) {
                 local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
                 local.get $length i32.const 1 i32.gt_u
                 if
-                    local.get $left_start local.get $length i32.add i32.const 1 i32.sub local.set $end
-                    local.get {left} local.get $end array.get_u {ty}
-                    local.get {right} local.get $right_start local.get $length i32.add i32.const 1 i32.sub array.get_u {ty}
+                    local.get $length i32.const 1 i32.sub local.set $end
+                    local.get {left} local.get $left_start local.get $end i32.add array.get_u {ty}
+                    local.get {right} local.get $right_start local.get $end i32.add array.get_u {ty}
                     i32.ne if i32.const 0 return end
                     local.get $length i32.const 2 i32.gt_u
                     if
-                        local.get $left_start i32.const 1 i32.add local.set $left_start
-                        local.get $right_start i32.const 1 i32.add local.set $right_start
-                        block $shifted4_done_{kind} loop $shifted4_{kind}
-                            local.get $left_start i32.const 4 i32.add local.get $end i32.gt_u br_if $shifted4_done_{kind}
-                            local.get {left} local.get $left_start array.get_u {ty}
-                            local.get {right} local.get $right_start array.get_u {ty} i32.xor
-                            local.get {left} local.get $left_start i32.const 1 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start i32.const 1 i32.add array.get_u {ty} i32.xor i32.or
-                            local.get {left} local.get $left_start i32.const 2 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start i32.const 2 i32.add array.get_u {ty} i32.xor i32.or
-                            local.get {left} local.get $left_start i32.const 3 i32.add array.get_u {ty}
-                            local.get {right} local.get $right_start i32.const 3 i32.add array.get_u {ty} i32.xor i32.or
+                        i32.const 1 local.set $at
+                        block $sh4_done_{kind} loop $sh4_{kind}
+                            local.get $at i32.const 4 i32.add local.get $end i32.gt_u br_if $sh4_done_{kind}
+                            local.get {left} local.get $left_start local.get $at i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start local.get $at i32.add array.get_u {ty} i32.xor
+                            local.get {left} local.get $left_start local.get $at i32.add i32.const 1 i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start local.get $at i32.add i32.const 1 i32.add array.get_u {ty} i32.xor i32.or
+                            local.get {left} local.get $left_start local.get $at i32.add i32.const 2 i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start local.get $at i32.add i32.const 2 i32.add array.get_u {ty} i32.xor i32.or
+                            local.get {left} local.get $left_start local.get $at i32.add i32.const 3 i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start local.get $at i32.add i32.const 3 i32.add array.get_u {ty} i32.xor i32.or
                             if i32.const 0 return end
-                            local.get $left_start i32.const 4 i32.add local.set $left_start
-                            local.get $right_start i32.const 4 i32.add local.set $right_start br $shifted4_{kind}
+                            local.get $at i32.const 4 i32.add local.set $at br $sh4_{kind}
                         end end
-                        block $shifted_done_{kind} loop $shifted_{kind}
-                            local.get $left_start local.get $end i32.ge_u br_if $shifted_done_{kind}
-                            local.get {left} local.get $left_start array.get_u {ty}
-                            local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
-                            local.get $right_start i32.const 1 i32.add local.set $right_start
-                            local.get $left_start i32.const 1 i32.add local.set $left_start br $shifted_{kind}
+                        block $sh1_done_{kind} loop $sh1_{kind}
+                            local.get $at local.get $end i32.ge_u br_if $sh1_done_{kind}
+                            local.get {left} local.get $left_start local.get $at i32.add array.get_u {ty}
+                            local.get {right} local.get $right_start local.get $at i32.add array.get_u {ty}
+                            i32.ne if i32.const 0 return end
+                            local.get $at i32.const 1 i32.add local.set $at br $sh1_{kind}
                         end end
                     end
                 end
             end
             local.get $length i32.const 4 i32.ge_u
-            local.get $first struct.get $String $info local.get $second struct.get $String $info i32.or i32.const 0 i32.ge_s i32.and
             if
-                local.get {left} array.len local.get {right} array.len i32.le_u
-                if local.get $second local.get {left} struct.set $String $data
-                   local.get $second local.get $first struct.get $String $info struct.set $String $info
-                else local.get $first local.get {right} struct.set $String $data
-                   local.get $first local.get $second struct.get $String $info struct.set $String $info end
+                local.get $first struct.get $String $info local.get $second struct.get $String $info i32.or
+                i32.const 1610612736 i32.and local.set $end
+                local.get $second struct.get $String $info i32.const 0 i32.ge_s
+                local.get $length local.get {right} array.len i32.eq i32.or
+                local.get {left} array.len local.get {right} array.len i32.le_u i32.and
+                if
+                    local.get $second local.get {left} struct.set $String $data
+                    local.get $second local.get $left_start local.get $end i32.or struct.set $String $info
+                    local.get $first local.get $first struct.get $String $info local.get $end i32.or struct.set $String $info
+                else
+                    local.get $first struct.get $String $info i32.const 0 i32.ge_s
+                    local.get $length local.get {left} array.len i32.eq i32.or
+                    local.get {right} array.len local.get {left} array.len i32.le_u i32.and
+                    if
+                        local.get $first local.get {right} struct.set $String $data
+                        local.get $first local.get $right_start local.get $end i32.or struct.set $String $info
+                        local.get $second local.get $second struct.get $String $info local.get $end i32.or struct.set $String $info
+                    end
+                end
             end
             local.get $first struct.get $String $length_box local.tee $tag ref.test (ref i31)
             if
@@ -978,7 +1024,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     }
     // O(1) atom fast-path on `get_data_offset_str` and `fs_string_key_offset`:
     // an already-atomized `$String` returns `i31.get_u >> 6` directly without
-    // calling `$fs_find_static_string`; unatomized strings tail-call it.
+    // calling `$fs_find_static_string`, and a proven non-static `$String`
+    // (bit 30 = `1073741824` of `$String.$info`, valid while `$fs_unit_names`
+    // is 0) returns `0` immediately; unprobed strings tail-call it.
     if !module.is_frozen("get_data_offset_str")
         && let Some(function) = module.get_function_mut("get_data_offset_str")
     {
@@ -991,6 +1039,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                     br_on_cast_fail $no_hint anyref (ref i31)
                     i31.get_u i32.const 6 i32.shr_u return
                 end drop
+                global.get $fs_unit_names i32.eqz
+                if
+                    local.get $str struct.get $String $info i32.const 1073741824 i32.and
+                    if i32.const 0 return end
+                end
                 global.get $fs_string_index_size
                 if
                     local.get $str return_call $fs_find_static_string
@@ -1014,6 +1067,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             struct.get $String $length_box
             block $atom (param anyref) (result (ref i31))
                 br_on_cast $atom anyref (ref i31) drop
+                global.get $fs_unit_names i32.eqz
+                if
+                    local.get $fs_str struct.get $String $info i32.const 1073741824 i32.and
+                    if i32.const 0 return end
+                end
                 global.get $fs_string_index_size
                 if local.get $fs_str return_call $fs_find_static_string end
                 local.get $fs_str return_call $get_data_offset_str
@@ -1025,8 +1083,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // Cache resolved canonical name offsets directly in `$String.$length_box`
     // as `(offset << 6) | 63` (compatible with every i31 hint consumer, which
     // validates `slot < size && shape.keys[slot] == offset`), including strings
-    // that previously cached a boxed `$Number` length. Also check the negative
-    // miss table inline before entering `fs_find_static_string_slow`.
+    // that previously cached a boxed `$Number` length. When `$fs_unit_names`
+    // is 0 (whole-program module with an immutable static table), stamp bit 30
+    // (`1073741824`) of `$String.$info` on negative misses so subsequent probes
+    // return 0 in O(1) without touching `$length_box` or global miss tables.
     if !module.is_frozen("fs_find_static_string") {
         let function = module.get_function_mut("fs_find_static_string").unwrap();
         function.add_local_exact("$fs_hash", T::I32);
@@ -1045,6 +1105,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                 br_on_cast_fail $no_hint anyref (ref i31)
                 i31.get_u i32.const 6 i32.shr_u return
             end drop
+            global.get $fs_unit_names i32.eqz
+            if
+                local.get $str struct.get $String $info i32.const 1073741824 i32.and
+                if i32.const 0 return end
+            end
             local.get $str struct.get $String $hash local.tee $fs_hash
             i32.eqz if
                 local.get $str local.get $str call $fs_string_hash_units local.tee $fs_hash
@@ -1082,7 +1147,14 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                             local.get $fs_strings
                             local.get $fs_hash local.get $fs_hash i32.const 10 i32.shr_s i32.xor i32.const 1023 i32.and
                             array.get $StringArray local.get $str ref.eq
-                            if i32.const 0 return end
+                            if
+                                local.get $fs_table i32.eqz
+                                if
+                                    local.get $str local.get $str struct.get $String $info i32.const 1073741824 i32.or
+                                    struct.set $String $info
+                                end
+                                i32.const 0 return
+                            end
                         end
                     end
                 end
@@ -1092,6 +1164,15 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             if
                 local.get $str local.get $fs_offset i32.const 6 i32.shl i32.const 63 i32.or
                 ref.i31 struct.set $String $length_box
+            else
+                local.get $fs_offset i32.eqz
+                if
+                    global.get $fs_unit_names i32.eqz
+                    if
+                        local.get $str local.get $str struct.get $String $info i32.const 1073741824 i32.or
+                        struct.set $String $info
+                    end
+                end
             end
             local.get $fs_offset
             "#,
@@ -1196,6 +1277,37 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         } else {
             "local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow"
         };
+        let chain_no_interners_check = if module.globals.contains_key("$fs_chain_no_interners")
+            && module.globals.contains_key("$fs_watch_epoch")
+        {
+            r#"
+              local.get $object struct.get $Object $own_prototype local.tee $proto
+              ref.is_null if ref.null any return end
+              block $chain_slow
+                block $proto_i31 (result anyref)
+                  local.get $proto br_on_cast_fail $proto_i31 anyref (ref i31)
+                  i31.get_u i32.const 2 i32.eq if ref.null any return end
+                  br $chain_slow
+                end
+                block $proto_plain0 (param anyref) (result (ref $Object))
+                  br_on_cast $proto_plain0 anyref (ref $Object) drop br $chain_slow
+                end
+                local.set $proto_obj
+                global.get $fs_watch_epoch local.tee $size i32.const 0 i32.le_s br_if $chain_slow
+                global.get $fs_chain_no_interners br_on_null $chain_slow local.tee $proof
+                local.get $proto_obj struct.get $Object $identity i32.const 536870911 i32.and local.tee $hint
+                i32.const 63 i32.and i32.const 1 i32.shl local.tee $i
+                array.get $I32Array local.get $hint i32.ne br_if $chain_slow
+                local.get $proof local.get $i i32.const 1 i32.add array.get $I32Array
+                local.get $size i32.eq if ref.null any return end
+              end
+              local.get $proto call $fs_chain_has_no_interners
+              if ref.null any return end"#
+        } else {
+            r#"
+              local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
+              if ref.null any return end"#
+        };
         let function = module.get_function_mut("fs_get_property_or_array_value_general").unwrap();
         for (local, ty) in [
             ("$object", T::r#ref("$Object")),
@@ -1261,6 +1373,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                     end
                   end
                   i32.const 63 local.set $slot
+                  global.get $fs_unit_names i32.eqz
+                  if
+                    local.get $str ref.as_non_null struct.get $String $info i32.const 1073741824 i32.and
+                    if i32.const 0 local.set $key_offset br $have_key end
+                  end
                   local.get $str ref.as_non_null call $get_data_offset_str local.set $key_offset
                   br $have_key
                 end
@@ -1372,8 +1489,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                 local.get $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $check_chain
                 local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz br_if $slow
               end
-              local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
-              if ref.null any return end
+              {chain_no_interners_check}
             end
             local.get $target local.get $prop_name
             return_call $fs_get_property_or_array_value_slow
@@ -1431,6 +1547,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                       br $have_key
                     end
                     drop
+                    global.get $fs_unit_names i32.eqz
+                    if
+                      local.get $str ref.as_non_null struct.get $String $info i32.const 1073741824 i32.and
+                      br_if $other
+                    end
                     i32.const 63 local.set $slot
                     local.get $str ref.as_non_null call $get_data_offset_str
                     local.tee $key_offset i32.const 0 i32.le_s br_if $other
@@ -1522,6 +1643,8 @@ const EQUAL_LITERAL_CANONICAL: &str = "block $other (result anyref)
                     local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
                     i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq return
                 end drop
+                local.get $text struct.get $String $info i32.const 1073741824 i32.and
+                if i32.const 0 return end
                 block $not_bytes (result anyref)
                     local.get $text struct.get $String $data br_on_cast_fail $not_bytes anyref (ref $StringBytes)
                     local.get $text struct.get $String $info i32.const 536870911 i32.and

@@ -155,6 +155,8 @@ const DISPATCHERS: [&str; 20] = [
 /// unmarked callee the protocol in the same way.
 fn is_dispatcher(name: &str) -> bool {
     DISPATCHERS.contains(&name)
+        || name == "fs_call_scalar_explicit"
+        || name.starts_with("fs_call_getter")
         || name.starts_with(crate::call_arguments::REENTRY)
         || name.starts_with("fs_unit_callback")
         || name.starts_with("fs_unit_fn_call_")

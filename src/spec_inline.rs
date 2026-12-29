@@ -5605,9 +5605,10 @@ pub(crate) fn inline_committed_direct_sites(
     temp_bodies: &std::collections::HashSet<String>,
     allow_guarded_sites: bool,
 ) -> usize {
-    if !committed_inline_enabled() || crate::tier2::enabled() {
+    if !committed_inline_enabled() {
         return 0;
     }
+    let allow_guarded_sites = allow_guarded_sites && !crate::tier2::enabled();
     let is_user_fn = |name: &str| -> bool {
         if module.is_frozen(name) || temp_bodies.contains(name) {
             return false;

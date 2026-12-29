@@ -490,6 +490,9 @@ const DATE: &str = r#"
         local.get $text i32.const 1 call $fs_node_end_immediate global.set $fs_node_http_flush_pending
         return
     end
+    ref.null any global.set $fs_node_end_date_pair
+    ref.null any global.set $fs_node_end_head_bytes
+    ref.null any global.set $fs_node_end_head_str
     local.get $plan ref.cast (ref $FSNodeEndPlan) local.get $text call $fs_node_end_ascii struct.set $FSNodeEndPlan $date_text
     local.get $plan ref.cast (ref $FSNodeEndPlan) local.get $second call $ToNumber struct.get $Number $value
     struct.set $FSNodeEndPlan $date_start
@@ -681,9 +684,9 @@ const END: &str = r#"
         end
 
         local.get $res local.get $symbols i32.const 0 array.get $AnyrefArray i32.const 1 call $fs_node_end_private
-        br_on_null $no struct.get $Property $value local.tee $item
+        br_on_null $no local.tee $headers_prop struct.get $Property $value local.tee $item
         i32.const 2 call $fs_node_end_immediate if
-            local.get $dated if i32.const 4 return end
+            local.get $dated global.get $fs_compact_properties_enabled i32.eqz i32.and if i32.const 4 return end
         else
             local.get $item br_on_cast_fail $other anyref (ref $Object) local.tee $table
             struct.get $Object $size local.set $size
@@ -754,22 +757,19 @@ const END: &str = r#"
         end
         local.get $out local.get $at i32.const 13 array.set $StringBytes
         local.get $out local.get $at i32.const 1 i32.add i32.const 10 array.set $StringBytes
-        local.get $at i32.const 2 i32.add local.tee $at array.new_default $StringBytes local.set $head
-        local.get $head i32.const 0 local.get $out i32.const 0 local.get $at array.copy $StringBytes $StringBytes
+        local.get $at i32.const 2 i32.add local.set $at
+        local.get $out local.get $at call $fs_node_end_finish_head local.tee $head_str
+        struct.get $String $data ref.cast (ref $StringBytes) local.set $head
 
         local.get $stream_head if
             ;; Streaming header commit: nothing below can fail or run JS.
             local.get $dated if
-                i32.const 2 call $create_array local.tee $entry struct.get $Array $array local.set $pair
-                local.get $pair i32.const 0 local.get $constants i32.const 8 array.get $AnyrefArray array.set $AnyrefArray
-                local.get $pair i32.const 1 local.get $date array.set $AnyrefArray
-                local.get $item ref.cast (ref $Object) local.get $plan struct.get $FSNodeEndPlan $date_key local.get $entry
-                call $fs_compact_store i32.eqz if
-                    local.get $item local.get $plan struct.get $FSNodeEndPlan $date_key local.get $entry call $set_property_value
-                end
+                local.get $headers_prop local.get $item local.get $plan struct.get $FSNodeEndPlan $date_key
+                local.get $constants i32.const 8 array.get $AnyrefArray local.get $date ref.as_non_null
+                call $fs_node_end_store_date
             end
             local.get $values local.get $slots i32.const 0 array.get $I32Array
-            local.get $head local.get $at call $fs_string_from_ascii_bytes array.set $PropertyValuesArray
+            local.get $head_str array.set $PropertyValuesArray
             local.get $unnamed if
                 local.get $values local.get $slots i32.const 4 array.get $I32Array
                 local.get $constants i32.const 11 array.get $AnyrefArray array.set $PropertyValuesArray
@@ -810,16 +810,12 @@ const END: &str = r#"
 
         ;; Nothing below can fail or run application code.
         local.get $dated if
-            i32.const 2 call $create_array local.tee $entry struct.get $Array $array local.set $pair
-            local.get $pair i32.const 0 local.get $constants i32.const 8 array.get $AnyrefArray array.set $AnyrefArray
-            local.get $pair i32.const 1 local.get $date array.set $AnyrefArray
-            local.get $item ref.cast (ref $Object) local.get $plan struct.get $FSNodeEndPlan $date_key local.get $entry
-            call $fs_compact_store i32.eqz if
-                local.get $item local.get $plan struct.get $FSNodeEndPlan $date_key local.get $entry call $set_property_value
-            end
+            local.get $headers_prop local.get $item local.get $plan struct.get $FSNodeEndPlan $date_key
+            local.get $constants i32.const 8 array.get $AnyrefArray local.get $date ref.as_non_null
+            call $fs_node_end_store_date
         end
         local.get $values local.get $slots i32.const 0 array.get $I32Array
-        local.get $head local.get $at call $fs_string_from_ascii_bytes array.set $PropertyValuesArray
+        local.get $head_str array.set $PropertyValuesArray
         local.get $unnamed if
             local.get $values local.get $slots i32.const 4 array.get $I32Array
             local.get $constants i32.const 11 array.get $AnyrefArray array.set $PropertyValuesArray
@@ -857,16 +853,24 @@ pub(crate) fn install(module: &mut WatModule) {
             },
         );
     }
-    if !module.globals.contains_key("$fs_node_http_turn_flush") {
-        module.globals.insert(
-            "$fs_node_http_turn_flush".into(),
-            Global {
-                name: "$fs_node_http_turn_flush".into(),
-                ty: T::Anyref,
-                init: vec![W::ref_null_any()],
-                mutable: true,
-            },
-        );
+    for name in [
+        "$fs_node_http_turn_flush",
+        "$fs_node_end_date_pair",
+        "$fs_node_end_date_only_shape",
+        "$fs_node_end_head_bytes",
+        "$fs_node_end_head_str",
+    ] {
+        if !module.globals.contains_key(name) {
+            module.globals.insert(
+                name.into(),
+                Global {
+                    name: name.into(),
+                    ty: T::Anyref,
+                    init: vec![W::ref_null_any()],
+                    mutable: true,
+                },
+            );
+        }
     }
     let map = T::r#ref("$PropertyMap");
     let slots = T::r#ref("$I32Array");
@@ -1156,6 +1160,127 @@ pub(crate) fn install(module: &mut WatModule) {
     );
     raw(
         module,
+        "fs_node_end_finish_head",
+        &[("$out", bytes.clone()), ("$at", T::I32)],
+        Some(string.clone()),
+        &[
+            ("$cb", T::ref_null("$StringBytes")),
+            ("$cs", T::ref_null("$String")),
+            ("$head", bytes.clone()),
+            ("$str", string.clone()),
+            ("$i", T::I32),
+        ],
+        r#"
+        block $miss
+            local.get $at i32.const 256 i32.gt_u br_if $miss
+            global.get $fs_node_end_head_bytes ref.test (ref $StringBytes) i32.eqz br_if $miss
+            global.get $fs_node_end_head_str ref.test (ref $String) i32.eqz br_if $miss
+            global.get $fs_node_end_head_bytes ref.cast (ref $StringBytes) local.tee $cb
+            array.len local.get $at i32.ne br_if $miss
+            global.get $fs_node_end_head_str ref.cast (ref $String) local.set $cs
+            block $eq
+                loop $cmp
+                    local.get $i local.get $at i32.ge_u br_if $eq
+                    local.get $out local.get $i array.get_u $StringBytes
+                    local.get $cb local.get $i array.get_u $StringBytes
+                    i32.ne br_if $miss
+                    local.get $i i32.const 1 i32.add local.set $i
+                    br $cmp
+                end
+            end
+            local.get $cs ref.as_non_null return
+        end
+        local.get $at array.new_default $StringBytes local.set $head
+        local.get $head i32.const 0 local.get $out i32.const 0 local.get $at
+        array.copy $StringBytes $StringBytes
+        local.get $head local.get $at call $fs_string_from_ascii_bytes local.set $str
+        local.get $at i32.const 256 i32.le_u if
+            local.get $head global.set $fs_node_end_head_bytes
+            local.get $str global.set $fs_node_end_head_str
+        end
+        local.get $str
+        "#,
+    );
+    raw(
+        module,
+        "fs_node_end_store_date",
+        &[
+            ("$headers_prop", T::r#ref("$Property")),
+            ("$item", T::Anyref),
+            ("$date_key", T::I32),
+            ("$date_name", T::Anyref),
+            ("$date", string.clone()),
+        ],
+        None,
+        &[
+            ("$entry", T::ref_null("$Array")),
+            ("$cells", any.clone()),
+            ("$shape", T::ref_null("$PropertyShape")),
+            ("$vals", values.clone()),
+            ("$id", T::I32),
+        ],
+        r#"
+        block $have_pair
+            block $make_pair
+                global.get $fs_node_end_date_pair ref.test (ref $Array) i32.eqz br_if $make_pair
+                global.get $fs_node_end_date_pair ref.cast (ref $Array) local.tee $entry
+                struct.get $Array $length i32.const 2 i32.ne br_if $make_pair
+                local.get $entry struct.get $Array $properties ref.is_null i32.eqz br_if $make_pair
+                local.get $entry struct.get $Array $numbers ref.is_null i32.eqz br_if $make_pair
+                local.get $entry struct.get $Array $array local.tee $cells
+                array.len i32.const 2 i32.lt_u br_if $make_pair
+                local.get $cells i32.const 0 array.get $AnyrefArray ref.test (ref eq) i32.eqz br_if $make_pair
+                local.get $date_name ref.test (ref eq) i32.eqz br_if $make_pair
+                local.get $cells i32.const 0 array.get $AnyrefArray ref.cast (ref eq)
+                local.get $date_name ref.cast (ref eq) ref.eq i32.eqz br_if $make_pair
+                local.get $cells i32.const 1 array.get $AnyrefArray ref.test (ref eq) i32.eqz br_if $make_pair
+                local.get $cells i32.const 1 array.get $AnyrefArray ref.cast (ref eq)
+                local.get $date ref.eq i32.eqz br_if $make_pair
+                br $have_pair
+            end
+            i32.const 2 call $create_array local.tee $entry struct.get $Array $array local.set $cells
+            local.get $cells i32.const 0 local.get $date_name array.set $AnyrefArray
+            local.get $cells i32.const 1 local.get $date array.set $AnyrefArray
+            local.get $entry global.set $fs_node_end_date_pair
+        end
+        local.get $item i32.const 2 call $fs_node_end_immediate if
+            global.get $fs_node_end_date_only_shape ref.test (ref $PropertyShape) if
+                global.get $fs_node_end_date_only_shape ref.cast (ref $PropertyShape) local.tee $shape
+                struct.get $PropertyShape $key local.get $date_key i32.ne if
+                    ref.null $PropertyShape local.set $shape
+                end
+            end
+            local.get $shape ref.is_null if
+                global.get $fs_empty_property_shape ref.as_non_null local.get $date_key call $fs_property_transition
+                local.tee $shape global.set $fs_node_end_date_only_shape
+            end
+            local.get $shape ref.is_null i32.eqz if
+                local.get $entry ref.null any
+                array.new_fixed $PropertyValuesArray 2 local.set $vals
+                local.get $headers_prop
+                local.get $shape struct.get $PropertyShape $id local.tee $id
+                i32.const 0 i32.gt_s if (result i32)
+                    local.get $id i32.const 1 i32.add
+                else
+                    i32.const 0
+                end
+                global.get $fs_empty_property_entries i32.const 1 ref.null any i32.const 0
+                local.get $shape local.get $vals i32.const 2 ref.i31 ref.null any
+                struct.new $Object struct.set $Property $value
+                return
+            end
+            i32.const 1 call $create_object_literal local.tee $item ref.cast (ref $Object)
+            i32.const 2 ref.i31 struct.set $Object $own_prototype
+            local.get $headers_prop local.get $item struct.set $Property $value
+        end
+        local.get $item ref.cast (ref $Object) local.get $date_key local.get $entry ref.as_non_null
+        call $fs_compact_store i32.eqz if
+            local.get $item local.get $date_key local.get $entry ref.as_non_null call $set_property_value
+        end
+        "#,
+    );
+    raw(
+        module,
         "fs_node_http_date",
         &[
             ("$plan", T::Anyref),
@@ -1190,15 +1315,16 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$socket", object.clone()),
             ("$socket_slots", slots),
             ("$socket_values", values),
+            ("$headers_prop", T::r#ref("$Property")),
             ("$ending", T::r#ref("$Property")),
             ("$flags", T::r#ref("$Property")),
             ("$item", T::Anyref),
             ("$table", object),
             ("$pair", any),
-            ("$entry", T::r#ref("$Array")),
             ("$name", string.clone()),
             ("$value", string.clone()),
             ("$reason", string.clone()),
+            ("$head_str", string.clone()),
             ("$text", string),
             ("$date", T::ref_null("$String")),
             ("$view", T::ref_null("$Uint8ArrayRecord")),

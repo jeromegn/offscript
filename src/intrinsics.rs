@@ -1887,8 +1887,15 @@ fn lower_function_calls(
     program: Option<&std::collections::BTreeSet<String>>,
     is_unit: bool,
 ) {
+    let has_scalar = module.get_function("fs_call_scalar").is_some();
+    let has_fixed_scalar = [
+        module.get_function("fs_call_scalar0").is_some(),
+        module.get_function("fs_call_scalar1").is_some(),
+        module.get_function("fs_call_scalar2").is_some(),
+        module.get_function("fs_call_scalar3").is_some(),
+    ];
     if !fn_call_lowering_enabled()
-        || module.get_function("fs_call_scalar").is_none()
+        || (!has_scalar && !has_fixed_scalar.iter().any(|&b| b))
         || module.get_function("fs_read_method_at").is_none()
         || !module.globals.contains_key("$global_function_prototype")
         || !module.globals.contains_key("$fs_realm_tag")
@@ -1908,6 +1915,7 @@ fn lower_function_calls(
     let has_wide8 = module.get_function("fs_call_wide8").is_some();
     let has_unit_own_query_5 = module.get_function("fs_unit_own_query_5").is_some();
     let has_call_own_query_at = module.get_function("fs_call_own_query_at").is_some();
+    let has_scalar_explicit = !is_unit && module.get_function("fs_call_scalar_explicit").is_some();
 
     fn site_expr_len(list: &[W], at: usize) -> Option<usize> {
         if let Some([W::GlobalGet(n), W::I32Const(_), W::I32Add]) = list.get(at..at + 3)
@@ -2027,10 +2035,19 @@ fn lower_function_calls(
             let mut fused = None;
             if p + 6 < list.len()
                 && let W::LocalTee(recv) = &list[p]
-                && matches!(&list[p + 1], W::I32Const(n) if *n == call_offset)
+                && list[p + 1].data_identity() == Some(call_offset)
                 && let Some(site_len) = site_expr_len(list, p + 2)
                 && p + 3 + site_len < list.len()
-                && matches!(&list[p + 2 + site_len], W::Call(m) if matches!(m.as_str(), "$fs_unit_query_method" | "$fs_query_method_at"))
+                && matches!(
+                    &list[p + 2 + site_len],
+                    W::Call(m) if matches!(
+                        m.as_str(),
+                        "$fs_unit_query_method"
+                            | "$fs_query_method_at"
+                            | "$fs_read_method_at"
+                            | "$fs_unit_method_at"
+                    )
+                )
                 && let W::LocalSet(callee) = &list[p + 3 + site_len]
                 && recv != callee
                 && callee.starts_with("$callee")
@@ -2059,6 +2076,33 @@ fn lower_function_calls(
                                             fused = Some(FusedMatch::Standard { site_len, split_at, q, arity, arg_end });
                                             break;
                                         }
+                                    }
+                                }
+                                W::Call(c)
+                                    if matches!(
+                                        c.as_str(),
+                                        "$fs_call_scalar0"
+                                            | "$fs_call_scalar1"
+                                            | "$fs_call_scalar2"
+                                            | "$fs_call_scalar3"
+                                    ) =>
+                                {
+                                    let arity = (c.as_bytes()[c.len() - 1] - b'0') as usize;
+                                    if check_pure(
+                                        &list[split_at + 2..q],
+                                        recv.as_str(),
+                                        callee.as_str(),
+                                        arity as isize,
+                                        module,
+                                    ) {
+                                        fused = Some(FusedMatch::Standard {
+                                            site_len,
+                                            split_at,
+                                            q,
+                                            arity,
+                                            arg_end: q,
+                                        });
+                                        break;
                                     }
                                 }
                                 W::Call(c) if c == "$fs_intrinsic_call_3" => {
@@ -2138,12 +2182,21 @@ fn lower_function_calls(
                 continue;
             }
 
-            // Pattern B: Non-fused `.call` method read (`$fs_unit_query_method` / `$fs_query_method_at`).
+            // Pattern B: Non-fused `.call` method read (`$fs_unit_query_method` / `$fs_query_method_at` / `$fs_read_method_at`).
             if p + 2 < list.len()
-                && matches!(&list[p], W::I32Const(n) if *n == call_offset)
+                && list[p].data_identity() == Some(call_offset)
                 && let Some(site_len) = site_expr_len(list, p + 1)
                 && p + 1 + site_len < list.len()
-                && matches!(&list[p + 1 + site_len], W::Call(m) if matches!(m.as_str(), "$fs_unit_query_method" | "$fs_query_method_at"))
+                && matches!(
+                    &list[p + 1 + site_len],
+                    W::Call(m) if matches!(
+                        m.as_str(),
+                        "$fs_unit_query_method"
+                            | "$fs_query_method_at"
+                            | "$fs_read_method_at"
+                            | "$fs_unit_method_at"
+                    )
+                )
             {
                 let call_at = p + 1 + site_len;
                 list[call_at] = W::call(if is_unit { "$fs_unit_fn_call_method" } else { "$fs_whole_fn_call_method" });
@@ -2165,6 +2218,23 @@ fn lower_function_calls(
                     used.unit_call[3] = true;
                     p += 1;
                     continue;
+                }
+                if matches!(
+                    c.as_str(),
+                    "$fs_call_scalar0" | "$fs_call_scalar1" | "$fs_call_scalar2" | "$fs_call_scalar3"
+                ) && !call_locals.is_empty()
+                {
+                    let arity = (c.as_bytes()[c.len() - 1] - b'0') as usize;
+                    if let Some(slices) =
+                        crate::call_protocol::operand_slices(module, &list[..p], 2 + arity)
+                        && let [W::LocalGet(callee)] = slices[0]
+                        && call_locals.contains(callee)
+                    {
+                        list[p] = W::call(format!("{call_prefix}{arity}"));
+                        used.unit_call[arity] = true;
+                        p += 1;
+                        continue;
+                    }
                 }
                 if c == "$fs_call_scalar" && !call_locals.is_empty() && p >= 8
                     && list[p - 1] == W::ref_null_any()
@@ -2267,6 +2337,11 @@ fn lower_function_calls(
     let mask = !(255 ^ plain);
     let flip_bits = 1 | agnostic;
 
+    let non_plain_dispatcher = if has_scalar_explicit {
+        "$fs_call_scalar_explicit"
+    } else {
+        "$fs_call_scalar_this"
+    };
     let dispatch_fn = |this_expr: &str, forwarded: &str, fwd_count: usize| -> String {
         format!(
             "local.get $fn struct.get $Function $strict
@@ -2277,7 +2352,7 @@ fn lower_function_calls(
              i32.or
              if
                local.get $fn {this_expr} {forwarded} i32.const {fwd_count} ref.null any
-               return_call $fs_call_scalar_this
+               return_call {non_plain_dispatcher}
              end
              local.get $fn struct.get $Function $scope
              local.get $fn struct.get $Function $builtin i32.const 0 i32.lt_s
@@ -2359,11 +2434,12 @@ fn lower_function_calls(
                 "(block $miss
                    (block $f (result (ref $Function))
                      local.get $target br_on_cast $f anyref (ref $Function) drop br $miss)
-                   local.tee $fn struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $miss
+                   local.tee $fn struct.get $Function $home_object local.tee $val ref.is_null i32.eqz
+                   if local.get $val ref.test (ref $ProxyRecord) br_if $miss end
                    (block $no_own
+                     local.get $fn struct.get $Function $properties local.tee $val ref.is_null br_if $no_own
                      (block $pm (result (ref $PropertyMap))
-                       local.get $fn struct.get $Function $properties
-                       br_on_cast $pm anyref (ref $PropertyMap) drop br $no_own)
+                       local.get $val br_on_cast $pm anyref (ref $PropertyMap) drop br $no_own)
                      struct.get $PropertyMap $shape br_on_null $miss
                      struct.get $PropertyShape $filter i64.const {call_key_bit} i64.and i64.eqz i32.eqz br_if $miss)
                    (block $p (result (ref $Function))
@@ -2419,7 +2495,14 @@ fn lower_function_calls(
                 }
             }
             let disp = dispatch_fn(this_expr, &forwarded, fwd_count);
-            let fallback = if arity <= 4 {
+            let fallback = if arity <= 3 && !has_scalar && has_fixed_scalar[arity] {
+                let mut fb = String::from("local.get $func local.get $this ");
+                for &a in &arg_names[..arity] {
+                    fb.push_str(&format!("local.get {a} "));
+                }
+                fb.push_str(&format!("return_call $fs_call_scalar{arity}"));
+                fb
+            } else if arity <= 4 {
                 let mut fb = String::from("local.get $func local.get $this ");
                 for i in 0..4 {
                     if i < arity {
@@ -2509,6 +2592,13 @@ fn lower_function_calls(
                     "local.get $callee local.get $target local.get $a0 local.get $a1
                      i32.const 0 i32.const 5 local.get $qsite return_call {own_query_target}"
                 )
+            } else if arity <= 3 && !has_scalar && has_fixed_scalar[arity] {
+                let mut fb = String::from("local.get $callee local.get $target ");
+                for &a in &arg_names[..arity] {
+                    fb.push_str(&format!("local.get {a} "));
+                }
+                fb.push_str(&format!("return_call $fs_call_scalar{arity}"));
+                fb
             } else if arity <= 4 {
                 let mut fb = String::from("local.get $callee local.get $target ");
                 for i in 0..4 {
@@ -2544,11 +2634,12 @@ fn lower_function_calls(
                     "(block $miss
                        (block $f (result (ref $Function))
                          local.get $target br_on_cast $f anyref (ref $Function) drop br $miss)
-                       local.tee $fn struct.get $Function $home_object ref.test (ref $ProxyRecord) br_if $miss
+                       local.tee $fn struct.get $Function $home_object local.tee $callee ref.is_null i32.eqz
+                       if local.get $callee ref.test (ref $ProxyRecord) br_if $miss end
                        (block $no_own
+                         local.get $fn struct.get $Function $properties local.tee $callee ref.is_null br_if $no_own
                          (block $pm (result (ref $PropertyMap))
-                           local.get $fn struct.get $Function $properties
-                           br_on_cast $pm anyref (ref $PropertyMap) drop br $no_own)
+                           local.get $callee br_on_cast $pm anyref (ref $PropertyMap) drop br $no_own)
                          struct.get $PropertyMap $shape br_on_null $miss
                          struct.get $PropertyShape $filter i64.const {call_key_bit} i64.and i64.eqz i32.eqz br_if $miss)
                        (block $p (result (ref $Function))
@@ -2600,13 +2691,25 @@ pub(crate) fn lower_array_callback_loops_unit(
         ("some", 3u8, entries.get("$Array_some")),
         ("every", 4u8, entries.get("$Array_every")),
         ("find", 5u8, entries.get("$Array_find")),
+        ("findIndex", 6u8, entries.get("$Array_findIndex")),
+        ("flatMap", 7u8, entries.get("$Array_flatMap")),
+        ("reduce", 8u8, entries.get("$Array_reduce")),
     ];
     let unit_entries: Vec<String> = module
         .function_tables
         .get(&tarnik_ast::Name::from("$fs_js_code_table"))
         .map(|t| t.functions.iter().map(|n| n.to_string()).collect())
         .unwrap_or_default();
-    lower_array_callback_loops(module, &builtins, None, base, &unit_entries);
+    let changed_hof = lower_array_callback_loops(module, &builtins, None, base, &unit_entries);
+    let changed_iife = elide_iife_closures(module, None, base, &unit_entries);
+    if changed_hof || changed_iife {
+        crate::spec_inline::inline_committed_direct_sites(
+            module,
+            None,
+            &Default::default(),
+            false,
+        );
+    }
 }
 
 pub(crate) fn lower_array_callback_loops_whole(
@@ -2627,9 +2730,13 @@ pub(crate) fn lower_array_callback_loops_whole(
         ("some", 3u8, find("$Array_some")),
         ("every", 4u8, find("$Array_every")),
         ("find", 5u8, find("$Array_find")),
+        ("findIndex", 6u8, find("$Array_findIndex")),
+        ("flatMap", 7u8, find("$Array_flatMap")),
+        ("reduce", 8u8, find("$Array_reduce")),
     ];
     let all_entries: Vec<String> = entries.iter().map(|n| n.to_string()).collect();
     lower_array_callback_loops(module, &builtins, program, 0, &all_entries);
+    elide_iife_closures(module, program, 0, &all_entries);
     crate::spec_inline::inline_committed_direct_sites(
         module,
         program,
@@ -2638,29 +2745,644 @@ pub(crate) fn lower_array_callback_loops_whole(
     );
 }
 
-/// Guarded 1-arg (`thisArg === undefined`) `Array.prototype.{forEach,map,filter,some,every,find}`
+fn site_len_at_hof(list: &[W], at: usize) -> Option<usize> {
+    if let Some([W::GlobalGet(n), W::I32Const(_), W::I32Add]) = list.get(at..at + 3)
+        && n.starts_with("$fs_unit_data_")
+    {
+        return Some(3);
+    }
+    match list.get(at)? {
+        W::I32Const(_) => Some(1),
+        W::GlobalGet(n) if n.starts_with("$fs_unit_data_") => Some(1),
+        _ => None,
+    }
+}
+
+fn is_arg_temp_hof(name: &str) -> bool {
+    name.strip_prefix("$arg").is_some_and(|rest| {
+        rest.is_empty()
+            || rest.starts_with('-')
+            || rest.starts_with('_')
+            || rest.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn count_local_mentions_hof(
+    list: &[W],
+    gets: &mut std::collections::HashMap<tarnik_ast::Name, usize>,
+    sets: &mut std::collections::HashMap<tarnik_ast::Name, usize>,
+) {
+    for w in list {
+        match w {
+            W::LocalGet(l) => *gets.entry(l.clone()).or_default() += 1,
+            W::LocalSet(l) => *sets.entry(l.clone()).or_default() += 1,
+            W::LocalTee(l) => {
+                *gets.entry(l.clone()).or_default() += 1;
+                *sets.entry(l.clone()).or_default() += 1;
+            }
+            W::Identifier(raw) => {
+                for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                    if tok.starts_with('$') {
+                        *gets.entry(tok.into()).or_default() += 2;
+                        *sets.entry(tok.into()).or_default() += 2;
+                    }
+                }
+            }
+            _ => {
+                crate::late_cleanup::for_each_list(w, |child| {
+                    count_local_mentions_hof(child, gets, sets);
+                });
+            }
+        }
+    }
+}
+
+fn body_touches_param_hof(callee: &WatFunction, param_idx: usize) -> bool {
+    let Some(pname) = callee.params.get(param_idx).and_then(|(n, _)| n.as_ref()) else {
+        return true;
+    };
+    fn check(list: &[W], pname: &tarnik_ast::Name) -> bool {
+        for w in list {
+            match w {
+                W::LocalGet(l) | W::LocalSet(l) | W::LocalTee(l) if l == pname => return true,
+                W::Identifier(s) if s.contains(pname.as_str()) => return true,
+                _ => {
+                    let mut found = false;
+                    crate::late_cleanup::for_each_list(w, |child| {
+                        if !found && check(child, pname) {
+                            found = true;
+                        }
+                    });
+                    if found {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+    callee.body.try_borrow().map_or(true, |b| check(&b, pname))
+}
+
+#[derive(Clone)]
+struct InlineClosure {
+    scope_ops: Vec<W>,
+    this_op: W,
+    scalar_body: String,
+    strict_bit: i32,
+    agnostic: bool,
+    uses_p3: bool,
+    uses_p4: bool,
+    uses_p5: bool,
+}
+
+fn parse_inline_closure_prefix(
+    cb_ops: &[W],
+    module: &WatModule,
+    base: usize,
+    table_entries: &[String],
+    recv_name: &str,
+    callee_name: &str,
+) -> Option<(InlineClosure, usize)> {
+    if cb_ops.len() < 5 {
+        return None;
+    }
+    let mut scope_ops = Vec::with_capacity(2);
+    match &cb_ops[0] {
+        W::LocalGet(l) if l.as_str() != recv_name && l.as_str() != callee_name => {
+            scope_ops.push(cb_ops[0].clone());
+        }
+        W::GlobalGet(g) if g == "$global_scope" => {
+            scope_ops.push(cb_ops[0].clone());
+        }
+        _ => return None,
+    }
+    let mut idx_pos = 1usize;
+    if matches!(cb_ops.get(idx_pos), Some(W::RefCast(_) | W::RefAsNonNull)) {
+        scope_ops.push(cb_ops[idx_pos].clone());
+        idx_pos += 1;
+    }
+    if idx_pos >= cb_ops.len() {
+        return None;
+    }
+    let entry_name = if let Some(code) = cb_ops[idx_pos].i32_identity() {
+        let idx = usize::try_from(code).ok()?.checked_sub(base)?;
+        table_entries.get(idx)?.as_str()
+    } else if let W::GlobalGet(g) = &cb_ops[idx_pos]
+        && let Some(off_str) = g.strip_prefix("$fs_unit_code_")
+        && let Ok(code) = off_str.parse::<usize>()
+    {
+        let idx = code.checked_sub(base)?;
+        table_entries.get(idx)?.as_str()
+    } else {
+        return None;
+    };
+    let mut pos = idx_pos + 1;
+    let mut this_op = W::ref_null_any();
+    let flags: i32;
+
+    if matches!(cb_ops.get(pos), Some(W::RefNull(_)))
+        && matches!(cb_ops.get(pos + 1), Some(W::Call(c)) if c == "$new_function")
+    {
+        let Some(&W::I32Const(fl)) = cb_ops.get(pos + 2) else {
+            return None;
+        };
+        flags = fl;
+        pos += 3;
+        if let Some(slen) = site_len_at_hof(cb_ops, pos)
+            && matches!(cb_ops.get(pos + slen), Some(W::Call(c)) if c == "$fs_function_with_site")
+        {
+            pos += slen + 1;
+        } else if matches!(
+            cb_ops.get(pos..pos + 3),
+            Some([W::Call(ws), W::I32Const(_), W::Call(wl)])
+                if ws == "$fs_function_with_strict" && wl == "$fs_function_with_length"
+        ) {
+            pos += 3;
+        } else {
+            return None;
+        }
+    } else if let Some(&W::I32Const(fl)) = cb_ops.get(pos)
+        && let Some(slen) = site_len_at_hof(cb_ops, pos + 1)
+    {
+        flags = fl;
+        let after_site = pos + 1 + slen;
+        if matches!(
+            cb_ops.get(after_site),
+            Some(W::Call(c)) if c == "$fs_new_function_at" || c == "$fs_new_method_at"
+        ) {
+            pos = after_site + 1;
+        } else if let Some([home_op, t_arg, W::Call(c)]) = cb_ops.get(after_site..after_site + 3)
+            && c == "$fs_new_arrow_at"
+            && matches!(
+                home_op,
+                W::RefNull(_) | W::GlobalGet(_) | W::LocalGet(_)
+            )
+            && match t_arg {
+                W::RefNull(_) => true,
+                W::LocalGet(l) => l.as_str() != callee_name && l.as_str() != recv_name,
+                _ => false,
+            }
+        {
+            this_op = t_arg.clone();
+            pos = after_site + 3;
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    }
+
+    if flags & crate::call_protocol::PLAIN == 0 {
+        return None;
+    }
+
+    while pos < cb_ops.len() {
+        if matches!(
+            cb_ops.get(pos..pos + 2),
+            Some([W::RefNull(_) | W::GlobalGet(_), W::Call(h)]) if h == "$fs_set_function_home_object"
+        ) {
+            pos += 2;
+        } else if matches!(
+            cb_ops.get(pos),
+            Some(W::Call(nc)) if nc == "$fs_nonconstructible_without_prototype"
+        ) {
+            pos += 1;
+        } else if let Some([t_arg, W::Call(bt)]) = cb_ops.get(pos..pos + 2)
+            && bt == "$bind_this"
+            && match t_arg {
+                W::RefNull(_) => true,
+                W::LocalGet(l) => l.as_str() != callee_name && l.as_str() != recv_name,
+                _ => false,
+            }
+        {
+            this_op = t_arg.clone();
+            pos += 2;
+        } else if matches!(
+            cb_ops.get(pos..pos + 4),
+            Some([_, W::I32Const(_), W::Call(nss), W::Call(ln)])
+                if nss == "$new_static_string" && ln == "$fs_literal_name"
+        ) {
+            pos += 4;
+        } else if matches!(
+            cb_ops.get(pos..pos + 2),
+            Some([W::GlobalGet(_), W::Call(ln)]) if ln == "$fs_literal_name"
+        ) {
+            pos += 2;
+        } else {
+            break;
+        }
+    }
+
+    let scalar_body = format!("fs_scalar_body_{}", entry_name.trim_start_matches('$'));
+    let callee_fn = module.get_function(&scalar_body)?;
+    if callee_fn.params.len() != 8 || callee_fn.results.as_slice() != [T::Anyref] {
+        return None;
+    }
+    let uses_p3 = body_touches_param_hof(callee_fn, 3);
+    let uses_p4 = body_touches_param_hof(callee_fn, 4);
+    let uses_p5 = body_touches_param_hof(callee_fn, 5);
+    Some((
+        InlineClosure {
+            scope_ops,
+            this_op,
+            scalar_body,
+            strict_bit: flags & 1,
+            agnostic: (flags & crate::call_protocol::AGNOSTIC) != 0,
+            uses_p3,
+            uses_p4,
+            uses_p5,
+        },
+        pos,
+    ))
+}
+
+fn parse_inline_closure(
+    cb_ops: &[W],
+    module: &WatModule,
+    base: usize,
+    table_entries: &[String],
+    recv_name: &str,
+    callee_name: &str,
+) -> Option<InlineClosure> {
+    let (closure, end_pos) = parse_inline_closure_prefix(
+        cb_ops,
+        module,
+        base,
+        table_entries,
+        recv_name,
+        callee_name,
+    )?;
+    (end_pos == cb_ops.len()).then_some(closure)
+}
+
+fn ops_do_not_write_locals(ops: &[W], protected: &[&str]) -> bool {
+    for w in ops {
+        match w {
+            W::LocalSet(l) | W::LocalTee(l) if protected.contains(&l.as_str()) => return false,
+            W::Identifier(raw) if protected.iter().any(|p| !p.is_empty() && raw.contains(p)) => {
+                return false;
+            }
+            _ => {
+                let mut ok = true;
+                crate::late_cleanup::for_each_list(w, |child| {
+                    if ok && !ops_do_not_write_locals(child, protected) {
+                        ok = false;
+                    }
+                });
+                if !ok {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn single_value_expr_end(
+    ops: &[W],
+    module: &WatModule,
+    protected: &[&str],
+) -> Option<usize> {
+    if ops.is_empty() {
+        return None;
+    }
+    let mut depth: isize = 0;
+    for (idx, w) in ops.iter().enumerate() {
+        let (pop, push): (isize, isize) = match w {
+            W::LocalGet(_)
+            | W::GlobalGet(_)
+            | W::I32Const(_)
+            | W::I64Const(_)
+            | W::F64Const(_)
+            | W::RefNull(_)
+            | W::RefFunc(_) => (0, 1),
+            W::LocalSet(l) => {
+                if protected.contains(&l.as_str()) {
+                    return None;
+                }
+                (1, 0)
+            }
+            W::LocalTee(l) => {
+                if protected.contains(&l.as_str()) {
+                    return None;
+                }
+                (1, 1)
+            }
+            W::GlobalSet(_) | W::Drop => (1, 0),
+            W::RefI31
+            | W::RefCast(_)
+            | W::RefTest(_)
+            | W::RefAsNonNull
+            | W::I31GetS
+            | W::I31GetU
+            | W::I32Eqz
+            | W::F64ConvertI32S
+            | W::F64ConvertI32U
+            | W::F64Neg
+            | W::F64Floor
+            | W::F64Trunc
+            | W::StructGet(..)
+            | W::ArrayLen => (1, 1),
+            W::I32Add
+            | W::I32Sub
+            | W::I32Mul
+            | W::I32And
+            | W::I32Or
+            | W::I32Xor
+            | W::I32Shl
+            | W::I32ShrS
+            | W::I32ShrU
+            | W::I32Eq
+            | W::I32Ne
+            | W::I32LtS
+            | W::I32LtU
+            | W::I32LeS
+            | W::I32LeU
+            | W::I32GtS
+            | W::I32GtU
+            | W::I32GeS
+            | W::I32GeU
+            | W::F64Add
+            | W::F64Sub
+            | W::F64Mul
+            | W::F64Div
+            | W::F64Eq
+            | W::F64Ne
+            | W::F64Lt
+            | W::F64Le
+            | W::F64Gt
+            | W::F64Ge
+            | W::ArrayGet(..)
+            | W::RefEq => (2, 1),
+            W::StructSet(..) => (2, 0),
+            W::ArraySet(..) => (3, 0),
+            W::ArrayNewFixed(_, size) => (*size as isize, 1),
+            W::StructNew(ty) => {
+                let Some(T::Struct(fields)) = module.get_type_by_name(ty.as_str()) else {
+                    return None;
+                };
+                (fields.len() as isize, 1)
+            }
+            W::Call(fname) => {
+                let f = module.get_function(fname.trim_start_matches('$'))?;
+                (f.params.len() as isize, f.results.len() as isize)
+            }
+            _ => return None,
+        };
+        if depth < pop {
+            return None;
+        }
+        depth = depth - pop + push;
+        if depth == 1 && idx + 1 == ops.len() {
+            return Some(idx + 1);
+        }
+    }
+    None
+}
+
+/// Elide `$Function` heap allocation on immediately-invoked `PLAIN` + `AGNOSTIC`
+/// inline arrow / function expressions (`((a, b) => ...)(x, y)`), lowering straight
+/// to a direct `call $fs_scalar_body_<cb>` so `spec_inline` can inline the body.
+fn elide_iife_closures(
+    module: &mut WatModule,
+    program: Option<&std::collections::BTreeSet<String>>,
+    base: usize,
+    table_entries: &[String],
+) -> bool {
+    if !array_hof_inline_enabled() {
+        return false;
+    }
+
+    fn split_n_args<'a>(
+        ops: &'a [W],
+        n: usize,
+        module: &WatModule,
+        protected: &[&str],
+    ) -> Option<Vec<&'a [W]>> {
+        if n == 0 {
+            return ops.is_empty().then_some(Vec::new());
+        }
+        let mut out = Vec::with_capacity(n);
+        let mut start = 0usize;
+        for rem in (1..=n).rev() {
+            if rem == 1 {
+                let len = single_value_expr_end(&ops[start..], module, protected)?;
+                if start + len != ops.len() {
+                    return None;
+                }
+                out.push(&ops[start..]);
+                return Some(out);
+            }
+            let mut found = None;
+            for end in (start + 1)..=(ops.len().saturating_sub(rem - 1)) {
+                if single_value_expr_end(&ops[start..end], module, protected) == Some(end - start) {
+                    found = Some(end);
+                    break;
+                }
+            }
+            let end = found?;
+            out.push(&ops[start..end]);
+            start = end;
+        }
+        Some(out)
+    }
+
+    fn rewrite_iife_list(
+        list: &mut Vec<W>,
+        module: &WatModule,
+        base: usize,
+        table_entries: &[String],
+        gets: &std::collections::HashMap<tarnik_ast::Name, usize>,
+        sets: &std::collections::HashMap<tarnik_ast::Name, usize>,
+    ) -> usize {
+        let mut changed = 0usize;
+        let mut p = 0usize;
+        while p < list.len() {
+            crate::late_cleanup::for_each_list(&mut list[p], |child| {
+                changed += rewrite_iife_list(child, module, base, table_entries, gets, sets);
+            });
+
+            // Pattern 1: `<closure_ops>; ref.null any; <args>; call $fs_call_scalar{0..3 | ""}`
+            if let Some((closure, cb_len)) =
+                parse_inline_closure_prefix(&list[p..], module, base, table_entries, "", "")
+                && closure.agnostic
+            {
+                let mut after_cb = p + cb_len;
+                let mut callee_tmp_name = "";
+                if let Some(W::LocalSet(c_tmp)) = list.get(after_cb)
+                    && c_tmp.starts_with("$callee")
+                    && gets.get(c_tmp).copied() == Some(1)
+                    && sets.get(c_tmp).copied() == Some(1)
+                    && list.get(after_cb + 1) == Some(&W::LocalGet(c_tmp.clone()))
+                {
+                    callee_tmp_name = c_tmp.as_str();
+                    after_cb += 2;
+                }
+                if matches!(list.get(after_cb), Some(W::RefNull(_))) {
+                    let args_start = after_cb + 1;
+                    let scan_end = (args_start + 32).min(list.len());
+                    let mut protected = Vec::with_capacity(3);
+                    if !callee_tmp_name.is_empty() {
+                        protected.push(callee_tmp_name);
+                    }
+                    for sop in &closure.scope_ops {
+                        if let W::LocalGet(l) = sop {
+                            protected.push(l.as_str());
+                        }
+                    }
+                    if let W::LocalGet(l) = &closure.this_op {
+                        protected.push(l.as_str());
+                    }
+
+                    let mut replacement: Option<(usize, Vec<W>)> = None;
+                    for q in args_start..scan_end {
+                        let W::Call(cname) = &list[q] else { continue };
+                        let fixed_arity = match cname.as_str() {
+                            "$fs_call_scalar0" => Some((0usize, q)),
+                            "$fs_call_scalar1" => Some((1usize, q)),
+                            "$fs_call_scalar2" => Some((2usize, q)),
+                            "$fs_call_scalar3" => Some((3usize, q)),
+                            "$fs_call_scalar" if q >= args_start + 6 => {
+                                if let W::I32Const(argc) = list[q - 2]
+                                    && (0..=4).contains(&argc)
+                                    && list[q - 1] == W::ref_null_any()
+                                {
+                                    let pad = 4 - (argc as usize);
+                                    if q >= args_start + 2 + pad
+                                        && list[q - 2 - pad..q - 2]
+                                            .iter()
+                                            .all(|w| *w == W::ref_null_any())
+                                    {
+                                        Some((argc as usize, q - 2 - pad))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        };
+                        if let Some((arity, args_end)) = fixed_arity
+                            && let Some(arg_slices) = split_n_args(
+                                &list[args_start..args_end],
+                                arity,
+                                module,
+                                &protected,
+                            )
+                        {
+                            let mut rep = Vec::with_capacity(args_end - args_start + 12);
+                            rep.extend(closure.scope_ops.iter().cloned());
+                            rep.push(closure.this_op.clone());
+                            for s in &arg_slices {
+                                rep.extend(s.iter().cloned());
+                            }
+                            for _ in arity..4 {
+                                rep.push(W::ref_null_any());
+                            }
+                            rep.push(W::I32Const(arity as i32));
+                            rep.push(W::ref_null_any());
+                            rep.push(W::call(format!("${}", closure.scalar_body)));
+                            replacement = Some((q, rep));
+                            break;
+                        }
+                    }
+                    if let Some((end_q, rep)) = replacement {
+                        let rep_len = rep.len();
+                        list.splice(p..=end_q, rep);
+                        changed += 1;
+                        p += rep_len;
+                        continue;
+                    }
+                }
+            }
+            p += 1;
+        }
+        changed
+    }
+
+    let candidate_names: Vec<String> = module
+        .own_function_values()
+        .filter(|f| {
+            let fname = f.name.as_str();
+            if module.is_frozen(fname) {
+                return false;
+            }
+            if let Some(prog) = program {
+                if !prog.contains(fname)
+                    && !prog.contains(crate::call_protocol::program_function(fname))
+                    && !crate::late_cleanup::is_program_function(fname, program)
+                {
+                    return false;
+                }
+            } else if fname != "init"
+                && !fname.starts_with("fs_scalar_body_")
+                && !fname.starts_with("fs_async_")
+            {
+                return false;
+            }
+            let body = f.body.borrow();
+            !body.is_empty() && crate::global_records::instruction_count(&body) < 10_000
+        })
+        .map(|f| f.name.to_string())
+        .collect();
+
+    let mut pending: Vec<(String, Vec<W>)> = Vec::new();
+    for fname in candidate_names {
+        let Some(func) = module.get_function(&fname) else {
+            continue;
+        };
+        let mut gets = std::collections::HashMap::new();
+        let mut sets = std::collections::HashMap::new();
+        {
+            let body = func.body.borrow();
+            count_local_mentions_hof(&body, &mut gets, &mut sets);
+        }
+        let mut body_clone = tarnik_ast::deep_clone_instructions(&func.body.borrow());
+        if rewrite_iife_list(&mut body_clone, module, base, table_entries, &gets, &sets) > 0 {
+            pending.push((fname, body_clone));
+        }
+    }
+    let any_changed = !pending.is_empty();
+    for (fname, new_body) in pending {
+        if let Some(func) = module.get_function_mut(&fname) {
+            func.set_body(new_body);
+        }
+    }
+    any_changed
+}
+
+/// Guarded `Array.prototype.{forEach,map,filter,some,every,find,findIndex,flatMap,reduce}`
 /// inline loop lowering:
 /// - Validates `%Array.prototype.<method>%` code + realm, dense `$Array` receiver
-///   (`sparse_tail == 0`), default species (`map`/`filter`), and `$fs_call_budget > 0`.
-/// - When the callback is a `PLAIN` inline arrow or function expression (`$new_function`),
-///   sinks closure allocation to the cold `$miss` fallback, skips boxing `new_number(k)`
-///   when `index` (`arg1`) is unread, and emits a direct `call $fs_scalar_body_<cb>` inside
-///   the loop so `spec_inline::inline_committed_direct_sites` inlines the callback body
-///   straight into the dense `$AnyrefArray` loop with zero calls per element.
+///   (`sparse_tail == 0`), default species (`map`/`filter`/`flatMap`), and `$fs_call_budget > 0`.
+/// - When the callback is a `PLAIN` inline arrow or function expression (`$new_function` /
+///   `$fs_new_arrow_at` / `$fs_new_function_at`), sinks closure allocation to the cold
+///   `$miss` fallback, skips boxing `new_number(k)` when `index` is unread, and emits a
+///   direct `call $fs_scalar_body_<cb>` inside the loop so `spec_inline::inline_committed_direct_sites`
+///   inlines the callback body straight into the dense `$AnyrefArray` loop with zero calls per element.
 /// - Also supports variable callbacks (`arr.map(fn)`) by hoisting the `PLAIN` + realm +
 ///   strictness check out of the loop and dispatching via `$fs_scalar_code_table`.
 fn lower_array_callback_loops(
     module: &mut WatModule,
-    builtins: &[(&str, u8, Option<i32>); 6],
+    builtins: &[(&str, u8, Option<i32>)],
     program: Option<&std::collections::BTreeSet<String>>,
     base: usize,
     table_entries: &[String],
-) {
+) -> bool {
     use tarnik_ast::{Name, Nullable, Signature};
 
+    let has_call_scalar = module.get_function("fs_call_scalar").is_some();
+    let has_call_scalar1 = module.get_function("fs_call_scalar1").is_some();
+    let has_call_scalar2 = module.get_function("fs_call_scalar2").is_some();
+    let has_method_read = module.get_function("fs_read_method_at").is_some()
+        || module.get_function("fs_unit_method_at").is_some()
+        || module.get_function("fs_unit_array_method_at").is_some();
+
     if !array_hof_inline_enabled()
-        || module.get_function("fs_call_scalar").is_none()
-        || module.get_function("fs_read_method_at").is_none()
+        || (!has_call_scalar && !has_call_scalar1 && !has_call_scalar2)
+        || !has_method_read
         || module.get_function("fs_array_species_is_default").is_none()
         || module.get_function("fs_numbers_callback_pass").is_none()
         || module.get_function("fs_array_present_element").is_none()
@@ -2671,12 +3393,19 @@ fn lower_array_callback_loops(
         || !module.globals.contains_key("$global_strict_mode")
         || !module.globals.contains_key("$fs_call_budget")
     {
-        return;
+        return false;
     }
+
+    let has_flatmap_helpers = module.get_function("fs_is_array_for_tag").is_some()
+        && module.get_function("fs_array_flatten_into").is_some();
+    let has_array_cell = module.get_function("fs_array_cell").is_some();
 
     // (name_offset, mode, builtin_code, scalar_body_name)
     let mut active_methods: Vec<(i32, u8, i32, String)> = Vec::new();
     for &(name, mode, opt_code) in builtins {
+        if mode == 7 && !has_flatmap_helpers {
+            continue;
+        }
         let Some(code) = opt_code else { continue };
         let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
         if let Some(off) = module.data_offset_of(&bytes).and_then(|o| i32::try_from(o).ok())
@@ -2686,7 +3415,7 @@ fn lower_array_callback_loops(
         }
     }
     if active_methods.is_empty() {
-        return;
+        return false;
     }
 
     let box_number = if module.get_function("fs_box_number").is_some() {
@@ -2694,14 +3423,14 @@ fn lower_array_callback_loops(
     } else if module.get_function("new_number").is_some() {
         "$new_number"
     } else {
-        return;
+        return false;
     };
     let cast_bool = if module.get_function("fs_local_cast_ref_to_i32_bool").is_some() {
         "$fs_local_cast_ref_to_i32_bool"
     } else if module.get_function("cast_ref_to_i32_bool").is_some() {
         "$cast_ref_to_i32_bool"
     } else {
-        return;
+        return false;
     };
     let has_scalar_table = module
         .function_tables
@@ -2721,206 +3450,11 @@ fn lower_array_callback_loops(
     let present_elem_non_null = param0_non_null("fs_array_present_element");
     let elem_value_non_null = param0_non_null("fs_array_element_value");
     let create_prop_non_null = param0_non_null("fs_create_array_data_property");
+    let flatten_into_non_null = param0_non_null("fs_array_flatten_into");
+    let array_cell_non_null = param0_non_null("fs_array_cell");
     let create_array_returns_any = module
         .get_function("create_array")
         .is_some_and(|f| f.results.as_slice() == [T::Anyref]);
-
-    fn site_len_at(list: &[W], at: usize) -> Option<usize> {
-        if let Some([W::GlobalGet(n), W::I32Const(_), W::I32Add]) = list.get(at..at + 3)
-            && n.starts_with("$fs_unit_data_")
-        {
-            return Some(3);
-        }
-        match list.get(at)? {
-            W::I32Const(_) => Some(1),
-            W::GlobalGet(n) if n.starts_with("$fs_unit_data_") => Some(1),
-            _ => None,
-        }
-    }
-
-    fn is_arg_temp(name: &str) -> bool {
-        name.strip_prefix("$arg").is_some_and(|rest| {
-            rest.is_empty()
-                || rest.starts_with('-')
-                || rest.starts_with('_')
-                || rest.bytes().all(|b| b.is_ascii_digit())
-        })
-    }
-
-    fn count_local_mentions(list: &[W], gets: &mut std::collections::HashMap<Name, usize>, sets: &mut std::collections::HashMap<Name, usize>) {
-        for w in list {
-            match w {
-                W::LocalGet(l) => *gets.entry(l.clone()).or_default() += 1,
-                W::LocalSet(l) => *sets.entry(l.clone()).or_default() += 1,
-                W::LocalTee(l) => {
-                    *gets.entry(l.clone()).or_default() += 1;
-                    *sets.entry(l.clone()).or_default() += 1;
-                }
-                W::Identifier(raw) => {
-                    for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
-                        if tok.starts_with('$') {
-                            *gets.entry(tok.into()).or_default() += 2;
-                            *sets.entry(tok.into()).or_default() += 2;
-                        }
-                    }
-                }
-                _ => {
-                    crate::late_cleanup::for_each_list(w, |child| {
-                        count_local_mentions(child, gets, sets);
-                    });
-                }
-            }
-        }
-    }
-
-    fn body_touches_param(callee: &WatFunction, param_idx: usize) -> bool {
-        let Some(pname) = callee.params.get(param_idx).and_then(|(n, _)| n.as_ref()) else {
-            return true;
-        };
-        fn check(list: &[W], pname: &Name) -> bool {
-            for w in list {
-                match w {
-                    W::LocalGet(l) | W::LocalSet(l) | W::LocalTee(l) if l == pname => return true,
-                    W::Identifier(s) if s.contains(pname.as_str()) => return true,
-                    _ => {
-                        let mut found = false;
-                        crate::late_cleanup::for_each_list(w, |child| {
-                            if !found && check(child, pname) {
-                                found = true;
-                            }
-                        });
-                        if found {
-                            return true;
-                        }
-                    }
-                }
-            }
-            false
-        }
-        callee.body.try_borrow().map_or(true, |b| check(&b, pname))
-    }
-
-    struct InlineClosure {
-        scope_op: W,
-        this_op: W,
-        scalar_body: String,
-        strict_bit: i32,
-        agnostic: bool,
-        uses_index: bool,
-        uses_array: bool,
-    }
-
-    fn parse_inline_closure(
-        cb_ops: &[W],
-        module: &WatModule,
-        base: usize,
-        table_entries: &[String],
-        recv_name: &str,
-        callee_name: &str,
-    ) -> Option<InlineClosure> {
-        if cb_ops.len() < 7 {
-            return None;
-        }
-        let scope_op = match &cb_ops[0] {
-            W::LocalGet(l) if l.as_str() != recv_name && l.as_str() != callee_name => {
-                cb_ops[0].clone()
-            }
-            W::GlobalGet(g) if g == "$global_scope" => cb_ops[0].clone(),
-            _ => return None,
-        };
-        let entry_name = if let Some(code) = cb_ops[1].i32_identity() {
-            let idx = usize::try_from(code).ok()?.checked_sub(base)?;
-            table_entries.get(idx)?.as_str()
-        } else if let W::GlobalGet(g) = &cb_ops[1]
-            && let Some(off_str) = g.strip_prefix("$fs_unit_code_")
-            && let Ok(code) = off_str.parse::<usize>()
-        {
-            let idx = code.checked_sub(base)?;
-            table_entries.get(idx)?.as_str()
-        } else {
-            return None;
-        };
-        if !matches!(cb_ops[2], W::RefNull(_))
-            || !matches!(&cb_ops[3], W::Call(c) if c == "$new_function")
-        {
-            return None;
-        }
-        let W::I32Const(flags) = cb_ops[4] else {
-            return None;
-        };
-        if flags & crate::call_protocol::PLAIN == 0 {
-            return None;
-        }
-
-        let mut pos = 5usize;
-        if let Some(slen) = site_len_at(cb_ops, pos)
-            && matches!(cb_ops.get(pos + slen), Some(W::Call(c)) if c == "$fs_function_with_site")
-        {
-            pos += slen + 1;
-        } else if matches!(
-            cb_ops.get(pos..pos + 3),
-            Some([W::Call(ws), W::I32Const(_), W::Call(wl)])
-                if ws == "$fs_function_with_strict" && wl == "$fs_function_with_length"
-        ) {
-            pos += 3;
-        } else {
-            return None;
-        }
-
-        let mut this_op = W::ref_null_any();
-        while pos < cb_ops.len() {
-            if matches!(
-                cb_ops.get(pos..pos + 2),
-                Some([W::RefNull(_), W::Call(h)]) if h == "$fs_set_function_home_object"
-            ) {
-                pos += 2;
-            } else if matches!(
-                cb_ops.get(pos),
-                Some(W::Call(nc)) if nc == "$fs_nonconstructible_without_prototype"
-            ) {
-                pos += 1;
-            } else if let Some([t_arg, W::Call(bt)]) = cb_ops.get(pos..pos + 2)
-                && bt == "$bind_this"
-                && matches!(
-                    t_arg,
-                    W::LocalGet(l) if l.as_str() != callee_name
-                )
-            {
-                this_op = t_arg.clone();
-                pos += 2;
-            } else if matches!(
-                cb_ops.get(pos..pos + 4),
-                Some([_, W::I32Const(_), W::Call(nss), W::Call(ln)])
-                    if nss == "$new_static_string" && ln == "$fs_literal_name"
-            ) {
-                pos += 4;
-            } else if matches!(
-                cb_ops.get(pos..pos + 2),
-                Some([W::GlobalGet(_), W::Call(ln)]) if ln == "$fs_literal_name"
-            ) {
-                pos += 2;
-            } else {
-                return None;
-            }
-        }
-
-        let scalar_body = format!("fs_scalar_body_{}", entry_name.trim_start_matches('$'));
-        let callee_fn = module.get_function(&scalar_body)?;
-        if callee_fn.params.len() != 8 || callee_fn.results.as_slice() != [T::Anyref] {
-            return None;
-        }
-        let uses_index = body_touches_param(callee_fn, 3);
-        let uses_array = body_touches_param(callee_fn, 4);
-        Some(InlineClosure {
-            scope_op,
-            this_op,
-            scalar_body,
-            strict_bit: flags & 1,
-            agnostic: (flags & crate::call_protocol::AGNOSTIC) != 0,
-            uses_index,
-            uses_array,
-        })
-    }
 
     fn is_pure_cb_expr(ops: &[W], recv: &str, callee: &str, module: &WatModule) -> bool {
         if ops.is_empty() {
@@ -2938,6 +3472,7 @@ fn lower_array_callback_loops(
         depths_used: [bool; 2],
         needs_res: [bool; 2],
         needs_sel: [bool; 2],
+        needs_acc: [bool; 2],
         needs_kf: [bool; 2],
         needs_dyn_cb: [bool; 2],
     }
@@ -2962,6 +3497,9 @@ fn lower_array_callback_loops(
                 if self.needs_sel[d] {
                     func.add_local_exact(&format!("$fs_hof_sel_{d}"), T::I32);
                 }
+                if self.needs_acc[d] {
+                    func.add_local_exact(&format!("$fs_hof_acc_{d}"), T::Anyref);
+                }
                 if self.needs_kf[d] {
                     func.add_local_exact(&format!("$fs_hof_kf_{d}"), T::F64);
                 }
@@ -2975,6 +3513,7 @@ fn lower_array_callback_loops(
         }
     }
 
+    #[derive(Clone)]
     enum CallbackKind {
         Closure {
             closure: InlineClosure,
@@ -2992,12 +3531,18 @@ fn lower_array_callback_loops(
         table_entries: &'a [String],
         box_number: &'static str,
         cast_bool: &'static str,
+        has_call_scalar: bool,
+        has_call_scalar1: bool,
+        has_call_scalar2: bool,
         has_scalar_table: bool,
         has_scalar_code_global: bool,
+        has_array_cell: bool,
         numbers_pass_non_null: bool,
         present_elem_non_null: bool,
         elem_value_non_null: bool,
         create_prop_non_null: bool,
+        flatten_into_non_null: bool,
+        array_cell_non_null: bool,
         create_array_returns_any: bool,
     }
 
@@ -3012,14 +3557,19 @@ fn lower_array_callback_loops(
             recv: &Name,
             callee: &Name,
             cb_kind: CallbackKind,
+            init_ops: Option<Vec<W>>,
             hof_locals: &mut HofLocals,
         ) -> Vec<W> {
+            let is_reduce = mode == 8 || mode == 9;
             hof_locals.depths_used[d] = true;
-            if mode == 1 || mode == 2 {
+            if mode == 1 || mode == 2 || mode == 7 {
                 hof_locals.needs_res[d] = true;
             }
-            if mode == 2 {
+            if mode == 2 || mode == 7 {
                 hof_locals.needs_sel[d] = true;
+            }
+            if is_reduce {
+                hof_locals.needs_acc[d] = true;
             }
 
             let l_arr = format!("$fs_hof_arr_{d}");
@@ -3032,6 +3582,7 @@ fn lower_array_callback_loops(
             let l_pres = format!("$fs_hof_pres_{d}");
             let l_res = format!("$fs_hof_res_{d}");
             let l_sel = format!("$fs_hof_sel_{d}");
+            let l_acc = format!("$fs_hof_acc_{d}");
             let l_kf = format!("$fs_hof_kf_{d}");
             let l_cb = format!("$fs_hof_cb_{d}");
             let l_this = format!("$fs_hof_this_{d}");
@@ -3050,10 +3601,20 @@ fn lower_array_callback_loops(
                 hof_locals.needs_kf[d] = true;
                 pre.extend(cb_ops.iter().cloned());
                 pre.push(W::local_set(&l_cb));
-            } else if let CallbackKind::Closure { closure, .. } = &cb_kind
-                && closure.uses_index
-            {
-                hof_locals.needs_kf[d] = true;
+            } else if let CallbackKind::Closure { closure, .. } = &cb_kind {
+                let uses_index = if is_reduce {
+                    closure.uses_p4
+                } else {
+                    closure.uses_p3
+                };
+                if uses_index {
+                    hof_locals.needs_kf[d] = true;
+                }
+            }
+            if let Some(i_ops) = init_ops {
+                debug_assert_eq!(mode, 9);
+                pre.extend(i_ops);
+                pre.push(W::local_set(&l_acc));
             }
 
             let mut fast = Vec::new();
@@ -3160,12 +3721,71 @@ fn lower_array_callback_loops(
                     W::br_if(&lbl_miss),
                 ]);
             }
-            if mode == 1 || mode == 2 {
+            if mode == 1 || mode == 2 || mode == 7 {
                 fast.extend([
                     W::local_get(recv),
                     W::call("$fs_array_species_is_default"),
                     W::I32Eqz,
                     W::br_if(&lbl_miss),
+                ]);
+            }
+            // For 1-arg `reduce(cb)` (`mode == 8`), verify `l_len > 0` and fetch non-hole index 0
+            // into `$l_acc` BEFORE mutating `length_writable` via `fs_numbers_callback_pass`.
+            if mode == 8 {
+                fast.extend([
+                    W::local_get(&l_len),
+                    W::I32Const(0),
+                    W::I32LeS,
+                    W::br_if(&lbl_miss),
+                ]);
+                let num_cell0 = if self.has_array_cell {
+                    let mut v = vec![W::local_get(&l_arr)];
+                    if self.array_cell_non_null {
+                        v.push(W::RefAsNonNull);
+                    }
+                    v.extend([
+                        W::I32Const(0),
+                        W::call("$fs_array_cell"),
+                        W::local_set(&l_acc),
+                    ]);
+                    v
+                } else {
+                    vec![W::br(&lbl_miss)]
+                };
+                fast.extend([
+                    W::local_get(&l_arr),
+                    W::struct_get("$Array", "$numbers"),
+                    W::ref_test(T::NullRef),
+                    W::r#if(
+                        vec![
+                            W::local_get(&l_arr),
+                            W::struct_get("$Array", "$array"),
+                            W::I32Const(0),
+                            W::array_get("$AnyrefArray"),
+                            W::local_set(&l_acc),
+                        ],
+                        Some(num_cell0),
+                    ),
+                    W::local_get(&l_acc),
+                    W::ref_test(T::r#ref("i31")),
+                    W::r#if(
+                        vec![
+                            W::local_get(&l_acc),
+                            W::ref_cast(T::r#ref("i31")),
+                            W::I31GetU,
+                            W::I32Const(3),
+                            W::I32Eq,
+                            W::r#if(
+                                vec![
+                                    W::ref_null_any(),
+                                    W::local_set(&l_acc),
+                                    W::br(&lbl_miss),
+                                ],
+                                None,
+                            ),
+                        ],
+                        None,
+                    ),
                 ]);
             }
 
@@ -3209,7 +3829,7 @@ fn lower_array_callback_loops(
                     fast.push(W::ref_cast(T::ref_null("$Array")));
                 }
                 fast.push(W::local_set(&l_res));
-            } else if mode == 2 {
+            } else if mode == 2 || mode == 7 {
                 fast.extend([W::I32Const(0), W::call("$create_array")]);
                 if self.create_array_returns_any {
                     fast.push(W::ref_cast(T::ref_null("$Array")));
@@ -3220,10 +3840,13 @@ fn lower_array_callback_loops(
                     W::local_set(&l_sel),
                 ]);
             }
-            fast.extend([W::I32Const(0), W::local_set(&l_k)]);
+            fast.extend([
+                W::I32Const(if mode == 8 { 1 } else { 0 }),
+                W::local_set(&l_k),
+            ]);
 
             // 5. Build `<slow_fetch>` for holes / numeric `$F64Array` / shortened `$length`.
-            let slow_fetch: Vec<W> = if mode == 5 {
+            let slow_fetch: Vec<W> = if mode == 5 || mode == 6 {
                 let mut v = vec![W::local_get(&l_arr)];
                 if self.elem_value_non_null {
                     v.push(W::RefAsNonNull);
@@ -3264,33 +3887,59 @@ fn lower_array_callback_loops(
             let mut when_present = Vec::new();
             match &cb_kind {
                 CallbackKind::Closure { closure, .. } => {
-                    if closure.uses_index {
+                    let (uses_index, uses_array) = if is_reduce {
+                        (closure.uses_p4, closure.uses_p5)
+                    } else {
+                        (closure.uses_p3, closure.uses_p4)
+                    };
+                    if uses_index {
                         when_present.extend([
                             W::local_get(&l_k),
                             W::F64ConvertI32S,
                             W::local_set(&l_kf),
                         ]);
                     }
-                    when_present.push(closure.scope_op.clone());
+                    when_present.extend(closure.scope_ops.iter().cloned());
                     when_present.push(closure.this_op.clone());
-                    when_present.push(W::local_get(&l_elem));
-                    if closure.uses_index {
-                        when_present.extend([W::local_get(&l_kf), W::call(self.box_number)]);
+                    if is_reduce {
+                        when_present.push(W::local_get(&l_acc));
+                        when_present.push(W::local_get(&l_elem));
+                        if uses_index {
+                            when_present.extend([W::local_get(&l_kf), W::call(self.box_number)]);
+                        } else {
+                            when_present.push(W::ref_null_any());
+                        }
+                        if uses_array {
+                            when_present.push(W::local_get(recv));
+                        } else {
+                            when_present.push(W::ref_null_any());
+                        }
+                        when_present.extend([
+                            W::I32Const(4),
+                            W::ref_null_any(),
+                            W::call(format!("${}", closure.scalar_body)),
+                            W::local_set(&l_acc),
+                        ]);
                     } else {
-                        when_present.push(W::ref_null_any());
+                        when_present.push(W::local_get(&l_elem));
+                        if uses_index {
+                            when_present.extend([W::local_get(&l_kf), W::call(self.box_number)]);
+                        } else {
+                            when_present.push(W::ref_null_any());
+                        }
+                        if uses_array {
+                            when_present.push(W::local_get(recv));
+                        } else {
+                            when_present.push(W::ref_null_any());
+                        }
+                        when_present.extend([
+                            W::ref_null_any(),
+                            W::I32Const(3),
+                            W::ref_null_any(),
+                            W::call(format!("${}", closure.scalar_body)),
+                            W::local_set(&l_out),
+                        ]);
                     }
-                    if closure.uses_array {
-                        when_present.push(W::local_get(recv));
-                    } else {
-                        when_present.push(W::ref_null_any());
-                    }
-                    when_present.extend([
-                        W::ref_null_any(),
-                        W::I32Const(3),
-                        W::ref_null_any(),
-                        W::call(format!("${}", closure.scalar_body)),
-                        W::local_set(&l_out),
-                    ]);
                 }
                 CallbackKind::Dynamic { .. } => {
                     when_present.extend([
@@ -3300,14 +3949,28 @@ fn lower_array_callback_loops(
                         W::local_get(&l_fn),
                         W::struct_get("$Function", "$scope"),
                         W::local_get(&l_this),
-                        W::local_get(&l_elem),
-                        W::local_get(&l_kf),
-                        W::call(self.box_number),
-                        W::local_get(recv),
-                        W::ref_null_any(),
-                        W::I32Const(3),
-                        W::ref_null_any(),
                     ]);
+                    if is_reduce {
+                        when_present.extend([
+                            W::local_get(&l_acc),
+                            W::local_get(&l_elem),
+                            W::local_get(&l_kf),
+                            W::call(self.box_number),
+                            W::local_get(recv),
+                            W::I32Const(4),
+                            W::ref_null_any(),
+                        ]);
+                    } else {
+                        when_present.extend([
+                            W::local_get(&l_elem),
+                            W::local_get(&l_kf),
+                            W::call(self.box_number),
+                            W::local_get(recv),
+                            W::ref_null_any(),
+                            W::I32Const(3),
+                            W::ref_null_any(),
+                        ]);
+                    }
                     if self.has_scalar_code_global {
                         when_present.extend([
                             W::local_get(&l_code),
@@ -3320,13 +3983,13 @@ fn lower_array_callback_loops(
                             table: "$fs_scalar_code_table".into(),
                             signature: "$fs_scalar_signature".into(),
                         },
-                        W::local_set(&l_out),
+                        W::local_set(if is_reduce { &l_acc } else { &l_out }),
                     ]);
                 }
             }
 
             match mode {
-                0 => {}
+                0 | 8 | 9 => {}
                 1 => {
                     when_present.extend([
                         W::local_get(&l_res),
@@ -3401,6 +4064,52 @@ fn lower_array_callback_loops(
                         ),
                     ]);
                 }
+                6 => {
+                    when_present.extend([
+                        W::local_get(&l_out),
+                        W::call(self.cast_bool),
+                        W::r#if(
+                            vec![
+                                W::local_get(&l_k),
+                                W::F64ConvertI32S,
+                                W::call(self.box_number),
+                                W::local_set(&l_ret),
+                                W::br(&lbl_early),
+                            ],
+                            None,
+                        ),
+                    ]);
+                }
+                7 => {
+                    let mut flat_branch = vec![W::local_get(&l_res)];
+                    if self.flatten_into_non_null {
+                        flat_branch.push(W::RefAsNonNull);
+                    }
+                    flat_branch.extend([
+                        W::local_get(&l_sel),
+                        W::local_get(&l_out),
+                        W::call("$fs_array_flatten_into"),
+                        W::local_set(&l_sel),
+                    ]);
+                    let mut push_one = vec![W::local_get(&l_res)];
+                    if self.create_prop_non_null {
+                        push_one.push(W::RefAsNonNull);
+                    }
+                    push_one.extend([
+                        W::local_get(&l_sel),
+                        W::local_get(&l_out),
+                        W::call("$fs_create_array_data_property"),
+                        W::local_get(&l_sel),
+                        W::I32Const(1),
+                        W::I32Add,
+                        W::local_set(&l_sel),
+                    ]);
+                    when_present.extend([
+                        W::local_get(&l_out),
+                        W::call("$fs_is_array_for_tag"),
+                        W::r#if(flat_branch, Some(push_one)),
+                    ]);
+                }
                 _ => unreachable!(),
             }
 
@@ -3458,9 +4167,15 @@ fn lower_array_callback_loops(
             )];
             match mode {
                 0 | 5 => early_body.extend([W::ref_null_any(), W::local_set(&l_ret)]),
-                1 | 2 => early_body.extend([W::local_get(&l_res), W::local_set(&l_ret)]),
+                1 | 2 | 7 => early_body.extend([W::local_get(&l_res), W::local_set(&l_ret)]),
                 3 => early_body.extend([W::I32Const(0), W::RefI31, W::local_set(&l_ret)]),
                 4 => early_body.extend([W::I32Const(1), W::RefI31, W::local_set(&l_ret)]),
+                6 => early_body.extend([
+                    W::F64Const(-1.0),
+                    W::call(self.box_number),
+                    W::local_set(&l_ret),
+                ]),
+                8 | 9 => early_body.extend([W::local_get(&l_acc), W::local_set(&l_ret)]),
                 _ => unreachable!(),
             }
             fast.push(W::block(&lbl_early, Signature::default(), early_body));
@@ -3474,8 +4189,11 @@ fn lower_array_callback_loops(
                 W::ref_null_any(),
                 W::local_set(&l_out),
             ]);
-            if mode == 1 || mode == 2 {
+            if mode == 1 || mode == 2 || mode == 7 {
                 fast.extend([W::RefNull(T::ref_null("$Array")), W::local_set(&l_res)]);
+            }
+            if is_reduce {
+                fast.extend([W::ref_null_any(), W::local_set(&l_acc)]);
             }
             if matches!(cb_kind, CallbackKind::Dynamic { .. }) {
                 fast.extend([
@@ -3489,7 +4207,7 @@ fn lower_array_callback_loops(
             }
             fast.push(W::br(&lbl_done));
 
-            // 7. Cold `$miss` fallback: constructs closure on demand if sunk, then invokes `$fs_call_scalar`.
+            // 7. Cold `$miss` fallback: constructs closure on demand if sunk, then invokes `$fs_call_scalar*`.
             let mut done_body = vec![W::block(&lbl_miss, Signature::default(), fast)];
             done_body.extend([
                 W::RefNull(T::ref_null("$Function")),
@@ -3507,15 +4225,39 @@ fn lower_array_callback_loops(
                     done_body.push(W::local_get(&l_cb));
                 }
             }
-            done_body.extend([
-                W::ref_null_any(),
-                W::ref_null_any(),
-                W::ref_null_any(),
-                W::I32Const(1),
-                W::ref_null_any(),
-                W::call("$fs_call_scalar"),
-                W::local_set(&l_ret),
-            ]);
+            if mode == 9 {
+                done_body.push(W::local_get(&l_acc));
+                if self.has_call_scalar2 {
+                    done_body.push(W::call("$fs_call_scalar2"));
+                } else {
+                    done_body.extend([
+                        W::ref_null_any(),
+                        W::ref_null_any(),
+                        W::I32Const(2),
+                        W::ref_null_any(),
+                        W::call("$fs_call_scalar"),
+                    ]);
+                }
+                done_body.extend([
+                    W::local_set(&l_ret),
+                    W::ref_null_any(),
+                    W::local_set(&l_acc),
+                ]);
+            } else {
+                if self.has_call_scalar1 {
+                    done_body.push(W::call("$fs_call_scalar1"));
+                } else {
+                    done_body.extend([
+                        W::ref_null_any(),
+                        W::ref_null_any(),
+                        W::ref_null_any(),
+                        W::I32Const(1),
+                        W::ref_null_any(),
+                        W::call("$fs_call_scalar"),
+                    ]);
+                }
+                done_body.push(W::local_set(&l_ret));
+            }
             if matches!(cb_kind, CallbackKind::Dynamic { .. }) {
                 done_body.extend([W::ref_null_any(), W::local_set(&l_cb)]);
             }
@@ -3536,8 +4278,42 @@ fn lower_array_callback_loops(
             callee: &Name,
             recv: &Name,
             arg_tmp: &Name,
+            arg1_tmp: Option<&Name>,
             expected_scalar: &str,
         ) -> Option<usize> {
+            let matches_win = |win: &[W]| -> bool {
+                match arg1_tmp {
+                    None => matches!(
+                        win,
+                        [
+                            W::LocalGet(r),
+                            W::LocalGet(a),
+                            W::RefNull(_),
+                            W::RefNull(_),
+                            W::RefNull(_),
+                            W::I32Const(1),
+                            W::RefNull(_),
+                            W::Call(sc),
+                            W::LocalSet(dr),
+                        ] if r == recv && a == arg_tmp && sc == expected_scalar && dr == crate::call_protocol::DIRECT_RESULT
+                    ),
+                    Some(a1) => matches!(
+                        win,
+                        [
+                            W::LocalGet(r),
+                            W::LocalGet(a0),
+                            W::LocalGet(b1),
+                            W::RefNull(_),
+                            W::RefNull(_),
+                            W::I32Const(2),
+                            W::RefNull(_),
+                            W::Call(sc),
+                            W::LocalSet(dr),
+                        ] if r == recv && a0 == arg_tmp && b1 == a1 && sc == expected_scalar && dr == crate::call_protocol::DIRECT_RESULT
+                    ),
+                }
+            };
+
             if at + 1 < list.len()
                 && let W::Block { label, instructions, .. } = &list[at]
                 && label == crate::spec_inline::DONE_LABEL
@@ -3549,22 +4325,7 @@ fn lower_array_callback_loops(
                 {
                     let inner = inner_rc.borrow();
                     if inner.first() == Some(&W::LocalGet(callee.clone()))
-                        && inner.windows(9).any(|win| {
-                            matches!(
-                                win,
-                                [
-                                    W::LocalGet(r),
-                                    W::LocalGet(a),
-                                    W::RefNull(_),
-                                    W::RefNull(_),
-                                    W::RefNull(_),
-                                    W::I32Const(1),
-                                    W::RefNull(_),
-                                    W::Call(sc),
-                                    W::LocalSet(dr),
-                                ] if r == recv && a == arg_tmp && sc == expected_scalar && dr == crate::call_protocol::DIRECT_RESULT
-                            )
-                        })
+                        && inner.windows(9).any(matches_win)
                     {
                         return Some(at + 1);
                     }
@@ -3578,26 +4339,40 @@ fn lower_array_callback_loops(
                 && matches!(&list[at + 6], W::LocalGet(dr) if dr == crate::call_protocol::DIRECT_RESULT)
             {
                 let direct = direct_rc.borrow();
-                if direct.windows(9).any(|win| {
-                    matches!(
-                        win,
-                        [
-                            W::LocalGet(r),
-                            W::LocalGet(a),
-                            W::RefNull(_),
-                            W::RefNull(_),
-                            W::RefNull(_),
-                            W::I32Const(1),
-                            W::RefNull(_),
-                            W::Call(sc),
-                            W::LocalSet(dr),
-                        ] if r == recv && a == arg_tmp && sc == expected_scalar && dr == crate::call_protocol::DIRECT_RESULT
-                    )
-                }) {
+                if direct.windows(9).any(matches_win) {
                     return Some(at + 6);
                 }
             }
             None
+        }
+
+        fn classify_cb(
+            &self,
+            cb_slice: &[W],
+            recv: &Name,
+            callee: &Name,
+        ) -> Option<CallbackKind> {
+            if let Some(closure) = parse_inline_closure(
+                cb_slice,
+                self.module,
+                self.base,
+                self.table_entries,
+                recv.as_str(),
+                callee.as_str(),
+            ) {
+                Some(CallbackKind::Closure {
+                    closure,
+                    raw_closure_ops: cb_slice.to_vec(),
+                })
+            } else if self.has_scalar_table
+                && is_pure_cb_expr(cb_slice, recv.as_str(), callee.as_str(), self.module)
+            {
+                Some(CallbackKind::Dynamic {
+                    cb_ops: cb_slice.to_vec(),
+                })
+            } else {
+                None
+            }
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -3616,18 +4391,27 @@ fn lower_array_callback_loops(
             }
             let mut p = 0usize;
             while p < list.len() {
-                if *site_counter < 6
-                    && p + 6 < list.len()
+                if *site_counter < 8
+                    && p + 5 < list.len()
                     && let W::LocalTee(recv) | W::LocalGet(recv) = &list[p]
                     && anyref_locals.contains(recv)
                     && let Some(name_off) = list[p + 1].data_identity()
-                    && let Some(&(_, mode, method_code, ref expected_scalar)) = self
+                    && let Some(&(_, base_mode, method_code, ref expected_scalar)) = self
                         .active_methods
                         .iter()
                         .find(|(off, ..)| *off == name_off)
-                    && let Some(site_len) = site_len_at(list, p + 2)
+                    && let Some(site_len) = site_len_at_hof(list, p + 2)
                     && p + 3 + site_len < list.len()
-                    && matches!(&list[p + 2 + site_len], W::Call(m) if m == "$fs_read_method_at")
+                    && matches!(
+                        &list[p + 2 + site_len],
+                        W::Call(m)
+                            if matches!(
+                                m.as_str(),
+                                "$fs_read_method_at"
+                                    | "$fs_unit_method_at"
+                                    | "$fs_unit_array_method_at"
+                            )
+                    )
                     && let W::LocalSet(callee) = &list[p + 3 + site_len]
                     && callee != recv
                     && callee.starts_with("$callee")
@@ -3635,105 +4419,319 @@ fn lower_array_callback_loops(
                     let after_set = p + 4 + site_len;
                     let callee_gets = gets.get(callee).copied().unwrap_or(0);
                     let callee_sets = sets.get(callee).copied().unwrap_or(0);
+                    let can_1arg = self.has_call_scalar1 || self.has_call_scalar;
+                    let can_2arg =
+                        base_mode == 8 && (self.has_call_scalar2 || self.has_call_scalar);
 
-                    let mut matched: Option<(usize, CallbackKind)> = None;
+                    let mut matched: Option<(usize, u8, CallbackKind, Option<Vec<W>>)> = None;
 
                     if callee_gets == 1 && callee_sets == 1 {
-                        let scan_end = (after_set + 36).min(list.len());
-                        if after_set + 9 <= scan_end
+                        let scan_end = (after_set + 48).min(list.len());
+                        if after_set + 4 <= scan_end
                             && list[after_set] == W::LocalGet(callee.clone())
                             && list[after_set + 1] == W::LocalGet(recv.clone())
                         {
-                            for q in (after_set + 8)..scan_end {
-                                if matches!(&list[q], W::Call(c) if c == "$fs_call_scalar")
-                                    && list[q - 1] == W::ref_null_any()
-                                    && list[q - 2] == W::I32Const(1)
-                                    && list[q - 5..q - 2].iter().all(|w| *w == W::ref_null_any())
-                                {
-                                    let cb_slice = &list[after_set + 2..q - 5];
-                                    if let Some(closure) = parse_inline_closure(
-                                        cb_slice,
-                                        self.module,
-                                        self.base,
-                                        self.table_entries,
-                                        recv.as_str(),
-                                        callee.as_str(),
-                                    ) {
-                                        matched = Some((
-                                            q,
-                                            CallbackKind::Closure {
-                                                closure,
-                                                raw_closure_ops: cb_slice.to_vec(),
-                                            },
-                                        ));
-                                    } else if self.has_scalar_table
-                                        && is_pure_cb_expr(
-                                            cb_slice,
-                                            recv.as_str(),
-                                            callee.as_str(),
-                                            self.module,
-                                        )
+                            for q in (after_set + 3)..scan_end {
+                                let W::Call(cname) = &list[q] else { continue };
+                                // 1-arg stack calls (`$fs_call_scalar1` or `$fs_call_scalar` with argc=1)
+                                if can_1arg {
+                                    let cb_end = if cname == "$fs_call_scalar1" {
+                                        Some(q)
+                                    } else if cname == "$fs_call_scalar"
+                                        && q >= after_set + 8
+                                        && list[q - 1] == W::ref_null_any()
+                                        && list[q - 2] == W::I32Const(1)
+                                        && list[q - 5..q - 2]
+                                            .iter()
+                                            .all(|w| *w == W::ref_null_any())
                                     {
-                                        matched = Some((
-                                            q,
-                                            CallbackKind::Dynamic {
-                                                cb_ops: cb_slice.to_vec(),
-                                            },
-                                        ));
+                                        Some(q - 5)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(end_cb) = cb_end {
+                                        let cb_slice = &list[after_set + 2..end_cb];
+                                        if let Some(cb_kind) =
+                                            self.classify_cb(cb_slice, recv, callee)
+                                        {
+                                            matched = Some((q, base_mode, cb_kind, None));
+                                        }
+                                        break;
                                     }
-                                    break;
+                                }
+                                // 2-arg stack `reduce(cb, init)` (`$fs_call_scalar2` or `$fs_call_scalar` with argc=2)
+                                if can_2arg {
+                                    let args_end = if cname == "$fs_call_scalar2" {
+                                        Some(q)
+                                    } else if cname == "$fs_call_scalar"
+                                        && q >= after_set + 8
+                                        && list[q - 1] == W::ref_null_any()
+                                        && list[q - 2] == W::I32Const(2)
+                                        && list[q - 4..q - 2]
+                                            .iter()
+                                            .all(|w| *w == W::ref_null_any())
+                                    {
+                                        Some(q - 4)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(end_args) = args_end {
+                                        let args_slice = &list[after_set + 2..end_args];
+                                        if let Some((closure, cb_len)) =
+                                            parse_inline_closure_prefix(
+                                                args_slice,
+                                                self.module,
+                                                self.base,
+                                                self.table_entries,
+                                                recv.as_str(),
+                                                callee.as_str(),
+                                            )
+                                            && cb_len < args_slice.len()
+                                        {
+                                            let init_slice = &args_slice[cb_len..];
+                                            let mut prot =
+                                                vec![recv.as_str(), callee.as_str()];
+                                            for sop in &closure.scope_ops {
+                                                if let W::LocalGet(l) = sop {
+                                                    prot.push(l.as_str());
+                                                }
+                                            }
+                                            if let W::LocalGet(l) = &closure.this_op {
+                                                prot.push(l.as_str());
+                                            }
+                                            if single_value_expr_end(
+                                                init_slice,
+                                                self.module,
+                                                &prot,
+                                            ) == Some(init_slice.len())
+                                            {
+                                                matched = Some((
+                                                    q,
+                                                    9,
+                                                    CallbackKind::Closure {
+                                                        closure,
+                                                        raw_closure_ops: args_slice[..cb_len]
+                                                            .to_vec(),
+                                                    },
+                                                    Some(init_slice.to_vec()),
+                                                ));
+                                                break;
+                                            }
+                                        } else if self.has_scalar_table
+                                            && args_slice.len() >= 2
+                                            && is_pure_cb_expr(
+                                                &args_slice[..1],
+                                                recv.as_str(),
+                                                callee.as_str(),
+                                                self.module,
+                                            )
+                                        {
+                                            let init_slice = &args_slice[1..];
+                                            let mut prot =
+                                                vec![recv.as_str(), callee.as_str()];
+                                            if let W::LocalGet(l) = &args_slice[0] {
+                                                prot.push(l.as_str());
+                                            }
+                                            if single_value_expr_end(
+                                                init_slice,
+                                                self.module,
+                                                &prot,
+                                            ) == Some(init_slice.len())
+                                            {
+                                                matched = Some((
+                                                    q,
+                                                    9,
+                                                    CallbackKind::Dynamic {
+                                                        cb_ops: args_slice[..1].to_vec(),
+                                                    },
+                                                    Some(init_slice.to_vec()),
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
+
+                        // Spilled `$arg` temp locals before `$fs_call_scalar{,1,2}`
                         if matched.is_none() {
-                            for set_pos in (after_set + 1)..scan_end.saturating_sub(8) {
-                                if let W::LocalSet(arg_tmp) = &list[set_pos]
-                                    && is_arg_temp(arg_tmp.as_str())
-                                    && arg_tmp != recv
-                                    && arg_tmp != callee
-                                    && gets.get(arg_tmp).copied() == Some(1)
-                                    && sets.get(arg_tmp).copied() == Some(1)
-                                    && set_pos + 9 < list.len()
-                                    && list[set_pos + 1] == W::LocalGet(callee.clone())
-                                    && list[set_pos + 2] == W::LocalGet(recv.clone())
-                                    && list[set_pos + 3] == W::LocalGet(arg_tmp.clone())
-                                    && list[set_pos + 4..set_pos + 7]
-                                        .iter()
-                                        .all(|w| *w == W::ref_null_any())
-                                    && list[set_pos + 7] == W::I32Const(1)
-                                    && list[set_pos + 8] == W::ref_null_any()
-                                    && matches!(&list[set_pos + 9], W::Call(c) if c == "$fs_call_scalar")
+                            for set_pos in (after_set + 1)..scan_end.saturating_sub(4) {
+                                let W::LocalSet(arg_tmp) = &list[set_pos] else {
+                                    continue;
+                                };
+                                if !is_arg_temp_hof(arg_tmp.as_str())
+                                    || arg_tmp == recv
+                                    || arg_tmp == callee
+                                    || gets.get(arg_tmp).copied() != Some(1)
+                                    || sets.get(arg_tmp).copied() != Some(1)
                                 {
-                                    let cb_slice = &list[after_set..set_pos];
-                                    if let Some(closure) = parse_inline_closure(
-                                        cb_slice,
-                                        self.module,
-                                        self.base,
-                                        self.table_entries,
-                                        recv.as_str(),
-                                        callee.as_str(),
-                                    ) {
-                                        matched = Some((
-                                            set_pos + 9,
-                                            CallbackKind::Closure {
-                                                closure,
-                                                raw_closure_ops: cb_slice.to_vec(),
-                                            },
-                                        ));
-                                    } else if self.has_scalar_table
-                                        && is_pure_cb_expr(
-                                            cb_slice,
-                                            recv.as_str(),
-                                            callee.as_str(),
-                                            self.module,
-                                        )
+                                    continue;
+                                }
+                                let cb_slice = &list[after_set..set_pos];
+
+                                // 1-arg spilled `$fs_call_scalar1` or `$fs_call_scalar`
+                                if can_1arg {
+                                    let end_1arg = if set_pos + 4 < list.len()
+                                        && list[set_pos + 1] == W::LocalGet(callee.clone())
+                                        && list[set_pos + 2] == W::LocalGet(recv.clone())
+                                        && list[set_pos + 3] == W::LocalGet(arg_tmp.clone())
+                                        && matches!(&list[set_pos + 4], W::Call(c) if c == "$fs_call_scalar1")
                                     {
-                                        matched = Some((
-                                            set_pos + 9,
-                                            CallbackKind::Dynamic {
-                                                cb_ops: cb_slice.to_vec(),
-                                            },
-                                        ));
+                                        Some(set_pos + 4)
+                                    } else if set_pos + 9 < list.len()
+                                        && list[set_pos + 1] == W::LocalGet(callee.clone())
+                                        && list[set_pos + 2] == W::LocalGet(recv.clone())
+                                        && list[set_pos + 3] == W::LocalGet(arg_tmp.clone())
+                                        && list[set_pos + 4..set_pos + 7]
+                                            .iter()
+                                            .all(|w| *w == W::ref_null_any())
+                                        && list[set_pos + 7] == W::I32Const(1)
+                                        && list[set_pos + 8] == W::ref_null_any()
+                                        && matches!(&list[set_pos + 9], W::Call(c) if c == "$fs_call_scalar")
+                                    {
+                                        Some(set_pos + 9)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(end_q) = end_1arg {
+                                        if let Some(cb_kind) =
+                                            self.classify_cb(cb_slice, recv, callee)
+                                        {
+                                            matched = Some((end_q, base_mode, cb_kind, None));
+                                        }
+                                        break;
+                                    }
+                                }
+
+                                // 2-arg spilled `reduce(cb, init)` (`$arg0` + `$arg1` or `$arg0` + inline `init`)
+                                if can_2arg
+                                    && let Some(cb_kind) = self.classify_cb(cb_slice, recv, callee)
+                                {
+                                    let mut prot_owned = vec![
+                                        recv.to_string(),
+                                        callee.to_string(),
+                                        arg_tmp.to_string(),
+                                    ];
+                                    match &cb_kind {
+                                        CallbackKind::Closure { closure, .. } => {
+                                            for sop in &closure.scope_ops {
+                                                if let W::LocalGet(l) = sop {
+                                                    prot_owned.push(l.to_string());
+                                                }
+                                            }
+                                            if let W::LocalGet(l) = &closure.this_op {
+                                                prot_owned.push(l.to_string());
+                                            }
+                                        }
+                                        CallbackKind::Dynamic { cb_ops } => {
+                                            if let Some(W::LocalGet(l)) = cb_ops.first() {
+                                                prot_owned.push(l.to_string());
+                                            }
+                                        }
+                                    }
+                                    let prot: Vec<&str> =
+                                        prot_owned.iter().map(String::as_str).collect();
+
+                                    // Case 2a: `<cb>; local.set $arg0; local.get $callee; local.get $recv; local.get $arg0; <init>; call ...`
+                                    if set_pos + 5 < list.len()
+                                        && list[set_pos + 1] == W::LocalGet(callee.clone())
+                                        && list[set_pos + 2] == W::LocalGet(recv.clone())
+                                        && list[set_pos + 3] == W::LocalGet(arg_tmp.clone())
+                                    {
+                                        let init_start = set_pos + 4;
+                                        let sub_end = (init_start + 16).min(list.len());
+                                        for q2 in (init_start + 1)..sub_end {
+                                            let W::Call(cname) = &list[q2] else { continue };
+                                            let init_end = if cname == "$fs_call_scalar2" {
+                                                Some(q2)
+                                            } else if cname == "$fs_call_scalar"
+                                                && q2 >= init_start + 5
+                                                && list[q2 - 1] == W::ref_null_any()
+                                                && list[q2 - 2] == W::I32Const(2)
+                                                && list[q2 - 4..q2 - 2]
+                                                    .iter()
+                                                    .all(|w| *w == W::ref_null_any())
+                                            {
+                                                Some(q2 - 4)
+                                            } else {
+                                                None
+                                            };
+                                            if let Some(ie) = init_end {
+                                                let init_slice = &list[init_start..ie];
+                                                if single_value_expr_end(
+                                                    init_slice,
+                                                    self.module,
+                                                    &prot,
+                                                ) == Some(init_slice.len())
+                                                {
+                                                    matched = Some((
+                                                        q2,
+                                                        9,
+                                                        cb_kind.clone(),
+                                                        Some(init_slice.to_vec()),
+                                                    ));
+                                                }
+                                                break;
+                                            }
+                                        }
+                                        if matched.is_some() {
+                                            break;
+                                        }
+                                    }
+
+                                    // Case 2b: `<cb>; local.set $arg0; <init>; local.set $arg1; local.get $callee; local.get $recv; local.get $arg0; local.get $arg1; call ...`
+                                    let sub_end = (set_pos + 24).min(list.len());
+                                    for set1_pos in (set_pos + 2)..sub_end.saturating_sub(4) {
+                                        let W::LocalSet(arg1_tmp) = &list[set1_pos] else {
+                                            continue;
+                                        };
+                                        if !is_arg_temp_hof(arg1_tmp.as_str())
+                                            || arg1_tmp == recv
+                                            || arg1_tmp == callee
+                                            || arg1_tmp == arg_tmp
+                                            || gets.get(arg1_tmp).copied() != Some(1)
+                                            || sets.get(arg1_tmp).copied() != Some(1)
+                                        {
+                                            continue;
+                                        }
+                                        let init_slice = &list[set_pos + 1..set1_pos];
+                                        if !ops_do_not_write_locals(init_slice, &prot) {
+                                            break;
+                                        }
+                                        let end_2arg = if set1_pos + 5 < list.len()
+                                            && list[set1_pos + 1] == W::LocalGet(callee.clone())
+                                            && list[set1_pos + 2] == W::LocalGet(recv.clone())
+                                            && list[set1_pos + 3] == W::LocalGet(arg_tmp.clone())
+                                            && list[set1_pos + 4] == W::LocalGet(arg1_tmp.clone())
+                                            && matches!(&list[set1_pos + 5], W::Call(c) if c == "$fs_call_scalar2")
+                                        {
+                                            Some(set1_pos + 5)
+                                        } else if set1_pos + 9 < list.len()
+                                            && list[set1_pos + 1] == W::LocalGet(callee.clone())
+                                            && list[set1_pos + 2] == W::LocalGet(recv.clone())
+                                            && list[set1_pos + 3] == W::LocalGet(arg_tmp.clone())
+                                            && list[set1_pos + 4] == W::LocalGet(arg1_tmp.clone())
+                                            && list[set1_pos + 5..set1_pos + 7]
+                                                .iter()
+                                                .all(|w| *w == W::ref_null_any())
+                                            && list[set1_pos + 7] == W::I32Const(2)
+                                            && list[set1_pos + 8] == W::ref_null_any()
+                                            && matches!(&list[set1_pos + 9], W::Call(c) if c == "$fs_call_scalar")
+                                        {
+                                            Some(set1_pos + 9)
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(end_q) = end_2arg {
+                                            matched = Some((
+                                                end_q,
+                                                9,
+                                                cb_kind.clone(),
+                                                Some(init_slice.to_vec()),
+                                            ));
+                                            break;
+                                        }
                                     }
                                     break;
                                 }
@@ -3741,61 +4739,102 @@ fn lower_array_callback_loops(
                         }
                     }
 
+                    // Shape 3: Native direct call (`$fs_scalar_body_Array_<method>`)
                     if matched.is_none() && callee_sets == 1 {
-                        let scan_end = (after_set + 28).min(list.len());
+                        let scan_end = (after_set + 36).min(list.len());
                         for set_pos in (after_set + 1)..scan_end {
-                            if let W::LocalSet(arg_tmp) = &list[set_pos]
-                                && is_arg_temp(arg_tmp.as_str())
-                                && arg_tmp != recv
-                                && arg_tmp != callee
-                                && sets.get(arg_tmp).copied() == Some(1)
-                                && gets.get(arg_tmp).copied() == Some(2)
+                            let W::LocalSet(arg_tmp) = &list[set_pos] else {
+                                continue;
+                            };
+                            if !is_arg_temp_hof(arg_tmp.as_str())
+                                || arg_tmp == recv
+                                || arg_tmp == callee
+                                || sets.get(arg_tmp).copied() != Some(1)
+                                || gets.get(arg_tmp).copied() != Some(2)
+                            {
+                                continue;
+                            }
+                            let cb_slice = &list[after_set..set_pos];
+                            if can_1arg
                                 && let Some(end_idx) = self.match_native_direct_array_call(
                                     list,
                                     set_pos + 1,
                                     callee,
                                     recv,
                                     arg_tmp,
+                                    None,
                                     expected_scalar.as_str(),
                                 )
                             {
-                                let cb_slice = &list[after_set..set_pos];
-                                if let Some(closure) = parse_inline_closure(
-                                    cb_slice,
-                                    self.module,
-                                    self.base,
-                                    self.table_entries,
-                                    recv.as_str(),
-                                    callee.as_str(),
-                                ) {
-                                    matched = Some((
-                                        end_idx,
-                                        CallbackKind::Closure {
-                                            closure,
-                                            raw_closure_ops: cb_slice.to_vec(),
-                                        },
-                                    ));
-                                } else if self.has_scalar_table
-                                    && is_pure_cb_expr(
-                                        cb_slice,
-                                        recv.as_str(),
-                                        callee.as_str(),
-                                        self.module,
-                                    )
-                                {
-                                    matched = Some((
-                                        end_idx,
-                                        CallbackKind::Dynamic {
-                                            cb_ops: cb_slice.to_vec(),
-                                        },
-                                    ));
+                                if let Some(cb_kind) = self.classify_cb(cb_slice, recv, callee) {
+                                    matched = Some((end_idx, base_mode, cb_kind, None));
+                                }
+                                break;
+                            }
+                            if can_2arg
+                                && let Some(cb_kind) = self.classify_cb(cb_slice, recv, callee)
+                            {
+                                let mut prot =
+                                    vec![recv.as_str(), callee.as_str(), arg_tmp.as_str()];
+                                match &cb_kind {
+                                    CallbackKind::Closure { closure, .. } => {
+                                        for sop in &closure.scope_ops {
+                                            if let W::LocalGet(l) = sop {
+                                                prot.push(l.as_str());
+                                            }
+                                        }
+                                        if let W::LocalGet(l) = &closure.this_op {
+                                            prot.push(l.as_str());
+                                        }
+                                    }
+                                    CallbackKind::Dynamic { cb_ops } => {
+                                        if let Some(W::LocalGet(l)) = cb_ops.first() {
+                                            prot.push(l.as_str());
+                                        }
+                                    }
+                                }
+                                let sub_end = (set_pos + 24).min(list.len());
+                                for set1_pos in (set_pos + 2)..sub_end {
+                                    let W::LocalSet(arg1_tmp) = &list[set1_pos] else {
+                                        continue;
+                                    };
+                                    if !is_arg_temp_hof(arg1_tmp.as_str())
+                                        || arg1_tmp == recv
+                                        || arg1_tmp == callee
+                                        || arg1_tmp == arg_tmp
+                                        || sets.get(arg1_tmp).copied() != Some(1)
+                                        || gets.get(arg1_tmp).copied() != Some(2)
+                                    {
+                                        continue;
+                                    }
+                                    let init_slice = &list[set_pos + 1..set1_pos];
+                                    if !ops_do_not_write_locals(init_slice, &prot) {
+                                        break;
+                                    }
+                                    if let Some(end_idx) = self.match_native_direct_array_call(
+                                        list,
+                                        set1_pos + 1,
+                                        callee,
+                                        recv,
+                                        arg_tmp,
+                                        Some(arg1_tmp),
+                                        expected_scalar.as_str(),
+                                    ) {
+                                        matched = Some((
+                                            end_idx,
+                                            9,
+                                            cb_kind.clone(),
+                                            Some(init_slice.to_vec()),
+                                        ));
+                                        break;
+                                    }
                                 }
                                 break;
                             }
                         }
                     }
 
-                    if let Some((end_idx, cb_kind)) = matched {
+                    if let Some((end_idx, eff_mode, cb_kind, init_ops)) = matched {
                         let recv_clone = recv.clone();
                         let callee_clone = callee.clone();
                         let sid = *site_counter;
@@ -3803,11 +4842,12 @@ fn lower_array_callback_loops(
                         let rep = self.emit_hof_site(
                             sid,
                             hof_depth,
-                            mode,
+                            eff_mode,
                             method_code,
                             &recv_clone,
                             &callee_clone,
                             cb_kind,
+                            init_ops,
                             hof_locals,
                         );
                         let rep_len = rep.len();
@@ -3840,12 +4880,18 @@ fn lower_array_callback_loops(
         table_entries,
         box_number,
         cast_bool,
+        has_call_scalar,
+        has_call_scalar1,
+        has_call_scalar2,
         has_scalar_table,
         has_scalar_code_global,
+        has_array_cell,
         numbers_pass_non_null,
         present_elem_non_null,
         elem_value_non_null,
         create_prop_non_null,
+        flatten_into_non_null,
+        array_cell_non_null,
         create_array_returns_any,
     };
 
@@ -3897,7 +4943,7 @@ fn lower_array_callback_loops(
         let mut sets = std::collections::HashMap::new();
         {
             let body = func.body.borrow();
-            count_local_mentions(&body, &mut gets, &mut sets);
+            count_local_mentions_hof(&body, &mut gets, &mut sets);
         }
         let mut body_clone = tarnik_ast::deep_clone_instructions(&func.body.borrow());
         let mut site_counter = 0usize;
@@ -3916,12 +4962,14 @@ fn lower_array_callback_loops(
         }
     }
 
+    let any_changed = !pending_updates.is_empty();
     for (fname, new_body, hof_locals) in pending_updates {
         if let Some(func) = module.get_function_mut(&fname) {
             func.set_body(new_body);
             hof_locals.install(func);
         }
     }
+    any_changed
 }
 
 #[cfg(test)]

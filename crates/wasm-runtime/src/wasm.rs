@@ -29134,12 +29134,12 @@ pub fn generate_module() -> WatModule {
 
         fn fs_string_contains_at(text: anyref, search: anyref, start: i32, length: i32, checked: i32) -> i32 {
             if checked >= length { return 1; }
+            let remaining: i32 = length - checked;
             // The first-unit scan has already placed the candidate within
             // bounds. For a literal needle, select the haystack storage once
-            // and compare only the unverified suffix.
+            // and compare only the unverified suffix, checking the last unit first.
             if ref_test!(search, StaticString) {
                 let needle: i32 = (search as StaticString).offset + checked * 2;
-                let remaining: i32 = length - checked;
                 if ref_test!(text, StaticString) {
                     return fs_memory_equals((text as StaticString).offset + (start + checked) * 2, needle, remaining);
                 }
@@ -29149,7 +29149,8 @@ pub fn generate_module() -> WatModule {
                 let j: i32 = 0;
                 if ref_test!(data, StringBytes) {
                     let bytes: StringBytes = data as StringBytes;
-                    while j < remaining {
+                    if bytes[from + remaining - 1] != memory::<u16>[needle + (remaining - 1) * 2] { return 0; }
+                    while j < remaining - 1 {
                         if bytes[from + j] != memory::<u16>[needle + j * 2] { return 0; }
                         j += 1;
                     }
@@ -29157,11 +29158,51 @@ pub fn generate_module() -> WatModule {
                 }
                 if ref_test!(data, StringChars) {
                     let chars: StringChars = data as StringChars;
-                    while j < remaining {
+                    if chars[from + remaining - 1] != memory::<u16>[needle + (remaining - 1) * 2] { return 0; }
+                    while j < remaining - 1 {
                         if chars[from + j] != memory::<u16>[needle + j * 2] { return 0; }
                         j += 1;
                     }
                     return 1;
+                }
+            } else {
+                let sstr: String = search as String;
+                let sdata: anyref = sstr.data;
+                if ref_test!(sdata, StringBytes) {
+                    let sbytes: StringBytes = sdata as StringBytes;
+                    let sfrom: i32 = (sstr.info & FS_STRING_START) + checked;
+                    let k: i32 = 0;
+                    if ref_test!(text, String) {
+                        let tstr: String = text as String;
+                        let tdata: anyref = tstr.data;
+                        let tfrom: i32 = (tstr.info & FS_STRING_START) + start + checked;
+                        if ref_test!(tdata, StringBytes) {
+                            let tbytes: StringBytes = tdata as StringBytes;
+                            if tbytes[tfrom + remaining - 1] != sbytes[sfrom + remaining - 1] { return 0; }
+                            while k < remaining - 1 {
+                                if tbytes[tfrom + k] != sbytes[sfrom + k] { return 0; }
+                                k += 1;
+                            }
+                            return 1;
+                        }
+                        if ref_test!(tdata, StringChars) {
+                            let tchars: StringChars = tdata as StringChars;
+                            if tchars[tfrom + remaining - 1] != sbytes[sfrom + remaining - 1] { return 0; }
+                            while k < remaining - 1 {
+                                if tchars[tfrom + k] != sbytes[sfrom + k] { return 0; }
+                                k += 1;
+                            }
+                            return 1;
+                        }
+                    } else {
+                        let tptr: i32 = (text as StaticString).offset + (start + checked) * 2;
+                        if memory::<u16>[tptr + (remaining - 1) * 2] != sbytes[sfrom + remaining - 1] { return 0; }
+                        while k < remaining - 1 {
+                            if memory::<u16>[tptr + k * 2] != sbytes[sfrom + k] { return 0; }
+                            k += 1;
+                        }
+                        return 1;
+                    }
                 }
             }
             // The common flat/literal comparison already returned above.
@@ -29227,9 +29268,13 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(search, String) && !ref_test!(search, StaticString) { search = ToString(search); }
             let length: i32 = fs_regex_string_length(text);
             let search_length: i32 = fs_regex_string_length(search);
-            let position: anyref = null;
-            if len!(arguments) > 1 { position = arguments[1]; }
-            let start: i32 = fs_indexed_clamp(fs_indexed_integer(position), length);
+            let start: i32 = 0;
+            if len!(arguments) > 1 {
+                let position: anyref = arguments[1];
+                if !ref_test!(position, null) {
+                    start = fs_indexed_clamp(fs_indexed_integer(position), length);
+                }
+            }
             if search_length == 0 { return new_number(start as f64); }
             if search_length > length - start { return new_number(-1 as f64); }
             return new_number(fs_string_index_of(text, search, start) as f64);
@@ -29255,6 +29300,33 @@ pub fn generate_module() -> WatModule {
             let last: i32 = length - search_length;
             if start > last { start = last; }
             let first: i32 = fs_regex_string_code(search, 0);
+            if ref_test!(text, String) {
+                let tstr: String = text as String;
+                let tdata: anyref = fs_string_flat(tstr);
+                if ref_test!(tdata, StringBytes) {
+                    if first >= 256 { return new_number(-1 as f64); }
+                    let tbytes: StringBytes = tdata as StringBytes;
+                    let tfrom: i32 = tstr.info & FS_STRING_START;
+                    if search_length == 1 {
+                        while start >= 0 {
+                            if tbytes[tfrom + start] == first { return new_number(start as f64); }
+                            start -= 1;
+                        }
+                        return new_number(-1 as f64);
+                    }
+                    let tail_c: i32 = fs_regex_string_code(search, search_length - 1);
+                    if tail_c >= 256 { return new_number(-1 as f64); }
+                    while start >= 0 {
+                        if tbytes[tfrom + start] == first && tbytes[tfrom + start + search_length - 1] == tail_c {
+                            if search_length == 2 || fs_string_contains_at(tstr, search, start, search_length - 1, 1) {
+                                return new_number(start as f64);
+                            }
+                        }
+                        start -= 1;
+                    }
+                    return new_number(-1 as f64);
+                }
+            }
             while start >= 0 {
                 if fs_regex_string_code(text, start) == first {
                     if fs_string_contains_at(text, search, start, search_length, 1) { return new_number(start as f64); }
@@ -30706,7 +30778,8 @@ pub fn generate_module() -> WatModule {
         }
 
         // The width and total length are already known. Keep views at
-        // their original offsets. A rope may need to flatten before copying.
+        // their original offsets. Shallow narrow ropes copy directly without
+        // allocating an intermediate flattened buffer.
         fn fs_join_narrow_parts(bytes: StringBytes, at: i32, parts: JSArgs, count: i32) {
             let i: i32 = 0;
             while i < count {
@@ -30715,14 +30788,30 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(value, StaticString) {
                     let literal: StaticString = value as StaticString;
                     n = literal.length;
-                    if n == 1 {
-                        bytes[at] = memory::<u16>[literal.offset];
-                    } else if n == 2 {
-                        let units: i32 = memory[literal.offset];
-                        bytes[at] = units;
-                        bytes[at + 1] = units >> 16;
-                    } else if n > 0 {
-                        fs_string_narrow_from_memory(bytes, at, literal.offset, n);
+                    if n > 0 {
+                        let off: i32 = literal.offset;
+                        if n <= 2 {
+                            if n == 1 {
+                                bytes[at] = memory::<u16>[off];
+                            } else {
+                                let units: i32 = memory[off];
+                                bytes[at] = units;
+                                bytes[at + 1] = units >> 16;
+                            }
+                        } else if n <= 4 {
+                            let u0: i32 = memory[off];
+                            bytes[at] = u0;
+                            bytes[at + 1] = u0 >> 16;
+                            if n == 3 {
+                                bytes[at + 2] = memory::<u16>[off + 4];
+                            } else {
+                                let u1: i32 = memory[off + 4];
+                                bytes[at + 2] = u1;
+                                bytes[at + 3] = u1 >> 16;
+                            }
+                        } else {
+                            fs_string_narrow_from_memory(bytes, at, off, n);
+                        }
                     }
                 } else {
                     let text: String = value as String;
@@ -30732,14 +30821,17 @@ pub fn generate_module() -> WatModule {
                         if ref_test!(data, StringBytes) {
                             let src: StringBytes = data as StringBytes;
                             let from: i32 = text.info & FS_STRING_START;
-                            if n == 1 {
+                            if n < 4 {
                                 bytes[at] = src[from];
-                            } else if n == 2 {
-                                bytes[at] = src[from];
-                                bytes[at + 1] = src[from + 1];
+                                if n >= 2 {
+                                    bytes[at + 1] = src[from + 1];
+                                    if n == 3 { bytes[at + 2] = src[from + 2]; }
+                                }
                             } else {
                                 array_copy(StringBytes, StringBytes, bytes, at, src, from, n);
                             }
+                        } else if ref_test!(data, StringRope) && ((data as StringRope).info >> 2) <= 16 {
+                            fs_string_bulk_put(bytes, at, text);
                         } else {
                             fs_string_write(bytes, at, text, 0, n);
                         }
@@ -30782,8 +30874,15 @@ pub fn generate_module() -> WatModule {
                         if literal {
                             let width: i32 = fs_static_memory_kind((part as StaticString).offset, length);
                             if width > kind { kind = width; }
-                        } else if ((part as String).info & FS_STRING_ASCII) == 0 {
-                            kind = fs_max_kind(kind, part);
+                        } else {
+                            let pstr: String = part as String;
+                            if (pstr.info & FS_STRING_ASCII) == 0 {
+                                if kind == 1 && ref_test!(pstr.data, StringBytes) {
+                                    // Already Latin-1 narrow; cannot widen to UTF-16.
+                                } else {
+                                    kind = fs_max_kind(kind, part);
+                                }
+                            }
                         }
                     }
                     nonempty += 1;
@@ -30792,7 +30891,11 @@ pub fn generate_module() -> WatModule {
                 i += step;
             }
             if nonempty == 0 { return create_empty_string(); }
-            if nonempty == 1 && ref_test!(last, String) { return last as String; }
+            if nonempty == 1 {
+                if ref_test!(last, null) { last = parts[1 - first_substitution]; }
+                if ref_test!(last, String) { return last as String; }
+                return convert_static_string_to_string(last as StaticString);
+            }
             if fs_list_needs_rope(total, nonempty) {
                 let accumulated: anyref = null;
                 let p: i32 = 0;
@@ -30818,8 +30921,10 @@ pub fn generate_module() -> WatModule {
             while i < count {
                 let piece: anyref = parts[i];
                 let length: i32 = fs_regex_string_length(piece);
-                fs_string_write(output, at, piece, 0, length);
-                at += length;
+                if length != 0 {
+                    fs_string_write(output, at, piece, 0, length);
+                    at += length;
+                }
                 i += 1;
             }
             return fs_string_wrap(output, total, 0);
@@ -32606,8 +32711,9 @@ pub fn generate_module() -> WatModule {
                         if node != text && (pair.info & 1) == wide {
                             if node.length >= (total >> 2) && at <= FS_STRING_START - node.length {
                                 node.data = output;
-                                if (pair.info & 2) != 0 { node.info = at | FS_STRING_ASCII; }
-                                else { node.info = at; }
+                                let nflags: i32 = node.info & 1073741824;
+                                if (pair.info & 2) != 0 { node.info = at | FS_STRING_ASCII | nflags; }
+                                else { node.info = at | nflags; }
                             }
                         }
                         if top == 64 { fs_generated_string_limit(); }
@@ -32638,7 +32744,8 @@ pub fn generate_module() -> WatModule {
                 }
             }
             text.data = output;
-            if (rope.info & 2) != 0 { text.info = FS_STRING_ASCII; } else { text.info = 0; }
+            let tflags: i32 = text.info & 1073741824;
+            if (rope.info & 2) != 0 { text.info = FS_STRING_ASCII | tflags; } else { text.info = tflags; }
             return output;
         }
 
@@ -32973,14 +33080,11 @@ pub fn generate_module() -> WatModule {
                     let bytes: StringBytes = output as StringBytes;
                     // Keep only tiny copies inline: each array get/set checks
                     // its bounds, so longer pieces amortize array.copy's setup.
-                    if count <= 4 {
+                    if count < 4 {
                         bytes[at] = source[from];
                         if count >= 2 {
                             bytes[at + 1] = source[from + 1];
-                            if count >= 3 {
-                                bytes[at + 2] = source[from + 2];
-                                if count == 4 { bytes[at + 3] = source[from + 3]; }
-                            }
+                            if count == 3 { bytes[at + 2] = source[from + 2]; }
                         }
                         return;
                     }
@@ -33012,14 +33116,11 @@ pub fn generate_module() -> WatModule {
             let source_chars: StringChars = data as StringChars;
             if ref_test!(output, StringChars) {
                 let output_chars: StringChars = output as StringChars;
-                if count <= 4 {
+                if count < 4 {
                     output_chars[at] = source_chars[from];
                     if count >= 2 {
                         output_chars[at + 1] = source_chars[from + 1];
-                        if count >= 3 {
-                            output_chars[at + 2] = source_chars[from + 2];
-                            if count == 4 { output_chars[at + 3] = source_chars[from + 3]; }
-                        }
+                        if count == 3 { output_chars[at + 2] = source_chars[from + 2]; }
                     }
                     return;
                 }
@@ -33067,14 +33168,11 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(data, StringBytes) {
                     let source: StringBytes = data as StringBytes;
                     let from: i32 = text.info & FS_STRING_START;
-                    if count <= 4 {
+                    if count < 4 {
                         bytes[at] = source[from];
                         if count >= 2 {
                             bytes[at + 1] = source[from + 1];
-                            if count >= 3 {
-                                bytes[at + 2] = source[from + 2];
-                                if count == 4 { bytes[at + 3] = source[from + 3]; }
-                            }
+                            if count == 3 { bytes[at + 2] = source[from + 2]; }
                         }
                         return;
                     }
@@ -33209,6 +33307,7 @@ pub fn generate_module() -> WatModule {
                         return fs_memory_utf16_string((edge as StaticString).offset + start * 2, count);
                     }
                     text = edge as String;
+                    if count == text.length { return text; }
                     data = text.data;
                 }
             }
@@ -33232,14 +33331,10 @@ pub fn generate_module() -> WatModule {
                     return String { data: source, info: from | (text.info & FS_STRING_ASCII), length: count };
                 }
                 let bytes: StringBytes = [0; count];
-                if count <= 4 {
-                    // As in fs_string_write, only tiny copies amortize the
-                    // per-unit bounds checks better than array.copy's setup.
-                    let k: i32 = 0;
-                    while k < count {
-                        bytes[k] = source[from + k];
-                        k += 1;
-                    }
+                if count < 4 {
+                    bytes[0] = source[from];
+                    bytes[1] = source[from + 1];
+                    if count == 3 { bytes[2] = source[from + 2]; }
                 } else {
                     array_copy(StringBytes, StringBytes, bytes, 0, source, from, count);
                 }
@@ -34563,20 +34658,47 @@ pub fn generate_module() -> WatModule {
             fs_json_out_length = length + 1;
         }
 
-        // An escaped unit: \b \t \n \f \r \" \\ or \u00XX / \uDXXX.
+        // An escaped unit: \b \t \n \f \r \" \\ or \u00XX / \uDXXX, written
+        // with a single capacity check and single length update.
         fn fs_json_put_escape(code: i32) {
-            fs_json_put(92);
-            if code == 34 || code == 92 { fs_json_put(code); return; }
-            if code == 8 { fs_json_put(98); return; }
-            if code == 9 { fs_json_put(116); return; }
-            if code == 10 { fs_json_put(110); return; }
-            if code == 12 { fs_json_put(102); return; }
-            if code == 13 { fs_json_put(114); return; }
-            fs_json_put(117);
-            fs_json_put(fs_json_hex_digit((code >> 12) & 15));
-            fs_json_put(fs_json_hex_digit((code >> 8) & 15));
-            fs_json_put(fs_json_hex_digit((code >> 4) & 15));
-            fs_json_put(fs_json_hex_digit(code & 15));
+            if fs_json_out_length + 6 > fs_json_out_capacity { fs_json_reserve(6, 0); }
+            let pos: i32 = fs_json_out_length;
+            let short: i32 = 0;
+            if code == 34 || code == 92 { short = code; }
+            else if code == 10 { short = 110; }
+            else if code == 13 { short = 114; }
+            else if code == 9 { short = 116; }
+            else if code == 8 { short = 98; }
+            else if code == 12 { short = 102; }
+            if fs_json_out_wide {
+                let chars: StringChars = fs_json_out_chars;
+                chars[pos] = 92;
+                if short != 0 {
+                    chars[pos + 1] = short;
+                    fs_json_out_length = pos + 2;
+                    return;
+                }
+                chars[pos + 1] = 117;
+                chars[pos + 2] = fs_json_hex_digit((code >> 12) & 15);
+                chars[pos + 3] = fs_json_hex_digit((code >> 8) & 15);
+                chars[pos + 4] = fs_json_hex_digit((code >> 4) & 15);
+                chars[pos + 5] = fs_json_hex_digit(code & 15);
+                fs_json_out_length = pos + 6;
+                return;
+            }
+            let bytes: StringBytes = fs_json_out_bytes;
+            bytes[pos] = 92;
+            if short != 0 {
+                bytes[pos + 1] = short;
+                fs_json_out_length = pos + 2;
+                return;
+            }
+            bytes[pos + 1] = 117;
+            bytes[pos + 2] = fs_json_hex_digit((code >> 12) & 15);
+            bytes[pos + 3] = fs_json_hex_digit((code >> 8) & 15);
+            bytes[pos + 4] = fs_json_hex_digit((code >> 4) & 15);
+            bytes[pos + 5] = fs_json_hex_digit(code & 15);
+            fs_json_out_length = pos + 6;
         }
 
         fn fs_json_hex_digit(n: i32) -> i32 {
@@ -34602,17 +34724,39 @@ pub fn generate_module() -> WatModule {
             fs_json_out_length = length + 1;
         }
 
-        // QuoteJSONString of a String or StaticString.
+        // QuoteJSONString of a String or StaticString, with single-pass inline
+        // stores for short keys and chunked bulk copies between escaped units.
         fn fs_json_put_string(value: anyref) {
             if ref_test!(value, StaticString) {
                 let literal: StaticString = value as StaticString;
                 let start: i32 = literal.offset;
                 let slen: i32 = literal.length;
                 let ascii_len: i32 = 0;
-                if slen >= 8 {
+                if slen < 8 && !fs_json_out_wide {
+                    if slen > fs_json_out_capacity - fs_json_out_length - 2 {
+                        fs_json_reserve(slen + 2, 0);
+                    }
+                    let spos: i32 = fs_json_out_length;
+                    let sdst: StringBytes = fs_json_out_bytes;
+                    sdst[spos] = 34;
+                    while ascii_len < slen {
+                        let u: i32 = memory::<u16>[start + (ascii_len << 1)];
+                        if u < 32 || u >= 128 || u == 34 || u == 92 { break; }
+                        sdst[spos + 1 + ascii_len] = u;
+                        ascii_len += 1;
+                    }
+                    if ascii_len == slen {
+                        sdst[spos + 1 + slen] = 34;
+                        fs_json_out_length = spos + 2 + slen;
+                        return;
+                    }
+                } else if slen >= 8 {
                     ascii_len = fs_json_scan_static_ascii(start, slen);
                     if ascii_len == slen {
-                        fs_json_reserve(slen + 2, 0);
+                        if slen > fs_json_out_capacity - fs_json_out_length - 2 {
+                            if slen > 2147483645 { fs_generated_string_limit(); }
+                            fs_json_reserve(slen + 2, 0);
+                        }
                         let pos: i32 = fs_json_out_length;
                         if fs_json_out_wide {
                             let wide_dst: StringChars = fs_json_out_chars;
@@ -34639,7 +34783,10 @@ pub fn generate_module() -> WatModule {
                     scan += 2;
                 }
                 let plain_len: i32 = (scan - start) >> 1;
-                fs_json_reserve(slen + 2, sbits >= 256);
+                if slen > fs_json_out_capacity - fs_json_out_length - 2 || (sbits >= 256 && !fs_json_out_wide) {
+                    if slen > 2147483645 { fs_generated_string_limit(); }
+                    fs_json_reserve(slen + 2, sbits >= 256);
+                }
                 if sbits >= 128 { fs_json_out_ascii = 0; }
                 let pos: i32 = fs_json_out_length;
                 if fs_json_out_wide {
@@ -34690,6 +34837,23 @@ pub fn generate_module() -> WatModule {
                         fs_json_put_unit(unit);
                     }
                     scan += 2;
+                    let rem_units: i32 = (stop - scan) >> 1;
+                    if rem_units >= 8 {
+                        let span_a: i32 = fs_json_scan_static_ascii(scan, rem_units);
+                        if span_a > 0 {
+                            if rem_units + 2 > fs_json_out_capacity - fs_json_out_length {
+                                fs_json_reserve(rem_units + 2, 0);
+                            }
+                            let oat: i32 = fs_json_out_length;
+                            if fs_json_out_wide {
+                                fs_string_units_from_memory(fs_json_out_chars, oat, scan, span_a);
+                            } else {
+                                fs_string_narrow_from_memory(fs_json_out_bytes, oat, scan, span_a);
+                            }
+                            fs_json_out_length = oat + span_a;
+                            scan += span_a << 1;
+                        }
+                    }
                 }
                 fs_json_put(34);
                 return;
@@ -34702,58 +34866,109 @@ pub fn generate_module() -> WatModule {
             let i: i32 = from;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                if count >= 8 {
-                    i = fs_json_scan_bytes(bytes, from, end);
-                } else {
-                    while i < end {
-                        let code: i32 = bytes[i];
-                        if code < 32 || code == 34 || code == 92 { break; }
-                        i += 1;
-                    }
+                if count > fs_json_out_capacity - fs_json_out_length - 2 {
+                    if count > 2147483645 { fs_generated_string_limit(); }
+                    fs_json_reserve(count + 2, 0);
                 }
-                fs_json_reserve(count + 2, 0);
                 if (text.info & FS_STRING_ASCII) == 0 { fs_json_out_ascii = 0; }
                 let length: i32 = fs_json_out_length;
-                let plain: i32 = i - from;
-                if fs_json_out_wide {
-                    let out_chars: StringChars = fs_json_out_chars;
-                    out_chars[length] = 34;
-                    let k: i32 = 0;
-                    while k < plain { out_chars[length + 1 + k] = bytes[from + k]; k += 1; }
+                if count < 8 && !fs_json_out_wide {
+                    let short_out: StringBytes = fs_json_out_bytes;
+                    short_out[length] = 34;
+                    while i < end {
+                        let scode: i32 = bytes[i];
+                        if scode < 32 || scode == 34 || scode == 92 { break; }
+                        short_out[length + 1 + (i - from)] = scode;
+                        i += 1;
+                    }
                     if i == end {
-                        out_chars[length + 1 + plain] = 34;
-                        fs_json_out_length = length + 2 + plain;
+                        short_out[length + 1 + count] = 34;
+                        fs_json_out_length = length + 2 + count;
                         return;
                     }
+                    fs_json_out_length = length + 1 + (i - from);
                 } else {
-                    let out_bytes: StringBytes = fs_json_out_bytes;
-                    out_bytes[length] = 34;
-                    if plain <= 4 {
-                        if plain >= 1 {
-                            out_bytes[length + 1] = bytes[from];
-                            if plain >= 2 {
-                                out_bytes[length + 2] = bytes[from + 1];
-                                if plain >= 3 {
-                                    out_bytes[length + 3] = bytes[from + 2];
-                                    if plain == 4 { out_bytes[length + 4] = bytes[from + 3]; }
-                                }
-                            }
+                    if count >= 8 {
+                        i = fs_json_scan_bytes(bytes, from, end);
+                    } else {
+                        while i < end {
+                            let code: i32 = bytes[i];
+                            if code < 32 || code == 34 || code == 92 { break; }
+                            i += 1;
+                        }
+                    }
+                    let plain: i32 = i - from;
+                    if fs_json_out_wide {
+                        let out_chars: StringChars = fs_json_out_chars;
+                        out_chars[length] = 34;
+                        let k: i32 = 0;
+                        while k < plain { out_chars[length + 1 + k] = bytes[from + k]; k += 1; }
+                        if i == end {
+                            out_chars[length + 1 + plain] = 34;
+                            fs_json_out_length = length + 2 + plain;
+                            return;
                         }
                     } else {
-                        array_copy(StringBytes, StringBytes, out_bytes, length + 1, bytes, from, plain);
+                        let out_bytes: StringBytes = fs_json_out_bytes;
+                        out_bytes[length] = 34;
+                        if plain < 4 {
+                            if plain >= 1 {
+                                out_bytes[length + 1] = bytes[from];
+                                if plain >= 2 {
+                                    out_bytes[length + 2] = bytes[from + 1];
+                                    if plain == 3 { out_bytes[length + 3] = bytes[from + 2]; }
+                                }
+                            }
+                        } else {
+                            array_copy(StringBytes, StringBytes, out_bytes, length + 1, bytes, from, plain);
+                        }
+                        if i == end {
+                            out_bytes[length + 1 + plain] = 34;
+                            fs_json_out_length = length + 2 + plain;
+                            return;
+                        }
                     }
-                    if i == end {
-                        out_bytes[length + 1 + plain] = 34;
-                        fs_json_out_length = length + 2 + plain;
-                        return;
-                    }
+                    fs_json_out_length = length + 1 + plain;
                 }
-                fs_json_out_length = length + 1 + plain;
                 while i < end {
-                    let unit: i32 = bytes[i];
-                    if unit < 32 || unit == 34 || unit == 92 { fs_json_put_escape(unit); }
-                    else { fs_json_put_unit(unit); }
+                    fs_json_put_escape(bytes[i]);
                     i += 1;
+                    if i >= end { break; }
+                    let run_start: i32 = i;
+                    if end - run_start >= 8 {
+                        i = fs_json_scan_bytes(bytes, run_start, end);
+                    } else {
+                        while i < end {
+                            let c: i32 = bytes[i];
+                            if c < 32 || c == 34 || c == 92 { break; }
+                            i += 1;
+                        }
+                    }
+                    let span: i32 = i - run_start;
+                    if span > 0 {
+                        let rem_need: i32 = end - run_start + 2;
+                        if rem_need > fs_json_out_capacity - fs_json_out_length {
+                            fs_json_reserve(rem_need, 0);
+                        }
+                        let out_pos: i32 = fs_json_out_length;
+                        if fs_json_out_wide {
+                            let out_c: StringChars = fs_json_out_chars;
+                            let kw: i32 = 0;
+                            while kw < span { out_c[out_pos + kw] = bytes[run_start + kw]; kw += 1; }
+                        } else {
+                            let out_b: StringBytes = fs_json_out_bytes;
+                            if span < 4 {
+                                out_b[out_pos] = bytes[run_start];
+                                if span >= 2 {
+                                    out_b[out_pos + 1] = bytes[run_start + 1];
+                                    if span == 3 { out_b[out_pos + 2] = bytes[run_start + 2]; }
+                                }
+                            } else {
+                                array_copy(StringBytes, StringBytes, out_b, out_pos, bytes, run_start, span);
+                            }
+                        }
+                        fs_json_out_length = out_pos + span;
+                    }
                 }
                 fs_json_put(34);
                 return;
@@ -34766,14 +34981,17 @@ pub fn generate_module() -> WatModule {
                 bits = bits | code;
                 i += 1;
             }
-            fs_json_reserve(count + 2, bits >= 256);
+            if count > fs_json_out_capacity - fs_json_out_length - 2 || (bits >= 256 && !fs_json_out_wide) {
+                if count > 2147483645 { fs_generated_string_limit(); }
+                fs_json_reserve(count + 2, bits >= 256);
+            }
             if bits >= 128 { fs_json_out_ascii = 0; }
             let at: i32 = fs_json_out_length;
             let run: i32 = i - from;
             if fs_json_out_wide {
                 let wide_out: StringChars = fs_json_out_chars;
                 wide_out[at] = 34;
-                array_copy(StringChars, StringChars, wide_out, at + 1, chars, from, run);
+                if run > 0 { array_copy(StringChars, StringChars, wide_out, at + 1, chars, from, run); }
                 if i == end {
                     wide_out[at + 1 + run] = 34;
                     fs_json_out_length = at + 2 + run;
@@ -34795,15 +35013,44 @@ pub fn generate_module() -> WatModule {
                 let unit: i32 = chars[i];
                 if unit < 32 || unit == 34 || unit == 92 {
                     fs_json_put_escape(unit);
+                    i += 1;
                 } else if unit >= 55296 && unit <= 57343 {
                     let next: i32 = 0;
                     if i + 1 < end { next = chars[i + 1]; }
                     fs_json_put_surrogate(unit, i + 1 < end, next);
-                    if fs_json_paired { i += 1; }
+                    if fs_json_paired { i += 2; } else { i += 1; }
                 } else {
-                    fs_json_put_unit(unit);
+                    if fs_json_out_wide {
+                        let wrun: i32 = i;
+                        let wbits: i32 = 0;
+                        while i < end {
+                            let wc: i32 = chars[i];
+                            if wc < 32 || wc == 34 || wc == 92 || (wc >= 55296 && wc <= 57343) { break; }
+                            wbits = wbits | wc;
+                            i += 1;
+                        }
+                        if wbits >= 128 { fs_json_out_ascii = 0; }
+                        let wspan: i32 = i - wrun;
+                        if end - wrun + 2 > fs_json_out_capacity - fs_json_out_length {
+                            fs_json_reserve(end - wrun + 2, 0);
+                        }
+                        let wpos: i32 = fs_json_out_length;
+                        let wdst: StringChars = fs_json_out_chars;
+                        if wspan < 4 {
+                            wdst[wpos] = chars[wrun];
+                            if wspan >= 2 {
+                                wdst[wpos + 1] = chars[wrun + 1];
+                                if wspan == 3 { wdst[wpos + 2] = chars[wrun + 2]; }
+                            }
+                        } else {
+                            array_copy(StringChars, StringChars, wdst, wpos, chars, wrun, wspan);
+                        }
+                        fs_json_out_length = wpos + wspan;
+                    } else {
+                        fs_json_put_unit(unit);
+                        i += 1;
+                    }
                 }
-                i += 1;
             }
             fs_json_put(34);
         }
@@ -35858,11 +36105,24 @@ pub fn generate_module() -> WatModule {
         // `src[off..]` (`StringBytes`) or linear memory `off` (`StaticString`).
         fn fs_put_narrow_leaf(out: StringBytes, at: i32, src: Nullable<StringBytes>, off: i32, count: i32) {
             if ref_test!(src, null) {
-                if count == 1 { out[at] = memory::<u16>[off]; }
-                else if count == 2 {
-                    let units: i32 = memory[off];
-                    out[at] = units;
-                    out[at + 1] = units >> 16;
+                if count <= 2 {
+                    if count == 1 { out[at] = memory::<u16>[off]; }
+                    else {
+                        let units: i32 = memory[off];
+                        out[at] = units;
+                        out[at + 1] = units >> 16;
+                    }
+                } else if count <= 4 {
+                    let u0: i32 = memory[off];
+                    out[at] = u0;
+                    out[at + 1] = u0 >> 16;
+                    if count == 3 {
+                        out[at + 2] = memory::<u16>[off + 4];
+                    } else {
+                        let u1: i32 = memory[off + 4];
+                        out[at + 2] = u1;
+                        out[at + 3] = u1 >> 16;
+                    }
                 } else {
                     fs_string_narrow_from_memory(out, at, off, count);
                 }
@@ -35914,8 +36174,8 @@ pub fn generate_module() -> WatModule {
                     let u: i32 = memory::<u16>[right_off];
                     if u >= 256 { right_kind = 2; }
                     else if u >= 128 { right_kind = 1; }
-                } else if right_length == 2 {
-                    let w: i32 = memory[right_off];
+                } else if right_length <= 4 {
+                    let w: i32 = memory[right_off] | memory[right_off + right_length * 2 - 4];
                     if (w & -16711936) != 0 { right_kind = 2; }
                     else if (w & -8323200) != 0 { right_kind = 1; }
                 } else {
@@ -35981,8 +36241,8 @@ pub fn generate_module() -> WatModule {
                     let u: i32 = memory::<u16>[left_off];
                     if u >= 256 { kind = 2; }
                     else if u >= 128 { kind = 1; }
-                } else if left_length == 2 {
-                    let w: i32 = memory[left_off];
+                } else if left_length <= 4 {
+                    let w: i32 = memory[left_off] | memory[left_off + left_length * 2 - 4];
                     if (w & -16711936) != 0 { kind = 2; }
                     else if (w & -8323200) != 0 { kind = 1; }
                 } else {
@@ -36090,38 +36350,8 @@ pub fn generate_module() -> WatModule {
                         if capacity > total { info = FS_STRING_OWNER; }
                         if kind == 0 { info = info | FS_STRING_ASCII; }
                         let output: StringBytes = [0; capacity];
-                        if ref_test!(left_bytes, null) {
-                            if left_length == 1 { output[0] = memory::<u16>[left_off]; }
-                            else if left_length == 2 {
-                                let lu: i32 = memory[left_off];
-                                output[0] = lu;
-                                output[1] = lu >> 16;
-                            } else {
-                                fs_string_narrow_from_memory(output, 0, left_off, left_length);
-                            }
-                        } else if left_length <= 2 {
-                            let lb: StringBytes = left_bytes as StringBytes;
-                            output[0] = lb[left_off];
-                            if left_length == 2 { output[1] = lb[left_off + 1]; }
-                        } else {
-                            array_copy(StringBytes, StringBytes, output, 0, left_bytes as StringBytes, left_off, left_length);
-                        }
-                        if ref_test!(right_bytes, null) {
-                            if right_length == 1 { output[left_length] = memory::<u16>[right_off]; }
-                            else if right_length == 2 {
-                                let ru: i32 = memory[right_off];
-                                output[left_length] = ru;
-                                output[left_length + 1] = ru >> 16;
-                            } else {
-                                fs_string_narrow_from_memory(output, left_length, right_off, right_length);
-                            }
-                        } else if right_length <= 2 {
-                            let rb: StringBytes = right_bytes as StringBytes;
-                            output[left_length] = rb[right_off];
-                            if right_length == 2 { output[left_length + 1] = rb[right_off + 1]; }
-                        } else {
-                            array_copy(StringBytes, StringBytes, output, left_length, right_bytes as StringBytes, right_off, right_length);
-                        }
+                        fs_put_narrow_leaf(output, 0, left_bytes, left_off, left_length);
+                        fs_put_narrow_leaf(output, left_length, right_bytes, right_off, right_length);
                         return String { data: output, info: info, length: total };
                     }
                 } else if total < 40 || unit_append {
@@ -36262,8 +36492,10 @@ pub fn generate_module() -> WatModule {
 
         fn fs_string_concat_literal_prefix(left: StaticString, right: StaticString, reserve: i32) -> String {
             let prefix: i32 = left.length;
+            if prefix == 0 { return convert_static_string_to_string(right); }
             let length: i32 = right.length;
-            if prefix != 0 && prefix <= 2 && length != 0 && length < 64 - prefix {
+            if length == 0 { return convert_static_string_to_string(left); }
+            if prefix <= 2 && length < 64 - prefix {
                 let offset: i32 = left.offset;
                 let units: i32 = memory::<u16>[offset];
                 if prefix == 2 { units = memory[offset]; }
@@ -36556,6 +36788,11 @@ pub fn generate_module() -> WatModule {
         fn fs_string_concat2(a: anyref, b: anyref) -> String {
             if ref_test!(a, String) {
                 let text: String = a as String;
+                let length: i32 = text.length;
+                if length == 0 {
+                    if ref_test!(b, String) { return b as String; }
+                    if ref_test!(b, StaticString) { return convert_static_string_to_string(b as StaticString); }
+                }
                 let info: i32 = text.info;
                 if info < 0 {
                     let data: anyref = text.data;
@@ -36563,12 +36800,11 @@ pub fn generate_module() -> WatModule {
                         let bytes: StringBytes = data as StringBytes;
                         let capacity: i32 = len!(bytes);
                         if capacity < 128 {
-                            let length: i32 = text.length;
                             let ascii: i32 = info & FS_STRING_ASCII;
                             let next: i32 = fs_try_append_narrow(bytes, length | ascii, capacity, b);
                             if next >= 0 {
                                 if next == (length | ascii) { return text; }
-                                text.info = ascii;
+                                text.info = info & (FS_STRING_ASCII | 1073741824);
                                 return String {
                                     data: bytes,
                                     info: (next & FS_STRING_ASCII) | FS_STRING_OWNER,
@@ -36578,13 +36814,24 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                 }
-                if ref_test!(b, String) { return fs_string_concat_known(a, 1, b, 1); }
-                if ref_test!(b, StaticString) { return fs_string_concat_known(a, 1, b, 0); }
-            } else if ref_test!(a, StaticString) {
-                if ref_test!(b, StaticString) {
-                    return fs_string_concat_literal_prefix(a as StaticString, b as StaticString, 0);
+                if ref_test!(b, String) {
+                    if (b as String).length == 0 { return text; }
+                    return fs_string_concat_known(a, 1, b, 1);
                 }
-                if ref_test!(b, String) { return fs_string_concat_known(a, 0, b, 1); }
+                if ref_test!(b, StaticString) {
+                    if (b as StaticString).length == 0 { return text; }
+                    return fs_string_concat_known(a, 1, b, 0);
+                }
+            } else if ref_test!(a, StaticString) {
+                let alit: StaticString = a as StaticString;
+                if ref_test!(b, StaticString) {
+                    return fs_string_concat_literal_prefix(alit, b as StaticString, 0);
+                }
+                if ref_test!(b, String) {
+                    if alit.length == 0 { return b as String; }
+                    if (b as String).length == 0 { return convert_static_string_to_string(alit); }
+                    return fs_string_concat_known(a, 0, b, 1);
+                }
             }
             return fs_string_concat2_slow(a, b);
         }
@@ -37779,33 +38026,39 @@ pub fn generate_module() -> WatModule {
         // `count` UTF-16 units of a literal at `offset` in linear memory,
         // all below 0x100, into `output` at `at`.
         fn fs_memory_put(output: StringBytes, at: i32, offset: i32, count: i32) {
-            if count >= 32 {
+            if count > 4 {
                 fs_string_narrow_from_memory(output, at, offset, count);
                 return;
             }
-            // Short literal parts in a join keep the linear-memory load and
-            // GC array store explicit. Use one load for each pair of units.
-            let i: i32 = 0;
-            while i + 1 < count {
-                let pair: i32 = memory[offset + i * 2];
-                output[at + i] = pair;
-                output[at + i + 1] = pair >> 16;
-                i += 2;
+            if count >= 2 {
+                let u0: i32 = memory[offset];
+                output[at] = u0;
+                output[at + 1] = u0 >> 16;
+                if count == 3 {
+                    output[at + 2] = memory::<u16>[offset + 4];
+                } else if count == 4 {
+                    let u1: i32 = memory[offset + 4];
+                    output[at + 2] = u1;
+                    output[at + 3] = u1 >> 16;
+                }
+                return;
             }
-            if i < count { output[at + i] = memory::<u16>[offset + i * 2]; }
+            if count == 1 { output[at] = memory::<u16>[offset]; }
         }
 
         // `count` units of a one-byte array from `from` into `output` at
-        // `at`: a short run unit by unit, a longer one with array.copy.
+        // `at`: a short run inline, 4 or more with array.copy.
         fn fs_bytes_put(output: StringBytes, at: i32, source: StringBytes, from: i32, count: i32) {
-            if count > 3 {
+            if count >= 4 {
                 array_copy(StringBytes, StringBytes, output, at, source, from, count);
                 return;
             }
-            let i: i32 = 0;
-            while i < count {
-                output[at + i] = source[from + i];
-                i += 1;
+            if count >= 1 {
+                output[at] = source[from];
+                if count >= 2 {
+                    output[at + 1] = source[from + 1];
+                    if count == 3 { output[at + 2] = source[from + 2]; }
+                }
             }
         }
 
@@ -55189,6 +55442,13 @@ pub fn generate_module() -> WatModule {
                     let mut at: i32 = text.info & FS_STRING_START;
                     let end: i32 = at + text.length;
                     let chars: StringChars = data as StringChars;
+                    while end - at >= 4 {
+                        hash = (hash ^ chars[at]) * 16777619;
+                        hash = (hash ^ chars[at + 1]) * 16777619;
+                        hash = (hash ^ chars[at + 2]) * 16777619;
+                        hash = (hash ^ chars[at + 3]) * 16777619;
+                        at += 4;
+                    }
                     while at < end {
                         hash = (hash ^ chars[at]) * 16777619;
                         at += 1;
@@ -55199,17 +55459,31 @@ pub fn generate_module() -> WatModule {
             let bytes: StringBytes = data as StringBytes;
             let mut at: i32 = text.info & FS_STRING_START;
             let end: i32 = at + text.length;
-            let end4: i32 = end - 4;
-            while at <= end4 {
+            while end - at >= 8 {
+                hash = (hash ^ bytes[at]) * 16777619;
+                hash = (hash ^ bytes[at + 1]) * 16777619;
+                hash = (hash ^ bytes[at + 2]) * 16777619;
+                hash = (hash ^ bytes[at + 3]) * 16777619;
+                hash = (hash ^ bytes[at + 4]) * 16777619;
+                hash = (hash ^ bytes[at + 5]) * 16777619;
+                hash = (hash ^ bytes[at + 6]) * 16777619;
+                hash = (hash ^ bytes[at + 7]) * 16777619;
+                at += 8;
+            }
+            if end - at >= 4 {
                 hash = (hash ^ bytes[at]) * 16777619;
                 hash = (hash ^ bytes[at + 1]) * 16777619;
                 hash = (hash ^ bytes[at + 2]) * 16777619;
                 hash = (hash ^ bytes[at + 3]) * 16777619;
                 at += 4;
             }
-            while at < end {
+            let rem: i32 = end - at;
+            if rem >= 2 {
                 hash = (hash ^ bytes[at]) * 16777619;
-                at += 1;
+                hash = (hash ^ bytes[at + 1]) * 16777619;
+                if rem == 3 { hash = (hash ^ bytes[at + 2]) * 16777619; }
+            } else if rem == 1 {
+                hash = (hash ^ bytes[at]) * 16777619;
             }
             return hash;
         }
@@ -55242,6 +55516,7 @@ pub fn generate_module() -> WatModule {
             if fs_unit_names != 0 {
                 return fs_unit_offset_str(str);
             }
+            str.info = str.info | 1073741824;
             return 0;
         }
 

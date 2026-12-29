@@ -111,7 +111,9 @@ fn install_find(m: &mut WatModule, with_atoms: bool) {
          end",
     );
     let key_atom_extract = if with_atoms {
-        "block $no_key_atom (result anyref)
+        "local.get $key_string struct.get $String $info i32.const 536870911 i32.and local.set $key_info
+         local.get $key_string struct.get $String $data ref.cast (ref null eq) local.set $key_data
+         block $no_key_atom (result anyref)
            local.get $key_string struct.get $String $length_box
            br_on_cast_fail $no_key_atom anyref (ref i31)
            i31.get_u i32.const 6 i32.shr_u local.set $key_atom ref.null any
@@ -120,7 +122,14 @@ fn install_find(m: &mut WatModule, with_atoms: bool) {
         ""
     };
     let str_vs_str_atom = if with_atoms {
-        "local.get $key_atom if
+        "local.get $other_string struct.get $String $info i32.const 536870911 i32.and
+         local.get $key_info i32.eq
+         if
+           local.get $other_string struct.get $String $data ref.cast (ref null eq)
+           local.get $key_data ref.eq
+           if local.get $i return end
+         end
+         local.get $key_atom if
            block $other_no_atom (result anyref)
              local.get $other_string struct.get $String $length_box
              br_on_cast_fail $other_no_atom anyref (ref i31)
@@ -128,6 +137,11 @@ fn install_find(m: &mut WatModule, with_atoms: bool) {
              if local.get $i return end
              br $next
            end drop
+           global.get $fs_unit_names i32.eqz
+           if
+             local.get $other_string struct.get $String $info i32.const 1073741824 i32.and
+             br_if $next
+           end
          end"
     } else {
         ""
@@ -227,7 +241,11 @@ fn install_find(m: &mut WatModule, with_atoms: bool) {
         ("$value", T::F64),
     ];
     if with_atoms {
-        locals.push(("$key_atom", T::I32));
+        locals.extend([
+            ("$key_atom", T::I32),
+            ("$key_info", T::I32),
+            ("$key_data", T::Ref("eq".into(), Nullable::True)),
+        ]);
     }
     raw(
         m,

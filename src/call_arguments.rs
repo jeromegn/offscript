@@ -2223,7 +2223,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         }
     }
     for (old, new, explicit) in [
-        ("fs_call_explicit", "fs_call_scalar_explicit", true),
+        ("fs_call_explicit", "fs_call_scalar_protocol", true),
         // The cross-realm slow path of fs_call_explicit (docs/realms.md).
         ("fs_call_in_function_realm", "fs_call_scalar_in_function_realm", false),
     ] {
@@ -2243,6 +2243,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         cursor.set_current_function(new)?;
         replace_dispatch(&mut cursor, explicit);
     }
+    install_scalar_explicit_dispatcher(module);
     scalar_callback_calls(module)?;
     scalar_apply_calls(module);
     crate::wide_calls::lower(module, base, program)?;
@@ -2251,6 +2252,85 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     direct_async_resume_dispatch(module);
     reentry_calls(module, program);
     Ok(stats)
+}
+
+/// Frameless fast-path `fs_call_scalar_explicit`: tail-dispatches same-realm
+/// `PLAIN` functions straight through `$fs_scalar_code_table` (counting
+/// `LEAF_BUILTIN` without a `try..catch` frame since `LEAF_BUILTIN` callees
+/// cannot throw, and delegating cross-strictness non-leaf `PLAIN` callees to
+/// `$fs_call_scalar_flip`), falling back to `$fs_call_scalar_protocol` only
+/// for protocol-observing or cross-realm targets.
+fn install_scalar_explicit_dispatcher(module: &mut WatModule) {
+    let Some(proto) = module.get_function("fs_call_scalar_protocol") else {
+        return;
+    };
+    let params = proto.params.clone();
+    let fn_param = params[0].0.clone().unwrap();
+    let this_param = params[1].0.clone().unwrap();
+    let meta_param = params.last().unwrap().0.clone().unwrap();
+    let mut explicit_fn = WatFunction::new("fs_call_scalar_explicit");
+    explicit_fn.params = params;
+    explicit_fn.add_result(T::Anyref);
+    for (local, ty) in [
+        ("$strict", T::I32),
+        ("$builtin_flags", T::I32),
+        ("$code", T::I32),
+        ("$previous_budget", T::I32),
+        ("$previous_strict", T::I32),
+    ] {
+        explicit_fn.add_local_exact(local, ty);
+    }
+    let mask = !(0xff ^ PLAIN);
+    let flip_bits = 1 | AGNOSTIC;
+    let arguments = format!(
+        "local.get $fs_scalar_arg0 local.get $fs_scalar_arg1 \
+         local.get $fs_scalar_arg2 local.get $fs_scalar_arg3 \
+         local.get $fs_scalar_count local.get {meta_param}"
+    );
+    explicit_fn.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {fn_param} struct.get $Function $strict
+         global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
+         i32.xor local.tee $strict
+         i32.const {mask} i32.and
+         if
+           local.get {fn_param} local.get {this_param} {arguments}
+           return_call $fs_call_scalar_protocol
+         end
+         local.get {fn_param} struct.get $Function $builtin local.tee $builtin_flags
+         i32.const 0 i32.lt_s
+         if
+           local.get {fn_param} struct.get $Function $this local.set {this_param}
+         end
+         local.get $builtin_flags i32.const {LEAF_BUILTIN} i32.and
+         if
+           global.get $fs_call_budget local.tee $previous_budget i32.const 0 i32.le_s
+           if return_call $fs_call_depth_exceeded end
+           local.get $previous_budget i32.const 1 i32.sub global.set $fs_call_budget
+           global.get $global_strict_mode local.set $previous_strict
+           local.get {fn_param} struct.get $Function $strict i32.const 1 i32.and global.set $global_strict_mode
+           local.get {fn_param} struct.get $Function $scope
+           local.get {this_param} {arguments}
+           local.get {fn_param} struct.get $Function $func local.tee $code global.set {CODE}
+           local.get $code call_indirect {TABLE} (type {SIGNATURE})
+           local.get $previous_strict global.set $global_strict_mode
+           local.get $previous_budget global.set $fs_call_budget
+           return
+         end
+         local.get $strict i32.const {flip_bits} i32.and i32.const 1 i32.eq
+         if
+           local.get {fn_param} local.get {this_param} {arguments}
+           global.get {FLIP} return_call_ref {FLIP_TYPE}
+         end
+         local.get {fn_param} struct.get $Function $scope
+         local.get {this_param} {arguments}
+         local.get {fn_param} struct.get $Function $func local.tee $code global.set {CODE}
+         local.get $code return_call_indirect {TABLE} (type {SIGNATURE})"
+    )))]);
+    if let Some(existing) = module.get_function_mut("fs_call_scalar_explicit") {
+        existing.replace(explicit_fn);
+    } else {
+        module.add_function(explicit_fn);
+    }
 }
 
 /// `Array.isArray` called through a plain reference (`const isArray =
@@ -2554,24 +2634,79 @@ fn direct_getter_dispatch(module: &mut WatModule, entries: &[tarnik_ast::Name], 
     leaf.add_result(T::Anyref);
     leaf.add_local_exact("$code", T::I32);
     leaf.add_local_exact("$previous_budget", T::I32);
+    leaf.add_local_exact("$previous_strict", T::I32);
     leaf.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
         "global.get $fs_call_budget local.tee $previous_budget i32.const 0 i32.le_s
          if return_call $fs_call_depth_exceeded end
          local.get $previous_budget i32.const 1 i32.sub global.set $fs_call_budget
+         global.get $global_strict_mode local.set $previous_strict
+         local.get $getter struct.get $Function $strict i32.const 1 i32.and global.set $global_strict_mode
          local.get $getter struct.get $Function $scope
          local.get $receiver
          ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
          local.get $getter struct.get $Function $func local.tee $code global.set {CODE}
          local.get $code call_indirect {TABLE} (type {SIGNATURE})
+         local.get $previous_strict global.set $global_strict_mode
          local.get $previous_budget global.set $fs_call_budget"
     )))]);
     module.add_function(leaf);
 
-    let function = module.get_function_mut("fs_call_getter").unwrap();
-    let getter_param = function.params[0].0.clone().unwrap();
-    let receiver_param = function.params[1].0.clone().unwrap();
-    function.locals.clear();
-    function.locals_counters.clear();
+    let mut getter_flip = WatFunction::new("fs_call_getter_flip");
+    getter_flip.add_param("$getter", &T::r#ref("$Function"));
+    getter_flip.add_param("$receiver", &T::Anyref);
+    getter_flip.add_result(T::Anyref);
+    getter_flip.add_local_exact("$previous", T::I32);
+    getter_flip.add_local_exact("$code", T::I32);
+    getter_flip.add_local_exact("$result", T::Anyref);
+    getter_flip.add_local_exact("$exception", T::Anyref);
+    {
+        let strictness = "$global_strict_mode";
+        let restore = || vec![W::local_get("$previous"), W::global_set(strictness)];
+        let call = vec![
+            W::local_get("$getter"),
+            W::struct_get("$Function", "$scope"),
+            W::local_get("$receiver"),
+            W::ref_null_any(),
+            W::ref_null_any(),
+            W::ref_null_any(),
+            W::ref_null_any(),
+            W::i32_const(0),
+            W::ref_null_any(),
+            W::local_get("$getter"),
+            W::struct_get("$Function", "$func"),
+            W::local_tee("$code"),
+            W::global_set(CODE),
+            W::local_get("$code"),
+            W::CallIndirect {
+                table: TABLE.into(),
+                signature: SIGNATURE.into(),
+            },
+            W::local_set("$result"),
+        ];
+        let rethrow = |tag: &str| {
+            let mut handler = vec![W::local_set("$exception")];
+            handler.extend(restore());
+            handler.extend([W::local_get("$exception"), W::throw(tag)]);
+            (tag.into(), handler)
+        };
+        let mut flip_body = vec![
+            W::global_get(strictness),
+            W::local_tee("$previous"),
+            W::i32_const(1),
+            W::I32Xor,
+            W::global_set(strictness),
+            W::r#try(call, vec![rethrow("$JSException"), rethrow("$GeneratorReturn")], None),
+        ];
+        flip_body.extend(restore());
+        flip_body.push(W::local_get("$result"));
+        getter_flip.set_body(flip_body);
+    }
+    module.add_function(getter_flip);
+
+    let mut getter_call = WatFunction::new("fs_call_getter_call");
+    getter_call.add_param("$getter", &T::r#ref("$Function"));
+    getter_call.add_param("$receiver", &T::Anyref);
+    getter_call.add_result(T::Anyref);
     for (local, ty) in [
         ("$strict", T::I32),
         ("$binding", T::I32),
@@ -2581,20 +2716,15 @@ fn direct_getter_dispatch(module: &mut WatModule, entries: &[tarnik_ast::Name], 
         ("$env", T::r#ref("$Scope")),
         ("$bound", T::Anyref),
     ] {
-        function.add_local_exact(local, ty);
+        getter_call.add_local_exact(local, ty);
     }
-    function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
-        "local.get {getter} struct.get $Function $strict local.tee $strict
-         i32.const 16 i32.and i32.eqz
-         if
-           local.get {getter} local.get {receiver} return_call $fs_call_getter_intrinsic
-         end
-         local.get {getter} struct.get $Function $builtin local.tee $binding
+    getter_call.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get $getter struct.get $Function $builtin local.tee $binding
          i32.const 96 i32.and i32.const 96 i32.eq
          if
            global.get $fs_call_budget i32.const 0 i32.gt_s
            if
-             local.get {getter} struct.get $Function $scope local.set $env
+             local.get $getter struct.get $Function $scope local.set $env
              local.get $binding i32.const 7 i32.shr_s i32.const 63 i32.and local.set $depth
              (block $walk_done
                (loop $walk
@@ -2605,62 +2735,95 @@ fn direct_getter_dispatch(module: &mut WatModule, entries: &[tarnik_ast::Name], 
              local.get $env struct.get $Scope $entries
              local.get $binding i32.const 12 i32.shr_s i32.const 32766 i32.and i32.const 1 i32.add
              array.get $EntriesArray local.tee $bound
-             ref.is_null if local.get $bound return end
-             (block $check_tdz
-               local.get $bound
-               (block $is_i31 (param anyref) (result (ref i31))
-                 br_on_cast $is_i31 anyref (ref i31)
-                 return)
-               i31.get_s i32.const 4 i32.ne if local.get $bound return end )
+             (block $is_i31 (param anyref) (result (ref i31))
+               br_on_cast $is_i31 anyref (ref i31)
+               return)
+             i31.get_s i32.const 4 i32.ne if local.get $bound return end
            end
          else
            local.get $binding i32.const 268435424 i32.and i32.const 160 i32.eq
            if
-             local.get {getter} local.get {receiver} return_call $fs_learn_getter
+             local.get $getter local.get $receiver return_call $fs_learn_getter
            end
          end
-         local.get {receiver} ref.is_null
+         local.get $receiver ref.is_null
          local.get $binding i32.const 0 i32.lt_s
          i32.or
          if
-           local.get {getter} struct.get $Function $this local.set {receiver}
+           local.get $getter struct.get $Function $this local.set $receiver
          end
-         local.get $strict
+         local.get $getter struct.get $Function $strict local.tee $strict
          global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
          i32.xor local.tee $mismatch i32.const -256 i32.and
          if
-           local.get {getter} local.get {receiver}
+           local.get $getter local.get $receiver
            ref.null any ref.null any ref.null any ref.null any i32.const 0
            return_call ${REENTRY_COLD}
          end
          local.get $mismatch i32.const {PLAIN} i32.and
          if
-           local.get {getter} local.get {receiver}
+           local.get $getter local.get $receiver
            ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
-           return_call $fs_call_scalar_explicit
-         end
-         local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq
-         if
-           local.get $binding i32.const {LEAF_BUILTIN} i32.and
-           if
-             local.get {getter} local.get {receiver}
-             ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
-             return_call $fs_call_scalar_explicit
-           end
-           local.get {getter} local.get {receiver}
-           ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
-           global.get {FLIP} return_call_ref {FLIP_TYPE}
+           return_call $fs_call_scalar_protocol
          end
          local.get $binding i32.const {LEAF_BUILTIN} i32.and
          if
-           local.get {getter} local.get {receiver} return_call $fs_call_getter_leaf
+           local.get $getter local.get $receiver return_call $fs_call_getter_leaf
          end
-         local.get {getter} struct.get $Function $scope
-         local.get {receiver}
+         local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq
+         if
+           local.get $getter local.get $receiver return_call $fs_call_getter_flip
+         end
+         local.get $getter struct.get $Function $scope
+         local.get $receiver
          ref.null any ref.null any ref.null any ref.null any i32.const 0 ref.null any
-         local.get {getter} struct.get $Function $func local.tee $code global.set {CODE}
+         local.get $getter struct.get $Function $func local.tee $code global.set {CODE}
          local.get $code
-         return_call_indirect {TABLE} (type {SIGNATURE})",
+         return_call_indirect {TABLE} (type {SIGNATURE})"
+    )))]);
+    module.add_function(getter_call);
+
+    // Frameless 2-arg hot entry: zero 8-arg tail calls (so x86-64/aarch64 needs
+    // zero outgoing stack argument slots and zero prologue/epilogue on the 90%+
+    // CJS/ESM `captured_binding` export getter hit path!).
+    let function = module.get_function_mut("fs_call_getter").unwrap();
+    let getter_param = function.params[0].0.clone().unwrap();
+    let receiver_param = function.params[1].0.clone().unwrap();
+    function.locals.clear();
+    function.locals_counters.clear();
+    for (local, ty) in [
+        ("$binding", T::I32),
+        ("$env", T::r#ref("$Scope")),
+        ("$bound", T::Anyref),
+    ] {
+        function.add_local_exact(local, ty);
+    }
+    function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {getter} struct.get $Function $strict
+         i32.const 16 i32.and i32.eqz
+         if
+           local.get {getter} local.get {receiver} return_call $fs_call_getter_intrinsic
+         end
+         local.get {getter} struct.get $Function $builtin local.tee $binding
+         i32.const 8032 i32.and i32.const 96 i32.eq
+         if
+           global.get $fs_call_budget i32.const 0 i32.gt_s
+           if
+             local.get {getter} struct.get $Function $scope local.set $env
+             local.get $binding i32.const 128 i32.and
+             if
+               local.get $env struct.get $Scope $parent ref.cast (ref $Scope) local.set $env
+             end
+             local.get $env struct.get $Scope $entries
+             local.get $binding i32.const 12 i32.shr_s i32.const 32766 i32.and i32.const 1 i32.add
+             array.get $EntriesArray local.tee $bound
+             (block $is_i31 (param anyref) (result (ref i31))
+               br_on_cast $is_i31 anyref (ref i31)
+               return)
+             i31.get_s i32.const 4 i32.ne if local.get $bound return end
+           end
+         end
+         local.get {getter} local.get {receiver} return_call $fs_call_getter_call",
         getter = getter_param,
         receiver = receiver_param,
     )))]);
@@ -2828,7 +2991,7 @@ fn reentry(arity: usize, missing: bool) -> WatFunction {
            end
            local.get $mismatch i32.const {PLAIN} i32.and
            if
-             local.get $function local.get $this {slots} ref.null any return_call $fs_call_scalar_explicit
+             local.get $function local.get $this {slots} ref.null any return_call $fs_call_scalar_protocol
            end
            local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq
            if
@@ -2923,7 +3086,7 @@ fn split_frontend() -> WatFunction {
            i32.const {mask} i32.and
            if
              local.get $function local.get $this {arguments}
-             call $fs_call_scalar_explicit local.set $result
+             call $fs_call_scalar_protocol local.set $result
            else
              local.get $strict i32.const {flip_bits} i32.and i32.const 1 i32.eq
              if
@@ -3039,7 +3202,7 @@ fn frontend_body(mut function: WatFunction, missing: bool, arguments: &str) -> W
              local.get $function
              local.get $this
              {arguments}
-             return_call $fs_call_scalar_explicit
+             return_call $fs_call_scalar_protocol
            end
            ;; Only the strictness differs, and the callee is not agnostic.
            local.get $strict
