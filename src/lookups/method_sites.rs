@@ -165,6 +165,15 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
 // redefined method needs no invalidation here. It writes nothing. Every miss
 // tail-calls `general` or `fs_read_function_at`.
 pub(super) fn runtime_method_entry(name: &str, general: &str) -> WatFunction {
+    runtime_method_entry_with_mega(name, general, false, "return_call $fs_call_getter")
+}
+
+pub(super) fn runtime_method_entry_with_mega(
+    name: &str,
+    general: &str,
+    mega_ic: bool,
+    call_getter: &str,
+) -> WatFunction {
     let mut f = reader(name);
     for (local, ty) in [
         ("$object", T::r#ref("$Object")),
@@ -180,7 +189,13 @@ pub(super) fn runtime_method_entry(name: &str, general: &str) -> WatFunction {
     ] {
         f.add_local_exact(local, ty);
     }
-    f.add_instruction(W::Identifier(crate::allocator::flat_body(&runtime_method_body())));
+    if mega_ic {
+        f.add_local_exact("$mega_table", T::r#ref("$MegamorphicTable"));
+        f.add_local_exact("$mega_proto", T::r#ref("$Object"));
+    }
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        &runtime_method_body(mega_ic, call_getter),
+    )));
     f.add_instruction(W::local_get("$target"));
     f.add_instruction(W::local_get("$name"));
     f.add_instruction(W::local_get("$site"));
@@ -188,7 +203,107 @@ pub(super) fn runtime_method_entry(name: &str, general: &str) -> WatFunction {
     f
 }
 
-fn runtime_method_body() -> String {
+pub(super) const MEGA_HASH_SHAPE: i32 = 0x9E37_79B1_u32 as i32;
+pub(super) const MEGA_HASH_NAME: i32 = 0x85EB_CA6B_u32 as i32;
+pub(super) const MEGA_TABLE_WORDS: i32 = 2048 * 4;
+
+/// Direct-mapped 2,048-entry (8,192 `i32`s) index into `$fs_megamorphic_table`:
+/// `(((shape_word * 0x9E3779B1) ^ (name * 0x85EBCA6B)) >>> 21) << 2`.
+pub(super) fn megamorphic_index(shape_word: &str, name: &str) -> String {
+    format!(
+        "local.get {shape_word} i32.const {MEGA_HASH_SHAPE} i32.mul
+         local.get {name} i32.const {MEGA_HASH_NAME} i32.mul i32.xor
+         i32.const 21 i32.shr_u i32.const 2 i32.shl"
+    )
+}
+
+/// Frameless probe of `$fs_megamorphic_table` (`[shape_word, name, tag_or_proto_shape, slot]`).
+/// Handles:
+/// - `tag == 0`: own plain/unattributed data slot -> `object.$values[slot]`
+/// - `tag > 1` (`proto_shape_word`): depth-1 compact prototype data/method slot
+///   (`proto.$key_filter == tag` fast path, or `proto.$value == null && proto.$shape.$id + 1 == tag`
+///   for ES6 class prototypes with non-enumerable `constructor`) -> `proto.$values[slot]`
+/// - `tag == -2`: own accessor getter slot -> `AccessorMethod.$get` via `call_getter` on `receiver`
+/// - `tag < -2` (`-(proto_shape_id + 3)`): depth-1 prototype accessor getter slot ->
+///   `AccessorMethod.$get` via `call_getter` on `receiver`
+pub(super) fn megamorphic_probe(
+    object: &str,
+    receiver: &str,
+    shape_word: &str,
+    name: &str,
+    table_local: &str,
+    proto_local: &str,
+    idx_local: &str,
+    tag_local: &str,
+    slot_local: &str,
+    call_getter: &str,
+) -> String {
+    let index = megamorphic_index(shape_word, name);
+    format!(
+        "(block $mega_miss
+           local.get {name} i32.const 0 i32.le_s br_if $mega_miss
+           global.get $fs_megamorphic_table br_on_null $mega_miss local.tee {table_local}
+           {index} local.tee {idx_local}
+           array.get $MegamorphicTable local.get {shape_word} i32.ne br_if $mega_miss
+           local.get {table_local} local.get {idx_local} i32.const 1 i32.add
+           array.get $MegamorphicTable local.get {name} i32.ne br_if $mega_miss
+           local.get {table_local} local.get {idx_local} i32.const 2 i32.add
+           array.get $MegamorphicTable local.set {tag_local}
+           local.get {table_local} local.get {idx_local} i32.const 3 i32.add
+           array.get $MegamorphicTable local.set {slot_local}
+           local.get {tag_local} i32.eqz
+           if
+             local.get {object} struct.get $PropertyMap $values local.get {slot_local}
+             array.get $PropertyValuesArray return
+           end
+           local.get {tag_local} i32.const 1 i32.gt_s
+           if
+             (block $mega_p1 (result (ref $Object))
+               local.get {object} struct.get $Object $own_prototype
+               br_on_cast $mega_p1 anyref (ref $Object) drop br $mega_miss)
+             local.tee {proto_local} struct.get $Object $key_filter local.get {tag_local} i32.ne
+             if
+               local.get {proto_local} struct.get $Object $value ref.is_null i32.eqz br_if $mega_miss
+               local.get {proto_local} struct.get $PropertyMap $shape br_on_null $mega_miss
+               struct.get $PropertyShape $id i32.const 1 i32.add local.get {tag_local} i32.ne br_if $mega_miss
+             end
+             local.get {proto_local} struct.get $PropertyMap $values local.get {slot_local}
+             array.get $PropertyValuesArray return
+           end
+           local.get {tag_local} i32.const -2 i32.eq
+           if
+             (block $mega_own_acc (result (ref $AccessorMethod))
+               local.get {object} struct.get $PropertyMap $values local.get {slot_local}
+               array.get $PropertyValuesArray
+               br_on_cast $mega_own_acc anyref (ref $AccessorMethod) drop br $mega_miss)
+             struct.get $AccessorMethod $get
+             (block $mega_own_get (param (ref null $Function)) (result (ref $Function))
+               br_on_non_null $mega_own_get
+               ref.null any return)
+             local.get {receiver} {call_getter}
+           end
+           local.get {tag_local} i32.const -2 i32.lt_s
+           if
+             (block $mega_p2 (result (ref $Object))
+               local.get {object} struct.get $Object $own_prototype
+               br_on_cast $mega_p2 anyref (ref $Object) drop br $mega_miss)
+             local.tee {proto_local} struct.get $Object $value ref.is_null i32.eqz br_if $mega_miss
+             local.get {proto_local} struct.get $PropertyMap $shape br_on_null $mega_miss
+             struct.get $PropertyShape $id i32.const 3 i32.add local.get {tag_local} i32.add br_if $mega_miss
+             (block $mega_proto_acc (result (ref $AccessorMethod))
+               local.get {proto_local} struct.get $PropertyMap $values local.get {slot_local}
+               array.get $PropertyValuesArray
+               br_on_cast $mega_proto_acc anyref (ref $AccessorMethod) drop br $mega_miss)
+             struct.get $AccessorMethod $get
+             (block $mega_proto_get (param (ref null $Function)) (result (ref $Function))
+               br_on_non_null $mega_proto_get
+               ref.null any return)
+             local.get {receiver} {call_getter}
+           end )"
+    )
+}
+
+fn runtime_method_body(mega_ic: bool, call_getter: &str) -> String {
     // `$entry` and `$compact` take a map that holds the name if its live key
     // at `$hint` is the name. The Object arm reaches `$entry` only, with a
     // dictionary; the others choose between the two forms.
@@ -201,6 +316,28 @@ fn runtime_method_body() -> String {
         .map(|ty| format!("local.get $value ref.test (ref {ty}) br_if $miss"))
         .join(" ");
     let key_bit = inline_key_bit("$name");
+    let mega_fallback = if mega_ic {
+        let probe = megamorphic_probe(
+            "$object",
+            "$object",
+            "$word",
+            "$name",
+            "$mega_table",
+            "$mega_proto",
+            "$plan",
+            "$hint",
+            "$word",
+            call_getter,
+        );
+        format!(
+            "local.get $site i32.load offset=24 local.get $site i32.load offset=8 i32.or
+             i32.eqz br_if $miss
+             {probe}
+             br $miss"
+        )
+    } else {
+        "br $miss".to_string()
+    };
     let object = format!("
       local.tee $object struct.get $Object $key_filter local.tee $word
       i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
@@ -238,23 +375,27 @@ fn runtime_method_body() -> String {
             local.set $object)
           local.get $object struct.get $PropertyMap $values
           local.get $plan i32.const 63 i32.and array.get $PropertyValuesArray return)
-        local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $miss
-        local.get $site i32.load offset=8 local.tee $hint local.get $word i32.ne
-        if
-          local.get $hint i32.const 0 i32.le_s br_if $miss
-          local.get $shape struct.get $PropertyShape $filter {key_bit}
-          i64.and i64.const 0 i64.ne br_if $miss
-        end
-        {first_prototype}
-        local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-        local.get $site i32.load offset=4 local.set $hint
-        (block $dictionary_holder
-          local.get $object struct.get $PropertyMap $shape br_on_null $dictionary_holder
-          struct.get $PropertyShape $id i32.const 1 i32.add
-          local.get $site i32.load offset=16 i32.ne br_if $miss
-          local.get $object struct.get $PropertyMap $values local.get $hint
-          array.get $PropertyValuesArray return)
-        local.get $object br $entry)
+        (block $direct_miss
+          local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $direct_miss
+          local.get $site i32.load offset=8 local.tee $hint local.get $word i32.ne
+          if
+            local.get $hint i32.const 0 i32.le_s br_if $direct_miss
+            local.get $shape struct.get $PropertyShape $filter {key_bit}
+            i64.and i64.const 0 i64.ne br_if $direct_miss
+          end
+          (block $first_direct (result (ref $Object))
+            local.get $object struct.get $Object $own_prototype
+            br_on_cast $first_direct anyref (ref $Object) drop br $direct_miss)
+          local.tee $map struct.get $PropertyMap $value ref.is_null i32.eqz br_if $direct_miss
+          local.get $site i32.load offset=4 local.set $hint
+          (block $dictionary_holder
+            local.get $map struct.get $PropertyMap $shape br_on_null $dictionary_holder
+            struct.get $PropertyShape $id i32.const 1 i32.add
+            local.get $site i32.load offset=16 i32.ne br_if $direct_miss
+            local.get $map struct.get $PropertyMap $values local.get $hint
+            array.get $PropertyValuesArray return)
+          local.get $map br $entry)
+        {mega_fallback})
       local.get $object
       local.get $site i32.load local.set $hint");
     // A Function's own property (`Object.keys`) or inherited Function.prototype
@@ -414,6 +555,7 @@ pub(super) fn unit_method_large_entry(name: &str, general: &str) -> WatFunction 
                br_on_null $ordinary
                local.tee $val ref.test (ref $CollectionTable) br_if $ordinary
                local.get $val ref.test (ref $WeakCollection) br_if $ordinary
+               local.get $val ref.test (ref $AnyrefArray) br_if $ordinary
                local.get $val ref.test (ref $RegExpRecord) i32.eqz br_if $miss)
              local.get $holder struct.get $PropertyMap $shape br_on_null $miss
              struct.get $PropertyShape $id i32.const 1 i32.add

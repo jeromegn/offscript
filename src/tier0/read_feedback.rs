@@ -50,6 +50,7 @@ pub(crate) enum Hint {
     Inherited,
     Missing,
     Accessor,
+    InheritedAccessor,
 }
 
 pub(crate) type Snapshot = BTreeMap<u32, Vec<(i32, Hint)>>;
@@ -92,6 +93,13 @@ pub(crate) fn hint_from_cell(cell: &[u8]) -> Option<Hint> {
         1..=61439 => Hint::Own,
         -61439..=-1 => Hint::Accessor,
         0 if (512..1024).contains(&word(cell, 20)?) && (word(cell, 8)? as i32) > 0 => Hint::Missing,
+        0 if word(cell, 20)? == 1 && (1..=61439).contains(&(word(cell, 8)? as i32)) => {
+            match word(cell, 16)? as i32 {
+                2..=61439 => Hint::Inherited,
+                -61439..=-2 => Hint::InheritedAccessor,
+                _ => return None,
+            }
+        }
         65536.. if (1..61440).contains(&(tag & 65535)) => Hint::Inherited,
         _ => return None,
     })
@@ -288,13 +296,16 @@ mod tests {
             assert_eq!(offsets.len(), 2);
             let pc = record + usize::from(u16::from_le_bytes(offsets.try_into().unwrap()));
             assert_eq!(data[pc], Op::Get.primary());
-            for (tag, mode, kind) in [
-                (5i32, 0i32, Hint::Own),
-                (-8, 0, Hint::Accessor),
-                (0x10002, 0, Hint::Inherited),
-                (0, 513, Hint::Missing),
+            for (tag, mode, held, kind) in [
+                (5i32, 0i32, 0i32, Hint::Own),
+                (-8, 0, 0, Hint::Accessor),
+                (0x10002, 0, 0, Hint::Inherited),
+                (0, 1, 9, Hint::Inherited),
+                (0, 1, -9, Hint::InheritedAccessor),
+                (0, 513, 0, Hint::Missing),
             ] {
                 data[pc + 13..pc + 17].copy_from_slice(&1i32.to_le_bytes());
+                data[pc + 21..pc + 25].copy_from_slice(&held.to_le_bytes());
                 data[pc + 25..pc + 29].copy_from_slice(&mode.to_le_bytes());
                 data[pc + 29..pc + 33].copy_from_slice(&tag.to_le_bytes());
                 assert_eq!(snapshot(&data, 0, 0, &[0])[&0], [(200, kind)]);

@@ -380,6 +380,10 @@ const PAIR_COUNTS: [&str; WIDTH + 1] = ["pair0", "pair1", "pair2", "pair3", "pai
 
 /// `fs_unit_method_callN(target, name, site, a0 .. aN-1)`.
 fn pair_function(arity: usize) -> WatFunction {
+    pair_function_with_getters(arity, false)
+}
+
+fn pair_function_with_getters(arity: usize, has_call_getter: bool) -> WatFunction {
     let mut f = WatFunction::new(&PAIRS[arity][1..]);
     for (name, ty) in [("$target", T::Anyref), ("$name", T::I32), ("$site", T::I32)] {
         f.add_param(name, &ty);
@@ -408,10 +412,30 @@ fn pair_function(arity: usize) -> WatFunction {
     }
     // A stale epoch takes the runtime's read, which clears the record.
     let watched = watched_holder("$holder", "local.get $anchor_id", "local.get $plan", "br $miss");
+    let shape_mismatch = if has_call_getter {
+        "if
+           local.get $plan local.get $site i32.load offset=24 i32.add br_if $miss
+           i32.const 0 local.set $anchor_id
+           (block $own_acc (result (ref $AccessorMethod))
+             local.get $holder struct.get $PropertyMap $values
+             local.get $site i32.load offset=28 array.get $PropertyValuesArray
+             local.tee $callee
+             br_on_cast $own_acc anyref (ref $AccessorMethod)
+             drop br $own_done)
+           struct.get $AccessorMethod $get
+           (block $own_get (param (ref null $Function)) (result (ref $Function))
+             br_on_non_null $own_get
+             ref.null any local.set $callee br $own_done)
+           local.get $target call $fs_call_getter local.set $callee
+           br $own_done
+         end"
+    } else {
+        "br_if $miss"
+    };
     let hit = W::Identifier(flat_body(&format!(
         "(block $obj (result (ref $Object))
            local.get $target br_on_cast $obj anyref (ref $Object) drop br $miss)
-         local.tee $holder
+         local.set $holder
          (block $own_done
            local.get $holder struct.get $Object $key_filter local.tee $plan
            i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
@@ -431,10 +455,11 @@ fn pair_function(arity: usize) -> WatFunction {
              local.tee $val ref.test (ref $RegExpRecord) br_if $ordinary
              local.get $val ref.test (ref $CollectionTable) br_if $ordinary
              local.get $val ref.test (ref $WeakCollection) br_if $ordinary
+             local.get $val ref.test (ref $AnyrefArray) br_if $ordinary
              br $miss)
            local.get $holder struct.get $PropertyMap $shape br_on_null $miss
-           struct.get $PropertyShape $id i32.const 1 i32.add
-           local.get $site i32.load16_u offset=24 i32.ne br_if $miss
+           struct.get $PropertyShape $id i32.const 1 i32.add local.tee $plan
+           local.get $site i32.load16_u offset=24 i32.ne {shape_mismatch}
            local.get $site i32.load offset=28 local.set $plan
            (block $held (result (ref $Object))
              local.get $holder
@@ -548,8 +573,9 @@ fn join(module: &mut WatModule) -> Stats {
         guard_stats::install(module, &PAIR_COUNTS);
         guard_stats::install(module, &["pair_own", "pair_inherited", "pair_call_miss"]);
     }
+    let has_call_getter = module.is_frozen("fs_call_getter");
     for arity in (0..=WIDTH).filter(|&arity| used[arity]) {
-        module.add_function(pair_function(arity));
+        module.add_function(pair_function_with_getters(arity, has_call_getter));
     }
     // Every caller of the unit's own reader may have gone.
     if stats.sites != 0

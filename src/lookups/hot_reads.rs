@@ -149,6 +149,135 @@ struct Context<'a> {
     builtins: &'a BTreeSet<i32>,
     reads: Option<&'a [(i32, Hint)]>,
     accessors: bool,
+    call_getter: bool,
+    anyref_array: bool,
+}
+
+fn lookup_non_own_hint(
+    reads: &[(i32, Hint)],
+    name: i32,
+    accessors: bool,
+    call_getter: bool,
+) -> Option<Hint> {
+    let at = reads.partition_point(|&(key, _)| key < name);
+    let &(key, kind) = reads.get(at)?;
+    if key != name
+        || kind == Hint::Own
+        || (kind == Hint::Accessor && !accessors)
+        || (kind == Hint::InheritedAccessor && !call_getter)
+    {
+        return None;
+    }
+    reads[at..]
+        .iter()
+        .take_while(|r| r.0 == name)
+        .all(|r| r.1 == kind)
+        .then_some(kind)
+}
+
+/// When Tier-1 `compact_ic` ran without harvested Tier-2 shapes, it may have
+/// wrapped a loop or repeated-receiver read in an own-data `$fs_cic_done` guard
+/// even though Tier-0 `read_feedback` observed a non-`Own` path (`Accessor`,
+/// `InheritedAccessor`, `Inherited`, or `Missing`). Unwrap those unharvested
+/// own-data guards while preserving any `$fs_po_k` decode and `$fs_cic_shape`
+/// reset so `hot_reads` can emit the observed inline path.
+fn unwrap_non_own_cic_reads(
+    list: &mut Vec<W>,
+    reads: &[(i32, Hint)],
+    accessors: bool,
+    call_getter: bool,
+) -> bool {
+    let mut changed = false;
+    let mut i = 0;
+    while i < list.len() {
+        let replacement = if let W::Block { label, signature, instructions } = &list[i]
+            && label.as_str() == super::compact_ic::DONE
+            && signature.params.is_empty()
+            && signature.result == Some(T::Anyref)
+        {
+            let insns = instructions.borrow();
+            let len = insns.len();
+            if len >= 5
+                && let W::Block { label: miss_lbl, instructions: miss_insns, .. } = &insns[0]
+                && miss_lbl.as_str() == "$fs_cic_miss"
+                && let W::LocalGet(recv) = &insns[len - 4]
+                && let Some(name) = insns[len - 3].data_identity()
+                && insns[len - 2].data_identity().is_some()
+                && let W::Call(callee) = &insns[len - 1]
+                && matches!(callee.as_str(), "$fs_read_named_property_at" | super::LOCAL_READ)
+                && lookup_non_own_hint(reads, name, accessors, call_getter).is_some()
+            {
+                let miss_ref = miss_insns.borrow();
+                let mut is_harvested_special = false;
+                let mut po_save: Option<(String, bool)> = None;
+                for w in miss_ref.iter() {
+                    if let W::Identifier(raw_text) = w {
+                        if raw_text.contains("$fs_call_getter") || raw_text.contains("$fs_cic_proto") {
+                            is_harvested_special = true;
+                            break;
+                        }
+                        if po_save.is_none()
+                            && let Some(pos) = raw_text.find("local.tee $fs_cic_obj local.set $fs_po_")
+                        {
+                            let after = &raw_text[pos + "local.tee $fs_cic_obj local.set ".len()..];
+                            let po_name = after.split_whitespace().next().unwrap_or("");
+                            if po_name.starts_with("$fs_po_") {
+                                let has_reset = raw_text.contains(&format!("ref.null $Object local.set {po_name}"));
+                                po_save = Some((po_name.to_string(), has_reset));
+                            }
+                        }
+                    }
+                }
+                if is_harvested_special {
+                    None
+                } else {
+                    let mut out = Vec::with_capacity(6);
+                    if let Some((po_name, has_reset)) = po_save {
+                        let reset = if has_reset {
+                            format!("ref.null $Object local.set {po_name} ")
+                        } else {
+                            String::new()
+                        };
+                        out.push(raw(&format!(
+                            "(block $fs_cic_po_keep
+                               (block $fs_cic_cast (result (ref $Object))
+                                 local.get {recv} br_on_cast $fs_cic_cast anyref (ref $Object)
+                                 drop {reset}br $fs_cic_po_keep)
+                               local.set {po_name})"
+                        )));
+                    }
+                    if len >= 7
+                        && matches!(&insns[1], W::I32Const(v) if *v == i32::MIN)
+                        && matches!(&insns[2], W::LocalSet(n) if n.as_str() == "$fs_cic_shape")
+                    {
+                        out.push(W::I32Const(i32::MIN));
+                        out.push(W::local_set("$fs_cic_shape"));
+                    }
+                    out.push(W::LocalGet(recv.clone()));
+                    out.push(insns[len - 3].clone());
+                    out.push(insns[len - 2].clone());
+                    out.push(W::Call(callee.clone()));
+                    Some(out)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(rep) = replacement {
+            let rep_len = rep.len();
+            list.splice(i..i + 1, rep);
+            changed = true;
+            i += rep_len;
+            continue;
+        }
+        nested(&list[i], |child, _| {
+            changed |= unwrap_non_own_cic_reads(child, reads, accessors, call_getter);
+        });
+        i += 1;
+    }
+    changed
 }
 
 fn site_at(list: &[W], call: usize, context: &Context<'_>) -> Option<Site> {
@@ -169,8 +298,10 @@ fn site_at(list: &[W], call: usize, context: &Context<'_>) -> Option<Site> {
     let hint = context.reads.and_then(|reads| {
         let at = reads.partition_point(|&(key, _)| key < name);
         let &(key, kind) = reads.get(at)?;
-        if key != name || kind == Hint::Accessor && !context.accessors
-            || method && matches!(kind, Hint::Accessor | Hint::Missing)
+        if key != name
+            || (kind == Hint::Accessor && !context.accessors)
+            || (kind == Hint::InheritedAccessor && !context.call_getter)
+            || (method && kind == Hint::Missing)
         {
             return None;
         }
@@ -237,7 +368,8 @@ fn spans(list: &[W], looping: bool, context: &Context<'_>) -> Vec<Span> {
         if let Some(group) = groups.last_mut()
             && let Some(last) = group.last()
             // A successful getter can invalidate *every* checked receiver.
-            && last.hint != Some(Hint::Accessor) && site.hint != Some(Hint::Accessor)
+            && !matches!(last.hint, Some(Hint::Accessor | Hint::InheritedAccessor))
+            && !matches!(site.hint, Some(Hint::Accessor | Hint::InheritedAccessor))
             && last.named && site.named && last.source == site.source
             && last.end <= site.start
             && list[last.end..site.start].iter().all(|w| can_cross(w, &site.source))
@@ -260,7 +392,7 @@ fn spans(list: &[W], looping: bool, context: &Context<'_>) -> Vec<Span> {
             None => false,
             Some(Hint::Own) => s.imported,
             Some(Hint::Inherited) => !s.method || s.imported,
-            Some(Hint::Missing | Hint::Accessor) => true,
+            Some(Hint::Missing | Hint::Accessor | Hint::InheritedAccessor) => true,
         });
         let wanted = observed || (context.reads.is_none() || enabled()) &&
             if imported { sites.len() >= 2 || looping || object || callee } else { sites.len() >= 3 };
@@ -309,12 +441,22 @@ fn raw(text: &str) -> W {
 }
 
 /// Leaves the receiver in `OBJECT`, or branches to `exotic`. Ends with its
-/// shape on the stack.
-fn receiver(source: &str, exotic: &str) -> String {
+/// shape on the stack. When `allow_slots` is true, also accepts Web/Fetch
+/// internal-slot objects (`$AnyrefArray`: `URL`, `Headers`, `Request`, `Response`).
+fn receiver(source: &str, exotic: &str, allow_slots: bool) -> String {
+    let value_guard = if allow_slots {
+        format!(
+            "(block $fs_hot_ord (param anyref)
+               br_on_null $fs_hot_ord
+               ref.test (ref $AnyrefArray) i32.eqz br_if {exotic})"
+        )
+    } else {
+        format!("ref.is_null i32.eqz br_if {exotic}")
+    };
     format!("(block $fs_hot_cast (result (ref $Object))
            local.get {source} br_on_cast $fs_hot_cast anyref (ref $Object)
            drop br {exotic})
-         local.tee {OBJECT} struct.get $Object $value ref.is_null i32.eqz br_if {exotic}
+         local.tee {OBJECT} struct.get $Object $value {value_guard}
          local.get {OBJECT} struct.get $PropertyMap $shape br_on_null {exotic}")
 }
 
@@ -325,7 +467,7 @@ fn cell(code: &mut Vec<W>, site: &W, load: &str) {
 
 /// With the receiver in `OBJECT` and its shape word in `WORD`: leave with the
 /// value, or fall out through `MISS`.
-fn check(code: &mut Vec<W>, read: &Site, site: &W, miss: &str) {
+fn check(code: &mut Vec<W>, read: &Site, site: &W, miss: &str, call_getter: bool) {
     if read.hint == Some(Hint::Missing) {
         // Like compact_negative_absence, restricted to the exact shape.
         // Match the watched prototype and epoch as well. A stale entry
@@ -347,13 +489,83 @@ fn check(code: &mut Vec<W>, read: &Site, site: &W, miss: &str) {
         // use the live compact descriptor, and let exceptions propagate.
         code.extend([W::I32Const(0), W::local_get(WORD), W::I32Sub]);
         cell(code, site, "i32.load offset=24");
-        code.extend([W::I32Ne, W::br_if(miss), W::local_get(OBJECT), W::RefAsNonNull]);
-        cell(code, site, "i32.load offset=28");
-        code.extend([W::local_get(OBJECT), W::call("$fs_compact_value"), W::local_set(VALUE), W::br(DONE)]);
+        if call_getter {
+            code.extend([
+                W::I32Ne,
+                W::br_if(miss),
+                W::local_get(OBJECT),
+                W::struct_get("$PropertyMap", "$values"),
+            ]);
+            cell(code, site, "i32.load offset=28");
+            code.push(raw(&format!(
+                "array.get $PropertyValuesArray local.tee {VALUE}
+                 (block $fs_hot_acc (param anyref) (result (ref $AccessorMethod))
+                   br_on_cast $fs_hot_acc anyref (ref $AccessorMethod)
+                   drop br {DONE})
+                 struct.get $AccessorMethod $get
+                 (block $fs_hot_get (param (ref null $Function)) (result (ref $Function))
+                   br_on_non_null $fs_hot_get
+                   ref.null any local.set {VALUE} br {DONE})
+                 local.get {OBJECT} call $fs_call_getter local.set {VALUE} br {DONE}"
+            )));
+        } else {
+            code.extend([W::I32Ne, W::br_if(miss), W::local_get(OBJECT), W::RefAsNonNull]);
+            cell(code, site, "i32.load offset=28");
+            code.extend([W::local_get(OBJECT), W::call("$fs_compact_value"), W::local_set(VALUE), W::br(DONE)]);
+        }
+    } else if read.hint == Some(Hint::InheritedAccessor) {
+        // Depth-1 prototype accessor getter (`site[20] == 1`, `site[8] == shape_word`,
+        // `site[16] == -proto_shape_word`, `site[4] == proto_slot`). Both receiver
+        // and prototype shapes are checked by immutable `PropertyShape.$id`, passing
+        // the original receiver `OBJECT` (never `HOLDER`) as `this`.
+        code.push(site.clone());
+        code.push(raw(&format!(
+            "local.tee {PLAN} i32.load offset=8 local.get {WORD} i32.ne br_if {miss}
+             local.get {PLAN} i32.load offset=20 i32.const 1 i32.ne br_if {miss}
+             (block $fs_hot_pacc (result (ref $Object))
+               local.get {OBJECT} struct.get $Object $own_prototype
+               br_on_cast $fs_hot_pacc anyref (ref $Object) drop br {miss})
+             local.tee {HOLDER} struct.get $Object $value ref.is_null i32.eqz br_if {miss}
+             local.get {HOLDER} struct.get $PropertyMap $shape br_on_null {miss}
+             struct.get $PropertyShape $id i32.const 1 i32.add
+             local.get {PLAN} i32.load offset=16 i32.add br_if {miss}
+             (block $fs_hot_acc (result (ref $AccessorMethod))
+               local.get {HOLDER} struct.get $PropertyMap $values
+               local.get {PLAN} i32.load offset=4 array.get $PropertyValuesArray
+               br_on_cast $fs_hot_acc anyref (ref $AccessorMethod) drop br {miss})
+             struct.get $AccessorMethod $get
+             (block $fs_hot_get (param (ref null $Function)) (result (ref $Function))
+               br_on_non_null $fs_hot_get
+               ref.null any local.set {VALUE} br {DONE})
+             local.get {OBJECT} call $fs_call_getter local.set {VALUE} br {DONE}"
+        )));
     } else if read.hint == Some(Hint::Inherited) || read.method && read.hint != Some(Hint::Own) {
         code.push(W::local_get(WORD));
         cell(code, site, "i32.load16_u offset=24");
-        code.extend([W::I32Ne, W::br_if(miss)]);
+        code.push(W::I32Ne);
+        if read.hint == Some(Hint::Inherited) {
+            let mut d1 = vec![site.clone()];
+            d1.push(raw(&format!(
+                "local.tee {PLAN} i32.load offset=20 i32.const 1 i32.ne br_if {miss}
+                 local.get {PLAN} i32.load offset=8 local.get {WORD} i32.ne br_if {miss}
+                 local.get {PLAN} i32.load offset=16 local.tee {ANCHOR} i32.const 2 i32.lt_s br_if {miss}
+                 (block $fs_hot_d1 (result (ref $Object))
+                   local.get {OBJECT} struct.get $Object $own_prototype
+                   br_on_cast $fs_hot_d1 anyref (ref $Object) drop br {miss})
+                 local.tee {HOLDER} struct.get $Object $key_filter local.get {ANCHOR} i32.ne
+                 if
+                   local.get {HOLDER} struct.get $Object $value ref.is_null i32.eqz br_if {miss}
+                   local.get {HOLDER} struct.get $PropertyMap $shape br_on_null {miss}
+                   struct.get $PropertyShape $id i32.const 1 i32.add local.get {ANCHOR} i32.ne br_if {miss}
+                 end
+                 local.get {HOLDER} struct.get $PropertyMap $values
+                 local.get {PLAN} i32.load offset=4 array.get $PropertyValuesArray
+                 local.set {VALUE} br {DONE}"
+            )));
+            code.push(W::r#if(d1, None));
+        } else {
+            code.push(W::br_if(miss));
+        }
         cell(code, site, "i32.load offset=28");
         code.push(W::local_set(PLAN));
         cell(code, site, "i32.load16_s offset=26");
@@ -406,14 +618,23 @@ fn fallback(body: &mut Vec<W>, list: &[W], site: &Site) {
 
 impl Site {
     fn is_plain_own_data(&self) -> bool {
-        !self.method && !matches!(self.hint, Some(Hint::Missing | Hint::Accessor | Hint::Inherited))
+        !self.method
+            && !matches!(
+                self.hint,
+                Some(Hint::Missing | Hint::Accessor | Hint::Inherited | Hint::InheritedAccessor)
+            )
+    }
+
+    fn allows_slot_receiver(&self, anyref_array: bool) -> bool {
+        anyref_array
+            && (self.method || matches!(self.hint, Some(Hint::Inherited | Hint::InheritedAccessor)))
     }
 }
 
 /// A read with nothing to share: the receiver tests branch to the miss
 /// directly. An ordinary object of another shape skips the runtime's entry,
 /// which would decode it again, when `typed`.
-fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
+fn single(list: &[W], site: &Site, typed: bool, call_getter: bool, anyref_array: bool) -> Vec<W> {
     let cell_address = &list[site.end - 2];
     if site.is_plain_own_data() {
         let miss_target = if typed { OTHER } else { MISS };
@@ -425,7 +646,7 @@ fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
              i32.const 1 i32.sub i32.const 1073741823 i32.ge_u br_if {miss_target}",
             src = site.source,
         ))];
-        check(&mut hit, site, cell_address, miss_target);
+        check(&mut hit, site, cell_address, miss_target, call_getter);
         if typed {
             hit = vec![W::block(OTHER, Signature::default(), hit)];
             if guard_stats::enabled() { hit.extend(guard_stats::count("read_miss")); }
@@ -444,10 +665,11 @@ fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
         fallback(&mut body, list, site);
         return finish(site.saved.clone(), body);
     }
+    let allow_slots = site.allows_slot_receiver(anyref_array);
     let mut hit = vec![raw(&format!("{} local.tee {SHAPE} struct.get $PropertyShape $id i32.const 1 i32.add local.set {WORD}",
-        receiver(&site.source, MISS)))];
+        receiver(&site.source, MISS, allow_slots)))];
     if !site.method && typed {
-        check(&mut hit, site, cell_address, OTHER);
+        check(&mut hit, site, cell_address, OTHER, call_getter);
         hit = vec![W::block(OTHER, Signature::default(), hit)];
         if guard_stats::enabled() { hit.extend(guard_stats::count("read_miss")); }
         hit.extend([
@@ -457,7 +679,7 @@ fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
             W::call(COMPACT_MISS), W::local_set(VALUE), W::br(DONE),
         ]);
     } else {
-        check(&mut hit, site, cell_address, MISS);
+        check(&mut hit, site, cell_address, MISS, call_getter);
     }
     let mut body = vec![W::block(MISS, Signature::default(), hit)];
     fallback(&mut body, list, site);
@@ -485,7 +707,7 @@ fn decode(source: &str, flat_own: bool) -> W {
              {} struct.get $PropertyShape $id i32.const 1 i32.add local.set {WORD}
              br $fs_hot_decoded)
            i32.const {NO_SHAPE} local.set {WORD})",
-        receiver(source, "$fs_hot_exotic")))
+        receiver(source, "$fs_hot_exotic", false)))
 }
 
 /// `decode` out of line, for the misses.
@@ -513,14 +735,14 @@ fn decode_function(flat_own: bool) -> WatFunction {
                {} struct.get $PropertyShape $id i32.const 1 i32.add
                local.get {OBJECT} return)
              i32.const {NO_SHAPE} ref.null $Object return",
-            receiver("$target", "$fs_hot_exotic"))));
+            receiver("$target", "$fs_hot_exotic", false))));
     }
     f
 }
 
-fn shared(list: &[W], site: &Site, first: bool, last: bool, flat_own: bool) -> Vec<W> {
+fn shared(list: &[W], site: &Site, first: bool, last: bool, flat_own: bool, call_getter: bool) -> Vec<W> {
     let mut hit = Vec::new();
-    check(&mut hit, site, &list[site.end - 2], MISS);
+    check(&mut hit, site, &list[site.end - 2], MISS, call_getter);
     let mut body = vec![W::block(MISS, Signature::default(), hit)];
     fallback(&mut body, list, site);
     if !last {
@@ -546,7 +768,7 @@ struct Rewriter<'a> {
     typed: bool,
     next: usize,
     stats: Stats,
-    emitted: [usize; 4],
+    emitted: [usize; 5],
     used_decode_shape: bool,
     used_decode_flat: bool,
 }
@@ -560,6 +782,8 @@ impl Rewriter<'_> {
         for instruction in list.iter() {
             nested(instruction, |list, inner| self.rewrite(list, looping || inner));
         }
+        let call_getter = self.context.call_getter;
+        let anyref_array = self.context.anyref_array;
         for (at, span) in spans.iter().enumerate().rev() {
             if !self.chosen.contains(&(first + at)) { continue; }
             let count = span.sites.len();
@@ -572,8 +796,11 @@ impl Rewriter<'_> {
                 }
             }
             for (at, site) in span.sites.iter().enumerate().rev() {
-                let mut code = if count == 1 { single(list, site, self.typed) }
-                    else { shared(list, site, at == 0, at + 1 == count, flat_own) };
+                let mut code = if count == 1 {
+                    single(list, site, self.typed, call_getter, anyref_array)
+                } else {
+                    shared(list, site, at == 0, at + 1 == count, flat_own, call_getter)
+                };
                 if guard_stats::enabled() {
                     code.splice(0..0, guard_stats::count("read"));
                 }
@@ -629,14 +856,18 @@ fn run(module: &mut WatModule, params: &ObjectParams) -> Stats {
 pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BTreeMap<u32, String>,
     profiles: Option<&Snapshot>) -> Stats {
     let mut paths = BTreeMap::new();
-    let mut emitted = [0usize; 4];
+    let mut emitted = [0usize; 5];
     if let Some(profiles) = profiles {
         for (id, sites) in profiles {
             let Some(body) = bodies.get(id) else { continue };
             paths.insert(body.as_str(), sites.as_slice());
         }
     }
-    let accessors = module.is_frozen("fs_compact_value");
+    let call_getter = module.is_frozen("fs_call_getter") || module.get_function("fs_call_getter").is_some();
+    let accessors = call_getter
+        || module.is_frozen("fs_compact_value")
+        || module.get_function("fs_compact_value").is_some();
+    let anyref_array = module.get_type_by_name("$AnyrefArray").is_some();
     let mut builtins = super::method_name_set(module, super::ARRAY_METHOD_NAMES);
     builtins.extend(super::method_name_set(module, super::EXTRA_STRING_METHOD_NAMES));
     let typed = module.is_frozen(&COMPACT_MISS[1..]);
@@ -650,10 +881,18 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
         let mask = params.get(name)
             .or_else(|| params.get(name.strip_suffix("_numeric_return")?))
             .copied().unwrap_or(0);
-        let objects = object_locals(function, mask);
         let reads = paths.get(name).or_else(|| paths.get(name.strip_suffix("_numeric_return")?)).copied();
         if reads.is_none() && profiles.is_some() && !enabled() { continue; }
-        let context = Context { function, objects: &objects, builtins: &builtins, reads, accessors };
+        if let Some(reads_slice) = reads
+            && reads_slice.iter().any(|(_, h)| *h != Hint::Own)
+        {
+            let mut pre = tarnik_ast::deep_clone_instructions(&function.body.borrow());
+            if unwrap_non_own_cic_reads(&mut pre, reads_slice, accessors, call_getter) {
+                function.set_body(pre);
+            }
+        }
+        let objects = object_locals(function, mask);
+        let context = Context { function, objects: &objects, builtins: &builtins, reads, accessors, call_getter, anyref_array };
         let mut candidates = Vec::new();
         survey(&function.body.borrow(), false, &context, &mut candidates);
         let (chosen, spent) = select(&candidates, FUNCTION_COST.min(remaining));
@@ -665,7 +904,7 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
             typed,
             next: 0,
             stats: Stats::default(),
-            emitted: [0; 4],
+            emitted: [0; 5],
             used_decode_shape: false,
             used_decode_flat: false,
         };
@@ -696,8 +935,8 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
         module.add_function(decode_function(true));
     }
     if profiles.is_some() && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
-        eprintln!("offscript-read-feedback: functions {} own {} inherited {} missing {} accessor {} expanded {}",
-            paths.len(), emitted[0], emitted[1], emitted[2], emitted[3], stats.reads + stats.methods);
+        eprintln!("offscript-read-feedback: functions {} own {} inherited {} missing {} accessor {} inherited_accessor {} expanded {}",
+            paths.len(), emitted[0], emitted[1], emitted[2], emitted[3], emitted[4], stats.reads + stats.methods);
     }
     if stats.functions != 0 && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!("offscript-hot-reads: functions {} reads {} methods {} shared {} cost {}",
@@ -887,5 +1126,35 @@ mod tests {
         assert_eq!((stats.reads, stats.shared), (2, 0));
         assert_eq!(calls(&text, READ), 2);
         assert_eq!(text.matches(&format!("local.set {TARGET}")).count(), 1);
+    }
+
+    #[test]
+    fn accessor_and_inherited_accessor_hints_unwrap_cic_and_inline_getter_calls() {
+        for (hint, expect_proto) in [
+            (Hint::Accessor, false),
+            (Hint::InheritedAccessor, true),
+        ] {
+            let wrapped = W::block(
+                "$fs_cic_done",
+                Signature { params: Vec::new(), result: Some(T::Anyref) },
+                vec![
+                    W::block("$fs_cic_miss", Signature::default(), vec![W::Identifier("br $fs_cic_miss".into())]),
+                    W::local_get("$a"),
+                    W::I32Const(16),
+                    W::I32Const(32),
+                    W::call(READ),
+                ],
+            );
+            let mut m = module("fs_scalar_body_f-1", vec![wrapped, W::drop()]);
+            m.add_function(WatFunction::new("fs_call_getter"));
+            let bodies = BTreeMap::from([(1, "f-1".to_string())]);
+            let rows = BTreeMap::from([(1, vec![(16, hint)])]);
+            let stats = promote(&mut m, &ObjectParams::new(), &bodies, Some(&rows));
+            assert_eq!(stats.reads, 1);
+            let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
+            assert!(!text.contains("$fs_cic_done"), "non-Own hint must unwrap Tier-1 $fs_cic_done:\n{text}");
+            assert!(text.contains("$AccessorMethod") && text.contains("call $fs_call_getter"), "{text}");
+            assert_eq!(text.contains("$own_prototype"), expect_proto, "{text}");
+        }
     }
 }

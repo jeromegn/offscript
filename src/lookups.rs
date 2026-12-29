@@ -11,6 +11,11 @@ use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 pub(crate) const SITE_BYTES: usize = 32;
 
+pub(crate) fn mega_ic_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OFFSCRIPT_MEGA_IC").is_none_or(|v| v != "0"))
+}
+
 /// The incoming reference has already passed the array cast. Keep it typed
 /// while combining the dense bound and unallocated tail as a uint32. These
 /// reads must also work in linked units without calling back into the runtime.
@@ -3323,6 +3328,18 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
           local.get {map} struct.get $PropertyMap $key_filter local.tee $hint i32.const 0 i32.ge_s
           if local.get $hint local.get $name call $fs_map_key_bit i32.and i32.eqz br_if $own_absent end
           local.get {map} local.get $name call $fs_dictionary_index i32.const 0 i32.ge_s br_if {found})");
+    let has_anyref_array = module.get_type_by_name("$AnyrefArray").is_some()
+        && module.get_function("fs_read_compact_miss").is_some();
+    let compact_slot_redirect = if has_anyref_array {
+        "local.set $object
+        (block $dict_regexp
+          local.get $object struct.get $PropertyMap $shape br_on_null $dict_regexp local.set $shape
+          local.get $object struct.get $Object $value ref.test (ref $AnyrefArray) i32.eqz br_if $general
+          local.get $object local.get $shape local.get $name local.get $site
+          return_call $fs_read_compact_miss)"
+    } else {
+        "local.tee $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $general"
+    };
     guard_runtime_path(module, "fs_read_named_property_miss", &["$target", "$name", "$site"], &[
         ("$object", reference("$Object")), ("$holder", reference("$Object")), ("$array", reference("$Array")),
         ("$shape", reference("$PropertyShape")), ("$hint", WasmType::I32), ("$property", nullable("$Property")),
@@ -3332,7 +3349,7 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
         {array_lacks}
         (block $object_case (result (ref $Object))
           local.get $target br_on_cast $object_case anyref (ref $Object) drop br $general)
-        local.tee $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $general
+        {compact_slot_redirect}
         local.get $object struct.get $Object $value ref.test (ref $RegExpRecord) i32.eqz br_if $general
         {own_absent}
         (block $holder_case (result (ref $Object))
@@ -3517,6 +3534,652 @@ fn install_miss_paths(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
+fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> {
+    use tarnik_ast::Nullable;
+    if !mega_ic_enabled() || module.get_function("fs_read_compact_miss").is_none() {
+        return Ok(());
+    }
+    let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
+    if module.get_type_by_name("$MegamorphicTable").is_none() {
+        module.add_type(
+            "$MegamorphicTable",
+            WasmType::Array {
+                mutable: true,
+                ty: Box::new(WasmType::I32),
+            },
+        );
+    }
+    if !module.globals.contains_key("$fs_megamorphic_table") {
+        module.globals.insert(
+            "$fs_megamorphic_table".into(),
+            Global {
+                name: "$fs_megamorphic_table".into(),
+                ty: WasmType::ref_null("$MegamorphicTable"),
+                mutable: true,
+                init: vec![W::ref_null(WasmType::ref_null("$MegamorphicTable"))],
+            },
+        );
+    }
+    if module.get_function("fs_megamorphic_populate").is_none() {
+        let mut pop = tarnik_ast::WatFunction::new("fs_megamorphic_populate");
+        for param in ["$shape_word", "$name", "$tag", "$slot"] {
+            pop.add_param(param, &WasmType::I32);
+        }
+        pop.add_local_exact("$table", reference("$MegamorphicTable"));
+        pop.add_local_exact("$idx", WasmType::I32);
+        let idx_expr = method_sites::megamorphic_index("$shape_word", "$name");
+        pop.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $name i32.const 0 i32.le_s
+             local.get $shape_word i32.const 0 i32.le_s i32.or
+             if return end
+             (block $have_table (result (ref $MegamorphicTable))
+               global.get $fs_megamorphic_table br_on_non_null $have_table
+               i32.const {words} array.new_default $MegamorphicTable
+               local.tee $table global.set $fs_megamorphic_table
+               local.get $table)
+             local.set $table
+             {idx_expr} local.set $idx
+             local.get $table local.get $idx local.get $shape_word array.set $MegamorphicTable
+             local.get $table local.get $idx i32.const 1 i32.add local.get $name array.set $MegamorphicTable
+             local.get $table local.get $idx i32.const 2 i32.add local.get $tag array.set $MegamorphicTable
+             local.get $table local.get $idx i32.const 3 i32.add local.get $slot array.set $MegamorphicTable",
+            words = method_sites::MEGA_TABLE_WORDS,
+        ))));
+        module.add_function(pop);
+    }
+    let call_getter = if module.globals.contains_key("$fs_call_getter_ref") {
+        "global.get $fs_call_getter_ref return_call_ref $fs_getter_type"
+    } else {
+        "return_call $fs_call_getter"
+    };
+
+    // 1. Probe `$fs_megamorphic_table` framelessly at the end of `fs_read_compact_miss`
+    // once a site's primary/4-way PIC/inherited fast paths have already warmed & missed.
+    if let Some(compact_miss) = module.get_function_mut("fs_read_compact_miss") {
+        compact_miss.add_local_exact("$mega_table", reference("$MegamorphicTable"));
+        let tail = "local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_compact_property_miss";
+        let probe = method_sites::megamorphic_probe(
+            "$object",
+            "$object",
+            "$shape_word",
+            "$name",
+            "$mega_table",
+            "$holder",
+            "$entry",
+            "$key",
+            "$slot",
+            call_getter,
+        );
+        let replacement = crate::allocator::flat_body(&format!(
+            "local.get $record_word i32.const 0 i32.gt_s
+             local.get $site i32.load offset=24 i32.const 65535 i32.gt_u i32.or
+             local.get $record_word i32.const -16 i32.eq
+             local.get $site i32.load offset=16 i32.const 0 i32.ne i32.and i32.or
+             if {probe} end
+             {tail}"
+        ));
+        let mut patched = false;
+        for w in compact_miss.body.borrow_mut().iter_mut() {
+            if let W::Identifier(text) = w
+                && !text.contains("$fs_megamorphic_table")
+                && text.contains(tail)
+            {
+                *text = text.replacen(tail, &replacement, 1);
+                patched = true;
+                break;
+            }
+        }
+        ensure!(patched, "fs_read_compact_miss megamorphic patch target missing");
+    }
+
+    // 2. Probe `$fs_megamorphic_table` on secondary method misses (`runtime_method_entry`,
+    // `fs_read_method_hint_at`, and `fs_read_method_other_shape`).
+    if units
+        && module.get_function("fs_read_other_method_site").is_none()
+        && module.get_function("fs_read_method_general").is_some()
+        && let Some(method_at) = module.get_function_mut("fs_read_method_at")
+    {
+        let upgraded = method_sites::runtime_method_entry_with_mega(
+            "fs_read_method_at",
+            "$fs_read_method_general",
+            true,
+            call_getter,
+        );
+        ensure!(method_at.params.len() == upgraded.params.len(), "fs_read_method_at signature changed");
+        method_at.replace(upgraded);
+    }
+    if let Some(hint_at) = module.get_function_mut("fs_read_method_hint_at") {
+        hint_at.add_local_exact("$mega_table", reference("$MegamorphicTable"));
+        hint_at.add_local_exact("$mega_proto", reference("$Object"));
+        hint_at.add_local_exact("$shape_word", WasmType::I32);
+        hint_at.add_local_exact("$idx", WasmType::I32);
+        hint_at.add_local_exact("$tag", WasmType::I32);
+        let probe = method_sites::megamorphic_probe(
+            "$object",
+            "$object",
+            "$shape_word",
+            "$name",
+            "$mega_table",
+            "$mega_proto",
+            "$idx",
+            "$tag",
+            "$slot",
+            call_getter,
+        );
+        let own_hint_body = "(block $hint_miss
+         local.get $map struct.get $PropertyMap $size
+         local.get $site i32.load local.tee $slot i32.le_u br_if $hint_miss
+         local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+         local.get $name i32.ne br_if $hint_miss
+         local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $hint_miss
+         local.get $site i32.load offset=24 i32.const 1 i32.sub i32.const 65535 i32.ge_u
+         if
+           local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
+           local.get $site local.get $slot i32.store offset=28
+         end
+         local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
+        let body = crate::allocator::flat_body(&format!(
+            "(block $other
+               local.get $object local.tee $map struct.get $PropertyMap $shape
+               br_on_null $other local.set $shape
+               {own_hint_body}
+               local.get $site i32.load offset=24 local.get $site i32.load offset=8 i32.or
+               if
+                 local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+                 {probe}
+               end )
+             local.get $object local.get $name local.get $site
+             return_call $fs_read_method_other_shape"
+        ));
+        hint_at.set_body(vec![W::Identifier(body)]);
+    }
+    if let Some(other_shape) = module.get_function_mut("fs_read_method_other_shape") {
+        other_shape.add_local_exact("$mega_table", reference("$MegamorphicTable"));
+        other_shape.add_local_exact("$mega_proto", reference("$Object"));
+        other_shape.add_local_exact("$shape", reference("$PropertyShape"));
+        other_shape.add_local_exact("$shape_word", WasmType::I32);
+        other_shape.add_local_exact("$idx", WasmType::I32);
+        other_shape.add_local_exact("$tag", WasmType::I32);
+        other_shape.add_local_exact("$slot", WasmType::I32);
+        let probe = method_sites::megamorphic_probe(
+            "$object",
+            "$object",
+            "$shape_word",
+            "$name",
+            "$mega_table",
+            "$mega_proto",
+            "$idx",
+            "$tag",
+            "$slot",
+            call_getter,
+        );
+        let body = crate::allocator::flat_body(&format!(
+            "(block $miss
+               local.get $object struct.get $PropertyMap $shape br_on_null $miss local.tee $shape
+               struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+               local.get $site i32.load offset=24 local.get $site i32.load offset=8 i32.or
+               if {probe} end
+               (block $hit (result anyref)
+                 local.get $object local.get $shape_word local.get $name local.get $site
+                 call $fs_read_chain_direct local.tee $found
+                 br_on_cast_fail $hit anyref (ref $Number)
+                 global.get $fs_inherited_miss ref.eq br_if $miss
+                 local.get $found)
+               return)
+             local.get $object local.get $name local.get $site
+             return_call $fs_read_named_property_miss"
+        ));
+        other_shape.set_body(vec![W::Identifier(body)]);
+    }
+
+    // 3. Populate `$fs_megamorphic_table` when `fs_read_chain_direct` resolves a depth-1
+    // compact prototype data/method property on an already-warmed (polymorphic) site.
+    guard_runtime_path(
+        module,
+        "fs_read_chain_direct",
+        &["$object", "$shape_word", "$name", "$site"],
+        &[
+            ("$found", WasmType::Anyref),
+            ("$proto", reference("$Object")),
+            ("$proto_word", WasmType::I32),
+            ("$was_warm", WasmType::I32),
+        ],
+        "local.get $site i32.load offset=24 local.get $site i32.load offset=8 i32.or local.set $was_warm
+         local.get $object local.get $shape_word local.get $name local.get $site
+         call $fs_read_chain_direct_general local.set $found
+         (block $done
+           local.get $was_warm i32.eqz br_if $done
+           (block $hit (result anyref)
+             local.get $found br_on_cast_fail $hit anyref (ref $Number)
+             global.get $fs_inherited_miss ref.eq br_if $done
+             local.get $found)
+           drop
+           local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $done
+           local.get $site i32.load offset=8 local.get $shape_word i32.ne br_if $done
+           local.get $site i32.load offset=16 local.tee $proto_word i32.const 2 i32.lt_s br_if $done
+           (block $proto_ok (result (ref $Object))
+             local.get $object struct.get $Object $own_prototype
+             br_on_cast $proto_ok anyref (ref $Object) drop br $done)
+           local.tee $proto struct.get $Object $key_filter i32.eqz
+           if
+             local.get $proto struct.get $Object $value ref.is_null
+             if
+               (block $ps (result (ref $PropertyShape))
+                 local.get $proto struct.get $PropertyMap $shape br_on_non_null $ps br $done)
+               struct.get $PropertyShape $attributes ref.is_null
+               if
+                 local.get $proto local.get $proto_word struct.set $Object $key_filter
+               end
+             end
+           end
+           local.get $shape_word local.get $name local.get $proto_word local.get $site i32.load offset=4
+           call $fs_megamorphic_populate)
+         local.get $found return",
+    )?;
+
+    // 4. Resolve & populate `$fs_megamorphic_table` in `fs_read_compact_property_miss`
+    // for own data/getter and depth-1 compact prototype data/method/getter properties
+    // once a site is already warmed (`was_warm != 0`, keeping 100% monomorphic workloads
+    // at 0 B `$fs_megamorphic_table` allocation and zero monomorphic pollution),
+    // also stamping `site[16] = -proto_word` on depth-1 prototype getters.
+    let key_bit_name = method_sites::inline_key_bit("$name");
+    guard_runtime_path(
+        module,
+        "fs_read_compact_property_miss",
+        &["$object", "$shape", "$name", "$site"],
+        &[
+            ("$proto", reference("$Object")),
+            ("$proto_shape", reference("$PropertyShape")),
+            ("$acc", reference("$AccessorMethod")),
+            ("$val", WasmType::Anyref),
+            ("$shape_word", WasmType::I32),
+            ("$proto_word", WasmType::I32),
+            ("$slot", WasmType::I32),
+            ("$was_warm", WasmType::I32),
+        ],
+        &format!(
+            "(block $general
+               local.get $object struct.get $Object $key_filter i32.eqz
+               if
+                 local.get $object struct.get $Object $value ref.is_null
+                 local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.and
+                 local.get $shape struct.get $PropertyShape $id i32.const 0 i32.gt_s i32.and
+                 if
+                   local.get $object
+                   local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+                   struct.set $Object $key_filter
+                 end
+               end
+               global.get $fs_lookup_cache_enabled i32.eqz br_if $general
+               local.get $name i32.const 0 i32.le_s br_if $general
+               local.get $site i32.load offset=24 local.get $site i32.load offset=8 i32.or local.set $was_warm
+               local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+               local.get $shape struct.get $PropertyShape $filter {key_bit_name} i64.and i64.const 0 i64.ne
+               if
+                 local.get $object local.get $name call $fs_compact_slot local.tee $slot
+                 i32.const 0 i32.ge_s
+                 if
+                   local.get $site local.get $slot i32.store
+                   local.get $object struct.get $PropertyMap $values local.get $slot
+                   array.get $PropertyValuesArray local.set $val
+                   local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                   if
+                     local.get $site local.get $shape_word local.get $slot call $fs_cache_read_shape
+                     local.get $was_warm
+                     if
+                       local.get $shape_word local.get $name i32.const 0 local.get $slot call $fs_megamorphic_populate
+                     end
+                     local.get $val return
+                   end
+                   (block $own_acc (result (ref $AccessorMethod))
+                     local.get $val br_on_cast $own_acc anyref (ref $AccessorMethod)
+                     drop
+                     local.get $site local.get $shape_word local.get $slot call $fs_cache_read_shape
+                     local.get $was_warm
+                     if
+                       local.get $shape_word local.get $name i32.const 0 local.get $slot call $fs_megamorphic_populate
+                     end
+                     local.get $val return)
+                   local.set $acc
+                   local.get $site i32.load offset=24 i32.eqz
+                   if
+                     local.get $site i32.const 0 local.get $shape_word i32.sub i32.store offset=24
+                     local.get $site local.get $slot i32.store offset=28
+                   end
+                   local.get $was_warm
+                   if
+                     local.get $shape_word local.get $name i32.const -2 local.get $slot call $fs_megamorphic_populate
+                   end
+                   local.get $acc struct.get $AccessorMethod $get
+                   (block $own_get (param (ref null $Function)) (result (ref $Function))
+                     br_on_non_null $own_get
+                     ref.null any return)
+                   local.get $object {call_getter}
+                 end
+               end
+               (block $proto_obj (result (ref $Object))
+                 local.get $object struct.get $Object $own_prototype
+                 br_on_cast $proto_obj anyref (ref $Object) drop br $general)
+               local.tee $proto struct.get $Object $value ref.is_null i32.eqz br_if $general
+               local.get $proto struct.get $PropertyMap $shape br_on_null $general local.tee $proto_shape
+               struct.get $PropertyShape $filter {key_bit_name} i64.and i64.eqz br_if $general
+               local.get $proto local.get $name call $fs_compact_slot local.tee $slot
+               i32.const 0 i32.lt_s br_if $general
+               local.get $proto_shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $proto_word
+               local.get $proto struct.get $Object $key_filter i32.eqz
+               if
+                 local.get $proto_shape struct.get $PropertyShape $attributes ref.is_null
+                 if
+                   local.get $proto local.get $proto_word struct.set $Object $key_filter
+                 end
+               end
+               local.get $proto struct.get $PropertyMap $values local.get $slot
+               array.get $PropertyValuesArray local.set $val
+               (block $proto_acc (result (ref $AccessorMethod))
+                 local.get $val br_on_cast $proto_acc anyref (ref $AccessorMethod)
+                 drop
+                 local.get $was_warm i32.eqz br_if $general
+                 local.get $shape_word local.get $name local.get $proto_word local.get $slot
+                 call $fs_megamorphic_populate
+                 br $general)
+               local.set $acc
+               local.get $was_warm
+               if
+                 local.get $shape_word local.get $name
+                 i32.const 0 local.get $proto_word i32.const 2 i32.add i32.sub
+                 local.get $slot call $fs_megamorphic_populate
+               end
+               local.get $site i32.load offset=24 i32.eqz
+               if
+                 local.get $site i32.load offset=8 i32.eqz
+                 local.get $site i32.load offset=8 local.get $shape_word i32.eq
+                 local.get $site i32.load offset=20 i32.const 1 i32.eq i32.and i32.or
+                 if
+                   local.get $site local.get $slot i32.store offset=4
+                   local.get $site local.get $shape_word i32.store offset=8
+                   local.get $site i32.const 0 local.get $proto_word i32.sub i32.store offset=16
+                   local.get $site i32.const 1 i32.store offset=20
+                 end
+               end
+               local.get $acc struct.get $AccessorMethod $get
+               (block $proto_get (param (ref null $Function)) (result (ref $Function))
+                 br_on_non_null $proto_get
+                 ref.null any return)
+               local.get $object {call_getter})"
+        ),
+    )?;
+
+    // 5. Probe & populate `$fs_megamorphic_table` in `fs_get_property_or_array_value_general`
+    // (`obj[key]`) when `string_lengths::install` has installed the `$String.$length_box`
+    // atomized dynamic-key fast path. Remember to pass `$target` (not unwrapped `$object`)
+    // as the getter receiver so passthrough Proxies preserve `this === proxy`.
+    let has_length_box = matches!(
+        module.get_type_by_name("$String"),
+        Some(WasmType::Struct(fields)) if fields.iter().any(|f| f.name.as_deref() == Some("length_box"))
+    );
+    let has_proxy_unwrap = module.get_function("fs_unwrap_passthrough_proxy").is_some();
+    if has_length_box
+        && !module.is_frozen("fs_get_property_or_array_value_general")
+        && let Some(dyn_read) = module.get_function_mut("fs_get_property_or_array_value_general")
+    {
+        let value_check = if has_proxy_unwrap {
+            "local.set $object
+             (block $plain
+               local.get $object struct.get $Object $value br_on_null $plain
+               call $fs_unwrap_passthrough_proxy
+               br_on_null $slow
+               local.set $object)"
+        } else {
+            "local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow"
+        };
+        for (local, ty) in [
+            ("$object", reference("$Object")),
+            ("$shape", reference("$PropertyShape")),
+            ("$proto_shape", reference("$PropertyShape")),
+            ("$acc", reference("$AccessorMethod")),
+            ("$prop", WasmType::ref_null("$Property")),
+            ("$proto", WasmType::Anyref),
+            ("$proto_obj", reference("$Object")),
+            ("$proof", reference("$I32Array")),
+            ("$keys", reference("$I32Array")),
+            ("$str", WasmType::ref_null("$String")),
+            ("$mega_table", reference("$MegamorphicTable")),
+            ("$val", WasmType::Anyref),
+            ("$key_offset", WasmType::I32),
+            ("$shape_word", WasmType::I32),
+            ("$proto_word", WasmType::I32),
+            ("$hint", WasmType::I32),
+            ("$slot", WasmType::I32),
+            ("$size", WasmType::I32),
+            ("$i", WasmType::I32),
+        ] {
+            dyn_read.add_local_exact(local, ty);
+        }
+        let key_bit_offset = method_sites::inline_key_bit("$key_offset");
+        let mega_probe = method_sites::megamorphic_probe(
+            "$object",
+            "$target",
+            "$shape_word",
+            "$key_offset",
+            "$mega_table",
+            "$proto_obj",
+            "$i",
+            "$size",
+            "$proto_word",
+            call_getter,
+        );
+        let body = crate::allocator::flat_body(&format!(
+            "(block $slow
+               (block $obj (result (ref $Object))
+                 local.get $target br_on_cast $obj anyref (ref $Object)
+                 drop br $slow)
+               {value_check}
+               (block $have_key
+                 (block $not_string
+                   (block $str_key (result (ref $String))
+                     local.get $prop_name br_on_cast $str_key anyref (ref $String)
+                     drop br $not_string)
+                   local.set $str
+                   (block $no_atom (result anyref)
+                     local.get $str struct.get $String $length_box
+                     br_on_cast_fail $no_atom anyref (ref i31)
+                     i31.get_u local.tee $hint
+                     i32.const 6 i32.shr_u local.set $key_offset
+                     local.get $hint i32.const 63 i32.and local.set $slot
+                     (block $hint_miss
+                       local.get $object struct.get $PropertyMap $shape br_on_null $hint_miss local.set $shape
+                       local.get $slot local.get $object struct.get $PropertyMap $size i32.ge_u br_if $hint_miss
+                       local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                       local.get $key_offset i32.ne br_if $hint_miss
+                       local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                       if
+                         local.get $object struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return
+                       end
+                       local.get $object local.get $slot local.get $target return_call $fs_compact_value)
+                     br $have_key)
+                   drop
+                   local.get $object struct.get $PropertyMap $shape ref.is_null
+                   local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz i32.and
+                   if
+                     local.get $object local.get $str ref.as_non_null
+                     call $fs_own_string_entry local.tee $prop
+                     ref.is_null i32.eqz
+                     if
+                       local.get $prop local.get $target return_call $get_value_of_property
+                     end
+                   end
+                   local.get $str ref.as_non_null call $get_data_offset_str local.tee $key_offset
+                   i32.const 1 i32.sub i32.const 33554431 i32.lt_u
+                   if
+                     local.get $str ref.as_non_null struct.get $String $length_box ref.is_null
+                     if
+                       local.get $str ref.as_non_null
+                       local.get $key_offset i32.const 6 i32.shl i32.const 63 i32.or ref.i31
+                       struct.set $String $length_box
+                     end
+                   end
+                   i32.const 63 local.set $slot br $have_key)
+                 (block $static_key (result (ref $StaticString))
+                   local.get $prop_name br_on_cast $static_key anyref (ref $StaticString)
+                   drop br $slow)
+                 call $get_data_offset_static_str local.set $key_offset)
+               local.get $key_offset i32.const 0 i32.gt_s
+               if
+                 (block $dict
+                   local.get $object struct.get $PropertyMap $shape br_on_null $dict local.tee $shape
+                   struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+                   {mega_probe}
+                   local.get $shape struct.get $PropertyShape $filter
+                   {key_bit_offset} i64.and i64.const 0 i64.ne
+                   if
+                     (block $found_slot (result i32)
+                       local.get $object struct.get $PropertyMap $size local.set $size
+                       local.get $shape struct.get $PropertyShape $keys local.set $keys
+                       local.get $size i32.const 4 i32.le_u
+                       if
+                         local.get $size i32.const 0 i32.gt_u if local.get $keys i32.const 0 array.get $I32Array local.get $key_offset i32.eq if i32.const 0 br $found_slot end end
+                         local.get $size i32.const 1 i32.gt_u if local.get $keys i32.const 1 array.get $I32Array local.get $key_offset i32.eq if i32.const 1 br $found_slot end end
+                         local.get $size i32.const 2 i32.gt_u if local.get $keys i32.const 2 array.get $I32Array local.get $key_offset i32.eq if i32.const 2 br $found_slot end end
+                         local.get $size i32.const 3 i32.gt_u if local.get $keys i32.const 3 array.get $I32Array local.get $key_offset i32.eq if i32.const 3 br $found_slot end end
+                         i32.const -1 br $found_slot
+                       end
+                       global.get $fs_lookup_cache_enabled
+                       if
+                         global.get $fs_property_slots_offset
+                         local.get $key_offset local.get $key_offset i32.const 12 i32.shr_s i32.xor
+                         local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+                         i32.const 4095 i32.and i32.const 2 i32.shl i32.add
+                         i32.load local.tee $i
+                         local.get $size i32.lt_u
+                         if
+                           local.get $keys local.get $i array.get $I32Array local.get $key_offset i32.eq
+                           if local.get $i br $found_slot end
+                         end
+                       end
+                       local.get $shape local.get $size local.get $key_offset call $fs_compact_slot_search)
+                     local.tee $i i32.const 0 i32.ge_s
+                     if
+                       local.get $slot i32.const 63 i32.eq
+                       local.get $i i32.const 63 i32.lt_u i32.and
+                       local.get $str ref.is_null i32.eqz i32.and
+                       local.get $key_offset i32.const 1 i32.sub i32.const 33554431 i32.lt_u i32.and
+                       if
+                         local.get $str ref.as_non_null
+                         local.get $key_offset i32.const 6 i32.shl local.get $i i32.or ref.i31
+                         struct.set $String $length_box
+                       end
+                       local.get $object struct.get $PropertyMap $values local.get $i
+                       array.get $PropertyValuesArray local.set $val
+                       local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                       if
+                         local.get $shape_word local.get $key_offset i32.const 0 local.get $i
+                         call $fs_megamorphic_populate
+                         local.get $val return
+                       end
+                       (block $dyn_own_acc (result (ref $AccessorMethod))
+                         local.get $val br_on_cast $dyn_own_acc anyref (ref $AccessorMethod)
+                         drop
+                         local.get $shape_word local.get $key_offset i32.const 0 local.get $i
+                         call $fs_megamorphic_populate
+                         local.get $val return)
+                       local.set $acc
+                       local.get $shape_word local.get $key_offset i32.const -2 local.get $i
+                       call $fs_megamorphic_populate
+                       local.get $acc struct.get $AccessorMethod $get
+                       (block $dyn_own_get (param (ref null $Function)) (result (ref $Function))
+                         br_on_non_null $dyn_own_get
+                         ref.null any return)
+                       local.get $target {call_getter}
+                     end
+                   end
+                   local.get $object struct.get $Object $own_prototype local.set $proto
+                   (block $proto_miss
+                     (block $proto_ok
+                       (block $proto_plain (result (ref $Object))
+                         local.get $proto br_on_null $proto_ok
+                         br_on_cast $proto_plain (ref any) (ref $Object) drop br $proto_miss)
+                       local.tee $proto_obj struct.get $Object $value ref.is_null
+                       if
+                         (block $proto_compact_miss
+                           local.get $proto_obj struct.get $PropertyMap $shape
+                           br_on_null $proto_compact_miss local.tee $proto_shape
+                           struct.get $PropertyShape $filter {key_bit_offset} i64.and i64.eqz br_if $proto_compact_miss
+                           local.get $proto_obj local.get $key_offset call $fs_compact_slot
+                           local.tee $i i32.const 0 i32.lt_s br_if $proto_compact_miss
+                           local.get $proto_shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $proto_word
+                           local.get $proto_obj struct.get $Object $key_filter i32.eqz
+                           if
+                             local.get $proto_shape struct.get $PropertyShape $attributes ref.is_null
+                             if
+                               local.get $proto_obj local.get $proto_word struct.set $Object $key_filter
+                             end
+                           end
+                           local.get $proto_obj struct.get $PropertyMap $values local.get $i
+                           array.get $PropertyValuesArray local.set $val
+                           (block $dyn_p_acc (result (ref $AccessorMethod))
+                             local.get $val br_on_cast $dyn_p_acc anyref (ref $AccessorMethod)
+                             drop
+                             local.get $shape_word local.get $key_offset local.get $proto_word local.get $i
+                             call $fs_megamorphic_populate
+                             local.get $val return)
+                           local.set $acc
+                           local.get $shape_word local.get $key_offset
+                           i32.const 0 local.get $proto_word i32.const 2 i32.add i32.sub
+                           local.get $i call $fs_megamorphic_populate
+                           local.get $acc struct.get $AccessorMethod $get
+                           (block $dyn_p_get (param (ref null $Function)) (result (ref $Function))
+                             br_on_non_null $dyn_p_get
+                             ref.null any return)
+                           local.get $target {call_getter})
+                       end
+                       global.get $fs_terminal_misses br_on_null $proto_miss local.tee $proof
+                       local.get $key_offset local.get $key_offset i32.const 7 i32.shr_u i32.xor
+                       i32.const 255 i32.and i32.const 3 i32.mul local.tee $i
+                       array.get $I32Array local.get $key_offset i32.ne br_if $proto_miss
+                       local.get $proof local.get $i i32.const 1 i32.add array.get $I32Array
+                       local.get $proto_obj struct.get $Object $identity i32.const 536870911 i32.and i32.ne br_if $proto_miss
+                       local.get $proof local.get $i i32.const 2 i32.add array.get $I32Array
+                       global.get $fs_watch_epoch i32.ne br_if $proto_miss)
+                     ref.null any return)
+                   local.get $proto local.get $key_offset call $fs_chain_lacks
+                   if ref.null any return end
+                   local.get $target local.get $key_offset local.get $proto i32.const 0
+                   return_call $fs_get_property_value_walk)
+                 local.get $hint
+                 local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz i32.and
+                 if
+                   local.get $object local.get $str ref.as_non_null
+                   call $fs_own_string_entry local.tee $prop
+                   ref.is_null i32.eqz
+                   if
+                     local.get $prop local.get $target return_call $get_value_of_property
+                   end
+                 end
+                 local.get $object local.get $key_offset call $propertymap_get local.tee $prop
+                 ref.is_null i32.eqz
+                 if
+                   local.get $prop local.get $target return_call $get_value_of_property
+                 end
+                 local.get $object struct.get $Object $own_prototype local.tee $proto
+                 local.get $key_offset call $fs_chain_lacks
+                 if ref.null any return end
+                 local.get $target local.get $key_offset local.get $proto i32.const 0
+                 return_call $fs_get_property_value_walk
+               end
+               (block $check_chain
+                 local.get $str ref.is_null i32.eqz br_if $check_chain
+                 local.get $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $check_chain
+                 local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz br_if $slow)
+               local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
+               if ref.null any return end )
+             local.get $target local.get $prop_name
+             return_call $fs_get_property_or_array_value_slow"
+        ));
+        dyn_read.set_body(vec![W::Identifier(body)]);
+    }
+    Ok(())
+}
+
 pub(crate) fn install(
     module: &mut WatModule,
     index: Vec<u8>,
@@ -3525,6 +4188,7 @@ pub(crate) fn install(
 ) -> Result<()> {
     reverse_lookup(module, units)?;
     builtin_names(module)?;
+    install_megamorphic_cache(module, units)?;
     let size = i32::try_from(index.len() / 8)?;
     let (offset, _) = module.add_data(index);
     constant(module, "$fs_string_index_offset", i32::try_from(offset)?);
