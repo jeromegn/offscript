@@ -55,6 +55,8 @@ const nativeIsUint8Array = typeof __es.node_is_uint8_array === 'function' ? __es
 const nativeBufSubarray = typeof __es.node_buf_subarray === 'function' ? __es.node_buf_subarray : null;
 const nativeIsPromise = typeof __es.is_promise_object === 'function' ? __es.is_promise_object : null;
 const nativePerformThen = typeof __es.promise_perform_then === 'function' ? __es.promise_perform_then : null;
+const nativePromiseState = typeof __es.promise_state === 'function' ? __es.promise_state : null;
+const nativePromiseResult = typeof __es.promise_result === 'function' ? __es.promise_result : null;
 const call0 = __es.call0;
 const call1 = __es.call1;
 const call2 = __es.call2;
@@ -63,8 +65,8 @@ const eventOn = EE.prototype.on;
 const eventRemoveListener = EE.prototype.removeListener;
 const eventEmit = EE.prototype.emit;
 const eventListenerCount = EE.prototype.listenerCount;
-const getTypedArrayTag = ObjectGetOwnPropertyDescriptor(
-  Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+const TypedArrayProto = ObjectGetPrototypeOf(Uint8Array.prototype);
+const getTypedArrayTag = ObjectGetOwnPropertyDescriptor(TypedArrayProto, Symbol.toStringTag).get;
 const kCustomPromisify = Symbol.for('nodejs.util.promisify.custom');
 
 const isUint8Array = nativeIsUint8Array !== null ? nativeIsUint8Array : function isUint8Array(value) {
@@ -204,6 +206,12 @@ const S_ERROR_OR_CLOSE_EMITTED = kErrorEmitted | kCloseEmitted;
 // mutable stream state, buffers and callbacks private to each message.
 const httpIncoming = Symbol('httpIncoming');
 const httpOutgoing = Symbol('httpOutgoing');
+const kStream = Symbol('kStream');
+const kSinglePipeDest = Symbol('kSinglePipeDest');
+const kSinglePipeData = Symbol('kSinglePipeData');
+const kSinglePipePause = Symbol('kSinglePipePause');
+const kFastByteWrite = Symbol('kFastByteWrite');
+const kFromWebPumping = Symbol('kFromWebPumping');
 const { initHttpEvents, setPrototypeOf, ReflectApply, kCapture } = core.eventsInternals;
 
 function emitData(stream, chunk) {
@@ -641,11 +649,19 @@ function emitHttpPairCloseNT(res, req) {
   wState[kState] = wf;
   if ((wf & kEmitClose) !== 0) {
     const wEmit = res.emit;
-    const wEvents = res._events;
-    if (wEmit !== eventEmit || (wEvents !== undefined && wEvents.close !== undefined)) {
+    if (wEmit !== eventEmit) {
       nextTick(emitHttpCloseNT, req, req._readableState);
       call1(wEmit, res, 'close');
       return;
+    }
+    const wc = res._eventsCount;
+    if (wc !== 0) {
+      const wEvents = res._events;
+      if (wEvents !== undefined && (wc !== 1 || wEvents.finish === undefined) && wEvents.close !== undefined) {
+        nextTick(emitHttpCloseNT, req, req._readableState);
+        call1(wEmit, res, 'close');
+        return;
+      }
     }
   }
   const rState = req._readableState;
@@ -653,8 +669,7 @@ function emitHttpPairCloseNT(res, req) {
   rState[kState] = rf;
   if ((rf & kEmitClose) !== 0) {
     const rEmit = req.emit;
-    const rEvents = req._events;
-    if (rEmit !== eventEmit || (rEvents !== undefined && rEvents.close !== undefined)) {
+    if (rEmit !== eventEmit || (req._eventsCount !== 0 && req._events !== undefined && req._events.close !== undefined)) {
       call1(rEmit, req, 'close');
     }
   }
@@ -1242,6 +1257,76 @@ function readablePushByte(stream, state, chunk) {
     return false;
   }
   let flags = state[kState];
+  // Fused single-pipe forwarding: Readable -> ServerResponse and
+  // Readable -> unmodified PassThrough -> ServerResponse without intermediate
+  // FastBuffer allocation or double stream-state dispatch.
+  if (chunk !== undefined && (flags & (R_PUSH_FLOW_FAST_MASK | kEncoding)) === R_PUSH_FLOW_FAST_WANT &&
+      state.length === 0 && stream.emit === eventEmit && !stream[kCapture]) {
+    const ondata = stream[kSinglePipeData];
+    if (ondata !== undefined && ondata !== null && stream._events !== undefined && stream._events.data === ondata) {
+      const isStr = typeof chunk === 'string';
+      const canFastChunk = isStr ?
+        (chunk.length > 0 && (flags & kDefaultUTF8Encoding) !== 0) :
+        ((nativeIsUint8Array !== null ? nativeIsUint8Array(chunk) : chunk instanceof Uint8Array) && chunk.byteLength > 0);
+      if (canFastChunk) {
+        const mid = stream[kSinglePipeDest];
+        if (mid !== null && mid !== undefined) {
+          const directFn = mid[kFastByteWrite];
+          if (directFn !== undefined) {
+            const ret = call1(directFn, mid, chunk);
+            if (ret !== null) {
+              flags &= R_NOT_READING;
+              if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
+              else state.awaitDrainWriters = null;
+              state[kState] = flags | kDataEmitted;
+              if (ret === false) stream[kSinglePipePause]();
+              flags = state[kState];
+              if ((flags & R_MAYBE_READ_MASK) === kConstructed && !stream[kFromWebPumping] &&
+                  !(stream._read === transformRead && stream[kCallback] === null && stream.read === readableRead)) {
+                state[kState] = flags | kReadingMore;
+                nextTick(maybeReadMore_, stream, state);
+              }
+              return (flags & kEnded) === 0 && (state.length < state.highWaterMark || state.length === 0);
+            }
+          } else if (mid._write === transformWrite && mid._transform === passThroughTransform &&
+                     mid.push === readablePush && mid.emit === eventEmit && !mid[kCapture]) {
+            const midW = mid._writableState;
+            const midR = mid._readableState;
+            const mOnData = mid[kSinglePipeData];
+            if (mOnData !== undefined && mOnData !== null &&
+                (midW[kState] & W_PASSTHROUGH_FAST_MASK) === kConstructed && midW.length === 0 &&
+                (midR[kState] & (R_PUSH_FLOW_FAST_MASK | kEncoding)) === R_PUSH_FLOW_FAST_WANT && midR.length === 0 &&
+                mid._events !== undefined && mid._events.data === mOnData) {
+              const dest = mid[kSinglePipeDest];
+              const destFn = dest !== null && dest !== undefined ? dest[kFastByteWrite] : undefined;
+              if (destFn !== undefined) {
+                const ret = call1(destFn, dest, chunk);
+                if (ret !== null) {
+                  flags &= R_NOT_READING;
+                  if ((flags & kMultiAwaitDrain) !== 0) state.awaitDrainWriters.clear();
+                  else state.awaitDrainWriters = null;
+                  state[kState] = flags | kDataEmitted;
+                  midW[kState] &= W_NOT_SYNC;
+                  let mrf = midR[kState] & R_NOT_READING;
+                  if ((mrf & kMultiAwaitDrain) !== 0) midR.awaitDrainWriters.clear();
+                  else midR.awaitDrainWriters = null;
+                  midR[kState] = mrf | kDataEmitted;
+                  if (ret === false) mid[kSinglePipePause]();
+                  flags = state[kState];
+                  if ((flags & R_MAYBE_READ_MASK) === kConstructed && !stream[kFromWebPumping] &&
+                      !(stream._read === transformRead && stream[kCallback] === null && stream.read === readableRead)) {
+                    state[kState] = flags | kReadingMore;
+                    nextTick(maybeReadMore_, stream, state);
+                  }
+                  return (flags & kEnded) === 0 && (state.length < state.highWaterMark || state.length === 0);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
   let keepEncoding = false;
   if (chunk !== undefined && typeof chunk === 'object' && ObjectGetPrototypeOf(chunk) === FastBufferProto) {
     // Already a FastBuffer.
@@ -1275,7 +1360,8 @@ function readablePushByte(stream, state, chunk) {
     state[kState] = flags | kDataEmitted;
     emitData(stream, chunk);
     flags = state[kState];
-    if ((flags & R_MAYBE_READ_MASK) === kConstructed) {
+    if ((flags & R_MAYBE_READ_MASK) === kConstructed && !stream[kFromWebPumping] &&
+        !(stream._read === transformRead && stream[kCallback] === null && stream.read === readableRead)) {
       state[kState] = flags | kReadingMore;
       nextTick(maybeReadMore_, stream, state);
     }
@@ -1681,6 +1767,7 @@ Readable.prototype.read = function (n) {
 
   return ret;
 };
+const readableRead = Readable.prototype.read;
 
 function onEofChunk(stream, state) {
   if ((state[kState] & kEnded) !== 0) return;
@@ -1824,6 +1911,11 @@ Readable.prototype.pipe = function (dest, pipeOpts) {
 
   let cleanedUp = false;
   function cleanup() {
+    if (src[kSinglePipeData] === ondata) {
+      src[kSinglePipeDest] = null;
+      src[kSinglePipeData] = null;
+      src[kSinglePipePause] = null;
+    }
     // Cleanup event handlers once the pipe is broken.
     dest.removeListener('close', onclose);
     dest.removeListener('finish', onfinish);
@@ -1872,6 +1964,15 @@ Readable.prototype.pipe = function (dest, pipeOpts) {
   }
 
   src.on('data', ondata);
+  if (state.pipes.length === 1) {
+    src[kSinglePipeDest] = dest;
+    src[kSinglePipeData] = ondata;
+    src[kSinglePipePause] = pause;
+  } else {
+    src[kSinglePipeDest] = null;
+    src[kSinglePipeData] = null;
+    src[kSinglePipePause] = null;
+  }
   function ondata(chunk) {
     try {
       const ret = dest.write(chunk);
@@ -2847,40 +2948,38 @@ function initHttpReadable(stream) {
   initHttpEvents(stream);
 }
 
+let onwriteMap = null;
+
 function initHttpWritable(stream, finish) {
   const state = {
     highWaterMark: defaultHighWaterMarkBytes, length: 0, corked: 0,
-    onwrite: undefined, writelen: 0, bufferedIndex: 0, pendingcb: 0,
+    writelen: 0, bufferedIndex: 0, pendingcb: 0,
   };
   setPrototypeOf(state, WritableState.prototype);
   state[kState] = W_HTTP_INITIAL;
-  state[kBufferedValue] = null;
-  state[kWriteCbValue] = null;
+  state[kStream] = stream;
   stream._writableState = state;
   initHttpEvents(stream, finish);
 }
 
-// The only part of a writable state that belongs to one stream. A template
-// exchange has none, so that no request can keep the template's closure.
 function connectHttpWritable(stream) {
-  return stream._writableState.onwrite = (er) => onwrite(stream, er);
+  return stream._writableState.onwrite;
 }
 
 function WritableState(options, stream, isDuplex) {
   if (options === httpOutgoing) {
     this[kState] = W_HTTP_INITIAL;
+    this[kStream] = stream;
     this.highWaterMark = defaultHighWaterMarkBytes;
     this.length = 0;
     this.corked = 0;
-    this.onwrite = (er) => onwrite(stream, er);
     this.writelen = 0;
-    this[kBufferedValue] = null;
-    this[kWriteCbValue] = null;
     this.bufferedIndex = 0;
     this.pendingcb = 0;
     return;
   }
   this[kState] = W_SYNC | kConstructed | kEmitClose | kAutoDestroy;
+  this[kStream] = stream;
 
   // Object stream flag to indicate whether or not this stream
   // contains buffers or objects.
@@ -2926,18 +3025,20 @@ function WritableState(options, stream, isDuplex) {
   // When true all writes will be buffered until .uncork() call.
   this.corked = 0;
 
-  // The callback that's passed to _write(chunk, cb).
-  this.onwrite = (er) => onwrite(stream, er);
-
   // The amount that is being written when _write is called.
   this.writelen = 0;
 
   resetBuffer(this);
-  this[kWriteCbValue] = null;
 
   // Number of pending user-supplied write callbacks
   // this must be 0 before 'finish' can be emitted.
   this.pendingcb = 0;
+
+  // Non-HTTP streams bind own `onwrite` directly for O(1) monomorphic slot reads
+  // during multi-chunk streaming; HTTP responses (`httpOutgoing`) keep `onwrite`
+  // lazy on WritableState.prototype so one-shot and coalesced responses allocate
+  // zero closures per request.
+  this.onwrite = onwrite.bind(undefined, stream);
 }
 
 ObjectDefineProperties(WritableState.prototype, {
@@ -2998,9 +3099,13 @@ ObjectDefineProperties(WritableState.prototype, {
     configurable: true,
     get() { return (this[kState] & W_WRITE_CB) !== 0 ? this[kWriteCbValue] : nop; },
     set(value) {
-      this[kWriteCbValue] = value;
-      if (value) this[kState] |= W_WRITE_CB;
-      else this[kState] &= ~W_WRITE_CB;
+      if (value) {
+        this[kWriteCbValue] = value;
+        this[kState] |= W_WRITE_CB;
+      } else {
+        if ((this[kState] & W_WRITE_CB) !== 0) this[kWriteCbValue] = null;
+        this[kState] &= ~W_WRITE_CB;
+      }
     },
   },
   afterWriteTickInfo: {
@@ -3030,6 +3135,27 @@ ObjectDefineProperties(WritableState.prototype, {
     configurable: true,
     get() {
       return (this[kState] & W_BUFFERED) === 0 ? 0 : this[kBufferedValue].length - this.bufferedIndex;
+    },
+  },
+  onwrite: {
+    __proto__: null,
+    enumerable: false,
+    configurable: true,
+    get() {
+      let fn = onwriteMap !== null ? onwriteMap.get(this) : undefined;
+      if (fn === undefined) {
+        const stream = this[kStream];
+        if (stream === undefined) return undefined;
+        fn = (er) => onwrite(stream, er);
+        if (onwriteMap === null) onwriteMap = new WeakMap();
+        onwriteMap.set(this, fn);
+      }
+      return fn;
+    },
+    set(value) {
+      ObjectDefineProperty(this, 'onwrite', {
+        __proto__: null, value, writable: true, enumerable: true, configurable: true,
+      });
     },
   },
 });
@@ -3207,7 +3333,8 @@ function writeDefault(stream, state, chunk) {
       emitData(stream, chunk);
 
       rf = rState[kState];
-      if ((rf & R_MAYBE_READ_MASK) === kConstructed) {
+      if ((rf & R_MAYBE_READ_MASK) === kConstructed &&
+          !(stream._read === transformRead && stream[kCallback] === null && stream.read === readableRead)) {
         rState[kState] = rf | kReadingMore;
         nextTick(maybeReadMore_, stream, rState);
       }
@@ -3391,9 +3518,11 @@ function onwrite(stream, er) {
   }
 
   const sync = (flags & W_SYNC) !== 0;
-  const cb = (flags & W_WRITE_CB) !== 0 ? state[kWriteCbValue] : nop;
-
-  state[kWriteCbValue] = null;
+  let cb = nop;
+  if ((flags & W_WRITE_CB) !== 0) {
+    cb = state[kWriteCbValue];
+    state[kWriteCbValue] = null;
+  }
   flags &= W_END_WRITE_MASK;
   state[kState] = flags;
   state.length -= state.writelen;
@@ -4181,13 +4310,14 @@ function transformWrite(chunk, encoding, callback) {
 }
 Transform.prototype._write = transformWrite;
 
-Transform.prototype._read = function () {
+function transformRead() {
   if (this[kCallback]) {
     const callback = this[kCallback];
     this[kCallback] = null;
     callback();
   }
-};
+}
+Transform.prototype._read = transformRead;
 
 // ---------------------------------------------------------------------------
 // internal/streams/passthrough
@@ -6331,6 +6461,8 @@ function newStreamWritableFromWritableStream(writableStream, options = kEmptyObj
   return writable;
 }
 
+let activeFromWebCount = 0;
+
 function newStreamReadableFromReadableStream(readableStream, options = kEmptyObject) {
   if (!isReadableStream(readableStream)) {
     throw ERR_INVALID_ARG_TYPE('readableStream', 'ReadableStream', readableStream);
@@ -6353,22 +6485,81 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
   trackWebClosed(readableStream, reader.closed);
   let closed = false;
   let pending = false;
+  let counted = false;
+
+  function setFromWebActive(active) {
+    if (active) {
+      if (!counted) {
+        counted = true;
+        activeFromWebCount++;
+      }
+    } else if (counted) {
+      counted = false;
+      activeFromWebCount--;
+    }
+  }
 
   const onError = (error) => {
     pending = false;
+    setFromWebActive(false);
     destroyer(readable, error);
   };
-  const onChunk = (result) => {
+  const onChunk = (firstResult) => {
     pending = false;
+    const rState = readable._readableState;
+    const suppressReadMore = rState.highWaterMark > 0;
+    if (suppressReadMore) readable[kFromWebPumping] = true;
     try {
-      if (result.done) {
-        readable.push(null);
+      let result = firstResult;
+      let budget = activeFromWebCount > 1 ? 8 : 32;
+      for (;;) {
+        if (result.done) {
+          if (suppressReadMore) readable[kFromWebPumping] = false;
+          setFromWebActive(false);
+          readable.push(null);
+          return;
+        }
+        if (!readable.push(result.value)) {
+          if (suppressReadMore) readable[kFromWebPumping] = false;
+          setFromWebActive(false);
+          return;
+        }
+        if (pending || (rState[kState] & (S_DESTROYED_OR_ERRORED | kEnded)) !== 0) {
+          if (suppressReadMore) readable[kFromWebPumping] = false;
+          if (!pending) setFromWebActive(false);
+          return;
+        }
+        if (--budget <= 0 || nativePromiseState === null || nativePromiseResult === null || nativeIsPromise === null) {
+          if (suppressReadMore) readable[kFromWebPumping] = false;
+          pump();
+          return;
+        }
+        setFromWebActive(true);
+        pending = true;
+        rState[kState] |= kReading;
+        let p;
+        try {
+          p = reader.read();
+        } catch (error) {
+          pending = false;
+          if (suppressReadMore) readable[kFromWebPumping] = false;
+          setFromWebActive(false);
+          destroyer(readable, error);
+          return;
+        }
+        if (nativeIsPromise(p) && nativePromiseState(p) === 1) {
+          pending = false;
+          result = nativePromiseResult(p);
+          continue;
+        }
+        if (suppressReadMore) readable[kFromWebPumping] = false;
+        attachPromiseReactions(p, onChunk, onError);
         return;
       }
-      if (readable.push(result.value)) {
-        pump();
-      }
     } catch (error) {
+      pending = false;
+      if (suppressReadMore) readable[kFromWebPumping] = false;
+      setFromWebActive(false);
       destroyer(readable, error);
     }
   };
@@ -6376,7 +6567,11 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
   function pump() {
     if (pending) return;
     const rState = readable._readableState;
-    if ((rState[kState] & (S_DESTROYED_OR_ERRORED | kEnded)) !== 0) return;
+    if ((rState[kState] & (S_DESTROYED_OR_ERRORED | kEnded)) !== 0) {
+      setFromWebActive(false);
+      return;
+    }
+    setFromWebActive(true);
     pending = true;
     rState[kState] |= kReading;
     let p;
@@ -6384,6 +6579,7 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
       p = reader.read();
     } catch (error) {
       pending = false;
+      setFromWebActive(false);
       destroyer(readable, error);
       return;
     }
@@ -6401,6 +6597,7 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
     },
 
     destroy(error, callback) {
+      setFromWebActive(false);
       function done() {
         try {
           callback(error);
@@ -6425,9 +6622,11 @@ function newStreamReadableFromReadableStream(readableStream, options = kEmptyObj
   reader.closed.then(
     () => {
       closed = true;
+      setFromWebActive(false);
     },
     (error) => {
       closed = true;
+      setFromWebActive(false);
       destroyer(readable, error);
     });
 
@@ -6713,16 +6912,18 @@ ObjectDefineProperty(Stream, 'consumers', {
 // Internals for other node_compat modules (http, net, fs streams).
 core.streams = {
   httpHooks: core.eventsInternals.hookGuard([Stream.prototype, Readable.prototype, Writable.prototype,
-    ReadableState.prototype, WritableState.prototype]),
+    ReadableState.prototype, WritableState.prototype, Buffer.prototype, Uint8Array.prototype, TypedArrayProto]),
   httpInitHooks: core.eventsInternals.hookGuard([Stream, Readable, Writable, ReadableState, WritableState]),
   ReadableState, connectHttpWritable, initHttpReadable, initHttpWritable, initHttpSocket: initHttpEvents, setPrototypeOf, registerHttpFinal,
-  httpIncoming, httpOutgoing,
+  httpIncoming, httpOutgoing, kFastByteWrite,
   Stream, Readable, Writable, Duplex, Transform, PassThrough,
   writableEnd: Writable.prototype.end, canEndInOnePacket, canFastHttpWrite,
   writableDestroy: Writable.prototype.destroy, readableDestroy: Readable.prototype.destroy,
-  destroyHttpWritable, destroyHttpReadable, destroyHttpPair,
-  WritableState, finishHttpPacket, kWritableState: kState, W_HTTP_INITIAL, W_HTTP_SENT,
-  W_HTTP_FAST_MASK, kHttpConstructed: kConstructed, W_HTTP_SYNC: W_SYNC,
+  destroyHttpWritable, destroyHttpReadable, destroyHttpPair, emitHttpPairCloseNT,
+  WritableState, finishHttpPacket, finishHttpGeneral: finish, kWritableState: kState,
+  W_HTTP_INITIAL, W_HTTP_SENT, W_HTTP_FINISHED: W_FINISHED, W_ON_FINISHED, W_DEFAULT_UTF8_ENCODING,
+  W_HTTP_FAST_MASK, W_HTTP_DESTROY_MASK, kHttpConstructed: kConstructed, W_HTTP_SYNC: W_SYNC,
+  S_DESTROYED_CONSTRUCTED, S_DESTROYED_CLOSED,
   eos, destroyer, errorOrDestroy, addAbortSignal, pipelineImpl,
   isReadable, isWritable, isDestroyed, isNodeStream, isReadableNodeStream, isWritableNodeStream,
   isReadableEnded, isWritableEnded, isReadableFinished, isWritableFinished, isDisturbed, isErrored,

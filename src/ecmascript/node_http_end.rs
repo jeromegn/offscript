@@ -10,7 +10,7 @@
 //! reads. Holders keep their exact shape, so a method added in front of a
 //! pinned one is also seen.
 use super::raw::raw_with_comments as raw;
-use tarnik_ast::{WasmType as T, WatModule};
+use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 // The offset of a constant name; 0 when the runtime does not know it.
 const KEY: &str = r#"
@@ -308,6 +308,145 @@ const LACKS: &str = r#"
     end
 "#;
 
+// Unpatched Uint8Array / FastBuffer body view (<= 65536 bytes) over attached,
+// non-shared, non-resizable ArrayBufferBytes or LinearBytes storage.
+const BYTES: &str = r#"
+    block $no
+    block $other (result anyref)
+        local.get $value br_on_cast_fail $other anyref (ref $Object) local.tee $obj
+        struct.get $Object $size br_if $no
+        local.get $obj struct.get $Object $entries array.len br_if $no
+        local.get $obj struct.get $Object $interner ref.is_null i32.eqz br_if $no
+        local.get $obj struct.get $Object $own_prototype br_on_cast_fail $other anyref (ref null eq) local.tee $proto
+        global.get $global_uint8array_prototype ref.eq i32.eqz if
+            local.get $fast_buf_proto br_on_cast_fail $other anyref (ref null eq)
+            local.get $proto ref.eq i32.eqz br_if $no
+        end
+        local.get $obj struct.get $Object $value br_on_cast_fail $other anyref (ref $Uint8ArrayRecord) local.tee $view
+        struct.get $Uint8ArrayRecord $length_tracking i32.const 2047 i32.and br_if $no
+        local.get $view struct.get $Uint8ArrayRecord $owner br_on_null $no local.tee $owner
+        struct.get $ArrayBufferRecord $detached br_if $no
+        local.get $owner struct.get $ArrayBufferRecord $resizable br_if $no
+        local.get $owner struct.get $ArrayBufferRecord $storage local.tee $storage
+        ref.test (ref $ArrayBufferBytes) local.get $storage ref.test (ref $LinearBytes) i32.or i32.eqz br_if $no
+        local.get $owner call $fs_buffer_byte_length local.set $avail
+        local.get $view struct.get $Uint8ArrayRecord $byte_offset local.tee $off i32.const 0 i32.lt_s br_if $no
+        local.get $view struct.get $Uint8ArrayRecord $byte_length local.tee $len i32.const 65536 i32.gt_u br_if $no
+        local.get $len local.get $avail local.get $off i32.sub i32.gt_u br_if $no
+        local.get $view return
+    end
+    drop
+    end
+    ref.null $Uint8ArrayRecord
+"#;
+
+const IMMEDIATE_OR_FLUSH: &str = r#"
+    call $fs_node_immediate_run if i32.const 1 return end
+    global.get $fs_node_http_flush_pending i32.eqz if i32.const 0 return end
+    global.get $fs_node_http_turn_flush local.tee $fn ref.is_null if i32.const 0 return end
+    i32.const 0 global.set $fs_node_http_flush_pending
+    ref.null any call $fs_job_owner_set
+    local.get $fn call $fs_microtask_run
+    i32.const 1
+"#;
+
+// One-step silent teardown for resFinishNT ($body === false). Replaces eight
+// Object.hasOwn calls and twelve field/symbol reads with cached shape checks.
+const TEARDOWN: &str = r#"
+    block $no
+    block $other (result anyref)
+        local.get $plan_ref br_on_cast_fail $other anyref (ref $FSNodeEndPlan) local.tee $plan
+        call $fs_node_end_pinned i32.eqz if i32.const 2 return end
+        local.get $plan struct.get $FSNodeEndPlan $constants local.set $constants
+        local.get $plan struct.get $FSNodeEndPlan $symbols local.set $symbols
+
+        local.get $res_ref br_on_cast_fail $other anyref (ref $Object) local.tee $res
+        struct.get $Object $value ref.is_null i32.eqz br_if $no
+        local.get $res struct.get $Object $own_prototype br_on_cast_fail $other anyref (ref null eq)
+        local.get $constants i32.const 1 array.get $AnyrefArray br_on_cast_fail $other anyref (ref null eq)
+        ref.eq i32.eqz br_if $no
+        local.get $plan struct.get $FSNodeEndPlan $response local.get $res call $fs_node_end_layout
+        br_on_null $no local.set $slots
+        local.get $res struct.get $Object $interner br_on_cast_fail $other anyref (ref $Interner)
+        struct.get $Interner $sym_size i32.const 5 i32.ne br_if $no
+        local.get $res local.get $symbols i32.const 3 array.get $AnyrefArray i32.const 4 call $fs_node_end_private
+        br_on_null $no struct.get $Property $value i32.const 2 call $fs_node_end_immediate i32.eqz br_if $no
+
+        local.get $res local.get $symbols i32.const 2 array.get $AnyrefArray i32.const 3 call $fs_node_end_private
+        br_on_null $no local.tee $socket_prop struct.get $Property $value
+        br_on_cast_fail $other anyref (ref $Object) local.tee $socket
+        struct.get $Object $value ref.is_null i32.eqz br_if $no
+        local.get $plan struct.get $FSNodeEndPlan $socket local.get $socket call $fs_node_end_layout
+        br_on_null $no local.set $socket_slots
+        local.get $socket struct.get $Object $values
+        local.get $socket_slots i32.const 2 array.get $I32Array array.get $PropertyValuesArray
+        f64.const 0 call $fs_node_end_number i32.eqz br_if $no
+        local.get $socket local.get $symbols i32.const 7 array.get $AnyrefArray i32.const 2 call $fs_node_end_private
+        br_on_null $no struct.get $Property $value
+        br_on_cast_fail $other anyref (ref $Number) struct.get $Number $value f64.const 0 f64.eq br_if $no
+        local.get $socket local.get $symbols i32.const 6 array.get $AnyrefArray i32.const 1 call $fs_node_end_private
+        br_on_null $no struct.get $Property $value i32.const 2 call $fs_node_end_immediate i32.eqz br_if $no
+        local.get $socket local.get $symbols i32.const 5 array.get $AnyrefArray i32.const 0 call $fs_node_end_private
+        br_on_null $no local.set $owner_prop
+
+        local.get $res struct.get $Object $values local.tee $values
+        local.get $slots i32.const 8 array.get $I32Array array.get $PropertyValuesArray
+        br_on_cast_fail $other anyref (ref $Object) local.tee $req
+        struct.get $Object $value ref.is_null i32.eqz br_if $no
+        local.get $req struct.get $Object $own_prototype br_on_cast_fail $other anyref (ref null eq)
+        local.get $constants i32.const 20 array.get $AnyrefArray br_on_cast_fail $other anyref (ref null eq)
+        ref.eq i32.eqz br_if $no
+        local.get $constants i32.const 19 array.get $AnyrefArray ref.cast (ref $FSNodeLayouts)
+        local.get $req call $fs_node_end_layout br_on_null $no local.set $req_slots
+        local.get $req local.get $symbols i32.const 3 array.get $AnyrefArray i32.const 2 call $fs_node_end_private
+        br_on_null $no struct.get $Property $value i32.const 2 call $fs_node_end_immediate i32.eqz br_if $no
+        local.get $req local.get $symbols i32.const 8 array.get $AnyrefArray ref.cast (ref $Symbol)
+        call $propertymap_get_sym ref.is_null i32.eqz br_if $no
+
+        local.get $values local.get $slots i32.const 7 array.get $I32Array array.get $PropertyValuesArray
+        br_on_cast_fail $other anyref (ref $Object) local.tee $wstate
+        struct.get $Object $value ref.is_null i32.eqz br_if $no
+        local.get $wstate struct.get $Object $own_prototype br_on_cast_fail $other anyref (ref null eq)
+        local.get $constants i32.const 2 array.get $AnyrefArray br_on_cast_fail $other anyref (ref null eq)
+        ref.eq i32.eqz br_if $no
+        local.get $wstate local.get $symbols i32.const 4 array.get $AnyrefArray i32.const 0 call $fs_node_end_private
+        br_on_null $no local.tee $wflags_prop struct.get $Property $value
+        br_on_cast_fail $other anyref (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.tee $wf
+        local.get $constants i32.const 22 array.get $AnyrefArray ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s
+        i32.and
+        local.get $constants i32.const 23 array.get $AnyrefArray ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s
+        local.tee $constructed i32.ne br_if $no
+
+        local.get $req struct.get $Object $values
+        local.get $req_slots i32.const 0 array.get $I32Array array.get $PropertyValuesArray
+        br_on_cast_fail $other anyref (ref $Object) local.tee $rstate
+        struct.get $Object $value ref.is_null i32.eqz br_if $no
+        local.get $rstate struct.get $Object $own_prototype br_on_cast_fail $other anyref (ref null eq)
+        local.get $constants i32.const 21 array.get $AnyrefArray br_on_cast_fail $other anyref (ref null eq)
+        ref.eq i32.eqz br_if $no
+        local.get $rstate local.get $symbols i32.const 4 array.get $AnyrefArray i32.const 0 call $fs_node_end_private
+        br_on_null $no local.tee $rflags_prop struct.get $Property $value
+        br_on_cast_fail $other anyref (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.tee $rf
+        local.get $constants i32.const 24 array.get $AnyrefArray ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s
+        i32.and local.get $constructed i32.ne br_if $no
+
+        local.get $socket_prop i32.const 2 ref.i31 struct.set $Property $value
+        local.get $owner_prop struct.get $Property $value local.tee $item ref.test (ref eq) if
+            local.get $item ref.cast (ref eq) local.get $res ref.eq if
+                local.get $owner_prop i32.const 2 ref.i31 struct.set $Property $value
+            end
+        end
+        local.get $constants i32.const 25 array.get $AnyrefArray ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s
+        local.set $closed_bits
+        local.get $wflags_prop local.get $wf local.get $closed_bits i32.or f64.convert_i32_s call $new_number struct.set $Property $value
+        local.get $rflags_prop local.get $rf local.get $closed_bits i32.or f64.convert_i32_s call $new_number struct.set $Property $value
+        i32.const 1 return
+    end
+    drop
+    end
+    i32.const 0
+"#;
+
 // The config array of mod_http.js, prepareEnd, in the order used there.
 const PLAN: &str = r#"
     block $failed
@@ -321,6 +460,8 @@ const PLAN: &str = r#"
         call $fs_node_end_layouts br_on_null $failed local.set $socket
         local.get $config i32.const 7 call $fs_node_end_item local.get $config i32.const 6 call $fs_node_end_item
         call $fs_node_end_layouts br_on_null $failed local.set $exchange
+        local.get $config i32.const 10 call $fs_node_end_item local.get $config i32.const 11 call $fs_node_end_item
+        call $fs_node_end_layouts br_on_null $failed local.set $req_layout
         local.get $config i32.const 8 call $fs_node_end_item local.set $extra
         local.get $extra i32.const 0 call $fs_node_end_item call $fs_node_end_ascii br_on_null $failed local.set $prefix
         local.get $extra i32.const 7 call $fs_node_end_item call $fs_node_end_key local.tee $date i32.const 0 i32.le_s br_if $failed
@@ -328,9 +469,11 @@ const PLAN: &str = r#"
         local.tee $prefinish i32.const 0 i32.lt_s if i32.const 0 local.set $prefinish end
         local.get $extra i32.const 11 call $fs_node_end_item call $fs_node_end_ascii br_on_null $failed local.set $ok
         local.get $extra i32.const 8 call $fs_node_end_item call $fs_node_end_ascii br_on_null $failed local.set $date_name
+        local.get $extra ref.cast (ref $Array) struct.get $Array $array local.tee $extra_arr
+        i32.const 19 local.get $req_layout array.set $AnyrefArray
         local.get $pins local.get $response local.get $state local.get $socket local.get $exchange
         local.get $config i32.const 9 call $fs_node_end_item ref.cast (ref $Array) struct.get $Array $array
-        local.get $extra ref.cast (ref $Array) struct.get $Array $array
+        local.get $extra_arr
         local.get $prefix local.get $date local.get $prefinish local.get $ok local.get $date_name
         ref.null $String f64.const 0
         i32.const 0 i32.const 0 i32.const 1 i32.const 8
@@ -340,6 +483,13 @@ const PLAN: &str = r#"
 "#;
 
 const DATE: &str = r#"
+    local.get $plan ref.is_null if
+        local.get $second ref.is_null i32.eqz if
+            local.get $second global.set $fs_node_http_turn_flush
+        end
+        local.get $text i32.const 1 call $fs_node_end_immediate global.set $fs_node_http_flush_pending
+        return
+    end
     local.get $plan ref.cast (ref $FSNodeEndPlan) local.get $text call $fs_node_end_ascii struct.set $FSNodeEndPlan $date_text
     local.get $plan ref.cast (ref $FSNodeEndPlan) local.get $second call $ToNumber struct.get $Number $value
     struct.set $FSNodeEndPlan $date_start
@@ -365,6 +515,9 @@ const DATE: &str = r#"
 // 8 'Date', 9 globalThis, 10 Date, 11 'OK', 12 'prefinish', 13 'JSON', 14 JSON,
 // 15 ending flag (2), 16 pendingcb (1), 17 streaming flag (1).
 const END: &str = r#"
+    local.get $body i32.const 0 call $fs_node_end_immediate if
+        local.get $plan_ref local.get $res_ref call $fs_node_http_teardown return
+    end
     block $no
     block $other (result anyref)
         local.get $body i32.const 1 call $fs_node_end_immediate local.set $stream_head
@@ -404,7 +557,7 @@ const END: &str = r#"
             local.get $ticket i32.const 0 i32.le_s br_if $no
         end
 
-        ;; A pristine stream state, still with the callback it was made with.
+        ;; A pristine stream state, without an own onwrite override.
         local.get $values local.get $slots i32.const 7 array.get $I32Array array.get $PropertyValuesArray
         br_on_cast_fail $other anyref (ref $Object) local.tee $state
         struct.get $Object $value ref.is_null i32.eqz br_if $no
@@ -418,11 +571,6 @@ const END: &str = r#"
         f64.const 0 call $fs_node_end_number i32.eqz br_if $no
         local.get $state_values local.get $state_slots i32.const 1 array.get $I32Array array.get $PropertyValuesArray
         f64.const 0 call $fs_node_end_number i32.eqz br_if $no
-        local.get $state_values local.get $state_slots i32.const 2 array.get $I32Array array.get $PropertyValuesArray
-        br_on_cast_fail $other anyref (ref $Function)
-        local.get $exchange struct.get $Object $values
-        local.get $exchange_slots i32.const 1 array.get $I32Array array.get $PropertyValuesArray
-        br_on_cast_fail $other anyref (ref null eq) ref.eq i32.eqz br_if $no
         local.get $state local.get $symbols i32.const 4 array.get $AnyrefArray i32.const 0 call $fs_node_end_private
         br_on_null $no local.tee $flags struct.get $Property $value
         local.get $constants i32.const 3 array.get $AnyrefArray ref.cast (ref $Number) struct.get $Number $value
@@ -490,14 +638,18 @@ const END: &str = r#"
         local.set $reason
 
         local.get $plan call $fs_node_end_pinned i32.eqz if i32.const 2 return end
+        ref.null $Uint8ArrayRecord local.set $view
         local.get $stream_head i32.eqz if
             ;; The ordinary listener calls JSON.stringify on the response metadata.
             ;; Replacing the global must still be observable even with intact pins.
             local.get $constants i32.const 9 array.get $AnyrefArray local.get $constants i32.const 13 array.get $AnyrefArray
             local.get $constants i32.const 14 array.get $AnyrefArray i32.const 3 call $fs_node_matches i32.eqz br_if $no
 
-            ;; The body. At most three bytes per unit fit in one packet.
-            local.get $body i32.const 21845 call $fs_node_http_string i32.eqz br_if $no
+            ;; The body: either a <= 21845-unit String or a <= 65536-byte Uint8Array/FastBuffer.
+            local.get $body i32.const 21845 call $fs_node_http_string i32.eqz if
+                local.get $body local.get $constants i32.const 18 array.get $AnyrefArray
+                call $fs_node_end_bytes local.tee $view ref.is_null br_if $no
+            end
         end
 
         ;; The head. Its one byte array is both res._header and the packet.
@@ -630,23 +782,30 @@ const END: &str = r#"
         end
 
         ;; Encode the body only now, so that a refusal or retry never does.
-        local.get $body ref.test (ref $String) if (result (ref $String))
-            local.get $body ref.cast (ref $String)
+        local.get $view ref.is_null i32.eqz if
+            local.get $view ref.as_non_null local.tee $u8 struct.get $Uint8ArrayRecord $owner ref.as_non_null
+            struct.get $ArrayBufferRecord $storage local.set $body_bytes
+            local.get $u8 struct.get $Uint8ArrayRecord $byte_offset local.set $offset
+            local.get $u8 struct.get $Uint8ArrayRecord $byte_length local.set $body_size
         else
-            local.get $body call $ToString
-        end
-        local.tee $text struct.get $String $length local.set $body_size
-        i32.const 0 local.set $offset
-        local.get $text call $fs_string_ascii_bytes local.tee $body_bytes ref.is_null if
-            ;; Counting marks a flat ASCII string. Its own bytes can be sent.
-            local.get $text call $fs_codec_encoded_length local.set $body_size
-            local.get $text call $fs_string_ascii_bytes local.set $body_bytes
-        end
-        local.get $body_bytes ref.is_null if
-            local.get $body_size array.new_default $ArrayBufferBytes local.set $body_bytes
-            local.get $text local.get $body_bytes i32.const 0 local.get $body_size call $fs_codec_encode drop
-        else
-            local.get $text call $fs_string_start local.set $offset
+            local.get $body ref.test (ref $String) if (result (ref $String))
+                local.get $body ref.cast (ref $String)
+            else
+                local.get $body call $ToString
+            end
+            local.tee $text struct.get $String $length local.set $body_size
+            i32.const 0 local.set $offset
+            local.get $text call $fs_string_ascii_bytes local.tee $body_bytes ref.is_null if
+                ;; Counting marks a flat ASCII string. Its own bytes can be sent.
+                local.get $text call $fs_codec_encoded_length local.set $body_size
+                local.get $text call $fs_string_ascii_bytes local.set $body_bytes
+            end
+            local.get $body_bytes ref.is_null if
+                local.get $body_size array.new_default $ArrayBufferBytes local.set $body_bytes
+                local.get $text local.get $body_bytes i32.const 0 local.get $body_size call $fs_codec_encode drop
+            else
+                local.get $text call $fs_string_start local.set $offset
+            end
         end
 
         ;; Nothing below can fail or run application code.
@@ -686,6 +845,28 @@ const END: &str = r#"
 pub(crate) fn install(module: &mut WatModule) {
     if module.get_function("fs_node_http_end").is_none() || module.is_frozen("fs_node_http_end") {
         return;
+    }
+    if !module.globals.contains_key("$fs_node_http_flush_pending") {
+        module.globals.insert(
+            "$fs_node_http_flush_pending".into(),
+            Global {
+                name: "$fs_node_http_flush_pending".into(),
+                ty: T::I32,
+                init: vec![W::i32_const(0)],
+                mutable: true,
+            },
+        );
+    }
+    if !module.globals.contains_key("$fs_node_http_turn_flush") {
+        module.globals.insert(
+            "$fs_node_http_turn_flush".into(),
+            Global {
+                name: "$fs_node_http_turn_flush".into(),
+                ty: T::Anyref,
+                init: vec![W::ref_null_any()],
+                mutable: true,
+            },
+        );
     }
     let map = T::r#ref("$PropertyMap");
     let slots = T::r#ref("$I32Array");
@@ -898,6 +1079,61 @@ pub(crate) fn install(module: &mut WatModule) {
     );
     raw(
         module,
+        "fs_node_end_bytes",
+        &[("$value", T::Anyref), ("$fast_buf_proto", T::Anyref)],
+        Some(T::ref_null("$Uint8ArrayRecord")),
+        &[
+            ("$obj", object.clone()),
+            ("$proto", T::ref_null("eq")),
+            ("$view", T::r#ref("$Uint8ArrayRecord")),
+            ("$owner", T::r#ref("$ArrayBufferRecord")),
+            ("$storage", T::Anyref),
+            ("$avail", T::I32),
+            ("$off", T::I32),
+            ("$len", T::I32),
+        ],
+        BYTES,
+    );
+    raw(
+        module,
+        "fs_node_immediate_or_flush",
+        &[],
+        Some(T::I32),
+        &[("$fn", T::Anyref)],
+        IMMEDIATE_OR_FLUSH,
+    );
+    raw(
+        module,
+        "fs_node_http_teardown",
+        &[("$plan_ref", T::Anyref), ("$res_ref", T::Anyref)],
+        Some(T::I32),
+        &[
+            ("$plan", T::r#ref("$FSNodeEndPlan")),
+            ("$constants", any.clone()),
+            ("$symbols", any.clone()),
+            ("$res", object.clone()),
+            ("$req", object.clone()),
+            ("$socket", object.clone()),
+            ("$wstate", object.clone()),
+            ("$rstate", object.clone()),
+            ("$slots", slots.clone()),
+            ("$req_slots", slots.clone()),
+            ("$socket_slots", slots.clone()),
+            ("$values", values.clone()),
+            ("$socket_prop", T::r#ref("$Property")),
+            ("$owner_prop", T::r#ref("$Property")),
+            ("$wflags_prop", T::r#ref("$Property")),
+            ("$rflags_prop", T::r#ref("$Property")),
+            ("$item", T::Anyref),
+            ("$wf", T::I32),
+            ("$rf", T::I32),
+            ("$constructed", T::I32),
+            ("$closed_bits", T::I32),
+        ],
+        TEARDOWN,
+    );
+    raw(
+        module,
         "fs_node_http_plan",
         &[("$config", T::Anyref)],
         Some(T::Anyref),
@@ -906,8 +1142,10 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$response", layouts.clone()),
             ("$state", layouts.clone()),
             ("$socket", layouts.clone()),
-            ("$exchange", layouts),
+            ("$exchange", layouts.clone()),
+            ("$req_layout", layouts),
             ("$extra", T::Anyref),
+            ("$extra_arr", any.clone()),
             ("$prefix", string.clone()),
             ("$date", T::I32),
             ("$prefinish", T::I32),
@@ -963,6 +1201,8 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$reason", string.clone()),
             ("$text", string),
             ("$date", T::ref_null("$String")),
+            ("$view", T::ref_null("$Uint8ArrayRecord")),
+            ("$u8", T::r#ref("$Uint8ArrayRecord")),
             ("$body_bytes", T::Anyref),
             ("$bytes", bytes.clone()),
             ("$out", bytes.clone()),
