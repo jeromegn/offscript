@@ -3632,8 +3632,9 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
         ensure!(patched, "fs_read_compact_miss megamorphic patch target missing");
     }
 
-    // 2. Probe `$fs_megamorphic_table` on secondary method misses (`runtime_method_entry`,
-    // `fs_read_method_hint_at`, and `fs_read_method_other_shape`).
+    // 2. Probe `$fs_megamorphic_table` on secondary method misses (`runtime_method_entry`
+    // and `fs_read_method_other_shape`; `fs_read_method_hint_at` tails directly into
+    // `fs_read_method_other_shape` on own-hint misses).
     if units
         && module.get_function("fs_read_other_method_site").is_none()
         && module.get_function("fs_read_method_general").is_some()
@@ -3647,51 +3648,6 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
         );
         ensure!(method_at.params.len() == upgraded.params.len(), "fs_read_method_at signature changed");
         method_at.replace(upgraded);
-    }
-    if let Some(hint_at) = module.get_function_mut("fs_read_method_hint_at") {
-        hint_at.add_local_exact("$mega_table", reference("$MegamorphicTable"));
-        hint_at.add_local_exact("$mega_proto", reference("$Object"));
-        hint_at.add_local_exact("$shape_word", WasmType::I32);
-        hint_at.add_local_exact("$idx", WasmType::I32);
-        hint_at.add_local_exact("$tag", WasmType::I32);
-        let probe = method_sites::megamorphic_probe(
-            "$object",
-            "$object",
-            "$shape_word",
-            "$name",
-            "$mega_table",
-            "$mega_proto",
-            "$idx",
-            "$tag",
-            "$slot",
-            call_getter,
-        );
-        let own_hint_body = "(block $hint_miss
-         local.get $map struct.get $PropertyMap $size
-         local.get $site i32.load local.tee $slot i32.le_u br_if $hint_miss
-         local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-         local.get $name i32.ne br_if $hint_miss
-         local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $hint_miss
-         local.get $site i32.load offset=24 i32.const 1 i32.sub i32.const 65535 i32.ge_u
-         if
-           local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
-           local.get $site local.get $slot i32.store offset=28
-         end
-         local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
-        let body = crate::allocator::flat_body(&format!(
-            "(block $other
-               local.get $object local.tee $map struct.get $PropertyMap $shape
-               br_on_null $other local.set $shape
-               {own_hint_body}
-               local.get $site i32.load offset=24 local.get $site i32.load offset=8 i32.or
-               if
-                 local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
-                 {probe}
-               end )
-             local.get $object local.get $name local.get $site
-             return_call $fs_read_method_other_shape"
-        ));
-        hint_at.set_body(vec![W::Identifier(body)]);
     }
     if let Some(other_shape) = module.get_function_mut("fs_read_method_other_shape") {
         other_shape.add_local_exact("$mega_table", reference("$MegamorphicTable"));
