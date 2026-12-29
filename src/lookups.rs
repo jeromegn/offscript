@@ -3918,6 +3918,8 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
         Some(WasmType::Struct(fields)) if fields.iter().any(|f| f.name.as_deref() == Some("length_box"))
     );
     let has_proxy_unwrap = module.get_function("fs_unwrap_passthrough_proxy").is_some();
+    let has_chain_no_interners = module.globals.contains_key("$fs_chain_no_interners")
+        && module.globals.contains_key("$fs_watch_epoch");
     if has_length_box
         && !module.is_frozen("fs_get_property_or_array_value_general")
         && let Some(dyn_read) = module.get_function_mut("fs_get_property_or_array_value_general")
@@ -3968,6 +3970,33 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
             "$proto_word",
             call_getter,
         );
+        let chain_no_interners_check = if has_chain_no_interners {
+            "local.get $object struct.get $Object $own_prototype local.tee $proto
+             ref.is_null if ref.null any return end
+             block $chain_slow
+               block $proto_i31 (result anyref)
+                 local.get $proto br_on_cast_fail $proto_i31 anyref (ref i31)
+                 i31.get_u i32.const 2 i32.eq if ref.null any return end
+                 br $chain_slow
+               end
+               block $proto_plain0 (param anyref) (result (ref $Object))
+                 br_on_cast $proto_plain0 anyref (ref $Object) drop br $chain_slow
+               end
+               local.set $proto_obj
+               global.get $fs_watch_epoch local.tee $size i32.const 0 i32.le_s br_if $chain_slow
+               global.get $fs_chain_no_interners br_on_null $chain_slow local.tee $proof
+               local.get $proto_obj struct.get $Object $identity i32.const 536870911 i32.and local.tee $hint
+               i32.const 63 i32.and i32.const 1 i32.shl local.tee $i
+               array.get $I32Array local.get $hint i32.ne br_if $chain_slow
+               local.get $proof local.get $i i32.const 1 i32.add array.get $I32Array
+               local.get $size i32.eq if ref.null any return end
+             end
+             local.get $proto call $fs_chain_has_no_interners
+             if ref.null any return end"
+        } else {
+            "local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
+             if ref.null any return end"
+        };
         let body = crate::allocator::flat_body(&format!(
             "(block $slow
                (block $obj (result (ref $Object))
@@ -4007,6 +4036,11 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
                      if
                        local.get $prop local.get $target return_call $get_value_of_property
                      end
+                   end
+                   global.get $fs_unit_names i32.eqz
+                   if
+                     local.get $str ref.as_non_null struct.get $String $info i32.const 1073741824 i32.and
+                     if i32.const 63 local.set $slot i32.const 0 local.set $key_offset br $have_key end
                    end
                    local.get $str ref.as_non_null call $get_data_offset_str local.tee $key_offset
                    i32.const 1 i32.sub i32.const 33554431 i32.lt_u
@@ -4170,8 +4204,7 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
                  local.get $str ref.is_null i32.eqz br_if $check_chain
                  local.get $object struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $check_chain
                  local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz br_if $slow)
-               local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
-               if ref.null any return end )
+               {chain_no_interners_check} )
              local.get $target local.get $prop_name
              return_call $fs_get_property_or_array_value_slow"
         ));
