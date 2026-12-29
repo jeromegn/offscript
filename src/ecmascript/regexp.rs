@@ -1,37 +1,28 @@
-//! RegExp character classes and anchored-prefix filters in Wasm.
+//! RegExp character classes, deterministic pure-Wasm sequences, and anchored-prefix filters.
 //!
-//! An exact, capture-free ASCII class fits in a four-word bitmap in the
-//! record's vacant `names` slot. The base classifier accepts literals, ranges
-//! and selected escapes inside classes. This module also handles single
-//! escaped atoms such as `/\d/` using the parser for anchored alternatives.
-//! Where a class describes the complete match, search, replace, split,
-//! global match and stateful test can use the next ASCII unit directly.
+//! Capture-free (`groups == 0`) patterns store compact `$I32Array` descriptors in
+//! `RegExpRecord.$names` and execute directly over `$StringBytes`, `$StaticString`,
+//! and `$StringChars` without copying subjects to linear memory or crossing into the
+//! host `regex` engine:
 //!
-//! Two other shapes use longer arrays and their own scan.
-//!
-//! - Five words encode a single class including `\s` (such as `/[\s<>]/`), or
-//!   any negated one (`/[^"&<]/`, `/[^\s]/`), its ASCII set and, in word 4,
-//!   how a unit of 0x80 and above matches: bit 0, it matches when it is white
-//!   space (`\s`); bit 1, the class is negated, which inverts that answer.
-//!   A first-match scan answers exactly; the replace scan (which wants match
-//!   offsets) is left to the engine. A positive class of literals, ranges,
-//!   `\d` and `\w` only keeps the runtime's four words.
-//! - Six or more words: a filter for patterns whose every top-level arm is
-//!   `^` followed by an ASCII character, class or `(?:...)`/`(...)` group of
-//!   such arms (`/^(xlink|xmlns|xml)([A-Z])/`, `/^(?:accessK|auto[A-Z]|...)/`),
-//!   without the `m` flag. Words 0-3 are the possible first code units; then,
-//!   for each of them in order, four words of possible second units (all ones
-//!   when unknown). A subject whose first two units cannot start a match has
-//!   none (0); otherwise the engine runs as before (-1). Such a record's group
-//!   count is set from the pattern, as the engine would describe it, since the
-//!   replace path reads it before compiling.
-//!
-//! With `i` (and not `u`, whose case folding maps U+017F and U+212A to ASCII
-//! letters) a class's set holds both cases of each ASCII letter before any
-//! negation: without `u`, Canonicalize never maps a unit of 0x80 or above to
-//! ASCII, nor ASCII to one. Anchored filters leave `i` to the engine, and
-//! `v` is left to the runtime's classifier. A filter is sound for any
-//! subject: it only rejects subjects that no arm can match.
+//! - **4 words (`len == 4`)**: Exact 1-unit positive ASCII matcher (`0..=127`),
+//!   including single literals, hex escapes (`\xHH`, `\uHHHH` `< 0x80`), positive
+//!   ASCII character classes, and single-unit positive ASCII alternations such as
+//!   `/&|<|>|"|'/g` or `/(?:a|b|c)/i` (without `u`/`v`).
+//! - **5 words (`len == 5`)**: Exact 1-unit matcher with non-ASCII rules in `words[4]`
+//!   (`bit 0`: `\s` whitespace; `bit 1`: negated `[^...]` / `\D` / `\W` / `\S`,
+//!   admitted only when neither `u` nor `v` is set so UTF-16 code-unit matching is
+//!   exact across surrogate pairs and line terminators).
+//! - **Sequence words (`len >= 6`, `words[4] < 0`)**: Exact capture-free deterministic
+//!   sequence matcher (`1..=32` steps, optional `^` and `$` when `!multiline`,
+//!   greedy `EXACT_1`, `+`, `*`, `?`, and expanded `{1..=16}` quantifiers verified
+//!   backtrack-free by pairwise step disjointness, when neither `u` nor `v` is set).
+//!   Publishes match bounds directly into `$fs_rx_recent_result[576..578]`
+//!   (`$fs_regex_captures_recent_base = 576`) so `.exec()`, `.test()`, `match`,
+//!   `replace`, `search`, `split`, and `/d` `indices` run in pure Wasm.
+//! - **Filter words (`len >= 6`, `words[4] == 1`)**: Sound 2-unit anchored-prefix
+//!   rejection filter for general `^` alternations with captures when `!multiline`
+//!   and `!ignoreCase`.
 use super::raw;
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 
@@ -55,6 +46,16 @@ pub(crate) fn install(module: &mut WatModule) {
          local.get $out local.get $j array.get $I64Array
          i64.const 1 local.get $c i64.extend_i32_u i64.shl i64.or
          array.set $I64Array",
+    );
+    raw(
+        module,
+        "fs_rx_fold_icase",
+        &[("$hi", T::I64)],
+        Some(T::I64),
+        &[],
+        "local.get $hi
+         local.get $hi i64.const 0x7FFFFFE i64.and i64.const 32 i64.shl i64.or
+         local.get $hi i64.const 0x7FFFFFE00000000 i64.and i64.const 32 i64.shr_u i64.or",
     );
     // The ASCII unit of the \xHH or \uHHHH whose letter is at `pos`, or -1
     // when it is malformed (an identity escape), braced, or 0x80 and above.
@@ -98,12 +99,14 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $c i32.const 117 i32.eq i32.const 2 i32.shl i32.add"
         ),
     );
-    // The unit an escape at `pos` (after the backslash) denotes, or -2, -3
-    // and -4 for \d, \w and \s, or -1 for one this module does not take.
+    // The unit an escape at `pos` (after the backslash) denotes, or:
+    //   -2 = \d, -3 = \w, -4 = \s, -5 = \D, -6 = \W, -7 = \S (last three only when !(mode & 2)),
+    //   -1 = unsupported.
+    // `mode`: bit 0 = in_class, bit 1 = unicode (u|v), bit 2 = ignoreCase.
     raw(
         module,
         "fs_rx_escape",
-        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$in_class", T::I32)],
+        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$mode", T::I32)],
         Some(T::I32),
         &[("$e", T::I32)],
         &format!(
@@ -117,8 +120,13 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $e i32.const 100 i32.eq if i32.const -2 return end
              local.get $e i32.const 119 i32.eq if i32.const -3 return end
              local.get $e i32.const 115 i32.eq if i32.const -4 return end
+             local.get $mode i32.const 2 i32.and i32.eqz if
+               local.get $e i32.const 68 i32.eq if i32.const -5 return end
+               local.get $e i32.const 87 i32.eq if i32.const -6 return end
+               local.get $e i32.const 83 i32.eq if i32.const -7 return end
+             end
              local.get $e i32.const 98 i32.eq if
-               local.get $in_class if i32.const 8 return end
+               local.get $mode i32.const 1 i32.and if i32.const 8 return end
                i32.const -1 return
              end
              local.get $e i32.const 48 i32.eq if
@@ -129,7 +137,7 @@ pub(crate) fn install(module: &mut WatModule) {
                i32.const 0 return
              end
              local.get $e i32.const 120 i32.eq local.get $e i32.const 117 i32.eq i32.or if
-               local.get $in_class i32.const 1 i32.gt_u if i32.const -1 return end
+               local.get $mode i32.const 5 i32.and i32.const 5 i32.eq if i32.const -1 return end
                local.get $src local.get $pos local.get $end call $fs_rx_hex return
              end
              local.get $e i32.const 128 i32.ge_u if i32.const -1 return end
@@ -140,6 +148,10 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $e"
         ),
     );
+    // Contribute escape `$e` into `$out[$k..$k+3]`, where `$out[$k+2]` holds
+    // the 2-bit non-ASCII mask `na`:
+    //   bit 0 (1): matches non-space units >= 128
+    //   bit 1 (2): matches space units >= 128 (`fs_regexp_space_unit`)
     raw(
         module,
         "fs_rx_escape_set",
@@ -150,44 +162,100 @@ pub(crate) fn install(module: &mut WatModule) {
            local.get $out local.get $k local.get $e call $fs_rx_set return
          end
          local.get $e i32.const -4 i32.eq if
-           local.get $out local.get $k i32.const 2 i32.add i64.const 1 array.set $I64Array
+           local.get $out local.get $k i32.const 2 i32.add local.tee $j
+           local.get $out local.get $j array.get $I64Array i64.const 2 i64.or array.set $I64Array
            local.get $out local.get $k
            local.get $out local.get $k array.get $I64Array i64.const 0x100003E00 i64.or
            array.set $I64Array
            return
          end
-         local.get $out local.get $k
-         local.get $out local.get $k array.get $I64Array i64.const 0x03FF000000000000 i64.or
-         array.set $I64Array
-         local.get $e i32.const -3 i32.eq if
-           local.get $out local.get $k i32.const 1 i32.add local.tee $j
-           local.get $out local.get $j array.get $I64Array i64.const 0x07FFFFFE87FFFFFE i64.or
+         local.get $e i32.const -2 i32.eq local.get $e i32.const -3 i32.eq i32.or if
+           local.get $out local.get $k
+           local.get $out local.get $k array.get $I64Array i64.const 0x03FF000000000000 i64.or
            array.set $I64Array
-         end",
+           local.get $e i32.const -3 i32.eq if
+             local.get $out local.get $k i32.const 1 i32.add local.tee $j
+             local.get $out local.get $j array.get $I64Array i64.const 0x07FFFFFE87FFFFFE i64.or
+             array.set $I64Array
+           end
+           return
+         end
+         local.get $e i32.const -5 i32.eq if
+           local.get $out local.get $k
+           local.get $out local.get $k array.get $I64Array i64.const 0x03FF000000000000 i64.const -1 i64.xor i64.or
+           array.set $I64Array
+           local.get $out local.get $k i32.const 1 i32.add i64.const -1 array.set $I64Array
+           local.get $out local.get $k i32.const 2 i32.add i64.const 3 array.set $I64Array
+           return
+         end
+         local.get $e i32.const -6 i32.eq if
+           local.get $out local.get $k
+           local.get $out local.get $k array.get $I64Array i64.const 0x03FF000000000000 i64.const -1 i64.xor i64.or
+           array.set $I64Array
+           local.get $out local.get $k i32.const 1 i32.add local.tee $j
+           local.get $out local.get $j array.get $I64Array i64.const 0x07FFFFFE87FFFFFE i64.const -1 i64.xor i64.or
+           array.set $I64Array
+           local.get $out local.get $k i32.const 2 i32.add i64.const 3 array.set $I64Array
+           return
+         end
+         local.get $out local.get $k
+         local.get $out local.get $k array.get $I64Array i64.const 0x100003E00 i64.const -1 i64.xor i64.or
+         array.set $I64Array
+         local.get $out local.get $k i32.const 1 i32.add i64.const -1 array.set $I64Array
+         local.get $out local.get $k i32.const 2 i32.add local.tee $j
+         local.get $out local.get $j array.get $I64Array i64.const 1 i64.or array.set $I64Array",
     );
-    // A positive class contributes to out[0..2] (\s also sets out[2]).
-    // The class mode includes the ignoreCase bit. Leave hex escapes in
-    // such classes to the engine, which also handles exec and split and
-    // can fold non-ASCII input differently from the bitmap matcher.
+    // Character class `[...]` or negated `[^...]` at `pos` (`src[pos] == '['`).
+    // Writes `(lo, hi, na)` into `out[0..3]` (with ignoreCase folding applied
+    // BEFORE negation) and returns the position after `']'`, or -1.
     raw(
         module,
         "fs_rx_class",
-        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$out", out.clone()), ("$class_mode", T::I32)],
+        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$out", out.clone()), ("$mode", T::I32)],
         Some(T::I32),
-        &[("$i", T::I32), ("$ch", T::I32), ("$prev", T::I32), ("$nx", T::I32), ("$e", T::I32)],
+        &[
+            ("$i", T::I32),
+            ("$ch", T::I32),
+            ("$prev", T::I32),
+            ("$nx", T::I32),
+            ("$e", T::I32),
+            ("$neg", T::I32),
+            ("$cmode", T::I32),
+        ],
         &format!(
-            "local.get $pos i32.const 1 i32.add local.tee $i local.get $end i32.ge_s if i32.const -1 return end
+            "local.get $out i32.const 0 i64.const 0 array.set $I64Array
+             local.get $out i32.const 1 i64.const 0 array.set $I64Array
+             local.get $out i32.const 2 i64.const 0 array.set $I64Array
+             local.get $pos i32.const 1 i32.add local.tee $i local.get $end i32.ge_s if i32.const -1 return end
              local.get $src local.get $i {CODE} local.tee $ch
-             i32.const 94 i32.eq if i32.const -1 return end
+             i32.const 94 i32.eq if
+               local.get $mode i32.const 2 i32.and if i32.const -1 return end
+               i32.const 1 local.set $neg
+               local.get $i i32.const 1 i32.add local.tee $i local.get $end i32.ge_s if i32.const -1 return end
+               local.get $src local.get $i {CODE} local.set $ch
+             end
              local.get $ch i32.const 93 i32.eq if i32.const -1 return end
+             local.get $mode i32.const 1 i32.or local.set $cmode
              i32.const -1 local.set $prev
              loop $members
                local.get $i local.get $end i32.ge_s if i32.const -1 return end
                local.get $src local.get $i {CODE} local.tee $ch
-               i32.const 93 i32.eq if local.get $i i32.const 1 i32.add return end
+               i32.const 93 i32.eq if
+                 local.get $mode i32.const 4 i32.and if
+                   local.get $out i32.const 1
+                   local.get $out i32.const 1 array.get $I64Array call $fs_rx_fold_icase
+                   array.set $I64Array
+                 end
+                 local.get $neg if
+                   local.get $out i32.const 0 local.get $out i32.const 0 array.get $I64Array i64.const -1 i64.xor array.set $I64Array
+                   local.get $out i32.const 1 local.get $out i32.const 1 array.get $I64Array i64.const -1 i64.xor array.set $I64Array
+                   local.get $out i32.const 2 local.get $out i32.const 2 array.get $I64Array i64.const 3 i64.xor array.set $I64Array
+                 end
+                 local.get $i i32.const 1 i32.add return
+               end
                local.get $ch i32.const 128 i32.ge_u if i32.const -1 return end
                local.get $ch i32.const 92 i32.eq if
-                 local.get $src local.get $i i32.const 1 i32.add local.get $end local.get $class_mode call $fs_rx_escape local.tee $e
+                 local.get $src local.get $i i32.const 1 i32.add local.get $end local.get $cmode call $fs_rx_escape local.tee $e
                  i32.const -1 i32.eq if i32.const -1 return end
                  local.get $src local.get $i i32.const 1 i32.add call $fs_rx_escape_end local.set $i
                  local.get $e i32.const 0 i32.lt_s if
@@ -210,7 +278,7 @@ pub(crate) fn install(module: &mut WatModule) {
                    local.get $src local.get $i {CODE} local.tee $nx
                    i32.const 93 i32.ne if
                      local.get $nx i32.const 92 i32.eq if
-                       local.get $src local.get $i i32.const 1 i32.add local.get $end local.get $class_mode call $fs_rx_escape local.tee $nx
+                       local.get $src local.get $i i32.const 1 i32.add local.get $end local.get $cmode call $fs_rx_escape local.tee $nx
                        i32.const 0 i32.lt_s if i32.const -1 return end
                        local.get $src local.get $i i32.const 1 i32.add call $fs_rx_escape_end local.set $i
                      else
@@ -235,25 +303,42 @@ pub(crate) fn install(module: &mut WatModule) {
              unreachable"
         ),
     );
-    // One character, escape or class at `pos`, into out[0], out[1]: the
-    // position after it, or -1.
+    // One single-unit atom at `pos` (literal, escape, `[...]`/`[^...]`, or
+    // non-capturing `(?:a|b)` single-unit union) into `out[0..3]`.
     raw(
         module,
-        "fs_rx_atom",
-        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$out", out.clone())],
+        "fs_rx_atom_mode",
+        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$out", out.clone()), ("$mode", T::I32)],
         Some(T::I32),
         &[("$c", T::I32), ("$e", T::I32)],
         &format!(
-            "local.get $pos local.get $end i32.ge_s if i32.const -1 return end
+            "local.get $out i32.const 0 i64.const 0 array.set $I64Array
+             local.get $out i32.const 1 i64.const 0 array.set $I64Array
+             local.get $out i32.const 2 i64.const 0 array.set $I64Array
+             local.get $pos local.get $end i32.ge_s if i32.const -1 return end
              local.get $src local.get $pos {CODE} local.tee $c
              i32.const 91 i32.eq if
-               local.get $src local.get $pos local.get $end local.get $out i32.const 1 call $fs_rx_class return
+               local.get $src local.get $pos local.get $end local.get $out local.get $mode call $fs_rx_class return
              end
              local.get $c i32.const 92 i32.eq if
-               local.get $src local.get $pos i32.const 1 i32.add local.get $end i32.const 0 call $fs_rx_escape local.tee $e
+               local.get $src local.get $pos i32.const 1 i32.add local.get $end local.get $mode i32.const -2 i32.and call $fs_rx_escape local.tee $e
                i32.const -1 i32.eq if i32.const -1 return end
                local.get $out i32.const 0 local.get $e call $fs_rx_escape_set
+               local.get $mode i32.const 4 i32.and if
+                 local.get $out i32.const 1
+                 local.get $out i32.const 1 array.get $I64Array call $fs_rx_fold_icase
+                 array.set $I64Array
+               end
                local.get $src local.get $pos i32.const 1 i32.add call $fs_rx_escape_end return
+             end
+             local.get $c i32.const 40 i32.eq if
+               local.get $pos i32.const 3 i32.add local.get $end i32.ge_s if i32.const -1 return end
+               local.get $src local.get $pos i32.const 1 i32.add {CODE} i32.const 63 i32.ne if i32.const -1 return end
+               local.get $src local.get $pos i32.const 2 i32.add {CODE} i32.const 58 i32.ne if i32.const -1 return end
+               local.get $src local.get $pos i32.const 3 i32.add local.get $end i32.const 0 local.get $out local.get $mode
+               call $fs_rx_unit_union local.tee $e
+               i32.const 0 i32.lt_s if i32.const -1 return end
+               local.get $e i32.const 1 i32.add return
              end
              local.get $c i32.const 128 i32.ge_u if i32.const -1 return end
              local.get $c i32.const 36 i32.eq
@@ -265,11 +350,77 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $c i32.const 123 i32.sub i32.const 3 i32.lt_u i32.or
              if i32.const -1 return end
              local.get $out i32.const 0 local.get $c call $fs_rx_set
+             local.get $mode i32.const 4 i32.and if
+               local.get $out i32.const 1
+               local.get $out i32.const 1 array.get $I64Array call $fs_rx_fold_icase
+               array.set $I64Array
+             end
              local.get $pos i32.const 1 i32.add"
         ),
     );
-    // The quantifier at `pos`: (position after it << 2) | kind, where kind
-    // is 0 (none), 1 (`+`, at least once) or 2 (possibly none, or unknown).
+    // Single-unit alternation `arm (| arm)*`, returning `end` when `top != 0`
+    // or the closing `')'` index when `top == 0`, with union in `out[0..3]`.
+    raw(
+        module,
+        "fs_rx_unit_union",
+        &[
+            ("$src", T::Anyref),
+            ("$pos", T::I32),
+            ("$end", T::I32),
+            ("$top", T::I32),
+            ("$out", out.clone()),
+            ("$mode", T::I32),
+        ],
+        Some(T::I32),
+        &[
+            ("$next", T::I32),
+            ("$ch", T::I32),
+            ("$ulo", T::I64),
+            ("$uhi", T::I64),
+            ("$una", T::I64),
+        ],
+        &format!(
+            "loop $arms
+               local.get $src local.get $pos local.get $end local.get $out local.get $mode
+               call $fs_rx_atom_mode local.tee $next
+               i32.const 0 i32.lt_s if i32.const -1 return end
+               local.get $ulo local.get $out i32.const 0 array.get $I64Array i64.or local.set $ulo
+               local.get $uhi local.get $out i32.const 1 array.get $I64Array i64.or local.set $uhi
+               local.get $una local.get $out i32.const 2 array.get $I64Array i64.or local.set $una
+               local.get $next local.get $end i32.ge_s if
+                 local.get $top if
+                   local.get $out i32.const 0 local.get $ulo array.set $I64Array
+                   local.get $out i32.const 1 local.get $uhi array.set $I64Array
+                   local.get $out i32.const 2 local.get $una array.set $I64Array
+                   local.get $end return
+                 end
+                 i32.const -1 return
+               end
+               local.get $src local.get $next {CODE} local.tee $ch
+               i32.const 41 i32.eq if
+                 local.get $top if i32.const -1 return end
+                 local.get $out i32.const 0 local.get $ulo array.set $I64Array
+                 local.get $out i32.const 1 local.get $uhi array.set $I64Array
+                 local.get $out i32.const 2 local.get $una array.set $I64Array
+                 local.get $next return
+               end
+               local.get $ch i32.const 124 i32.ne if i32.const -1 return end
+               local.get $next i32.const 1 i32.add local.set $pos
+               br $arms
+             end
+             unreachable"
+        ),
+    );
+    raw(
+        module,
+        "fs_rx_atom",
+        &[("$src", T::Anyref), ("$pos", T::I32), ("$end", T::I32), ("$out", out.clone())],
+        Some(T::I32),
+        &[],
+        "local.get $src local.get $pos local.get $end local.get $out i32.const 0 call $fs_rx_atom_mode",
+    );
+    // The quantifier at `pos` for anchored filters: (position after it << 2) | kind,
+    // where kind is 0 (none), 1 (`+`, at least once) or 2 (possibly none, or unknown).
     raw(
         module,
         "fs_rx_quant",
@@ -386,8 +537,6 @@ pub(crate) fn install(module: &mut WatModule) {
                  i32.const 3 i32.and i32.const 2 i32.eq if i32.const -1 return end
                  local.get $q i32.const 2 i32.shr_u local.set $n
                else
-                 local.get $out i32.const 0 i64.const 0 array.set $I64Array
-                 local.get $out i32.const 1 i64.const 0 array.set $I64Array
                  local.get $src local.get $pos local.get $end local.get $out call $fs_rx_atom local.tee $n
                  i32.const 0 i32.lt_s if i32.const -1 return end
                  local.get $out i32.const 0 array.get $I64Array local.set $lo
@@ -401,8 +550,6 @@ pub(crate) fn install(module: &mut WatModule) {
                  local.get $b i32.eqz if
                    local.get $n local.get $end i32.lt_s if
                      local.get $src local.get $n {CODE} i32.const 40 i32.ne if
-                       local.get $out i32.const 0 i64.const 0 array.set $I64Array
-                       local.get $out i32.const 1 i64.const 0 array.set $I64Array
                        local.get $src local.get $n local.get $end local.get $out call $fs_rx_atom local.tee $inner
                        i32.const 0 i32.ge_s if
                          local.get $src local.get $inner local.get $end call $fs_rx_quant
@@ -444,8 +591,7 @@ pub(crate) fn install(module: &mut WatModule) {
              unreachable"
         ),
     );
-    // The number of capturing groups, or -1 for a named one (whose names the
-    // record would also need).
+    // The number of capturing groups, or -1 for a named one.
     raw(
         module,
         "fs_rx_groups",
@@ -484,10 +630,243 @@ pub(crate) fn install(module: &mut WatModule) {
              unreachable"
         ),
     );
-    // An exact class needs two bitmap words and the non-ASCII flags.
-    // Only anchored alternatives need a second-unit map for every ASCII
-    // lead. A plain escape can share the class path via fs_rx_atom, which
-    // distinguishes a word boundary outside a class from a backspace in it.
+    // Convert 2-bit `na` mask (bit 0 = non-space >=128, bit 1 = space >=128)
+    // to 5-word/step `ws` encoding (0 = none, 1 = space, 2 = all, 3 = non-space).
+    raw(
+        module,
+        "fs_rx_na_to_ws",
+        &[("$na", T::I32)],
+        Some(T::I32),
+        &[],
+        "local.get $na i32.eqz if i32.const 0 return end
+         local.get $na i32.const 2 i32.eq if i32.const 1 return end
+         local.get $na i32.const 3 i32.eq if i32.const 2 return end
+         i32.const 3",
+    );
+    // Compile a deterministic capture-free sequence (`1..=32` steps) into a
+    // negative-tagged (`words[4] < 0`) `$I32Array` of length `6 + 5 * n`.
+    raw(
+        module,
+        "fs_rx_parse_seq",
+        &[
+            ("$record", T::r#ref("$RegExpRecord")),
+            ("$src", T::Anyref),
+            ("$len", T::I32),
+            ("$bits", T::I32),
+            ("$mode", T::I32),
+        ],
+        Some(T::Anyref),
+        &[
+            ("$buf", T::ref_null("$I64Array")),
+            ("$words", T::ref_null("$I32Array")),
+            ("$pos", T::I32),
+            ("$next", T::I32),
+            ("$anchor_start", T::I32),
+            ("$anchor_end", T::I32),
+            ("$n", T::I32),
+            ("$min_len", T::I32),
+            ("$all_exact", T::I32),
+            ("$qc", T::I32),
+            ("$q", T::I32),
+            ("$rep", T::I32),
+            ("$p2", T::I32),
+            ("$digits", T::I32),
+            ("$i", T::I32),
+            ("$k", T::I32),
+            ("$base", T::I32),
+            ("$wbase", T::I32),
+            ("$lead", T::I32),
+            ("$lo", T::I64),
+            ("$hi", T::I64),
+            ("$na", T::I64),
+        ],
+        &format!(
+            "local.get $bits i32.const 96 i32.and if ref.null any return end
+             local.get $src i32.const 0 local.get $len call $fs_rx_skip_arm
+             local.get $len i32.ne if ref.null any return end
+             i32.const 1 local.set $all_exact
+             local.get $src i32.const 0 {CODE} i32.const 94 i32.eq if
+               local.get $bits i32.const 8 i32.and if ref.null any return end
+               i32.const 1 local.set $anchor_start
+               i32.const 1 local.set $pos
+             end
+             i32.const 132 array.new_default $I64Array local.set $buf
+             block $steps_done
+               loop $steps
+                 local.get $pos local.get $len i32.ge_s br_if $steps_done
+                 local.get $pos i32.const 1 i32.add local.get $len i32.eq if
+                   local.get $src local.get $pos {CODE} i32.const 36 i32.eq if
+                     local.get $bits i32.const 8 i32.and if ref.null any return end
+                     i32.const 1 local.set $anchor_end
+                     local.get $len local.set $pos
+                     br $steps_done
+                   end
+                 end
+                 local.get $n i32.const 32 i32.ge_s if ref.null any return end
+                 local.get $src local.get $pos local.get $len local.get $buf ref.as_non_null local.get $mode
+                 call $fs_rx_atom_mode local.tee $next
+                 i32.const 0 i32.lt_s if ref.null any return end
+                 local.get $buf i32.const 0 array.get $I64Array local.set $lo
+                 local.get $buf i32.const 1 array.get $I64Array local.set $hi
+                 local.get $buf i32.const 2 array.get $I64Array local.set $na
+                 local.get $lo local.get $hi i64.or local.get $na i64.or i64.eqz if ref.null any return end
+                 i32.const 1 local.set $rep
+                 i32.const 0 local.set $q
+                 local.get $next local.set $pos
+                 local.get $next local.get $len i32.lt_s if
+                   local.get $src local.get $next {CODE} local.tee $qc
+                   i32.const 43 i32.eq if
+                     local.get $next i32.const 1 i32.add local.tee $pos local.get $len i32.lt_s if
+                       local.get $src local.get $pos {CODE} i32.const 63 i32.eq if ref.null any return end
+                     end
+                     i32.const 1 local.set $q
+                     i32.const 0 local.set $all_exact
+                   else
+                     local.get $qc i32.const 42 i32.eq if
+                       local.get $next i32.const 1 i32.add local.tee $pos local.get $len i32.lt_s if
+                         local.get $src local.get $pos {CODE} i32.const 63 i32.eq if ref.null any return end
+                       end
+                       i32.const 2 local.set $q
+                       i32.const 0 local.set $all_exact
+                     else
+                       local.get $qc i32.const 63 i32.eq if
+                         local.get $next i32.const 1 i32.add local.tee $pos local.get $len i32.lt_s if
+                           local.get $src local.get $pos {CODE} i32.const 63 i32.eq if ref.null any return end
+                         end
+                         i32.const 3 local.set $q
+                         i32.const 0 local.set $all_exact
+                       else
+                         local.get $qc i32.const 123 i32.eq if
+                           local.get $next i32.const 1 i32.add local.set $p2
+                           i32.const 0 local.set $rep
+                           i32.const 0 local.set $digits
+                           block $end_num
+                             loop $num
+                               local.get $p2 local.get $len i32.ge_s br_if $end_num
+                               local.get $src local.get $p2 {CODE} i32.const 48 i32.sub local.tee $qc
+                               i32.const 10 i32.ge_u br_if $end_num
+                               local.get $rep i32.const 10 i32.mul local.get $qc i32.add local.tee $rep
+                               i32.const 16 i32.gt_s if ref.null any return end
+                               local.get $digits i32.const 1 i32.add local.set $digits
+                               local.get $p2 i32.const 1 i32.add local.set $p2
+                               br $num
+                             end
+                           end
+                           local.get $digits i32.eqz local.get $rep i32.eqz i32.or
+                           local.get $p2 local.get $len i32.ge_s i32.or if ref.null any return end
+                           local.get $src local.get $p2 {CODE} i32.const 125 i32.ne if ref.null any return end
+                           local.get $p2 i32.const 1 i32.add local.tee $pos local.get $len i32.lt_s if
+                             local.get $src local.get $pos {CODE} i32.const 63 i32.eq if ref.null any return end
+                           end
+                           local.get $n local.get $rep i32.add i32.const 32 i32.gt_s if ref.null any return end
+                         end
+                       end
+                     end
+                   end
+                 end
+                 loop $emit
+                   local.get $n i32.const 2 i32.shl i32.const 4 i32.add local.set $base
+                   local.get $buf local.get $base local.get $lo array.set $I64Array
+                   local.get $buf local.get $base i32.const 1 i32.add local.get $hi array.set $I64Array
+                   local.get $buf local.get $base i32.const 2 i32.add local.get $na array.set $I64Array
+                   local.get $buf local.get $base i32.const 3 i32.add local.get $q i64.extend_i32_u array.set $I64Array
+                   local.get $n i32.const 1 i32.add local.set $n
+                   local.get $q i32.const 1 i32.le_u if
+                     local.get $min_len i32.const 1 i32.add local.set $min_len
+                   end
+                   local.get $rep i32.const 1 i32.sub local.tee $rep i32.const 0 i32.gt_s br_if $emit
+                 end
+                 br $steps
+               end
+             end
+             local.get $n i32.eqz local.get $pos local.get $len i32.ne i32.or if ref.null any return end
+             i32.const 0 local.set $i
+             block $checked
+               loop $check
+                 local.get $i local.get $n i32.ge_s br_if $checked
+                 local.get $i i32.const 2 i32.shl i32.const 4 i32.add local.set $base
+                 local.get $buf local.get $base i32.const 3 i32.add array.get $I64Array i32.wrap_i64 local.set $q
+                 local.get $q i32.eqz i32.eqz local.get $i i32.const 1 i32.add local.get $n i32.lt_s i32.and if
+                   local.get $anchor_start i32.eqz if
+                     local.get $q i32.const 1 i32.eq local.get $q i32.const 2 i32.eq i32.or if
+                       ref.null any return
+                     end
+                   end
+                   local.get $buf local.get $base array.get $I64Array local.set $lo
+                   local.get $buf local.get $base i32.const 1 i32.add array.get $I64Array local.set $hi
+                   local.get $buf local.get $base i32.const 2 i32.add array.get $I64Array local.set $na
+                   local.get $i i32.const 1 i32.add local.set $k
+                   block $next_i
+                     loop $disjoint
+                       local.get $k local.get $n i32.ge_s br_if $next_i
+                       local.get $k i32.const 2 i32.shl i32.const 4 i32.add local.set $wbase
+                       local.get $buf local.get $wbase array.get $I64Array local.get $lo i64.and
+                       local.get $buf local.get $wbase i32.const 1 i32.add array.get $I64Array local.get $hi i64.and i64.or
+                       local.get $buf local.get $wbase i32.const 2 i32.add array.get $I64Array local.get $na i64.and i64.or
+                       i64.eqz i32.eqz if ref.null any return end
+                       local.get $buf local.get $wbase i32.const 3 i32.add array.get $I64Array i32.wrap_i64
+                       i32.const 1 i32.le_u br_if $next_i
+                       local.get $k i32.const 1 i32.add local.set $k
+                       br $disjoint
+                     end
+                   end
+                 end
+                 local.get $i i32.const 1 i32.add local.set $i
+                 br $check
+               end
+             end
+             i32.const -1 local.set $lead
+             local.get $buf i32.const 7 array.get $I64Array i32.wrap_i64 i32.const 1 i32.le_u
+             local.get $buf i32.const 6 array.get $I64Array i64.eqz i32.and if
+               local.get $buf i32.const 4 array.get $I64Array local.tee $lo i64.popcnt
+               local.get $buf i32.const 5 array.get $I64Array local.tee $hi i64.popcnt
+               i64.add i64.const 1 i64.eq if
+                 local.get $lo i64.eqz i32.eqz if (result i32)
+                   local.get $lo i64.ctz i32.wrap_i64
+                 else
+                   local.get $hi i64.ctz i32.wrap_i64 i32.const 64 i32.add
+                 end
+                 local.set $lead
+               else
+                 i32.const -2 local.set $lead
+               end
+             end
+             local.get $n i32.const 5 i32.mul i32.const 6 i32.add array.new_default $I32Array local.set $words
+             local.get $words i32.const 4
+             i32.const -2147483648
+             local.get $anchor_start i32.or
+             local.get $anchor_end i32.const 1 i32.shl i32.or
+             local.get $n i32.const 2 i32.shl i32.or
+             local.get $min_len i32.const 8 i32.shl i32.or
+             local.get $anchor_start i32.eqz local.get $anchor_end i32.and local.get $all_exact i32.and
+             i32.const 16 i32.shl i32.or
+             array.set $I32Array
+             local.get $words i32.const 5 local.get $lead array.set $I32Array
+             i32.const 0 local.set $i
+             loop $copy
+               local.get $i i32.const 2 i32.shl i32.const 4 i32.add local.set $base
+               local.get $i i32.const 5 i32.mul i32.const 6 i32.add local.set $wbase
+               local.get $buf local.get $base array.get $I64Array local.set $lo
+               local.get $buf local.get $base i32.const 1 i32.add array.get $I64Array local.set $hi
+               local.get $words local.get $wbase local.get $lo i32.wrap_i64 array.set $I32Array
+               local.get $words local.get $wbase i32.const 1 i32.add local.get $lo i64.const 32 i64.shr_u i32.wrap_i64 array.set $I32Array
+               local.get $words local.get $wbase i32.const 2 i32.add local.get $hi i32.wrap_i64 array.set $I32Array
+               local.get $words local.get $wbase i32.const 3 i32.add local.get $hi i64.const 32 i64.shr_u i32.wrap_i64 array.set $I32Array
+               local.get $words local.get $wbase i32.const 4 i32.add
+               local.get $buf local.get $base i32.const 3 i32.add array.get $I64Array i32.wrap_i64
+               local.get $buf local.get $base i32.const 2 i32.add array.get $I64Array i32.wrap_i64 call $fs_rx_na_to_ws
+               i32.const 2 i32.shl i32.or
+               array.set $I32Array
+               local.get $i i32.const 1 i32.add local.tee $i local.get $n i32.lt_s br_if $copy
+             end
+             local.get $record i32.const 0 struct.set $RegExpRecord $groups
+             local.get $words"
+        ),
+    );
+    // Classifier entry:
+    //   1. Single-unit classes, escapes, and single-unit `|` alternations -> 4- or 5-word `$I32Array`.
+    //   2. Deterministic capture-free sequences (`^`, `$`, greedy `+`/`*`/`?`/`{n}`) -> `words[4] < 0`.
+    //   3. General `^` anchored-prefix filter with captures -> `words[4] == 1`.
     raw(
         module,
         "fs_regexp_fast_class",
@@ -495,6 +874,7 @@ pub(crate) fn install(module: &mut WatModule) {
         Some(T::Anyref),
         &[
             ("$bits", T::I32),
+            ("$mode", T::I32),
             ("$src", T::Anyref),
             ("$len", T::I32),
             ("$c", T::I32),
@@ -506,6 +886,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$s", T::I64),
             ("$out", T::ref_null("$I64Array")),
             ("$words", T::ref_null("$I32Array")),
+            ("$seq", T::Anyref),
         ],
         &format!(
             "local.get $record struct.get $RegExpRecord $bits local.tee $bits
@@ -513,33 +894,17 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $bits i32.const 36 i32.and i32.const 36 i32.eq if ref.null any return end
              local.get $record struct.get $RegExpRecord $source local.tee $src
              call $fs_regex_string_length local.tee $len
-             i32.const 2 i32.lt_s if ref.null any return end
-             local.get $src i32.const 0 {CODE} local.tee $c i32.const 91 i32.eq
-             local.get $c i32.const 92 i32.eq local.get $len i32.const 2 i32.eq i32.and i32.or if
-               i32.const 3 array.new_default $I64Array local.set $out
-               local.get $c i32.const 91 i32.eq if
-                 local.get $src i32.const 1 {CODE} i32.const 94 i32.eq local.set $k
-                 local.get $src local.get $k local.get $len local.get $out ref.as_non_null
-                 local.get $bits i32.const 4 i32.and i32.const 1 i32.or call $fs_rx_class
-                 local.get $len i32.ne if ref.null any return end
-               else
-                 local.get $src i32.const 0 local.get $len local.get $out ref.as_non_null call $fs_rx_atom
-                 local.get $len i32.ne if ref.null any return end
-               end
+             i32.const 1 i32.lt_s if ref.null any return end
+             local.get $bits i32.const 96 i32.and i32.eqz i32.eqz i32.const 1 i32.shl
+             local.get $bits i32.const 4 i32.and i32.or local.set $mode
+             i32.const 3 array.new_default $I64Array local.set $out
+             local.get $src i32.const 0 local.get $len i32.const 1 local.get $out ref.as_non_null local.get $mode
+             call $fs_rx_unit_union local.get $len i32.eq if
                local.get $out i32.const 0 array.get $I64Array local.set $lo
                local.get $out i32.const 1 array.get $I64Array local.set $hi
-               local.get $bits i32.const 4 i32.and if
-                 local.get $hi
-                 local.get $hi i64.const 0x7FFFFFE i64.and i64.const 32 i64.shl i64.or
-                 local.get $hi i64.const 0x7FFFFFE00000000 i64.and i64.const 32 i64.shr_u i64.or
-                 local.set $hi
-               end
                local.get $out i32.const 2 array.get $I64Array i32.wrap_i64 local.set $g
-               local.get $k if
-                 local.get $lo i64.const -1 i64.xor local.set $lo
-                 local.get $hi i64.const -1 i64.xor local.set $hi
-                 local.get $g i32.const 2 i32.or local.set $g
-               end
+               local.get $lo local.get $hi i64.or i64.eqz local.get $g i32.eqz i32.and if ref.null any return end
+               local.get $record i32.const 0 struct.set $RegExpRecord $groups
                local.get $g i32.eqz if
                  local.get $lo i32.wrap_i64 local.get $lo i64.const 32 i64.shr_u i32.wrap_i64
                  local.get $hi i32.wrap_i64 local.get $hi i64.const 32 i64.shr_u i32.wrap_i64
@@ -547,9 +912,14 @@ pub(crate) fn install(module: &mut WatModule) {
                end
                local.get $lo i32.wrap_i64 local.get $lo i64.const 32 i64.shr_u i32.wrap_i64
                local.get $hi i32.wrap_i64 local.get $hi i64.const 32 i64.shr_u i32.wrap_i64
-               local.get $g array.new_fixed $I32Array 5 return
+               local.get $g call $fs_rx_na_to_ws
+               array.new_fixed $I32Array 5 return
              end
-             local.get $c i32.const 94 i32.ne if ref.null any return end
+             local.get $len i32.const 2 i32.lt_s if ref.null any return end
+             local.get $record local.get $src local.get $len local.get $bits local.get $mode
+             call $fs_rx_parse_seq local.tee $seq
+             ref.is_null i32.eqz if local.get $seq return end
+             local.get $src i32.const 0 {CODE} i32.const 94 i32.ne if ref.null any return end
              local.get $bits i32.const 12 i32.and if ref.null any return end
              i32.const 262 array.new_default $I64Array local.set $out
              local.get $src i32.const 0 local.get $len i32.const 1 local.get $out ref.as_non_null call $fs_rx_alt
@@ -602,6 +972,482 @@ pub(crate) fn install(module: &mut WatModule) {
          local.get $c i32.const 12288 i32.eq i32.or
          local.get $c i32.const 65279 i32.eq i32.or",
     );
+    raw(
+        module,
+        "fs_rx_unit_match",
+        &[("$c", T::I32), ("$lo", T::I64), ("$hi", T::I64), ("$ws", T::I32)],
+        Some(T::I32),
+        &[],
+        "local.get $c i32.const 128 i32.lt_u if
+           local.get $c i32.const 64 i32.lt_u if (result i64) local.get $lo else local.get $hi end
+           local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz i32.eqz return
+         end
+         local.get $ws i32.const 1 i32.and if (result i32) local.get $c call $fs_regexp_space_unit else i32.const 0 end
+         local.get $ws i32.const 1 i32.shr_u i32.xor",
+    );
+    let load = |k: &str, target: &str| {
+        format!(
+            "local.get $words {k} array.get $I32Array i64.extend_i32_u
+             local.get $words {k} i32.const 1 i32.add array.get $I32Array i64.extend_i32_u i64.const 32 i64.shl i64.or
+             local.set ${target}"
+        )
+    };
+    let byte_match = "local.get $hi local.get $lo local.get $c i32.const 64 i32.ge_u select
+           local.get $c i64.extend_i32_u i64.shr_u i32.wrap_i64 i32.const 1 i32.and
+           local.get $ws i32.const 1 i32.and local.get $c i32.const 160 i32.eq i32.and
+           local.get $ws i32.const 1 i32.shr_u i32.xor
+           local.get $c i32.const 128 i32.lt_u select";
+    // Next match index `>= start` and `< stop` for a 5-word 1-unit class, or -1.
+    raw(
+        module,
+        "fs_rx_class5_next",
+        &[
+            ("$text", T::Anyref),
+            ("$words", T::r#ref("$I32Array")),
+            ("$start", T::I32),
+            ("$stop", T::I32),
+        ],
+        Some(T::I32),
+        &[
+            ("$lo", T::I64),
+            ("$hi", T::I64),
+            ("$ws", T::I32),
+            ("$i", T::I32),
+            ("$base", T::I32),
+            ("$c", T::I32),
+            ("$str", T::ref_null("$String")),
+            ("$data", T::Anyref),
+            ("$bytes", T::ref_null("$StringBytes")),
+            ("$chars", T::ref_null("$StringChars")),
+        ],
+        &format!(
+            "local.get $start local.get $stop i32.ge_s if i32.const -1 return end
+             {lo0} {hi0}
+             local.get $words i32.const 4 array.get $I32Array local.set $ws
+             local.get $start local.set $i
+             local.get $text ref.test (ref $StaticString) if
+               local.get $text ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $base
+               block $done
+                 loop $scan
+                   local.get $i local.get $stop i32.ge_s br_if $done
+                   local.get $base local.get $i i32.const 1 i32.shl i32.add i32.load16_u $memory
+                   local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                   if local.get $i return end
+                   local.get $i i32.const 1 i32.add local.set $i
+                   br $scan
+                 end
+               end
+               i32.const -1 return
+             end
+             local.get $text ref.cast (ref $String) local.tee $str struct.get $String $data local.tee $data
+             ref.test (ref $StringRope) if
+               local.get $str ref.as_non_null call $fs_string_flat local.set $data
+             end
+             local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $base
+             local.get $data ref.test (ref $StringBytes) if
+               local.get $data ref.cast (ref $StringBytes) local.set $bytes
+               block $done
+                 loop $scan
+                   local.get $i local.get $stop i32.ge_s br_if $done
+                   local.get $bytes local.get $base local.get $i i32.add array.get_u $StringBytes local.set $c
+                   {byte_match} if local.get $i return end
+                   local.get $i i32.const 1 i32.add local.set $i
+                   br $scan
+                 end
+               end
+               i32.const -1 return
+             end
+             local.get $data ref.cast (ref $StringChars) local.set $chars
+             block $done
+               loop $scan
+                 local.get $i local.get $stop i32.ge_s br_if $done
+                 local.get $chars local.get $base local.get $i i32.add array.get_u $StringChars
+                 local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                 if local.get $i return end
+                 local.get $i i32.const 1 i32.add local.set $i
+                 br $scan
+               end
+             end
+             i32.const -1",
+            lo0 = load("i32.const 0", "lo"),
+            hi0 = load("i32.const 2", "hi"),
+        ),
+    );
+    let read_unit = "local.get $kind i32.eqz if (result i32)
+           local.get $bytes local.get $base local.get $cur i32.add array.get_u $StringBytes
+         else
+           local.get $kind i32.const 1 i32.eq if (result i32)
+             local.get $base local.get $cur i32.const 1 i32.shl i32.add i32.load16_u $memory
+           else
+             local.get $chars local.get $base local.get $cur i32.add array.get_u $StringChars
+           end
+         end";
+    // Execute a deterministic sequence (`words[4] < 0`) from `start` within
+    // `text[0..size]`. Returns `(match_start as i64) | ((match_end as i64) << 32)`
+    // on match, or `i64.const -1` on no match.
+    raw(
+        module,
+        "fs_rx_seq_exec",
+        &[
+            ("$text", T::Anyref),
+            ("$words", T::r#ref("$I32Array")),
+            ("$start", T::I32),
+            ("$size", T::I32),
+            ("$sticky", T::I32),
+        ],
+        Some(T::I64),
+        &[
+            ("$hdr", T::I32),
+            ("$anchor_start", T::I32),
+            ("$anchor_end", T::I32),
+            ("$n", T::I32),
+            ("$min_len", T::I32),
+            ("$fixed_end", T::I32),
+            ("$lead", T::I32),
+            ("$pos", T::I32),
+            ("$max_pos", T::I32),
+            ("$cur", T::I32),
+            ("$s", T::I32),
+            ("$wbase", T::I32),
+            ("$info", T::I32),
+            ("$q", T::I32),
+            ("$ws", T::I32),
+            ("$kind", T::I32),
+            ("$base", T::I32),
+            ("$c", T::I32),
+            ("$hit", T::I32),
+            ("$lo", T::I64),
+            ("$hi", T::I64),
+            ("$lo0", T::I64),
+            ("$hi0", T::I64),
+            ("$str", T::ref_null("$String")),
+            ("$data", T::Anyref),
+            ("$bytes", T::ref_null("$StringBytes")),
+            ("$chars", T::ref_null("$StringChars")),
+        ],
+        &format!(
+            "local.get $words i32.const 4 array.get $I32Array local.tee $hdr
+             i32.const 1 i32.and local.set $anchor_start
+             local.get $hdr i32.const 1 i32.shr_u i32.const 1 i32.and local.set $anchor_end
+             local.get $hdr i32.const 2 i32.shr_u i32.const 63 i32.and local.set $n
+             local.get $hdr i32.const 8 i32.shr_u i32.const 63 i32.and local.set $min_len
+             local.get $hdr i32.const 16 i32.shr_u i32.const 1 i32.and local.set $fixed_end
+             local.get $start local.get $size i32.gt_s if i64.const -1 return end
+             local.get $size local.get $min_len i32.sub local.tee $max_pos
+             local.get $start i32.lt_s if i64.const -1 return end
+             local.get $anchor_start local.get $start i32.const 0 i32.gt_s i32.and if i64.const -1 return end
+             local.get $anchor_start local.get $sticky i32.or if
+               local.get $fixed_end if
+                 local.get $start local.get $size local.get $n i32.sub i32.ne if i64.const -1 return end
+               end
+               local.get $start local.set $pos
+               local.get $start local.set $max_pos
+             else
+               local.get $fixed_end if
+                 local.get $size local.get $n i32.sub local.tee $pos local.set $max_pos
+               else
+                 local.get $start local.set $pos
+               end
+             end
+             local.get $text ref.test (ref $StaticString) if
+               i32.const 1 local.set $kind
+               local.get $text ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $base
+             else
+               local.get $text ref.cast (ref $String) local.tee $str struct.get $String $data local.tee $data
+               ref.test (ref $StringRope) if
+                 local.get $str ref.as_non_null call $fs_string_flat local.set $data
+               end
+               local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $base
+               local.get $data ref.test (ref $StringBytes) if
+                 i32.const 0 local.set $kind
+                 local.get $data ref.cast (ref $StringBytes) local.set $bytes
+               else
+                 i32.const 2 local.set $kind
+                 local.get $data ref.cast (ref $StringChars) local.set $chars
+               end
+             end
+             {lo_step0} {hi_step0}
+             local.get $lo local.set $lo0
+             local.get $hi local.set $hi0
+             local.get $words i32.const 5 array.get $I32Array local.set $lead
+             local.get $n i32.const 1 i32.eq if
+               local.get $words i32.const 10 array.get $I32Array local.tee $info
+               i32.const 3 i32.and local.set $q
+               local.get $info i32.const 2 i32.shr_u local.set $ws
+               local.get $anchor_end local.get $anchor_start i32.eqz i32.and local.get $sticky i32.eqz i32.and if
+                 local.get $q i32.const 1 i32.eq if
+                   local.get $size i32.const 1 i32.sub local.set $cur
+                   {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match i32.eqz
+                   if i64.const -1 return end
+                   block $suffix_done
+                     loop $suffix
+                       local.get $cur local.get $start i32.le_s br_if $suffix_done
+                       local.get $cur i32.const 1 i32.sub local.set $cur
+                       {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                       if br $suffix end
+                       local.get $cur i32.const 1 i32.add local.set $cur
+                       br $suffix_done
+                     end
+                   end
+                   local.get $cur i64.extend_i32_u
+                   local.get $size i64.extend_i32_u i64.const 32 i64.shl i64.or return
+                 end
+                 local.get $q i32.const 2 i32.eq if
+                   local.get $size local.set $cur
+                   block $suffix_done
+                     loop $suffix
+                       local.get $cur local.get $start i32.le_s br_if $suffix_done
+                       local.get $cur i32.const 1 i32.sub local.set $cur
+                       {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                       if br $suffix end
+                       local.get $cur i32.const 1 i32.add local.set $cur
+                       br $suffix_done
+                     end
+                   end
+                   local.get $cur i64.extend_i32_u
+                   local.get $size i64.extend_i32_u i64.const 32 i64.shl i64.or return
+                 end
+               end
+               local.get $anchor_end i32.eqz local.get $q i32.const 1 i32.le_u i32.and
+               local.get $kind i32.eqz i32.and if
+                 local.get $pos local.get $max_pos i32.lt_s local.get $lead i32.const 0 i32.ge_s i32.and if
+                   local.get $bytes ref.as_non_null local.get $lead
+                   local.get $base local.get $pos i32.add
+                   local.get $base local.get $max_pos i32.add i32.const 1 i32.add
+                   call $fs_units_index_of_u8 local.tee $hit
+                   i32.const 0 i32.lt_s if i64.const -1 return end
+                   local.get $hit local.get $base i32.sub local.set $pos
+                 end
+                 block $found1
+                   loop $find1
+                     local.get $pos local.get $max_pos i32.gt_s if i64.const -1 return end
+                     local.get $bytes local.get $base local.get $pos i32.add array.get_u $StringBytes local.set $c
+                     {byte_match} br_if $found1
+                     local.get $pos i32.const 1 i32.add local.set $pos
+                     br $find1
+                   end
+                 end
+                 local.get $pos i32.const 1 i32.add local.set $cur
+                 local.get $q i32.const 1 i32.eq if
+                   block $run_end
+                     loop $run1
+                       local.get $cur local.get $size i32.ge_s br_if $run_end
+                       local.get $bytes local.get $base local.get $cur i32.add array.get_u $StringBytes local.set $c
+                       {byte_match} i32.eqz br_if $run_end
+                       local.get $cur i32.const 1 i32.add local.set $cur
+                       br $run1
+                     end
+                   end
+                 end
+                 local.get $pos i64.extend_i32_u
+                 local.get $cur i64.extend_i32_u i64.const 32 i64.shl i64.or return
+               end
+             end
+             loop $try_pos
+               local.get $pos local.get $max_pos i32.gt_s if i64.const -1 return end
+               local.get $pos local.get $max_pos i32.lt_s if
+                 local.get $lead i32.const 0 i32.ge_s if
+                   local.get $kind i32.eqz if
+                     local.get $bytes ref.as_non_null local.get $lead
+                     local.get $base local.get $pos i32.add
+                     local.get $base local.get $max_pos i32.add i32.const 1 i32.add
+                     call $fs_units_index_of_u8 local.tee $hit
+                     i32.const 0 i32.lt_s if i64.const -1 return end
+                     local.get $hit local.get $base i32.sub local.set $pos
+                   else
+                     local.get $kind i32.const 1 i32.eq if
+                       block $simd_done
+                         loop $simd
+                           local.get $max_pos local.get $pos i32.sub i32.const 7 i32.lt_s br_if $simd_done
+                           local.get $base local.get $pos i32.const 1 i32.shl i32.add v128.load align=1
+                           local.get $lead i16x8.splat i16x8.eq i16x8.bitmask local.tee $hit
+                           if
+                             local.get $pos local.get $hit i32.ctz i32.add local.set $pos
+                             br $simd_done
+                           end
+                           local.get $pos i32.const 8 i32.add local.set $pos
+                           br $simd
+                         end
+                       end
+                       local.get $pos local.get $max_pos i32.gt_s if i64.const -1 return end
+                       local.get $base local.get $pos i32.const 1 i32.shl i32.add i32.load16_u $memory
+                       local.get $lead i32.ne if
+                         local.get $pos i32.const 1 i32.add local.set $pos
+                         br $try_pos
+                       end
+                     else
+                       local.get $chars local.get $base local.get $pos i32.add array.get_u $StringChars
+                       local.get $lead i32.ne if
+                         local.get $pos i32.const 1 i32.add local.set $pos
+                         br $try_pos
+                       end
+                     end
+                   end
+                 else
+                   local.get $lead i32.const -2 i32.eq if
+                     local.get $pos local.set $cur
+                     {read_unit} local.tee $c i32.const 128 i32.ge_u if
+                       local.get $pos i32.const 1 i32.add local.set $pos
+                       br $try_pos
+                     end
+                     local.get $hi0 local.get $lo0 local.get $c i32.const 64 i32.ge_u select
+                     local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz if
+                       local.get $pos i32.const 1 i32.add local.set $pos
+                       br $try_pos
+                     end
+                   end
+                 end
+               end
+               local.get $pos local.set $cur
+               i32.const 0 local.set $s
+               block $fail_pos
+                 loop $step_loop
+                   local.get $s local.get $n i32.ge_s if
+                     local.get $anchor_end if
+                       local.get $cur local.get $size i32.ne br_if $fail_pos
+                     end
+                     local.get $pos i64.extend_i32_u
+                     local.get $cur i64.extend_i32_u i64.const 32 i64.shl i64.or return
+                   end
+                   local.get $s i32.const 5 i32.mul i32.const 6 i32.add local.set $wbase
+                   {lo_wbase} {hi_wbase}
+                   local.get $words local.get $wbase i32.const 4 i32.add array.get $I32Array local.tee $info
+                   i32.const 3 i32.and local.set $q
+                   local.get $info i32.const 2 i32.shr_u local.set $ws
+                   local.get $q i32.eqz if
+                     local.get $cur local.get $size i32.ge_s br_if $fail_pos
+                     {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                     i32.eqz br_if $fail_pos
+                     local.get $cur i32.const 1 i32.add local.set $cur
+                   else
+                     local.get $q i32.const 1 i32.eq if
+                       local.get $cur local.get $size i32.ge_s br_if $fail_pos
+                       {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                       i32.eqz br_if $fail_pos
+                       local.get $cur i32.const 1 i32.add local.set $cur
+                       block $plus_done
+                         loop $plus_more
+                           local.get $cur local.get $size i32.ge_s br_if $plus_done
+                           {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                           i32.eqz br_if $plus_done
+                           local.get $cur i32.const 1 i32.add local.set $cur
+                           br $plus_more
+                         end
+                       end
+                     else
+                       local.get $q i32.const 2 i32.eq if
+                         block $star_done
+                           loop $star_more
+                             local.get $cur local.get $size i32.ge_s br_if $star_done
+                             {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match
+                             i32.eqz br_if $star_done
+                             local.get $cur i32.const 1 i32.add local.set $cur
+                             br $star_more
+                           end
+                         end
+                       else
+                         local.get $cur local.get $size i32.lt_s if
+                           {read_unit} local.get $lo local.get $hi local.get $ws call $fs_rx_unit_match if
+                             local.get $cur i32.const 1 i32.add local.set $cur
+                           end
+                         end
+                       end
+                     end
+                   end
+                   local.get $s i32.const 1 i32.add local.set $s
+                   br $step_loop
+                 end
+               end
+               local.get $pos i32.const 1 i32.add local.set $pos
+               br $try_pos
+             end
+             unreachable",
+            lo_step0 = load("i32.const 6", "lo"),
+            hi_step0 = load("i32.const 8", "hi"),
+            lo_wbase = load("local.get $wbase", "lo"),
+            hi_wbase = load("local.get $wbase i32.const 2 i32.add", "hi"),
+        ),
+    );
+    // Unified pure-Wasm single match for 4-word, 5-word, and negative-tagged
+    // sequence descriptors (`words`). Returns `(start as i64) | ((end as i64) << 32)`
+    // on match, or `-1` on no match. Caller guarantees `words` is one of those three.
+    raw(
+        module,
+        "fs_rx_words_exec",
+        &[
+            ("$words", T::r#ref("$I32Array")),
+            ("$text", T::Anyref),
+            ("$start", T::I32),
+            ("$size", T::I32),
+            ("$sticky", T::I32),
+        ],
+        Some(T::I64),
+        &[("$wlen", T::I32), ("$stop", T::I32), ("$at", T::I32)],
+        "local.get $words array.len local.tee $wlen
+         i32.const 6 i32.ge_u if
+           local.get $text local.get $words local.get $start local.get $size local.get $sticky
+           return_call $fs_rx_seq_exec
+         end
+         local.get $start local.get $size i32.ge_s if i64.const -1 return end
+         local.get $size local.set $stop
+         local.get $sticky if
+           local.get $start i32.const 1 i32.add local.set $stop
+         end
+         local.get $wlen i32.const 4 i32.eq if (result i32)
+           local.get $text local.get $words local.get $start local.get $stop call $fs_regex_class_next
+         else
+           local.get $text local.get $words local.get $start local.get $stop call $fs_rx_class5_next
+         end
+         local.tee $at i32.const 0 i32.lt_s if i64.const -1 return end
+         local.get $at i64.extend_i32_u
+         local.get $at i32.const 1 i32.add i64.extend_i32_u i64.const 32 i64.shl i64.or",
+    );
+    // Publish a 0-group match `[start, end]` into `$fs_rx_recent_result[576..578]`
+    // (`$fs_regex_captures_recent_base = 576`) without touching `$fs_regex_memory`.
+    raw(
+        module,
+        "fs_rx_publish_capture",
+        &[("$start", T::I32), ("$end", T::I32)],
+        None,
+        &[("$entries", T::ref_null("$I32Array")), ("$grown", T::ref_null("$I32Array"))],
+        "global.get $fs_rx_recent_id ref.is_null if
+           i32.const 64 array.new_default $AnyrefArray global.set $fs_rx_recent_text
+           i32.const 64 array.new_default $I64Array global.set $fs_rx_recent_id
+           i32.const 578 array.new_default $I32Array local.tee $entries global.set $fs_rx_recent_result
+         else
+           global.get $fs_rx_recent_result ref.cast (ref $I32Array) local.tee $entries
+           array.len i32.const 578 i32.lt_u if
+             i32.const 578 array.new_default $I32Array local.set $grown
+             local.get $entries array.len i32.const 0 i32.gt_u if
+               local.get $grown i32.const 0 local.get $entries i32.const 0
+               local.get $entries array.len array.copy $I32Array $I32Array
+             end
+             local.get $grown local.tee $entries global.set $fs_rx_recent_result
+           end
+         end
+         local.get $entries i32.const 576 local.get $start array.set $I32Array
+         local.get $entries i32.const 577 local.get $end array.set $I32Array
+         i32.const 576 global.set $fs_regex_captures_recent_base",
+    );
+    // Extract exact pure-Wasm `$I32Array` descriptor (`len == 4`, `len == 5`, or
+    // `len >= 6 && words[4] < 0`) when `(record.bits & 96) == 0`, else null.
+    raw(
+        module,
+        "fs_rx_exact_words",
+        &[("$record", T::r#ref("$RegExpRecord"))],
+        Some(T::ref_null("$I32Array")),
+        &[("$class", T::Anyref), ("$words", T::ref_null("$I32Array"))],
+        "local.get $record struct.get $RegExpRecord $bits i32.const 96 i32.and
+         if ref.null $I32Array return end
+         local.get $record call $fs_regexp_lazy_class local.tee $class
+         ref.test (ref $I32Array) i32.eqz if ref.null $I32Array return end
+         local.get $class ref.cast (ref $I32Array) local.tee $words
+         array.len i32.const 6 i32.ge_u if
+           local.get $words i32.const 4 array.get $I32Array i32.const 0 i32.ge_s
+           if ref.null $I32Array return end
+         end
+         local.get $words",
+    );
     let check = "local.get $c i32.const 128 i32.lt_u if
            local.get $c i32.const 64 i32.lt_u if (result i64) local.get $lo else local.get $hi end
            local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz i32.eqz if i32.const 1 return end
@@ -611,13 +1457,6 @@ pub(crate) fn install(module: &mut WatModule) {
          end";
     let bit = "local.get $c i32.const 64 i32.lt_u if (result i64) local.get $lo else local.get $hi end
          local.get $c i64.extend_i32_u i64.shr_u i64.const 1 i64.and i64.eqz";
-    let load = |k: &str, target: &str| {
-        format!(
-            "local.get $words {k} array.get $I32Array i64.extend_i32_u
-             local.get $words {k} i32.const 1 i32.add array.get $I32Array i64.extend_i32_u i64.const 32 i64.shl i64.or
-             local.set ${target}"
-        )
-    };
     raw(
         module,
         "fs_regexp_fast_scan",
@@ -638,8 +1477,14 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$chars", T::ref_null("$StringChars")),
         ],
         &format!(
-            "{lo0} {hi0}
-             local.get $words array.len i32.const 6 i32.ge_u if
+            "local.get $words array.len i32.const 6 i32.ge_u if
+               local.get $words i32.const 4 array.get $I32Array i32.const 0 i32.lt_s if
+                 local.get $first_only i32.eqz if i32.const -1 return end
+                 local.get $text local.get $words i32.const 0
+                 local.get $text call $fs_regex_string_length i32.const 0
+                 call $fs_rx_seq_exec i64.const 0 i64.ge_s return
+               end
+               {lo0} {hi0}
                local.get $text call $fs_regex_string_length local.tee $len
                i32.eqz if i32.const 0 return end
                local.get $text i32.const 0 {CODE} local.tee $c
@@ -664,6 +1509,7 @@ pub(crate) fn install(module: &mut WatModule) {
                i32.const -1 return
              end
              local.get $first_only i32.eqz if i32.const -1 return end
+             {lo0} {hi0}
              local.get $words i32.const 4 array.get $I32Array local.set $ws
              local.get $text ref.test (ref $StaticString) if
                local.get $text ref.cast (ref $StaticString) struct.get $StaticString $offset local.tee $p
@@ -715,8 +1561,405 @@ pub(crate) fn install(module: &mut WatModule) {
             hik = load("local.get $k i32.const 2 i32.add", "hi"),
         ),
     );
-    // The runtime's classifier and scan take the new shapes first. A frozen
-    // runtime function already has its prelude.
+    // Pure-Wasm fast path for `fs_regex_run`: returns 0/1 when handled, or -1 to fall through.
+    raw(
+        module,
+        "fs_rx_try_run",
+        &[
+            ("$record", T::r#ref("$RegExpRecord")),
+            ("$text", T::Anyref),
+            ("$sticky", T::I32),
+            ("$need_captures", T::I32),
+        ],
+        Some(T::I32),
+        &[
+            ("$class", T::Anyref),
+            ("$words", T::ref_null("$I32Array")),
+            ("$m", T::I64),
+        ],
+        "local.get $record call $fs_rx_exact_words local.tee $words
+         ref.is_null i32.eqz if
+           local.get $words ref.as_non_null local.get $text i32.const 0
+           local.get $text call $fs_regex_string_length local.get $sticky
+           call $fs_rx_words_exec local.tee $m
+           i64.const 0 i64.lt_s if i32.const 0 return end
+           local.get $need_captures if
+             local.get $m i32.wrap_i64
+             local.get $m i64.const 32 i64.shr_u i32.wrap_i64
+             call $fs_rx_publish_capture
+           end
+           i32.const 1 return
+         end
+         local.get $record call $fs_regexp_lazy_class local.tee $class
+         ref.test (ref $I32Array) if
+           local.get $class ref.cast (ref $I32Array) local.tee $words
+           array.len i32.const 6 i32.ge_u if
+             local.get $words i32.const 4 array.get $I32Array i32.const 1 i32.eq if
+               local.get $text local.get $words ref.as_non_null i32.const 1 call $fs_regexp_fast_scan
+               i32.eqz if i32.const 0 return end
+             end
+           end
+         end
+         i32.const -1",
+    );
+    // Pure-Wasm fast path for `fs_regexp_builtin_run_record` when `g` or `y` is set
+    // (the non-g/non-y branch already calls `fs_regex_run` after `ToLength(lastIndex)`):
+    // returns 1 on match, 0 on no-match, or -1 to fall through.
+    raw(
+        module,
+        "fs_rx_try_builtin_run",
+        &[
+            ("$obj", T::r#ref("$Object")),
+            ("$record", T::r#ref("$RegExpRecord")),
+            ("$text", T::Anyref),
+            ("$need_captures", T::I32),
+        ],
+        Some(T::I32),
+        &[
+            ("$bits", T::I32),
+            ("$last_val", T::Anyref),
+            ("$words", T::ref_null("$I32Array")),
+            ("$num", T::F64),
+            ("$last_idx", T::F64),
+            ("$size", T::I32),
+            ("$m", T::I64),
+            ("$end", T::I32),
+        ],
+        "local.get $record struct.get $RegExpRecord $bits local.tee $bits
+         i32.const 130 i32.and i32.eqz if i32.const -1 return end
+         local.get $obj call $fs_regexp_last_index local.tee $last_val
+         ref.test (ref $Number) i32.eqz if i32.const -1 return end
+         local.get $record call $fs_rx_exact_words local.tee $words
+         ref.is_null if i32.const -1 return end
+         local.get $last_val ref.cast (ref $Number) struct.get $Number $value local.tee $num
+         f64.const 0 f64.gt if
+           local.get $num f64.const 9007199254740991 f64.ge if
+             f64.const 9007199254740991 local.set $last_idx
+           else
+             local.get $num f64.trunc local.set $last_idx
+           end
+         end
+         local.get $text call $fs_regex_string_length local.set $size
+         local.get $last_idx local.get $size f64.convert_i32_s f64.gt if
+           local.get $obj ref.null $Property f64.const 0 call $fs_regexp_set_last_index_cell
+           i32.const 0 return
+         end
+         local.get $words ref.as_non_null local.get $text
+         local.get $last_idx i32.trunc_f64_s local.get $size
+         local.get $bits i32.const 128 i32.and i32.eqz i32.eqz
+         call $fs_rx_words_exec local.tee $m
+         i64.const 0 i64.lt_s if
+           local.get $obj ref.null $Property f64.const 0 call $fs_regexp_set_last_index_cell
+           i32.const 0 return
+         end
+         local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.set $end
+         local.get $need_captures if
+           local.get $m i32.wrap_i64 local.get $end call $fs_rx_publish_capture
+         end
+         local.get $obj ref.null $Property local.get $end f64.convert_i32_s call $fs_regexp_set_last_index_cell
+         i32.const 1",
+    );
+    // Pure-Wasm fast path for `fs_regexp_replace_global`: returns replaced string or null to fall through.
+    raw(
+        module,
+        "fs_rx_try_replace_global",
+        &[
+            ("$record", T::r#ref("$RegExpRecord")),
+            ("$text", T::Anyref),
+            ("$template", T::Anyref),
+            ("$unicode", T::I32),
+        ],
+        Some(T::Anyref),
+        &[
+            ("$words", T::ref_null("$I32Array")),
+            ("$size", T::I32),
+            ("$sticky", T::I32),
+            ("$has_dollar", T::I32),
+            ("$tlen", T::I32),
+            ("$s0", T::I32),
+            ("$e0", T::I32),
+            ("$next", T::I32),
+            ("$cursor", T::I32),
+            ("$s", T::I32),
+            ("$e", T::I32),
+            ("$m", T::I64),
+            ("$m1", T::I64),
+            ("$builder", T::ref_null("$RegexBuilder")),
+        ],
+        "local.get $unicode if ref.null any return end
+         local.get $record call $fs_rx_exact_words local.tee $words
+         ref.is_null if ref.null any return end
+         local.get $text call $fs_regex_string_length local.set $size
+         local.get $record struct.get $RegExpRecord $bits i32.const 128 i32.and i32.eqz i32.eqz local.set $sticky
+         local.get $words ref.as_non_null local.get $text i32.const 0 local.get $size local.get $sticky
+         call $fs_rx_words_exec local.tee $m
+         i64.const 0 i64.lt_s if local.get $text return end
+         local.get $m i32.wrap_i64 local.set $s0
+         local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.tee $e0
+         local.get $e0 i32.const 1 i32.add local.get $e0 local.get $e0 local.get $s0 i32.eq select
+         local.tee $next
+         local.get $size i32.le_s if (result i64)
+           local.get $words ref.as_non_null local.get $text local.get $next local.get $size local.get $sticky
+           call $fs_rx_words_exec
+         else
+           i64.const -1
+         end
+         local.set $m1
+         local.get $template i32.const 36 call $fs_regex_has_code local.set $has_dollar
+         local.get $m1 i64.const 0 i64.lt_s local.get $has_dollar i32.eqz i32.and if
+           local.get $text local.get $size local.get $s0 local.get $e0 local.get $template
+           return_call $fs_regexp_splice
+         end
+         local.get $template call $fs_regex_string_length local.set $tlen
+         local.get $size i32.const 16 i32.add call $fs_regex_builder local.set $builder
+         local.get $builder ref.as_non_null local.get $text i32.const 0 local.get $s0 call $fs_regex_builder_append
+         local.get $has_dollar if
+           local.get $builder ref.as_non_null local.get $record local.get $text local.get $size
+           local.get $template local.get $s0 local.get $e0 call $fs_regex_substitute
+         else
+           local.get $builder ref.as_non_null local.get $template i32.const 0 local.get $tlen call $fs_regex_builder_append
+         end
+         local.get $e0 local.set $cursor
+         local.get $m1 local.set $m
+         block $done
+           loop $more
+             local.get $m i64.const 0 i64.lt_s br_if $done
+             local.get $m i32.wrap_i64 local.set $s
+             local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.set $e
+             local.get $builder ref.as_non_null local.get $text local.get $cursor local.get $s call $fs_regex_builder_append
+             local.get $has_dollar if
+               local.get $builder ref.as_non_null local.get $record local.get $text local.get $size
+               local.get $template local.get $s local.get $e call $fs_regex_substitute
+             else
+               local.get $builder ref.as_non_null local.get $template i32.const 0 local.get $tlen call $fs_regex_builder_append
+             end
+             local.get $e local.set $cursor
+             local.get $e i32.const 1 i32.add local.get $e local.get $e local.get $s i32.eq select
+             local.tee $next
+             local.get $size i32.gt_s br_if $done
+             local.get $words ref.as_non_null local.get $text local.get $next local.get $size local.get $sticky
+             call $fs_rx_words_exec local.set $m
+             br $more
+           end
+         end
+         local.get $builder ref.as_non_null local.get $text local.get $cursor local.get $size call $fs_regex_builder_append
+         local.get $builder ref.as_non_null return_call $fs_regex_builder_string",
+    );
+    // Pure-Wasm fast path for `fs_regexp_replace_global_function`.
+    raw(
+        module,
+        "fs_rx_try_replace_global_fn",
+        &[
+            ("$regexp", T::Anyref),
+            ("$record", T::r#ref("$RegExpRecord")),
+            ("$text", T::Anyref),
+            ("$replace_value", T::Anyref),
+            ("$unicode", T::I32),
+        ],
+        Some(T::Anyref),
+        &[
+            ("$words", T::ref_null("$I32Array")),
+            ("$size", T::I32),
+            ("$sticky", T::I32),
+            ("$s0", T::I32),
+            ("$e0", T::I32),
+            ("$s1", T::I32),
+            ("$e1", T::I32),
+            ("$s", T::I32),
+            ("$e", T::I32),
+            ("$next", T::I32),
+            ("$cursor", T::I32),
+            ("$m", T::I64),
+            ("$m2", T::I64),
+            ("$piece", T::Anyref),
+            ("$builder", T::ref_null("$RegexBuilder")),
+        ],
+        "local.get $unicode if ref.null any return end
+         local.get $record call $fs_rx_exact_words local.tee $words
+         ref.is_null if ref.null any return end
+         local.get $text call $fs_regex_string_length local.set $size
+         local.get $record struct.get $RegExpRecord $bits i32.const 128 i32.and i32.eqz i32.eqz local.set $sticky
+         local.get $words ref.as_non_null local.get $text i32.const 0 local.get $size local.get $sticky
+         call $fs_rx_words_exec local.tee $m
+         i64.const 0 i64.lt_s if
+           local.get $regexp f64.const 0 call $fs_regexp_set_last_index
+           local.get $text return
+         end
+         local.get $m i32.wrap_i64 local.set $s0
+         local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.set $e0
+         local.get $e0 i32.const 1 i32.add local.get $e0 local.get $e0 local.get $s0 i32.eq select
+         local.tee $next
+         local.get $size i32.le_s if (result i64)
+           local.get $words ref.as_non_null local.get $text local.get $next local.get $size local.get $sticky
+           call $fs_rx_words_exec
+         else
+           i64.const -1
+         end
+         local.tee $m
+         i64.const 0 i64.lt_s if
+           local.get $regexp f64.const 0 call $fs_regexp_set_last_index
+           local.get $text local.get $size local.get $replace_value
+           local.get $s0 local.get $e0 i32.const -1 i32.const -1
+           return_call $fs_regexp_replace_small_function
+         end
+         local.get $m i32.wrap_i64 local.set $s1
+         local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.set $e1
+         local.get $e1 i32.const 1 i32.add local.get $e1 local.get $e1 local.get $s1 i32.eq select
+         local.tee $next
+         local.get $size i32.le_s if (result i64)
+           local.get $words ref.as_non_null local.get $text local.get $next local.get $size local.get $sticky
+           call $fs_rx_words_exec
+         else
+           i64.const -1
+         end
+         local.tee $m2
+         i64.const 0 i64.lt_s if
+           local.get $regexp f64.const 0 call $fs_regexp_set_last_index
+           local.get $text local.get $size local.get $replace_value
+           local.get $s0 local.get $e0 local.get $s1 local.get $e1
+           return_call $fs_regexp_replace_small_function
+         end
+         local.get $regexp f64.const 0 call $fs_regexp_set_last_index
+         local.get $size i32.const 16 i32.add call $fs_regex_builder local.set $builder
+         local.get $replace_value ref.null any
+         local.get $text local.get $s0 local.get $e0 local.get $size call $fs_indexed_slice
+         local.get $s0 f64.convert_i32_s call $new_number local.get $text
+         call $fs_call_callback3 call $fs_regex_to_string local.set $piece
+         local.get $builder ref.as_non_null local.get $text i32.const 0 local.get $s0 call $fs_regex_builder_append
+         local.get $builder ref.as_non_null local.get $piece i32.const 0
+         local.get $piece call $fs_regex_string_length call $fs_regex_builder_append
+         local.get $replace_value ref.null any
+         local.get $text local.get $s1 local.get $e1 local.get $size call $fs_indexed_slice
+         local.get $s1 f64.convert_i32_s call $new_number local.get $text
+         call $fs_call_callback3 call $fs_regex_to_string local.set $piece
+         local.get $builder ref.as_non_null local.get $text local.get $e0 local.get $s1 call $fs_regex_builder_append
+         local.get $builder ref.as_non_null local.get $piece i32.const 0
+         local.get $piece call $fs_regex_string_length call $fs_regex_builder_append
+         local.get $e1 local.set $cursor
+         local.get $m2 local.set $m
+         block $done
+           loop $more
+             local.get $m i64.const 0 i64.lt_s br_if $done
+             local.get $m i32.wrap_i64 local.set $s
+             local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.set $e
+             local.get $replace_value ref.null any
+             local.get $text local.get $s local.get $e local.get $size call $fs_indexed_slice
+             local.get $s f64.convert_i32_s call $new_number local.get $text
+             call $fs_call_callback3 call $fs_regex_to_string local.set $piece
+             local.get $builder ref.as_non_null local.get $text local.get $cursor local.get $s call $fs_regex_builder_append
+             local.get $builder ref.as_non_null local.get $piece i32.const 0
+             local.get $piece call $fs_regex_string_length call $fs_regex_builder_append
+             local.get $e local.set $cursor
+             local.get $e i32.const 1 i32.add local.get $e local.get $e local.get $s i32.eq select
+             local.tee $next
+             local.get $size i32.gt_s br_if $done
+             local.get $words ref.as_non_null local.get $text local.get $next local.get $size local.get $sticky
+             call $fs_rx_words_exec local.set $m
+             br $more
+           end
+         end
+         local.get $builder ref.as_non_null local.get $text local.get $cursor local.get $size call $fs_regex_builder_append
+         local.get $builder ref.as_non_null return_call $fs_regex_builder_string",
+    );
+    // Pure-Wasm fast path for `fs_regexp_match_global`.
+    raw(
+        module,
+        "fs_rx_try_match_global",
+        &[("$regexp", T::Anyref), ("$text", T::Anyref), ("$unicode", T::I32)],
+        Some(T::Anyref),
+        &[
+            ("$record", T::ref_null("$RegExpRecord")),
+            ("$words", T::ref_null("$I32Array")),
+            ("$matches", T::ref_null("$Array")),
+            ("$size", T::I32),
+            ("$sticky", T::I32),
+            ("$k", T::I32),
+            ("$s", T::I32),
+            ("$e", T::I32),
+            ("$next", T::I32),
+            ("$m", T::I64),
+        ],
+        "local.get $unicode if ref.null any return end
+         local.get $regexp call $fs_regexp_record_of ref.cast (ref $RegExpRecord) local.tee $record ref.as_non_null
+         call $fs_rx_exact_words local.tee $words
+         ref.is_null if ref.null any return end
+         local.get $text call $fs_regex_string_length local.set $size
+         local.get $record struct.get $RegExpRecord $bits i32.const 128 i32.and i32.eqz i32.eqz local.set $sticky
+         local.get $words ref.as_non_null local.get $text i32.const 0 local.get $size local.get $sticky
+         call $fs_rx_words_exec local.tee $m
+         i64.const 0 i64.lt_s if i32.const 2 ref.i31 return end
+         i32.const 0 call $create_array local.set $matches
+         block $done
+           loop $more
+             local.get $m i32.wrap_i64 local.set $s
+             local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.set $e
+             local.get $matches ref.as_non_null local.get $k
+             local.get $text local.get $s local.get $e local.get $size call $fs_indexed_slice
+             call $fs_create_array_data_property
+             local.get $k i32.const 1 i32.add local.set $k
+             local.get $e i32.const 1 i32.add local.get $e local.get $e local.get $s i32.eq select
+             local.tee $next
+             local.get $size i32.gt_s br_if $done
+             local.get $words ref.as_non_null local.get $text local.get $next local.get $size local.get $sticky
+             call $fs_rx_words_exec local.tee $m
+             i64.const 0 i64.ge_s br_if $more
+           end
+         end
+         local.get $matches",
+    );
+    // Pure-Wasm fast path for `fs_regexp_split` (`size > 0`): returns 1 if handled, 0 to fall through.
+    raw(
+        module,
+        "fs_rx_try_split",
+        &[
+            ("$record", T::r#ref("$RegExpRecord")),
+            ("$text", T::Anyref),
+            ("$limit", T::F64),
+            ("$result", T::r#ref("$Array")),
+        ],
+        Some(T::I32),
+        &[
+            ("$words", T::ref_null("$I32Array")),
+            ("$size", T::I32),
+            ("$count", T::I32),
+            ("$p", T::I32),
+            ("$q", T::I32),
+            ("$s", T::I32),
+            ("$e", T::I32),
+            ("$m", T::I64),
+        ],
+        "local.get $record call $fs_rx_exact_words local.tee $words
+         ref.is_null if i32.const 0 return end
+         local.get $text call $fs_regex_string_length local.set $size
+         block $done
+           loop $more
+             local.get $q local.get $size i32.ge_s br_if $done
+             local.get $words ref.as_non_null local.get $text local.get $q local.get $size i32.const 0
+             call $fs_rx_words_exec local.tee $m
+             i64.const 0 i64.lt_s br_if $done
+             local.get $m i32.wrap_i64 local.tee $s
+             local.get $size i32.ge_s br_if $done
+             local.get $m i64.const 32 i64.shr_u i32.wrap_i64 local.tee $e
+             local.get $p i32.eq if
+               local.get $s i32.const 1 i32.add local.set $q
+               br $more
+             end
+             local.get $result local.get $count
+             local.get $text local.get $p local.get $s local.get $size call $fs_indexed_slice
+             call $fs_create_array_data_property
+             local.get $count i32.const 1 i32.add local.tee $count
+             f64.convert_i32_s local.get $limit f64.eq if i32.const 1 return end
+             local.get $e local.tee $p local.set $q
+             br $more
+           end
+         end
+         local.get $result local.get $count
+         local.get $text local.get $p local.get $size local.get $size call $fs_indexed_slice
+         call $fs_create_array_data_property
+         i32.const 1",
+    );
+    // The runtime's classifier, scan, and matcher entry points take the new shapes first.
+    // A frozen runtime function already has its prelude.
     if tarnik_ast::keep_body("fs_regexp_ascii_class") && !module.is_frozen("fs_regexp_ascii_class") {
         let function = module.get_function_mut("fs_regexp_ascii_class").unwrap();
         function.add_local_exact("$fs_rx_found", T::Anyref);
@@ -731,6 +1974,80 @@ pub(crate) fn install(module: &mut WatModule) {
             "local.get $words array.len i32.const 4 i32.ne if
                local.get $text local.get $words local.get $first_only call $fs_regexp_fast_scan return
              end",
+        ))]);
+    }
+    if module.get_function("fs_regex_run").is_some()
+        && tarnik_ast::keep_body("fs_regex_run")
+        && !module.is_frozen("fs_regex_run")
+    {
+        let function = module.get_function_mut("fs_regex_run").unwrap();
+        function.add_local_exact("$fs_rx_fast", T::I32);
+        function.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $record local.get $text local.get $sticky local.get $need_captures
+             call $fs_rx_try_run local.tee $fs_rx_fast
+             i32.const 0 i32.ge_s if local.get $fs_rx_fast return end",
+        ))]);
+    }
+    if module.get_function("fs_regexp_builtin_run_record").is_some()
+        && tarnik_ast::keep_body("fs_regexp_builtin_run_record")
+        && !module.is_frozen("fs_regexp_builtin_run_record")
+    {
+        let function = module.get_function_mut("fs_regexp_builtin_run_record").unwrap();
+        function.add_local_exact("$fs_rx_fast", T::I32);
+        function.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $obj local.get $record local.get $text local.get $need_captures
+             call $fs_rx_try_builtin_run local.tee $fs_rx_fast
+             i32.const 0 i32.ge_s if
+               local.get $fs_rx_fast if local.get $record return end
+               ref.null $RegExpRecord return
+             end",
+        ))]);
+    }
+    if module.get_function("fs_regexp_replace_global").is_some()
+        && tarnik_ast::keep_body("fs_regexp_replace_global")
+        && !module.is_frozen("fs_regexp_replace_global")
+    {
+        let function = module.get_function_mut("fs_regexp_replace_global").unwrap();
+        function.add_local_exact("$fs_rx_fast", T::Anyref);
+        function.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $record local.get $text local.get $template local.get $unicode
+             call $fs_rx_try_replace_global local.tee $fs_rx_fast
+             ref.is_null i32.eqz if local.get $fs_rx_fast return end",
+        ))]);
+    }
+    if module.get_function("fs_regexp_replace_global_function").is_some()
+        && tarnik_ast::keep_body("fs_regexp_replace_global_function")
+        && !module.is_frozen("fs_regexp_replace_global_function")
+    {
+        let function = module.get_function_mut("fs_regexp_replace_global_function").unwrap();
+        function.add_local_exact("$fs_rx_fast", T::Anyref);
+        function.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $regexp local.get $record local.get $text local.get $replace_value local.get $unicode
+             call $fs_rx_try_replace_global_fn local.tee $fs_rx_fast
+             ref.is_null i32.eqz if local.get $fs_rx_fast return end",
+        ))]);
+    }
+    if module.get_function("fs_regexp_match_global").is_some()
+        && tarnik_ast::keep_body("fs_regexp_match_global")
+        && !module.is_frozen("fs_regexp_match_global")
+    {
+        let function = module.get_function_mut("fs_regexp_match_global").unwrap();
+        function.add_local_exact("$fs_rx_fast", T::Anyref);
+        function.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $regexp local.get $text local.get $unicode
+             call $fs_rx_try_match_global local.tee $fs_rx_fast
+             ref.is_null i32.eqz if local.get $fs_rx_fast return end",
+        ))]);
+    }
+    if module.get_function("fs_regexp_split").is_some()
+        && tarnik_ast::keep_body("fs_regexp_split")
+        && !module.is_frozen("fs_regexp_split")
+    {
+        let function = module.get_function_mut("fs_regexp_split").unwrap();
+        function.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $record local.get $text local.get $limit local.get $result
+             call $fs_rx_try_split
+             if local.get $result return end",
         ))]);
     }
 }

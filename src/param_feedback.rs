@@ -329,10 +329,11 @@ pub(crate) fn hint_tags(params: &[ParamKind]) -> u64 {
 }
 
 /// A short prefix of calls may have seen only one side of a nullable
-/// value guard. A generic parameter makes no assumption about its input.
+/// value guard, or not yet reached an optional slot (`kinds == 0`).
+/// A generic parameter makes no assumption about its input.
 pub(crate) fn accepts_observations(tags: u64, params: &[ParamKind]) -> bool {
     tags.to_le_bytes().into_iter().zip(params).all(|(tag, param)| {
-        if tag == 0 || tag == fact_tag(param.fact()) { return true; }
+        if param.kinds == 0 || tag == 0 || tag == fact_tag(param.fact()) { return true; }
         if tag < 0x20 { return false; }
         let nullish = KIND_NULL | KIND_UNDEFINED;
         if param.kinds & !nullish == 0 { return true; }
@@ -412,6 +413,29 @@ pub(crate) fn function_hint(params: &[ParamKind], constructor: bool) -> Option<F
         facts,
         returns: None,
         constructor,
+        name: None,
+        locals: Vec::new(),
+        speculative: true,
+    })
+}
+
+/// Build a speculative `Fact::Number` hint for up to 4 scalar parameter slots
+/// (`mask & (1 << slot) != 0`) when intra-unit callers pass unboxed `f64`
+/// values into an unhinted numeric helper body.
+pub(crate) fn synthetic_number_hint(arity: usize, mask: u8) -> Option<FunctionHint> {
+    let count = arity.min(4);
+    let active = mask & ((1u8 << count) - 1);
+    if active == 0 {
+        return None;
+    }
+    let facts: Vec<Option<Fact>> = (0..count)
+        .map(|slot| (active & (1 << slot) != 0).then_some(Fact::Number))
+        .collect();
+    Some(FunctionHint {
+        parameters: vec![None; count],
+        facts,
+        returns: None,
+        constructor: false,
         name: None,
         locals: Vec::new(),
         speculative: true,
