@@ -457,12 +457,15 @@ pub fn generate_module() -> WatModule {
         // on a JavaScript value still means an ordinary (or exotic Object)
         // object. Keep the two definitions identical.
         struct PropertyMap {
-            // An absence filter over the keys' bits (fs_map_key_bit). 32
-            // bits keep the struct at 48 bytes (a 12-byte header and nine
-            // 4-byte fields); an i64 would pad it to 56. In split runtimes
-            // a negative word marks a map that has held a local spelling.
-            // -1 invalidates its absence hints; otherwise ~key_filter
-            // and the interner's previous_miss identify proven own misses.
+            // Partitioned 32-bit header word (keeping Object/PropertyMap at 48
+            // bytes: 12-byte header + nine 4-byte fields):
+            // - 2..0x4000_0000 (`shape.id + 1`): non-empty plain all-data
+            //   compact map (`value == null && shape != null && shape.id > 0
+            //   && shape.attributes == null`), enabling 1-load own-data ICs.
+            // - 0: empty map, exotic compact map (`value != null`), or
+            //   attributed/accessor compact map (`shape.attributes != null`).
+            // - 0x4000_0000..=0x7fff_ffff (`FS_DICT_FILTER_TAG | bits`) or < 0
+            //   (-1 / ~miss_key in split runtimes): dictionary (`shape == null`).
             key_filter: mut i32,
             entries: mut PropertyEntriesArray,
             size: mut i32,
@@ -475,6 +478,8 @@ pub fn generate_module() -> WatModule {
             own_prototype: mut anyref,
             value: mut anyref,
         }
+
+        static FS_DICT_FILTER_TAG: i32 = 1073741824;
 
         static VARIABLE_CONST: i32     = 0b00000001;
         static VARIABLE_LET: i32       = 0b00000010;
@@ -2719,6 +2724,7 @@ pub fn generate_module() -> WatModule {
             }
             if size != old {
                 to.shape = final_shape;
+                to.key_filter = fs_map_compact_word(to, final_shape);
                 to.size = size;
                 if (to.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             }
@@ -2864,6 +2870,7 @@ pub fn generate_module() -> WatModule {
             array_copy(PropertyValuesArray, PropertyValuesArray, values, 0, source.values, 0, count);
             map.values = values;
             map.shape = shape;
+            map.key_filter = fs_plain_shape_word(shape);
             map.size = count;
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return 1;
@@ -3313,6 +3320,7 @@ pub fn generate_module() -> WatModule {
                 }
                 if !ref_test!(current, null) {
                     map.shape = current;
+                    map.key_filter = 0;
                     if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
                 } else { fs_materialize_propertymap(map); }
             }
@@ -8754,6 +8762,7 @@ pub fn generate_module() -> WatModule {
                 if i != count { return 0; }
                 result.values = slots;
                 result.shape = cached;
+                result.key_filter = fs_plain_shape_word(cached);
                 result.size = count;
             } else if i == count && count >= 2 && result.size == count {
                 fs_entries_layout = result.shape;
@@ -8914,7 +8923,7 @@ pub fn generate_module() -> WatModule {
             if fs_compact_properties_enabled && !ref_test!(shape, null) {
                 let values: PropertyValuesArray = [first, second, enumerable, configurable];
                 return Object {
-                    key_filter: 0, entries: fs_empty_property_entries, size: 4,
+                    key_filter: fs_plain_shape_word(shape), entries: fs_empty_property_entries, size: 4,
                     interner: null, identity: 0, shape: shape, values: values,
                     own_prototype: global_object_prototype, value: null,
                 };
@@ -10030,7 +10039,7 @@ pub fn generate_module() -> WatModule {
                 if flags == 0 { values = [value]; }
                 else { values = [value, new_boolean(1)]; }
                 return Object {
-                    key_filter: 0, entries: fs_empty_property_entries, size: len!(values),
+                    key_filter: fs_plain_shape_word(shape), entries: fs_empty_property_entries, size: len!(values),
                     interner: null, identity: 0, shape: shape, values: values,
                     own_prototype: parent, value: null,
                 };
@@ -10269,6 +10278,7 @@ pub fn generate_module() -> WatModule {
             o.values = values;
             o.size = size;
             o.shape = shape;
+            o.key_filter = fs_plain_shape_word(shape);
             if (o.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return 1;
         }
@@ -16671,7 +16681,7 @@ pub fn generate_module() -> WatModule {
             if fs_compact_properties_enabled && !ref_test!(fs_iterator_result_shape, null) {
                 let values: PropertyValuesArray = [value, new_boolean(done)];
                 return Object {
-                    key_filter: 0,
+                    key_filter: fs_plain_shape_word(fs_iterator_result_shape),
                     entries: fs_empty_property_entries,
                     size: 2,
                     interner: null,
@@ -20241,7 +20251,9 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(value, Object) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise receiver is not an object")));
             }
-            (value as Object).value = PromiseRecord { state: 0, result: null, reactions: null };
+            let obj: Object = value as Object;
+            obj.value = PromiseRecord { state: 0, result: null, reactions: null };
+            if !ref_test!(obj.shape, null) { obj.key_filter = 0; }
         }
 
         // [[PromiseState]] (0 pending, 1 fulfilled, 2 rejected) and
@@ -21367,6 +21379,7 @@ pub fn generate_module() -> WatModule {
                     let next: Nullable<PropertyShape> = fs_pinned_shape(shape);
                     if ref_test!(next, null) { return 0; }
                     map.shape = next;
+                    map.key_filter = 0;
                 }
             }
             return 1;
@@ -21424,6 +21437,7 @@ pub fn generate_module() -> WatModule {
                         let next: Nullable<PropertyShape> = fs_node_pinned_shape(map.shape as PropertyShape);
                         if ref_test!(next, null) { return 0; }
                         map.shape = next;
+                        map.key_filter = 0;
                         reshaped = 1;
                     }
                     pin.shape = map.shape;
@@ -21552,7 +21566,7 @@ pub fn generate_module() -> WatModule {
                         if map.size != 0 && !fs_node_shape_pinned(map.shape as PropertyShape) {
                             let next: Nullable<PropertyShape> = fs_node_pinned_shape(map.shape as PropertyShape);
                             if ref_test!(next, null) { complete = 0; }
-                            else { map.shape = next; reshaped = 1; }
+                            else { map.shape = next; map.key_filter = 0; reshaped = 1; }
                         }
                         pin.shape = map.shape;
                     }
@@ -21697,7 +21711,7 @@ pub fn generate_module() -> WatModule {
                             if map.size != 0 && !fs_node_shape_pinned(map.shape as PropertyShape) {
                                 let next: Nullable<PropertyShape> = fs_node_pinned_shape(map.shape as PropertyShape);
                                 if ref_test!(next, null) { complete = 0; }
-                                else { map.shape = next; reshaped = 1; }
+                                else { map.shape = next; map.key_filter = 0; reshaped = 1; }
                             }
                             pin.shape = map.shape;
                         } else if pin.whole >= 0 {
@@ -23500,11 +23514,13 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(receiver, Object) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("AsyncDisposableStack constructor requires an object")));
             }
-            (receiver as Object).value = AsyncDisposableStackRecord {
+            let obj: Object = receiver as Object;
+            obj.value = AsyncDisposableStackRecord {
                 disposed: 0,
                 resources: null,
                 flags: 0,
             };
+            if !ref_test!(obj.shape, null) { obj.key_filter = 0; }
         }
 
         fn fs_async_stack_setup(constructor_value: anyref) {
@@ -26206,7 +26222,7 @@ pub fn generate_module() -> WatModule {
             entries[0] = Property { value: new_number(0.0), flags: PROPERTY_WRITABLE, key: data!("lastIndex") };
             map.entries = entries;
             map.size = 1;
-            map.key_filter = fs_map_key_bit(data!("lastIndex"));
+            map.key_filter = FS_DICT_FILTER_TAG | fs_map_key_bit(data!("lastIndex"));
             map.shape = null;
             map.values = fs_empty_property_values;
             return object;
@@ -26772,6 +26788,7 @@ pub fn generate_module() -> WatModule {
                     let values: PropertyValuesArray = [null; 1];
                     target.values = values;
                     target.shape = shape;
+                    target.key_filter = 0;
                     target.size = 1;
                     if (target.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
                     return;
@@ -27078,7 +27095,7 @@ pub fn generate_module() -> WatModule {
                 // index, input and groups, as the defines below leave them.
                 let values: PropertyValuesArray = [index_value, text, groups_value];
                 result.properties = PropertyMap {
-                    key_filter: 0,
+                    key_filter: fs_plain_shape_word(cached),
                     entries: fs_empty_property_entries,
                     size: 3,
                     interner: null,
@@ -27540,6 +27557,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(flags, null) { flag_string = fs_regex_to_string(flags); }
             let target: Object = object as Object;
             target.value = fs_regexp_record(source, flag_string);
+            if !ref_test!(target.shape, null) { target.key_filter = 0; }
             fs_regex_put(object, data!("lastIndex"), new_number(0.0));
             return object;
         }
@@ -34195,7 +34213,7 @@ pub fn generate_module() -> WatModule {
                     seen[slot] = key;
                     entries[size] = Property { value: value, flags: 7, key: key };
                     size += 1;
-                    filter = fs_dictionary_add_key(map, filter, key);
+                    filter = fs_dict_filter_add(map, filter, key);
                 }
                 i += 1;
             }
@@ -34332,7 +34350,7 @@ pub fn generate_module() -> WatModule {
                             filter = map.key_filter;
                         } else {
                             entries[i] = Property { value: value, flags: 7, key: key };
-                            filter = fs_dictionary_add_key(map, filter, key);
+                            filter = fs_dict_filter_add(map, filter, key);
                         }
                         i += 1;
                     }
@@ -38690,7 +38708,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_object_with_literal_values(values: PropertyValuesArray, shape: PropertyShape, count: i32) -> Object {
             return Object {
-                key_filter: 0, entries: fs_empty_property_entries, size: count,
+                key_filter: fs_plain_shape_word(shape), entries: fs_empty_property_entries, size: count,
                 interner: null, identity: 0, shape: shape, values: values,
                 own_prototype: global_object_prototype, value: null,
             };
@@ -38699,7 +38717,7 @@ pub fn generate_module() -> WatModule {
         fn fs_object_with_site_shape(values: PropertyValuesArray, shape: PropertyShape, count: i32) -> Object {
             if shape.id >= 0 {
                 return Object {
-                    key_filter: 0, entries: fs_empty_property_entries, size: count,
+                    key_filter: fs_plain_shape_word(shape), entries: fs_empty_property_entries, size: count,
                     interner: null, identity: 0, shape: shape, values: values,
                     own_prototype: global_object_prototype, value: null,
                 };
@@ -39265,6 +39283,7 @@ pub fn generate_module() -> WatModule {
             values[size - 1] = prototype;
             let properties: PropertyMap = create_propertymap();
             properties.shape = shape;
+            properties.key_filter = 0;
             properties.values = values;
             properties.size = size;
             function.properties = properties;
@@ -42597,7 +42616,9 @@ pub fn generate_module() -> WatModule {
         fn JAWSM_CollectionBind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let object: anyref = first_argument_or_null(arguments);
             if !ref_test!(object, Object) || !ref_test!((object as Object).value, null) { fs_collection_bound_error(); }
-            (object as Object).value = fs_collection_table(is_true(second_argument_or_null(arguments)));
+            let target: Object = object as Object;
+            target.value = fs_collection_table(is_true(second_argument_or_null(arguments)));
+            if !ref_test!(target.shape, null) { target.key_filter = 0; }
             return object;
         }
 
@@ -44153,6 +44174,11 @@ pub fn generate_module() -> WatModule {
             if fs_lookup_cache_enabled {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
+                    let kf: i32 = object.key_filter;
+                    if kf > 0 && kf < FS_DICT_FILTER_TAG && kf == memory::<i32>[site + 24] {
+                        let values: PropertyValuesArray = object.values;
+                        return values[memory::<i32>[site + 28]];
+                    }
                     if ref_test!(object.value, null) {
                         let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
@@ -44378,6 +44404,7 @@ pub fn generate_module() -> WatModule {
         // receivers must be handled by the caller before entering here.
         fn fs_read_compact_property_miss(object: Object, shape: PropertyShape, name: i32, site: i32) -> anyref {
             let map: PropertyMap = object;
+            map.key_filter = fs_map_compact_word(map, shape);
             let target: anyref = object;
             if !fs_lookup_cache_enabled || name <= 0 { return fs_read_named_property_slow(target, name); }
             let shape_word: i32 = shape.id + 1;
@@ -46695,7 +46722,7 @@ pub fn generate_module() -> WatModule {
                     if cold_state.sym_size != 0 { cloned_symbols = clone_interner(cold); }
                 }
                 return PropertyMap {
-                    key_filter: map.key_filter,
+                    key_filter: fs_plain_shape_word(map.shape),
                     entries: fs_empty_property_entries,
                     size: map.size,
                     interner: cloned_symbols,
@@ -46747,6 +46774,7 @@ pub fn generate_module() -> WatModule {
                 let copy: Object = clone_propertymap(object);
                 copy.own_prototype = object.own_prototype;
                 copy.value = object.value;
+                if !ref_test!(copy.value, null) && !ref_test!(copy.shape, null) { copy.key_filter = 0; }
                 return copy;
             } else if ref_test!(target, ArgumentsObject) {
                 let args: ArgumentsObject = target as ArgumentsObject;
@@ -48318,6 +48346,12 @@ pub fn generate_module() -> WatModule {
             if fs_lookup_cache_enabled {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
+                    let kf: i32 = object.key_filter;
+                    if kf > 0 && kf < FS_DICT_FILTER_TAG && kf == memory::<i32>[site + 24] && !ref_test!(value, AccessorMethod) {
+                        let values: PropertyValuesArray = object.values;
+                        values[memory::<i32>[site + 28]] = value;
+                        return;
+                    }
                     if ref_test!(object.value, null) {
                         let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
@@ -48443,6 +48477,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_set_compact_miss(object: Object, shape: PropertyShape, name: i32, value: anyref, site: i32) {
             let map: PropertyMap = object;
+            map.key_filter = fs_map_compact_word(map, shape);
             let target: anyref = object;
             if !fs_lookup_cache_enabled || ref_test!(value, AccessorMethod) {
                 set_property_value(target, name, value);
@@ -49106,10 +49141,28 @@ pub fn generate_module() -> WatModule {
         fn fs_shape_next_id(id: i32) -> i32 {
             if id == FS_SHAPE_NARROW_LIMIT { return 65536 + FS_SHAPE_NARROW_LIMIT + 1; }
             if (id & 65535) == 65529 {
-                if id >= 2147418112 { return 0; }
+                if id >= 1073676288 { return 0; }
                 return (id & -65536) + 65536 + FS_SHAPE_NARROW_LIMIT + 1;
             }
             return id + 1;
+        }
+
+        fn fs_plain_shape_word(shape: Nullable<PropertyShape>) -> i32 {
+            if ref_test!(shape, null) { return 0; }
+            let s: PropertyShape = shape as PropertyShape;
+            if s.id <= 0 || !ref_test!(s.attributes, null) { return 0; }
+            return s.id + 1;
+        }
+
+        fn fs_map_compact_word(map: PropertyMap, shape: Nullable<PropertyShape>) -> i32 {
+            if !ref_test!(map.value, null) { return 0; }
+            return fs_plain_shape_word(shape);
+        }
+
+        fn fs_dict_filter_add(map: PropertyMap, filter: i32, key: i32) -> i32 {
+            let tagged: i32 = filter;
+            if tagged >= 0 { tagged = tagged | FS_DICT_FILTER_TAG; }
+            return fs_dictionary_add_key(map, tagged, key);
         }
 
         fn fs_property_transition(parent: PropertyShape, key: i32) -> Nullable<PropertyShape> {
@@ -49264,6 +49317,7 @@ pub fn generate_module() -> WatModule {
             }
             values[size] = value;
             map.shape = next;
+            map.key_filter = fs_map_compact_word(map, next);
             map.size = size + 1;
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return 1;
@@ -49309,6 +49363,7 @@ pub fn generate_module() -> WatModule {
             }
             values[size] = value;
             map.shape = next;
+            map.key_filter = fs_map_compact_word(map, next);
             map.size = size + 1;
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return 1;
@@ -49331,6 +49386,7 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
             map.shape = current;
+            map.key_filter = fs_map_compact_word(map, current);
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             if was_pinned != 0 { fs_pin_bump(); }
             return 1;
@@ -49356,6 +49412,7 @@ pub fn generate_module() -> WatModule {
             }
             values[size] = value;
             map.shape = next;
+            map.key_filter = fs_map_compact_word(map, next);
             map.size = size + 1;
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
         }
@@ -49371,7 +49428,7 @@ pub fn generate_module() -> WatModule {
             let filter: i32 = 0;
             while i < map.size {
                 entries[i] = Property { value: values[i], flags: fs_shape_flags(map.shape as PropertyShape, i), key: keys[i] };
-                filter = fs_dictionary_add_key(map, filter, keys[i]);
+                filter = fs_dict_filter_add(map, filter, keys[i]);
                 i += 1;
             }
             map.entries = entries;
@@ -49638,7 +49695,9 @@ pub fn generate_module() -> WatModule {
         fn fs_note_local_name(interner: Interner, name: String) {}
 
         fn fs_dictionary_add_key(map: PropertyMap, filter: i32, key: i32) -> i32 {
-            return filter | fs_map_key_bit(key);
+            let tagged: i32 = filter;
+            if tagged >= 0 { tagged = tagged | FS_DICT_FILTER_TAG; }
+            return tagged | fs_map_key_bit(key);
         }
 
         fn fs_dictionary_may_hold(map: PropertyMap, key: i32) -> i32 {
@@ -49765,7 +49824,7 @@ pub fn generate_module() -> WatModule {
                 index[hole] = null;
             }
             entry.key = key;
-            map.key_filter = fs_dictionary_add_key(map, map.key_filter, key);
+            map.key_filter = fs_dict_filter_add(map, map.key_filter, key);
             if length > 1 { fs_dictionary_index_add(map, key, slot); }
             if length == 1 {
                 // A foreign global can be used while its realm's index is
@@ -49891,7 +49950,7 @@ pub fn generate_module() -> WatModule {
             }
             entries[size] = stored;
             map.size = size + 1;
-            map.key_filter = fs_dictionary_add_key(map, map.key_filter, key);
+            map.key_filter = fs_dict_filter_add(map, map.key_filter, key);
             fs_dictionary_index_add(map, key, size);
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return key;
@@ -49959,7 +50018,8 @@ pub fn generate_module() -> WatModule {
         fn fs_dictionary_length_bits(bit: i32) -> i32 { return bit; }
 
         fn fs_map_key_bit(key: i32) -> i32 {
-            return 1 << (((key * -1028477387) >> 27) & 31);
+            let b: i32 = 1 << (((key * -1028477387) >> 27) & 31);
+            return (b & 1073741823) | ((b >> 30) & 3);
         }
 
         fn fs_property_key_bit(key: i32) -> i64 {
@@ -50094,6 +50154,7 @@ pub fn generate_module() -> WatModule {
             }
             values[size - 1] = null;
             map.shape = current;
+            map.key_filter = fs_map_compact_word(map, current);
             map.size = size - 1;
             return 1;
         }
@@ -52321,11 +52382,15 @@ pub fn generate_module() -> WatModule {
                 let marked: PropertyMap = level.properties as PropertyMap;
                 // A parent can have no cached slot. Its marker must differ
                 // from every epoch, including 0 after recording stops.
-                if ref_test!(marked.value, null) { marked.value = -1 as i31ref; }
+                if ref_test!(marked.value, null) {
+                    marked.value = -1 as i31ref;
+                    if !ref_test!(marked.shape, null) { marked.key_filter = 0; }
+                }
                 parent = level.own_prototype;
             }
             map.own_prototype = wanted;
             map.value = fs_hook_epoch as i31ref;
+            if !ref_test!(map.shape, null) { map.key_filter = 0; }
         }
 
         fn instance_of(instance: anyref, constructor: anyref) -> i31ref {
@@ -56967,6 +57032,7 @@ pub fn generate_module() -> WatModule {
             let skip: anyref = null;
             if is_new_target(meta) { skip = (meta as FunctionMetadata).new_target; }
             let chain: i32 = fs_stack_capture(skip);
+            if !ref_test!(error.shape, null) { error.key_filter = 0; }
             if chain < 0 {
                 error.value = fs_error_data_marker as Object;
                 return;
@@ -57073,8 +57139,10 @@ pub fn generate_module() -> WatModule {
                     ancestor = (ancestor as Object).own_prototype;
                 }
                 if ref_test!(own, null) && inherits {
-                    if chain < 0 { (target as Object).value = fs_error_data_marker as Object; }
-                    else { (target as Object).value = ErrorStack { chain: chain, text: null }; }
+                    let err_obj: Object = target as Object;
+                    if !ref_test!(err_obj.shape, null) { err_obj.key_filter = 0; }
+                    if chain < 0 { err_obj.value = fs_error_data_marker as Object; }
+                    else { err_obj.value = ErrorStack { chain: chain, text: null }; }
                     return null;
                 }
             }
@@ -57153,6 +57221,7 @@ pub fn generate_module() -> WatModule {
                 object.values = grown;
             }
             object.shape = final_shape;
+            object.key_filter = fs_plain_shape_word(final_shape);
             object.size = (final_shape as PropertyShape).count & 127;
             return 1;
         }
@@ -57186,6 +57255,7 @@ pub fn generate_module() -> WatModule {
                 index += 1;
             }
             object.shape = final_shape;
+            object.key_filter = fs_plain_shape_word(final_shape);
             object.size = final_count;
             return 1;
         }
@@ -57555,6 +57625,7 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                     object.shape = run.final_shape;
+                    object.key_filter = fs_plain_shape_word(run.final_shape);
                     object.size = final_count;
                     return;
                 }
@@ -58231,7 +58302,7 @@ pub fn generate_module() -> WatModule {
             if fs_compact_properties_enabled && !ref_test!(fs_codec_result_shape, null) {
                 let values: PropertyValuesArray = [read, written];
                 return Object {
-                    key_filter: 0, entries: fs_empty_property_entries, size: 2,
+                    key_filter: fs_plain_shape_word(fs_codec_result_shape), entries: fs_empty_property_entries, size: 2,
                     interner: null, identity: 0, shape: fs_codec_result_shape,
                     values: values, own_prototype: global_object_prototype, value: null,
                 };
@@ -66447,7 +66518,7 @@ pub fn generate_module() -> WatModule {
             if op==71 { return fs_web_fetch_watch(value,argument); }
             if op==72 { fs_web_fetch_unwatch(value); return null; }
             if op==73 { fs_web_fetch_cleanup=value; return null; }
-            if op==70 { if ref_test!(argument,null) { return fs_web_fetch_probe(value); } if !ref_test!(value,Object) { fs_web_fetch_fail(); } if ref_test!(fs_web_fetch_brand,null) { let marker: Object=create_object(); marker.own_prototype=fs_web_evt_null(); fs_web_fetch_brand=marker; } let r: AnyrefArray=[argument,fs_web_fetch_brand]; (value as Object).value=r; return argument; }
+            if op==70 { if ref_test!(argument,null) { return fs_web_fetch_probe(value); } if !ref_test!(value,Object) { fs_web_fetch_fail(); } if ref_test!(fs_web_fetch_brand,null) { let marker: Object=create_object(); marker.own_prototype=fs_web_evt_null(); fs_web_fetch_brand=marker; } let r: AnyrefArray=[argument,fs_web_fetch_brand]; let target_obj: Object = value as Object; target_obj.value=r; if !ref_test!(target_obj.shape, null) { target_obj.key_filter = 0; } return argument; }
             if op==30 { return ToString(value); }
             if op==32 { let r: AnyrefArray=fs_web_hdr_record(value); return new_number(((r[2] as i31ref) as i32) as f64); }
             if op==33 { fs_web_streams_implementation(); return call_function(fs_web_streams_fetch_body,null,create_arguments_2(value,argument),null); }
@@ -66892,7 +66963,11 @@ pub fn generate_module() -> WatModule {
         fn fs_web_streams_state(value: anyref, record: anyref) -> anyref {
             if !ref_test!(value, Object) { return null; }
             let object: Object = value as Object;
-            if !ref_test!(record, null) { object.value = record; return record; }
+            if !ref_test!(record, null) {
+                object.value = record;
+                if !ref_test!(object.shape, null) { object.key_filter = 0; }
+                return record;
+            }
             if ref_test!(object.value, Object) { return object.value; }
             return null;
         }

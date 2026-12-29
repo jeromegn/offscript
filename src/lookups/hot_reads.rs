@@ -62,6 +62,7 @@ const DONE: &str = "$fs_hot_done";
 const MISS: &str = "$miss";
 const OTHER: &str = "$fs_hot_other";
 const DECODE: &str = "$fs_hot_decode";
+const DECODE_FLAT: &str = "$fs_hot_decode_flat";
 const COMPACT_MISS: &str = "$fs_read_compact_miss";
 /// No cell holds this in word 24, nor its low half a shape word in one: see
 /// `object_cse::INVALID_SHAPE`.
@@ -403,11 +404,46 @@ fn fallback(body: &mut Vec<W>, list: &[W], site: &Site) {
     body.extend([W::local_get(&site.source), name.clone(), cell.clone(), miss_call, W::local_set(VALUE)]);
 }
 
+impl Site {
+    fn is_plain_own_data(&self) -> bool {
+        !self.method && !matches!(self.hint, Some(Hint::Missing | Hint::Accessor | Hint::Inherited))
+    }
+}
+
 /// A read with nothing to share: the receiver tests branch to the miss
 /// directly. An ordinary object of another shape skips the runtime's entry,
 /// which would decode it again, when `typed`.
 fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
     let cell_address = &list[site.end - 2];
+    if site.is_plain_own_data() {
+        let miss_target = if typed { OTHER } else { MISS };
+        let mut hit = vec![raw(&format!(
+            "(block $fs_hot_cast (result (ref $Object))
+               local.get {src} br_on_cast $fs_hot_cast anyref (ref $Object)
+               drop br {MISS})
+             local.tee {OBJECT} struct.get $Object $key_filter local.tee {WORD}
+             i32.const 1 i32.sub i32.const 1073741823 i32.ge_u br_if {miss_target}",
+            src = site.source,
+        ))];
+        check(&mut hit, site, cell_address, miss_target);
+        if typed {
+            hit = vec![W::block(OTHER, Signature::default(), hit)];
+            if guard_stats::enabled() { hit.extend(guard_stats::count("read_miss")); }
+            hit.push(raw(&format!(
+                "local.get {OBJECT} struct.get $Object $value ref.is_null i32.eqz br_if {MISS}
+                 local.get {OBJECT} struct.get $PropertyMap $shape br_on_null {MISS} local.set {SHAPE}"
+            )));
+            hit.extend([
+                W::local_get(OBJECT), W::RefAsNonNull,
+                W::local_get(SHAPE), W::RefAsNonNull,
+                list[site.end - 3].clone(), cell_address.clone(),
+                W::call(COMPACT_MISS), W::local_set(VALUE), W::br(DONE),
+            ]);
+        }
+        let mut body = vec![W::block(MISS, Signature::default(), hit)];
+        fallback(&mut body, list, site);
+        return finish(site.saved.clone(), body);
+    }
     let mut hit = vec![raw(&format!("{} local.tee {SHAPE} struct.get $PropertyShape $id i32.const 1 i32.add local.set {WORD}",
         receiver(&site.source, MISS)))];
     if !site.method && typed {
@@ -429,7 +465,20 @@ fn single(list: &[W], site: &Site, typed: bool) -> Vec<W> {
 }
 
 /// `OBJECT` and `WORD` for the span's sites; `NO_SHAPE` fails their checks.
-fn decode(source: &str) -> W {
+fn decode(source: &str, flat_own: bool) -> W {
+    if flat_own {
+        return raw(&format!(
+            "(block $fs_hot_decoded
+               (block $fs_hot_exotic
+                 (block $fs_hot_cast (result (ref $Object))
+                   local.get {source} br_on_cast $fs_hot_cast anyref (ref $Object)
+                   drop br $fs_hot_exotic)
+                 local.tee {OBJECT} struct.get $Object $key_filter local.tee {WORD}
+                 i32.const 1 i32.sub i32.const 1073741823 i32.ge_u br_if $fs_hot_exotic
+                 br $fs_hot_decoded)
+               i32.const {NO_SHAPE} local.set {WORD})"
+        ));
+    }
     raw(&format!(
         "(block $fs_hot_decoded
            (block $fs_hot_exotic
@@ -440,21 +489,36 @@ fn decode(source: &str) -> W {
 }
 
 /// `decode` out of line, for the misses.
-fn decode_function() -> WatFunction {
-    let mut f = WatFunction::new(&DECODE[1..]);
+fn decode_function(flat_own: bool) -> WatFunction {
+    let fn_name = if flat_own { &DECODE_FLAT[1..] } else { &DECODE[1..] };
+    let mut f = WatFunction::new(fn_name);
     f.add_param("$target", &T::Anyref);
     f.results = vec![T::I32, T::ref_null("$Object")];
     f.add_local_exact(OBJECT, T::ref_null("$Object"));
-    f.add_instruction(raw(&format!(
-        "(block $fs_hot_exotic
-           {} struct.get $PropertyShape $id i32.const 1 i32.add
-           local.get {OBJECT} return)
-         i32.const {NO_SHAPE} ref.null $Object return",
-        receiver("$target", "$fs_hot_exotic"))));
+    if flat_own {
+        f.add_local_exact(WORD, T::I32);
+        f.add_instruction(raw(&format!(
+            "(block $fs_hot_exotic
+               (block $fs_hot_cast (result (ref $Object))
+                 local.get $target br_on_cast $fs_hot_cast anyref (ref $Object)
+                 drop br $fs_hot_exotic)
+               local.tee {OBJECT} struct.get $Object $key_filter local.tee {WORD}
+               i32.const 1 i32.sub i32.const 1073741823 i32.ge_u br_if $fs_hot_exotic
+               local.get {WORD} local.get {OBJECT} return)
+             i32.const {NO_SHAPE} ref.null $Object return"
+        )));
+    } else {
+        f.add_instruction(raw(&format!(
+            "(block $fs_hot_exotic
+               {} struct.get $PropertyShape $id i32.const 1 i32.add
+               local.get {OBJECT} return)
+             i32.const {NO_SHAPE} ref.null $Object return",
+            receiver("$target", "$fs_hot_exotic"))));
+    }
     f
 }
 
-fn shared(list: &[W], site: &Site, first: bool, last: bool) -> Vec<W> {
+fn shared(list: &[W], site: &Site, first: bool, last: bool, flat_own: bool) -> Vec<W> {
     let mut hit = Vec::new();
     check(&mut hit, site, &list[site.end - 2], MISS);
     let mut body = vec![W::block(MISS, Signature::default(), hit)];
@@ -462,16 +526,17 @@ fn shared(list: &[W], site: &Site, first: bool, last: bool) -> Vec<W> {
     if !last {
         // The read may have run anything. A receiver that was never ordinary
         // stays with the original reads.
+        let decode_callee = if flat_own { DECODE_FLAT } else { DECODE };
         body.extend([
             W::local_get(WORD), W::I32Const(NO_SHAPE), W::I32Ne,
             W::r#if(vec![
-                W::local_get(&site.source), W::call(DECODE),
+                W::local_get(&site.source), W::call(decode_callee),
                 W::local_set(OBJECT), W::local_set(WORD),
             ], None),
         ]);
     }
     let mut saved = site.saved.clone();
-    if first { saved.push(decode(&site.source)); }
+    if first { saved.push(decode(&site.source, flat_own)); }
     finish(saved, body)
 }
 
@@ -482,6 +547,8 @@ struct Rewriter<'a> {
     next: usize,
     stats: Stats,
     emitted: [usize; 4],
+    used_decode_shape: bool,
+    used_decode_flat: bool,
 }
 
 impl Rewriter<'_> {
@@ -496,9 +563,17 @@ impl Rewriter<'_> {
         for (at, span) in spans.iter().enumerate().rev() {
             if !self.chosen.contains(&(first + at)) { continue; }
             let count = span.sites.len();
+            let flat_own = count > 1 && span.sites.iter().all(Site::is_plain_own_data);
+            if count > 1 {
+                if flat_own {
+                    self.used_decode_flat = true;
+                } else {
+                    self.used_decode_shape = true;
+                }
+            }
             for (at, site) in span.sites.iter().enumerate().rev() {
                 let mut code = if count == 1 { single(list, site, self.typed) }
-                    else { shared(list, site, at == 0, at + 1 == count) };
+                    else { shared(list, site, at == 0, at + 1 == count, flat_own) };
                 if guard_stats::enabled() {
                     code.splice(0..0, guard_stats::count("read"));
                 }
@@ -567,6 +642,8 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
     let typed = module.is_frozen(&COMPACT_MISS[1..]);
     let mut remaining = BATCH_COST;
     let mut stats = Stats::default();
+    let mut need_decode_shape = false;
+    let mut need_decode_flat = false;
     for function in module.functions_mut() {
         let Some(name) = body_name(&function.name) else { continue };
         if remaining == 0 { break; }
@@ -582,11 +659,22 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
         let (chosen, spent) = select(&candidates, FUNCTION_COST.min(remaining));
         if chosen.is_empty() { continue; }
         remaining -= spent;
-        let mut rewriter = Rewriter { context, chosen, typed, next: 0, stats: Stats::default(), emitted: [0; 4] };
+        let mut rewriter = Rewriter {
+            context,
+            chosen,
+            typed,
+            next: 0,
+            stats: Stats::default(),
+            emitted: [0; 4],
+            used_decode_shape: false,
+            used_decode_flat: false,
+        };
         // Functions can share a nested list, and only this one gets the locals.
         let mut body = tarnik_ast::deep_clone_instructions(&function.body.borrow());
         rewriter.rewrite(&mut body, false);
         let done = rewriter.stats;
+        need_decode_shape |= rewriter.used_decode_shape;
+        need_decode_flat |= rewriter.used_decode_flat;
         for (total, n) in emitted.iter_mut().zip(rewriter.emitted) { *total += n; }
         function.set_body(body);
         stats.functions += 1;
@@ -601,8 +689,11 @@ pub(crate) fn promote(module: &mut WatModule, params: &ObjectParams, bodies: &BT
         }
     }
     if stats.functions != 0 { guard_stats::install(module, &["read", "read_miss"]); }
-    if stats.shared != 0 && module.get_function(&DECODE[1..]).is_none() {
-        module.add_function(decode_function());
+    if need_decode_shape && module.get_function(&DECODE[1..]).is_none() {
+        module.add_function(decode_function(false));
+    }
+    if need_decode_flat && module.get_function(&DECODE_FLAT[1..]).is_none() {
+        module.add_function(decode_function(true));
     }
     if profiles.is_some() && std::env::var_os("OFFSCRIPT_TIER_STATS").is_some() {
         eprintln!("offscript-read-feedback: functions {} own {} inherited {} missing {} accessor {} expanded {}",

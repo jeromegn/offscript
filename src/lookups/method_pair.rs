@@ -411,26 +411,40 @@ fn pair_function(arity: usize) -> WatFunction {
     let hit = W::Identifier(flat_body(&format!(
         "(block $obj (result (ref $Object))
            local.get $target br_on_cast $obj anyref (ref $Object) drop br $miss)
-         local.tee $holder struct.get $Object $value
-         (block $ordinary (param anyref)
-           br_on_null $ordinary
-           local.tee $val ref.test (ref $RegExpRecord) br_if $ordinary
-           local.get $val ref.test (ref $CollectionTable) br_if $ordinary
-           local.get $val ref.test (ref $WeakCollection) br_if $ordinary
-           br $miss)
-         local.get $holder struct.get $PropertyMap $shape br_on_null $miss
-         struct.get $PropertyShape $id i32.const 1 i32.add
-         local.get $site i32.load16_u offset=24 i32.ne br_if $miss
-         local.get $site i32.load offset=28 local.set $plan
-         (block $held (result (ref $Object))
-           local.get $holder
-           local.get $site i32.load16_s offset=26 local.tee $anchor_id i32.eqz br_if $held
-           struct.get $Object $own_prototype
-           (block $anchor (param anyref) (result (ref $Object))
-             br_on_cast $anchor anyref (ref $Object) drop br $miss)
-           {watched})
-         struct.get $PropertyMap $values local.get $plan i32.const 63 i32.and
-         array.get $PropertyValuesArray local.set $callee"
+         local.tee $holder
+         (block $own_done
+           local.get $holder struct.get $Object $key_filter local.tee $plan
+           i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
+           if
+             local.get $plan local.get $site i32.load offset=24 i32.eq
+             if
+               i32.const 0 local.set $anchor_id
+               local.get $holder struct.get $PropertyMap $values
+               local.get $site i32.load offset=28 i32.const 63 i32.and
+               array.get $PropertyValuesArray local.set $callee
+               br $own_done
+             end
+           end
+           local.get $holder struct.get $Object $value
+           (block $ordinary (param anyref)
+             br_on_null $ordinary
+             local.tee $val ref.test (ref $RegExpRecord) br_if $ordinary
+             local.get $val ref.test (ref $CollectionTable) br_if $ordinary
+             local.get $val ref.test (ref $WeakCollection) br_if $ordinary
+             br $miss)
+           local.get $holder struct.get $PropertyMap $shape br_on_null $miss
+           struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get $site i32.load16_u offset=24 i32.ne br_if $miss
+           local.get $site i32.load offset=28 local.set $plan
+           (block $held (result (ref $Object))
+             local.get $holder
+             local.get $site i32.load16_s offset=26 local.tee $anchor_id i32.eqz br_if $held
+             struct.get $Object $own_prototype
+             (block $anchor (param anyref) (result (ref $Object))
+               br_on_cast $anchor anyref (ref $Object) drop br $miss)
+             {watched})
+           struct.get $PropertyMap $values local.get $plan i32.const 63 i32.and
+           array.get $PropertyValuesArray local.set $callee)"
     )));
     let mut read = vec![hit];
     if guard_stats::enabled() {
