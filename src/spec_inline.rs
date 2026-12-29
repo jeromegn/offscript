@@ -96,15 +96,57 @@ const INL_VAL: &str = "$fs_inl_val";
 const INL_OBJ: &str = "$fs_inl_obj";
 const INL_ARRAY: &str = "$fs_inl_array";
 const INL_SITE: &str = "$fs_inl_site";
-const INL_F: [&str; 6] = ["$fs_inl_f0", "$fs_inl_f1", "$fs_inl_f2", "$fs_inl_f3", "$fs_inl_f4", "$fs_inl_f5"];
-const INL_R: [&str; 12] = [
+const INL_F: [&str; 16] = [
+    "$fs_inl_f0", "$fs_inl_f1", "$fs_inl_f2", "$fs_inl_f3",
+    "$fs_inl_f4", "$fs_inl_f5", "$fs_inl_f6", "$fs_inl_f7",
+    "$fs_inl_f8", "$fs_inl_f9", "$fs_inl_f10", "$fs_inl_f11",
+    "$fs_inl_f12", "$fs_inl_f13", "$fs_inl_f14", "$fs_inl_f15",
+];
+const INL_R: [&str; 24] = [
     "$fs_inl_r0", "$fs_inl_r1", "$fs_inl_r2", "$fs_inl_r3", "$fs_inl_r4", "$fs_inl_r5",
     "$fs_inl_r6", "$fs_inl_r7", "$fs_inl_r8", "$fs_inl_r9", "$fs_inl_r10", "$fs_inl_r11",
+    "$fs_inl_r12", "$fs_inl_r13", "$fs_inl_r14", "$fs_inl_r15", "$fs_inl_r16", "$fs_inl_r17",
+    "$fs_inl_r18", "$fs_inl_r19", "$fs_inl_r20", "$fs_inl_r21", "$fs_inl_r22", "$fs_inl_r23",
 ];
-const INL_I: [&str; 6] = ["$fs_inl_i0", "$fs_inl_i1", "$fs_inl_i2", "$fs_inl_i3", "$fs_inl_i4", "$fs_inl_i5"];
+const INL_I: [&str; 16] = [
+    "$fs_inl_i0", "$fs_inl_i1", "$fs_inl_i2", "$fs_inl_i3",
+    "$fs_inl_i4", "$fs_inl_i5", "$fs_inl_i6", "$fs_inl_i7",
+    "$fs_inl_i8", "$fs_inl_i9", "$fs_inl_i10", "$fs_inl_i11",
+    "$fs_inl_i12", "$fs_inl_i13", "$fs_inl_i14", "$fs_inl_i15",
+];
+
+const TYPED_REF_POOLS: [(&str, [&str; 4]); 18] = [
+    ("$Scope", ["$fs_inl_tscope0", "$fs_inl_tscope1", "$fs_inl_tscope2", "$fs_inl_tscope3"]),
+    ("$Object", ["$fs_inl_tobj0", "$fs_inl_tobj1", "$fs_inl_tobj2", "$fs_inl_tobj3"]),
+    ("$Array", ["$fs_inl_tarr0", "$fs_inl_tarr1", "$fs_inl_tarr2", "$fs_inl_tarr3"]),
+    ("$Function", ["$fs_inl_tfn0", "$fs_inl_tfn1", "$fs_inl_tfn2", "$fs_inl_tfn3"]),
+    ("$Cell", ["$fs_inl_tcell0", "$fs_inl_tcell1", "$fs_inl_tcell2", "$fs_inl_tcell3"]),
+    ("$EntriesArray", ["$fs_inl_tents0", "$fs_inl_tents1", "$fs_inl_tents2", "$fs_inl_tents3"]),
+    ("$PropertyValuesArray", ["$fs_inl_tpvals0", "$fs_inl_tpvals1", "$fs_inl_tpvals2", "$fs_inl_tpvals3"]),
+    ("$PropertyShape", ["$fs_inl_tshape0", "$fs_inl_tshape1", "$fs_inl_tshape2", "$fs_inl_tshape3"]),
+    ("$AnyrefArray", ["$fs_inl_tanyarr0", "$fs_inl_tanyarr1", "$fs_inl_tanyarr2", "$fs_inl_tanyarr3"]),
+    ("$Number", ["$fs_inl_tnum0", "$fs_inl_tnum1", "$fs_inl_tnum2", "$fs_inl_tnum3"]),
+    ("$String", ["$fs_inl_tstr0", "$fs_inl_tstr1", "$fs_inl_tstr2", "$fs_inl_tstr3"]),
+    ("$PropertyMap", ["$fs_inl_tpmap0", "$fs_inl_tpmap1", "$fs_inl_tpmap2", "$fs_inl_tpmap3"]),
+    ("$Property", ["$fs_inl_tprop0", "$fs_inl_tprop1", "$fs_inl_tprop2", "$fs_inl_tprop3"]),
+    ("$PropertyEntriesArray", ["$fs_inl_tpents0", "$fs_inl_tpents1", "$fs_inl_tpents2", "$fs_inl_tpents3"]),
+    ("$I32Array", ["$fs_inl_ti32arr0", "$fs_inl_ti32arr1", "$fs_inl_ti32arr2", "$fs_inl_ti32arr3"]),
+    ("$F64Array", ["$fs_inl_tf64arr0", "$fs_inl_tf64arr1", "$fs_inl_tf64arr2", "$fs_inl_tf64arr3"]),
+    ("$FunctionMetadata", ["$fs_inl_tfmeta0", "$fs_inl_tfmeta1", "$fs_inl_tfmeta2", "$fs_inl_tfmeta3"]),
+    ("$Symbol", ["$fs_inl_tsym0", "$fs_inl_tsym1", "$fs_inl_tsym2", "$fs_inl_tsym3"]),
+];
 
 pub(crate) fn enabled() -> bool {
     std::env::var_os("OFFSCRIPT_SPEC_INLINE").as_deref() != Some(std::ffi::OsStr::new("0"))
+}
+
+pub(crate) fn committed_inline_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        enabled()
+            && std::env::var_os("OFFSCRIPT_COMMITTED_INLINE").as_deref()
+                != Some(std::ffi::OsStr::new("0"))
+    })
 }
 
 pub(crate) fn xm_inline_enabled() -> bool {
@@ -226,6 +268,7 @@ pub(crate) struct ScratchLocals {
     pub f_count: u8,
     pub r_count: u8,
     pub i_count: u8,
+    pub typed_refs: [u8; 18],
 }
 
 impl ScratchLocals {
@@ -238,6 +281,9 @@ impl ScratchLocals {
         self.f_count = self.f_count.max(other.f_count);
         self.r_count = self.r_count.max(other.r_count);
         self.i_count = self.i_count.max(other.i_count);
+        for (dst, src) in self.typed_refs.iter_mut().zip(other.typed_refs) {
+            *dst = (*dst).max(src);
+        }
     }
 
     pub(crate) fn install(self, function: &mut WatFunction) {
@@ -254,6 +300,12 @@ impl ScratchLocals {
         }
         for i in 0..usize::from(self.i_count) {
             function.add_local_exact(INL_I[i], T::I32);
+        }
+        for (pool_idx, &count) in self.typed_refs.iter().enumerate() {
+            let (ty_name, names) = &TYPED_REF_POOLS[pool_idx];
+            for i in 0..usize::from(count) {
+                function.add_local_exact(names[i], T::ref_null(*ty_name));
+            }
         }
     }
 }
@@ -543,6 +595,7 @@ struct Lowerer<'a> {
     box_number: &'static str,
     split: bool,
     prime_reads: bool,
+    caller_insns: usize,
     used_xm_read_miss: bool,
     site_id: usize,
     vars: HashMap<Name, Var>,
@@ -1174,7 +1227,7 @@ impl<'a> Lowerer<'a> {
                 stack.push(SVal::Bool(b));
                 return Some(());
             }
-            "$fs_pair_local_box" => {
+            "$fs_pair_local_box" | "$fs_local_fs_pair_local_box" => {
                 match stack.pop()? {
                     SVal::PairNull => {}
                     _ => return None,
@@ -1720,11 +1773,67 @@ impl<'a> Lowerer<'a> {
             stack.push(SVal::Num(code));
             return Some(());
         }
-        // `$fs_pair_<op>_<r0><r1>_<value|split>` from addition_pairs.rs.
+        // `$fs_unboxed_<op>_<mask>` (and localized `$fs_local_fs_unboxed_<op>_<mask>`) from numeric_locals.rs.
+        if (self.caller_insns < MAX_CALLER_INSNS || self.prime_reads)
+            && let Some(rest) = name
+                .strip_prefix("$fs_unboxed_")
+                .or_else(|| name.strip_prefix("$fs_local_fs_unboxed_"))
+            && !rest.starts_with("fs_bit_")
+            && let Some((op_name, mask_str)) = rest.rsplit_once('_')
+            && !mask_str.is_empty()
+            && mask_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            let bin_num = match op_name {
+                "add" => Some(W::F64Add),
+                "sub" => Some(W::F64Sub),
+                "mul" => Some(W::F64Mul),
+                "div" => Some(W::F64Div),
+                _ => None,
+            };
+            if let Some(op) = bin_num {
+                let b = stack.pop()?;
+                let a = stack.pop()?;
+                let mut code = self.to_num(a)?;
+                code.extend(self.to_num(b)?);
+                code.push(op);
+                stack.push(SVal::Num(code));
+                return Some(());
+            }
+            let bin_cmp = match op_name {
+                "less_than" => Some(W::F64Lt),
+                "less_than_or_equal" => Some(W::F64Le),
+                "greater_than" => Some(W::F64Gt),
+                "greater_than_or_equal" => Some(W::F64Ge),
+                _ => None,
+            };
+            if let Some(op) = bin_cmp {
+                let b = stack.pop()?;
+                let a = stack.pop()?;
+                let mut code = self.to_num(a)?;
+                code.extend(self.to_num(b)?);
+                code.push(op);
+                stack.push(SVal::Bool(code));
+                return Some(());
+            }
+            if matches!(op_name, "increment_number" | "decrement_number" | "unary_minus") {
+                let a = stack.pop()?;
+                let mut code = self.to_num(a)?;
+                match op_name {
+                    "increment_number" => code.extend([W::F64Const(1.0), W::F64Add]),
+                    "decrement_number" => code.extend([W::F64Const(1.0), W::F64Sub]),
+                    "unary_minus" => code.push(W::F64Neg),
+                    _ => unreachable!(),
+                }
+                stack.push(SVal::Num(code));
+                return Some(());
+            }
+        }
+        // `$fs_pair_<op>_<r0><r1>_<value|split>` (and unary `increment_number` / `decrement_number`) from addition_pairs.rs.
         // Linked units localize these helpers before we see their bodies.
         // Their numeric result and the slow-path guards are identical.
-        if let Some(rest) = name.strip_prefix("$fs_pair_").or_else(||
-            name.strip_prefix("$fs_local_fs_pair_").filter(|_| chain::enabled()))
+        if let Some(rest) = name
+            .strip_prefix("$fs_pair_")
+            .or_else(|| name.strip_prefix("$fs_local_fs_pair_"))
         {
             let (body, is_split) = if let Some(b) = rest.strip_suffix("_split") {
                 (b, true)
@@ -1734,6 +1843,23 @@ impl<'a> Lowerer<'a> {
                 return None;
             };
             let (op_name, reprs) = body.rsplit_once('_')?;
+            if matches!(op_name, "increment_number" | "decrement_number") && reprs.len() == 1 {
+                let r0 = reprs.chars().next()?;
+                let mut code = self.pop_pair_operand(stack, r0)?;
+                code.extend([
+                    W::F64Const(1.0),
+                    if op_name == "increment_number" {
+                        W::F64Add
+                    } else {
+                        W::F64Sub
+                    },
+                ]);
+                stack.push(SVal::Num(code));
+                if is_split {
+                    stack.push(SVal::PairNull);
+                }
+                return Some(());
+            }
             let mut chars = reprs.chars();
             let (r0, r1) = (chars.next()?, chars.next()?);
             if chars.next().is_some() {
@@ -2768,7 +2894,82 @@ pub(crate) fn try_inline(
         .map(|(inl, _)| inl)
 }
 
+thread_local! {
+    static EXCLUDED_COMMITTED_CALLEES: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+pub(crate) fn with_excluded_committed_callees<R>(
+    excluded: &std::collections::HashSet<String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct ClearOnDrop;
+    impl Drop for ClearOnDrop {
+        fn drop(&mut self) {
+            EXCLUDED_COMMITTED_CALLEES.with(|cell| cell.borrow_mut().clear());
+        }
+    }
+    if excluded.is_empty() {
+        return f();
+    }
+    EXCLUDED_COMMITTED_CALLEES.with(|cell| {
+        let mut set = cell.borrow_mut();
+        set.clear();
+        set.extend(excluded.iter().cloned());
+    });
+    let _guard = ClearOnDrop;
+    f()
+}
+
+fn is_excluded_committed_callee(name: &str) -> bool {
+    let bare = name.trim_start_matches('$');
+    EXCLUDED_COMMITTED_CALLEES.with(|cell| cell.borrow().contains(bare))
+}
+
 fn try_inline_inner(
+    module: &WatModule,
+    callee: &WatFunction,
+    arguments: &[&[W]],
+    split: bool,
+    caller_insns: usize,
+    grown: usize,
+    site_id: usize,
+    prime_reads: bool,
+) -> Option<(Inlined, bool)> {
+    if let Some(res) = try_inline_speculative(
+        module,
+        callee,
+        arguments,
+        split,
+        caller_insns,
+        grown,
+        site_id,
+        prime_reads,
+    ) {
+        return Some(res);
+    }
+    if committed_inline_enabled()
+        && !split
+        && (prime_reads || !is_excluded_committed_callee(callee.name.as_str()))
+    {
+        return try_inline_committed(
+            module,
+            callee,
+            arguments,
+            None,
+            caller_insns,
+            grown,
+            site_id,
+            prime_reads,
+            0,
+            false,
+        )
+        .map(|inl| (inl, false));
+    }
+    None
+}
+
+fn try_inline_speculative(
     module: &WatModule,
     callee: &WatFunction,
     arguments: &[&[W]],
@@ -2891,6 +3092,7 @@ fn try_inline_inner(
         box_number,
         split,
         prime_reads,
+        caller_insns,
         used_xm_read_miss: false,
         site_id,
         vars,
@@ -3418,22 +3620,19 @@ pub(crate) fn inline_cross_module_sites(
                                 true,
                             )?;
                             let check_budget = inlined.check_budget || ready.needs_budget;
-                            let mut fast = Vec::new();
-                            if check_budget {
-                                fast.extend([
-                                    W::global_get("$fs_call_budget"),
-                                    W::i32_const(0),
-                                    W::I32LeS,
-                                    W::br_if(BAIL_LABEL),
-                                ]);
-                            }
-                            fast.extend(inlined.body);
+                            let mut fast = inlined.body;
                             fast.push(W::br(DONE_LABEL));
                             let mut done_body = vec![W::block(BAIL_LABEL, Signature::default(), fast)];
                             done_body.extend_from_slice(&direct_borrow[head_len..]);
                             let mut new_direct = direct_borrow[..head_len].to_vec();
                             new_direct.push(W::block(DONE_LABEL, Signature::default(), done_body));
-                            Some((new_direct, inlined.added_insns, inlined.locals, used_miss))
+                            Some((
+                                new_direct,
+                                check_budget,
+                                inlined.added_insns,
+                                inlined.locals,
+                                used_miss,
+                            ))
                         })
                     }
                     _ => None,
@@ -3441,16 +3640,30 @@ pub(crate) fn inline_cross_module_sites(
             } else {
                 None
             };
-            if let Some((new_direct, added_insns, locals, used_miss)) = mono_call_match {
+            if let Some((new_direct, check_budget, added_insns, locals, used_miss)) = mono_call_match
+            {
                 if let W::If { r#else: Some(direct_rc), .. } = &list[at + 4] {
                     *direct_rc.borrow_mut() = new_direct;
+                }
+                let mut step = 5;
+                if check_budget {
+                    list.splice(
+                        at + 4..at + 4,
+                        [
+                            W::global_get("$fs_call_budget"),
+                            W::i32_const(0),
+                            W::I32LeS,
+                            W::I32Or,
+                        ],
+                    );
+                    step += 4;
                 }
                 ctx.caller_insns += added_insns + FALLBACK_INSNS;
                 ctx.locals.merge(locals);
                 ctx.site_id += 1;
                 ctx.inlined_sites += 1;
                 ctx.used_xm_read_miss |= used_miss;
-                at += 5;
+                at += step;
                 continue;
             }
 
@@ -3704,6 +3917,2328 @@ pub(crate) fn inline_cross_module_sites(
     total_inlined
 }
 
+const MAX_COMMITTED_OUT_OF_LOOP_INSNS: usize = 72;
+const MAX_COMMITTED_IN_LOOP_INSNS: usize = 168;
+const TINY_COMMITTED_CALLEE_INSNS: usize = 48;
+const NON_LOOP_COMMITTED_CALLER_INSNS: usize = 440;
+const MAX_COMMITTED_OUT_OF_LOOP_GROWTH: usize = 140;
+const MAX_COMMITTED_IN_LOOP_GROWTH: usize = 260;
+
+fn committed_pure_arg(operand: &[W], module: &WatModule) -> bool {
+    if classify_arg(operand).is_some() {
+        return true;
+    }
+    match operand {
+        [W::LocalGet(dc), W::StructGet(ty, fld)]
+            if dc == DIRECT_CALLEE
+                && ty == "$Function"
+                && (fld == "$this" || fld == "$scope") =>
+        {
+            true
+        }
+        [W::LocalGet(l)] => !l.starts_with("$fs_inl_") && l != DIRECT_RESULT && l != DIRECT_NUMBER,
+        [W::GlobalGet(g)] => {
+            g.starts_with("$fs_constant_")
+                || matches!(g.as_str(), "$global_this" | "$global_scope" | "$global_null" | "$global_undefined")
+                || module.globals.get(g.as_str()).is_some_and(|glob| !glob.mutable)
+        }
+        [prefix @ .., W::Call(box_fn)]
+            if !prefix.is_empty() && (box_fn == "$fs_box_number" || box_fn == "$new_number") =>
+        {
+            prefix.iter().all(|w| match w {
+                W::LocalGet(l) => {
+                    !l.starts_with("$fs_inl_") && l != DIRECT_RESULT && l != DIRECT_NUMBER
+                }
+                W::F64Const(_)
+                | W::I32Const(_)
+                | W::F64ConvertI32S
+                | W::F64ConvertI32U
+                | W::F64Add
+                | W::F64Sub
+                | W::F64Mul
+                | W::F64Div
+                | W::F64Neg => true,
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+fn committed_duplicable_arg(operand: &[W], module: &WatModule) -> bool {
+    match operand {
+        [W::RefNull(_) | W::I32Const(_) | W::F64Const(_)] => true,
+        [W::I32Const(_), W::RefI31] => true,
+        [W::LocalGet(l)] => is_immutable_caller_local(l),
+        [W::GlobalGet(g)] => {
+            g.starts_with("$fs_constant_")
+                || matches!(g.as_str(), "$global_this" | "$global_scope")
+                || module.globals.get(g.as_str()).is_some_and(|glob| !glob.mutable)
+        }
+        _ => false,
+    }
+}
+
+fn is_generic_js_dispatcher(name: &str) -> bool {
+    let bare = name.trim_start_matches('$');
+    bare == "call_function"
+        || bare.starts_with("fs_call_scalar")
+        || bare.starts_with("fs_call_wide")
+        || bare.starts_with("fs_call_explicit")
+        || bare.starts_with("fs_call_getter")
+        || bare.starts_with("fs_call_reenter")
+        || bare.starts_with("fs_call_callback")
+        || bare.starts_with("fs_unit_callback")
+        || bare.starts_with("fs_unit_fn_call")
+        || bare.starts_with("fs_whole_fn_call")
+        || bare.starts_with("fs_fused_fn_call")
+        || bare.starts_with("fs_whole_fused_fn_call")
+        || bare.starts_with("fs_intrinsic_call")
+        || bare.starts_with("fs_call_own_query")
+        || bare.starts_with("fs_unit_own_query")
+}
+
+fn is_forbidden_committed_call(name: &str) -> bool {
+    let bare = name.trim_start_matches('$');
+    if bare == "fs_iterator_result" {
+        return false;
+    }
+    bare == "construct"
+        || bare == "construct_protocol"
+        || bare == "new_object_from_constructor"
+        || bare.starts_with("fs_construct")
+        || bare.starts_with("fs_local_construct")
+        || (bare.contains("arguments") && bare != "arguments_declared")
+        || bare.contains("Arguments")
+        || bare == "async_function_start"
+        || bare == "create_error"
+        || bare.contains("error")
+        || bare.contains("Error")
+        || bare.contains("throw")
+        || bare.contains("Throw")
+        || bare == "eval"
+        || bare.starts_with("fs_eval")
+        || bare.starts_with("fs_dynamic_")
+        || bare.starts_with("fs_reflect_")
+        || bare.starts_with("fs_apply")
+        || bare.starts_with("fs_async")
+        || bare.starts_with("fs_generator")
+        || bare.starts_with("fs_promise")
+        || bare.starts_with("fs_for_of")
+        || bare.starts_with("fs_spread")
+        || bare.starts_with("fs_iterator")
+        || bare.starts_with("fs_with_")
+        || bare == "fs_lexical_read"
+        || bare == "fs_call_enter"
+        || bare == "fs_call_leave"
+        || bare == "fs_local_call_enter"
+        || bare == "fs_local_call_leave"
+}
+
+fn forbidden_stack_key_offsets(module: &WatModule) -> Vec<i32> {
+    const NAMES: [&str; 11] = [
+        "stack",
+        "captureStackTrace",
+        "prepareStackTrace",
+        "caller",
+        "Error",
+        "TypeError",
+        "RangeError",
+        "ReferenceError",
+        "SyntaxError",
+        "EvalError",
+        "URIError",
+    ];
+    let mut out = Vec::new();
+    for name in NAMES {
+        let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        if let Some(off) = module.data_offset_of(&bytes).and_then(|o| i32::try_from(o).ok()) {
+            out.push(off);
+        }
+    }
+    out
+}
+
+fn is_nested_inline_target_block(w: &W) -> bool {
+    let W::Block {
+        label,
+        instructions,
+        ..
+    } = w
+    else {
+        return false;
+    };
+    if label != DONE_LABEL {
+        return false;
+    }
+    let outer = instructions.borrow();
+    matches!(
+        outer.first(),
+        Some(W::Block { label: miss_lbl, .. }) if miss_lbl == crate::call_protocol::INLINE_TARGET_MISS
+    )
+}
+
+fn is_direct_target_guard_prefix(list: &[W], if_idx: usize) -> bool {
+    let is_guard_call = |g: &Name| {
+        matches!(
+            g.as_str(),
+            "$fs_direct_target"
+                | "$fs_local_direct_target"
+                | "$fs_local_direct_agnostic_target"
+                | "$fs_local_method_target"
+                | "$fs_local_method_agnostic_target"
+        )
+    };
+    (if_idx >= 3
+        && matches!(
+            &list[if_idx - 3..if_idx],
+            [W::Call(g), W::LocalTee(_), W::RefTest(T::NullRef)] if is_guard_call(g)
+        ))
+        || (if_idx >= 7
+            && matches!(
+                &list[if_idx - 7..if_idx],
+                [
+                    W::Call(g),
+                    W::LocalTee(_),
+                    W::RefTest(T::NullRef),
+                    W::GlobalGet(b),
+                    W::I32Const(0),
+                    W::I32LeS,
+                    W::I32Or,
+                ] if is_guard_call(g) && b == "$fs_call_budget"
+            ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_committed_body(
+    module: &WatModule,
+    list: &[W],
+    callee_name: &str,
+    prime_reads: bool,
+    inline_depth: usize,
+    ast_depth: usize,
+    in_nested_fallback: bool,
+    stripped_depth_local: Option<&Name>,
+    forbidden_keys: &[i32],
+    enclosing_labels: &mut Vec<Name>,
+    reads: &mut HashMap<Name, usize>,
+    writes: &mut HashMap<Name, usize>,
+    nested_sites: &mut usize,
+    has_nested_return: &mut bool,
+) -> bool {
+    let mut idx = 0usize;
+    while idx < list.len() {
+        if let Some(dl) = stripped_depth_local
+            && idx + 2 <= list.len()
+            && matches!(
+                &list[idx..idx + 2],
+                [W::LocalGet(l), W::Call(lv)]
+                    if l == dl && matches!(lv.as_str(), "$fs_call_leave" | "$fs_local_call_leave")
+            )
+        {
+            idx += 2;
+            continue;
+        }
+        let w = &list[idx];
+        if let Some(off) = w.data_identity()
+            && forbidden_keys.contains(&off)
+        {
+            // Reject any helper touching `.stack`, `Error`, `TypeError`, etc.
+            let touches_lookup = list[idx + 1..list.len().min(idx + 5)].iter().any(|next| {
+                matches!(next, W::Call(c) if {
+                    let b = c.trim_start_matches('$');
+                    b.contains("property")
+                        || b.contains("read")
+                        || b.contains("global")
+                        || b.contains("binding")
+                        || b.contains("method")
+                        || b.contains("compact_slot")
+                })
+            });
+            if touches_lookup {
+                return false;
+            }
+        }
+        match w {
+            W::Loop { .. }
+            | W::Try { .. }
+            | W::Throw(_)
+            | W::ReturnCall(_)
+            | W::CallRef(_)
+            | W::Identifier(_)
+            | W::I32DivS
+            | W::I32DivU
+            | W::I32RemS
+            | W::I32RemU
+            | W::I64DivS
+            | W::I64DivU
+            | W::I64RemS
+            | W::I64RemU => return false,
+            W::CallIndirect { table, .. } => {
+                if !in_nested_fallback || table != "$fs_scalar_code_table" {
+                    return false;
+                }
+            }
+            W::GlobalGet(g) | W::GlobalSet(g) => {
+                if crate::type_hints::PROTOCOL_GLOBALS.contains(&g.as_str())
+                    || (g == "$global_strict_mode" && matches!(w, W::GlobalSet(_)))
+                {
+                    return false;
+                }
+                if prime_reads && forbidden_xm_symbol(g.as_str()) {
+                    return false;
+                }
+            }
+            W::LocalGet(n) => {
+                *reads.entry(n.clone()).or_default() += 1;
+            }
+            W::LocalSet(n) => {
+                *writes.entry(n.clone()).or_default() += 1;
+            }
+            W::LocalTee(n) => {
+                *reads.entry(n.clone()).or_default() += 1;
+                *writes.entry(n.clone()).or_default() += 1;
+            }
+            W::Return => {
+                if ast_depth > 0 {
+                    *has_nested_return = true;
+                }
+            }
+            W::Br(lbl) | W::BrIf(lbl) => {
+                if lbl.parse::<u32>().is_ok() || !enclosing_labels.iter().any(|l| l == lbl) {
+                    return false;
+                }
+            }
+            W::Call(c) => {
+                if prime_reads && forbidden_xm_symbol(c.as_str()) {
+                    return false;
+                }
+                if c == "$fs_global_get"
+                    && !matches!(
+                        list.get(idx + 1),
+                        Some(W::LocalSet(l)) if l.starts_with("$callee")
+                    )
+                {
+                    return false;
+                }
+                if is_forbidden_committed_call(c.as_str()) {
+                    return false;
+                }
+                if let Some(bare_scalar) = c.strip_prefix('$')
+                    && bare_scalar.starts_with("fs_scalar_body_")
+                {
+                    if in_nested_fallback {
+                        // Allowed in the cold fallback of a nested `inline_target` block.
+                    } else if inline_depth == 0
+                        && !prime_reads
+                        && bare_scalar != callee_name
+                        && *nested_sites < 2
+                        && module.get_function(bare_scalar).is_some()
+                    {
+                        *nested_sites += 1;
+                    } else {
+                        return false;
+                    }
+                } else if is_generic_js_dispatcher(c.as_str()) {
+                    if !in_nested_fallback {
+                        return false;
+                    }
+                }
+            }
+            W::Block {
+                label,
+                signature,
+                instructions,
+            } => {
+                if !signature.params.is_empty() {
+                    return false;
+                }
+                let is_nested_target = !in_nested_fallback && is_nested_inline_target_block(w);
+                if is_nested_target {
+                    if inline_depth != 0 || prime_reads || *nested_sites >= 2 {
+                        return false;
+                    }
+                    *nested_sites += 1;
+                }
+                enclosing_labels.push(label.clone());
+                let insns_ref = instructions.borrow();
+                let ok = if is_nested_target {
+                    // Inside `(block $fs_target_checked (block $fs_other_target ...) <generic_fallback>)`:
+                    // `<generic_fallback>` (and any tail after `(block $fs_inl_bail ...)`) is cold fallback.
+                    let mut sub_ok = true;
+                    if let Some((W::Block { label: miss_lbl, instructions: miss_insns, .. }, generic_tail)) =
+                        insns_ref.split_first()
+                        && miss_lbl == crate::call_protocol::INLINE_TARGET_MISS
+                    {
+                        enclosing_labels.push(miss_lbl.clone());
+                        let miss_ref = miss_insns.borrow();
+                        if let Some(bail_pos) = miss_ref
+                            .iter()
+                            .position(|mw| matches!(mw, W::Block { label: bl, .. } if bl == BAIL_LABEL))
+                        {
+                            sub_ok &= scan_committed_body(
+                                module,
+                                &miss_ref[..=bail_pos],
+                                callee_name,
+                                prime_reads,
+                                inline_depth,
+                                ast_depth + 2,
+                                false,
+                                stripped_depth_local,
+                                forbidden_keys,
+                                enclosing_labels,
+                                reads,
+                                writes,
+                                nested_sites,
+                                has_nested_return,
+                            );
+                            sub_ok &= scan_committed_body(
+                                module,
+                                &miss_ref[bail_pos + 1..],
+                                callee_name,
+                                prime_reads,
+                                inline_depth,
+                                ast_depth + 2,
+                                true,
+                                stripped_depth_local,
+                                forbidden_keys,
+                                enclosing_labels,
+                                reads,
+                                writes,
+                                nested_sites,
+                                has_nested_return,
+                            );
+                        } else {
+                            sub_ok = false;
+                        }
+                        enclosing_labels.pop();
+                        if sub_ok {
+                            sub_ok &= scan_committed_body(
+                                module,
+                                generic_tail,
+                                callee_name,
+                                prime_reads,
+                                inline_depth,
+                                ast_depth + 1,
+                                true,
+                                stripped_depth_local,
+                                forbidden_keys,
+                                enclosing_labels,
+                                reads,
+                                writes,
+                                nested_sites,
+                                has_nested_return,
+                            );
+                        }
+                    } else {
+                        sub_ok = false;
+                    }
+                    sub_ok
+                } else {
+                    scan_committed_body(
+                        module,
+                        &insns_ref,
+                        callee_name,
+                        prime_reads,
+                        inline_depth,
+                        ast_depth + 1,
+                        in_nested_fallback,
+                        stripped_depth_local,
+                        forbidden_keys,
+                        enclosing_labels,
+                        reads,
+                        writes,
+                        nested_sites,
+                        has_nested_return,
+                    )
+                };
+                enclosing_labels.pop();
+                if !ok {
+                    return false;
+                }
+            }
+            W::If { then, r#else } => {
+                if !in_nested_fallback
+                    && let Some(other) = r#else
+                    && is_direct_target_guard_prefix(list, idx)
+                {
+                    if inline_depth != 0 || prime_reads || *nested_sites >= 2 {
+                        return false;
+                    }
+                    if !scan_committed_body(
+                        module,
+                        &then.borrow(),
+                        callee_name,
+                        prime_reads,
+                        inline_depth,
+                        ast_depth + 1,
+                        true,
+                        stripped_depth_local,
+                        forbidden_keys,
+                        enclosing_labels,
+                        reads,
+                        writes,
+                        nested_sites,
+                        has_nested_return,
+                    ) {
+                        return false;
+                    }
+                    let other_ref = other.borrow();
+                    if let Some(done_pos) = other_ref
+                        .iter()
+                        .position(|ow| matches!(ow, W::Block { label: dl, .. } if dl == DONE_LABEL))
+                    {
+                        *nested_sites += 1;
+                        if !scan_committed_body(
+                            module,
+                            &other_ref[..done_pos],
+                            callee_name,
+                            prime_reads,
+                            inline_depth,
+                            ast_depth + 1,
+                            false,
+                            stripped_depth_local,
+                            forbidden_keys,
+                            enclosing_labels,
+                            reads,
+                            writes,
+                            nested_sites,
+                            has_nested_return,
+                        ) {
+                            return false;
+                        }
+                        let W::Block {
+                            label: done_lbl,
+                            signature: done_sig,
+                            instructions: done_insns,
+                        } = &other_ref[done_pos]
+                        else {
+                            return false;
+                        };
+                        if !done_sig.params.is_empty() {
+                            return false;
+                        }
+                        enclosing_labels.push(done_lbl.clone());
+                        let done_ref = done_insns.borrow();
+                        let done_ok = if matches!(
+                            done_ref.first(),
+                            Some(W::Block { label: bl, .. }) if bl == BAIL_LABEL
+                        ) {
+                            scan_committed_body(
+                                module,
+                                &done_ref[..=0],
+                                callee_name,
+                                prime_reads,
+                                inline_depth,
+                                ast_depth + 2,
+                                false,
+                                stripped_depth_local,
+                                forbidden_keys,
+                                enclosing_labels,
+                                reads,
+                                writes,
+                                nested_sites,
+                                has_nested_return,
+                            ) && scan_committed_body(
+                                module,
+                                &done_ref[1..],
+                                callee_name,
+                                prime_reads,
+                                inline_depth,
+                                ast_depth + 2,
+                                true,
+                                stripped_depth_local,
+                                forbidden_keys,
+                                enclosing_labels,
+                                reads,
+                                writes,
+                                nested_sites,
+                                has_nested_return,
+                            )
+                        } else {
+                            scan_committed_body(
+                                module,
+                                &done_ref,
+                                callee_name,
+                                prime_reads,
+                                inline_depth,
+                                ast_depth + 2,
+                                false,
+                                stripped_depth_local,
+                                forbidden_keys,
+                                enclosing_labels,
+                                reads,
+                                writes,
+                                nested_sites,
+                                has_nested_return,
+                            )
+                        };
+                        enclosing_labels.pop();
+                        if !done_ok
+                            || !scan_committed_body(
+                                module,
+                                &other_ref[done_pos + 1..],
+                                callee_name,
+                                prime_reads,
+                                inline_depth,
+                                ast_depth + 1,
+                                false,
+                                stripped_depth_local,
+                                forbidden_keys,
+                                enclosing_labels,
+                                reads,
+                                writes,
+                                nested_sites,
+                                has_nested_return,
+                            )
+                        {
+                            return false;
+                        }
+                    } else if !scan_committed_body(
+                        module,
+                        &other_ref,
+                        callee_name,
+                        prime_reads,
+                        inline_depth,
+                        ast_depth + 1,
+                        false,
+                        stripped_depth_local,
+                        forbidden_keys,
+                        enclosing_labels,
+                        reads,
+                        writes,
+                        nested_sites,
+                        has_nested_return,
+                    ) {
+                        return false;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if !scan_committed_body(
+                    module,
+                    &then.borrow(),
+                    callee_name,
+                    prime_reads,
+                    inline_depth,
+                    ast_depth + 1,
+                    in_nested_fallback,
+                    stripped_depth_local,
+                    forbidden_keys,
+                    enclosing_labels,
+                    reads,
+                    writes,
+                    nested_sites,
+                    has_nested_return,
+                ) {
+                    return false;
+                }
+                if let Some(other) = r#else
+                    && !scan_committed_body(
+                        module,
+                        &other.borrow(),
+                        callee_name,
+                        prime_reads,
+                        inline_depth,
+                        ast_depth + 1,
+                        in_nested_fallback,
+                        stripped_depth_local,
+                        forbidden_keys,
+                        enclosing_labels,
+                        reads,
+                        writes,
+                        nested_sites,
+                        has_nested_return,
+                    )
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    true
+}
+
+/// Exact Wasm operand-stack arity verifier for `rest`: returns `Some(Some(end_depth))`
+/// when execution can fall through with `end_depth` values on the stack, `Some(None)`
+/// when execution unconditionally diverges (`Return` or `Br`), or `None` on any
+/// non-zero block/if entry stack or arity mismatch.
+fn verify_committed_stack(
+    module: &WatModule,
+    list: &[W],
+    block_frames: &mut Vec<(Name, usize, bool)>,
+) -> Option<Option<usize>> {
+    let mut depth = 0usize;
+    for w in list {
+        match w {
+            W::Return => {
+                if depth != 1 {
+                    return None;
+                }
+                return Some(None);
+            }
+            W::Br(lbl) => {
+                let frame = block_frames.iter_mut().rev().find(|(l, _, _)| l == lbl)?;
+                if depth < frame.1 {
+                    return None;
+                }
+                frame.2 = true;
+                return Some(None);
+            }
+            W::BrIf(lbl) => {
+                if depth < 1 {
+                    return None;
+                }
+                depth -= 1;
+                let frame = block_frames.iter_mut().rev().find(|(l, _, _)| l == lbl)?;
+                if depth != frame.1 {
+                    return None;
+                }
+                frame.2 = true;
+            }
+            W::If { then, r#else } => {
+                if depth < 1 {
+                    return None;
+                }
+                depth -= 1;
+                let then_end = verify_committed_stack(module, &then.borrow(), block_frames)?;
+                if matches!(then_end, Some(d) if d != 0) {
+                    return None;
+                }
+                let else_end = if let Some(other) = r#else {
+                    let e = verify_committed_stack(module, &other.borrow(), block_frames)?;
+                    if matches!(e, Some(d) if d != 0) {
+                        return None;
+                    }
+                    e
+                } else {
+                    Some(0)
+                };
+                if then_end.is_none() && else_end.is_none() {
+                    if depth != 0 {
+                        return None;
+                    }
+                    return Some(None);
+                }
+            }
+            W::Block {
+                label,
+                signature,
+                instructions,
+            } => {
+                if !signature.params.is_empty() {
+                    return None;
+                }
+                let arity = usize::from(signature.result.is_some());
+                block_frames.push((label.clone(), arity, false));
+                let inner_end = verify_committed_stack(module, &instructions.borrow(), block_frames);
+                let (_, _, targeted) = block_frames.pop().unwrap();
+                let inner_end = inner_end?;
+                if let Some(d) = inner_end
+                    && d != arity
+                {
+                    return None;
+                }
+                if inner_end.is_none() && !targeted {
+                    if depth != 0 {
+                        return None;
+                    }
+                    return Some(None);
+                }
+                depth += arity;
+            }
+            _ => {
+                let (takes, mut produces) = tarnik_ast::cursor::stack_effect(module, w);
+                if let W::Call(name) = w
+                    && let Some(f) = module.get_function(name.trim_start_matches('$'))
+                {
+                    produces = f.results.len() as isize;
+                }
+                if produces < 0 || depth < takes {
+                    return None;
+                }
+                depth = depth - takes + (produces as usize);
+            }
+        }
+    }
+    Some(Some(depth))
+}
+
+#[derive(Clone)]
+enum CommittedVar {
+    InlineOps(Vec<W>),
+    Slot(Name),
+    SlotNonNull(Name),
+}
+
+struct CommittedLowerer<'a> {
+    module: &'a WatModule,
+    site_id: usize,
+    inline_depth: usize,
+    prime_reads: bool,
+    in_nested_fallback: bool,
+    stripped_depth_local: Option<Name>,
+    vars: HashMap<Name, CommittedVar>,
+    locals: ScratchLocals,
+    gc_clears: Vec<(Name, T)>,
+    label_map: HashMap<Name, Name>,
+    exit_label: Option<Name>,
+    result_local: Name,
+    nested_id: usize,
+}
+
+impl<'a> CommittedLowerer<'a> {
+    fn alloc_slot_for_type(&mut self, ty: &T) -> Option<Name> {
+        match ty {
+            T::F64 => {
+                let idx = usize::from(self.locals.f_count);
+                if idx >= INL_F.len() {
+                    return None;
+                }
+                self.locals.f_count += 1;
+                Some(INL_F[idx].into())
+            }
+            T::I32 => {
+                let idx = usize::from(self.locals.i_count);
+                if idx >= INL_I.len() {
+                    return None;
+                }
+                self.locals.i_count += 1;
+                Some(INL_I[idx].into())
+            }
+            T::Anyref => {
+                let idx = usize::from(self.locals.r_count);
+                if idx >= INL_R.len() {
+                    return None;
+                }
+                self.locals.r_count += 1;
+                let slot: Name = INL_R[idx].into();
+                self.gc_clears.push((slot.clone(), T::Anyref));
+                Some(slot)
+            }
+            T::Ref(ty_name, _) => {
+                let pool_idx = TYPED_REF_POOLS
+                    .iter()
+                    .position(|(name, _)| *name == ty_name.as_str())?;
+                let idx = usize::from(self.locals.typed_refs[pool_idx]);
+                let names = &TYPED_REF_POOLS[pool_idx].1;
+                if idx >= names.len() {
+                    return None;
+                }
+                self.locals.typed_refs[pool_idx] += 1;
+                let slot: Name = names[idx].into();
+                self.gc_clears
+                    .push((slot.clone(), T::ref_null(ty_name.as_str())));
+                Some(slot)
+            }
+            _ => None,
+        }
+    }
+
+    fn rewrite_sloppy_prologue(w: &W, orig_this: &Name, slot: &Name) -> W {
+        match w {
+            W::LocalGet(l) if l == orig_this => W::LocalGet(slot.clone()),
+            W::LocalSet(l) if l == orig_this => W::LocalSet(slot.clone()),
+            W::LocalTee(l) if l == orig_this => W::LocalTee(slot.clone()),
+            W::If { then, r#else } => W::r#if(
+                then.borrow()
+                    .iter()
+                    .map(|c| Self::rewrite_sloppy_prologue(c, orig_this, slot))
+                    .collect(),
+                r#else.as_ref().map(|other| {
+                    other
+                        .borrow()
+                        .iter()
+                        .map(|c| Self::rewrite_sloppy_prologue(c, orig_this, slot))
+                        .collect()
+                }),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn lower_list(&mut self, list: &[W], out: &mut Vec<W>) -> Option<()> {
+        let mut i = 0usize;
+        while i < list.len() {
+            if let W::I32Const(v) = list[i]
+                && (v & !0x00FF_FFFF) == jawsm::SITE_MARKER
+                && matches!(list.get(i + 1), Some(W::Drop))
+            {
+                i += 2;
+                continue;
+            }
+            if let Some(dl) = &self.stripped_depth_local
+                && i + 2 <= list.len()
+                && matches!(
+                    &list[i..i + 2],
+                    [W::LocalGet(l), W::Call(lv)]
+                        if l == dl && matches!(lv.as_str(), "$fs_call_leave" | "$fs_local_call_leave")
+                )
+            {
+                i += 2;
+                continue;
+            }
+            // Check for a 2nd-level direct call `[8 operands..., W::Call("$fs_scalar_body_<inner>")]`
+            // when `inline_depth == 0` (never inside a cold fallback arm).
+            if self.inline_depth == 0
+                && !self.prime_reads
+                && !self.in_nested_fallback
+                && let W::Call(c) = &list[i]
+                && let Some(bare_inner) = c.strip_prefix('$')
+                && bare_inner.starts_with("fs_scalar_body_")
+                && let Some(inner_fn) = self.module.get_function(bare_inner)
+                && let Some(raw_slices) =
+                    crate::call_protocol::operand_slices(self.module, &list[..i], 8)
+            {
+                let total_arg_len: usize = raw_slices.iter().map(|s| s.len()).sum();
+                if out.len() >= total_arg_len {
+                    // Lower each of the 8 operand slices through `self` so their local names
+                    // already refer to the caller's remapped scratch locals!
+                    let mut lowered_arg_vecs: Vec<Vec<W>> = Vec::with_capacity(8);
+                    let mut ok_slices = true;
+                    for s in &raw_slices {
+                        let mut buf = Vec::new();
+                        if self.lower_list(s, &mut buf).is_none() {
+                            ok_slices = false;
+                            break;
+                        }
+                        lowered_arg_vecs.push(buf);
+                    }
+                    // Pop the already-emitted lowered arguments from `out`: verify exact suffix match.
+                    let expected_suffix: Vec<W> =
+                        lowered_arg_vecs.iter().flatten().cloned().collect();
+                    if ok_slices && out.ends_with(&expected_suffix) {
+                        let arg_refs: Vec<&[W]> =
+                            lowered_arg_vecs.iter().map(Vec::as_slice).collect();
+                        let inner_res_slot = self.alloc_slot_for_type(&T::Anyref)?;
+                        if let Some(inner_inlined) = try_inline_committed_with_locals(
+                            self.module,
+                            inner_fn,
+                            &arg_refs,
+                            Some(arg_refs[0]),
+                            &inner_res_slot,
+                            self.locals,
+                            0,
+                            0,
+                            self.site_id * 16 + self.nested_id + 1,
+                            false,
+                            1,
+                            true,
+                        ) {
+                            self.nested_id += 1;
+                            out.truncate(out.len() - expected_suffix.len());
+                            self.locals.merge(inner_inlined.locals);
+                            out.extend(inner_inlined.body);
+                            out.push(W::LocalGet(inner_res_slot));
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
+                return None;
+            }
+
+            match &list[i] {
+                W::Call(c) if !self.in_nested_fallback && c.starts_with("$fs_scalar_body_") => {
+                    return None;
+                }
+                W::LocalGet(name) => match self.vars.get(name)? {
+                    CommittedVar::InlineOps(ops) => out.extend(ops.iter().cloned()),
+                    CommittedVar::Slot(slot) => out.push(W::LocalGet(slot.clone())),
+                    CommittedVar::SlotNonNull(slot) => {
+                        out.extend([W::LocalGet(slot.clone()), W::RefAsNonNull]);
+                    }
+                },
+                W::LocalSet(name) => match self.vars.get(name)? {
+                    CommittedVar::InlineOps(_) => return None,
+                    CommittedVar::Slot(slot) | CommittedVar::SlotNonNull(slot) => {
+                        out.push(W::LocalSet(slot.clone()));
+                    }
+                },
+                W::LocalTee(name) => match self.vars.get(name)? {
+                    CommittedVar::InlineOps(_) => return None,
+                    CommittedVar::Slot(slot) => out.push(W::LocalTee(slot.clone())),
+                    CommittedVar::SlotNonNull(slot) => {
+                        out.extend([W::LocalTee(slot.clone()), W::RefAsNonNull]);
+                    }
+                },
+                W::Return => {
+                    out.push(W::LocalSet(self.result_local.clone()));
+                    if let Some(exit_lbl) = &self.exit_label {
+                        out.push(W::Br(exit_lbl.clone()));
+                    }
+                    break;
+                }
+                W::Br(lbl) => {
+                    let mapped = self.label_map.get(lbl)?.clone();
+                    out.push(W::Br(mapped));
+                    break;
+                }
+                W::BrIf(lbl) => {
+                    let mapped = self.label_map.get(lbl)?.clone();
+                    out.push(W::BrIf(mapped));
+                }
+                W::Block {
+                    label,
+                    signature,
+                    instructions,
+                } => {
+                    let insns_ref = instructions.borrow();
+                    // Unwrap an already-inlined non-bailing `(block $fs_target_checked (block $fs_inl_bail <fast> (br $fs_target_checked)) <dead_fallback>)`
+                    // so 2-level transitive chains carry zero dead fallback calls and expose flat aggregate literals to `object_cse::sroa`.
+                    if signature.result.is_none()
+                        && (label == DONE_LABEL || label.ends_with("_fs_target_checked"))
+                        && let Some(W::Block {
+                            label: bl,
+                            instructions: fast_rc,
+                            ..
+                        }) = insns_ref.first()
+                        && (bl == BAIL_LABEL || bl.ends_with("_fs_inl_bail"))
+                    {
+                        let fast_ref = fast_rc.borrow();
+                        if matches!(fast_ref.last(), Some(W::Br(d)) if d == label)
+                            && !slice_mentions_bail_label(&fast_ref, bl.as_str())
+                        {
+                            let fast_without_br = &fast_ref[..fast_ref.len() - 1];
+                            if !slice_mentions_bail_label(fast_without_br, label.as_str()) {
+                                self.lower_list(fast_without_br, out)?;
+                                i += 1;
+                                continue;
+                            }
+                            let id = self.nested_id;
+                            self.nested_id += 1;
+                            let renamed: Name = format!(
+                                "$fs_cinl_{}_{}_{id}_{}",
+                                self.site_id,
+                                self.inline_depth,
+                                label.trim_start_matches('$')
+                            )
+                            .into();
+                            let prev = self.label_map.insert(label.clone(), renamed.clone());
+                            let mut inner = Vec::new();
+                            let res = self.lower_list(fast_without_br, &mut inner);
+                            match prev {
+                                Some(old) => {
+                                    self.label_map.insert(label.clone(), old);
+                                }
+                                None => {
+                                    self.label_map.remove(label);
+                                }
+                            }
+                            res?;
+                            out.push(W::block(renamed, (**signature).clone(), inner));
+                            i += 1;
+                            continue;
+                        }
+                    }
+
+                    let id = self.nested_id;
+                    self.nested_id += 1;
+                    let renamed: Name = format!(
+                        "$fs_cinl_{}_{}_{id}_{}",
+                        self.site_id,
+                        self.inline_depth,
+                        label.trim_start_matches('$')
+                    )
+                    .into();
+                    let prev = self.label_map.insert(label.clone(), renamed.clone());
+                    let mut inner = Vec::new();
+                    let res = if let Some(bail_pos) = insns_ref.iter().position(|mw| {
+                        matches!(mw, W::Block { label: bl, .. } if bl == BAIL_LABEL || bl.ends_with("_fs_inl_bail"))
+                    }) {
+                        // Inside a nested `inline_target` block: if `$fs_inl_bail` cannot bail, drop the dead direct fallback;
+                        // otherwise mark the direct fallback as `in_nested_fallback = true`.
+                        let non_bailing_fast = if let W::Block {
+                            label: bl,
+                            instructions: fast_rc,
+                            ..
+                        } = &insns_ref[bail_pos]
+                        {
+                            let fast_ref = fast_rc.borrow();
+                            (matches!(
+                                fast_ref.last(),
+                                Some(W::Br(d)) if d == DONE_LABEL || d.ends_with("_fs_target_checked")
+                            ) && !slice_mentions_bail_label(&fast_ref, bl.as_str()))
+                            .then(|| fast_ref.clone())
+                        } else {
+                            None
+                        };
+                        if let Some(fast_ops) = non_bailing_fast {
+                            self.lower_list(&insns_ref[..bail_pos], &mut inner)
+                                .and_then(|()| self.lower_list(&fast_ops, &mut inner))
+                        } else {
+                            let r1 = self.lower_list(&insns_ref[..=bail_pos], &mut inner);
+                            let saved_fb = self.in_nested_fallback;
+                            self.in_nested_fallback = true;
+                            let r2 = r1.and_then(|()| {
+                                self.lower_list(&insns_ref[bail_pos + 1..], &mut inner)
+                            });
+                            self.in_nested_fallback = saved_fb;
+                            r2
+                        }
+                    } else if !self.in_nested_fallback && is_nested_inline_target_block(&list[i]) {
+                        let r1 = self.lower_list(&insns_ref[..1], &mut inner);
+                        let saved_fb = self.in_nested_fallback;
+                        self.in_nested_fallback = true;
+                        let r2 = r1.and_then(|()| self.lower_list(&insns_ref[1..], &mut inner));
+                        self.in_nested_fallback = saved_fb;
+                        r2
+                    } else {
+                        self.lower_list(&insns_ref, &mut inner)
+                    };
+                    match prev {
+                        Some(old) => {
+                            self.label_map.insert(label.clone(), old);
+                        }
+                        None => {
+                            self.label_map.remove(label);
+                        }
+                    }
+                    res?;
+                    out.push(W::block(renamed, (**signature).clone(), inner));
+                }
+                W::If { then, r#else } => {
+                    let is_guard_if = !self.in_nested_fallback
+                        && r#else.is_some()
+                        && is_direct_target_guard_prefix(list, i);
+                    let mut then_out = Vec::new();
+                    let saved_fb = self.in_nested_fallback;
+                    if is_guard_if {
+                        self.in_nested_fallback = true;
+                    }
+                    let then_res = self.lower_list(&then.borrow(), &mut then_out);
+                    self.in_nested_fallback = saved_fb;
+                    then_res?;
+                    let else_out = if let Some(other) = r#else {
+                        let mut arm = Vec::new();
+                        self.lower_list(&other.borrow(), &mut arm)?;
+                        Some(arm)
+                    } else {
+                        None
+                    };
+                    out.push(W::r#if(then_out, else_out));
+                }
+                W::Call(c)
+                    if matches!(
+                        c.as_str(),
+                        "$fs_body_variable_scope"
+                            | "$arguments_declared"
+                            | "$fs_script_lexicals_instantiated"
+                    ) => {}
+                W::Call(c) if c.starts_with("$fs_scalar_body_") => {
+                    // Only reachable inside a nested `inline_target` cold fallback.
+                    out.push(list[i].clone());
+                }
+                other => out.push(other.clone()),
+            }
+            i += 1;
+        }
+        Some(())
+    }
+}
+
+fn first_top_level_touch_is_set(list: &[W], name: &Name) -> bool {
+    for w in list {
+        match w {
+            W::LocalSet(l) | W::LocalTee(l) if l == name => return true,
+            W::LocalGet(l) if l == name => return false,
+            W::Block { .. } | W::If { .. } | W::Loop { .. } | W::Try { .. } | W::Br(_) | W::BrIf(_) | W::Return => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_inline_committed(
+    module: &WatModule,
+    callee: &WatFunction,
+    arguments: &[&[W]],
+    direct_scope: Option<&[W]>,
+    caller_insns: usize,
+    grown: usize,
+    site_id: usize,
+    prime_reads: bool,
+    inline_depth: usize,
+    in_loop: bool,
+) -> Option<Inlined> {
+    let res_local: Name = DIRECT_RESULT.into();
+    try_inline_committed_with_locals(
+        module,
+        callee,
+        arguments,
+        direct_scope,
+        &res_local,
+        ScratchLocals::default(),
+        caller_insns,
+        grown,
+        site_id,
+        prime_reads,
+        inline_depth,
+        in_loop,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_inline_committed_with_locals(
+    module: &WatModule,
+    callee: &WatFunction,
+    arguments: &[&[W]],
+    direct_scope: Option<&[W]>,
+    result_local: &Name,
+    initial_locals: ScratchLocals,
+    caller_insns: usize,
+    grown: usize,
+    site_id: usize,
+    prime_reads: bool,
+    inline_depth: usize,
+    in_loop: bool,
+) -> Option<Inlined> {
+    if !committed_inline_enabled() || inline_depth > 1 {
+        return None;
+    }
+    if inline_depth == 0 {
+        let xm_caller_ok = prime_reads && caller_insns < LARGE_CALLER_MAX_INSNS;
+        if caller_insns >= MAX_CALLER_INSNS && !large_caller(caller_insns) && !xm_caller_ok {
+            return None;
+        }
+    }
+    if callee.params.len() != 8 || callee.results != [T::Anyref] || arguments.len() != 8 {
+        return None;
+    }
+    if arguments[7] != [W::ref_null_any()] {
+        return None;
+    }
+    let [argc_op] = arguments[6] else {
+        return None;
+    };
+    let argc = argc_op.i32_identity()?;
+    if !(0..=4).contains(&argc) {
+        return None;
+    }
+    for k in 1..6 {
+        if !committed_pure_arg(arguments[k], module) {
+            return None;
+        }
+    }
+
+    let body = callee.body.try_borrow().ok()?;
+    let scope_name = callee.params[0].0.as_ref()?;
+    let this_name = callee.params[1].0.as_ref()?;
+    let arg_names: Vec<&Name> = (2..6)
+        .map(|k| callee.params[k].0.as_ref())
+        .collect::<Option<_>>()?;
+    let count_name = callee.params[6].0.as_ref()?;
+    let meta_name = callee.params[7].0.as_ref()?;
+
+    let mut start = 0usize;
+    let mut stripped_depth_local: Option<Name> = None;
+    let mut sloppy_range: Option<std::ops::Range<usize>> = None;
+    let mut new_target_local: Option<Name> = None;
+    let mut copied_scope_local: Option<Name> = None;
+    loop {
+        if stripped_depth_local.is_none()
+            && let Some([W::Call(ent), W::LocalSet(dl)]) = body.get(start..start + 2)
+            && matches!(ent.as_str(), "$fs_call_enter" | "$fs_local_call_enter")
+        {
+            stripped_depth_local = Some(dl.clone());
+            start += 2;
+            continue;
+        }
+        if sloppy_range.is_none()
+            && body
+                .get(start..start + 3)
+                .is_some_and(|slice| is_sloppy_receiver_prologue(slice, this_name))
+        {
+            sloppy_range = Some(start..start + 3);
+            start += 3;
+            continue;
+        }
+        if new_target_local.is_none()
+            && let Some(target) = body
+                .get(start..start + 3)
+                .and_then(|slice| is_new_target_prologue(slice, meta_name))
+        {
+            new_target_local = Some(target);
+            start += 3;
+            continue;
+        }
+        if copied_scope_local.is_none()
+            && let Some([W::LocalGet(p0), W::LocalSet(sc_loc)]) = body.get(start..start + 2)
+            && p0 == scope_name
+            && sc_loc != scope_name
+        {
+            copied_scope_local = Some(sc_loc.clone());
+            start += 2;
+            continue;
+        }
+        if matches!(body.get(start), Some(W::Call(c)) if c == "$fs_body_variable_scope") {
+            start += 1;
+            continue;
+        }
+        break;
+    }
+
+    let mut raw_rest = &body[start..];
+    // Truncate unreachable epilogue instructions after the first unconditional top-level `W::Return`.
+    if let Some(first_top_ret) = raw_rest.iter().position(|w| matches!(w, W::Return)) {
+        raw_rest = &raw_rest[..=first_top_ret];
+    }
+    // `new.target` initialization can sit after leading parameter-copy `local.get $aK; local.set $pK` pairs.
+    let stripped_nt_buf: Vec<W>;
+    let rest: &[W] = if new_target_local.is_none()
+        && let Some((at, nt)) = (0..raw_rest.len().min(16)).find_map(|at| {
+            raw_rest
+                .get(at..at + 3)
+                .and_then(|s| is_new_target_prologue(s, meta_name))
+                .map(|nt| (at, nt))
+        }) {
+        new_target_local = Some(nt);
+        stripped_nt_buf = raw_rest[..at]
+            .iter()
+            .chain(&raw_rest[at + 3..])
+            .cloned()
+            .collect();
+        &stripped_nt_buf
+    } else {
+        raw_rest
+    };
+    let raw_insns = crate::global_records::instruction_count(rest);
+    let max_raw_insns = if in_loop { 220 } else { 130 };
+    if raw_insns == 0 || raw_insns > max_raw_insns {
+        return None;
+    }
+
+    let forbidden_keys = forbidden_stack_key_offsets(module);
+    let mut enclosing_labels = Vec::new();
+    let mut reads = HashMap::new();
+    let mut writes = HashMap::new();
+    let mut nested_sites = 0usize;
+    let mut has_nested_return = false;
+    if !scan_committed_body(
+        module,
+        rest,
+        callee.name.as_str(),
+        prime_reads,
+        inline_depth,
+        0,
+        false,
+        stripped_depth_local.as_ref(),
+        &forbidden_keys,
+        &mut enclosing_labels,
+        &mut reads,
+        &mut writes,
+        &mut nested_sites,
+        &mut has_nested_return,
+    ) {
+        return None;
+    }
+    if let Some(dl) = &stripped_depth_local
+        && (reads.get(dl).copied().unwrap_or(0) > 0 || writes.get(dl).copied().unwrap_or(0) > 0)
+    {
+        return None;
+    }
+
+    let mut block_frames = Vec::new();
+    let end_stack = verify_committed_stack(module, rest, &mut block_frames)?;
+    if matches!(end_stack, Some(d) if d != 1) {
+        return None;
+    }
+
+    let mut lowerer = CommittedLowerer {
+        module,
+        site_id,
+        inline_depth,
+        prime_reads,
+        in_nested_fallback: false,
+        stripped_depth_local: stripped_depth_local.clone(),
+        vars: HashMap::new(),
+        locals: initial_locals,
+        gc_clears: Vec::new(),
+        label_map: HashMap::new(),
+        exit_label: None,
+        result_local: result_local.clone(),
+        nested_id: 0,
+    };
+
+    let mut prologue = Vec::new();
+
+    // 0. Bind `$param_scope` (and optional copied `$scope` local): capture at the top of the
+    //    prologue before any nested site can touch `DIRECT_CALLEE`.
+    let scope_reads = reads.get(scope_name).copied().unwrap_or(0);
+    let scope_writes = writes.get(scope_name).copied().unwrap_or(0);
+    let copied_reads = copied_scope_local
+        .as_ref()
+        .and_then(|s| reads.get(s).copied())
+        .unwrap_or(0);
+    let copied_writes = copied_scope_local
+        .as_ref()
+        .and_then(|s| writes.get(s).copied())
+        .unwrap_or(0);
+
+    let emit_scope_load = |buf: &mut Vec<W>| {
+        if let Some(ds) = direct_scope {
+            buf.extend(ds.iter().cloned());
+        } else {
+            buf.extend([
+                W::local_get(DIRECT_CALLEE),
+                W::struct_get("$Function", "$scope"),
+            ]);
+        }
+    };
+
+    if scope_reads + scope_writes + copied_reads + copied_writes > 0 {
+        if prime_reads {
+            return None;
+        }
+        if scope_writes == 0 && copied_writes == 0 {
+            let slot = lowerer.alloc_slot_for_type(&T::ref_null("$Scope"))?;
+            emit_scope_load(&mut prologue);
+            prologue.push(W::LocalSet(slot.clone()));
+            if scope_reads > 0 {
+                lowerer
+                    .vars
+                    .insert(scope_name.clone(), CommittedVar::SlotNonNull(slot.clone()));
+            }
+            if let Some(sc_loc) = &copied_scope_local
+                && copied_reads > 0
+            {
+                lowerer
+                    .vars
+                    .insert(sc_loc.clone(), CommittedVar::SlotNonNull(slot));
+            }
+        } else {
+            if scope_reads + scope_writes > 0 {
+                let slot = lowerer.alloc_slot_for_type(&T::ref_null("$Scope"))?;
+                emit_scope_load(&mut prologue);
+                prologue.push(W::LocalSet(slot.clone()));
+                lowerer
+                    .vars
+                    .insert(scope_name.clone(), CommittedVar::SlotNonNull(slot));
+            }
+            if let Some(sc_loc) = &copied_scope_local
+                && copied_reads + copied_writes > 0
+            {
+                let slot = lowerer.alloc_slot_for_type(&T::ref_null("$Scope"))?;
+                emit_scope_load(&mut prologue);
+                prologue.push(W::LocalSet(slot.clone()));
+                lowerer
+                    .vars
+                    .insert(sc_loc.clone(), CommittedVar::SlotNonNull(slot));
+            }
+        }
+    }
+
+    // 1. Bind `$this`.
+    let this_reads = reads.get(this_name).copied().unwrap_or(0);
+    let this_writes = writes.get(this_name).copied().unwrap_or(0);
+    if this_reads + this_writes > 0 {
+        if let Some(sr) = sloppy_range {
+            if arguments[1] == [W::ref_null_any()] && this_writes == 0 {
+                lowerer.vars.insert(
+                    this_name.clone(),
+                    CommittedVar::InlineOps(vec![W::global_get("$global_this")]),
+                );
+            } else {
+                let slot = lowerer.alloc_slot_for_type(&T::Anyref)?;
+                prologue.extend(arguments[1].iter().cloned());
+                prologue.push(W::LocalSet(slot.clone()));
+                for w in &body[sr] {
+                    prologue.push(CommittedLowerer::rewrite_sloppy_prologue(w, this_name, &slot));
+                }
+                lowerer
+                    .vars
+                    .insert(this_name.clone(), CommittedVar::Slot(slot));
+            }
+        } else if this_writes == 0
+            && (this_reads == 1 || committed_duplicable_arg(arguments[1], module))
+        {
+            lowerer.vars.insert(
+                this_name.clone(),
+                CommittedVar::InlineOps(arguments[1].to_vec()),
+            );
+        } else {
+            let slot = lowerer.alloc_slot_for_type(&T::Anyref)?;
+            prologue.extend(arguments[1].iter().cloned());
+            prologue.push(W::LocalSet(slot.clone()));
+            lowerer
+                .vars
+                .insert(this_name.clone(), CommittedVar::Slot(slot));
+        }
+    }
+
+    // 2. Bind `$a0..$a3`.
+    for (idx, param_name) in arg_names.iter().enumerate() {
+        let r = reads.get(*param_name).copied().unwrap_or(0);
+        let w = writes.get(*param_name).copied().unwrap_or(0);
+        let arg_slice = arguments[2 + idx];
+        if r + w == 0 {
+            continue;
+        }
+        if w == 0 && (r == 1 || committed_duplicable_arg(arg_slice, module)) {
+            lowerer.vars.insert(
+                (*param_name).clone(),
+                CommittedVar::InlineOps(arg_slice.to_vec()),
+            );
+        } else {
+            let slot = lowerer.alloc_slot_for_type(&T::Anyref)?;
+            prologue.extend(arg_slice.iter().cloned());
+            prologue.push(W::LocalSet(slot.clone()));
+            lowerer
+                .vars
+                .insert((*param_name).clone(), CommittedVar::Slot(slot));
+        }
+    }
+
+    // 3. Bind `$count` and `$meta` (and skipped `$new_target`).
+    if reads.get(count_name).copied().unwrap_or(0) + writes.get(count_name).copied().unwrap_or(0) > 0
+    {
+        if writes.get(count_name).copied().unwrap_or(0) == 0 {
+            lowerer.vars.insert(
+                count_name.clone(),
+                CommittedVar::InlineOps(vec![W::I32Const(argc)]),
+            );
+        } else {
+            let slot = lowerer.alloc_slot_for_type(&T::I32)?;
+            prologue.extend([W::I32Const(argc), W::LocalSet(slot.clone())]);
+            lowerer
+                .vars
+                .insert(count_name.clone(), CommittedVar::Slot(slot));
+        }
+    }
+    if reads.get(meta_name).copied().unwrap_or(0) + writes.get(meta_name).copied().unwrap_or(0) > 0 {
+        if writes.get(meta_name).copied().unwrap_or(0) == 0 {
+            lowerer.vars.insert(
+                meta_name.clone(),
+                CommittedVar::InlineOps(vec![W::ref_null_any()]),
+            );
+        } else {
+            let slot = lowerer.alloc_slot_for_type(&T::Anyref)?;
+            prologue.extend([W::ref_null_any(), W::LocalSet(slot.clone())]);
+            lowerer
+                .vars
+                .insert(meta_name.clone(), CommittedVar::Slot(slot));
+        }
+    }
+    if let Some(nt) = &new_target_local
+        && reads.get(nt).copied().unwrap_or(0) + writes.get(nt).copied().unwrap_or(0) > 0
+    {
+        if writes.get(nt).copied().unwrap_or(0) == 0 {
+            lowerer.vars.insert(
+                nt.clone(),
+                CommittedVar::InlineOps(vec![W::ref_null_any()]),
+            );
+        } else {
+            let slot = lowerer.alloc_slot_for_type(&T::Anyref)?;
+            prologue.extend([W::ref_null_any(), W::LocalSet(slot.clone())]);
+            lowerer.vars.insert(nt.clone(), CommittedVar::Slot(slot));
+        }
+    }
+
+    // 4. Allocate scratch locals for every referenced local in `callee.locals`.
+    for (lname, lty) in &callee.locals {
+        if lowerer.vars.contains_key(lname)
+            || copied_scope_local.as_ref() == Some(lname)
+            || stripped_depth_local.as_ref() == Some(lname)
+        {
+            continue;
+        }
+        let r = reads.get(lname).copied().unwrap_or(0);
+        let w = writes.get(lname).copied().unwrap_or(0);
+        if r + w == 0 {
+            continue;
+        }
+        let slot = lowerer.alloc_slot_for_type(lty)?;
+        if let T::Ref(ty_name, Nullable::False) = lty {
+            if r > 0 && !first_top_level_touch_is_set(rest, lname) {
+                prologue.extend([
+                    W::RefNull(T::ref_null(ty_name.as_str())),
+                    W::LocalSet(slot.clone()),
+                ]);
+            }
+            lowerer
+                .vars
+                .insert(lname.clone(), CommittedVar::SlotNonNull(slot));
+        } else {
+            if r > 0 && !first_top_level_touch_is_set(rest, lname) {
+                let zero_op = match lty {
+                    T::F64 => W::F64Const(0.0),
+                    T::I32 => W::I32Const(0),
+                    T::Anyref => W::ref_null_any(),
+                    T::Ref(ty_name, Nullable::True) => W::RefNull(T::ref_null(ty_name.as_str())),
+                    _ => return None,
+                };
+                prologue.extend([zero_op, W::LocalSet(slot.clone())]);
+            }
+            lowerer.vars.insert(lname.clone(), CommittedVar::Slot(slot));
+        }
+    }
+
+    // If `rest` has only a single final `W::Return` at top-level (`!has_nested_return`),
+    // strip that trailing `W::Return` so we emit flat instructions ending in `LocalSet(result_local)`
+    // with no wrapper `Block`, letting `object_cse::sroa` see returned literals directly!
+    let (flat_slice, needs_fallthrough_set) = if !has_nested_return {
+        match rest.split_last() {
+            Some((W::Return, before)) => (before, true),
+            _ => (rest, end_stack == Some(1)),
+        }
+    } else {
+        (rest, end_stack == Some(1))
+    };
+
+    let mut out = prologue;
+    if has_nested_return {
+        let exit_lbl: Name = format!("$fs_cinl_exit_{}_{}", site_id, inline_depth).into();
+        lowerer.exit_label = Some(exit_lbl.clone());
+        let mut inner = Vec::new();
+        lowerer.lower_list(flat_slice, &mut inner)?;
+        if needs_fallthrough_set {
+            inner.push(W::LocalSet(result_local.clone()));
+        }
+        out.push(W::block(exit_lbl, Signature::default(), inner));
+    } else {
+        lowerer.lower_list(flat_slice, &mut out)?;
+        if needs_fallthrough_set {
+            out.push(W::LocalSet(result_local.clone()));
+        }
+    }
+
+    for (gc_slot, gc_ty) in &lowerer.gc_clears {
+        out.extend([W::RefNull(gc_ty.clone()), W::LocalSet(gc_slot.clone())]);
+    }
+
+    if prime_reads && !is_scope_free_lowered(&out) {
+        return None;
+    }
+
+    fn count_inl_clear_insns(list: &[W]) -> usize {
+        let mut n = 0usize;
+        let mut i = 0usize;
+        while i < list.len() {
+            if i + 1 < list.len()
+                && matches!(list[i], W::RefNull(_))
+                && matches!(&list[i + 1], W::LocalSet(l) if l.starts_with("$fs_inl_"))
+            {
+                n += 2;
+                i += 2;
+                continue;
+            }
+            crate::late_cleanup::for_each_list(&list[i], |child| {
+                n += count_inl_clear_insns(child);
+            });
+            i += 1;
+        }
+        n
+    }
+    let clear_insns = count_inl_clear_insns(&out);
+    let total_out_insns = crate::global_records::instruction_count(&out);
+    let semantic_insns = total_out_insns.saturating_sub(clear_insns);
+    if inline_depth == 0 {
+        let max_callee = if in_loop {
+            MAX_COMMITTED_IN_LOOP_INSNS
+        } else {
+            MAX_COMMITTED_OUT_OF_LOOP_INSNS
+        };
+        let max_growth = if in_loop {
+            MAX_COMMITTED_IN_LOOP_GROWTH
+        } else {
+            MAX_COMMITTED_OUT_OF_LOOP_GROWTH
+        };
+        let xm_fits = prime_reads
+            && caller_insns < LARGE_CALLER_MAX_INSNS
+            && semantic_insns <= TINY_COMMITTED_CALLEE_INSNS + 16
+            && grown + semantic_insns <= max_growth;
+        let normal_fits = semantic_insns <= max_callee
+            && grown + semantic_insns <= max_growth
+            && caller_insns + semantic_insns <= MAX_CALLER_INSNS;
+        if !normal_fits && !xm_fits {
+            return None;
+        }
+    } else if semantic_insns > MAX_COMMITTED_OUT_OF_LOOP_INSNS {
+        return None;
+    }
+
+    let callee_needs_budget = stripped_depth_local.is_some()
+        || callee
+            .locals
+            .contains_key(tarnik_ast::NameText::new(crate::call_protocol::LEVEL));
+
+    Some(Inlined {
+        body: out,
+        added_insns: semantic_insns,
+        locals: lowerer.locals,
+        check_budget: callee_needs_budget,
+    })
+}
+
+/// Post-`call_protocol` bottom-up pass that inlines:
+/// 1. Direct `call $fs_scalar_body_<target>` sites inside loops (such as the
+///    guarded callback loop sites emitted by `intrinsics::lower_array_callback_loops`).
+/// 2. Remaining monomorphic guarded direct-call sites (`arrow_this` arrows and
+///    2-level transitive chains) in user program functions.
+pub(crate) fn inline_committed_direct_sites(
+    module: &mut WatModule,
+    program: Option<&BTreeSet<String>>,
+    temp_bodies: &std::collections::HashSet<String>,
+    allow_guarded_sites: bool,
+) -> usize {
+    if !enabled() {
+        return 0;
+    }
+    let is_user_fn = |name: &str| -> bool {
+        if module.is_frozen(name) || temp_bodies.contains(name) {
+            return false;
+        }
+        if name == "init" && !temp_bodies.is_empty() {
+            return false;
+        }
+        if let Some(prog) = program {
+            prog.contains(name)
+                || prog.contains(crate::call_protocol::program_function(name))
+                || crate::late_cleanup::is_program_function(name, program)
+        } else {
+            name == "init"
+                || name.starts_with("fs_scalar_body_")
+                || name.starts_with("fs_async_")
+                || module.function_tables.values().any(|t| {
+                    t.functions
+                        .iter()
+                        .any(|e| e.trim_start_matches('$') == name)
+                })
+        }
+    };
+
+    // Order smaller/leaf-like scalar bodies before larger callers so 2-level
+    // chains collapse in a single bottom-up pass.
+    let mut caller_names: Vec<(usize, String)> = module
+        .own_function_values()
+        .filter(|f| is_user_fn(f.name.as_str()))
+        .map(|f| {
+            (
+                crate::global_records::instruction_count(&f.body.borrow()),
+                f.name.to_string(),
+            )
+        })
+        .collect();
+    caller_names.sort_by_key(|(sz, _)| *sz);
+
+    struct DirectCtx<'a> {
+        module: &'a WatModule,
+        caller_name: &'a str,
+        temp_bodies: &'a std::collections::HashSet<String>,
+        allow_guarded_sites: bool,
+        caller_insns: usize,
+        caller_start: usize,
+        site_id: usize,
+        locals: ScratchLocals,
+        needs_direct_callee: bool,
+        needs_direct_result: bool,
+        inlined_sites: usize,
+    }
+
+    fn touches_param0(callee: &WatFunction) -> bool {
+        let Some(p0) = callee.params.first().and_then(|(n, _)| n.as_ref()) else {
+            return true;
+        };
+        fn check_reads(list: &[W], target: &Name) -> bool {
+            for w in list {
+                match w {
+                    W::LocalGet(l) | W::LocalTee(l) if l == target => return true,
+                    W::Identifier(s) if s.contains(target.as_str()) => return true,
+                    _ => {
+                        let mut found = false;
+                        crate::late_cleanup::for_each_list(w, |child| {
+                            if !found && check_reads(child, target) {
+                                found = true;
+                            }
+                        });
+                        if found {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        let Ok(body) = callee.body.try_borrow() else {
+            return true;
+        };
+        // Ignore a dead prologue copy `local.get $param_scope; local.set $scope` when `$scope` is never read.
+        for idx in 0..body.len().min(10) {
+            if let Some([W::LocalGet(g), W::LocalSet(sc)]) = body.get(idx..idx + 2)
+                && g == p0
+                && sc != p0
+            {
+                return check_reads(&body[..idx], p0)
+                    || check_reads(&body[idx + 2..], p0)
+                    || check_reads(&body[idx + 2..], sc);
+            }
+        }
+        check_reads(&body, p0)
+    }
+
+    fn parse_direct_scalar_arm<'a>(
+        module: &WatModule,
+        direct: &'a [W],
+    ) -> Option<(usize, &'a str, Vec<&'a [W]>)> {
+        let head_len = if matches!(
+            direct.get(..4),
+            Some([W::GlobalGet(g0), W::I64Const(1), W::I64Add, W::GlobalSet(g1)])
+                if g0 == "$fs_feedback_hits" && g1 == "$fs_feedback_hits"
+        ) {
+            4
+        } else {
+            0
+        };
+        let [.., W::Call(target), W::LocalSet(res)] = direct else {
+            return None;
+        };
+        if res != DIRECT_RESULT {
+            return None;
+        }
+        let bare = target.strip_prefix('$')?;
+        if !bare.starts_with("fs_scalar_body_") || direct.len() < head_len + 2 {
+            return None;
+        }
+        let operand_region = &direct[head_len..direct.len() - 2];
+        let slices = crate::call_protocol::operand_slices(module, operand_region, 8)?;
+        if slices[0] != [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")] {
+            return None;
+        }
+        Some((head_len, bare, slices))
+    }
+
+    fn rewrite_direct_list(list: &mut Vec<W>, in_loop: bool, ctx: &mut DirectCtx<'_>) {
+        let dummy_callee = [W::local_get(DIRECT_CALLEE)];
+        let mut at = 0usize;
+        while at < list.len() {
+            // 1. Direct `call $fs_scalar_body_<target>` inside a loop (e.g. lowered Array HOF callback!).
+            if in_loop
+                && let W::Call(target) = &list[at]
+                && let Some(bare) = target.strip_prefix('$')
+                && bare.starts_with("fs_scalar_body_")
+                && bare != ctx.caller_name
+                && !ctx.temp_bodies.contains(bare)
+                && let Some(callee_fn) = ctx.module.get_function(bare)
+                && let Some(slices) =
+                    crate::call_protocol::operand_slices(ctx.module, &list[..at], 8)
+            {
+                let total_len: usize = slices.iter().map(|s| s.len()).sum();
+                let start = at - total_len;
+                let grown = ctx.caller_insns.saturating_sub(ctx.caller_start);
+                // First try speculative unboxed lowering if `callee_fn` never touches `$param_scope`
+                // (so `DIRECT_CALLEE` does not need to hold the closure).
+                let spec = (!touches_param0(callee_fn))
+                    .then(|| {
+                        let args = [
+                            &dummy_callee[..],
+                            slices[1],
+                            slices[2],
+                            slices[3],
+                            slices[4],
+                            slices[5],
+                            slices[6],
+                            slices[7],
+                        ];
+                        try_inline_speculative(
+                            ctx.module,
+                            callee_fn,
+                            &args,
+                            false,
+                            ctx.caller_insns,
+                            grown,
+                            ctx.site_id,
+                            false,
+                        )
+                        .map(|(inl, _)| inl)
+                    })
+                    .flatten();
+
+                if let Some(inlined) = spec {
+                    let orig_call: Vec<W> = list[start..=at]
+                        .iter()
+                        .cloned()
+                        .chain([W::local_set(DIRECT_RESULT)])
+                        .collect();
+                    let mut fast = inlined.body;
+                    fast.push(W::br(DONE_LABEL));
+                    let mut checked_body =
+                        vec![W::block(BAIL_LABEL, Signature::default(), fast)];
+                    checked_body.extend(orig_call);
+                    let rep = vec![
+                        W::block(DONE_LABEL, Signature::default(), checked_body),
+                        W::local_get(DIRECT_RESULT),
+                    ];
+                    list.splice(start..=at, rep);
+                    ctx.caller_insns += inlined.added_insns + FALLBACK_INSNS;
+                    ctx.locals.merge(inlined.locals);
+                    ctx.needs_direct_result = true;
+                    ctx.site_id += 1;
+                    ctx.inlined_sites += 1;
+                    at = start + 2;
+                    continue;
+                }
+
+                if let Some(inlined) = try_inline_committed(
+                    ctx.module,
+                    callee_fn,
+                    &slices,
+                    Some(slices[0]),
+                    ctx.caller_insns,
+                    grown,
+                    ctx.site_id,
+                    false,
+                    0,
+                    true,
+                ) {
+                    let mut rep = inlined.body;
+                    let end_idx = if let Some(W::LocalSet(dst)) = list.get(at + 1)
+                        && dst != DIRECT_RESULT
+                    {
+                        let dst_cloned = dst.clone();
+                        rep.extend([
+                            W::local_get(DIRECT_RESULT),
+                            W::LocalSet(dst_cloned),
+                            W::ref_null_any(),
+                            W::local_set(DIRECT_RESULT),
+                        ]);
+                        at + 1
+                    } else {
+                        rep.push(W::local_get(DIRECT_RESULT));
+                        at
+                    };
+                    let rep_len = rep.len();
+                    list.splice(start..=end_idx, rep);
+                    ctx.caller_insns += inlined.added_insns;
+                    ctx.locals.merge(inlined.locals);
+                    ctx.needs_direct_result = true;
+                    ctx.site_id += 1;
+                    ctx.inlined_sites += 1;
+                    at = start + rep_len;
+                    continue;
+                }
+            }
+
+            // 2. Un-inlined monomorphic `inline_target` block `(block $fs_target_checked (block $fs_other_target ...))`
+            //    (e.g. `arrow_this` arrows or 2-level committed helpers).
+            if ctx.allow_guarded_sites
+                && ctx.caller_insns < MAX_CALLER_INSNS
+                && let W::Block {
+                    label,
+                    instructions,
+                    ..
+                } = &list[at]
+                && label == DONE_LABEL
+            {
+                let mut outer = instructions.borrow_mut();
+                if let Some(W::Block {
+                    label: miss_lbl,
+                    instructions: inner_rc,
+                    ..
+                }) = outer.first_mut()
+                    && miss_lbl == crate::call_protocol::INLINE_TARGET_MISS
+                {
+                    let mut inner = inner_rc.borrow_mut();
+                    let already_inlined = inner.iter().any(|w| {
+                        matches!(w, W::Block { label: b, .. } if b == BAIL_LABEL)
+                    });
+                    let is_poly = inner
+                        .iter()
+                        .any(|w| matches!(w, W::LocalGet(l) if l == "$fs_poly_code"));
+                    if !already_inlined && !is_poly {
+                        let matched = (|| -> Option<(Vec<W>, usize, ScratchLocals)> {
+                            let (W::Br(done), body_without_br) = inner.split_last()? else {
+                                return None;
+                            };
+                            if done != DONE_LABEL {
+                                return None;
+                            }
+                            let last_br_if = body_without_br.iter().rposition(|w| {
+                                matches!(w, W::BrIf(l) if l == crate::call_protocol::INLINE_TARGET_MISS)
+                            })?;
+                            let guard_end = last_br_if + 1;
+                            let already_has_budget = matches!(
+                                body_without_br.get(guard_end.saturating_sub(4)..guard_end),
+                                Some([W::GlobalGet(b), W::I32Const(0), W::I32LeS, W::BrIf(_)])
+                                    if b == "$fs_call_budget"
+                            );
+                            let direct_part = &body_without_br[guard_end..];
+                            let (head_len, bare, slices) =
+                                parse_direct_scalar_arm(ctx.module, direct_part)?;
+                            if bare == ctx.caller_name || ctx.temp_bodies.contains(bare) {
+                                return None;
+                            }
+                            let callee_fn = ctx.module.get_function(bare)?;
+                            let args = [
+                                &dummy_callee[..],
+                                slices[1],
+                                slices[2],
+                                slices[3],
+                                slices[4],
+                                slices[5],
+                                slices[6],
+                                slices[7],
+                            ];
+                            let grown = ctx.caller_insns.saturating_sub(ctx.caller_start);
+                            let (inlined, added_cost) = if let Some((inl, _)) =
+                                try_inline_speculative(
+                                    ctx.module,
+                                    callee_fn,
+                                    &args,
+                                    false,
+                                    ctx.caller_insns,
+                                    grown,
+                                    ctx.site_id,
+                                    false,
+                                )
+                            {
+                                let cost = inl.added_insns + FALLBACK_INSNS;
+                                (inl, cost)
+                            } else {
+                                let inl = try_inline_committed(
+                                    ctx.module,
+                                    callee_fn,
+                                    &args,
+                                    None,
+                                    ctx.caller_insns,
+                                    grown,
+                                    ctx.site_id,
+                                    false,
+                                    0,
+                                    in_loop,
+                                )?;
+                                let cost = inl.added_insns;
+                                (inl, cost)
+                            };
+                            let mut new_inner = body_without_br[..guard_end].to_vec();
+                            if inlined.check_budget && !already_has_budget {
+                                new_inner.extend([
+                                    W::global_get("$fs_call_budget"),
+                                    W::i32_const(0),
+                                    W::I32LeS,
+                                    W::br_if(crate::call_protocol::INLINE_TARGET_MISS),
+                                ]);
+                            }
+                            new_inner.extend_from_slice(&direct_part[..head_len]);
+                            let mut fast = inlined.body;
+                            fast.push(W::br(DONE_LABEL));
+                            new_inner.push(W::block(BAIL_LABEL, Signature::default(), fast));
+                            new_inner.extend_from_slice(&direct_part[head_len..]);
+                            new_inner.push(W::br(DONE_LABEL));
+                            Some((new_inner, added_cost, inlined.locals))
+                        })();
+                        if let Some((new_inner, added_insns, locals)) = matched {
+                            *inner = new_inner;
+                            ctx.caller_insns += added_insns;
+                            ctx.locals.merge(locals);
+                            ctx.needs_direct_callee = true;
+                            ctx.needs_direct_result = true;
+                            ctx.site_id += 1;
+                            ctx.inlined_sites += 1;
+                            at += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 3. Guarded `call $guard; local.tee $fs_direct_callee; ref.test nullref; if generic else direct`
+            //    (in-loop up to `MAX_CALLER_INSNS`, or out-of-loop in small helper callers `<= NON_LOOP_COMMITTED_CALLER_INSNS`).
+            if ctx.allow_guarded_sites
+                && ctx.caller_insns < MAX_CALLER_INSNS
+                && (in_loop || ctx.caller_insns <= NON_LOOP_COMMITTED_CALLER_INSNS)
+                && at + 4 <= list.len()
+                && let [
+                    W::Call(guard),
+                    W::LocalTee(dc),
+                    W::RefTest(T::NullRef),
+                    W::If {
+                        r#else: Some(direct_rc),
+                        ..
+                    },
+                ] = &list[at..at + 4]
+                && dc == DIRECT_CALLEE
+                && matches!(
+                    guard.as_str(),
+                    "$fs_direct_target"
+                        | "$fs_local_direct_target"
+                        | "$fs_local_direct_agnostic_target"
+                        | "$fs_local_method_target"
+                        | "$fs_local_method_agnostic_target"
+                )
+            {
+                let matched = (|| -> Option<(Vec<W>, bool, usize, ScratchLocals)> {
+                    let direct_borrow = direct_rc.borrow();
+                    let (head_len, bare, slices) =
+                        parse_direct_scalar_arm(ctx.module, &direct_borrow)?;
+                    if bare == ctx.caller_name || ctx.temp_bodies.contains(bare) {
+                        return None;
+                    }
+                    let callee_fn = ctx.module.get_function(bare)?;
+                    let args = [
+                        &dummy_callee[..],
+                        slices[1],
+                        slices[2],
+                        slices[3],
+                        slices[4],
+                        slices[5],
+                        slices[6],
+                        slices[7],
+                    ];
+                    let grown = ctx.caller_insns.saturating_sub(ctx.caller_start);
+                    let (inlined, added_cost) = if let Some((inl, _)) = try_inline_speculative(
+                        ctx.module,
+                        callee_fn,
+                        &args,
+                        false,
+                        ctx.caller_insns,
+                        grown,
+                        ctx.site_id,
+                        false,
+                    ) {
+                        let cost = inl.added_insns + FALLBACK_INSNS;
+                        (inl, cost)
+                    } else {
+                        let inl = try_inline_committed(
+                            ctx.module,
+                            callee_fn,
+                            &args,
+                            None,
+                            ctx.caller_insns,
+                            grown,
+                            ctx.site_id,
+                            false,
+                            0,
+                            in_loop,
+                        )?;
+                        let cost = inl.added_insns;
+                        (inl, cost)
+                    };
+                    let mut fast = inlined.body;
+                    fast.push(W::br(DONE_LABEL));
+                    let mut done_body = vec![W::block(BAIL_LABEL, Signature::default(), fast)];
+                    done_body.extend_from_slice(&direct_borrow[head_len..]);
+                    let mut new_direct = direct_borrow[..head_len].to_vec();
+                    new_direct.push(W::block(DONE_LABEL, Signature::default(), done_body));
+                    Some((
+                        new_direct,
+                        inlined.check_budget,
+                        added_cost,
+                        inlined.locals,
+                    ))
+                })();
+                if let Some((new_direct, check_budget, added_insns, locals)) = matched {
+                    if let W::If {
+                        r#else: Some(direct_rc),
+                        ..
+                    } = &list[at + 3]
+                    {
+                        *direct_rc.borrow_mut() = new_direct;
+                    }
+                    let mut step = 4;
+                    if check_budget {
+                        list.splice(
+                            at + 3..at + 3,
+                            [
+                                W::global_get("$fs_call_budget"),
+                                W::i32_const(0),
+                                W::I32LeS,
+                                W::I32Or,
+                            ],
+                        );
+                        step += 4;
+                    }
+                    ctx.caller_insns += added_insns;
+                    ctx.locals.merge(locals);
+                    ctx.needs_direct_callee = true;
+                    ctx.needs_direct_result = true;
+                    ctx.site_id += 1;
+                    ctx.inlined_sites += 1;
+                    at += step;
+                    continue;
+                }
+            }
+
+            let nested_loop = in_loop || matches!(&list[at], W::Loop { .. });
+            match &list[at] {
+                W::Block { label, .. } if label == DONE_LABEL => {}
+                W::Try { try_block, .. } => {
+                    rewrite_direct_list(&mut try_block.borrow_mut(), in_loop, ctx);
+                }
+                W::If { then, r#else } if !in_loop => {
+                    let arm_exits = |mut arm: &[W]| {
+                        while arm.len() >= 2
+                            && matches!(arm[arm.len() - 2], W::I32Const(_))
+                            && matches!(arm[arm.len() - 1], W::Drop)
+                        {
+                            arm = &arm[..arm.len() - 2];
+                        }
+                        matches!(
+                            arm.last(),
+                            Some(W::Return | W::ReturnCall(_) | W::Throw(_))
+                        )
+                    };
+                    let then_exits = arm_exits(&then.borrow());
+                    let else_exits = r#else.as_ref().is_some_and(|e| arm_exits(&e.borrow()));
+                    if !then_exits || else_exits {
+                        rewrite_direct_list(&mut then.borrow_mut(), false, ctx);
+                    }
+                    if let Some(other) = r#else
+                        && (!else_exits || then_exits)
+                    {
+                        rewrite_direct_list(&mut other.borrow_mut(), false, ctx);
+                    }
+                }
+                other => {
+                    crate::late_cleanup::for_each_list(other, |child| {
+                        rewrite_direct_list(child, nested_loop, ctx);
+                    });
+                }
+            }
+            at += 1;
+        }
+    }
+
+    let mut total_inlined = 0usize;
+    for (_, caller_name) in caller_names {
+        let Some(caller_fn) = module.get_function(&caller_name) else {
+            continue;
+        };
+        let start_insns = crate::global_records::instruction_count(&caller_fn.body.borrow());
+        let mut body_clone = tarnik_ast::deep_clone_instructions(&caller_fn.body.borrow());
+        let mut ctx = DirectCtx {
+            module,
+            caller_name: &caller_name,
+            temp_bodies,
+            allow_guarded_sites,
+            caller_insns: start_insns,
+            caller_start: start_insns,
+            site_id: 20_000,
+            locals: ScratchLocals::default(),
+            needs_direct_callee: false,
+            needs_direct_result: false,
+            inlined_sites: 0,
+        };
+        rewrite_direct_list(&mut body_clone, false, &mut ctx);
+        if ctx.inlined_sites != 0 {
+            let locals = ctx.locals;
+            let sites = ctx.inlined_sites;
+            let need_dc = ctx.needs_direct_callee;
+            let need_dr = ctx.needs_direct_result;
+            let caller_mut = module.get_function_mut(&caller_name).unwrap();
+            caller_mut.set_body(body_clone);
+            locals.install(caller_mut);
+            if need_dc {
+                caller_mut.add_local_exact(DIRECT_CALLEE, T::ref_null("$Function"));
+            }
+            if need_dr {
+                caller_mut.add_local_exact(DIRECT_RESULT, T::Anyref);
+            }
+            total_inlined += sites;
+        }
+    }
+    total_inlined
+}
+
+fn slice_mentions_bail_label(list: &[W], label: &str) -> bool {
+    for w in list {
+        match w {
+            W::Br(l) | W::BrIf(l) if l.as_str() == label => return true,
+            W::Identifier(s) if s.contains(label) => return true,
+            _ => {
+                let mut found = false;
+                crate::late_cleanup::for_each_list(w, |child| {
+                    if !found && slice_mentions_bail_label(child, label) {
+                        found = true;
+                    }
+                });
+                if found {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// After `object_cse::sroa::run` (or before `chain::finish` for non-aggregate
+/// committed sites): strip unreachable fallback calls after
+/// `(block $fs_inl_bail <fast> (br $fs_target_checked))` when `<fast>` has zero
+/// branches targeting `$fs_inl_bail`.
+pub(crate) fn strip_dead_inl_bails(module: &mut WatModule, keep_aggregate_producers: bool) {
+    fn has_producer_tail(fast: &[W]) -> bool {
+        fast.iter().any(|w| match w {
+            W::ArrayNewFixed(ty, _) if ty == "$PropertyValuesArray" || ty == "$AnyrefArray" => true,
+            W::Call(c)
+                if matches!(
+                    c.as_str(),
+                    "$fs_iterator_result"
+                        | "$create_object_literal"
+                        | "$create_object"
+                        | "$create_array"
+                ) =>
+            {
+                true
+            }
+            _ => false,
+        })
+    }
+
+    fn strip_in_list(list: &mut Vec<W>, keep_producers: bool) {
+        let mut i = 0;
+        while i < list.len() {
+            crate::late_cleanup::for_each_list(&mut list[i], |child| {
+                strip_in_list(child, keep_producers);
+            });
+            if let W::Block { label, instructions, .. } = &list[i]
+                && (label == crate::call_protocol::INLINE_TARGET_MISS
+                    || label == DONE_LABEL
+                    || label.ends_with("_fs_other_target")
+                    || label.ends_with("_fs_target_checked"))
+            {
+                let mut body = instructions.borrow_mut();
+                if let Some(bail_idx) = body.iter().position(|w| {
+                    matches!(w, W::Block { label: bl, .. } if bl == BAIL_LABEL || bl.ends_with("_fs_inl_bail"))
+                }) {
+                    let unwrap_fast = if let W::Block {
+                        label: bail_lbl,
+                        instructions: fast_rc,
+                        ..
+                    } = &body[bail_idx]
+                    {
+                        let fast_ref = fast_rc.borrow();
+                        if matches!(
+                            fast_ref.last(),
+                            Some(W::Br(d)) if d == DONE_LABEL || d == label || d.ends_with("_fs_target_checked")
+                        ) && !slice_mentions_bail_label(&fast_ref, bail_lbl.as_str())
+                            && (!keep_producers || !has_producer_tail(&fast_ref))
+                        {
+                            Some(fast_ref.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(fast_ops) = unwrap_fast {
+                        body.truncate(bail_idx);
+                        body.extend(fast_ops);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    for func in module.own_function_values() {
+        strip_in_list(&mut func.body.borrow_mut(), keep_aggregate_producers);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn function_wat(wat: &str, prefix: &str) -> String {
@@ -3767,13 +6302,60 @@ mod tests {
         let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
         let add_caller = function_wat(&wat, "$fs_scalar_body_runAdd");
         assert!(add_caller.contains("f64.add"), "leafAdd should inline f64.add:\n{add_caller}");
-        assert!(add_caller.contains("call $fs_scalar_body_leafAdd"), "leafAdd bailout must call the proven scalar body:\n{add_caller}");
+        assert!(
+            !add_caller.contains("call $fs_scalar_body_leafAdd"),
+            "proven non-bailing leafAdd should strip unreachable direct bailout:\n{add_caller}"
+        );
 
         let clamp_caller = function_wat(&wat, "$fs_scalar_body_runClamp");
         assert!(clamp_caller.contains("f64.lt") && clamp_caller.contains("f64.gt"), "clamp should inline f64.lt/gt:\n{clamp_caller}");
 
         let prop_caller = function_wat(&wat, "$fs_scalar_body_runProp");
         assert!(prop_caller.contains("$PropertyShape") || prop_caller.contains("array.get $PropertyValuesArray"), "getX should inline compact property read:\n{prop_caller}");
+        assert!(
+            prop_caller.contains("call $fs_scalar_body_getX"),
+            "bailable getX must keep direct scalar body bailout:\n{prop_caller}"
+        );
+    }
+
+    #[test]
+    fn committed_impure_helpers_and_array_callbacks_inline_cleanly() {
+        let source = r#"
+            function bumpPoint(p, d) {
+                p.x = p.x + d;
+                return { x: p.x, ok: p.x > 0 };
+            }
+            function stepChain(p, d) {
+                const r = bumpPoint(p, d);
+                p.y = p.y + (r.ok ? 1 : 0);
+                return r.x + p.y;
+            }
+            function runImpure(arr) {
+                const p = { x: 0, y: 0 };
+                let s = 0;
+                for (let i = 0; i < 10; i++) s += stepChain(p, i);
+                const mapped = arr.map(v => v * 2 + 1);
+                return s + mapped[0] + mapped[1] + mapped[2];
+            }
+            print(runImpure([3, 4, 5]));
+        "#;
+        let artifact = crate::compile_javascript(source).unwrap();
+        assert_eq!(crate::execute_javascript(&artifact.wasm).unwrap(), "237\n");
+        let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        let caller = function_wat(&wat, "$fs_scalar_body_runImpure");
+        assert!(
+            !caller.contains("call $fs_scalar_body_stepChain")
+                && !caller.contains("call $fs_scalar_body_bumpPoint")
+                && caller.contains("f64.mul"),
+            "runImpure should inline 2-level impure helper chain without residual direct calls and unbox map arrow:\n{caller}\n--- bumpPoint ---\n{}\n--- stepChain ---\n{}",
+            function_wat(&wat, "$fs_scalar_body_bumpPoint"),
+            function_wat(&wat, "$fs_scalar_body_stepChain"),
+        );
+        assert!(
+            caller.contains("array.get $AnyrefArray")
+                && caller.contains("array.set $AnyrefArray"),
+            "runImpure should lower arr.map(v => v * 2 + 1) into a guarded inline loop:\n{caller}"
+        );
     }
 
     #[test]

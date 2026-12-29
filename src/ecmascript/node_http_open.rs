@@ -12,7 +12,7 @@
 //! appear on a prototype unseen. Only the slots the constructors read are
 //! compared. Methods they never call can be replaced without losing the plan.
 use super::raw::raw_with_comments as raw;
-use tarnik_ast::{WasmType as T, WatModule};
+use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 // The pin of list[index], whose names follow it up to `end`. A `chain` holder
 // can be on the path of a write, so all of its symbols count. Of another
@@ -463,8 +463,8 @@ const BYTES: &str = r#"
 "#;
 
 // An ASCII String over bytes[offset .. offset + length]. When `copy` is 0
-// (packet <= 4 KiB), share the packet's byte array as a non-owning view
-// (FS_STRING_ASCII | offset, FS_STRING_OWNER = 0). Otherwise copy into an
+// (packet <= 4 KiB), share the packet's exact-sized byte array as a non-owning
+// view (FS_STRING_ASCII | offset, FS_STRING_OWNER = 0). Otherwise copy into an
 // exact-sized StringBytes so a small slice cannot retain a large header packet.
 const SLICE: &str = r#"
     local.get $copy if
@@ -648,30 +648,50 @@ const OPEN: &str = r#"
         struct.get $Object $value br_on_cast_fail $other anyref (ref $CollectionTable) local.tee $table
         local.get $conn_id call $fs_collection_lookup local.set $slot
         i32.const 0 local.set $kept
-        local.get $plan struct.get $FSNodeOpenPlan $nodes local.set $nodes
-        local.get $nodes array.len array.new_default $AnyrefArray local.set $fresh
+        ref.null $Object local.set $maybe
         local.get $slot i32.const 0 i32.ge_s if
-            local.get $fresh i32.const 1
             local.get $table struct.get $CollectionTable $entries
             local.get $slot i32.const 1 i32.shl i32.const 1 i32.or array.get $AnyrefArray
-            br_on_cast_fail $other anyref (ref $Object) array.set $AnyrefArray
+            br_on_cast_fail $other anyref (ref $Object) local.set $maybe
             i32.const 66 local.set $kept
         end
 
-        ;; Parse headers right after url into a fresh rawHeaders Array.
+        ;; Parse headers and method before writing scratch arrays so an invalid
+        ;; packet leaves scratch arrays untouched.
         local.get $bytes local.get $cursor local.get $ulen i32.add local.get $size local.get $hcount local.get $copy
         call $fs_node_open_headers br_on_null $no local.set $headers
-
-        i32.const 12 array.new_default $AnyrefArray local.set $inputs
-        ;; 0: method (shared immutable String for codes 1..7, slice for custom 0).
-        local.get $inputs i32.const 0
         local.get $flags i32.const 7 i32.and local.tee $flag if (result (ref $String))
             local.get $flag call $fs_node_http_method
         else
             local.get $mlen i32.eqz br_if $no
             local.get $bytes i32.const 18 local.get $mlen local.get $copy call $fs_node_open_slice
         end
-        array.set $AnyrefArray
+        local.set $item
+
+        local.get $plan struct.get $FSNodeOpenPlan $nodes local.tee $nodes array.len i32.const 12 i32.eq if (result (ref $AnyrefArray))
+            global.get $fs_node_open_fresh ref.is_null if (result (ref $AnyrefArray))
+                i32.const 12 array.new_default $AnyrefArray local.tee $fresh global.set $fs_node_open_fresh
+                local.get $fresh
+            else
+                global.get $fs_node_open_fresh ref.cast (ref $AnyrefArray)
+            end
+        else
+            local.get $nodes array.len array.new_default $AnyrefArray
+        end
+        local.set $fresh
+        local.get $kept if
+            local.get $fresh i32.const 1 local.get $maybe array.set $AnyrefArray
+        end
+
+        global.get $fs_node_open_inputs ref.is_null if (result (ref $AnyrefArray))
+            i32.const 12 array.new_default $AnyrefArray local.tee $inputs global.set $fs_node_open_inputs
+            local.get $inputs
+        else
+            global.get $fs_node_open_inputs ref.cast (ref $AnyrefArray)
+        end
+        local.set $inputs
+        ;; 0: method (shared immutable String for codes 1..7, slice for custom 0).
+        local.get $inputs i32.const 0 local.get $item array.set $AnyrefArray
         ;; 1: url
         local.get $inputs i32.const 1
         local.get $bytes local.get $cursor local.get $ulen local.get $copy call $fs_node_open_slice
@@ -709,9 +729,12 @@ const OPEN: &str = r#"
         loop $objects
             block $ready
             local.get $kept local.get $index i32.shr_u i32.const 1 i32.and br_if $ready
-            local.get $nodes local.get $index array.get $FSNodeOpenNodes br_on_null $no local.tee $node
+            local.get $nodes local.get $index array.get $FSNodeOpenNodes ref.as_non_null local.tee $node
             struct.get $FSNodeOpenNode $object local.tee $maybe ref.is_null if
-                local.get $fresh local.get $index i32.const 0 call $fs_create_number_array array.set $AnyrefArray
+                local.get $fresh local.get $index
+                global.get $fs_empty_array_elements i32.const 0 i32.const 1 ref.null $PropertyMap
+                global.get $global_array_prototype global.get $fs_empty_numbers i32.const 0 struct.new $Array
+                array.set $AnyrefArray
             else
                 local.get $maybe ref.as_non_null local.tee $object struct.get $Object $values local.tee $values array.len local.tee $size if
                     local.get $size array.new_default $PropertyValuesArray local.set $copy_vals
@@ -779,7 +802,10 @@ const OPEN: &str = r#"
             end
             local.get $index i32.const 3 i32.add local.tee $index local.get $patches array.len i32.lt_u br_if $links
         end
-        local.get $fresh i32.const 0 array.get $AnyrefArray return
+        local.get $fresh i32.const 0 array.get $AnyrefArray local.set $item
+        local.get $fresh i32.const 0 ref.null any local.get $fresh array.len array.fill $AnyrefArray
+        local.get $inputs i32.const 0 ref.null any i32.const 12 array.fill $AnyrefArray
+        local.get $item return
     end
     drop
     end
@@ -789,6 +815,22 @@ const OPEN: &str = r#"
 pub(crate) fn install(module: &mut WatModule) {
     if module.get_function("fs_node_http_open").is_none() || module.is_frozen("fs_node_http_open") {
         return;
+    }
+    for name in [
+        "$fs_node_open_fresh",
+        "$fs_node_open_inputs",
+    ] {
+        if !module.globals.contains_key(name) {
+            module.globals.insert(
+                name.into(),
+                Global {
+                    name: name.into(),
+                    ty: T::Anyref,
+                    init: vec![W::ref_null_any()],
+                    mutable: true,
+                },
+            );
+        }
     }
     let map = T::r#ref("$PropertyMap");
     let slots = T::r#ref("$I32Array");

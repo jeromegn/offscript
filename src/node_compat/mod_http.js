@@ -27,9 +27,13 @@ import process from 'node:process';
 const nextTick = process.nextTick;
 const originalStreams = __es.node_core.streams;
 const {
-  httpIncoming, httpOutgoing, writableEnd, canEndInOnePacket, finishHttpPacket,
+  httpIncoming, httpOutgoing, kFastByteWrite, writableEnd, canEndInOnePacket,
+  finishHttpPacket, finishHttpGeneral,
   writableDestroy, readableDestroy, destroyHttpWritable, destroyHttpReadable, destroyHttpPair,
-  connectHttpWritable, kWritableState, W_HTTP_FAST_MASK, kHttpConstructed, W_HTTP_SYNC,
+  emitHttpPairCloseNT,
+  kWritableState, W_HTTP_INITIAL, W_HTTP_FAST_MASK, W_HTTP_DESTROY_MASK, kHttpConstructed, W_HTTP_SYNC,
+  W_HTTP_FINISHED, W_ON_FINISHED, W_DEFAULT_UTF8_ENCODING,
+  S_DESTROYED_CONSTRUCTED, S_DESTROYED_CLOSED,
 } = originalStreams;
 const coreEvents = __es.node_core.eventsInternals;
 const guard = __es.node_guard;
@@ -43,16 +47,31 @@ const call1 = __es.call1;
 const call2 = __es.call2;
 const call3 = __es.call3;
 const nativeIsUint8Array = typeof __es.node_is_uint8_array === 'function' ? __es.node_is_uint8_array : null;
+const nativeUtf8ByteLength = typeof __es.node_utf8_byte_length === 'function' ? __es.node_utf8_byte_length : null;
+const nativeBufUtf8Write = typeof __es.node_buf_utf8_write === 'function' ? __es.node_buf_utf8_write : null;
+const nativeBufView = typeof __es.node_buf_view === 'function' ? __es.node_buf_view : null;
+const armHttpTurnFlush = __es.node_http_date;
 const ArrayIsArray = Array.isArray;
 const ObjectKeys = Object.keys;
 const ObjectAssign = Object.assign;
 const NumberIsInteger = Number.isInteger;
 const ReflectApply = Reflect.apply;
 const U8 = Uint8Array;
+const TypedArrayProto = Object.getPrototypeOf(U8.prototype);
+const originalMapSet = Map.prototype.set;
+const originalMapDelete = Map.prototype.delete;
 const timerSet = globalThis.setTimeout;
 const timerClear = globalThis.clearTimeout;
 const microtaskQueue = typeof globalThis.queueMicrotask === 'function' ? globalThis.queueMicrotask : null;
 function noop() {}
+
+function bufSliceView(buf, len) {
+  if (nativeBufView !== null) {
+    const v = nativeBufView(buf, 0, len);
+    if (v !== undefined) return v;
+  }
+  return new U8(buf.buffer, buf.byteOffset, len);
+}
 
 // ---------------------------------------------------------------------------
 // Errors.
@@ -943,6 +962,10 @@ const kPendingCb = Symbol('kPendingCb');
 const kResFlags = Symbol('kResFlags');
 const O_STREAMING = 1;
 const O_ENDING = 2;
+const O_TURN_BUFFER = 4;
+const O_HAS_TE = 8;
+const O_COMPLEX_HEADERS = 16;
+const O_IN_TURN_QUEUE = 32;
 
 function headerEntries(msg) {
   let headers = msg[kOutHeaders];
@@ -1021,7 +1044,7 @@ class _OutgoingMessageMethods {
 
   get connection() { return this.socket; }
   set connection(value) { this.socket = value; }
-  get headersSent() { return !!this._header; }
+  get headersSent() { return !!this._header || (this[kResFlags] & O_TURN_BUFFER) !== 0; }
   get finished() { return this.writableEnded; }
 
   setTimeout(msecs, callback) {
@@ -1033,16 +1056,19 @@ class _OutgoingMessageMethods {
   }
 
   setHeader(name, value) {
-    if (this._header) throw ERR_HTTP_HEADERS_SENT('set');
+    if (this._header || (this[kResFlags] & O_TURN_BUFFER)) throw ERR_HTTP_HEADERS_SENT('set');
     let key;
     if (typeof name === 'string' && name.length !== 0 && typeof value === 'string' &&
         headerName && invalidHeaderChar && intact && intact(stringHooks.token)) {
       key = headerName(name);
       if (key === undefined) throw ERR_INVALID_HTTP_TOKEN('Header name', name);
       if (invalidHeaderChar(value)) throw ERR_INVALID_CHAR('header content', name);
+      if (key === 'transfer-encoding') this[kResFlags] |= O_HAS_TE;
     } else {
       key = validateOutgoingHeader(name, value);
       if (key === undefined) key = asciiLower(name);
+      if (key === 'transfer-encoding') this[kResFlags] |= O_HAS_TE;
+      if (typeof value !== 'string') this[kResFlags] |= O_COMPLEX_HEADERS;
     }
     let headers = this[kOutHeaders];
     if (headers === null) headers = this[kOutHeaders] = { __proto__: null };
@@ -1051,7 +1077,7 @@ class _OutgoingMessageMethods {
   }
 
   setHeaders(headers) {
-    if (this._header) throw ERR_HTTP_HEADERS_SENT('set');
+    if (this._header || (this[kResFlags] & O_TURN_BUFFER)) throw ERR_HTTP_HEADERS_SENT('set');
     if (!headers || ArrayIsArray(headers) || typeof headers.keys !== 'function' || typeof headers.get !== 'function') {
       throw ERR_INVALID_ARG_TYPE('headers', 'an instance of Headers or Map', headers);
     }
@@ -1070,7 +1096,7 @@ class _OutgoingMessageMethods {
   }
 
   appendHeader(name, value) {
-    if (this._header) throw ERR_HTTP_HEADERS_SENT('append');
+    if (this._header || (this[kResFlags] & O_TURN_BUFFER)) throw ERR_HTTP_HEADERS_SENT('append');
     let key;
     if (typeof name === 'string' && name.length !== 0 && typeof value === 'string' &&
         headerName && invalidHeaderChar && intact && intact(stringHooks.token)) {
@@ -1081,12 +1107,15 @@ class _OutgoingMessageMethods {
       const lower = validateOutgoingHeader(name, value);
       key = lower === undefined ? asciiLower(name) : lower;
     }
+    if (key === 'transfer-encoding') this[kResFlags] |= O_HAS_TE;
     let headers = this[kOutHeaders];
     if (headers === null) headers = this[kOutHeaders] = { __proto__: null };
     const existing = headers[key];
     if (existing === undefined) {
+      if (typeof value !== 'string') this[kResFlags] |= O_COMPLEX_HEADERS;
       headers[key] = [name, value];
     } else {
+      this[kResFlags] |= O_COMPLEX_HEADERS;
       const prev = existing[1];
       const list = ArrayIsArray(prev) ? prev.slice() : [prev];
       if (ArrayIsArray(value)) for (let i = 0; i < value.length; i++) list.push(value[i]);
@@ -1134,9 +1163,13 @@ class _OutgoingMessageMethods {
 
   removeHeader(name) {
     if (typeof name !== 'string') throw ERR_INVALID_ARG_TYPE('name', 'of type string', name);
-    if (this._header) throw ERR_HTTP_HEADERS_SENT('remove');
+    if (this._header || (this[kResFlags] & O_TURN_BUFFER)) throw ERR_HTTP_HEADERS_SENT('remove');
     const headers = this[kOutHeaders];
-    if (headers !== null) delete headers[headerKey(name)];
+    if (headers !== null) {
+      const k = headerKey(name);
+      delete headers[k];
+      if (k === 'transfer-encoding') this[kResFlags] &= ~O_HAS_TE;
+    }
   }
 
   addTrailers(headers) {
@@ -1195,7 +1228,13 @@ class _OutgoingMessageMethods {
   _bodyCanceled() {}
 
   flushHeaders() {
-    if (this._header === null && this[kExchange] && startStreamHead(this)) return;
+    const flags = this[kResFlags];
+    if ((flags & O_TURN_BUFFER) !== 0 && this[kExchange]) {
+      flushTurnExchange(this, this[kExchange]);
+      return;
+    }
+    if (this._header === null && (flags & (O_HAS_TE | O_COMPLEX_HEADERS)) === 0 &&
+        this[kExchange] && startStreamHead(this)) return;
     if (!this._header) this._implicitHeader();
     if (!this.writableEnded) this._startBodyStream();
   }
@@ -1208,12 +1247,24 @@ class _OutgoingMessageMethods {
   }
 
   end(chunk, encoding, callback) {
-    if (this._header === null && (chunk === undefined || typeof chunk === 'string') &&
+    const rflags = this[kResFlags];
+    if (this._header === null && (rflags & (O_STREAMING | O_ENDING | O_TURN_BUFFER)) === 0 &&
+        (chunk === undefined || chunk === null || typeof chunk === 'string' ||
+          (nativeIsUint8Array !== null ? nativeIsUint8Array(chunk) : chunk instanceof U8)) &&
         (encoding === undefined || typeof encoding === 'function') &&
-        endInOneStep(this, chunk === undefined ? '' : chunk)) {
+        endInOneStep(this, chunk == null ? '' : chunk)) {
       releaseExchange(this[kExchange]);
-      finishHttpPacket(this, encoding === undefined ? callback : encoding);
+      const cb = encoding === undefined ? callback : encoding;
+      if (cb === undefined) nextTick(httpPacketFinishNT, this);
+      else finishHttpPacket(this, cb);
       return this;
+    }
+    if ((rflags & O_TURN_BUFFER) !== 0) {
+      const exchange = this[kExchange];
+      if (exchange) {
+        if (tryCollapseTurnEnd(this, exchange, chunk, encoding, callback)) return this;
+        flushTurnExchange(this, exchange);
+      }
     }
     if (typeof chunk === 'function') { callback = chunk; chunk = null; encoding = undefined; }
     else if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
@@ -1658,10 +1709,36 @@ class ClientRequest extends OutgoingMessage {
 // ServerResponse.
 const kSink = Symbol('kSink');
 
+// Fast 1-arg Tick-1 'finish' handler for endInOneStep responses without an
+// end(..., cb) callback. Skips EventEmitter.prototype.emit('finish') when
+// resOnFinish is the sole listener.
+function httpPacketFinishNT(res) {
+  const state = res._writableState;
+  const flags = state[kWritableState];
+  if ((flags & W_ON_FINISHED) === 0 && res._eventsCount === 1 &&
+      res.emit === eventEmit && res._events.finish === resOnFinish) {
+    state.pendingcb--;
+    state[kWritableState] = flags | W_HTTP_FINISHED;
+    const socket = res[kSocket];
+    if (socket && socket[kConnection] && res.socket === socket) res.socket = null;
+    nextTick(resFinishNT, res);
+    return;
+  }
+  finishHttpGeneral(res, state);
+}
+
 // Destroys both messages of a finished exchange. Usually nothing is left to
 // abort, which needs none of the callbacks of the general path. Each message
 // still emits 'close' in its own tick.
 function resFinishNT(res) {
+  if (endPlan !== null) {
+    const r = endPacket(endPlan, res, false);
+    if (r === 1) {
+      nextTick(emitHttpPairCloseNT, res, res.req);
+      return;
+    }
+    if (r === 2) endPlan = null;
+  }
   const req = res.req;
   if (req && intact && intact(httpHooks.token) && intact(streamHooks.token) &&
       getPrototypeOf(res) === ServerResponseProto && getPrototypeOf(req) === IncomingMessageProto &&
@@ -1778,17 +1855,31 @@ function sendResponse(res) {
   const exchange = res[kExchange];
   if (exchange) {
     if (res[kResFlags] & O_STREAMING) {
+      cancelTurnQueueEntry(res);
       let finalBytes = null;
-      if (coalesceOwner === exchange && coalesceLen > 0) {
-        finalBytes = new U8(coalesceBuf.buffer, 0, coalesceLen);
-        coalesceOwner = null;
-        coalesceLen = 0;
+      const tLen = exchange.turnLen;
+      const tBuf = exchange.turnBuf;
+      if (tBuf !== null && tLen > 0) {
+        const out = exchange.output;
+        if (out !== null) {
+          exchange.output = null;
+          if (tLen + out.byteLength <= MAX_COALESCED_BODY) {
+            tBuf.set(out, tLen);
+            finalBytes = bufSliceView(tBuf, tLen + out.byteLength);
+          } else {
+            listenerOp(36, exchange, bufSliceView(tBuf, tLen));
+            finalBytes = out;
+          }
+        } else {
+          finalBytes = bufSliceView(tBuf, tLen);
+        }
       } else if (exchange.output !== null) {
         finalBytes = exchange.output;
         exchange.output = null;
       }
       if (finalBytes !== null) listenerOp(39, exchange, finalBytes);
       else listenerOp(37, exchange, null);
+      releaseTurnBuf(exchange);
     } else {
       listenerCall(31, [exchange.ticket, res.statusCode, res._webHeaderList(false)], exchange.output);
     }
@@ -1800,7 +1891,7 @@ function sendResponse(res) {
 class _ServerResponseMethods {
 
   writeHead(statusCode, reason, obj) {
-    if (this._header) throw ERR_HTTP_HEADERS_SENT('write');
+    if (this._header || (this[kResFlags] & O_TURN_BUFFER)) throw ERR_HTTP_HEADERS_SENT('write');
     const originalStatusCode = statusCode;
     statusCode |= 0;
     if (statusCode < 100 || statusCode > 999) {
@@ -1850,51 +1941,24 @@ class _ServerResponseMethods {
     if (typeof cb === 'function') nextTick(cb);
   }
 
+  [kFastByteWrite](chunk) {
+    return fastWriteTurnChunk(this, chunk, undefined);
+  }
+
   write(chunk, encoding, callback) {
+    if (callback === undefined && typeof encoding !== 'function') {
+      const fast = fastWriteTurnChunk(this, chunk, encoding);
+      if (fast !== null) return fast;
+    }
     const exchange = this[kExchange];
     if (exchange !== undefined && exchange !== null) {
-      let flags = this[kResFlags];
-      if (!(flags & (O_STREAMING | O_ENDING)) && !this.destroyed) {
-        if (this._header !== null || !startStreamHead(this)) {
+      const flags = this[kResFlags];
+      if ((flags & O_TURN_BUFFER) !== 0 || exchange.turnLen > 0) {
+        flushTurnExchange(this, exchange);
+      } else if (!(flags & (O_STREAMING | O_ENDING)) && !this.destroyed) {
+        if (this._header !== null || (flags & (O_HAS_TE | O_COMPLEX_HEADERS)) !== 0 || !startStreamHead(this)) {
           if (!this._header) this._implicitHeader();
           this._startBodyStream();
-        }
-        flags = this[kResFlags];
-      }
-      // Guarded fast path for streaming Uint8Array chunks (e.g. React Fizz /
-      // ReadableStream.pipeTo): coalesce directly without allocating a
-      // temporary FastBuffer view or invoking Writable/onwrite machinery.
-      if (encoding === undefined && callback === undefined && (flags & O_STREAMING) &&
-          !exchange.stalled && this._hasBody &&
-          (nativeIsUint8Array !== null ? nativeIsUint8Array(chunk) : chunk instanceof U8) &&
-          intact && intact(httpHooks.token) && intact(streamHooks.token) &&
-          !hasOwn(this, '_write') && getPrototypeOf(this) === ServerResponseProto) {
-        const state = this._writableState;
-        if (state && state.onwrite === exchange.initialWrite) {
-          const n = chunk.byteLength;
-          if (n <= COALESCE_LIMIT && (coalesceOwner !== exchange || coalesceLen + n <= COALESCE_LIMIT)) {
-            const sflags = state[kWritableState];
-            if ((sflags & W_HTTP_FAST_MASK) === kHttpConstructed && state.length === 0) {
-              if ((sflags & W_HTTP_SYNC) !== 0) state[kWritableState] = sflags & ~W_HTTP_SYNC;
-              if (n > 0) {
-                const sock = this.socket;
-                if (sock) sock.bytesWritten += n;
-                if (coalesceOwner === exchange) {
-                  coalesceBuf.set(chunk, coalesceLen);
-                  coalesceLen += n;
-                } else {
-                  if (coalesceOwner !== null) flushCoalesce();
-                  if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
-                  coalesceOwner = exchange;
-                  coalesceBuf.set(chunk, 0);
-                  coalesceLen = n;
-                }
-                coalesceGen++;
-                if (!coalesceScheduled) scheduleCoalesceFlush();
-              }
-              return true;
-            }
-          }
         }
       }
     } else if (!(this[kResFlags] & (O_STREAMING | O_ENDING)) && this[kSink] != null && !this.destroyed) {
@@ -1943,12 +2007,16 @@ class _ServerResponseMethods {
   _write(chunk, encoding, cb) {
     const exchange = this[kExchange];
     if (!exchange) return OutgoingMessage.prototype._write.call(this, chunk, encoding, cb);
+    if ((this[kResFlags] & O_TURN_BUFFER) !== 0) {
+      commitTurnStreamHead(this, exchange);
+      if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
+    }
     const bytes = toBytes(chunk, encoding);
     const n = bytes.byteLength;
     if (n === 0 || !this._hasBody) { cb(); return; }
     if (this.socket) this.socket.bytesWritten += n;
     // A single end(data) fits in the completion packet in the common case.
-    if (this[kResFlags] === O_ENDING && n <= listenerChunkSize) {
+    if ((this[kResFlags] & (O_STREAMING | O_ENDING)) === O_ENDING && exchange.turnLen === 0 && n <= listenerChunkSize) {
       exchange.output = bytes;
       cb();
       return;
@@ -1957,26 +2025,24 @@ class _ServerResponseMethods {
       this._startBodyStream();
       if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
     }
-    if (coalesceOwner !== null && coalesceOwner !== exchange) flushCoalesce();
-    if (!exchange.stalled && n <= COALESCE_LIMIT) {
-      if (coalesceOwner === exchange && coalesceLen + n > COALESCE_LIMIT) {
-        flushCoalesce();
+    if (!exchange.stalled && n <= MAX_COALESCED_BODY) {
+      if (exchange.turnLen + n > MAX_COALESCED_BODY) {
+        flushTurnExchange(this, exchange);
         if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
       }
       if (!exchange.stalled) {
-        if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
-        if (coalesceOwner === null) { coalesceOwner = exchange; coalesceLen = 0; }
-        coalesceBuf.set(bytes, coalesceLen);
-        coalesceLen += n;
-        coalesceGen++;
-        scheduleCoalesceFlush();
+        let buf = exchange.turnBuf;
+        if (buf === null) buf = exchange.turnBuf = acquireTurnBuf();
+        buf.set(bytes, exchange.turnLen);
+        exchange.turnLen += n;
+        enqueueTurnFlush(this, exchange);
         exchange.onwrite = cb;
         nextTick(completeCoalescedWrite, exchange);
         return;
       }
     }
-    if (coalesceOwner === exchange && coalesceLen > 0) {
-      flushCoalesce();
+    if (exchange.turnLen > 0) {
+      flushTurnExchange(this, exchange);
       if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
     }
     if (!exchange.stalled && (this[kResFlags] & O_ENDING) && n <= listenerChunkSize) {
@@ -2007,6 +2073,10 @@ class _ServerResponseMethods {
       OutgoingMessage.prototype._write.call(this, combined, 'buffer', cb);
       return;
     }
+    if ((this[kResFlags] & O_TURN_BUFFER) !== 0) {
+      commitTurnStreamHead(this, exchange);
+      if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
+    }
     if (!this._hasBody) { cb(); return; }
     let total = 0;
     const count = chunks.length;
@@ -2018,7 +2088,7 @@ class _ServerResponseMethods {
     }
     if (total === 0) { cb(); return; }
     if (this.socket) this.socket.bytesWritten += total;
-    if (this[kResFlags] === O_ENDING && total <= listenerChunkSize) {
+    if ((this[kResFlags] & (O_STREAMING | O_ENDING)) === O_ENDING && exchange.turnLen === 0 && total <= listenerChunkSize) {
       const out = new U8(total);
       let off = 0;
       for (let i = 0; i < count; i++) {
@@ -2033,30 +2103,28 @@ class _ServerResponseMethods {
       this._startBodyStream();
       if (this.destroyed) { cb(connResetException('HTTP response rejected')); return; }
     }
-    if (coalesceOwner !== null && coalesceOwner !== exchange) flushCoalesce();
-    if (!exchange.stalled && total <= COALESCE_LIMIT) {
-      if (coalesceOwner === exchange && coalesceLen + total > COALESCE_LIMIT) {
-        flushCoalesce();
+    if (!exchange.stalled && total <= MAX_COALESCED_BODY) {
+      if (exchange.turnLen + total > MAX_COALESCED_BODY) {
+        flushTurnExchange(this, exchange);
         if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
       }
       if (!exchange.stalled) {
-        if (coalesceBuf === null) coalesceBuf = new U8(COALESCE_LIMIT);
-        if (coalesceOwner === null) { coalesceOwner = exchange; coalesceLen = 0; }
-        let off = coalesceLen;
+        let buf = exchange.turnBuf;
+        if (buf === null) buf = exchange.turnBuf = acquireTurnBuf();
+        let off = exchange.turnLen;
         for (let i = 0; i < count; i++) {
           const b = parts === null ? chunks[i].chunk : parts[i];
-          if (b.byteLength) { coalesceBuf.set(b, off); off += b.byteLength; }
+          if (b.byteLength) { buf.set(b, off); off += b.byteLength; }
         }
-        coalesceLen = off;
-        coalesceGen++;
-        scheduleCoalesceFlush();
+        exchange.turnLen = off;
+        enqueueTurnFlush(this, exchange);
         exchange.onwrite = cb;
         nextTick(completeCoalescedWrite, exchange);
         return;
       }
     }
-    if (coalesceOwner === exchange && coalesceLen > 0) {
-      flushCoalesce();
+    if (exchange.turnLen > 0) {
+      flushTurnExchange(this, exchange);
       if (this.destroyed) { cb(connResetException('HTTP response closed')); return; }
     }
     const out = new U8(total);
@@ -2110,9 +2178,19 @@ class _ServerResponseMethods {
   _destroy(err, cb) {
     const exchange = this[kExchange];
     if (exchange) {
+      const flags = this[kResFlags];
+      cancelTurnQueueEntry(this);
+      releaseTurnBuf(exchange);
       if (releaseExchange(exchange)) {
-        if (this[kResFlags] & O_STREAMING) listenerOp(38, exchange, null);
-        else listenerCall(31, [exchange.ticket, 500, []], null);
+        if (flags & O_STREAMING) {
+          listenerOp(38, exchange, null);
+        } else if (flags & O_TURN_BUFFER) {
+          this[kResFlags] = (flags & ~O_TURN_BUFFER) | O_STREAMING;
+          listenerCall(35, [exchange.ticket, exchange.headSnap >> 1, this._webHeaderList(false)], null);
+          listenerOp(38, exchange, null);
+        } else {
+          listenerCall(31, [exchange.ticket, 500, []], null);
+        }
       }
       const failure = err || connResetException('aborted');
       if (!exchange.req.destroyed) exchange.req.destroy(failure);
@@ -2152,16 +2230,16 @@ const lookupSetter = Object.prototype.__lookupSetter__;
 function endListenerString(res, chunk) {
   // At most three UTF-8 bytes per UTF-16 code unit. Larger strings go
   // through _write so encoding is still paid only once, even at the limit.
-  if (chunk.length * 3 > listenerChunkSize || (res[kResFlags] & O_STREAMING)) return false;
+  if (chunk.length * 3 > listenerChunkSize || (res[kResFlags] & (O_STREAMING | O_TURN_BUFFER))) return false;
   const exchange = res[kExchange];
   // A user-provided getter must run exactly once, with writableLength set.
   // Keep the original prototype and check for accessors before reading it.
-  if (!exchange.initialWrite || Writable.prototype.end !== writableEnd ||
+  if (!exchange || Writable.prototype.end !== writableEnd ||
       Buffer.from !== bufferFrom || hasOwn(res, '_write') ||
       getPrototypeOf(res) !== ServerResponse.prototype ||
       lookupGetter.call(ServerResponse.prototype, '_write') || res._write !== writeResponse) return false;
   const state = res._writableState;
-  if (state.onwrite !== exchange.initialWrite || !canEndInOnePacket(state)) return false;
+  if (!state || hasOwn(state, 'onwrite') || !canEndInOnePacket(state)) return false;
 
   // Skip the temporary Buffer view and the synchronous _write -> onwrite
   // round trip. Leave _final, prefinish, callbacks and finish to Writable.
@@ -2221,8 +2299,9 @@ function startStreamHead(res) {
 }
 
 // Names the general path looks up on the response, each on its first holder.
-const endHooks = ['writableEnded', 'destroyed', '_implicitHeader', 'writeHead', 'hasHeader', 'setHeader',
-  '_renderHeaders', '_webHeaderList', '_startBodyStream', '_write', '_final', 'emit'];
+const endHooks = ['writableEnded', 'destroyed', 'destroy', '_destroy', '_implicitHeader', 'writeHead',
+  'hasHeader', 'setHeader', '_renderHeaders', '_webHeaderList', '_startBodyStream', '_write', '_final', 'emit'];
+const reqTeardownHooks = ['destroyed', 'destroy', '_destroy', 'emit'];
 
 // Snapshot the hooks while the complete guards prove that they are the
 // original ones. Wait for twice as many replies after every attempt, so an
@@ -2250,19 +2329,40 @@ function prepareEnd() {
     // OutgoingMessage.prototype.end calls this one directly.
     if (holder === Writable.prototype) pins.push('end');
   }
+  const reqFound = { __proto__: null };
+  for (let holder = IncomingMessage.prototype; holder !== originalStreams.Stream.prototype; holder = getPrototypeOf(holder)) {
+    pins.push(holder);
+    for (let i = 0; i < reqTeardownHooks.length; i++) {
+      if (!reqFound[reqTeardownHooks[i]] && hasOwn(holder, reqTeardownHooks[i])) {
+        reqFound[reqTeardownHooks[i]] = true;
+        pins.push(reqTeardownHooks[i]);
+      }
+    }
+  }
   const states = originalStreams.WritableState.prototype;
-  pins.push(states, 'sync', 'writecb', Buffer, 'from', originalDate.prototype, 'toUTCString',
+  const rStates = originalStreams.ReadableState.prototype;
+  pins.push(states, 'sync', 'writecb', 'onwrite', rStates,
+    Buffer, 'from', Buffer.prototype, U8.prototype, TypedArrayProto);
+  for (const taProp of ['byteLength', 'byteOffset', 'buffer']) {
+    if (hasOwn(TypedArrayProto, taProp)) pins.push(taProp);
+  }
+  pins.push(originalDate.prototype, 'toUTCString',
     Function.prototype, 'call', listenEncoder, Encoder.prototype, 'encode', coreEvents.originalJSON, 'stringify');
   endPlan = __es.node_http_plan([
     pins,
-    ['_header', '_hasBody', 'sendDate', 'statusCode', 'statusMessage', 'socket', '_events', '_writableState'], endHooks,
-    ['length', 'pendingcb', 'onwrite'], ['sync', 'writecb'],
-    ['destroyed', 'bytesWritten'], [],
-    ['ticket', 'initialWrite'],
+    ['_header', '_hasBody', 'sendDate', 'statusCode', 'statusMessage', 'socket', '_events', '_writableState', 'req'],
+    [...endHooks, '_readableState'],
+    ['length', 'pendingcb'], ['sync', 'writecb', 'onwrite'],
+    ['destroyed', 'bytesWritten', 'timeout'], [],
+    ['ticket'],
     ['HTTP/1.1 ', ServerResponse.prototype, states, originalStreams.W_HTTP_INITIAL, originalStreams.W_HTTP_SENT,
       STATUS_CODES, '200', 'date', 'Date', coreEvents.global, originalDate, statusOK, 'prefinish',
-      'JSON', coreEvents.originalJSON, O_ENDING, 1, O_STREAMING],
-    [kOutHeaders, kResFlags, kSocket, kExchange, originalStreams.kWritableState],
+      'JSON', coreEvents.originalJSON, O_ENDING, 1, O_STREAMING, Buffer.prototype, null,
+      IncomingMessage.prototype, rStates, W_HTTP_DESTROY_MASK, kHttpConstructed,
+      S_DESTROYED_CONSTRUCTED, S_DESTROYED_CLOSED],
+    [kOutHeaders, kResFlags, kSocket, kExchange, originalStreams.kWritableState, kOwner, kTimer, kConnection, kReader],
+    ['_readableState'],
+    [...reqTeardownHooks, '_writableState'],
   ]) || null;
   return endPlan !== null;
 }
@@ -2521,49 +2621,340 @@ function listenerCall(op, metadata, body) {
   return controlListener(op, listenEncoder.encode(JSON.stringify(metadata)), body);
 }
 
-// Bounded 32 KiB per-worker coalescing scratch buffer (lazily allocated on
-// first streaming write, never retaining > 32 KiB when idle). Coalesces
-// micro-chunk bursts (e.g. React Fizz / ReadableStream.pipeTo) within a turn
-// and flushes at microtask quiescence (for SSE / progressive SSR), when full,
-// when another stream writes, or fused with EOF via op 39 in sendResponse().
-const COALESCE_LIMIT = 32 * 1024;
-let coalesceBuf = null;
-let coalesceOwner = null;
-let coalesceLen = 0;
-let coalesceGen = 0;
-let coalesceSeenGen = 0;
-let coalesceIdle = 0;
-let coalesceScheduled = false;
+// Per-exchange bounded 32 KiB same-turn response coalescing with a bounded
+// 4-slab worker pool (<= 128 KiB max idle retained capacity). Same-turn
+// res.write(...) + res.end(...) collapses into a single un-chunked op 48
+// Content-Length response (Case A); multi-turn async streaming, >= 32 KiB
+// bursts, or explicit flushHeaders() flush in one batched op 36 crossing at
+// turn quiescence via $fs_node_immediate_or_flush (Case B).
+const MAX_COALESCED_BODY = 32 * 1024;
+const TURN_POOL_MAX = 4;
+const turnBufPool = [];
+const turnFlushQueue = [];
+let turnFlushActiveCount = 0;
+let turnFlushArmed = false;
 
-function scheduleCoalesceFlush() {
-  if (coalesceScheduled) return;
-  if (microtaskQueue === null) {
-    flushCoalesce();
-    return;
-  }
-  coalesceScheduled = true;
-  coalesceSeenGen = coalesceGen;
-  coalesceIdle = 0;
-  microtaskQueue(coalesceMicrotask);
+function acquireTurnBuf() {
+  return turnBufPool.length > 0 ? turnBufPool.pop() : new U8(MAX_COALESCED_BODY);
 }
 
-function coalesceMicrotask() {
-  if (coalesceOwner === null || coalesceLen === 0) {
-    coalesceScheduled = false;
+function releaseTurnBuf(exchange) {
+  const buf = exchange.turnBuf;
+  if (buf !== null) {
+    exchange.turnBuf = null;
+    exchange.turnLen = 0;
+    if (buf.byteLength === MAX_COALESCED_BODY && turnBufPool.length < TURN_POOL_MAX) {
+      turnBufPool.push(buf);
+    }
+  } else {
+    exchange.turnLen = 0;
+  }
+}
+
+function decTurnFlushActive() {
+  if (--turnFlushActiveCount <= 0) {
+    turnFlushActiveCount = 0;
+    turnFlushQueue.length = 0;
+    if (turnFlushArmed) {
+      turnFlushArmed = false;
+      if (armHttpTurnFlush !== undefined) armHttpTurnFlush(undefined, undefined, false);
+    }
+  }
+}
+
+function cancelTurnQueueEntry(res) {
+  const flags = res[kResFlags];
+  if ((flags & O_IN_TURN_QUEUE) !== 0) {
+    res[kResFlags] = flags & ~O_IN_TURN_QUEUE;
+    decTurnFlushActive();
+  }
+}
+
+function enqueueTurnFlush(res, exchange) {
+  if ((res[kResFlags] & O_IN_TURN_QUEUE) === 0) {
+    res[kResFlags] |= O_IN_TURN_QUEUE;
+    turnFlushQueue.push(exchange);
+    turnFlushActiveCount++;
+    if (!turnFlushArmed) {
+      turnFlushArmed = true;
+      if (armHttpTurnFlush !== undefined) {
+        armHttpTurnFlush(undefined, flushTurnQueue, true);
+      } else if (microtaskQueue !== null) {
+        microtaskQueue(flushTurnQueue);
+      }
+    }
+  }
+}
+
+function flushTurnQueue() {
+  turnFlushArmed = false;
+  const len = turnFlushQueue.length;
+  if (len === 0) {
+    turnFlushActiveCount = 0;
     return;
   }
-  if (coalesceGen !== coalesceSeenGen) {
-    coalesceSeenGen = coalesceGen;
-    coalesceIdle = 0;
-    microtaskQueue(coalesceMicrotask);
+  const items = turnFlushQueue.splice(0, len);
+  turnFlushActiveCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    const ex = items[i];
+    const res = ex.res;
+    if ((res[kResFlags] & O_IN_TURN_QUEUE) !== 0) {
+      res[kResFlags] &= ~O_IN_TURN_QUEUE;
+      if (res[kExchange] === ex && !res.destroyed) {
+        flushTurnExchange(res, ex);
+      } else {
+        releaseTurnBuf(ex);
+      }
+    }
+  }
+}
+
+function commitTurnStreamHead(res, exchange) {
+  let flags = res[kResFlags];
+  if ((flags & O_TURN_BUFFER) !== 0) {
+    flags &= ~O_TURN_BUFFER;
+    res[kResFlags] = flags;
+    const snap = exchange.headSnap;
+    const wantStatus = snap >> 1;
+    const wantDate = (snap & 1) !== 0;
+    const curStatus = res.statusCode, curMsg = res.statusMessage, curDate = res.sendDate;
+    const mutated = curStatus !== wantStatus || curDate !== wantDate || curMsg !== undefined;
+    if (mutated) {
+      res.statusCode = wantStatus;
+      res.statusMessage = undefined;
+      res.sendDate = wantDate;
+    }
+    const state = res._writableState;
+    const sflags = state ? state[kWritableState] : 0;
+    const restoreSync = state && sflags === (W_HTTP_INITIAL & ~W_HTTP_SYNC);
+    if (restoreSync) state[kWritableState] = W_HTTP_INITIAL;
+    if ((flags & (O_STREAMING | O_HAS_TE | O_COMPLEX_HEADERS)) !== 0 || res._header !== null || !startStreamHead(res)) {
+      if (restoreSync) state[kWritableState] = sflags;
+      if (!res._header) res._implicitHeader();
+      res._startBodyStream();
+    } else if (restoreSync) {
+      state[kWritableState] = sflags;
+    }
+    if (mutated) {
+      res.statusCode = curStatus;
+      if (curMsg !== undefined) res.statusMessage = curMsg;
+      res.sendDate = curDate;
+    }
+  } else if ((flags & O_STREAMING) === 0 && !res.destroyed) {
+    if ((flags & (O_HAS_TE | O_COMPLEX_HEADERS)) !== 0 || res._header !== null || !startStreamHead(res)) {
+      if (!res._header) res._implicitHeader();
+      res._startBodyStream();
+    }
+  }
+}
+
+function flushTurnExchange(res, exchange) {
+  cancelTurnQueueEntry(res);
+  if ((res[kResFlags] & O_STREAMING) === 0) {
+    commitTurnStreamHead(res, exchange);
+    if (res.destroyed) {
+      releaseTurnBuf(exchange);
+      return;
+    }
+  }
+  const len = exchange.turnLen;
+  const buf = exchange.turnBuf;
+  if (buf === null || len === 0) {
+    releaseTurnBuf(exchange);
     return;
   }
-  if (++coalesceIdle < 4) {
-    microtaskQueue(coalesceMicrotask);
-    return;
+  const slice = bufSliceView(buf, len);
+  const rc = listenerOp(36, exchange, slice);
+  if (rc === 2) {
+    exchange.stalled = true;
+    exchange.output = buf.slice(0, len);
+    exchange.offset = 0;
+    releaseTurnBuf(exchange);
+  } else {
+    releaseTurnBuf(exchange);
+    if (rc === -1) res.destroy();
+    else if (rc === 0) exchange.stalled = true;
   }
-  coalesceScheduled = false;
-  flushCoalesce();
+}
+
+function fastWriteTurnChunk(res, chunk, encoding) {
+  const exchange = res[kExchange];
+  if (exchange === undefined || exchange === null || exchange.stalled) return null;
+  let flags = res[kResFlags];
+  if ((flags & O_ENDING) !== 0) return null;
+  if (!intact || !intact(httpHooks.token) || !intact(streamHooks.token) ||
+      getPrototypeOf(res) !== ServerResponseProto || hasOwn(res, '_write') || hasOwn(res, 'destroyed')) {
+    return null;
+  }
+  const state = res._writableState;
+  if (!state || hasOwn(state, 'onwrite')) return null;
+  const sflags = state[kWritableState];
+  if ((sflags & W_HTTP_FAST_MASK) !== kHttpConstructed || state.length !== 0) return null;
+  if (!res._hasBody) return null;
+  const sock = res.socket;
+  if (sock !== null && (sock !== res[kSocket] || sock.destroyed)) return null;
+
+  let isBytes = false;
+  let n = 0;
+  if (typeof chunk === 'string') {
+    if ((encoding !== undefined && encoding !== 'utf8' && encoding !== 'utf-8') ||
+        (sflags & W_DEFAULT_UTF8_ENCODING) === 0 ||
+        nativeUtf8ByteLength === null || nativeBufUtf8Write === null) {
+      return null;
+    }
+    if (chunk.length > 0) {
+      n = nativeUtf8ByteLength(chunk);
+      if (n < 0) return null;
+    }
+  } else if ((encoding === undefined || encoding === 'buffer') &&
+             (nativeIsUint8Array !== null ? nativeIsUint8Array(chunk) : chunk instanceof U8)) {
+    isBytes = true;
+    n = chunk.byteLength;
+  } else {
+    return null;
+  }
+
+  if ((flags & (O_STREAMING | O_TURN_BUFFER)) === 0) {
+    const status = res.statusCode;
+    if (typeof status !== 'number' || (status | 0) !== status ||
+        status < 200 || status > 599 || status === 204 || status === 205 || status === 304) {
+      return null;
+    }
+    const ev = res._events;
+    if (res._header === null && (flags & (O_HAS_TE | O_COMPLEX_HEADERS)) === 0 &&
+        res.statusMessage === undefined && (res.sendDate === true || res.sendDate === false) &&
+        res.emit === eventEmit && (ev === undefined || ev.prefinish === undefined) &&
+        matches(res, 'statusCode', status)) {
+      flags |= O_TURN_BUFFER;
+      res[kResFlags] = flags;
+      exchange.headSnap = (status << 1) | (res.sendDate ? 1 : 0);
+    } else {
+      if (res._header !== null || (flags & (O_HAS_TE | O_COMPLEX_HEADERS)) !== 0 || !startStreamHead(res)) {
+        if (!res._header) res._implicitHeader();
+        res._startBodyStream();
+      }
+      if (res.destroyed) return false;
+      flags = res[kResFlags];
+      if ((flags & O_STREAMING) === 0) return null;
+    }
+  }
+
+  if ((sflags & W_HTTP_SYNC) !== 0) state[kWritableState] = sflags & ~W_HTTP_SYNC;
+  if (n === 0) {
+    if ((flags & O_TURN_BUFFER) !== 0) enqueueTurnFlush(res, exchange);
+    return true;
+  }
+
+  const curLen = exchange.turnLen;
+  if (curLen + n <= MAX_COALESCED_BODY) {
+    if (sock !== null) sock.bytesWritten += n;
+    let buf = exchange.turnBuf;
+    if (buf === null) buf = exchange.turnBuf = acquireTurnBuf();
+    if (isBytes) buf.set(chunk, curLen);
+    else nativeBufUtf8Write(buf, chunk, curLen, n);
+    exchange.turnLen = curLen + n;
+    enqueueTurnFlush(res, exchange);
+    return true;
+  }
+
+  flushTurnExchange(res, exchange);
+  if (res.destroyed) return false;
+  if (exchange.stalled || n > MAX_COALESCED_BODY) return null;
+
+  if (sock !== null) sock.bytesWritten += n;
+  const buf = exchange.turnBuf = acquireTurnBuf();
+  if (isBytes) buf.set(chunk, 0);
+  else nativeBufUtf8Write(buf, chunk, 0, n);
+  exchange.turnLen = n;
+  enqueueTurnFlush(res, exchange);
+  return true;
+}
+
+function tryCollapseTurnEnd(res, exchange, chunk, encoding, callback) {
+  if (typeof chunk === 'function') { callback = chunk; chunk = null; encoding = undefined; }
+  else if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
+  if (res._header !== null || (res[kResFlags] & (O_STREAMING | O_ENDING | O_HAS_TE | O_COMPLEX_HEADERS)) !== 0) {
+    return false;
+  }
+  const ev = res._events;
+  if (ev !== undefined && ev.prefinish !== undefined) return false;
+  let finalLen = 0;
+  let finalIsBytes = false;
+  if (chunk !== null && chunk !== undefined) {
+    if (typeof chunk === 'string') {
+      if (encoding !== undefined && encoding !== 'utf8' && encoding !== 'utf-8') return false;
+      if (nativeUtf8ByteLength === null || nativeBufUtf8Write === null) return false;
+      if (chunk.length > 0) {
+        finalLen = nativeUtf8ByteLength(chunk);
+        if (finalLen < 0) return false;
+      }
+    } else if ((encoding === undefined || encoding === 'buffer') &&
+               (nativeIsUint8Array !== null ? nativeIsUint8Array(chunk) : chunk instanceof U8)) {
+      finalIsBytes = true;
+      finalLen = chunk.byteLength;
+    } else {
+      return false;
+    }
+  }
+  const prevLen = exchange.turnLen;
+  const totalLen = prevLen + finalLen;
+  if (totalLen > MAX_COALESCED_BODY) return false;
+
+  let bodyArg = '';
+  if (totalLen > 0) {
+    let buf = exchange.turnBuf;
+    if (buf === null) buf = exchange.turnBuf = acquireTurnBuf();
+    if (finalLen > 0) {
+      if (finalIsBytes) buf.set(chunk, prevLen);
+      else nativeBufUtf8Write(buf, chunk, prevLen, finalLen);
+    }
+    bodyArg = bufSliceView(buf, totalLen);
+  }
+
+  const snap = exchange.headSnap;
+  const wantStatus = snap >> 1;
+  const wantDate = (snap & 1) !== 0;
+  const curStatus = res.statusCode, curMsg = res.statusMessage, curDate = res.sendDate;
+  const mutated = curStatus !== wantStatus || curDate !== wantDate || curMsg !== undefined;
+  if (mutated) {
+    res.statusCode = wantStatus;
+    res.statusMessage = undefined;
+    res.sendDate = wantDate;
+  }
+
+  const sock = res.socket;
+  const adjustSock = sock !== null && sock === res[kSocket] && prevLen > 0;
+  if (adjustSock) sock.bytesWritten -= prevLen;
+  const savedFlags = res[kResFlags];
+  res[kResFlags] = 0;
+  const state = res._writableState;
+  const sflags = state ? state[kWritableState] : 0;
+  const restoreSync = state && sflags === (W_HTTP_INITIAL & ~W_HTTP_SYNC);
+  if (restoreSync) state[kWritableState] = W_HTTP_INITIAL;
+
+  const ok = endInOneStep(res, bodyArg);
+  if (!ok) {
+    if (restoreSync) state[kWritableState] = sflags;
+    if (mutated) {
+      res.statusCode = curStatus;
+      res.statusMessage = curMsg;
+      res.sendDate = curDate;
+    }
+    res[kResFlags] = savedFlags;
+    if (adjustSock) sock.bytesWritten += prevLen;
+    return false;
+  }
+  if (mutated) {
+    res.statusCode = curStatus;
+    if (curMsg !== undefined) res.statusMessage = curMsg;
+    res.sendDate = curDate;
+  }
+  if ((savedFlags & O_IN_TURN_QUEUE) !== 0) decTurnFlushActive();
+  releaseTurnBuf(exchange);
+  releaseExchange(exchange);
+  if (callback === undefined) nextTick(httpPacketFinishNT, res);
+  else finishHttpPacket(res, callback);
+  return true;
 }
 
 function completeCoalescedWrite(exchange) {
@@ -2575,25 +2966,6 @@ function completeCoalescedWrite(exchange) {
   } catch (error) {
     if (exchange.res && !exchange.res.destroyed) exchange.res.destroy();
     console.error(error);
-  }
-}
-
-function flushCoalesce() {
-  const exchange = coalesceOwner;
-  const len = coalesceLen;
-  if (exchange === null || len === 0) return;
-  coalesceOwner = null;
-  coalesceLen = 0;
-  const slice = new U8(coalesceBuf.buffer, 0, len);
-  const res = listenerOp(36, exchange, slice);
-  if (res === -1) {
-    exchange.res.destroy();
-  } else if (res === 0) {
-    exchange.stalled = true;
-  } else if (res === 2) {
-    exchange.stalled = true;
-    exchange.output = coalesceBuf.slice(0, len);
-    exchange.offset = 0;
   }
 }
 
@@ -2652,14 +3024,18 @@ function writeListenerChunk(exchange) {
 }
 
 function releaseExchange(exchange) {
-  if (coalesceOwner === exchange) {
-    coalesceOwner = null;
-    coalesceLen = 0;
-  }
+  const res = exchange.res;
+  cancelTurnQueueEntry(res);
+  releaseTurnBuf(exchange);
+  const active = res[kExchange] === exchange;
   exchange.req[kExchange] = null;
-  exchange.res[kExchange] = null;
+  res[kExchange] = null;
   exchange.first = exchange.output = null;
-  return exchange.pending.delete(exchange.ticket);
+  const pending = exchange.pending;
+  if (pending.size !== 0 || pending.delete !== originalMapDelete) {
+    pending.delete(exchange.ticket);
+  }
+  return active;
 }
 
 // The host sends -ticket when it stops waiting for a response. Remove the
@@ -2879,6 +3255,7 @@ function materialize(state) {
     const live = connections.get(packet[8]);
     const socket = live || listenerSocket(state.server, packet);
     state.full = openExchange(state.server, state.pending, state.ticket, packet, null, socket);
+    if (state.pending.set === originalMapSet) state.pending.set(state.ticket, state.full);
     if (live === undefined) keepSocket(socket);
     if (state.name !== undefined) {
       headerEntries(state.full.res)[state.key] = [state.name, state.value];
@@ -2969,8 +3346,7 @@ function standardExchange(server, pending, ticket, packet, body, address, live) 
   // A replaced getter can change the hooks, so read it once they are used.
   if (body && body.byteLength) exchange.first = body;
   if (packet[7] && live === undefined) setInboundTls(exchange.req.socket, packet[7]);
-  exchange.initialWrite = originalStreams.connectHttpWritable(exchange.res);
-  pending.set(ticket, exchange);
+  if (pending.set !== originalMapSet) pending.set(ticket, exchange);
   return exchange;
 }
 
@@ -3022,7 +3398,8 @@ function buildExchange(values, pending, address, live) {
   socket[kOwner] = res;
   const exchange = {
     __proto__: null, req, res, pending, ticket: values[10], streamingInput: values[8],
-    first: values[9], output: null, onwrite: null, initialWrite: null, stalled: false,
+    first: values[9], output: null, onwrite: null, stalled: false,
+    turnBuf: null, turnLen: 0, headSnap: 0,
   };
   req[kExchange] = res[kExchange] = exchange;
   return exchange;
@@ -3086,12 +3463,11 @@ function registerExchange(server, pending, ticket, packet, body, socket, req, re
   socket[kOwner] = res;
   const exchange = {
     __proto__: null, req, res, pending, ticket, streamingInput: packet[5],
-    first: body && body.byteLength ? body : null, output: null, onwrite: null,
-    initialWrite: server[kServerResponse] === ServerResponse ? res._writableState.onwrite : null,
-    stalled: false,
+    first: body && body.byteLength ? body : null, output: null, onwrite: null, stalled: false,
+    turnBuf: null, turnLen: 0, headSnap: 0,
   };
   req[kExchange] = res[kExchange] = exchange;
-  pending.set(ticket, exchange);
+  if (pending.set !== originalMapSet) pending.set(ticket, exchange);
   return exchange;
 }
 
@@ -3109,13 +3485,13 @@ function dispatchListener(server, pending, ticket, meta, body, address) {
         if (body && body.byteLength) opened.first = body;
         exchange = opened;
         const res = exchange.res;
-        exchange.initialWrite = connectHttpWritable(res);
-        pending.set(ticket, exchange);
+        if (pending.set !== originalMapSet) pending.set(ticket, exchange);
         const socket = exchange.req.socket;
         // Only the socket of a new connection already has its owner.
         const opens = socket[kOwner] === res;
         if (!opens) socket[kOwner] = res;
         emitRequest(server, exchange, opens);
+        if (res[kExchange] === exchange && pending.set === originalMapSet) pending.set(ticket, exchange);
         return;
       }
       if (opened === false) address.plan = null;
@@ -3156,6 +3532,7 @@ function dispatchListener(server, pending, ticket, meta, body, address) {
       exchange = openExchange(server, pending, ticket, packet, body, socket);
     }
     emitRequest(server, exchange, live === undefined);
+    if (exchange.res[kExchange] === exchange && pending.set === originalMapSet) pending.set(ticket, exchange);
   } catch (error) {
     if (exchange) {
       if (exchange.upgrade) exchange.socket.destroy();

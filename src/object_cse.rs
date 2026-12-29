@@ -887,10 +887,20 @@ pub(crate) mod sroa {
         pub producer_inlined_sites: usize,
         pub dropped_sites: usize,
         pub replaced_uses: usize,
+        pub sunk_cold_branches: usize,
     }
 
     pub(crate) fn enabled() -> bool {
         std::env::var_os("OFFSCRIPT_SROA").as_deref() != Some(std::ffi::OsStr::new("0"))
+    }
+
+    pub(crate) fn sink_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            enabled()
+                && std::env::var_os("OFFSCRIPT_SROA_SINK").as_deref()
+                    != Some(std::ffi::OsStr::new("0"))
+        })
     }
 
     pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>) -> Stats {
@@ -1083,13 +1093,35 @@ pub(crate) mod sroa {
     }
 
     #[derive(Clone)]
+    enum MaterializePlan {
+        ShapedObject {
+            cap: u16,
+            tail_ops: Vec<W>,
+        },
+        WideObject {
+            key_ops: Vec<W>,
+        },
+        ImperativeObject {
+            create_fn: Name,
+            cap_op: Option<W>,
+            key_ops: Vec<W>,
+        },
+        IteratorResult,
+        Array {
+            len: usize,
+        },
+    }
+
+    #[derive(Clone)]
     struct ParsedAggregate {
         start_idx: usize,
         dest_idx: usize,
         dest: Dest,
         kind: AggregateKind,
         values: Vec<Vec<W>>,
+        prefix_eval: Vec<W>,
         cleanups: Vec<W>,
+        materialize: MaterializePlan,
     }
 
     fn follow_temp_move_chain(
@@ -1102,12 +1134,23 @@ pub(crate) mod sroa {
         loop {
             let mut p = pos + 1;
             let mut step_markers = Vec::new();
-            while p + 1 < list.len()
-                && matches!(list[p], W::I32Const(_))
-                && matches!(list[p + 1], W::Drop)
-            {
-                step_markers.extend([list[p].clone(), W::Drop]);
-                p += 2;
+            let mut step_cleanups = Vec::new();
+            while p + 1 < list.len() {
+                if matches!(list[p], W::I32Const(_)) && matches!(list[p + 1], W::Drop) {
+                    step_markers.extend([list[p].clone(), W::Drop]);
+                    p += 2;
+                    continue;
+                }
+                if matches!(list[p], W::RefNull(_))
+                    && let W::LocalSet(other) = &list[p + 1]
+                    && *other != cur_dst
+                {
+                    step_cleanups.push(other.to_string());
+                    step_markers.extend([list[p].clone(), list[p + 1].clone()]);
+                    p += 2;
+                    continue;
+                }
+                break;
             }
             let Some(W::LocalGet(g0)) = list.get(p) else {
                 break;
@@ -1131,8 +1174,12 @@ pub(crate) mod sroa {
             if *s0 != cur_dst
                 || *next_dst == cur_dst
                 || cleanup_locals.contains(next_dst.as_str())
+                || step_cleanups.iter().any(|c| c == next_dst.as_str())
             {
                 break;
+            }
+            for c in step_cleanups {
+                cleanup_locals.insert(c);
             }
             cleanup_locals.insert(cur_dst.to_string());
             extra_clears.extend(step_markers);
@@ -1246,7 +1293,10 @@ pub(crate) mod sroa {
         Some((cur, peeled))
     }
 
-    fn parse_shaped_object_tail(list: &[W], start: usize) -> Option<(Vec<i32>, usize)> {
+    fn parse_shaped_object_tail(
+        list: &[W],
+        start: usize,
+    ) -> Option<(Vec<i32>, usize, Option<Vec<W>>)> {
         // Shape A: `oxc_site_literal` (`1..=6` keys)
         if let Some([
             W::GlobalGet(site0),
@@ -1277,7 +1327,7 @@ pub(crate) mod sroa {
                 )
             {
                 let keys: Option<Vec<i32>> = init_ref[..k].iter().map(W::data_identity).collect();
-                return Some((keys?, start + 7));
+                return Some((keys?, start + 7, None));
             }
         }
 
@@ -1298,7 +1348,7 @@ pub(crate) mod sroa {
             if (1..=6).contains(&k) {
                 let raw = [k0, k1, k2, k3, k4, k5];
                 let keys: Option<Vec<i32>> = raw[..k].iter().map(|w| w.data_identity()).collect();
-                return Some((keys?, start + 8));
+                return Some((keys?, start + 8, None));
             }
         }
 
@@ -1329,7 +1379,7 @@ pub(crate) mod sroa {
                     let key_slice = &hit_ref[arr_pos - k..arr_pos];
                     let keys: Option<Vec<i32>> = key_slice.iter().map(W::data_identity).collect();
                     if let Some(keys) = keys {
-                        return Some((keys, start + 7));
+                        return Some((keys, start + 7, Some(key_slice.to_vec())));
                     }
                 }
             }
@@ -1362,7 +1412,7 @@ pub(crate) mod sroa {
         if arr_ty != "$PropertyValuesArray" || *cap == 0 {
             return None;
         }
-        let (keys, tail_end) = parse_shaped_object_tail(list, arr_idx + 1)?;
+        let (keys, tail_end, wide_key_ops) = parse_shaped_object_tail(list, arr_idx + 1)?;
         let k = keys.len();
         if k == 0 || !valid_distinct_object_keys(&keys, known_keys.proto) {
             return None;
@@ -1391,6 +1441,13 @@ pub(crate) mod sroa {
             start_idx = peeled_start;
             values = peeled_vals;
         }
+        let materialize = match wide_key_ops {
+            Some(key_ops) => MaterializePlan::WideObject { key_ops },
+            None => MaterializePlan::ShapedObject {
+                cap: *cap,
+                tail_ops: list[arr_idx + 1..tail_end].to_vec(),
+            },
+        };
         Some(ParsedAggregate {
             start_idx,
             dest_idx,
@@ -1400,7 +1457,9 @@ pub(crate) mod sroa {
                 is_iterator_result: false,
             },
             values,
+            prefix_eval: Vec::new(),
             cleanups,
+            materialize,
         })
     }
 
@@ -1416,11 +1475,23 @@ pub(crate) mod sroa {
         if create_fn != "$create_object_literal" && create_fn != "$create_object" {
             return None;
         }
+        let takes_cap = module
+            .get_function(create_fn.trim_start_matches('$'))
+            .map_or(create_fn == "$create_object_literal", |f| !f.params.is_empty());
+        let (agg_start, cap_op) = if takes_cap {
+            if call_idx == 0 || !matches!(list.get(call_idx - 1), Some(W::I32Const(_))) {
+                return None;
+            }
+            (call_idx - 1, Some(list[call_idx - 1].clone()))
+        } else {
+            (call_idx, None)
+        };
         let Some(W::LocalSet(tmp_obj)) = list.get(call_idx + 1) else {
             return None;
         };
         let mut pos = call_idx + 2;
         let mut keys: Vec<i32> = Vec::new();
+        let mut key_ops: Vec<W> = Vec::new();
         let mut values: Vec<Vec<W>> = Vec::new();
         // Match `0..=MAX_SLOTS` `[LocalGet(tmp_obj), key_op, <val_expr>, Call("$fs_define_literal_named")]`.
         while pos + 2 < list.len()
@@ -1443,10 +1514,15 @@ pub(crate) mod sroa {
             let Some((cpos, val_ops)) = found_call else {
                 break;
             };
-            if keys.len() >= MAX_SLOTS || key_id <= 0 || Some(key_id) == known_keys.proto || keys.contains(&key_id) {
+            if keys.len() >= MAX_SLOTS
+                || key_id <= 0
+                || Some(key_id) == known_keys.proto
+                || keys.contains(&key_id)
+            {
                 return None;
             }
             keys.push(key_id);
+            key_ops.push(list[pos + 1].clone());
             values.push(val_ops);
             pos = cpos + 1;
         }
@@ -1473,6 +1549,12 @@ pub(crate) mod sroa {
             break;
         }
 
+        let materialize = MaterializePlan::ImperativeObject {
+            create_fn: create_fn.clone(),
+            cap_op,
+            key_ops,
+        };
+
         if let Some([W::LocalGet(g0), W::LocalSet(dst), W::RefNull(null_ty), W::LocalSet(s0)]) =
             list.get(pos..pos + 4)
             && g0 == tmp_obj
@@ -1485,7 +1567,7 @@ pub(crate) mod sroa {
                 follow_temp_move_chain(list, pos + 3, dst.clone(), &mut cleanup_locals);
             cleanups.extend(extra_clears);
             return Some(ParsedAggregate {
-                start_idx: call_idx,
+                start_idx: agg_start,
                 dest_idx: final_end,
                 dest: Dest::Local(final_dst),
                 kind: AggregateKind::Object {
@@ -1493,12 +1575,14 @@ pub(crate) mod sroa {
                     is_iterator_result: false,
                 },
                 values,
+                prefix_eval: Vec::new(),
                 cleanups,
+                materialize,
             });
         }
 
         Some(ParsedAggregate {
-            start_idx: call_idx,
+            start_idx: agg_start,
             dest_idx: pos - 1,
             dest: Dest::Local(tmp_obj.clone()),
             kind: AggregateKind::Object {
@@ -1506,7 +1590,9 @@ pub(crate) mod sroa {
                 is_iterator_result: false,
             },
             values,
+            prefix_eval: Vec::new(),
             cleanups,
+            materialize,
         })
     }
 
@@ -1550,7 +1636,9 @@ pub(crate) mod sroa {
                 is_iterator_result: true,
             },
             values: vec![val_ops, done_ops],
+            prefix_eval: Vec::new(),
             cleanups,
+            materialize: MaterializePlan::IteratorResult,
         })
     }
 
@@ -1575,7 +1663,9 @@ pub(crate) mod sroa {
                 dest,
                 kind: AggregateKind::Array { len: 0 },
                 values: Vec::new(),
+                prefix_eval: Vec::new(),
                 cleanups,
+                materialize: MaterializePlan::Array { len: 0 },
             });
         }
 
@@ -1630,7 +1720,9 @@ pub(crate) mod sroa {
             dest,
             kind: AggregateKind::Array { len: m },
             values,
+            prefix_eval: Vec::new(),
             cleanups,
+            materialize: MaterializePlan::Array { len: m },
         })
     }
 
@@ -1656,6 +1748,24 @@ pub(crate) mod sroa {
             }
             _ => None,
         }
+    }
+
+    fn slice_mentions_local_except_null_init(list: &[W], local: &Name) -> bool {
+        let mut i = 0;
+        while i < list.len() {
+            if i + 1 < list.len()
+                && matches!(list[i], W::RefNull(_))
+                && matches!(&list[i + 1], W::LocalSet(l) if l == local)
+            {
+                i += 2;
+                continue;
+            }
+            if slice_mentions_local(&list[i..i + 1], local) {
+                return true;
+            }
+            i += 1;
+        }
+        false
     }
 
     fn slice_mentions_local(list: &[W], local: &Name) -> bool {
@@ -3162,7 +3272,7 @@ pub(crate) mod sroa {
         None
     }
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct UseSummary {
         total_uses: usize,
         any_reads: Vec<usize>,
@@ -3356,7 +3466,8 @@ pub(crate) mod sroa {
                 {
                     return Some((cur_path.clone(), plan));
                 }
-                if matches!(&list[i], W::Block { label, .. } if label == DONE_LABEL)
+                if (matches!(&list[i], W::Block { label, .. } if label == DONE_LABEL)
+                    || matches!(&list[i], W::If { r#else: Some(_), .. }))
                     && let Some(plan) = self.plan_producer_inlined(func_body, list, cur_path, i)
                 {
                     return Some((cur_path.clone(), plan));
@@ -3393,6 +3504,24 @@ pub(crate) mod sroa {
                 .then_some((list.len(), false))
         }
 
+        fn can_cold_materialize(&self, plan: &MaterializePlan) -> bool {
+            if !sink_enabled() {
+                return false;
+            }
+            match plan {
+                MaterializePlan::ShapedObject { .. }
+                | MaterializePlan::ImperativeObject { .. }
+                | MaterializePlan::IteratorResult
+                | MaterializePlan::Array { .. } => true,
+                MaterializePlan::WideObject { .. } => {
+                    (self.module.get_function("create_object_literal").is_some()
+                        || self.module.is_frozen("create_object_literal"))
+                        && (self.module.get_function("fs_define_literal_named").is_some()
+                            || self.module.is_frozen("fs_define_literal_named"))
+                }
+            }
+        }
+
         #[allow(clippy::too_many_arguments)]
         fn verify_non_escaping_slice(
             &self,
@@ -3401,7 +3530,8 @@ pub(crate) mod sroa {
             const_index_locals: &mut HashMap<Name, f64>,
             kind: &AggregateKind,
             allow_array_destructure: bool,
-            top_span_isolation: Option<(&[W], &[(usize, usize)], usize, usize)>,
+            top_span_isolation: Option<TopSpanIsolation<'_>>,
+            sink_ctx: &mut Option<SinkVerifyCtx<'_>>,
             summary: &mut UseSummary,
         ) -> bool {
             let mut idx = 0;
@@ -3421,8 +3551,13 @@ pub(crate) mod sroa {
                             !slice_writes_local(&list[idx + 2..alias_end], alias)
                                 && !slice_mentions_local(&list[alias_end + 1..], alias)
                         });
-                    let isolated_to_top_span = top_span_isolation.is_some_and(
-                        |(func_body, list_path, span_start, scope_end)| {
+                    let isolated_to_top_span = match top_span_isolation {
+                        Some(TopSpanIsolation::FuncSpan(
+                            func_body,
+                            list_path,
+                            span_start,
+                            scope_end,
+                        )) => {
                             !slice_writes_local(&list[idx + 2..], alias)
                                 && is_local_isolated_to_span(
                                     func_body,
@@ -3431,8 +3566,12 @@ pub(crate) mod sroa {
                                     scope_end,
                                     alias,
                                 )
-                        },
-                    );
+                        }
+                        Some(TopSpanIsolation::PostCleared(cleared)) => {
+                            cleared.contains(alias) && !slice_writes_local(&list[idx + 2..], alias)
+                        }
+                        None => false,
+                    };
                     if bounded_in_list || isolated_to_top_span {
                         const_index_locals.remove(alias);
                         aliases.insert(alias.clone());
@@ -3515,64 +3654,145 @@ pub(crate) mod sroa {
                         }
                         const_index_locals.retain(|k, _| !raw_wat_mentions_local(s, k));
                     }
-                    W::Block { instructions, .. } => {
+                    W::Block {
+                        label,
+                        instructions,
+                        ..
+                    } => {
                         let body = instructions.borrow();
                         let mut sub_consts = const_index_locals.clone();
-                        if !self.verify_non_escaping_slice(
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.span_labels.push(Some(label.clone()));
+                            sc.cur_path.push((idx, 0));
+                        }
+                        let ok = self.verify_non_escaping_slice(
                             &body,
                             aliases,
                             &mut sub_consts,
                             kind,
                             false,
                             None,
+                            sink_ctx,
                             summary,
-                        ) {
+                        );
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.cur_path.pop();
+                            sc.span_labels.pop();
+                        }
+                        if !ok {
                             return false;
                         }
                         const_index_locals.retain(|k, _| !slice_writes_local(&body, k));
                     }
-                    W::Loop { instructions, .. } => {
+                    W::Loop {
+                        label,
+                        instructions,
+                    } => {
                         let body = instructions.borrow();
                         const_index_locals.retain(|k, _| !slice_writes_local(&body, k));
                         let mut sub_consts = const_index_locals.clone();
-                        if !self.verify_non_escaping_slice(
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.span_labels.push(Some(label.clone()));
+                            sc.cur_path.push((idx, 0));
+                            sc.relative_loop_depth += 1;
+                        }
+                        let ok = self.verify_non_escaping_slice(
                             &body,
                             aliases,
                             &mut sub_consts,
                             kind,
                             false,
                             None,
+                            sink_ctx,
                             summary,
-                        ) {
+                        );
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.relative_loop_depth -= 1;
+                            sc.cur_path.pop();
+                            sc.span_labels.pop();
+                        }
+                        if !ok {
                             return false;
                         }
                     }
                     W::If { then, r#else } => {
                         let then_body = then.borrow();
                         let mut then_consts = const_index_locals.clone();
-                        if !self.verify_non_escaping_slice(
+                        let saved_summary = summary.clone();
+                        let saved_aliases = aliases.clone();
+                        let saved_sunk_len =
+                            sink_ctx.as_ref().map_or(0, |sc| sc.sunk_branches.len());
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.span_labels.push(None);
+                            sc.cur_path.push((idx, 0));
+                        }
+                        let mut then_sunk = false;
+                        let mut then_ok = self.verify_non_escaping_slice(
                             &then_body,
                             aliases,
                             &mut then_consts,
                             kind,
                             false,
                             None,
+                            sink_ctx,
                             summary,
-                        ) {
+                        );
+                        if !then_ok {
+                            *summary = saved_summary;
+                            *aliases = saved_aliases;
+                            if let Some(sc) = sink_ctx.as_mut() {
+                                sc.sunk_branches.truncate(saved_sunk_len);
+                                if sc.try_sink_arm(&then_body, aliases) {
+                                    summary.needs_cold_materialize = true;
+                                    then_ok = true;
+                                    then_sunk = true;
+                                }
+                            }
+                        }
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.cur_path.pop();
+                            sc.span_labels.pop();
+                        }
+                        if !then_ok {
                             return false;
                         }
                         if let Some(other) = r#else {
                             let else_body = other.borrow();
                             let mut else_consts = const_index_locals.clone();
-                            if !self.verify_non_escaping_slice(
+                            let saved_summary = summary.clone();
+                            let saved_aliases = aliases.clone();
+                            let saved_sunk_len =
+                                sink_ctx.as_ref().map_or(0, |sc| sc.sunk_branches.len());
+                            if let Some(sc) = sink_ctx.as_mut() {
+                                sc.span_labels.push(None);
+                                sc.cur_path.push((idx, 1));
+                            }
+                            let mut else_ok = self.verify_non_escaping_slice(
                                 &else_body,
                                 aliases,
                                 &mut else_consts,
                                 kind,
                                 false,
                                 None,
+                                sink_ctx,
                                 summary,
-                            ) {
+                            );
+                            if !else_ok && !then_sunk {
+                                *summary = saved_summary;
+                                *aliases = saved_aliases;
+                                if let Some(sc) = sink_ctx.as_mut() {
+                                    sc.sunk_branches.truncate(saved_sunk_len);
+                                    if sc.try_sink_arm(&else_body, aliases) {
+                                        summary.needs_cold_materialize = true;
+                                        else_ok = true;
+                                    }
+                                }
+                            }
+                            if let Some(sc) = sink_ctx.as_mut() {
+                                sc.cur_path.pop();
+                                sc.span_labels.pop();
+                            }
+                            if !else_ok {
                                 return false;
                             }
                             const_index_locals.retain(|k, _| {
@@ -3590,30 +3810,54 @@ pub(crate) mod sroa {
                     } => {
                         let try_body = try_block.borrow();
                         let mut try_consts = const_index_locals.clone();
-                        if !self.verify_non_escaping_slice(
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.span_labels.push(None);
+                            sc.cur_path.push((idx, 0));
+                            sc.try_depth += 1;
+                        }
+                        let ok = self.verify_non_escaping_slice(
                             &try_body,
                             aliases,
                             &mut try_consts,
                             kind,
                             false,
                             None,
+                            sink_ctx,
                             summary,
-                        ) {
+                        );
+                        if let Some(sc) = sink_ctx.as_mut() {
+                            sc.try_depth -= 1;
+                            sc.cur_path.pop();
+                            sc.span_labels.pop();
+                        }
+                        if !ok {
                             return false;
                         }
                         const_index_locals.retain(|k, _| !slice_writes_local(&try_body, k));
-                        for (_, arm) in catches {
+                        for (ci, (_, arm)) in catches.iter().enumerate() {
                             let arm_body = arm.borrow();
                             let mut arm_consts = const_index_locals.clone();
-                            if !self.verify_non_escaping_slice(
+                            if let Some(sc) = sink_ctx.as_mut() {
+                                sc.span_labels.push(None);
+                                sc.cur_path.push((idx, 1 + ci));
+                                sc.try_depth += 1;
+                            }
+                            let arm_ok = self.verify_non_escaping_slice(
                                 &arm_body,
                                 aliases,
                                 &mut arm_consts,
                                 kind,
                                 false,
                                 None,
+                                sink_ctx,
                                 summary,
-                            ) {
+                            );
+                            if let Some(sc) = sink_ctx.as_mut() {
+                                sc.try_depth -= 1;
+                                sc.cur_path.pop();
+                                sc.span_labels.pop();
+                            }
+                            if !arm_ok {
                                 return false;
                             }
                             const_index_locals.retain(|k, _| !slice_writes_local(&arm_body, k));
@@ -3621,15 +3865,27 @@ pub(crate) mod sroa {
                         if let Some(arm) = catch_all {
                             let arm_body = arm.borrow();
                             let mut arm_consts = const_index_locals.clone();
-                            if !self.verify_non_escaping_slice(
+                            if let Some(sc) = sink_ctx.as_mut() {
+                                sc.span_labels.push(None);
+                                sc.cur_path.push((idx, 1 + catches.len()));
+                                sc.try_depth += 1;
+                            }
+                            let arm_ok = self.verify_non_escaping_slice(
                                 &arm_body,
                                 aliases,
                                 &mut arm_consts,
                                 kind,
                                 false,
                                 None,
+                                sink_ctx,
                                 summary,
-                            ) {
+                            );
+                            if let Some(sc) = sink_ctx.as_mut() {
+                                sc.try_depth -= 1;
+                                sc.cur_path.pop();
+                                sc.span_labels.pop();
+                            }
+                            if !arm_ok {
                                 return false;
                             }
                             const_index_locals.retain(|k, _| !slice_writes_local(&arm_body, k));
@@ -3639,7 +3895,152 @@ pub(crate) mod sroa {
                 }
                 idx += 1;
             }
+            // Also verify no previously accepted Case B (non-exiting) sunk branch had any later mention added to `aliases`.
+            if let Some(sc) = sink_ctx.as_ref() {
+                for b in &sc.sunk_branches {
+                    if !b.exits_span
+                        && !tail_after_path_is_mention_free(sc.root_span, &b.path, aliases)
+                    {
+                        return false;
+                    }
+                }
+            }
             true
+        }
+
+        fn emit_cold_materialize(
+            &mut self,
+            plan: &MaterializePlan,
+            fields: &[FieldStorage],
+            agg_local: &Name,
+            gc_locals: &[String],
+            clear_gc: bool,
+        ) -> Vec<W> {
+            let mut ops = Vec::new();
+            match plan {
+                MaterializePlan::ShapedObject { cap, tail_ops } => {
+                    for f in fields {
+                        ops.extend(self.emit_read_any(f));
+                    }
+                    for _ in fields.len()..usize::from(*cap) {
+                        ops.push(W::ref_null_any());
+                    }
+                    ops.push(W::ArrayNewFixed("$PropertyValuesArray".into(), *cap));
+                    ops.extend(tail_ops.iter().cloned());
+                    ops.push(W::local_set(agg_local));
+                }
+                MaterializePlan::WideObject { key_ops } => {
+                    let sink_obj = "$fs_sroa_sink_obj";
+                    self.ensure_local(sink_obj, T::ref_null("$Object"));
+                    ops.push(W::I32Const(fields.len() as i32));
+                    ops.push(W::call("$create_object_literal"));
+                    if self
+                        .module
+                        .get_function("create_object_literal")
+                        .and_then(|f| f.results.first())
+                        .is_some_and(|ty| *ty == T::Anyref)
+                    {
+                        ops.push(W::ref_cast(T::r#ref("$Object")));
+                    }
+                    ops.push(W::local_set(sink_obj));
+                    for (j, f) in fields.iter().enumerate() {
+                        ops.extend([W::local_get(sink_obj), W::RefAsNonNull, key_ops[j].clone()]);
+                        ops.extend(self.emit_read_any(f));
+                        ops.push(W::call("$fs_define_literal_named"));
+                    }
+                    ops.push(W::local_get(sink_obj));
+                    if matches!(
+                        self.local_type(agg_local),
+                        Some(T::Ref(_, tarnik_ast::Nullable::False))
+                    ) {
+                        ops.push(W::RefAsNonNull);
+                    }
+                    ops.push(W::local_set(agg_local));
+                    ops.extend([
+                        W::RefNull(T::ref_null("$Object")),
+                        W::local_set(sink_obj),
+                    ]);
+                }
+                MaterializePlan::ImperativeObject {
+                    create_fn,
+                    cap_op,
+                    key_ops,
+                } => {
+                    let sink_obj = "$fs_sroa_sink_obj";
+                    self.ensure_local(sink_obj, T::ref_null("$Object"));
+                    if let Some(c) = cap_op {
+                        ops.push(c.clone());
+                    }
+                    ops.push(W::Call(create_fn.clone()));
+                    let create_bare = create_fn.trim_start_matches('$');
+                    if self
+                        .module
+                        .get_function(create_bare)
+                        .and_then(|f| f.results.first())
+                        .is_some_and(|ty| *ty == T::Anyref)
+                    {
+                        ops.push(W::ref_cast(T::r#ref("$Object")));
+                    }
+                    ops.push(W::local_set(sink_obj));
+                    for (j, f) in fields.iter().enumerate() {
+                        ops.extend([W::local_get(sink_obj), W::RefAsNonNull, key_ops[j].clone()]);
+                        ops.extend(self.emit_read_any(f));
+                        ops.push(W::call("$fs_define_literal_named"));
+                    }
+                    ops.push(W::local_get(sink_obj));
+                    if matches!(
+                        self.local_type(agg_local),
+                        Some(T::Ref(_, tarnik_ast::Nullable::False))
+                    ) {
+                        ops.push(W::RefAsNonNull);
+                    }
+                    ops.push(W::local_set(agg_local));
+                    ops.extend([
+                        W::RefNull(T::ref_null("$Object")),
+                        W::local_set(sink_obj),
+                    ]);
+                }
+                MaterializePlan::IteratorResult => {
+                    ops.extend(self.emit_read_any(&fields[0]));
+                    match &fields[1] {
+                        FieldStorage::ConstBoolI31(_, b) => ops.push(W::I32Const(*b)),
+                        other => {
+                            ops.extend(self.emit_read_any(other));
+                            ops.push(W::call(self.cast_bool_fn));
+                        }
+                    }
+                    ops.push(W::call("$fs_iterator_result"));
+                    ops.push(W::local_set(agg_local));
+                }
+                MaterializePlan::Array { len: 0 } => {
+                    ops.extend([
+                        W::I32Const(0),
+                        W::call("$create_array"),
+                        W::local_set(agg_local),
+                    ]);
+                }
+                MaterializePlan::Array { len } => {
+                    let cap = *len | 3;
+                    for f in fields {
+                        ops.extend(self.emit_read_any(f));
+                    }
+                    for _ in *len..cap {
+                        ops.extend([W::I32Const(ARRAY_HOLE_I31), W::RefI31]);
+                    }
+                    ops.extend([
+                        W::ArrayNewFixed("$AnyrefArray".into(), cap as u16),
+                        W::I32Const(*len as i32),
+                        W::call("$fs_array_from_literal"),
+                        W::local_set(agg_local),
+                    ]);
+                }
+            }
+            if clear_gc {
+                for lname in gc_locals {
+                    ops.extend([W::ref_null_any(), W::local_set(lname)]);
+                }
+            }
+            ops
         }
 
         fn allocate_fields(
@@ -4279,16 +4680,32 @@ pub(crate) mod sroa {
             let allow_destructure = self.has_array_destructure_protectors
                 && matches!(agg.kind, AggregateKind::Array { len } if len >= 1);
             let span_start = agg.dest_idx + 1;
+            let root_span = &list[span_start..scope_end];
+            let mut sink_ctx = self.can_cold_materialize(&agg.materialize).then(|| {
+                SinkVerifyCtx::new(root_span, &agg_local)
+            });
             let mut const_index_locals = HashMap::new();
             if !self.verify_non_escaping_slice(
-                &list[span_start..scope_end],
+                root_span,
                 &mut aliases,
                 &mut const_index_locals,
                 &agg.kind,
                 allow_destructure,
-                Some((func_body, list_path, span_start, scope_end)),
+                Some(TopSpanIsolation::FuncSpan(
+                    func_body, list_path, span_start, scope_end,
+                )),
+                &mut sink_ctx,
                 &mut summary,
             ) {
+                return None;
+            }
+            let sunk_branches = sink_ctx.map_or_else(Vec::new, |sc| sc.sunk_branches);
+            if !sunk_branches.is_empty()
+                && matches!(agg.materialize, MaterializePlan::IteratorResult)
+                && summary.any_writes.get(1).copied().unwrap_or(0)
+                    + summary.unboxable_writes.get(1).copied().unwrap_or(0)
+                    > 0
+            {
                 return None;
             }
 
@@ -4300,6 +4717,7 @@ pub(crate) mod sroa {
                 aliases,
                 allow_destructure,
                 summary,
+                sunk_branches,
             })
         }
 
@@ -4311,15 +4729,17 @@ pub(crate) mod sroa {
             block_idx: usize,
         ) -> Option<SitePlan> {
             let mut pos = block_idx + 1;
-            let mut mid_cleanups = Vec::new();
+            let mut end_cleanup_locals = HashSet::new();
             while pos + 1 < list.len() {
-                if matches!(list[pos], W::RefNull(_)) && matches!(list[pos + 1], W::LocalSet(_)) {
-                    mid_cleanups.extend([list[pos].clone(), list[pos + 1].clone()]);
+                if matches!(list[pos], W::RefNull(_))
+                    && let W::LocalSet(t) = &list[pos + 1]
+                    && t != DIRECT_RESULT
+                {
+                    end_cleanup_locals.insert(t.to_string());
                     pos += 2;
                     continue;
                 }
                 if matches!(list[pos], W::I32Const(_)) && matches!(list[pos + 1], W::Drop) {
-                    mid_cleanups.extend([list[pos].clone(), W::Drop]);
                     pos += 2;
                     continue;
                 }
@@ -4331,13 +4751,23 @@ pub(crate) mod sroa {
             if dir_res != DIRECT_RESULT {
                 return None;
             }
-            let mut end_cleanup_locals = HashSet::new();
-            for pair in mid_cleanups.chunks_exact(2) {
-                if let [W::RefNull(_), W::LocalSet(t)] = pair {
+            let mut set_pos = pos + 1;
+            while set_pos + 1 < list.len() {
+                if matches!(list[set_pos], W::RefNull(_))
+                    && let W::LocalSet(t) = &list[set_pos + 1]
+                    && t != DIRECT_RESULT
+                {
                     end_cleanup_locals.insert(t.to_string());
+                    set_pos += 2;
+                    continue;
                 }
+                if matches!(list[set_pos], W::I32Const(_)) && matches!(list[set_pos + 1], W::Drop) {
+                    set_pos += 2;
+                    continue;
+                }
+                break;
             }
-            let W::LocalSet(first_dst) = list.get(pos + 1)? else {
+            let W::LocalSet(first_dst) = list.get(set_pos)? else {
                 return None;
             };
             if first_dst == DIRECT_RESULT || end_cleanup_locals.contains(first_dst.as_str()) {
@@ -4345,103 +4775,262 @@ pub(crate) mod sroa {
             }
             let (agg_local, def_idx, _) = follow_temp_move_chain(
                 list,
-                pos + 1,
+                set_pos,
                 first_dst.clone(),
                 &mut end_cleanup_locals,
             );
 
-            let (bail_idx, inner_agg) = {
-                let W::Block {
-                    label: outer_lbl,
-                    instructions: outer_insns,
-                    ..
-                } = &list[block_idx]
-                else {
-                    return None;
-                };
-                if outer_lbl != DONE_LABEL {
-                    return None;
-                }
-                let outer_ref = outer_insns.borrow();
-                let W::Block {
-                    label: miss_lbl,
-                    instructions: miss_insns,
-                    ..
-                } = outer_ref.first()?
-                else {
-                    return None;
-                };
-                if miss_lbl != INLINE_TARGET_MISS {
-                    return None;
-                }
-                let miss_ref = miss_insns.borrow();
-                let b_idx = miss_ref.iter().position(
-                    |w| matches!(w, W::Block { label, .. } if label == BAIL_LABEL),
-                )?;
-                let W::Block {
-                    instructions: fast_insns,
-                    ..
-                } = &miss_ref[b_idx]
-                else {
-                    return None;
-                };
-                let fast_ref = fast_insns.borrow();
+            let inspect_fast = |fast_ref: &[W]| -> Option<(
+                ParsedAggregate,
+                usize,
+                Option<(Name, HashSet<Name>, Vec<W>, UseSummary)>,
+            )> {
                 let W::Br(br_lbl) = fast_ref.last()? else {
                     return None;
                 };
                 if br_lbl != DONE_LABEL {
                     return None;
                 }
-                let mut found = None;
-                for idx in 0..fast_ref.len() {
-                    if let Some(agg) =
-                        parse_aggregate_at(self.module, &fast_ref, idx, self.known_keys)
-                        && agg.dest == Dest::Local(DIRECT_RESULT.into())
-                        && agg.dest_idx + 1 == fast_ref.len() - 1
+                let mut ret_end = fast_ref.len() - 1;
+                while ret_end >= 2 {
+                    if matches!(fast_ref[ret_end - 2], W::RefNull(_))
+                        && let W::LocalSet(cl) = &fast_ref[ret_end - 1]
+                        && cl != DIRECT_RESULT
                     {
-                        found = Some(agg);
-                        break;
+                        ret_end -= 2;
+                        continue;
+                    }
+                    if matches!(fast_ref[ret_end - 2], W::I32Const(_))
+                        && matches!(fast_ref[ret_end - 1], W::Drop)
+                    {
+                        ret_end -= 2;
+                        continue;
+                    }
+                    break;
+                }
+                let head = &fast_ref[..ret_end];
+                for idx in 0..head.len() {
+                    let Some(agg) =
+                        parse_aggregate_at(self.module, head, idx, self.known_keys)
+                    else {
+                        continue;
+                    };
+                    if agg.dest == Dest::Local(DIRECT_RESULT.into())
+                        && agg.dest_idx + 1 == ret_end
+                    {
+                        return Some((agg, ret_end, None));
+                    }
+                    if let Dest::Local(tmp_local) = &agg.dest
+                        && tmp_local.starts_with("$fs_inl_")
+                        && ret_end >= agg.dest_idx + 3
+                        && matches!(
+                            head.get(ret_end - 1),
+                            Some(W::LocalSet(dr)) if dr == DIRECT_RESULT
+                        )
+                        && !slice_mentions_local_except_null_init(&head[..agg.start_idx], tmp_local)
+                    {
+                        let mut get_pos = ret_end - 1;
+                        while get_pos >= 2
+                            && matches!(head[get_pos - 2], W::RefNull(_))
+                            && matches!(&head[get_pos - 1], W::LocalSet(cl) if cl != DIRECT_RESULT)
+                        {
+                            get_pos -= 2;
+                        }
+                        if get_pos > agg.dest_idx + 1
+                            && let W::LocalGet(rl) = &head[get_pos - 1]
+                        {
+                            let mid_slice = &head[agg.dest_idx + 1..get_pos - 1];
+                            let mut active_lbls = Vec::new();
+                            if has_exit_branch_from_slice(mid_slice, &mut active_lbls) {
+                                continue;
+                            }
+                            let mut post_cleared = HashSet::new();
+                            for pair in head[get_pos..ret_end - 1]
+                                .chunks_exact(2)
+                                .chain(fast_ref[ret_end..fast_ref.len() - 1].chunks_exact(2))
+                            {
+                                if let [W::RefNull(_), W::LocalSet(cl)] = pair
+                                    && cl.starts_with("$fs_inl_")
+                                    && cl != tmp_local
+                                    && !slice_mentions_local_except_null_init(
+                                        &head[..=agg.dest_idx],
+                                        cl,
+                                    )
+                                {
+                                    post_cleared.insert(cl.clone());
+                                }
+                            }
+                            let mut inner_aliases = HashSet::from([tmp_local.clone()]);
+                            let mut inner_consts = HashMap::new();
+                            let mut inner_summary = UseSummary::with_slots(agg.kind.slot_count());
+                            if self.verify_non_escaping_slice(
+                                mid_slice,
+                                &mut inner_aliases,
+                                &mut inner_consts,
+                                &agg.kind,
+                                false,
+                                Some(TopSpanIsolation::PostCleared(&post_cleared)),
+                                &mut None,
+                                &mut inner_summary,
+                            ) && inner_aliases.contains(rl)
+                            {
+                                let mut mid_vec = mid_slice.to_vec();
+                                for pair in head[get_pos..ret_end - 1].chunks_exact(2) {
+                                    if let [W::RefNull(ty), W::LocalSet(cl)] = pair
+                                        && !inner_aliases.contains(cl)
+                                    {
+                                        mid_vec.extend([
+                                            W::RefNull(ty.clone()),
+                                            W::LocalSet(cl.clone()),
+                                        ]);
+                                    }
+                                }
+                                let tmp_cloned = tmp_local.clone();
+                                return Some((
+                                    agg,
+                                    ret_end,
+                                    Some((
+                                        tmp_cloned,
+                                        inner_aliases,
+                                        mid_vec,
+                                        inner_summary,
+                                    )),
+                                ));
+                            }
+                        }
                     }
                 }
-                (b_idx, found?)
+                None
+            };
+
+            let (producer_site, inner_agg, inner_ret_end, inner_mid) = match &list[block_idx] {
+                W::Block {
+                    label: outer_lbl,
+                    instructions: outer_insns,
+                    ..
+                } if outer_lbl == DONE_LABEL => {
+                    let outer_ref = outer_insns.borrow();
+                    let W::Block {
+                        label: miss_lbl,
+                        instructions: miss_insns,
+                        ..
+                    } = outer_ref.first()?
+                    else {
+                        return None;
+                    };
+                    if miss_lbl != INLINE_TARGET_MISS {
+                        return None;
+                    }
+                    let miss_ref = miss_insns.borrow();
+                    let b_idx = miss_ref.iter().position(
+                        |w| matches!(w, W::Block { label, .. } if label == BAIL_LABEL),
+                    )?;
+                    let W::Block {
+                        instructions: fast_insns,
+                        ..
+                    } = &miss_ref[b_idx]
+                    else {
+                        return None;
+                    };
+                    let (agg, ret_end, mid) = inspect_fast(&fast_insns.borrow())?;
+                    (
+                        ProducerSiteKind::InLoopBlock { bail_idx: b_idx },
+                        agg,
+                        ret_end,
+                        mid,
+                    )
+                }
+                W::If {
+                    r#else: Some(else_rc),
+                    ..
+                } => {
+                    let else_ref = else_rc.borrow();
+                    let done_idx = else_ref.iter().position(
+                        |w| matches!(w, W::Block { label, .. } if label == DONE_LABEL),
+                    )?;
+                    let W::Block {
+                        instructions: done_insns,
+                        ..
+                    } = &else_ref[done_idx]
+                    else {
+                        return None;
+                    };
+                    let done_ref = done_insns.borrow();
+                    let W::Block {
+                        label: bail_lbl,
+                        instructions: fast_insns,
+                        ..
+                    } = done_ref.first()?
+                    else {
+                        return None;
+                    };
+                    if bail_lbl != BAIL_LABEL {
+                        return None;
+                    }
+                    let (agg, ret_end, mid) = inspect_fast(&fast_insns.borrow())?;
+                    (ProducerSiteKind::OutOfLoopIf { done_idx }, agg, ret_end, mid)
+                }
+                _ => return None,
             };
 
             let (scope_end, overwritten_at_end) =
                 self.find_isolated_live_range(func_body, list, list_path, def_idx, &agg_local)?;
             let mut aliases = HashSet::new();
             aliases.insert(agg_local.clone());
-            let mut summary = UseSummary::with_slots(inner_agg.kind.slot_count());
+            let mut summary = match &inner_mid {
+                Some((_, _, _, s)) => s.clone(),
+                None => UseSummary::with_slots(inner_agg.kind.slot_count()),
+            };
             let span_start = def_idx + 1;
+            let root_span = &list[span_start..scope_end];
+            let mut sink_ctx = self.can_cold_materialize(&inner_agg.materialize).then(|| {
+                SinkVerifyCtx::new(root_span, &agg_local)
+            });
             let mut const_index_locals = HashMap::new();
             if !self.verify_non_escaping_slice(
-                &list[span_start..scope_end],
+                root_span,
                 &mut aliases,
                 &mut const_index_locals,
                 &inner_agg.kind,
                 false,
-                Some((func_body, list_path, span_start, scope_end)),
+                Some(TopSpanIsolation::FuncSpan(
+                    func_body, list_path, span_start, scope_end,
+                )),
+                &mut sink_ctx,
                 &mut summary,
             ) {
+                return None;
+            }
+            let sunk_branches = sink_ctx.map_or_else(Vec::new, |sc| sc.sunk_branches);
+            if !sunk_branches.is_empty()
+                && matches!(inner_agg.materialize, MaterializePlan::IteratorResult)
+                && summary.any_writes.get(1).copied().unwrap_or(0)
+                    + summary.unboxable_writes.get(1).copied().unwrap_or(0)
+                    > 0
+            {
                 return None;
             }
 
             Some(SitePlan::ProducerInlined {
                 block_idx,
-                bail_idx,
+                producer_site,
                 def_idx,
                 inner_agg,
+                inner_ret_end,
+                inner_mid: inner_mid.map(|(t, a, m, _)| (t, a, m)),
                 agg_local,
                 scope_end,
                 overwritten_at_end,
                 aliases,
                 summary,
+                sunk_branches,
             })
         }
 
         fn apply_plan(&mut self, list: &mut Vec<W>, plan: SitePlan) {
             match plan {
                 SitePlan::Dropped(agg) => {
-                    let mut rep = Vec::new();
+                    let mut rep = agg.prefix_eval;
                     for val in agg.values {
                         rep.extend(val);
                         rep.push(W::Drop);
@@ -4458,6 +5047,7 @@ pub(crate) mod sroa {
                     aliases,
                     allow_destructure,
                     summary,
+                    sunk_branches,
                 } => {
                     let site_id = *self.site_counter;
                     *self.site_counter += 1;
@@ -4466,8 +5056,10 @@ pub(crate) mod sroa {
                         self.ensure_local("$fs_sroa_split_r", T::Anyref);
                     }
 
-                    let (fields, mut eval_code, gc_locals) =
+                    let (fields, field_eval, gc_locals) =
                         self.allocate_fields(site_id, &agg.values, &summary);
+                    let mut eval_code = agg.prefix_eval;
+                    eval_code.extend(field_eval);
                     eval_code.extend(agg.cleanups);
                     if !overwritten_at_end
                         && let Some(agg_ty) = self.local_type(&agg_local)
@@ -4476,6 +5068,16 @@ pub(crate) mod sroa {
                     }
 
                     let mut span: Vec<W> = list.drain(agg.dest_idx + 1..scope_end).collect();
+                    let mut saved_sunk = Vec::with_capacity(sunk_branches.len());
+                    for (k, b) in sunk_branches.into_iter().enumerate() {
+                        let marker = format!(";;__fs_sroa_sunk_{k}__");
+                        let mut orig_arm = Vec::new();
+                        mutate_at_path(&mut span, &b.path, &mut |arm_vec| {
+                            orig_arm = std::mem::replace(arm_vec, vec![W::Identifier(marker.clone())]);
+                        });
+                        saved_sunk.push((marker, b, orig_arm));
+                    }
+
                     let mut active_aliases = HashSet::from([agg_local.clone()]);
                     let mut prior_written = HashSet::new();
                     let mut const_index_locals = HashMap::new();
@@ -4491,6 +5093,30 @@ pub(crate) mod sroa {
                         None,
                         allow_destructure,
                     );
+
+                    if !saved_sunk.is_empty() {
+                        let mut replacements = Vec::with_capacity(saved_sunk.len());
+                        let agg_ty = self.local_type(&agg_local);
+                        for (marker, b, orig_arm) in saved_sunk {
+                            let mut arm_ops = self.emit_cold_materialize(
+                                &agg.materialize,
+                                &fields,
+                                &agg_local,
+                                &gc_locals,
+                                b.exits_span,
+                            );
+                            arm_ops.extend(orig_arm);
+                            if !b.exits_span
+                                && !overwritten_at_end
+                                && let Some(ty) = agg_ty.clone()
+                            {
+                                arm_ops.extend([W::RefNull(ty), W::local_set(&agg_local)]);
+                            }
+                            replacements.push((marker, arm_ops));
+                        }
+                        self.stats.sunk_cold_branches += replacements.len();
+                        restore_sunk_markers(&mut span, &replacements);
+                    }
 
                     if !gc_locals.is_empty() {
                         let clear_pos = last_mention_insert_pos(&span, &gc_locals);
@@ -4518,14 +5144,17 @@ pub(crate) mod sroa {
                 }
                 SitePlan::ProducerInlined {
                     block_idx,
-                    bail_idx,
+                    producer_site,
                     def_idx,
                     inner_agg,
+                    inner_ret_end,
+                    inner_mid,
                     agg_local,
                     scope_end,
                     overwritten_at_end,
                     aliases,
                     summary,
+                    sunk_branches,
                 } => {
                     let site_id = *self.site_counter;
                     *self.site_counter += 1;
@@ -4539,9 +5168,39 @@ pub(crate) mod sroa {
                         self.ensure_local("$fs_sroa_split_r", T::Anyref);
                     }
 
-                    let (fields, mut fast_eval, gc_locals) =
+                    let (fields, field_eval, gc_locals) =
                         self.allocate_fields(site_id, &inner_agg.values, &summary);
+                    let mut fast_eval = inner_agg.prefix_eval;
+                    fast_eval.extend(field_eval);
                     fast_eval.extend(inner_agg.cleanups);
+                    if let Some((tmp_local, inner_aliases, mut mid_ops)) = inner_mid {
+                        if let Some(tmp_ty) = self.local_type(&tmp_local) {
+                            fast_eval.extend([W::RefNull(tmp_ty), W::local_set(&tmp_local)]);
+                        }
+                        let mut inner_active = HashSet::from([tmp_local.clone()]);
+                        let mut inner_written = HashSet::new();
+                        let mut inner_consts = HashMap::new();
+                        self.rewrite_uses_in_slice(
+                            &mut mid_ops,
+                            &tmp_local,
+                            &inner_aliases,
+                            &mut inner_active,
+                            &mut inner_written,
+                            &mut inner_consts,
+                            &inner_agg.kind,
+                            &fields,
+                            None,
+                            false,
+                        );
+                        fast_eval.extend(mid_ops);
+                        for sec in &inner_active {
+                            if sec != &tmp_local
+                                && let Some(sty) = self.local_type(sec)
+                            {
+                                fast_eval.extend([W::RefNull(sty), W::local_set(sec)]);
+                            }
+                        }
+                    }
                     fast_eval.extend([
                         W::ref_null_any(),
                         W::local_set(DIRECT_RESULT),
@@ -4549,35 +5208,74 @@ pub(crate) mod sroa {
                         W::local_set(&hit_flag),
                     ]);
 
-                    {
-                        let W::Block {
-                            instructions: outer_insns,
-                            ..
-                        } = &mut list[block_idx]
-                        else {
-                            unreachable!()
-                        };
-                        let mut outer_mut = outer_insns.borrow_mut();
-                        let W::Block {
-                            instructions: miss_insns,
-                            ..
-                        } = &mut outer_mut[0]
-                        else {
-                            unreachable!()
-                        };
-                        let mut miss_mut = miss_insns.borrow_mut();
-                        let W::Block {
-                            instructions: fast_insns,
-                            ..
-                        } = &mut miss_mut[bail_idx]
-                        else {
-                            unreachable!()
-                        };
-                        let mut fast_mut = fast_insns.borrow_mut();
-                        fast_mut.splice(inner_agg.start_idx..=inner_agg.dest_idx, fast_eval);
+                    match producer_site {
+                        ProducerSiteKind::InLoopBlock { bail_idx } => {
+                            let W::Block {
+                                instructions: outer_insns,
+                                ..
+                            } = &mut list[block_idx]
+                            else {
+                                unreachable!()
+                            };
+                            let mut outer_mut = outer_insns.borrow_mut();
+                            let W::Block {
+                                instructions: miss_insns,
+                                ..
+                            } = &mut outer_mut[0]
+                            else {
+                                unreachable!()
+                            };
+                            let mut miss_mut = miss_insns.borrow_mut();
+                            let W::Block {
+                                instructions: fast_insns,
+                                ..
+                            } = &mut miss_mut[bail_idx]
+                            else {
+                                unreachable!()
+                            };
+                            let mut fast_mut = fast_insns.borrow_mut();
+                            fast_mut.splice(inner_agg.start_idx..inner_ret_end, fast_eval);
+                        }
+                        ProducerSiteKind::OutOfLoopIf { done_idx } => {
+                            let W::If {
+                                r#else: Some(else_rc),
+                                ..
+                            } = &mut list[block_idx]
+                            else {
+                                unreachable!()
+                            };
+                            let mut else_mut = else_rc.borrow_mut();
+                            let W::Block {
+                                instructions: done_insns,
+                                ..
+                            } = &mut else_mut[done_idx]
+                            else {
+                                unreachable!()
+                            };
+                            let mut done_mut = done_insns.borrow_mut();
+                            let W::Block {
+                                instructions: fast_insns,
+                                ..
+                            } = &mut done_mut[0]
+                            else {
+                                unreachable!()
+                            };
+                            let mut fast_mut = fast_insns.borrow_mut();
+                            fast_mut.splice(inner_agg.start_idx..inner_ret_end, fast_eval);
+                        }
                     }
 
                     let mut span: Vec<W> = list.drain(def_idx + 1..scope_end).collect();
+                    let mut saved_sunk = Vec::with_capacity(sunk_branches.len());
+                    for (k, b) in sunk_branches.into_iter().enumerate() {
+                        let marker = format!(";;__fs_sroa_sunk_{k}__");
+                        let mut orig_arm = Vec::new();
+                        mutate_at_path(&mut span, &b.path, &mut |arm_vec| {
+                            orig_arm = std::mem::replace(arm_vec, vec![W::Identifier(marker.clone())]);
+                        });
+                        saved_sunk.push((marker, b, orig_arm));
+                    }
+
                     let mut active_aliases = HashSet::from([agg_local.clone()]);
                     let mut prior_written = HashSet::new();
                     let mut const_index_locals = HashMap::new();
@@ -4593,6 +5291,34 @@ pub(crate) mod sroa {
                         Some(&hit_flag),
                         false,
                     );
+
+                    if !saved_sunk.is_empty() {
+                        let mut replacements = Vec::with_capacity(saved_sunk.len());
+                        let agg_ty = self.local_type(&agg_local);
+                        for (marker, b, orig_arm) in saved_sunk {
+                            let mat_ops = self.emit_cold_materialize(
+                                &inner_agg.materialize,
+                                &fields,
+                                &agg_local,
+                                &gc_locals,
+                                b.exits_span,
+                            );
+                            let mut arm_ops = vec![
+                                W::local_get(&hit_flag),
+                                W::r#if(mat_ops, None),
+                            ];
+                            arm_ops.extend(orig_arm);
+                            if !b.exits_span
+                                && !overwritten_at_end
+                                && let Some(ty) = agg_ty.clone()
+                            {
+                                arm_ops.extend([W::RefNull(ty), W::local_set(&agg_local)]);
+                            }
+                            replacements.push((marker, arm_ops));
+                        }
+                        self.stats.sunk_cold_branches += replacements.len();
+                        restore_sunk_markers(&mut span, &replacements);
+                    }
 
                     let mut clears = Vec::new();
                     for lname in &gc_locals {
@@ -4628,6 +5354,274 @@ pub(crate) mod sroa {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum TopSpanIsolation<'a> {
+        FuncSpan(&'a [W], &'a [(usize, usize)], usize, usize),
+        PostCleared(&'a HashSet<Name>),
+    }
+
+    #[derive(Clone)]
+    struct SunkBranch {
+        path: Vec<(usize, usize)>,
+        exits_span: bool,
+    }
+
+    struct SinkVerifyCtx<'a> {
+        root_span: &'a [W],
+        primary_local: &'a Name,
+        span_labels: Vec<Option<Name>>,
+        cur_path: Vec<(usize, usize)>,
+        relative_loop_depth: usize,
+        try_depth: usize,
+        sunk_branches: Vec<SunkBranch>,
+    }
+
+    impl<'a> SinkVerifyCtx<'a> {
+        fn new(root_span: &'a [W], primary_local: &'a Name) -> Self {
+            Self {
+                root_span,
+                primary_local,
+                span_labels: Vec::new(),
+                cur_path: Vec::new(),
+                relative_loop_depth: 0,
+                try_depth: 0,
+                sunk_branches: Vec::new(),
+            }
+        }
+
+        fn try_sink_arm(&mut self, arm_body: &[W], aliases: &HashSet<Name>) -> bool {
+            if self.relative_loop_depth != 0
+                || self.try_depth != 0
+                || self.sunk_branches.len() >= 2
+                || self.cur_path.is_empty()
+            {
+                return false;
+            }
+            if aliases
+                .iter()
+                .any(|a| a != self.primary_local && slice_mentions_local(arm_body, a))
+            {
+                return false;
+            }
+            let exits_span =
+                arm_unconditionally_exits_span(arm_body, &self.span_labels, &mut Vec::new());
+            if !exits_span {
+                if !self.sunk_branches.is_empty()
+                    || slice_writes_local(arm_body, self.primary_local)
+                    || !tail_after_path_is_mention_free(self.root_span, &self.cur_path, aliases)
+                {
+                    return false;
+                }
+            }
+            self.sunk_branches.push(SunkBranch {
+                path: self.cur_path.clone(),
+                exits_span,
+            });
+            true
+        }
+    }
+
+    fn slice_targets_any_label(
+        list: &[W],
+        outer_span_labels: &[Option<Name>],
+        active_inner: &[Name],
+    ) -> bool {
+        let is_tracked = |lbl: &Name| {
+            active_inner.contains(lbl)
+                || outer_span_labels.iter().any(|sl| sl.as_ref() == Some(lbl))
+        };
+        for w in list {
+            match w {
+                W::Br(l) | W::BrIf(l) if is_tracked(l) => return true,
+                W::Identifier(s)
+                    if s.contains("br ") || s.contains("br_if ") || s.contains("br_table") =>
+                {
+                    return true;
+                }
+                _ => {
+                    let mut hit = false;
+                    for_each_child_slice(w, &mut |child| {
+                        if !hit && slice_targets_any_label(child, outer_span_labels, active_inner) {
+                            hit = true;
+                        }
+                    });
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn arm_unconditionally_exits_span(
+        list: &[W],
+        outer_span_labels: &[Option<Name>],
+        active_inner: &mut Vec<Name>,
+    ) -> bool {
+        let is_tracked = |lbl: &Name, inner: &[Name]| {
+            inner.contains(lbl) || outer_span_labels.iter().any(|sl| sl.as_ref() == Some(lbl))
+        };
+        for w in list {
+            match w {
+                W::Return | W::ReturnCall(_) | W::Throw(_) => return true,
+                W::Identifier(s) if s.trim() == "unreachable" => return true,
+                W::Br(lbl) => return !is_tracked(lbl, active_inner),
+                W::BrIf(lbl) => {
+                    if is_tracked(lbl, active_inner) {
+                        return false;
+                    }
+                }
+                W::If { then, r#else } => {
+                    if let Some(other) = r#else
+                        && arm_unconditionally_exits_span(
+                            &then.borrow(),
+                            outer_span_labels,
+                            active_inner,
+                        )
+                        && arm_unconditionally_exits_span(
+                            &other.borrow(),
+                            outer_span_labels,
+                            active_inner,
+                        )
+                    {
+                        return true;
+                    }
+                    if slice_targets_any_label(&then.borrow(), outer_span_labels, active_inner)
+                        || r#else.as_ref().is_some_and(|o| {
+                            slice_targets_any_label(&o.borrow(), outer_span_labels, active_inner)
+                        })
+                    {
+                        return false;
+                    }
+                }
+                W::Block {
+                    label,
+                    instructions,
+                    ..
+                } => {
+                    let body = instructions.borrow();
+                    active_inner.push(label.clone());
+                    let exits =
+                        arm_unconditionally_exits_span(&body, outer_span_labels, active_inner);
+                    active_inner.pop();
+                    if exits {
+                        return true;
+                    }
+                    if slice_targets_any_label(&body, outer_span_labels, active_inner) {
+                        return false;
+                    }
+                }
+                W::Loop {
+                    label,
+                    instructions,
+                } => {
+                    if slice_targets_any_label(
+                        &instructions.borrow(),
+                        outer_span_labels,
+                        active_inner,
+                    ) {
+                        return false;
+                    }
+                    let _ = label;
+                }
+                W::Try { .. } => {
+                    if slice_targets_any_label(
+                        std::slice::from_ref(w),
+                        outer_span_labels,
+                        active_inner,
+                    ) {
+                        return false;
+                    }
+                }
+                W::Identifier(s)
+                    if s.contains("br ") || s.contains("br_if ") || s.contains("br_table") =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn tail_after_path_is_mention_free(
+        cur_slice: &[W],
+        path: &[(usize, usize)],
+        aliases: &HashSet<Name>,
+    ) -> bool {
+        let Some(&(insn_idx, arm_idx)) = path.first() else {
+            return true;
+        };
+        if insn_idx >= cur_slice.len() {
+            return false;
+        }
+        let tail = &cur_slice[insn_idx + 1..];
+        if aliases.iter().any(|a| slice_mentions_local(tail, a)) {
+            return false;
+        }
+        let rest = &path[1..];
+        if rest.is_empty() {
+            return true;
+        }
+        match &cur_slice[insn_idx] {
+            W::Block { instructions, .. } => {
+                tail_after_path_is_mention_free(&instructions.borrow(), rest, aliases)
+            }
+            W::If { then, r#else } => {
+                if arm_idx == 0 {
+                    tail_after_path_is_mention_free(&then.borrow(), rest, aliases)
+                } else if let Some(other) = r#else {
+                    tail_after_path_is_mention_free(&other.borrow(), rest, aliases)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn restore_sunk_markers(list: &mut Vec<W>, replacements: &[(String, Vec<W>)]) {
+        if let [W::Identifier(s)] = list.as_slice()
+            && let Some((_, rep)) = replacements.iter().find(|(m, _)| m == s.as_str())
+        {
+            *list = rep.clone();
+            return;
+        }
+        for w in list.iter_mut() {
+            match w {
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    restore_sunk_markers(&mut instructions.borrow_mut(), replacements);
+                }
+                W::If { then, r#else } => {
+                    restore_sunk_markers(&mut then.borrow_mut(), replacements);
+                    if let Some(other) = r#else {
+                        restore_sunk_markers(&mut other.borrow_mut(), replacements);
+                    }
+                }
+                W::Try {
+                    try_block,
+                    catches,
+                    catch_all,
+                } => {
+                    restore_sunk_markers(&mut try_block.borrow_mut(), replacements);
+                    for (_, arm) in catches {
+                        restore_sunk_markers(&mut arm.borrow_mut(), replacements);
+                    }
+                    if let Some(arm) = catch_all {
+                        restore_sunk_markers(&mut arm.borrow_mut(), replacements);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    enum ProducerSiteKind {
+        InLoopBlock { bail_idx: usize },
+        OutOfLoopIf { done_idx: usize },
+    }
+
     enum SitePlan {
         Dropped(ParsedAggregate),
         Direct {
@@ -4638,17 +5632,21 @@ pub(crate) mod sroa {
             aliases: HashSet<Name>,
             allow_destructure: bool,
             summary: UseSummary,
+            sunk_branches: Vec<SunkBranch>,
         },
         ProducerInlined {
             block_idx: usize,
-            bail_idx: usize,
+            producer_site: ProducerSiteKind,
             def_idx: usize,
             inner_agg: ParsedAggregate,
+            inner_ret_end: usize,
+            inner_mid: Option<(Name, HashSet<Name>, Vec<W>)>,
             agg_local: Name,
             scope_end: usize,
             overwritten_at_end: bool,
             aliases: HashSet<Name>,
             summary: UseSummary,
+            sunk_branches: Vec<SunkBranch>,
         },
     }
 
@@ -4861,6 +5859,74 @@ pub(crate) mod sroa {
                 bytes_per_iter < 1.0,
                 "expected 0 GC heap bytes/iter for indexed store + destructuring + typeof, got {bytes_per_iter:.2} (small={small_bytes}, large={large_bytes})"
             );
+        }
+
+        #[test]
+        fn sroa_sinks_cold_branch_object_array_and_cross_helper_allocations() {
+            let make_prog = |iters: usize, cold_at: i32, cr_cold_at: i32| {
+                format!(
+                    r#"
+                    const coldLog = [];
+                    function wrapColdObj(o) {{
+                        coldLog.push(Object.keys(o).join(',') + ':' + o.ok + ':' + o.data);
+                        return -1;
+                    }}
+                    function wrapColdArr(a) {{
+                        coldLog.push('arr:' + Array.isArray(a) + ':' + a.join('|'));
+                        return -2;
+                    }}
+                    function wrapColdRec(o) {{
+                        coldLog.push(Object.keys(o).join(',') + ':' + o.id + ':' + o.score + ':' + o.ok);
+                        return -3;
+                    }}
+                    function buildRec(i, bad) {{
+                        const r = {{ id: i, score: i + 3, ok: !bad }};
+                        r.score = r.score * 2;
+                        return r;
+                    }}
+                    function stepHotOrCold(i, bad, crBad) {{
+                        const res = {{ ok: !bad, data: i + 1 }};
+                        res.data = res.data + 4;
+                        if (!res.ok) return wrapColdObj(res);
+
+                        const pair = [res.data, i];
+                        pair[1] = pair[1] + 2;
+                        if (bad) return wrapColdArr(pair);
+
+                        const cr = buildRec(i, crBad);
+                        if (!cr.ok) return wrapColdRec(cr);
+
+                        return pair[0] + pair[1] + cr.score;
+                    }}
+                    function run(n, coldAt, crColdAt) {{
+                        let acc = 0;
+                        for (let i = 0; i < n; i++) {{
+                            acc += stepHotOrCold(i, i === coldAt, i === crColdAt);
+                        }}
+                        return acc;
+                    }}
+                    console.log(run({iters}, {cold_at}, {cr_cold_at}), coldLog.join(';'));
+                    "#
+                )
+            };
+            // Hot-only runs (`cold_at = -1, cr_cold_at = -1`) must allocate 0 WasmGC bytes/iteration!
+            let (small_bytes, out_small) = unit_heap_delta(&make_prog(500, -1, -1));
+            let (large_bytes, out_large) = unit_heap_delta(&make_prog(2500, -1, -1));
+            assert_eq!(out_small.trim(), "505500");
+            assert_eq!(out_large.trim(), "12527500");
+            let bytes_per_iter = (large_bytes.saturating_sub(small_bytes)) as f64 / 2000.0;
+            assert!(
+                bytes_per_iter < 1.0,
+                "expected 0 GC heap bytes/iter with cold-branch allocation sinking, got {bytes_per_iter:.2} (small={small_bytes}, large={large_bytes})"
+            );
+
+            // Triggering direct cold branch (`cold_at = 7`) must materialize the exact mutated object!
+            let (_, out_cold) = unit_heap_delta(&make_prog(10, 7, -1));
+            assert_eq!(out_cold.trim(), "268 ok,data:false:12");
+
+            // Triggering cross-helper `ProducerInlined` cold branch (`cr_cold_at = 5`) must materialize exact mutated `cr`!
+            let (_, out_cr_cold) = unit_heap_delta(&make_prog(10, -1, 5));
+            assert_eq!(out_cr_cold.trim(), "274 id,score,ok:5:16:false");
         }
     }
 }

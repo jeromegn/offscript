@@ -419,10 +419,15 @@ pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> an
         .get_function_mut("fs_tick_poll")
         .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_tick_poll"))?;
     poll.set_body(vec![tarnik_ast::WatInstruction::call("$fs_node_tick_run")]);
+    let immediate_fn = if module.get_function("fs_node_immediate_or_flush").is_some() {
+        "$fs_node_immediate_or_flush"
+    } else {
+        "$fs_node_immediate_run"
+    };
     module
         .get_function_mut("fs_immediate_poll")
         .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_immediate_poll"))?
-        .set_body(vec![tarnik_ast::WatInstruction::call("$fs_node_immediate_run")]);
+        .set_body(vec![tarnik_ast::WatInstruction::call(immediate_fn)]);
     if module.get_function("fs_node_owner_get").is_some() {
         use tarnik_ast::WatInstruction as W;
         let get = module

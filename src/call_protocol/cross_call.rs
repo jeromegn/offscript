@@ -62,11 +62,26 @@ const SCALAR_ORIGINALS: [&str; 5] = [
     "$fs_call_scalar3",
     "$fs_call_scalar4",
 ];
-const CALLBACK_LOCALS: [&str; 4] = [
+const SCALAR_SPLIT_ORIGINALS: [&str; 5] = [
+    "$fs_call_scalar0_split",
+    "$fs_call_scalar1_split",
+    "$fs_call_scalar2_split",
+    "$fs_call_scalar3_split",
+    "$fs_call_scalar4_split",
+];
+const CALLBACK_LOCALS: [&str; 5] = [
     "$fs_unit_callback0",
     "$fs_unit_callback1",
     "$fs_unit_callback2",
     "$fs_unit_callback3",
+    "$fs_unit_callback4",
+];
+const CALLBACK_SPLIT_LOCALS: [&str; 5] = [
+    "$fs_unit_callback0_split",
+    "$fs_unit_callback1_split",
+    "$fs_unit_callback2_split",
+    "$fs_unit_callback3_split",
+    "$fs_unit_callback4_split",
 ];
 const UNIT_CALLS: [&str; 5] = [
     "$fs_unit_call0",
@@ -81,6 +96,20 @@ const UNIT_CALLS_NULLTHIS: [&str; 5] = [
     "$fs_unit_call2_nullthis",
     "$fs_unit_call3_nullthis",
     "$fs_unit_call4_nullthis",
+];
+const UNIT_CALLS_SPLIT: [&str; 5] = [
+    "$fs_unit_call0_split",
+    "$fs_unit_call1_split",
+    "$fs_unit_call2_split",
+    "$fs_unit_call3_split",
+    "$fs_unit_call4_split",
+];
+const UNIT_CALLS_SPLIT_NULLTHIS: [&str; 5] = [
+    "$fs_unit_call0_split_nullthis",
+    "$fs_unit_call1_split_nullthis",
+    "$fs_unit_call2_split_nullthis",
+    "$fs_unit_call3_split_nullthis",
+    "$fs_unit_call4_split_nullthis",
 ];
 const UNIT_CALL_WIDE8: &str = "$fs_unit_call_wide8";
 
@@ -423,26 +452,40 @@ fn null_this_position(out: &[W], arity: usize) -> Option<usize> {
 struct TrampolineUsage {
     with_this: [bool; 5],
     null_this: [bool; 5],
+    split_with_this: [bool; 5],
+    split_null_this: [bool; 5],
     wide8: bool,
     rewritten: usize,
     null_this_sites: usize,
     wide8_sites: usize,
 }
 
-fn trampoline_target(instruction: &W) -> Option<(Option<usize>, bool, bool)> {
+#[derive(Clone, Copy)]
+enum TrampolineKind {
+    Scalar { arity: usize, split: bool },
+    Wide8,
+}
+
+fn trampoline_target(instruction: &W) -> Option<(TrampolineKind, bool, bool)> {
     let (name, tail) = match instruction {
         W::Call(name) => (name.as_str(), false),
         W::ReturnCall(name) => (name.as_str(), true),
         _ => return None,
     };
     if let Some(arity) = SCALAR_ORIGINALS.iter().position(|&orig| orig == name) {
-        return Some((Some(arity), false, tail));
+        return Some((TrampolineKind::Scalar { arity, split: false }, false, tail));
+    }
+    if let Some(arity) = SCALAR_SPLIT_ORIGINALS.iter().position(|&orig| orig == name) {
+        return Some((TrampolineKind::Scalar { arity, split: true }, false, tail));
     }
     if let Some(arity) = CALLBACK_LOCALS.iter().position(|&cb| cb == name) {
-        return Some((Some(arity), true, tail));
+        return Some((TrampolineKind::Scalar { arity, split: false }, true, tail));
+    }
+    if let Some(arity) = CALLBACK_SPLIT_LOCALS.iter().position(|&cb| cb == name) {
+        return Some((TrampolineKind::Scalar { arity, split: true }, true, tail));
     }
     if name == crate::wide_calls::FRONTEND {
-        return Some((None, false, tail));
+        return Some((TrampolineKind::Wide8, false, tail));
     }
     None
 }
@@ -470,6 +513,8 @@ const TRAMPOLINE_MIN_SITES: usize = 4;
 struct TrampolineCounts {
     null_this: [(usize, usize); 5],
     with_this: [(usize, usize); 5],
+    split_null_this: [(usize, usize); 5],
+    split_with_this: [(usize, usize); 5],
     wide8: (usize, usize),
 }
 
@@ -477,6 +522,8 @@ struct TrampolineCounts {
 struct TrampolinePlan {
     null_this: [bool; 5],
     with_this: [bool; 5],
+    split_null_this: [bool; 5],
+    split_with_this: [bool; 5],
     wide8: bool,
 }
 
@@ -492,30 +539,53 @@ impl TrampolineCounts {
             // non-nullthis helper when the unit has hot loop method calls that amortize it.
             let (mtotal, mloops) = self.with_this[arity];
             plan.with_this[arity] = mloops >= 1 && mtotal >= TRAMPOLINE_MIN_SITES;
+            let (stotal, sloops) = self.split_null_this[arity];
+            plan.split_null_this[arity] = stotal >= TRAMPOLINE_MIN_SITES || sloops >= 1;
+            let (smtotal, smloops) = self.split_with_this[arity];
+            plan.split_with_this[arity] = smloops >= 1 && smtotal >= TRAMPOLINE_MIN_SITES;
         }
         plan.wide8 = self.wide8.0 >= TRAMPOLINE_MIN_SITES || self.wide8.1 >= 1;
         plan
     }
 }
 
-fn survey_trampolines(list: &[W], in_loop: bool, has_callback: &[bool; 4], counts: &mut TrampolineCounts) {
+fn survey_trampolines(
+    list: &[W],
+    in_loop: bool,
+    has_callback: &[bool; 5],
+    has_split_callback: &[bool; 5],
+    counts: &mut TrampolineCounts,
+) {
     for (at, instruction) in list.iter().enumerate() {
-        if let Some((arity, from_callback, _)) = trampoline_target(instruction) {
-            match arity {
-                Some(arity) => {
+        if let Some((kind, from_callback, _)) = trampoline_target(instruction) {
+            match kind {
+                TrampolineKind::Scalar { arity, split: false } => {
                     if null_this_position(&list[..at], arity).is_some() {
                         counts.null_this[arity].0 += 1;
                         if in_loop {
                             counts.null_this[arity].1 += 1;
                         }
-                    } else if !from_callback && !(arity < 4 && has_callback[arity]) {
+                    } else if !from_callback && !has_callback[arity] {
                         counts.with_this[arity].0 += 1;
                         if in_loop {
                             counts.with_this[arity].1 += 1;
                         }
                     }
                 }
-                None => {
+                TrampolineKind::Scalar { arity, split: true } => {
+                    if null_this_position(&list[..at], arity).is_some() {
+                        counts.split_null_this[arity].0 += 1;
+                        if in_loop {
+                            counts.split_null_this[arity].1 += 1;
+                        }
+                    } else if !from_callback && !has_split_callback[arity] {
+                        counts.split_with_this[arity].0 += 1;
+                        if in_loop {
+                            counts.split_with_this[arity].1 += 1;
+                        }
+                    }
+                }
+                TrampolineKind::Wide8 => {
                     counts.wide8.0 += 1;
                     if in_loop {
                         counts.wide8.1 += 1;
@@ -526,7 +596,7 @@ fn survey_trampolines(list: &[W], in_loop: bool, has_callback: &[bool; 4], count
         }
         let child_loop = in_loop || matches!(instruction, W::Loop { .. });
         nested_readonly(instruction, &list[..at], |child| {
-            survey_trampolines(child, child_loop, has_callback, counts);
+            survey_trampolines(child, child_loop, has_callback, has_split_callback, counts);
         });
     }
 }
@@ -549,16 +619,17 @@ fn nested_readonly(instruction: &W, before: &[W], mut visit: impl FnMut(&[W])) {
 
 fn rewrite_trampolines(
     list: &mut Vec<W>,
-    has_callback: &[bool; 4],
+    has_callback: &[bool; 5],
+    has_split_callback: &[bool; 5],
     plan: &TrampolinePlan,
     usage: &mut TrampolineUsage,
 ) -> bool {
     let mut changed = false;
     let mut out = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
-        if let Some((arity, from_callback, tail)) = trampoline_target(&instruction) {
-            match arity {
-                Some(arity) => {
+        if let Some((kind, from_callback, tail)) = trampoline_target(&instruction) {
+            match kind {
+                TrampolineKind::Scalar { arity, split: false } => {
                     if plan.null_this[arity]
                         && let Some(pos) = null_this_position(&out, arity)
                     {
@@ -572,7 +643,7 @@ fn rewrite_trampolines(
                         continue;
                     }
                     if !from_callback {
-                        if arity < 4 && has_callback[arity] {
+                        if has_callback[arity] {
                             let target = CALLBACK_LOCALS[arity];
                             out.push(if tail { W::return_call(target) } else { W::call(target) });
                             usage.rewritten += 1;
@@ -589,7 +660,38 @@ fn rewrite_trampolines(
                         }
                     }
                 }
-                None if plan.wide8 => {
+                TrampolineKind::Scalar { arity, split: true } => {
+                    if plan.split_null_this[arity]
+                        && let Some(pos) = null_this_position(&out, arity)
+                    {
+                        out.remove(pos);
+                        let target = UNIT_CALLS_SPLIT_NULLTHIS[arity];
+                        out.push(if tail { W::return_call(target) } else { W::call(target) });
+                        usage.split_null_this[arity] = true;
+                        usage.rewritten += 1;
+                        usage.null_this_sites += 1;
+                        changed = true;
+                        continue;
+                    }
+                    if !from_callback {
+                        if has_split_callback[arity] {
+                            let target = CALLBACK_SPLIT_LOCALS[arity];
+                            out.push(if tail { W::return_call(target) } else { W::call(target) });
+                            usage.rewritten += 1;
+                            changed = true;
+                            continue;
+                        }
+                        if plan.split_with_this[arity] {
+                            let target = UNIT_CALLS_SPLIT[arity];
+                            out.push(if tail { W::return_call(target) } else { W::call(target) });
+                            usage.split_with_this[arity] = true;
+                            usage.rewritten += 1;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+                TrampolineKind::Wide8 if plan.wide8 => {
                     out.push(if tail { W::return_call(UNIT_CALL_WIDE8) } else { W::call(UNIT_CALL_WIDE8) });
                     usage.wide8 = true;
                     usage.rewritten += 1;
@@ -597,11 +699,11 @@ fn rewrite_trampolines(
                     changed = true;
                     continue;
                 }
-                None => {}
+                TrampolineKind::Wide8 => {}
             }
         }
         nested(&instruction, &out, false, |child, _| {
-            changed |= rewrite_trampolines(child, has_callback, plan, usage);
+            changed |= rewrite_trampolines(child, has_callback, has_split_callback, plan, usage);
         });
         out.push(instruction);
     }
@@ -706,16 +808,90 @@ fn emit_unit_call_wide8(module: &mut WatModule) {
     );
 }
 
+fn emit_unit_call_split(module: &mut WatModule, arity: usize, null_this: bool) {
+    let name = if null_this {
+        UNIT_CALLS_SPLIT_NULLTHIS[arity]
+    } else {
+        UNIT_CALLS_SPLIT[arity]
+    };
+    if module.get_function(name.trim_start_matches('$')).is_some() {
+        return;
+    }
+    let arg_names = ["$a0", "$a1", "$a2", "$a3"];
+    let mut function = tarnik_ast::WatFunction::new(name.trim_start_matches('$'));
+    function.add_param("$func", &T::Anyref);
+    if !null_this {
+        function.add_param("$this", &T::Anyref);
+    }
+    for &n in &arg_names[..arity] {
+        function.add_param(n, &T::Anyref);
+    }
+    function.results = vec![T::F64, T::Anyref];
+    function.add_local_exact("$f", T::r#ref("$Function"));
+    function.add_local_exact("$code", T::I32);
+    function.add_local_exact("$flags", T::I32);
+    function.add_local_exact("$res", T::Anyref);
+    let actuals: String = arg_names[..arity].iter().map(|n| format!("local.get {n} ")).collect();
+    let padding = "ref.null any ".repeat(4 - arity);
+    let original = SCALAR_SPLIT_ORIGINALS[arity];
+    let this_miss = if null_this { "ref.null any" } else { "local.get $this" };
+    let this_hit = if null_this {
+        "local.get $f struct.get $Function $this"
+    } else {
+        "local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or \
+         if (result anyref) local.get $f struct.get $Function $this else local.get $this end"
+    };
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $not_fn (result anyref)
+           local.get $func br_on_cast_fail $not_fn anyref (ref $Function)
+           local.tee $f struct.get $Function $strict
+           global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
+           i32.xor local.tee $flags
+           i32.const {mask} i32.and
+           local.get $flags i32.const {flip_bits} i32.and i32.const 1 i32.eq
+           i32.or
+           if
+             local.get $func {this_miss} {actuals}return_call {original}
+           end
+           local.get $f struct.get $Function $scope
+           {this_hit}
+           {actuals}{padding}i32.const {arity} ref.null any
+           local.get $f struct.get $Function $func local.tee $code global.set $fs_scalar_code
+           local.get $code call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
+           local.set $res
+           block $boxed (result (ref $Number))
+             local.get $res br_on_cast $boxed anyref (ref $Number)
+             drop
+             f64.const 0 i32.const 7300731 ref.i31 local.get $res local.get $res ref.is_null select (result anyref) return
+           end
+           struct.get $Number $value ref.null any return
+         end drop
+         local.get $func {this_miss} {actuals}return_call {original}",
+        mask = !(255 ^ PLAIN),
+        flip_bits = 1 | AGNOSTIC,
+    ))));
+    module.add_function(function);
+}
+
 /// Zero-bloat default cross-unit dispatch: rewrite residual calls in promoted
 /// units to compact unit-local trampolines (`$fs_unit_call0..4`,
-/// `$fs_unit_call0..4_nullthis`, `$fs_unit_call_wide8`) emitted only for the
-/// arities actually used in the unit.
+/// `$fs_unit_call0..4_nullthis`, `$fs_unit_call0..4_split`,
+/// `$fs_unit_call0..4_split_nullthis`, `$fs_unit_call_wide8`) emitted only for
+/// the arities actually used in the unit.
 pub(super) fn expand_trampolines(module: &mut WatModule) -> usize {
     let has_callback = [
         module.get_function("fs_unit_callback0").is_some(),
         module.get_function("fs_unit_callback1").is_some(),
         module.get_function("fs_unit_callback2").is_some(),
         module.get_function("fs_unit_callback3").is_some(),
+        module.get_function("fs_unit_callback4").is_some(),
+    ];
+    let has_split_callback = [
+        module.get_function("fs_unit_callback0_split").is_some(),
+        module.get_function("fs_unit_callback1_split").is_some(),
+        module.get_function("fs_unit_callback2_split").is_some(),
+        module.get_function("fs_unit_callback3_split").is_some(),
+        module.get_function("fs_unit_callback4_split").is_some(),
     ];
     let callers: Vec<Name> = module
         .functions()
@@ -729,14 +905,23 @@ pub(super) fn expand_trampolines(module: &mut WatModule) -> usize {
     let mut counts = TrampolineCounts::default();
     for name in &callers {
         let function = module.get_function(name).unwrap();
-        survey_trampolines(&function.body.borrow(), false, &has_callback, &mut counts);
+        survey_trampolines(
+            &function.body.borrow(),
+            false,
+            &has_callback,
+            &has_split_callback,
+            &mut counts,
+        );
     }
     let plan = counts.plan();
-    let has_any_callback = has_callback.iter().any(|&b| b);
+    let has_any_callback =
+        has_callback.iter().any(|&b| b) || has_split_callback.iter().any(|&b| b);
     if !has_any_callback
         && !plan.wide8
         && !plan.null_this.iter().any(|&b| b)
         && !plan.with_this.iter().any(|&b| b)
+        && !plan.split_null_this.iter().any(|&b| b)
+        && !plan.split_with_this.iter().any(|&b| b)
     {
         return 0;
     }
@@ -744,7 +929,7 @@ pub(super) fn expand_trampolines(module: &mut WatModule) -> usize {
     for name in callers {
         let function = module.get_function_mut(&name).unwrap();
         let mut body = tarnik_ast::deep_clone_instructions(&function.body.borrow());
-        if rewrite_trampolines(&mut body, &has_callback, &plan, &mut usage) {
+        if rewrite_trampolines(&mut body, &has_callback, &has_split_callback, &plan, &mut usage) {
             function.set_body(body);
         }
     }
@@ -756,6 +941,14 @@ pub(super) fn expand_trampolines(module: &mut WatModule) -> usize {
         }
         if usage.null_this[arity] {
             emit_unit_call(module, arity, true);
+            helpers += 1;
+        }
+        if usage.split_with_this[arity] {
+            emit_unit_call_split(module, arity, false);
+            helpers += 1;
+        }
+        if usage.split_null_this[arity] {
+            emit_unit_call_split(module, arity, true);
             helpers += 1;
         }
     }

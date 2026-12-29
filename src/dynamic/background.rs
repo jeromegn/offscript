@@ -999,8 +999,9 @@ impl TierUpRequest {
         let (unit, dependencies, ic_layout) = crate::units::on_compiler_thread(|| {
             self.frontend_with_layout(&*crate::units::runtime_metadata(self.variant, self.options)?)
         })?;
+        let compiled = self.compile_native(unit, dependencies, &ic_layout, engine, native);
         stash_compiled_ic_layout(self.ticket, self.request.id_base, ic_layout);
-        self.compile_native(unit, dependencies, engine, native)
+        compiled
     }
 
     fn full_tier(&self) -> bool { self.request.program.batch_full_tier(self.request.batch) }
@@ -1053,7 +1054,7 @@ impl TierUpRequest {
     /// hot. A miss costs the plan and at most one record read, on the worker
     /// that then compiles the hot part.
     fn load_group(&mut self, engine: &wasmtime::Engine, exact: &str) -> Option<CompiledTierUp> {
-        if !self.xm_targets.is_empty() { return None; }
+        if !self.xm_targets.is_empty() || !self.harvested_ics.is_empty() { return None; }
         let group = self.whole.take().filter(|_| self.cached)?;
         // A still-cold target can be local to the cached group, even when
         // the smaller request would have bound it later.
@@ -1167,21 +1168,30 @@ impl TierUpRequest {
                 entries.object_codes().retain_module_sites(calls);
             }
             // A group's profile describes its own functions only, not a
-            // clone's calls or cross-module targets.
+            // clone's calls, cross-module targets, or harvested shape constants.
             let own = (!crate::spec_inline::chain::enabled()
                 || self.request.call_feedback.keys().all(|id| self.ids.binary_search(id).is_ok()))
-                && self.xm_targets.is_empty();
-            // Fold the sorted cross-module target descriptors and any inlined
-            // cross-module candidate bodies into the batch's module_feedback
-            // digest without mutating tier_up_cache.rs: insert 160 bits of
-            // SHA-256 into compiled_call_targets in a disjoint tag range for
+                && self.xm_targets.is_empty()
+                && self.harvested_ics.is_empty();
+            // Fold the sorted cross-module target descriptors, any inlined
+            // cross-module candidate bodies, and any harvested Tier-2 constant
+            // own-shape IC snapshots into the batch's module_feedback digest
+            // without mutating tier_up_cache.rs: insert 160-bit SHA-256 markers
+            // into compiled_call_targets in disjoint tag ranges for
             // bind_module_batch, then immediately remove them.
             let xm_markers = xm_cache_markers(&self.xm_targets, &self.xm_inlines);
+            let ic_markers = harvested_ic_cache_markers(&self.harvested_ics);
             if let Some(markers) = xm_markers {
+                self.request.compiled_call_targets.extend(markers);
+            }
+            if let Some(markers) = ic_markers {
                 self.request.compiled_call_targets.extend(markers);
             }
             cache.bind_module_batch(&self.request, &self.plans, &self.reads, self.groups.is_some() && self.batches.len() > 1 && own);
             if let Some(markers) = xm_markers {
+                for marker in markers { self.request.compiled_call_targets.remove(&marker); }
+            }
+            if let Some(markers) = ic_markers {
                 for marker in markers { self.request.compiled_call_targets.remove(&marker); }
             }
             if let Some(groups) = &self.groups {
@@ -1218,8 +1228,8 @@ impl TierUpRequest {
         crate::load_timings::mark("tier frontend done");
         let frontend = started.map(|started| thread_cpu_ms() - started);
         let (wasm, data, names) = (unit.wasm.len(), unit.data.len(), unit.names.len());
+        let compiled = self.compile_native(unit, dependencies, &ic_layout, engine, native);
         stash_compiled_ic_layout(self.ticket, self.request.id_base, ic_layout);
-        let compiled = self.compile_native(unit, dependencies, engine, native);
         crate::load_timings::mark("tier native done");
         if let (Some(started), Some(frontend), Ok(compiled)) = (started, frontend, &compiled) {
             eprintln!("offscript-tier-up-compile: {}", serde_json::json!({
@@ -1250,10 +1260,17 @@ impl TierUpRequest {
     }
 
     fn compile_native(
-        &self, unit: crate::units::DynamicUnit, dependencies: Vec<(u32, Vec<u8>)>,
+        &self, unit: crate::units::DynamicUnit, mut dependencies: Vec<(u32, Vec<u8>)>,
+        ic_layout: &[crate::lookups::compact_ic::FunctionIcLayout],
         engine: &wasmtime::Engine,
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
+        if !ic_layout.is_empty() {
+            append_ic_layout_dependency(ic_layout, &mut dependencies);
+        }
+        if !self.harvested_ics.is_empty() {
+            append_harvested_shape_dependencies(&self.harvested_ics, &mut dependencies);
+        }
         let unit = Arc::new(ScriptUnit {
             cache_ownership: None,
             position_independent: true,
@@ -1332,6 +1349,269 @@ fn xm_cache_markers(
         *slot = 0xf000_0000 | ((i as u32) << 20) | ((word >> shift) & 0x000f_ffff);
     }
     Some(markers)
+}
+
+const HARVESTED_SHAPE_DEP_MASK: u32 = 0xffff_ffc0;
+const HARVESTED_SHAPE_DEP_TAG: u32 = 0x8000_0000;
+const IC_LAYOUT_DEP_TAG: u32 = 0x8000_0040;
+
+fn append_ic_layout_dependency(
+    ic_layout: &[crate::lookups::compact_ic::FunctionIcLayout],
+    dependencies: &mut Vec<(u32, Vec<u8>)>,
+) {
+    let Ok(fn_count) = u16::try_from(ic_layout.len()) else { return };
+    if fn_count == 0 {
+        return;
+    }
+    let mut payload = Vec::with_capacity(4 + ic_layout.len() * 24);
+    payload.extend_from_slice(&fn_count.to_le_bytes());
+    for fn_layout in ic_layout {
+        let Ok(site_count) = u16::try_from(fn_layout.sites.len()) else { return };
+        payload.extend_from_slice(&fn_layout.local_id.to_le_bytes());
+        payload.extend_from_slice(&site_count.to_le_bytes());
+        for site in &fn_layout.sites {
+            let Ok(name_len) = u16::try_from(site.name_bytes.len()) else { return };
+            let kind_tag = match site.kind {
+                crate::lookups::compact_ic::IcSiteKind::Read => 1u8,
+                crate::lookups::compact_ic::IcSiteKind::Store => 2u8,
+                crate::lookups::compact_ic::IcSiteKind::Method => 3u8,
+            };
+            payload.extend_from_slice(&site.rel_offset.to_le_bytes());
+            payload.push(kind_tag);
+            payload.extend_from_slice(&name_len.to_le_bytes());
+            payload.extend_from_slice(&site.name_bytes);
+        }
+    }
+    dependencies.push((IC_LAYOUT_DEP_TAG, payload));
+}
+
+fn decode_ic_layout_dependencies(
+    dependencies: &[(u32, Vec<u8>)],
+) -> Vec<crate::lookups::compact_ic::FunctionIcLayout> {
+    let Some((_, payload)) = dependencies.iter().find(|(tag, _)| *tag == IC_LAYOUT_DEP_TAG) else {
+        return Vec::new();
+    };
+    if payload.len() < 2 {
+        return Vec::new();
+    }
+    let fn_count = u16::from_le_bytes([payload[0], payload[1]]) as usize;
+    let mut cur = 2usize;
+    let mut out = Vec::with_capacity(fn_count);
+    for _ in 0..fn_count {
+        let Some(hdr) = payload.get(cur..cur + 6) else { return Vec::new() };
+        cur += 6;
+        let local_id = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+        let site_count = u16::from_le_bytes([hdr[4], hdr[5]]) as usize;
+        let mut sites = Vec::with_capacity(site_count);
+        for _ in 0..site_count {
+            let Some(shdr) = payload.get(cur..cur + 7) else { return Vec::new() };
+            cur += 7;
+            let rel_offset = u32::from_le_bytes([shdr[0], shdr[1], shdr[2], shdr[3]]);
+            let kind = match shdr[4] {
+                1 => crate::lookups::compact_ic::IcSiteKind::Read,
+                2 => crate::lookups::compact_ic::IcSiteKind::Store,
+                3 => crate::lookups::compact_ic::IcSiteKind::Method,
+                _ => return Vec::new(),
+            };
+            let name_len = u16::from_le_bytes([shdr[5], shdr[6]]) as usize;
+            let Some(name_bytes) = payload.get(cur..cur + name_len) else { return Vec::new() };
+            cur += name_len;
+            sites.push(crate::lookups::compact_ic::RecordedIcSite {
+                rel_offset,
+                kind,
+                name_bytes: name_bytes.to_vec(),
+            });
+        }
+        out.push(crate::lookups::compact_ic::FunctionIcLayout { local_id, sites });
+    }
+    out
+}
+
+/// Encode 160 bits of SHA-256 over `harvested_ics` into 8 disjoint `u32`
+/// markers (`0xf100_0000..0xf180_0000`) so `tier_up_cache::Identity::bind_module_batch`
+/// isolates consolidated Tier-2 super-units with different baked constant-shape ICs.
+fn harvested_ic_cache_markers(
+    harvested_ics: &crate::lookups::compact_ic::HarvestedSnapshots,
+) -> Option<[u32; 8]> {
+    if harvested_ics.is_empty() {
+        return None;
+    }
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"offscript-harvested-ics-v1\0");
+    digest.update((harvested_ics.len() as u32).to_le_bytes());
+    for (&fn_id, sites) in harvested_ics {
+        digest.update(fn_id.to_le_bytes());
+        digest.update((sites.len() as u32).to_le_bytes());
+        for ((kind, name_bytes, occ), own) in sites {
+            let kind_tag = match kind {
+                crate::lookups::compact_ic::IcSiteKind::Read => 1u8,
+                crate::lookups::compact_ic::IcSiteKind::Store => 2u8,
+                crate::lookups::compact_ic::IcSiteKind::Method => 3u8,
+            };
+            digest.update([kind_tag]);
+            digest.update(occ.to_le_bytes());
+            digest.update((name_bytes.len() as u32).to_le_bytes());
+            digest.update(name_bytes.as_slice());
+            digest.update(own.shape1.to_le_bytes());
+            digest.update(own.slot1.to_le_bytes());
+            digest.update(own.key_offset.to_le_bytes());
+            match own.shape2 {
+                Some((s2, sl2)) => {
+                    digest.update([1u8]);
+                    digest.update(s2.to_le_bytes());
+                    digest.update(sl2.to_le_bytes());
+                }
+                None => digest.update([0u8]),
+            }
+        }
+    }
+    let bytes: [u8; 32] = digest.finalize().into();
+    let mut markers = [0u32; 8];
+    for (i, slot) in markers.iter_mut().enumerate() {
+        let bit_at = i * 20;
+        let byte = bit_at / 8;
+        let shift = bit_at % 8;
+        let word = u32::from_le_bytes([
+            bytes[byte],
+            bytes[byte + 1],
+            bytes[byte + 2],
+            bytes.get(byte + 3).copied().unwrap_or(0),
+        ]);
+        *slot = 0xf100_0000 | ((i as u32) << 20) | ((word >> shift) & 0x000f_ffff);
+    }
+    Some(markers)
+}
+
+fn append_harvested_shape_dependencies(
+    harvested_ics: &crate::lookups::compact_ic::HarvestedSnapshots,
+    dependencies: &mut Vec<(u32, Vec<u8>)>,
+) {
+    let mut seen = std::collections::BTreeSet::<(i32, u32, u32)>::new();
+    let mut push_one = |shape_word: i32, slot: i32, key_offset: u32, name_bytes: &[u8]| {
+        let Ok(slot_u32) = u32::try_from(slot) else { return };
+        if slot_u32 >= 64 || !seen.insert((shape_word, slot_u32, key_offset)) {
+            return;
+        }
+        let mut payload = Vec::with_capacity(8 + name_bytes.len());
+        payload.extend_from_slice(&shape_word.to_le_bytes());
+        payload.extend_from_slice(&key_offset.to_le_bytes());
+        payload.extend_from_slice(name_bytes);
+        dependencies.push((HARVESTED_SHAPE_DEP_TAG | (slot_u32 & 0x3f), payload));
+    };
+    for sites in harvested_ics.values() {
+        for ((_kind, name_bytes, _occ), own) in sites {
+            push_one(own.shape1, own.slot1, own.key_offset, name_bytes);
+            if let Some((shape2, slot2)) = own.shape2 {
+                push_one(shape2, slot2, own.key_offset, name_bytes);
+            }
+        }
+    }
+}
+
+fn decode_harvested_shape_dep(offset: u32, payload: &[u8]) -> Option<(i32, u32, u32, &[u8])> {
+    if (offset & HARVESTED_SHAPE_DEP_MASK) != HARVESTED_SHAPE_DEP_TAG || payload.len() < 8 {
+        return None;
+    }
+    let slot = offset & 0x3f;
+    let shape_word = i32::from_le_bytes(payload[0..4].try_into().ok()?);
+    let key_offset = u32::from_le_bytes(payload[4..8].try_into().ok()?);
+    Some((shape_word, slot, key_offset, &payload[8..]))
+}
+
+/// Verify that every baked `(shape_word, slot, key_offset)` in a cached consolidated
+/// Tier-2 unit matches an actual `PropertyShape` in the target Store's
+/// `fs_property_shape_hints` table with `attributes == null` and `keys[slot] == key_offset`.
+fn validate_harvested_shapes<T: crate::embedding::Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>,
+    runtime: wasmtime::Instance,
+    checks: &[(i32, u32, u32)],
+) -> Result<bool> {
+    if checks.is_empty() {
+        return Ok(true);
+    }
+    let mut needed: std::collections::HashMap<i32, Vec<(u32, i32)>> =
+        std::collections::HashMap::new();
+    for &(shape_word, slot, key_offset) in checks {
+        let Ok(expected_key) = i32::try_from(key_offset) else { return Ok(false) };
+        if shape_word <= 1 || slot >= 64 || expected_key <= 0 {
+            return Ok(false);
+        }
+        needed.entry(shape_word).or_default().push((slot, expected_key));
+    }
+    let mut outer = wasmtime::RootScope::new(&mut *store);
+    let Some(hints_any) = runtime
+        .get_global(&mut outer, "global/fs_property_shape_hints")
+        .and_then(|g| g.get(&mut outer).any_ref().flatten().copied())
+    else {
+        return Ok(false);
+    };
+    let hints = hints_any.unwrap_array(&outer).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let len = hints.len(&outer).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    if len == 0 {
+        return Ok(false);
+    }
+    const SHAPE_KEYS_FIELD: usize = 2;
+    const SHAPE_COUNT_FIELD: usize = 3;
+    const SHAPE_ID_FIELD: usize = 4;
+    const SHAPE_ATTRS_FIELD: usize = 6;
+    let mut base = 0u32;
+    while base < len {
+        let chunk_end = (base + 64).min(len);
+        let mut scope = wasmtime::RootScope::new(&mut outer);
+        for idx in base..chunk_end {
+            let val = hints.get(&mut scope, idx).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let Some(shape_any) = val.any_ref().flatten().copied() else { continue };
+            let shape = shape_any.unwrap_struct(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let id = shape
+                .field(&mut scope, SHAPE_ID_FIELD)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .unwrap_i32();
+            let Some(reqs) = needed.remove(&(id.saturating_add(1))) else { continue };
+            if shape
+                .field(&mut scope, SHAPE_ATTRS_FIELD)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .any_ref()
+                .flatten()
+                .is_some()
+            {
+                return Ok(false);
+            }
+            let count = (shape
+                .field(&mut scope, SHAPE_COUNT_FIELD)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .unwrap_i32()
+                & 127) as u32;
+            let Some(keys_any) = shape
+                .field(&mut scope, SHAPE_KEYS_FIELD)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .any_ref()
+                .flatten()
+                .copied()
+            else {
+                return Ok(false);
+            };
+            let keys = keys_any.unwrap_array(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let keys_len = keys.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            for (slot, expected_key) in reqs {
+                if slot >= count || slot >= keys_len {
+                    return Ok(false);
+                }
+                let actual_key = keys
+                    .get(&mut scope, slot)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                    .unwrap_i32();
+                if actual_key != expected_key {
+                    return Ok(false);
+                }
+            }
+            if needed.is_empty() {
+                return Ok(true);
+            }
+        }
+        base = chunk_end;
+    }
+    Ok(needed.is_empty())
 }
 
 /// `OFFSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
@@ -1904,6 +2184,8 @@ fn take_requests<T: crate::embedding::Host>(
         .get_cached_table(&mut store, export_key!("table/fs_js_code_table"))
         .map_or(0, |t| t.size(&store) as usize);
     let directory = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
+    let static_names_table = global_i32(&mut store, runtime, RuntimeGlobal::DataOffsetsOffset)? as usize;
+    let (live_unit_names_table, live_unit_names_count) = name_table(&mut store, runtime, memory)?;
     let link_runtime = store.engine().offscript_links_imports()
         .then(|| runtime.module(&store).clone());
     let (data, host) = memory.data_and_store_mut(&mut store);
@@ -2044,10 +2326,8 @@ fn take_requests<T: crate::embedding::Host>(
         // Keep `worker_cache` enabled for `Origin::Consolidate` whenever module
         // caching is active so consolidated Tier-2 super-units retain near-code
         // direct `call rel32` runtime linking (`link_runtime`), adaptive block
-        // layout PGO (`learn`), and multi-worker `.tier` VMA sharing (while still
-        // harvesting portable `read_feedback` hints and install-time
-        // `preseeded_ic_cells`; Store-specific constant-shape IDs only bake when
-        // `!worker_cache`).
+        // layout PGO (`learn`), and multi-worker `.tier` VMA sharing while also
+        // baking verified zero-memory-load `HarvestedOwn` constant-shape ICs!
         let worker_cache = match pending.origin {
             Origin::Demand | Origin::Consolidate => module,
             #[cfg(feature = "http")]
@@ -2165,15 +2445,53 @@ fn take_requests<T: crate::embedding::Host>(
                     reads.insert(id, saved_reads.clone());
                 }
             }
-            if !worker_cache && state.options.optimize_lookups && !saved.fragments.is_empty() {
-                let canon_names: std::collections::HashMap<&[u8], i32> = if crate::tier0::read_feedback::enabled() {
-                    names
-                        .iter()
-                        .filter_map(|(off, bytes)| i32::try_from(*off).ok().map(|o| (bytes.as_slice(), o)))
-                        .collect()
-                } else {
-                    std::collections::HashMap::new()
-                };
+            if state.options.optimize_lookups && !saved.fragments.is_empty() {
+                let canon_names: std::collections::HashMap<&[u8], i32> =
+                    if crate::tier0::read_feedback::enabled() || crate::lookups::compact_ic::enabled() {
+                        let mut map: std::collections::HashMap<&[u8], i32> = names
+                            .iter()
+                            .filter_map(|(off, bytes)| i32::try_from(*off).ok().map(|o| (bytes.as_slice(), o)))
+                            .collect();
+                        let mut scan_table = |table_addr: usize, from: usize, to: usize| {
+                            if table_addr == 0 {
+                                return;
+                            }
+                            for idx in from..to {
+                                let Some(row_at) = (idx.checked_mul(8))
+                                    .and_then(|b| table_addr.checked_add(4)?.checked_add(b))
+                                else {
+                                    break;
+                                };
+                                if let (Ok(off), Ok(len_u16)) =
+                                    (read_u32(data, row_at), read_u32(data, row_at + 4))
+                                    && let Ok(off_i32) = i32::try_from(off)
+                                    && off_i32 > 0
+                                    && let Some(bytes) = (len_u16 as usize)
+                                        .checked_mul(2)
+                                        .and_then(|byte_len| {
+                                            data.get((off as usize)..(off as usize).checked_add(byte_len)?)
+                                        })
+                                {
+                                    map.entry(bytes).or_insert(off_i32);
+                                }
+                            }
+                        };
+                        if static_names_table != 0
+                            && let Ok(static_count) = read_u32(data, static_names_table)
+                        {
+                            scan_table(static_names_table, 0, static_count as usize);
+                        }
+                        if (live_unit_names_count as usize) > names.len() {
+                            scan_table(
+                                live_unit_names_table as usize,
+                                names.len(),
+                                live_unit_names_count as usize,
+                            );
+                        }
+                        map
+                    } else {
+                        std::collections::HashMap::new()
+                    };
                 let mut seen_fns = std::collections::HashSet::new();
                 for frag in saved.fragments.iter().rev() {
                     for fn_layout in &frag.ic_layout {
@@ -2186,14 +2504,18 @@ fn take_requests<T: crate::embedding::Host>(
                             && !reads.contains_key(&fn_layout.local_id);
                         let mut fn_hints = Vec::new();
                         let mut fn_harvested = std::collections::BTreeMap::new();
-                        let mut occ_counts: std::collections::BTreeMap<&[u8], u16> =
+                        let mut occ_counts: std::collections::BTreeMap<(crate::lookups::compact_ic::IcSiteKind, &[u8]), u16> =
                             std::collections::BTreeMap::new();
                         for site in &fn_layout.sites {
-                            if site.kind != crate::lookups::compact_ic::IcSiteKind::Read {
+                            if !matches!(
+                                site.kind,
+                                crate::lookups::compact_ic::IcSiteKind::Read
+                                    | crate::lookups::compact_ic::IcSiteKind::Store
+                            ) {
                                 continue;
                             }
                             let occ = {
-                                let entry = occ_counts.entry(site.name_bytes.as_slice()).or_insert(0);
+                                let entry = occ_counts.entry((site.kind, site.name_bytes.as_slice())).or_insert(0);
                                 let cur = *entry;
                                 *entry = entry.saturating_add(1);
                                 cur
@@ -2206,13 +2528,26 @@ fn take_requests<T: crate::embedding::Host>(
                             let Some(cell) = data.get(cell_at..cell_at + crate::lookups::SITE_BYTES) else {
                                 continue;
                             };
-                            if !worker_cache
-                                && crate::lookups::compact_ic::enabled()
-                                && let Some(own) = crate::lookups::compact_ic::harvest_own_cell(cell)
+                            if crate::lookups::compact_ic::enabled()
+                                && let Some(&canon_off) = canon_names.get(site.name_bytes.as_slice())
+                                && canon_off > 0
                             {
-                                fn_harvested.insert((site.name_bytes.clone(), occ), own);
+                                let harvested = match site.kind {
+                                    crate::lookups::compact_ic::IcSiteKind::Read => {
+                                        crate::lookups::compact_ic::harvest_own_cell(cell)
+                                    }
+                                    crate::lookups::compact_ic::IcSiteKind::Store => {
+                                        crate::lookups::compact_ic::harvest_store_cell(cell)
+                                    }
+                                    crate::lookups::compact_ic::IcSiteKind::Method => None,
+                                };
+                                if let Some(mut own) = harvested {
+                                    own.key_offset = canon_off as u32;
+                                    fn_harvested.insert((site.kind, site.name_bytes.clone(), occ), own);
+                                }
                             }
-                            if need_hints
+                            if site.kind == crate::lookups::compact_ic::IcSiteKind::Read
+                                && need_hints
                                 && let Some(hint) = crate::tier0::read_feedback::hint_from_cell(cell)
                                 && let Some(&canon_off) = canon_names.get(site.name_bytes.as_slice())
                             {
@@ -2831,15 +3166,40 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     // Like synchronous lazy compilation, this only publishes future entries.
     // Active tier-0 register windows and suspended continuations are untouched.
     if compiled.cached {
-        // A stored batch may embed canonical-name offsets this store assigned
-        // differently: compile it afresh instead (the functions keep polling).
+        // A stored batch may embed canonical-name offsets or harvested Tier-2
+        // constant PropertyShape IDs this store assigned differently: verify
+        // both before linking, or compile it afresh for this Store.
         let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
-        let dependencies = compiled.unit.dependencies.iter().map(|(offset, text)| (*offset, text.as_slice()));
+        let mut name_deps = Vec::with_capacity(compiled.unit.dependencies.len());
+        let mut shape_deps = Vec::new();
+        let mut malformed_shape_dep = false;
+        for (offset, text) in &compiled.unit.dependencies {
+            if *offset == IC_LAYOUT_DEP_TAG {
+                continue;
+            }
+            if (*offset & HARVESTED_SHAPE_DEP_MASK) == HARVESTED_SHAPE_DEP_TAG {
+                if let Some((shape_word, slot, key_offset, name_bytes)) =
+                    decode_harvested_shape_dep(*offset, text)
+                {
+                    name_deps.push((key_offset, name_bytes));
+                    shape_deps.push((shape_word, slot, key_offset));
+                } else {
+                    malformed_shape_dep = true;
+                    break;
+                }
+            } else {
+                name_deps.push((*offset, text.as_slice()));
+            }
+        }
         let fits = match &compiled.whole {
             Some(whole) => whole_unit_fits(&mut store, runtime, memory, compiled.ticket, whole)?,
             None => true,
         };
-        if !fits || !validate_native_names(&mut store, runtime, memory, std::iter::empty(), dependencies)? {
+        let valid = !malformed_shape_dep
+            && fits
+            && validate_native_names(&mut store, runtime, memory, std::iter::empty(), name_deps.into_iter())?
+            && (shape_deps.is_empty() || validate_harvested_shapes(&mut store, runtime, &shape_deps)?);
+        if !valid {
             let queue = store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
             if let Some(pending) = queue.pending.iter_mut().find(|p| p.ticket == compiled.ticket) {
                 pending.cached = false;
@@ -2895,7 +3255,10 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             .filter(|_| arena_end <= mem_data_start)
             .unwrap_or(mem_data_start)
     };
-    let compiled_ic_layout = take_compiled_ic_layout(compiled.ticket, base);
+    let mut compiled_ic_layout = take_compiled_ic_layout(compiled.ticket, base);
+    if compiled_ic_layout.is_empty() {
+        compiled_ic_layout = decode_ic_layout_dependencies(&compiled.unit.dependencies);
+    }
     let stats = tier_stats().then(thread_cpu_ms);
     let entry = link_tier_up_unit(&mut store, &compiled.unit, &compiled.module, base)?;
     let mut preseeded_ic_cells = 0usize;
@@ -7451,5 +7814,291 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
             String::from_utf8_lossy(&store.data().stdout),
             "tri: 24\ngetter: 163 4\nproxy: 203\nproto-mut: 149\n"
         );
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn wave9b_cached_consolidated_harvested_ic_shares_and_rejects_diverged_shapes() {
+        use crate::units::tier_up_cache::TEST_STORE;
+        if !crate::dynamic::tiered_modules()
+            || !consolidate_enabled()
+            || !crate::lookups::compact_ic::enabled()
+            || !crate::units::module_cache::enabled()
+            || !crate::units::tier_up_cache::enabled()
+        {
+            return;
+        }
+        let directory = cache_directory("wave9b-consolidated-harvested-ic");
+        let _ = std::fs::remove_dir_all(&directory);
+        const SOURCES: &[(&str, &str)] = &[(
+            "wave9b_app.mjs",
+            r#"
+            export function fragAccumulate(nodes, sink) {
+                let total = 0;
+                for (let i = 0; i < nodes.length; i++) {
+                    const n = nodes[i];
+                    if (n.kind >= 15) {
+                        total += n.weight + 2;
+                    } else {
+                        total += n.weight;
+                    }
+                }
+                sink.total = total;
+                sink.count = sink.count + 1;
+                return total;
+            }
+            export function fragBonus(sink, factor) {
+                let v = sink.total * factor + sink.count;
+                sink.last = v;
+                return v;
+            }
+            Object.assign(globalThis, { fragAccumulate, fragBonus });
+            "#,
+        )];
+        let compile_on_cache = |store: &mut wasmtime::Store<crate::host::Host>,
+                                request: &mut TierUpRequest|
+         -> (Option<String>, CompiledTierUp) {
+            let engine = store.engine().clone();
+            crate::units::on_compiler_thread(|| {
+                TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                let key = request.prepare_worker_cache(&engine);
+                let saw_const_ic = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = saw_const_ic.clone();
+                let check_harvested = !request.harvested_ics.is_empty();
+                let result = request
+                    .compile_on_worker(&engine, None, move |eng, wasm, full| {
+                        if check_harvested {
+                            let wat = wasmprinter::print_bytes(wasm)?;
+                            for body in wat.split("\n  (func ") {
+                                let header = body.lines().next().unwrap_or("");
+                                if header.contains("fragAccumulate")
+                                    && !body.contains("offset=24")
+                                    && !body.contains("offset=28")
+                                {
+                                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        crate::units::script_module(eng, wasm, full)
+                    })
+                    .unwrap();
+                if check_harvested && !result.cached {
+                    assert!(
+                        saw_const_ic.load(std::sync::atomic::Ordering::Relaxed),
+                        "consolidated Tier-2 unit with worker_cache=true must bake zero-memory-load constant Read & Store ICs"
+                    );
+                }
+                TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                Ok((key, result))
+            })
+            .unwrap()
+        };
+
+        let launch_worker = |diverge_shapes: bool| -> wasmtime::Store<crate::host::Host> {
+            let mut store = super::http::tests::modules_with_threshold(64, SOURCES, true, 20);
+            crate::dynamic::configure_node_tiering(&mut store);
+            store
+                .data_mut()
+                .embedded
+                .dynamic
+                .as_mut()
+                .unwrap()
+                .background
+                .as_mut()
+                .unwrap()
+                .http_promotions = None;
+            if diverge_shapes {
+                turn(
+                    &mut store,
+                    "globalThis.__diverge = [{ d0: 1, d1: 2 }, { d2: 3, d3: 4 }, { d4: 5, d5: 6 }, { d6: 7, d7: 8 }];",
+                );
+            }
+            turn(
+                &mut store,
+                "
+                globalThis.bimodal = [
+                    { kind: 10, weight: 5 },
+                    { extra: 99, kind: 20, weight: 7 }
+                ];
+                globalThis.sink = { total: 0, count: 0, last: 0 };
+                ",
+            );
+            store
+        };
+
+        // Worker 1: cold `.tier` cache. Promotes 2 fragments separately, warms Read + Store ICs,
+        // and compiles consolidated Tier-2 super-unit with `worker_cache = true`, `link_runtime`,
+        // and `HarvestedOwn` constant Read + Store ICs.
+        let mut store1 = launch_worker(false);
+        turn(
+            &mut store1,
+            "for (let r = 0; r < 40; r++) { if (fragAccumulate(bimodal, sink) !== 14) throw new Error('w1 f1'); }",
+        );
+        let mut reqs1 = take_tier_up_requests(&mut store1).unwrap();
+        assert_eq!(reqs1.len(), 1);
+        let (_, frag1_w1) = compile_on_cache(&mut store1, &mut reqs1[0]);
+        assert!(!frag1_w1.cached);
+        assert!(install_tier_up(&mut store1, frag1_w1).unwrap());
+
+        turn(
+            &mut store1,
+            "for (let r = 0; r < 40; r++) { fragAccumulate(bimodal, sink); if (fragBonus(sink, 3) !== 42 + sink.count) throw new Error('w1 f2'); }",
+        );
+        let mut reqs1b = take_tier_up_requests(&mut store1).unwrap();
+        assert_eq!(reqs1b.len(), 1);
+        let (_, frag2_w1) = compile_on_cache(&mut store1, &mut reqs1b[0]);
+        assert!(!frag2_w1.cached);
+        assert!(install_tier_up(&mut store1, frag2_w1).unwrap());
+
+        let trigger_consolidate = |store: &mut wasmtime::Store<crate::host::Host>| {
+            let state = store.data_mut().embedded.dynamic.as_mut().unwrap();
+            let store_id = state.id;
+            let queue = state.background.as_mut().unwrap();
+            queue.crossings = queue.crossings.saturating_add(CONSOLIDATE_CROSSINGS * 2);
+            queue.enqueue_quiet_crossing_consolidations(store_id);
+            queue.node_idle_turns = CONSOLIDATE_IDLE_TURNS;
+        };
+
+        // Warm both Tier-1 fragments so their live 32-byte Read & Store IC cells are populated.
+        turn(
+            &mut store1,
+            "for (let r = 0; r < 20; r++) { fragAccumulate(bimodal, sink); fragBonus(sink, 3); }",
+        );
+        trigger_consolidate(&mut store1);
+        let mut cons1_reqs = take_tier_up_requests(&mut store1).unwrap();
+        assert_eq!(cons1_reqs.len(), 1, "expected consolidated Tier-2 request on Worker 1");
+        assert!(cons1_reqs[0].worker_cache, "Origin::Consolidate must keep worker_cache=true");
+        assert!(cons1_reqs[0].link_runtime.is_some() || !store1.engine().offscript_links_imports());
+        assert!(
+            cons1_reqs[0].harvested_ics.values().any(|m| {
+                m.keys().any(|(k, _, _)| *k == crate::lookups::compact_ic::IcSiteKind::Read)
+                    && m.keys().any(|(k, _, _)| *k == crate::lookups::compact_ic::IcSiteKind::Store)
+            }),
+            "Origin::Consolidate must harvest both Read and Store constant-shape ICs"
+        );
+        let (cons1_key, cons1_compiled) = compile_on_cache(&mut store1, &mut cons1_reqs[0]);
+        assert!(!cons1_compiled.cached);
+        let saved_w1_module = cons1_compiled.module.clone();
+        let saved_w1_unit = cons1_compiled.unit.clone();
+        assert!(
+            saved_w1_unit
+                .dependencies
+                .iter()
+                .any(|(off, _)| (*off & HARVESTED_SHAPE_DEP_MASK) == HARVESTED_SHAPE_DEP_TAG),
+            "compiled Tier-2 ScriptUnit must persist HARVESTED_SHAPE_DEP_TAG dependencies in .tier"
+        );
+        assert!(install_tier_up(&mut store1, cons1_compiled).unwrap());
+        turn(
+            &mut store1,
+            "sink.count = 0; if (fragAccumulate(bimodal, sink) !== 14 || fragBonus(sink, 3) !== 43 || sink.last !== 43) throw new Error('w1 post');",
+        );
+
+        // Worker 2: shares `.tier` directory with deterministic identical shapes.
+        // Both Tier-1 fragments load from `.tier` (`cached == true`), preserve `ic_layout`
+        // via `IC_LAYOUT_DEP_TAG`, harvest the exact same constant shapes, and hit Worker 1's
+        // consolidated Tier-2 `.tier` (`cached == true`) with zero recompilation!
+        let mut store2 = launch_worker(false);
+        turn(
+            &mut store2,
+            "for (let r = 0; r < 40; r++) { if (fragAccumulate(bimodal, sink) !== 14) throw new Error('w2 f1'); }",
+        );
+        let mut reqs2 = take_tier_up_requests(&mut store2).unwrap();
+        let (_, frag1_w2) = compile_on_cache(&mut store2, &mut reqs2[0]);
+        assert!(frag1_w2.cached, "Worker 2 Tier-1 fragment 1 must hit .tier cache");
+        assert!(install_tier_up(&mut store2, frag1_w2).unwrap());
+
+        turn(
+            &mut store2,
+            "for (let r = 0; r < 40; r++) { fragAccumulate(bimodal, sink); if (fragBonus(sink, 3) !== 42 + sink.count) throw new Error('w2 f2'); }",
+        );
+        let mut reqs2b = take_tier_up_requests(&mut store2).unwrap();
+        let (_, frag2_w2) = compile_on_cache(&mut store2, &mut reqs2b[0]);
+        assert!(frag2_w2.cached, "Worker 2 Tier-1 fragment 2 must hit .tier cache");
+        assert!(install_tier_up(&mut store2, frag2_w2).unwrap());
+
+        turn(
+            &mut store2,
+            "for (let r = 0; r < 20; r++) { fragAccumulate(bimodal, sink); fragBonus(sink, 3); }",
+        );
+        trigger_consolidate(&mut store2);
+        let mut cons2_reqs = take_tier_up_requests(&mut store2).unwrap();
+        assert_eq!(cons2_reqs.len(), 1);
+        assert!(
+            !cons2_reqs[0].harvested_ics.is_empty(),
+            "Worker 2 must recover ic_layout from cached Tier-1 .tier units and harvest constant shapes"
+        );
+        let (cons2_key, cons2_compiled) = compile_on_cache(&mut store2, &mut cons2_reqs[0]);
+        assert_eq!(cons1_key, cons2_key, "Workers 1 and 2 with deterministic shapes must produce identical .tier cache keys");
+        assert!(cons2_compiled.cached, "Worker 2 consolidated Tier-2 super-unit must hit Worker 1's .tier cache");
+        assert!(install_tier_up(&mut store2, cons2_compiled).unwrap());
+        turn(
+            &mut store2,
+            "sink.count = 0; if (fragAccumulate(bimodal, sink) !== 14 || fragBonus(sink, 3) !== 43 || sink.last !== 43) throw new Error('w2 post');",
+        );
+
+        // Worker 3: diverged startup shapes (`__diverge` shifts PropertyShape IDs before `bimodal` & `sink`).
+        // Verify BOTH:
+        // (a) `harvested_ic_cache_markers` produces a disjoint cache key from Worker 1, AND
+        // (b) `validate_harvested_shapes` rejects Worker 1's `.tier` unit (`Ok(false)`), sets
+        //     `cache_rejected = true`, and recompiles Store 3's valid consolidated super-unit!
+        let mut store3 = launch_worker(true);
+        turn(
+            &mut store3,
+            "for (let r = 0; r < 40; r++) { fragAccumulate(bimodal, sink); }",
+        );
+        let mut reqs3 = take_tier_up_requests(&mut store3).unwrap();
+        let (_, frag1_w3) = compile_on_cache(&mut store3, &mut reqs3[0]);
+        assert!(install_tier_up(&mut store3, frag1_w3).unwrap());
+        turn(
+            &mut store3,
+            "for (let r = 0; r < 40; r++) { fragAccumulate(bimodal, sink); fragBonus(sink, 3); }",
+        );
+        let mut reqs3b = take_tier_up_requests(&mut store3).unwrap();
+        let (_, frag2_w3) = compile_on_cache(&mut store3, &mut reqs3b[0]);
+        assert!(install_tier_up(&mut store3, frag2_w3).unwrap());
+        turn(
+            &mut store3,
+            "for (let r = 0; r < 20; r++) { fragAccumulate(bimodal, sink); fragBonus(sink, 3); }",
+        );
+        trigger_consolidate(&mut store3);
+        let mut cons3_reqs = take_tier_up_requests(&mut store3).unwrap();
+        assert_eq!(cons3_reqs.len(), 1);
+        let engine3 = store3.engine().clone();
+        let cons3_key = crate::units::on_compiler_thread(|| {
+            TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+            let k = cons3_reqs[0].prepare_worker_cache(&engine3);
+            TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+            Ok(k)
+        })
+        .unwrap();
+        assert_ne!(
+            cons1_key, cons3_key,
+            "diverged shapes must hash to a distinct .tier cache key via harvested_ic_cache_markers"
+        );
+        let forged_stale_hit = CompiledTierUp {
+            #[cfg(feature = "adaptive-codegen")]
+            publish: None,
+            ticket: cons3_reqs[0].ticket,
+            module: saved_w1_module,
+            unit: saved_w1_unit,
+            cached: true,
+            whole: None,
+        };
+        assert!(
+            !install_tier_up(&mut store3, forged_stale_hit).unwrap(),
+            "validate_harvested_shapes must reject a cached Tier-2 unit whose baked shape IDs point to diverged PropertyShapes"
+        );
+        let mut cons3_retry = take_tier_up_requests(&mut store3).unwrap();
+        assert_eq!(cons3_retry.len(), 1, "rejected cached consolidation ticket must re-dispatch cleanly");
+        assert!(!cons3_retry[0].cached);
+        let (_, cons3_recompiled) = compile_on_cache(&mut store3, &mut cons3_retry[0]);
+        assert!(!cons3_recompiled.cached);
+        assert!(install_tier_up(&mut store3, cons3_recompiled).unwrap());
+        turn(
+            &mut store3,
+            "sink.count = 0; if (fragAccumulate(bimodal, sink) !== 14 || fragBonus(sink, 3) !== 43 || sink.last !== 43) throw new Error('w3 post');",
+        );
+
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

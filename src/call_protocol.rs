@@ -1873,14 +1873,17 @@ fn module_targets(
 /// An eight-slot body's parameters: scope, receiver, slots, count, metadata.
 const WIDE_PARAMS: usize = 4 + crate::wide_calls::WIDTH;
 
-/// Function names with exactly two distinct marked scalar bodies, for 2-target
-/// polymorphic direct-call dispatch in loops.
+/// Maximum targets in a polymorphic inline direct-call dispatch (`2..=4`).
+const MAX_POLY_TARGETS: usize = 4;
+
+/// Function names with 2..=4 distinct marked scalar bodies, for polymorphic
+/// direct-call dispatch.
 fn poly_direct_targets(
     module: &WatModule,
     entries: &[tarnik_ast::Name],
     base: usize,
     marks: &BTreeMap<i32, i32>,
-) -> HashMap<i32, [(i32, String); 2]> {
+) -> HashMap<i32, Vec<(i32, String)>> {
     let defined: std::collections::HashSet<_> = module.all_functions().into_iter().map(|f| f.name.as_str()).collect();
     let mut by_name: HashMap<String, Vec<(i32, String)>> = HashMap::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -1894,15 +1897,16 @@ fn poly_direct_targets(
         {
             continue;
         }
-        by_name.entry(name.to_owned()).or_default().push((code, body));
+        let list = by_name.entry(name.to_owned()).or_default();
+        if !list.iter().any(|(c, _)| *c == code) {
+            list.push((code, body));
+        }
     }
-    let by_bytes: HashMap<Vec<u8>, [(i32, String); 2]> = by_name
+    let by_bytes: HashMap<Vec<u8>, Vec<(i32, String)>> = by_name
         .into_iter()
-        .filter_map(|(name, mut targets)| {
-            if targets.len() != 2 || targets[0].0 == targets[1].0 { return None; }
-            let second = targets.pop().unwrap();
-            let first = targets.pop().unwrap();
-            Some((name.encode_utf16().flat_map(u16::to_le_bytes).collect(), [first, second]))
+        .filter_map(|(name, targets)| {
+            if !(2..=MAX_POLY_TARGETS).contains(&targets.len()) { return None; }
+            Some((name.encode_utf16().flat_map(u16::to_le_bytes).collect(), targets))
         })
         .collect();
     let mut targets = HashMap::new();
@@ -1912,18 +1916,18 @@ fn poly_direct_targets(
     let longest = by_bytes.keys().map(Vec::len).max().unwrap_or(0);
     for (offset, bytes) in &module.data {
         if bytes.len() > longest || !module.is_name(*offset) { continue; }
-        if let Some(pair) = by_bytes.get(bytes.as_slice())
+        if let Some(group) = by_bytes.get(bytes.as_slice())
             && let Ok(offset) = i32::try_from(*offset)
         {
-            targets.insert(offset, pair.clone());
+            targets.insert(offset, group.clone());
         }
     }
     if !module.shared_data_offsets.is_empty() || !module.shared_data_lookups.is_empty() {
-        for (bytes, pair) in &by_bytes {
+        for (bytes, group) in &by_bytes {
             if let Some(offset) = module.data_offset_of(bytes)
                 && let Ok(offset) = i32::try_from(offset)
             {
-                targets.insert(offset, pair.clone());
+                targets.insert(offset, group.clone());
             }
         }
     }
@@ -2152,13 +2156,13 @@ fn direct_method_targets(
     }).collect()
 }
 
-/// Method names defined by exactly two distinct marked scalar bodies (e.g.
-/// two classes or object literals implementing the same interface method),
-/// enabling 2-target polymorphic direct-call dispatch in loops.
+/// Method names defined by 2..=4 distinct marked scalar bodies (e.g.
+/// classes or object literals implementing the same interface method),
+/// enabling 2/3/4-target polymorphic direct-call dispatch.
 fn poly_method_targets(
     module: &WatModule, graph: &Graph, entries: &[Name], base: usize,
     marks: &BTreeMap<i32, i32>,
-) -> HashMap<i32, [(i32, String); 2]> {
+) -> HashMap<i32, Vec<(i32, String)>> {
     let mut candidates: HashMap<i32, Option<Vec<i32>>> = HashMap::new();
     for site in graph.facts.iter().flat_map(|facts| &facts.sites) {
         if site.strict.is_none() || !marks.contains_key(&site.code) { continue; }
@@ -2196,7 +2200,7 @@ fn poly_method_targets(
         candidates.entry(key).and_modify(|slot| {
             if let Some(codes) = slot {
                 if !codes.contains(&site.code) {
-                    if codes.len() < 2 {
+                    if codes.len() < MAX_POLY_TARGETS {
                         codes.push(site.code);
                     } else {
                         *slot = None;
@@ -2207,15 +2211,224 @@ fn poly_method_targets(
     }
     candidates.into_iter().filter_map(|(key, codes)| {
         let codes = codes?;
-        if codes.len() != 2 { return None; }
+        if !(2..=MAX_POLY_TARGETS).contains(&codes.len()) { return None; }
         let resolve = |code: i32| -> Option<(i32, String)> {
             let entry = usize::try_from(code).ok()?.checked_sub(base).and_then(|index| entries.get(index))?;
             let scalar = format!("fs_scalar_body_{}", entry.trim_start_matches('$'));
             let body = module.get_function_exact(&scalar)?;
             (body.params.len() <= 8).then_some((code, scalar))
         };
-        Some((key, [resolve(codes[0])?, resolve(codes[1])?]))
+        let resolved: Option<Vec<_>> = codes.into_iter().map(resolve).collect();
+        Some((key, resolved?))
     }).collect()
+}
+
+/// Extract `2..=4` distinct scalar targets from a `$fs_array_from_literal`
+/// suffix at the tail of `code` (used for `const handlers = [f0, f1, f2, f3]`).
+fn extract_function_array_literal<'a>(
+    module: &WatModule,
+    code: &'a [W],
+    local_callees: &HashMap<String, CalleeHint>,
+    slots: &[(tarnik_ast::Name, i32, i32)],
+    targets: &HashMap<i32, (i32, String)>,
+    code_targets: &HashMap<i32, String>,
+) -> Option<Vec<(i32, String)>> {
+    let [prefix @ .., W::ArrayNewFixed(arr_ty, cap_u16), W::I32Const(m_i32), W::Call(create_fn)] = code else {
+        return None;
+    };
+    if arr_ty != "$AnyrefArray" || create_fn != "$fs_array_from_literal" {
+        return None;
+    }
+    let m = usize::try_from(*m_i32).ok()?;
+    let cap = usize::from(*cap_u16);
+    if !(2..=MAX_POLY_TARGETS).contains(&m) || cap < m {
+        return None;
+    }
+    let pad = cap - m;
+    if prefix.len() < pad * 2 {
+        return None;
+    }
+    let val_end = prefix.len() - pad * 2;
+    for p in 0..pad {
+        if !matches!(&prefix[val_end + p * 2..val_end + p * 2 + 2], [W::I32Const(3), W::RefI31]) {
+            return None;
+        }
+    }
+    let elem_slices = operand_slices(module, &prefix[..val_end], m)?;
+    let elems_start = val_end.checked_sub(elem_slices.iter().map(|s| s.len()).sum::<usize>())?;
+    let mut before = &prefix[..elems_start];
+    // Peel temp-local assignments (`e_0; local.set $t0; ...; local.get $t0 ...`)
+    // emitted by the frontend around array literal elements.
+    let mut temp_defs: HashMap<&'a str, &'a [W]> = HashMap::new();
+    for _ in 0..m {
+        let Some((W::LocalSet(tmp), rest)) = before.split_last() else { break };
+        let Some(slices) = operand_slices(module, rest, 1) else { break };
+        let slice = slices[0];
+        temp_defs.insert(tmp.as_str(), slice);
+        before = &rest[..rest.len() - slice.len()];
+    }
+    let resolve_slice = |mut slice: &'a [W]| -> Option<(i32, String)> {
+        if let [W::LocalGet(loc)] = slice {
+            if let Some(CalleeHint::Direct(t)) = local_callees.get(loc.as_str()) {
+                return Some(t.clone());
+            }
+            if let Some(CalleeHint::Named(id, false)) = local_callees.get(loc.as_str())
+                && let Some(t) = targets.get(id)
+            {
+                return Some(t.clone());
+            }
+            if let Some(id) = binding_name(loc)
+                && let Some(t) = targets.get(&id)
+            {
+                return Some(t.clone());
+            }
+            if let Some(peeled) = temp_defs.get(loc.as_str()) {
+                slice = peeled;
+            }
+        }
+        if let Some(c) = creation_code(slice)
+            && let Some(s) = code_targets.get(&c)
+        {
+            return Some((c, s.clone()));
+        }
+        match slice {
+            [.., id, W::Call(read)] if matches!(read.as_str(), "$get_variable" | "$fs_global_get") => {
+                targets.get(&id.i32_identity()?).cloned()
+            }
+            [.., id, _, W::Call(read)]
+                if read == "$fs_local_module_read_at"
+                    || read == "$fs_module_read_at"
+                    || read.starts_with(crate::module_sites::CONSTANT_PREFIX) =>
+            {
+                targets.get(&id.i32_identity()?).cloned()
+            }
+            [.., W::Call(read)] if read.starts_with("$fs_global_read_") => {
+                let id = read.strip_prefix("$fs_global_read_")?.parse::<i32>().ok()?;
+                targets.get(&id).cloned()
+            }
+            [.., W::LocalGet(entries_loc), W::I32Const(idx), W::ArrayGet(ty)] if ty == "$EntriesArray" => {
+                let id = slot_name(slots, entries_loc, *idx)?;
+                targets.get(&id).cloned()
+            }
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(m);
+    for slice in elem_slices {
+        let target = resolve_slice(slice)?;
+        if !out.iter().any(|(c, _): &(i32, String)| *c == target.0) {
+            out.push(target);
+        }
+    }
+    (2..=MAX_POLY_TARGETS).contains(&out.len()).then_some(out)
+}
+
+/// Bindings across `scalar_functions` initialized once to a 2..=4-element
+/// function-array literal (`const fns = [f0, f1, f2, f3]`).
+fn poly_array_bindings(
+    module: &WatModule,
+    scalar_functions: &[tarnik_ast::Name],
+    slot_names: &HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
+    targets: &HashMap<i32, (i32, String)>,
+    code_targets: &HashMap<i32, String>,
+) -> HashMap<i32, Vec<(i32, String)>> {
+    let mut bindings: HashMap<i32, Option<Vec<(i32, String)>>> = HashMap::new();
+    let empty_callees = HashMap::new();
+    fn record(
+        bindings: &mut HashMap<i32, Option<Vec<(i32, String)>>>,
+        id: i32,
+        group: Option<Vec<(i32, String)>>,
+    ) {
+        bindings
+            .entry(id)
+            .and_modify(|cur| {
+                if *cur != group {
+                    *cur = None;
+                }
+            })
+            .or_insert(group);
+    }
+    fn scan_list(
+        module: &WatModule,
+        list: &[W],
+        slots: &[(tarnik_ast::Name, i32, i32)],
+        targets: &HashMap<i32, (i32, String)>,
+        code_targets: &HashMap<i32, String>,
+        empty_callees: &HashMap<String, CalleeHint>,
+        bindings: &mut HashMap<i32, Option<Vec<(i32, String)>>>,
+    ) {
+        for (i, w) in list.iter().enumerate() {
+            match w {
+                W::LocalSet(loc) | W::LocalTee(loc) => {
+                    if let Some(id) = binding_name(loc) {
+                        let group = extract_function_array_literal(
+                            module,
+                            &list[..i],
+                            empty_callees,
+                            slots,
+                            targets,
+                            code_targets,
+                        );
+                        record(bindings, id, group);
+                    }
+                }
+                W::ArraySet(ty) if ty == "$EntriesArray" && i >= 3 => {
+                    if let [.., W::LocalGet(entries_loc), W::I32Const(idx), val] = &list[..i]
+                        && let Some(id) = slot_name(slots, entries_loc, *idx)
+                    {
+                        let group = match val {
+                            W::LocalGet(tmp) => {
+                                list[..i - 3].iter().rposition(|x| matches!(x, W::LocalSet(s) | W::LocalTee(s) if s == tmp))
+                                    .and_then(|pos| extract_function_array_literal(module, &list[..pos], empty_callees, slots, targets, code_targets))
+                            }
+                            _ => None,
+                        };
+                        record(bindings, id, group);
+                    }
+                }
+                W::Call(c) if (c == "$declare_variable" || c == "$set_variable") => {
+                    let argc = if c == "$declare_variable" { 4 } else { 3 };
+                    if let Some(slices) = operand_slices(module, &list[..i], argc)
+                        && let Some(id) = slices[1].last().and_then(W::i32_identity)
+                    {
+                        let group = extract_function_array_literal(
+                            module,
+                            slices[2],
+                            empty_callees,
+                            slots,
+                            targets,
+                            code_targets,
+                        );
+                        record(bindings, id, group);
+                    }
+                }
+                _ => {}
+            }
+            for nested in tarnik_ast::rewrite::nested_lists(w) {
+                scan_list(module, &nested.borrow(), slots, targets, code_targets, empty_callees, bindings);
+            }
+        }
+    }
+    for name in scalar_functions {
+        if module.is_frozen(name) {
+            continue;
+        }
+        let Some(function) = module.get_function(name) else { continue };
+        let slots = slot_names
+            .get(tarnik_ast::NameText::new(name.trim_start_matches("fs_scalar_body_")))
+            .or_else(|| slot_names.get(tarnik_ast::NameText::new(program_function(name))))
+            .map_or(&[][..], Vec::as_slice);
+        scan_list(
+            module,
+            &function.body.borrow(),
+            slots,
+            targets,
+            code_targets,
+            &empty_callees,
+            &mut bindings,
+        );
+    }
+    bindings.into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
 }
 
 /// The name id of a JS binding local (`$fs_binding_<id>`, `$fs_lexical_<id>_...`).
@@ -2273,7 +2486,10 @@ const NATIVE_THIS: &str = "$fs_direct_native_this";
 enum CalleeHint {
     Direct((i32, String)),
     Named(i32, bool),
-    Pair([(i32, String); 2], bool),
+    /// 2..=4 candidate targets; `bool` is true when non-null receivers (`obj.m()` / `arr[i]()`) are allowed.
+    Poly(Vec<(i32, String)>, bool),
+    /// Local holding a 2..=4-element function array literal `[f0, f1, ...]`.
+    FunctionArray(Vec<(i32, String)>),
 }
 
 // Feedback retains only an integer marker, never a JS/GC root or a worker-side
@@ -2694,7 +2910,7 @@ fn direct_calls(
     slot_names: &std::collections::HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
     mut methods: HashMap<i32, (i32, String)>,
     mut wide_methods: HashMap<i32, (i32, String)>,
-    poly_methods: HashMap<i32, [(i32, String); 2]>,
+    poly_methods: HashMap<i32, Vec<(i32, String)>>,
     inferred: HashMap<i32, (i32, String)>,
     module_inferred: &[HashMap<i32, (i32, String)>],
     wide_inferred: HashMap<i32, (i32, String)>,
@@ -2877,17 +3093,30 @@ fn direct_calls(
     // every call for a guard that always falls back. Borrow existing names.
     let mut strictness: Option<HashMap<&str, bool>> = None;
     let mut numeric_used = BTreeSet::new();
+    let array_bindings = poly_array_bindings(module, scalar_functions, slot_names, &targets, &code_targets);
     // Bodies with an entry for Number arguments, and the slots it takes
-    // unboxed (`numeric_arguments`); the entries sites call.
-    let number_slots: HashMap<String, u8> = targets
+    // unboxed (`numeric_arguments` or unhinted pure-numeric parameter synthesis);
+    // the entries sites call.
+    let candidate_scalars: BTreeSet<&str> = targets
         .values().chain(methods.values()).chain(poly_targets.values().flatten()).chain(poly_methods.values().flatten()).chain(feedback_targets.values())
+        .chain(array_bindings.values().flatten())
         .chain(module_direct.iter().flat_map(HashMap::values))
         .filter(|(code, _)| *code >= 0)
         .map(|(_, scalar)| scalar.as_str())
         .chain(code_targets.values().map(String::as_str))
-        .collect::<BTreeSet<_>>()
+        .collect();
+    let mut synthetic_number_slots: HashMap<String, u8> = HashMap::new();
+    let number_slots: HashMap<String, u8> = candidate_scalars
         .into_iter()
-        .filter_map(|scalar| crate::numeric_arguments::slots(module, scalar).map(|slots| (scalar.to_owned(), slots)))
+        .filter_map(|scalar| {
+            if let Some(slots) = crate::numeric_arguments::slots(module, scalar) {
+                return Some((scalar.to_owned(), slots));
+            }
+            let mask = unhinted_number_slots(module, scalar)?;
+            let _hint = crate::param_feedback::synthetic_number_hint(4, mask)?;
+            synthetic_number_slots.insert(scalar.to_owned(), mask);
+            Some((scalar.to_owned(), mask))
+        })
         .collect();
     let mut number_entries: BTreeSet<(String, bool)> = BTreeSet::new();
     let mut script_numbers = BTreeSet::new();
@@ -3022,6 +3251,8 @@ fn direct_calls(
         let mut sites = 0;
         let mut poly_sites = 0usize;
         let mut native_this_used = false;
+        let mut spill_sites = 0usize;
+        let mut spill_locals: Vec<(String, tarnik_ast::WasmType)> = Vec::new();
         let cross_unit_start = cross_unit_sites;
         let mut construct_state = false;
         let relocatable=module.unit_table_base.is_some();
@@ -3035,16 +3266,23 @@ fn direct_calls(
             .into_iter().flatten().map(|(id, ..)| *id).collect();
         let target_of = |id: &i32| own_direct.and_then(|targets| targets.get(id))
             .or_else(|| if own_imports.contains(id) { None } else { targets.get(id) });
-        let resolve_mono_hint = |hint: &CalleeHint| -> Option<((i32, String), bool)> {
+        let resolve_hint_targets = |hint: &CalleeHint| -> Option<(Vec<(i32, String)>, bool)> {
             match hint {
-                CalleeHint::Direct(target) => Some((target.clone(), false)),
+                CalleeHint::Direct(target) => Some((vec![target.clone()], false)),
                 CalleeHint::Named(id, method) => {
                     if *method && let Some(target) = methods.get(id) {
-                        return Some((target.clone(), true));
+                        return Some((vec![target.clone()], true));
                     }
-                    target_of(id).map(|t| (t.clone(), *method))
+                    if let Some(target) = target_of(id) {
+                        return Some((vec![target.clone()], *method));
+                    }
+                    if *method && let Some(group) = poly_methods.get(id) {
+                        return Some((group.clone(), true));
+                    }
+                    poly_targets.get(id).map(|group| (group.clone(), *method))
                 }
-                CalleeHint::Pair(..) => None,
+                CalleeHint::Poly(group, method) => Some((group.clone(), *method)),
+                CalleeHint::FunctionArray(_) => None,
             }
         };
         let merge_callees = |a: HashMap<String, CalleeHint>, b: HashMap<String, CalleeHint>| -> HashMap<String, CalleeHint> {
@@ -3053,10 +3291,15 @@ fn direct_calls(
                 if let Some(v_b) = b.get(&k) {
                     if v_a == *v_b {
                         merged.insert(k, v_a);
-                    } else if let (Some((t0, m0)), Some((t1, m1))) = (resolve_mono_hint(&v_a), resolve_mono_hint(v_b))
-                        && t0.0 != t1.0
-                    {
-                        merged.insert(k, CalleeHint::Pair([t0, t1], m0 || m1));
+                    } else if let (Some((mut g0, m0)), Some((g1, m1))) = (resolve_hint_targets(&v_a), resolve_hint_targets(v_b)) {
+                        for t in g1 {
+                            if !g0.iter().any(|(c, _)| *c == t.0) {
+                                g0.push(t);
+                            }
+                        }
+                        if (2..=MAX_POLY_TARGETS).contains(&g0.len()) {
+                            merged.insert(k, CalleeHint::Poly(g0, m0 || m1));
+                        }
                     }
                 }
             }
@@ -3085,6 +3328,47 @@ fn direct_calls(
                         }
                         [.., id, W::Call(read)] if read == "$fs_get_call_property" => {
                             id.i32_identity().map(|id| CalleeHint::Named(id, true))
+                        }
+                        [prefix @ .., W::Call(read)]
+                            if matches!(
+                                read.as_str(),
+                                "$fs_get_numeric_index"
+                                    | "$fs_element_int32_index"
+                                    | "$get_property_or_array_value"
+                            ) =>
+                        {
+                            operand_slices(rewriter.module(), prefix, 2).and_then(|slices| {
+                                let arr_slice = slices[0];
+                                match arr_slice {
+                                    [W::LocalGet(arr_loc)] => {
+                                        if let Some(CalleeHint::FunctionArray(group)) = callees.get(arr_loc.as_str()) {
+                                            return Some(CalleeHint::Poly(group.clone(), true));
+                                        }
+                                        if let Some(CalleeHint::Named(id, false)) = callees.get(arr_loc.as_str())
+                                            && let Some(group) = array_bindings.get(id)
+                                        {
+                                            return Some(CalleeHint::Poly(group.clone(), true));
+                                        }
+                                        binding_name(arr_loc)
+                                            .and_then(|id| array_bindings.get(&id))
+                                            .map(|group| CalleeHint::Poly(group.clone(), true))
+                                    }
+                                    [.., id, W::Call(r)] if matches!(r.as_str(), "$get_variable" | "$fs_global_get") => {
+                                        array_bindings
+                                            .get(&id.i32_identity()?)
+                                            .map(|group| CalleeHint::Poly(group.clone(), true))
+                                    }
+                                    [.., W::Call(r)] if r.starts_with("$fs_global_read_") => {
+                                        let id = r.strip_prefix("$fs_global_read_")?.parse::<i32>().ok()?;
+                                        array_bindings.get(&id).map(|group| CalleeHint::Poly(group.clone(), true))
+                                    }
+                                    [.., W::LocalGet(entries_loc), W::I32Const(idx), W::ArrayGet(ty)] if ty == "$EntriesArray" => {
+                                        let id = slot_name(slots, entries_loc, *idx)?;
+                                        array_bindings.get(&id).map(|group| CalleeHint::Poly(group.clone(), true))
+                                    }
+                                    _ => None,
+                                }
+                            })
                         }
                         // A module's cached variable read (src/module_sites.rs).
                         [.., id, _, W::Call(read)] if read == "$fs_local_module_read_at" || read == "$fs_module_read_at"
@@ -3121,7 +3405,18 @@ fn direct_calls(
                             slot_name(slots, entries, *index).map(|id| CalleeHint::Named(id, false))
                         }
                         out => creation_code(out)
-                            .and_then(|c| code_targets.get(&c).map(|s| CalleeHint::Direct((c, s.clone())))),
+                            .and_then(|c| code_targets.get(&c).map(|s| CalleeHint::Direct((c, s.clone()))))
+                            .or_else(|| {
+                                extract_function_array_literal(
+                                    rewriter.module(),
+                                    out,
+                                    callees,
+                                    slots,
+                                    &targets,
+                                    &code_targets,
+                                )
+                                .map(CalleeHint::FunctionArray)
+                            }),
                     };
                     match hint {
                         Some(direct @ CalleeHint::Direct(_)) => {
@@ -3130,14 +3425,15 @@ fn direct_calls(
                         Some(CalleeHint::Named(id, method))
                             if target_of(&id).is_some()
                                 || (!method && (wide_targets.contains_key(&id) || own_wide.is_some_and(|wide| wide.contains_key(&id))
-                                    || own_aliases.is_some_and(|aliases| aliases.contains_key(&id))))
+                                    || own_aliases.is_some_and(|aliases| aliases.contains_key(&id))
+                                    || array_bindings.contains_key(&id)))
                                 || poly_targets.contains_key(&id)
                                 || (method && (methods.contains_key(&id) || wide_methods.contains_key(&id) || poly_methods.contains_key(&id))) =>
                         {
                             callees.insert(local.to_string(), CalleeHint::Named(id, method));
                         }
-                        Some(pair @ CalleeHint::Pair(..)) => {
-                            callees.insert(local.to_string(), pair);
+                        Some(poly @ (CalleeHint::Poly(..) | CalleeHint::FunctionArray(..))) => {
+                            callees.insert(local.to_string(), poly);
                         }
                         _ => {
                             callees.remove(local.as_str());
@@ -3239,7 +3535,7 @@ fn direct_calls(
                                     .filter(|t| narrow_ok(t))?;
                                 Some((narrow.clone(), false, method, method))
                             }
-                            CalleeHint::Pair(..) => None,
+                            CalleeHint::Poly(..) | CalleeHint::FunctionArray(..) => None,
                         });
                     if observed.is_some_and(|obs| hinted.as_ref().is_some_and(|(h, ..)| h.0 == obs.0)) {
                         static_sites += 1;
@@ -3510,44 +3806,54 @@ fn direct_calls(
                         [W::LocalGet(local)] => Some(local.as_str()),
                         _ => None,
                     };
-                    let hinted = match arguments.as_slice() {
-                        [_, this, rest @ ..]
-                            if duplicable(this)
-                                && rest.iter().all(|a| duplicable(a)) =>
-                        {
-                            orig_func_local.and_then(|local| {
-                                let hint = callees.get(local).cloned().or_else(|| {
-                                    binding_name(local)
-                                        .filter(|id| target_of(id).is_some())
-                                        .map(|id| CalleeHint::Named(id, false))
-                                });
-                                match hint? {
-                                    CalleeHint::Direct(target) => {
-                                        (*this == [W::ref_null_any()]).then_some((target, false, false))
-                                    }
-                                    CalleeHint::Named(id, method) => {
-                                        if !method && *this != [W::ref_null_any()] { return None; }
-                                        let binding = || own_direct.and_then(|targets| targets.get(&id))
-                                            .or_else(|| (in_loop || !new_bindings.contains(&id)).then(|| targets.get(&id)).flatten());
-                                        if method && (in_loop || !new_methods.contains(&id))
-                                            && let Some(target) = methods.get(&id) {
-                                            return Some((target.clone(), true, new_methods.contains(&id)));
-                                        }
-                                        binding().map(|target| (target.clone(), method, method))
-                                    }
-                                    CalleeHint::Pair(..) => None,
+                    // Allow non-duplicable argument subexpressions (such as chained
+                    // intra-unit calls `outer(inner(x))`) when `func` is a local and
+                    // `count`/`meta` (`arguments[6..]`) are duplicable: we evaluate
+                    // prefix operands once in exact left-to-right order before the
+                    // guard, and upgrade eligible numeric-returning inner direct calls
+                    // to forward unboxed `f64` directly without boxing.
+                    let can_spill_args = orig_func_local.is_some()
+                        && collection_intrinsic(call).is_none()
+                        && arguments.len() == 8
+                        && duplicable(arguments[6])
+                        && duplicable(arguments[7]);
+                    let all_duplicable = matches!(arguments.as_slice(), [func, this, rest @ ..]
+                        if matches!(*func, [W::LocalGet(_)]) && duplicable(this) && rest.iter().all(|a| duplicable(a)));
+                    let hinted = if all_duplicable || can_spill_args {
+                        let this = arguments[1];
+                        orig_func_local.and_then(|local| {
+                            let hint = callees.get(local).cloned().or_else(|| {
+                                binding_name(local)
+                                    .filter(|id| target_of(id).is_some())
+                                    .map(|id| CalleeHint::Named(id, false))
+                            });
+                            match hint? {
+                                CalleeHint::Direct(target) => {
+                                    (this == [W::ref_null_any()]).then_some((target, false, false))
                                 }
-                            })
-                        }
-                        _ => None,
+                                CalleeHint::Named(id, method) => {
+                                    if !method && this != [W::ref_null_any()] { return None; }
+                                    let binding = || own_direct.and_then(|targets| targets.get(&id))
+                                        .or_else(|| (in_loop || !new_bindings.contains(&id)).then(|| targets.get(&id)).flatten());
+                                    if method && (in_loop || !new_methods.contains(&id))
+                                        && let Some(target) = methods.get(&id) {
+                                        return Some((target.clone(), true, new_methods.contains(&id)));
+                                    }
+                                    binding().map(|target| (target.clone(), method, method))
+                                }
+                                CalleeHint::Poly(..) | CalleeHint::FunctionArray(..) => None,
+                            }
+                        })
+                    } else {
+                        None
                     };
                     // Retain an existing static direct path to this same
                     // body. Feedback supplies missing/different targets; it
                     // must not add receiver checks or count old guards as new.
-                    let eligible = matches!(arguments.as_slice(), [func, this, rest @ ..]
-                        if matches!(*func, [W::LocalGet(_)]) && duplicable(this) && rest.iter().all(|a| duplicable(a)));
-                    if eligible && observed.is_some_and(|observed| hinted.as_ref().is_some_and(|(hinted, ..)| hinted.0 == observed.0)) { static_sites += 1; }
-                    let use_feedback = eligible && observed.is_some_and(|observed| {
+                    let eligible = all_duplicable;
+                    let mono_eligible = all_duplicable || can_spill_args;
+                    if mono_eligible && observed.is_some_and(|observed| hinted.as_ref().is_some_and(|(hinted, ..)| hinted.0 == observed.0)) { static_sites += 1; }
+                    let use_feedback = mono_eligible && observed.is_some_and(|observed| {
                         if whole_script {
                             hinted.is_none() && arguments.last().is_some_and(|meta| *meta == [W::ref_null_any()])
                         } else {
@@ -3555,18 +3861,6 @@ fn direct_calls(
                         }
                     });
                     let split = call == crate::numeric_returns::CALL;
-                    // Two observed targets: one Function test and code load,
-                    // then a direct call of whichever matches; anything else
-                    // (a third target, a rebound or non-callable value) takes
-                    // the original call. As for one target, an arrow that
-                    // reads its receiver, or a context-sensitive target of
-                    // another strictness, would always miss: the site stays.
-                    // In a loop of a counted unit an ordinary call becomes
-                    // the unit's own compact dispatch (`localize_callback_loops`),
-                    // which two guarded calls do not beat: measured, they cost
-                    // 1-4% on loops whose targets are called, not inlined.
-                    // There only a pair of leaves both inlined in place pays.
-                    // A numeric call keeps the runtime's protocol in loops too.
                     let inlined_in_place = |(code, scalar): &(i32, String)| *code >= 0 && leaf_codes.contains(code)
                         && scalar != name.as_str()
                         && rewriter.module().get_function(scalar).and_then(|callee| crate::spec_inline::try_inline(
@@ -3621,7 +3915,7 @@ fn direct_calls(
                                 arm1.3.splice(0..0, crate::call_feedback::increment("hits"));
                                 generic.splice(0..0, crate::call_feedback::increment("misses"));
                             }
-                            let mut code_list = vec![inline_poly2_target(arguments[0], false, arm0, arm1, generic)];
+                            let mut code_list = vec![inline_poly_target(arguments[0], false, vec![arm0, arm1], generic)];
                             if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
                             code_list.push(W::local_get(DIRECT_RESULT));
                             let operands = original.iter().map(|operand| operand.len()).sum();
@@ -3665,7 +3959,11 @@ fn direct_calls(
                     // Default trampoline mode keeps the monomorphic external code
                     // guard (including cross-unit arrows) and localizes residual
                     // calls in `cross_call::expand`.
-                    if use_feedback && !construct && call == "$fs_call_scalar" && cross_call_inline()
+                     if use_feedback && !construct && call == "$fs_call_scalar" && cross_call_inline()
+                        && !all_duplicable
+                    {
+                        // Leave non-duplicable cross-call inline sites to normal handling below.
+                    } else if use_feedback && !construct && call == "$fs_call_scalar" && cross_call_inline()
                         && observed.is_some_and(|(code, _)| *code < 0)
                     {
                         let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
@@ -3708,7 +4006,7 @@ fn direct_calls(
                         // kind, and observed targets that read their receiver,
                         // need the lexical-this check.
                         let is_leaf = *code >= 0 && leaf_codes.contains(code);
-                        let spec_inlined = (is_leaf && !protocol && !construct && !arrow_this && scalar != name.as_str()
+                        let spec_inlined = (all_duplicable && is_leaf && !protocol && !construct && !arrow_this && scalar != name.as_str()
                             && (in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS || crate::spec_inline::large_caller(caller_insns)
                                 || use_feedback && crate::spec_inline::chain::enabled()))
                             .then(|| {
@@ -3781,6 +4079,126 @@ fn direct_calls(
                             sites += 1;
                             return None;
                         }
+                        // If any operand in `arguments[1..6]` is non-duplicable (such as a
+                        // chained intra-unit call `outer(inner(x))`), evaluate prefix
+                        // operands once in exact left-to-right order before the guard and
+                        // upgrade eligible numeric-returning inner direct calls to forward
+                        // unboxed `f64` directly without allocating `$Number`.
+                        let keep_frame = whole_script && use_feedback && graph.can_throw(scalar);
+                        let argc_ok = |args: &[&[W]], slots: u8| {
+                            args.get(6)
+                                .and_then(|op| op.first())
+                                .and_then(W::i32_identity)
+                                .is_some_and(|argc| (0..4).all(|s| slots & (1 << s) == 0 || (s as i32) < argc))
+                        };
+                        let raw_outer_slots = if !keep_frame && !protocol {
+                            number_slots.get(scalar).copied().filter(|&slots| {
+                                argc_ok(&arguments, slots)
+                                    && (!whole_script || !use_feedback || rewriter.module().get_function(scalar)
+                                        .and_then(|f| f.body.try_borrow().ok())
+                                        .is_some_and(|body| crate::numeric_locals::estimated_wasm_bytes(&body) <= script::MAX_NUMBER_BODY_BYTES))
+                            })
+                        } else {
+                            None
+                        };
+                        let has_split_call = rewriter.module().get_function(crate::numeric_returns::CALL).is_some();
+                        let outer_slots = raw_outer_slots.filter(|&slots| {
+                            (0..4).all(|slot| {
+                                slots & (1 << slot) == 0
+                                    || arguments.get(2 + slot).is_some_and(|op| {
+                                        unboxed_f64_operand(op).is_some()
+                                            || (has_split_call && can_upgrade_chained_numeric_arg(op, &numeric))
+                                    })
+                            })
+                        });
+                        let mut pre_guard = Vec::new();
+                        let mut materialize_prefix = Vec::new();
+                        let mut spilled_storage: Vec<Vec<W>> = Vec::new();
+                        let mut chained_locals: [Option<(String, String)>; 4] = [None, None, None, None];
+                        if !all_duplicable {
+                            if protocol || construct || !can_spill_args {
+                                return Some(instruction);
+                            }
+                            let spill_id = spill_sites;
+                            spill_sites += 1;
+                            let last_non_dup = (1..6).rev().find(|&k| !duplicable(arguments[k])).unwrap_or(0);
+                            let spill_func = format!("$fs_direct_spill{spill_id}_fn");
+                            spill_locals.push((spill_func.clone(), tarnik_ast::WasmType::Anyref));
+                            pre_guard.extend_from_slice(arguments[0]);
+                            pre_guard.push(W::local_set(&spill_func));
+                            spilled_storage.push(vec![W::local_get(&spill_func)]);
+                            for k in 1..8 {
+                                let op = arguments[k];
+                                if k <= last_non_dup && !is_immutable_const_operand(op) {
+                                    if k >= 2 && k < 6 {
+                                        let slot = k - 2;
+                                        if has_split_call && outer_slots.is_some_and(|s| s & (1 << slot) != 0) {
+                                            let chain_f64 = format!("$fs_direct_chain{spill_id}_f{slot}");
+                                            let chain_any = format!("$fs_direct_chain{spill_id}_r{slot}");
+                                            if let Some(upgraded) = try_upgrade_chained_numeric_arg(
+                                                op,
+                                                &chain_f64,
+                                                &chain_any,
+                                                &numeric,
+                                                split_result,
+                                                whole_script && use_feedback,
+                                                &mut numeric_used,
+                                                &mut number_entries,
+                                                &mut script_numbers,
+                                                &mut script_splits,
+                                                &mut plain_split,
+                                            ) {
+                                                pre_guard.extend(upgraded);
+                                                spill_locals.push((chain_f64.clone(), tarnik_ast::WasmType::F64));
+                                                spill_locals.push((chain_any.clone(), tarnik_ast::WasmType::Anyref));
+                                                materialize_prefix.extend(materialize_split_pair_in_place(
+                                                    rewriter.module(),
+                                                    &chain_f64,
+                                                    &chain_any,
+                                                ));
+                                                spilled_storage.push(vec![W::local_get(&chain_any)]);
+                                                chained_locals[slot] = Some((chain_f64, chain_any));
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    let spill_loc = format!("$fs_direct_spill{spill_id}_a{k}");
+                                    let ty = if k == 6 {
+                                        tarnik_ast::WasmType::I32
+                                    } else {
+                                        tarnik_ast::WasmType::Anyref
+                                    };
+                                    spill_locals.push((spill_loc.clone(), ty));
+                                    pre_guard.extend_from_slice(op);
+                                    pre_guard.push(W::local_set(&spill_loc));
+                                    spilled_storage.push(vec![W::local_get(&spill_loc)]);
+                                } else {
+                                    spilled_storage.push(op.to_vec());
+                                }
+                            }
+                        }
+                        let eff_args: Vec<&[W]> = if spilled_storage.is_empty() {
+                            arguments.clone()
+                        } else {
+                            spilled_storage.iter().map(Vec::as_slice).collect()
+                        };
+                        let unboxed_args: [Option<UnboxedF64Arg>; 4] = std::array::from_fn(|slot| {
+                            if let Some((ref chain_f64, ref chain_any)) = chained_locals[slot] {
+                                Some(UnboxedF64Arg {
+                                    expr: vec![W::local_get(chain_f64)],
+                                    guard: Some(UnboxedGuard::NullOnly(chain_any.as_str().into())),
+                                })
+                            } else {
+                                eff_args.get(2 + slot).and_then(|op| unboxed_f64_operand(op))
+                            }
+                        });
+                        let numbers = outer_slots.filter(|&slots| {
+                            argc_ok(&eff_args, slots)
+                                && (0..4).all(|slot| slots & (1 << slot) == 0 || unboxed_args[slot].is_some())
+                        });
+                        let needs_arg_guard = numbers.is_some_and(|slots| {
+                            (0..4).any(|slot| slots & (1 << slot) != 0 && unboxed_args[slot].as_ref().is_some_and(|u| u.guard.is_some()))
+                        });
                         let guard = if protocol {
                             construct_guard = true;
                             "$fs_local_construct_target"
@@ -3793,9 +4211,10 @@ fn direct_calls(
                         // A unit's, or in a module graph's loops (whose callers
                         // are often past Wasmtime's inlining threshold, so the
                         // out-of-line guard would stay a call).
-                        let mut inline = (base != 0 || calls.is_some()) && in_loop && !use_feedback && !protocol;
+                        let mut inline = ((base != 0 || calls.is_some()) && in_loop && !use_feedback && !protocol)
+                            || needs_arg_guard;
                         if !inline && expand_static && inline_guards != 0 && sites < 32
-                            && !use_feedback && !protocol && matches!(arguments[0], [W::LocalGet(_)])
+                            && !use_feedback && !protocol && matches!(eff_args[0], [W::LocalGet(_)])
                         {
                             inline_guards -= 1;
                             inline = true;
@@ -3806,37 +4225,42 @@ fn direct_calls(
                         // A numeric consumer's call to a body without a numeric
                         // return takes the ordinary body and splits its value,
                         // as `fs_call_scalar_split` would after the guard.
-                        let keep_frame = whole_script && use_feedback && graph.can_throw(scalar);
                         let numeric_return = split && !keep_frame && numeric.contains(scalar);
-                        let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
+                        let generic_args: &[&[W]] = if spilled_storage.is_empty() {
+                            &original
+                        } else {
+                            &eff_args
+                        };
+                        let mut generic: Vec<W> = materialize_prefix;
+                        generic.extend(generic_args.iter().flat_map(|operand| operand.iter().cloned()));
                         generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                         if split { generic.push(W::local_set(DIRECT_NUMBER)); }
-                        let mut direct = vec![
+                        let mut direct = Vec::new();
+                        if let Some(slots) = numbers {
+                            for slot in 0..4 {
+                                if slots & (1 << slot) != 0
+                                    && let Some(guard_kind) = unboxed_args[slot].as_ref().and_then(|u| u.guard.as_ref())
+                                {
+                                    direct.extend(guard_kind.emit_miss_check(INLINE_TARGET_MISS));
+                                }
+                            }
+                        }
+                        direct.extend([
                             W::local_get(DIRECT_CALLEE),
                             W::struct_get("$Function", "$scope"),
-                        ];
+                        ]);
                         if arrow_this {
                             direct.extend([
                                 W::local_get(DIRECT_CALLEE),
                                 W::struct_get("$Function", "$this"),
                             ]);
                         } else {
-                            direct.extend(arguments[1].iter().cloned());
+                            direct.extend(eff_args[1].iter().cloned());
                         }
-                        // Every argument the Number entry takes unboxed is
-                        // a local Number boxed here: pass the f64.
-                        let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
-                        let numbers = number_slots.get(scalar).copied().filter(|slots| {
-                            !keep_frame &&
-                            (0..4).all(|slot| slots & (1 << slot) == 0 || arguments.get(2 + slot).is_some_and(|operand| boxed(operand)))
-                                && (!whole_script || !use_feedback || rewriter.module().get_function(scalar)
-                                    .and_then(|f| f.body.try_borrow().ok())
-                                    .is_some_and(|body| crate::numeric_locals::estimated_wasm_bytes(&body) <= script::MAX_NUMBER_BODY_BYTES))
-                        });
                         // The operands after the callee and the receiver.
-                        for (slot, operand) in arguments[2..].iter().enumerate() {
+                        for (slot, operand) in eff_args[2..].iter().enumerate() {
                             if numbers.is_some_and(|slots| slot < 4 && slots & (1 << slot) != 0) {
-                                direct.push(operand[0].clone());
+                                direct.extend(unboxed_args[slot].as_ref().unwrap().expr.iter().cloned());
                             } else {
                                 direct.extend(operand.iter().cloned());
                             }
@@ -3933,7 +4357,7 @@ fn direct_calls(
                         }
                         // A pure argument return cannot publish its frame. On
                         // overflow the original call still constructs the error.
-                        let simple_operands = arguments[1..].iter().all(|operand| match *operand {
+                        let simple_operands = !needs_arg_guard && eff_args[1..].iter().all(|operand| match *operand {
                             [W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_) | W::I32Const(_)] => true,
                             [W::I32Const(_), W::RefI31] => true,
                             [W::LocalGet(_), W::Call(boxed)] => boxed == "$fs_box_number",
@@ -3944,7 +4368,7 @@ fn direct_calls(
                             returned_argument(rewriter.module().get_function(scalar)?)
                         }).flatten();
                         if let Some(slot) = projected {
-                            direct = arguments[2 + slot].to_vec();
+                            direct = eff_args[2 + slot].to_vec();
                             direct.push(W::local_set(DIRECT_RESULT));
                         }
                         if published {
@@ -3953,11 +4377,11 @@ fn direct_calls(
                             chain_sites[0] += 1;
                             count_chain(&mut direct, &mut generic);
                         }
-                        let mut code_list = Vec::new();
+                        let mut code_list = pre_guard;
                         if inline {
-                            code_list.push(inline_target(arguments[0], expected, agnostic, receiver_guard, projected.is_some(), direct, generic));
+                            code_list.push(inline_target(eff_args[0], expected, agnostic, receiver_guard, projected.is_some(), direct, generic));
                         } else {
-                            code_list.extend_from_slice(arguments[0]);
+                            code_list.extend_from_slice(eff_args[0]);
                             code_list.extend([expected, W::call(guard), W::local_tee(DIRECT_CALLEE),
                                 W::ref_test(tarnik_ast::WasmType::NullRef), W::r#if(generic, Some(direct))]);
                         }
@@ -3973,25 +4397,27 @@ fn direct_calls(
                         rewriter.replace_tail(operands, code_list);
                         sites += 1;
                         return None;
-                    } else if eligible && in_loop && poly_sites < poly_limit
+                    } else if eligible && (in_loop || poly_sites < poly_limit) && poly_sites < poly_limit
+                        && collection_intrinsic(call).is_none()
                         && let Some(local) = orig_func_local
-                        && let Some((pair, method, receiver_guard)) = callees.get(local).and_then(|hint| match hint {
-                            CalleeHint::Pair(pair, method) if *method || arguments[1] == [W::ref_null_any()] => {
-                                Some((pair.clone(), *method, *method))
+                        && let Some((group, method)) = callees.get(local).and_then(|hint| match hint {
+                            CalleeHint::Poly(group, method) if *method || arguments[1] == [W::ref_null_any()] => {
+                                Some((group.clone(), *method))
                             }
                             CalleeHint::Named(id, method) => {
                                 if !method && arguments[1] != [W::ref_null_any()] { return None; }
-                                if *method && let Some(pair) = poly_methods.get(id) {
-                                    return Some((pair.clone(), true, true));
+                                if *method && let Some(group) = poly_methods.get(id) {
+                                    return Some((group.clone(), true));
                                 }
-                                poly_targets.get(id).map(|pair| (pair.clone(), *method, *method))
+                                poly_targets.get(id).map(|group| (group.clone(), *method))
                             }
                             _ => None,
                         })
+                        && (2..=MAX_POLY_TARGETS).contains(&group.len())
                     {
-                        let ok = pair.iter().all(|(code, _)| {
+                        let ok = null_meta && group.iter().all(|(code, _)| {
                             let agnostic = !clones.contains_key(code) && marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
-                            if !method || agnostic {
+                            if agnostic {
                                 return true;
                             }
                             let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
@@ -3999,19 +4425,20 @@ fn direct_calls(
                                 let entry = usize::try_from(*code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
                                 Some((entry.trim_start_matches('$'), values.first()? & 1 != 0))
                             }).collect());
-                            let caller_strict = strictness.get(name.trim_start_matches("fs_scalar_body_")).copied();
+                            let caller_strict = strictness.get(program_function(&name)).copied();
                             let target_strict = strictness_sites.get(code).filter(|values| values.len() == 1)
                                 .and_then(|values| values.first()).map(|value| value & 1 != 0);
                             caller_strict.zip(target_strict).is_some_and(|(caller, target)| caller == target)
                         });
                         if ok {
+                            let receiver_guard = method && group.iter().any(|(code, _)| *code < 0 && !arrows.contains(code));
                             let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
                             generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                             if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                             let site = PolySite {
                                 module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
-                                relocatable, in_loop, inline: true, marks, leaf_codes, numeric: &numeric,
-                                number_slots: &number_slots, split_result, clones: &clones,
+                                relocatable, in_loop, inline: in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS, marks, leaf_codes,
+                                numeric: &numeric, number_slots: &number_slots, split_result, clones: &clones,
                             };
                             let mut state = PolyState {
                                 caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites, caller_start,
@@ -4019,10 +4446,17 @@ fn direct_calls(
                                 plain_split: &mut plain_split, number_entries: &mut number_entries,
                                 numeric_used: &mut numeric_used, used_external: &mut used_external,
                             };
-                            let arm0 = poly_arm(&site, &mut state, &pair[0], false);
-                            let arm1 = poly_arm(&site, &mut state, &pair[1], false);
+                            let arms: Vec<_> = group
+                                .iter()
+                                .map(|target| {
+                                    let is_arrow = arrows.contains(&target.0);
+                                    let reads_receiver = target.0 < 0
+                                        || graph.own(&target.1).is_none_or(|facts| facts.reads_receiver);
+                                    poly_arm(&site, &mut state, target, is_arrow && reads_receiver)
+                                })
+                                .collect();
                             let mut code_list = Vec::new();
-                            code_list.push(inline_poly2_target(arguments[0], receiver_guard, arm0, arm1, generic));
+                            code_list.push(inline_poly_target(arguments[0], receiver_guard, arms, generic));
                             if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
                             code_list.push(W::local_get(DIRECT_RESULT));
                             let operands = original.iter().map(|operand| operand.len()).sum();
@@ -4046,6 +4480,9 @@ fn direct_calls(
             if cross_unit_sites != cross_unit_start { cross_call::FEEDBACK.install(function); }
             if native_this_used {
                 function.add_local_exact(NATIVE_THIS, tarnik_ast::WasmType::Anyref);
+            }
+            for (loc, ty) in spill_locals {
+                function.add_local_exact(&loc, ty);
             }
             if poly_sites != 0 {
                 function.add_local_exact(POLY_CODE, tarnik_ast::WasmType::I32);
@@ -4099,7 +4536,12 @@ fn direct_calls(
     // From the scalar bodies as the sites saw them, before `lower` moves
     // the numeric-return ones.
     for (scalar, split) in number_entries {
-        let mut entry = crate::numeric_arguments::build(module, &scalar).expect("planned Number entry");
+        let mut entry = crate::numeric_arguments::build(module, &scalar)
+            .or_else(|| {
+                let mask = *synthetic_number_slots.get(&scalar)?;
+                build_unhinted_number_entry(module, &scalar, mask)
+            })
+            .expect("planned Number entry");
         if split {
             crate::numeric_returns::return_numbers(module, &entry, base != 0);
             entry.name = crate::numeric_arguments::entry_name(&crate::numeric_returns::body_name(&scalar)).into();
@@ -4325,23 +4767,888 @@ pub(crate) fn operand_slices<'a>(module: &WatModule, code: &'a [W], count: usize
     Some(slices)
 }
 
+enum UnboxedGuard {
+    NullOnly(tarnik_ast::Name),
+    NullOrNumber(tarnik_ast::Name),
+}
+
+impl UnboxedGuard {
+    fn emit_miss_check(&self, miss_label: &str) -> Vec<W> {
+        use tarnik_ast::WasmType as T;
+        match self {
+            Self::NullOnly(other) => vec![
+                W::LocalGet(other.clone()),
+                W::ref_test(T::NullRef),
+                W::I32Eqz,
+                W::BrIf(miss_label.into()),
+            ],
+            Self::NullOrNumber(other) => vec![
+                W::LocalGet(other.clone()),
+                W::ref_test(T::ref_null("$Number")),
+                W::I32Eqz,
+                W::BrIf(miss_label.into()),
+            ],
+        }
+    }
+}
+
+struct UnboxedF64Arg {
+    expr: Vec<W>,
+    guard: Option<UnboxedGuard>,
+}
+
+fn is_pure_f64_expr(expr: &[W]) -> bool {
+    !expr.is_empty()
+        && expr.len() <= 16
+        && expr.iter().all(|w| {
+            matches!(
+                w,
+                W::LocalGet(_)
+                    | W::GlobalGet(_)
+                    | W::F64Const(_)
+                    | W::I32Const(_)
+                    | W::I64Const(_)
+                    | W::F64Add
+                    | W::F64Sub
+                    | W::F64Mul
+                    | W::F64Div
+                    | W::F64Neg
+                    | W::F64Floor
+                    | W::F64Trunc
+                    | W::F64ConvertI32S
+                    | W::F64ConvertI32U
+                    | W::F64ConvertI64S
+                    | W::F64ConvertI64U
+                    | W::I32Add
+                    | W::I32Sub
+                    | W::I32Mul
+                    | W::I32And
+                    | W::I32Or
+                    | W::I32Xor
+                    | W::I32Shl
+                    | W::I32ShrS
+                    | W::I32ShrU
+            )
+        })
+}
+
+fn is_immutable_const_operand(op: &[W]) -> bool {
+    matches!(
+        op,
+        [W::RefNull(_) | W::I32Const(_) | W::F64Const(_)] | [W::I32Const(_), W::RefI31]
+    ) || matches!(op, [W::GlobalGet(name)] if name.starts_with("$fs_constant_"))
+}
+
+fn unboxed_f64_operand(operand: &[W]) -> Option<UnboxedF64Arg> {
+    match operand {
+        [expr @ .., W::Call(name)]
+            if (name == "$fs_box_number" || name == "$new_number") && is_pure_f64_expr(expr) =>
+        {
+            Some(UnboxedF64Arg {
+                expr: expr.to_vec(),
+                guard: None,
+            })
+        }
+        [expr @ .., W::StructNew(name)] if name == "$Number" && is_pure_f64_expr(expr) => {
+            Some(UnboxedF64Arg {
+                expr: expr.to_vec(),
+                guard: None,
+            })
+        }
+        [W::GlobalGet(name)] => {
+            let hex = name.strip_prefix("$fs_constant_number_")?;
+            let bits = u64::from_str_radix(hex, 16).ok()?;
+            Some(UnboxedF64Arg {
+                expr: vec![W::F64Const(f64::from_bits(bits))],
+                guard: None,
+            })
+        }
+        [W::LocalGet(num), W::LocalGet(other), W::Call(name)]
+            if matches!(name.as_str(), "$fs_pair_local_box" | "$fs_local_fs_pair_local_box") =>
+        {
+            Some(UnboxedF64Arg {
+                expr: vec![W::LocalGet(num.clone())],
+                guard: Some(UnboxedGuard::NullOnly(other.clone())),
+            })
+        }
+        [W::LocalGet(num), W::LocalGet(other), W::Call(name), W::LocalSet(set)]
+            if matches!(name.as_str(), "$fs_lazy_box" | "$fs_local_fs_lazy_box") && other == set =>
+        {
+            Some(UnboxedF64Arg {
+                expr: vec![W::LocalGet(num.clone())],
+                guard: Some(UnboxedGuard::NullOrNumber(other.clone())),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn materialize_split_pair_in_place(module: &WatModule, chain_f64: &str, chain_any: &str) -> Vec<W> {
+    use tarnik_ast::WasmType as T;
+    let box_op = if module.get_function("fs_box_number").is_some() {
+        W::call("$fs_box_number")
+    } else if module.get_function("new_number").is_some() {
+        W::call("$new_number")
+    } else {
+        W::StructNew("$Number".into())
+    };
+    let decode_marker = vec![
+        W::local_get(chain_any),
+        W::ref_test(T::r#ref("i31")),
+        W::r#if(
+            vec![
+                W::local_get(chain_any),
+                W::ref_cast(T::r#ref("i31")),
+                W::I31GetS,
+                W::i32_const(7300731),
+                W::I32Eq,
+                W::r#if(vec![W::ref_null_any(), W::local_set(chain_any)], None),
+            ],
+            None,
+        ),
+    ];
+    vec![
+        W::local_get(chain_any),
+        W::ref_test(T::NullRef),
+        W::r#if(
+            vec![W::local_get(chain_f64), box_op, W::local_set(chain_any)],
+            Some(decode_marker),
+        ),
+    ]
+}
+
+fn resolve_chained_numeric_callee<'a>(
+    callee_fn: &'a str,
+    numeric: &BTreeSet<String>,
+) -> Option<(&'a str, bool)> {
+    let bare = callee_fn.strip_prefix('$')?;
+    if numeric.contains(bare) {
+        Some((bare, false))
+    } else if let Some(base) = bare.strip_suffix("_numbers")
+        && numeric.contains(base)
+    {
+        Some((base, true))
+    } else {
+        None
+    }
+}
+
+fn rewrite_inlined_fast_returns(list: &mut Vec<W>, chain_f64: &str, chain_any: &str) -> Option<usize> {
+    let mut count = 0usize;
+    let mut out = Vec::with_capacity(list.len() + 2);
+    let mut i = 0;
+    while i < list.len() {
+        if i + 1 < list.len()
+            && matches!(&list[i + 1], W::LocalSet(dst) if dst == DIRECT_RESULT)
+            && (matches!(&list[i], W::Call(c) if c == "$fs_box_number" || c == "$new_number")
+                || matches!(&list[i], W::StructNew(ty) if ty == "$Number"))
+        {
+            out.extend([
+                W::local_set(chain_f64),
+                W::ref_null_any(),
+                W::local_set(chain_any),
+            ]);
+            count += 1;
+            i += 2;
+            continue;
+        }
+        let mut w = list[i].clone();
+        match &w {
+            W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) if n == DIRECT_RESULT => return None,
+            W::Identifier(text) if crate::call_arguments::raw_tokens(text).any(|t| t == DIRECT_RESULT) => {
+                return None;
+            }
+            _ => {}
+        }
+        let mut nested_ok = true;
+        crate::late_cleanup::for_each_list(&mut w, |child| {
+            if nested_ok {
+                match rewrite_inlined_fast_returns(child, chain_f64, chain_any) {
+                    Some(c) => count += c,
+                    None => nested_ok = false,
+                }
+            }
+        });
+        if !nested_ok {
+            return None;
+        }
+        out.push(w);
+        i += 1;
+    }
+    *list = out;
+    Some(count)
+}
+
+fn can_upgrade_chained_numeric_arg(op: &[W], numeric: &BTreeSet<String>) -> bool {
+    let mut dummy_used = BTreeSet::new();
+    let mut dummy_entries = BTreeSet::new();
+    let mut dummy_script_nums = BTreeSet::new();
+    let mut dummy_script_splits = BTreeMap::new();
+    let mut dummy_plain_split = false;
+    try_upgrade_chained_numeric_arg(
+        op,
+        "$fs_chk_f",
+        "$fs_chk_r",
+        numeric,
+        "$fs_call_result_split",
+        false,
+        &mut dummy_used,
+        &mut dummy_entries,
+        &mut dummy_script_nums,
+        &mut dummy_script_splits,
+        &mut dummy_plain_split,
+    )
+    .is_some()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_upgrade_chained_numeric_arg(
+    op: &[W],
+    chain_f64: &str,
+    chain_any: &str,
+    numeric: &BTreeSet<String>,
+    split_result: &str,
+    account_script: bool,
+    numeric_used: &mut BTreeSet<String>,
+    number_entries: &mut BTreeSet<(String, bool)>,
+    script_numbers: &mut BTreeSet<(String, bool)>,
+    script_splits: &mut BTreeMap<String, usize>,
+    plain_split: &mut bool,
+) -> Option<Vec<W>> {
+    if !matches!(op.last(), Some(W::LocalGet(res)) if res == DIRECT_RESULT) || op.len() < 2 {
+        return None;
+    }
+    let mut cloned = crate::call_arguments::detach(&op[..op.len() - 1]);
+    let mut record_callee = |base_scalar: &str, has_num_args: bool| -> String {
+        numeric_used.insert(base_scalar.to_owned());
+        if account_script {
+            script_splits.entry(base_scalar.to_owned()).or_insert(0);
+        }
+        if has_num_args {
+            number_entries.insert((base_scalar.to_owned(), true));
+            if account_script {
+                script_numbers.insert((base_scalar.to_owned(), true));
+            }
+            format!(
+                "${}",
+                crate::numeric_arguments::entry_name(&crate::numeric_returns::body_name(base_scalar))
+            )
+        } else {
+            format!("${}", crate::numeric_returns::body_name(base_scalar))
+        }
+    };
+    match cloned.last_mut()? {
+        W::Block {
+            label: done,
+            instructions: outer_rc,
+            ..
+        } if done == crate::spec_inline::DONE_LABEL => {
+            let mut outer = outer_rc.borrow_mut();
+            let o_len = outer.len();
+            if o_len < 3
+                || !matches!(&outer[o_len - 2], W::Call(c) if c == "$fs_call_scalar")
+                || !matches!(&outer[o_len - 1], W::LocalSet(r) if r == DIRECT_RESULT)
+            {
+                return None;
+            }
+            let W::Block {
+                label: miss,
+                instructions: checks_rc,
+                ..
+            } = &mut outer[0]
+            else {
+                return None;
+            };
+            if miss != INLINE_TARGET_MISS {
+                return None;
+            }
+            let mut checks = checks_rc.borrow_mut();
+            if let Some(bail_pos) = checks.iter().position(|w| {
+                matches!(w, W::Block { label: lbl, .. } if lbl == crate::spec_inline::BAIL_LABEL)
+            }) {
+                let W::Block {
+                    instructions: fast_rc,
+                    ..
+                } = &mut checks[bail_pos]
+                else {
+                    return None;
+                };
+                let rewritten = rewrite_inlined_fast_returns(&mut fast_rc.borrow_mut(), chain_f64, chain_any)?;
+                if rewritten == 0 {
+                    return None;
+                }
+                let c_len = checks.len();
+                if matches!(checks.last(), Some(W::Br(lbl)) if lbl == INLINE_TARGET_MISS) {
+                    // Whole-script bailout branches directly to generic.
+                } else if c_len >= bail_pos + 4
+                    && matches!(&checks[c_len - 1], W::Br(lbl) if lbl == crate::spec_inline::DONE_LABEL)
+                    && matches!(&checks[c_len - 2], W::LocalSet(r) if r == DIRECT_RESULT)
+                    && let W::Call(callee_fn) = checks[c_len - 3].clone()
+                {
+                    if let Some((base_scalar, has_num_args)) =
+                        resolve_chained_numeric_callee(&callee_fn, numeric)
+                    {
+                        let new_callee = record_callee(base_scalar, has_num_args);
+                        checks.splice(
+                            c_len - 3..c_len,
+                            [
+                                W::call(new_callee),
+                                W::call(split_result),
+                                W::local_set(chain_any),
+                                W::local_set(chain_f64),
+                                W::br(crate::spec_inline::DONE_LABEL),
+                            ],
+                        );
+                    } else {
+                        *plain_split = true;
+                        checks.splice(
+                            c_len - 2..c_len,
+                            [
+                                W::call(split_result),
+                                W::local_set(chain_any),
+                                W::local_set(chain_f64),
+                                W::br(crate::spec_inline::DONE_LABEL),
+                            ],
+                        );
+                    }
+                } else {
+                    return None;
+                }
+            } else {
+                let c_len = checks.len();
+                if c_len >= 3
+                    && matches!(&checks[c_len - 1], W::Br(lbl) if lbl == crate::spec_inline::DONE_LABEL)
+                    && matches!(&checks[c_len - 2], W::LocalSet(r) if r == DIRECT_RESULT)
+                    && let W::Call(callee_fn) = checks[c_len - 3].clone()
+                {
+                    let (base_scalar, has_num_args) =
+                        resolve_chained_numeric_callee(&callee_fn, numeric)?;
+                    let new_callee = record_callee(base_scalar, has_num_args);
+                    checks.splice(
+                        c_len - 3..c_len,
+                        [
+                            W::call(new_callee),
+                            W::call(split_result),
+                            W::local_set(chain_any),
+                            W::local_set(chain_f64),
+                            W::br(crate::spec_inline::DONE_LABEL),
+                        ],
+                    );
+                } else {
+                    // Polymorphic inline arms (`W::If` ending in `Br(DONE_LABEL)`).
+                    let mut arm_count = 0usize;
+                    for w in checks.iter_mut() {
+                        if let W::If {
+                            then: arm_rc,
+                            r#else: None,
+                        } = w
+                        {
+                            let mut arm = arm_rc.borrow_mut();
+                            let a_len = arm.len();
+                            if a_len >= 3
+                                && matches!(&arm[a_len - 1], W::Br(lbl) if lbl == crate::spec_inline::DONE_LABEL)
+                                && matches!(&arm[a_len - 2], W::LocalSet(r) if r == DIRECT_RESULT)
+                                && let W::Call(callee_fn) = arm[a_len - 3].clone()
+                            {
+                                let (base_scalar, has_num_args) =
+                                    resolve_chained_numeric_callee(&callee_fn, numeric)?;
+                                let new_callee = record_callee(base_scalar, has_num_args);
+                                arm.splice(
+                                    a_len - 3..a_len,
+                                    [
+                                        W::call(new_callee),
+                                        W::call(split_result),
+                                        W::local_set(chain_any),
+                                        W::local_set(chain_f64),
+                                        W::br(crate::spec_inline::DONE_LABEL),
+                                    ],
+                                );
+                                arm_count += 1;
+                            }
+                        }
+                    }
+                    if arm_count == 0 {
+                        return None;
+                    }
+                }
+            }
+            drop(checks);
+            outer.splice(
+                o_len - 2..o_len,
+                [
+                    W::call(crate::numeric_returns::CALL),
+                    W::local_set(chain_any),
+                    W::local_set(chain_f64),
+                ],
+            );
+        }
+        W::If {
+            then: generic_rc,
+            r#else: Some(direct_rc),
+        } => {
+            let mut generic_arm = generic_rc.borrow_mut();
+            let mut direct_arm = direct_rc.borrow_mut();
+            let g_len = generic_arm.len();
+            let d_len = direct_arm.len();
+            if g_len < 2
+                || d_len < 2
+                || !matches!(&generic_arm[g_len - 2], W::Call(c) if c == "$fs_call_scalar")
+                || !matches!(&generic_arm[g_len - 1], W::LocalSet(r) if r == DIRECT_RESULT)
+                || !matches!(&direct_arm[d_len - 1], W::LocalSet(r) if r == DIRECT_RESULT)
+            {
+                return None;
+            }
+            let W::Call(callee_fn) = direct_arm[d_len - 2].clone() else {
+                return None;
+            };
+            let (base_scalar, has_num_args) = resolve_chained_numeric_callee(&callee_fn, numeric)?;
+            let new_callee = record_callee(base_scalar, has_num_args);
+            direct_arm.splice(
+                d_len - 2..d_len,
+                [
+                    W::call(new_callee),
+                    W::call(split_result),
+                    W::local_set(chain_any),
+                    W::local_set(chain_f64),
+                ],
+            );
+            generic_arm.splice(
+                g_len - 2..g_len,
+                [
+                    W::call(crate::numeric_returns::CALL),
+                    W::local_set(chain_any),
+                    W::local_set(chain_f64),
+                ],
+            );
+        }
+        _ => return None,
+    }
+    Some(cloned)
+}
+
+#[derive(Clone)]
+enum UnhintedParamPlan {
+    LazyPair {
+        slot: u8,
+        at: usize,
+        num: tarnik_ast::Name,
+        companion: tarnik_ast::Name,
+    },
+    DirectArith {
+        slot: u8,
+        at: usize,
+        local: tarnik_ast::Name,
+    },
+}
+
+fn count_local_mentions(list: &[W], target: &str) -> usize {
+    let mut n = 0usize;
+    for w in list {
+        match w {
+            W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) if name == target => n += 1,
+            W::Identifier(text) => {
+                n += crate::call_arguments::raw_tokens(text)
+                    .filter(|tok| *tok == target)
+                    .count();
+            }
+            _ => {}
+        }
+        for child in tarnik_ast::rewrite::nested_lists(w) {
+            n += count_local_mentions(&child.borrow(), target);
+        }
+    }
+    n
+}
+
+fn parse_unboxed_or_pair_op(callee: &str) -> Option<(&str, u8, bool)> {
+    // Returns `(op_name, kind_tag, split_result)`:
+    // kind_tag: 1 = unboxed_mask_1 (a: f64, b: anyref),
+    //           2 = unboxed_mask_2 (a: anyref, b: f64),
+    //           3 = pair_rn (a: anyref, b: f64),
+    //           4 = pair_nr (a: f64, b: anyref),
+    //           5 = pair_rr (a: anyref, b: anyref).
+    let bare = callee.strip_prefix('$')?;
+    let bare = bare.strip_prefix("fs_local_").unwrap_or(bare);
+    if let Some(rest) = bare.strip_prefix("fs_unboxed_") {
+        let (op, mask) = rest.rsplit_once('_')?;
+        if !matches!(
+            op,
+            "add" | "sub" | "mul" | "div" | "lt" | "le" | "gt" | "ge" | "eq" | "ne"
+        ) {
+            return None;
+        }
+        match mask {
+            "1" => Some((op, 1, false)),
+            "2" => Some((op, 2, false)),
+            _ => None,
+        }
+    } else if let Some(rest) = bare.strip_prefix("fs_pair_") {
+        let (rest, split) = if let Some(r) = rest.strip_suffix("_split") {
+            (r, true)
+        } else if let Some(r) = rest.strip_suffix("_value") {
+            (r, false)
+        } else {
+            return None;
+        };
+        let (op, inputs) = rest.rsplit_once('_')?;
+        if !matches!(op, "add" | "sub" | "mul" | "div") {
+            return None;
+        }
+        match inputs {
+            "rn" => Some((op, 3, split)),
+            "nr" => Some((op, 4, split)),
+            "rr" => Some((op, 5, split)),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+fn plan_unhinted_number_params(module: &WatModule, scalar: &str) -> Option<Vec<UnhintedParamPlan>> {
+    use tarnik_ast::WasmType as T;
+    let function = module.get_function(scalar)?;
+    if function.results != [T::Anyref] || function.params.len() != 8 {
+        return None;
+    }
+    let body = function.body.borrow();
+    let mut plans = Vec::new();
+    let mut used_slots = 0u8;
+    // Scan top-level prologue before any branch/loop/try.
+    let prologue_end = body
+        .iter()
+        .position(|w| w.is_block_type() || matches!(w, W::Return | W::ReturnCall(_)))
+        .unwrap_or(body.len());
+    let mut i = 0usize;
+    while i < prologue_end {
+        if i + 3 < prologue_end
+            && let (
+                W::LocalGet(arg),
+                W::Call(helper),
+                W::LocalSet(companion),
+                W::LocalSet(num),
+            ) = (&body[i], &body[i + 1], &body[i + 2], &body[i + 3])
+            && let Some(slot) = arg
+                .strip_prefix("$fs_scalar_arg")
+                .and_then(|s| s.parse::<u8>().ok())
+                .filter(|&s| s < 4)
+            && matches!(helper.as_str(), "$fs_lazy_value" | "$fs_local_fs_lazy_value")
+            && used_slots & (1 << slot) == 0
+            && function.locals.get(num) == Some(&T::F64)
+            && function.locals.get(companion) == Some(&T::Anyref)
+            && count_local_mentions(&body, arg) == 1
+        {
+            used_slots |= 1 << slot;
+            plans.push(UnhintedParamPlan::LazyPair {
+                slot,
+                at: i,
+                num: num.clone(),
+                companion: companion.clone(),
+            });
+            i += 4;
+            continue;
+        }
+        if i + 1 < prologue_end
+            && let (W::LocalGet(arg), W::LocalSet(local)) = (&body[i], &body[i + 1])
+            && let Some(slot) = arg
+                .strip_prefix("$fs_scalar_arg")
+                .and_then(|s| s.parse::<u8>().ok())
+                .filter(|&s| s < 4)
+            && used_slots & (1 << slot) == 0
+            && !local.starts_with("$fs_")
+            && function.locals.get(local) == Some(&T::Anyref)
+            && count_local_mentions(&body, arg) == 1
+            && count_local_mentions(&body[..i], local) == 0
+        {
+            used_slots |= 1 << slot;
+            plans.push(UnhintedParamPlan::DirectArith {
+                slot,
+                at: i,
+                local: local.clone(),
+            });
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    let mut direct_candidates: BTreeSet<tarnik_ast::Name> = plans
+        .iter()
+        .filter_map(|p| match p {
+            UnhintedParamPlan::DirectArith { local, .. } => Some(local.clone()),
+            _ => None,
+        })
+        .collect();
+    if !direct_candidates.is_empty() {
+        loop {
+            let mut bad = BTreeSet::new();
+            let mut write_counts = HashMap::<tarnik_ast::Name, usize>::new();
+            fn count_writes(
+                list: &[W],
+                cands: &BTreeSet<tarnik_ast::Name>,
+                writes: &mut HashMap<tarnik_ast::Name, usize>,
+            ) {
+                for w in list {
+                    if let W::LocalSet(p) | W::LocalTee(p) = w
+                        && cands.contains(p)
+                    {
+                        *writes.entry(p.clone()).or_default() += 1;
+                    }
+                    for child in tarnik_ast::rewrite::nested_lists(w) {
+                        count_writes(&child.borrow(), cands, writes);
+                    }
+                }
+            }
+            count_writes(&body, &direct_candidates, &mut write_counts);
+            for c in &direct_candidates {
+                if write_counts.get(c).copied() != Some(1) {
+                    bad.insert(c.clone());
+                }
+            }
+            fn check_reads(
+                module: &WatModule,
+                list: &[W],
+                cands: &BTreeSet<tarnik_ast::Name>,
+                bad: &mut BTreeSet<tarnik_ast::Name>,
+            ) {
+                let mut covered = BTreeSet::<usize>::new();
+                for (idx, w) in list.iter().enumerate() {
+                    if let W::Call(callee) = w
+                        && let Some((_, tag, _)) = parse_unboxed_or_pair_op(callee)
+                        && let Some(slices) = operand_slices(module, &list[..idx], 2)
+                    {
+                        let off0 = idx - slices[0].len() - slices[1].len();
+                        let off1 = idx - slices[1].len();
+                        match tag {
+                            1 | 4 => {
+                                if let [W::LocalGet(p)] = slices[1]
+                                    && cands.contains(p)
+                                {
+                                    covered.insert(off1);
+                                }
+                            }
+                            2 | 3 => {
+                                if let [W::LocalGet(p)] = slices[0]
+                                    && cands.contains(p)
+                                {
+                                    covered.insert(off0);
+                                }
+                            }
+                            5 => {
+                                if let ([W::LocalGet(p0)], [W::LocalGet(p1)]) = (slices[0], slices[1])
+                                    && cands.contains(p0)
+                                    && cands.contains(p1)
+                                {
+                                    covered.insert(off0);
+                                    covered.insert(off1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                for (idx, w) in list.iter().enumerate() {
+                    match w {
+                        W::LocalGet(p) if cands.contains(p) && !covered.contains(&idx) => {
+                            bad.insert(p.clone());
+                        }
+                        W::LocalTee(p) if cands.contains(p) => {
+                            bad.insert(p.clone());
+                        }
+                        W::Identifier(text) => {
+                            for tok in crate::call_arguments::raw_tokens(text) {
+                                if let Some(found) = cands.get(tarnik_ast::NameText::new(tok)) {
+                                    bad.insert(found.clone());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    for child in tarnik_ast::rewrite::nested_lists(w) {
+                        check_reads(module, &child.borrow(), cands, bad);
+                    }
+                }
+            }
+            check_reads(module, &body, &direct_candidates, &mut bad);
+            if bad.is_empty() {
+                break;
+            }
+            for b in bad {
+                direct_candidates.remove(&b);
+            }
+        }
+        plans.retain(|p| match p {
+            UnhintedParamPlan::LazyPair { .. } => true,
+            UnhintedParamPlan::DirectArith { local, .. } => direct_candidates.contains(local),
+        });
+    }
+    (!plans.is_empty()).then_some(plans)
+}
+
+fn unhinted_number_slots(module: &WatModule, scalar: &str) -> Option<u8> {
+    let plans = plan_unhinted_number_params(module, scalar)?;
+    let mask = plans.iter().fold(0u8, |acc, p| match p {
+        UnhintedParamPlan::LazyPair { slot, .. } | UnhintedParamPlan::DirectArith { slot, .. } => {
+            acc | (1 << slot)
+        }
+    });
+    (mask != 0).then_some(mask)
+}
+
+fn rewrite_direct_arith_calls(
+    module: &WatModule,
+    list: &mut Vec<W>,
+    promoted: &BTreeSet<tarnik_ast::Name>,
+    box_name: &str,
+) {
+    let mut out = Vec::with_capacity(list.len() + 4);
+    for (idx, w) in list.iter().enumerate() {
+        if let W::Call(callee) = w
+            && let Some((op, tag, split)) = parse_unboxed_or_pair_op(callee)
+            && let Some(slices) = operand_slices(module, &list[..idx], 2)
+        {
+            let matched = match tag {
+                1 | 4 => matches!(slices[1], [W::LocalGet(p)] if promoted.contains(p)),
+                2 | 3 => matches!(slices[0], [W::LocalGet(p)] if promoted.contains(p)),
+                5 => {
+                    matches!((slices[0], slices[1]), ([W::LocalGet(p0)], [W::LocalGet(p1)])
+                        if promoted.contains(p0) && promoted.contains(p1))
+                }
+                _ => false,
+            };
+            if matched {
+                let wasm_op = match op {
+                    "add" => W::F64Add,
+                    "sub" => W::F64Sub,
+                    "mul" => W::F64Mul,
+                    "div" => W::F64Div,
+                    "lt" => W::F64Lt,
+                    "le" => W::F64Le,
+                    "gt" => W::F64Gt,
+                    "ge" => W::F64Ge,
+                    "eq" => W::F64Eq,
+                    "ne" => W::F64Ne,
+                    _ => unreachable!(),
+                };
+                out.push(wasm_op);
+                if tag >= 3 {
+                    if split {
+                        out.push(W::ref_null_any());
+                    } else {
+                        out.push(W::call(box_name));
+                    }
+                } else if op == "add" {
+                    out.push(W::call(box_name));
+                } else if matches!(op, "lt" | "le" | "gt" | "ge" | "eq" | "ne") {
+                    out.push(W::RefI31);
+                }
+                continue;
+            }
+        }
+        let mut cloned = w.clone();
+        crate::late_cleanup::for_each_list(&mut cloned, |child| {
+            rewrite_direct_arith_calls(module, child, promoted, box_name);
+        });
+        out.push(cloned);
+    }
+    *list = out;
+}
+
+fn build_unhinted_number_entry(
+    module: &WatModule,
+    source: &str,
+    expected_mask: u8,
+) -> Option<tarnik_ast::WatFunction> {
+    use tarnik_ast::WasmType as T;
+    let plans = plan_unhinted_number_params(module, source)?;
+    let mask = plans.iter().fold(0u8, |acc, p| match p {
+        UnhintedParamPlan::LazyPair { slot, .. } | UnhintedParamPlan::DirectArith { slot, .. } => {
+            acc | (1 << slot)
+        }
+    });
+    if mask != expected_mask {
+        return None;
+    }
+    let function = module.get_function(source)?;
+    let mut entry = function.clone();
+    entry.name = crate::numeric_arguments::entry_name(source).into();
+    for (name, ty) in &mut entry.params {
+        if let Some(slot) = name
+            .as_deref()
+            .and_then(|n| n.strip_prefix("$fs_scalar_arg"))
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|&s| s < 4 && mask & (1 << s) != 0)
+        {
+            *name = Some(format!("$fs_scalar_number{slot}").into());
+            *ty = T::F64;
+        }
+    }
+    let mut promoted_direct = BTreeSet::new();
+    for p in &plans {
+        if let UnhintedParamPlan::DirectArith { local, .. } = p {
+            entry.locals.insert(local.clone(), T::F64);
+            promoted_direct.insert(local.clone());
+        }
+    }
+    let mut body = crate::call_arguments::detach(&function.body.borrow());
+    // Replace prologue segments from highest `at` to lowest `at` so indices don't shift.
+    let mut sorted = plans;
+    sorted.sort_by_key(|p| {
+        std::cmp::Reverse(match p {
+            UnhintedParamPlan::LazyPair { at, .. } | UnhintedParamPlan::DirectArith { at, .. } => *at,
+        })
+    });
+    for p in sorted {
+        match p {
+            UnhintedParamPlan::LazyPair {
+                slot,
+                at,
+                num,
+                companion,
+            } => {
+                body.splice(
+                    at..at + 4,
+                    [
+                        W::local_get(format!("$fs_scalar_number{slot}")),
+                        W::LocalSet(num),
+                        W::ref_null_any(),
+                        W::LocalSet(companion),
+                    ],
+                );
+            }
+            UnhintedParamPlan::DirectArith { slot, at, local } => {
+                body.splice(
+                    at..at + 2,
+                    [
+                        W::local_get(format!("$fs_scalar_number{slot}")),
+                        W::LocalSet(local),
+                    ],
+                );
+            }
+        }
+    }
+    if !promoted_direct.is_empty() {
+        let box_name = if module.get_function("new_number").is_some() {
+            "$new_number"
+        } else {
+            "$fs_box_number"
+        };
+        rewrite_direct_arith_calls(module, &mut body, &promoted_direct, box_name);
+    }
+    entry.set_body(body);
+    Some(entry)
+}
+
 /// An operand both branches of a direct call site can evaluate (one runs):
-/// a local or a global (pooled constants are), a constant, or a local
-/// Number boxed, which is unobservable (hinted bodies box with `struct.new`,
-/// src/constant_numbers.rs). A pair local's read (numeric_locals
+/// a local or a global (pooled constants are), a constant, or a pure unboxed
+/// Number expression boxed, which is unobservable (hinted bodies box with
+/// `struct.new`, src/constant_numbers.rs). A pair local's read (numeric_locals
 /// `pair_read`) boxes its number too; a lazy pair keeps the box in its
 /// companion, which whichever arm runs may set.
 fn duplicable(operand: &[W]) -> bool {
     match operand {
         [W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_) | W::I32Const(_)] => true,
         [W::I32Const(_), W::RefI31] => true,
-        [W::LocalGet(_), W::Call(name)] => name == "$fs_box_number",
-        [W::LocalGet(_), W::StructNew(name)] => name == "$Number",
-        [W::F64Const(_), W::Call(name)] => name == "$fs_box_number" || name == "$new_number",
-        [W::F64Const(_), W::StructNew(name)] => name == "$Number",
-        [W::LocalGet(_), W::LocalGet(_), W::Call(name)] => name == "$fs_pair_local_box",
-        [W::LocalGet(_), W::LocalGet(pair), W::Call(name), W::LocalSet(set)] => name == "$fs_lazy_box" && pair == set,
-        _ => false,
+        _ => unboxed_f64_operand(operand).is_some(),
     }
 }
 
@@ -4465,8 +5772,20 @@ fn budget_helpers(enter_name: &str, exit_name: &str) -> (tarnik_ast::WatFunction
 /// it reads the runtime's realm and strictness globals, as the import does.
 /// Runs after `landing_pads`.
 pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
-    if counts && ["fs_unit_callback0", "fs_unit_callback1", "fs_unit_callback2", "fs_unit_callback3"]
-        .into_iter().all(|name| module.get_function(name).is_none())
+    if counts && [
+        "fs_unit_callback0",
+        "fs_unit_callback1",
+        "fs_unit_callback2",
+        "fs_unit_callback3",
+        "fs_unit_callback4",
+        "fs_unit_callback0_split",
+        "fs_unit_callback1_split",
+        "fs_unit_callback2_split",
+        "fs_unit_callback3_split",
+        "fs_unit_callback4_split",
+    ]
+    .into_iter()
+    .all(|name| module.get_function(name).is_none())
     {
         localize_callback_loops(module);
         crate::lookups::inline_loop_calls(module);
@@ -4512,46 +5831,226 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
     }
 }
 
-/// A loop calling a callback cannot predict its code index. Put just the
-/// same-realm, context-independent scalar dispatch in the calling module.
+/// A loop or higher-order callback dispatcher cannot predict its callee's code
+/// index when polymorphic. Put the same-realm, context-independent `PLAIN`
+/// scalar dispatch in the calling module, including split numeric-consumer
+/// calls when Tier 2 instrumentation is off.
 fn localize_callback_loops(module: &mut WatModule) {
-    const ORIGINAL: [&str; 4] = ["$fs_call_scalar0", "$fs_call_scalar1", "$fs_call_scalar2", "$fs_call_scalar3"];
-    const LOCAL: [&str; 4] = ["$fs_unit_callback0", "$fs_unit_callback1", "$fs_unit_callback2", "$fs_unit_callback3"];
+    const ORIGINAL: [&str; 5] = [
+        "$fs_call_scalar0",
+        "$fs_call_scalar1",
+        "$fs_call_scalar2",
+        "$fs_call_scalar3",
+        "$fs_call_scalar4",
+    ];
+    const LOCAL: [&str; 5] = [
+        "$fs_unit_callback0",
+        "$fs_unit_callback1",
+        "$fs_unit_callback2",
+        "$fs_unit_callback3",
+        "$fs_unit_callback4",
+    ];
+    const ORIGINAL_SPLIT: [&str; 5] = [
+        "$fs_call_scalar0_split",
+        "$fs_call_scalar1_split",
+        "$fs_call_scalar2_split",
+        "$fs_call_scalar3_split",
+        "$fs_call_scalar4_split",
+    ];
+    const LOCAL_SPLIT: [&str; 5] = [
+        "$fs_unit_callback0_split",
+        "$fs_unit_callback1_split",
+        "$fs_unit_callback2_split",
+        "$fs_unit_callback3_split",
+        "$fs_unit_callback4_split",
+    ];
 
-    fn rewrite(list: &mut Vec<W>, in_loop: bool, immediate_numbers: bool, used: &mut [bool; 4]) {
-        for op in list {
-            if let W::Call(name) = op {
-                if in_loop && let Some(arity) = ORIGINAL.iter().position(|original| name == *original) {
-                    *name = LOCAL[arity].into();
-                    used[arity] = true;
-                } else if in_loop && immediate_numbers && name == "$fs_box_number" {
-                    // This backend lowers Number creation with the same
-                    // exactness and negative-zero checks as the helper.
-                    *op = W::StructNew("$Number".into());
-                }
-            } else {
-                let nested_loop = in_loop || matches!(op, W::Loop { .. });
-                crate::late_cleanup::for_each_list(op, |body| rewrite(body, nested_loop, immediate_numbers, used));
+    fn is_guarded_if(before: &[W]) -> bool {
+        before.iter().rev().take(3).any(|w| {
+            matches!(w, W::Call(name) if name == "$fs_direct_target"
+                || name.starts_with("$fs_local_direct_")
+                || name.starts_with("$fs_local_method_")
+                || name == "$fs_local_construct_target")
+        })
+    }
+
+    fn collect_param_locals(f: &tarnik_ast::WatFunction) -> BTreeSet<tarnik_ast::Name> {
+        let mut set = BTreeSet::new();
+        if !f.name.starts_with("fs_scalar_body_") {
+            return set;
+        }
+        for slot in 0..4 {
+            set.insert(format!("$fs_scalar_arg{slot}").into());
+        }
+        let body = f.body.borrow();
+        let end = body
+            .iter()
+            .position(|w| w.is_block_type() || matches!(w, W::Return | W::ReturnCall(_)))
+            .unwrap_or(body.len());
+        for pair in body[..end].windows(2) {
+            if let [W::LocalGet(src), W::LocalSet(dst)] = pair
+                && src.starts_with("$fs_scalar_arg")
+            {
+                set.insert(dst.clone());
             }
+        }
+        set
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite(
+        module: &WatModule,
+        list: &mut Vec<W>,
+        in_loop: bool,
+        tier2: bool,
+        immediate_numbers: bool,
+        param_locals: &BTreeSet<tarnik_ast::Name>,
+        used: &mut [bool; 5],
+        used_split: &mut [bool; 5],
+    ) {
+        for idx in 0..list.len() {
+            let max_arity = if tier2 { 4 } else { 5 };
+            let mut matched_regular: Option<usize> = None;
+            let mut matched_split: Option<usize> = None;
+            match &list[idx] {
+                W::Call(name) => {
+                    matched_regular = ORIGINAL[..max_arity].iter().position(|o| name == *o);
+                    if matched_regular.is_none() && !tier2 {
+                        matched_split = ORIGINAL_SPLIT.iter().position(|o| name == *o);
+                    }
+                }
+                W::ReturnCall(name) if !tier2 => {
+                    matched_regular = ORIGINAL[..max_arity].iter().position(|o| name == *o);
+                    if matched_regular.is_none() {
+                        matched_split = ORIGINAL_SPLIT.iter().position(|o| name == *o);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(arity) = matched_regular {
+                let slices = if !in_loop || arity == 4 {
+                    operand_slices(module, &list[..idx], arity + 2)
+                } else {
+                    None
+                };
+                let arity4_ok = arity < 4
+                    || slices
+                        .as_ref()
+                        .is_some_and(|s| s[1] == [W::ref_null_any()]);
+                let param_callee = !tier2
+                    && slices.as_ref().is_some_and(|s| {
+                        matches!(s[0], [W::LocalGet(p)] if param_locals.contains(p))
+                    });
+                if arity4_ok && (in_loop || param_callee) {
+                    match &mut list[idx] {
+                        W::Call(name) | W::ReturnCall(name) => *name = LOCAL[arity].into(),
+                        _ => unreachable!(),
+                    }
+                    used[arity] = true;
+                    continue;
+                }
+            } else if let Some(arity) = matched_split {
+                let param_callee = !in_loop
+                    && operand_slices(module, &list[..idx], arity + 2).is_some_and(|s| {
+                        matches!(s[0], [W::LocalGet(p)] if param_locals.contains(p))
+                    });
+                if in_loop || param_callee {
+                    match &mut list[idx] {
+                        W::Call(name) | W::ReturnCall(name) => *name = LOCAL_SPLIT[arity].into(),
+                        _ => unreachable!(),
+                    }
+                    used_split[arity] = true;
+                    continue;
+                }
+            } else if in_loop
+                && immediate_numbers
+                && matches!(&list[idx], W::Call(name) if name == "$fs_box_number")
+            {
+                // This backend lowers Number creation with the same
+                // exactness and negative-zero checks as the helper.
+                list[idx] = W::StructNew("$Number".into());
+                continue;
+            }
+
+            if !tier2 {
+                // Skip cold fallback arms of already-specialized direct calls and exception handlers.
+                if matches!(&list[idx], W::Block { label: lbl, .. } if lbl == crate::spec_inline::DONE_LABEL)
+                    || (matches!(&list[idx], W::If { .. }) && is_guarded_if(&list[..idx]))
+                {
+                    continue;
+                }
+                if let W::Try { try_block, .. } = &list[idx] {
+                    rewrite(
+                        module,
+                        &mut try_block.borrow_mut(),
+                        in_loop,
+                        tier2,
+                        immediate_numbers,
+                        param_locals,
+                        used,
+                        used_split,
+                    );
+                    continue;
+                }
+            }
+            let nested_loop = in_loop || matches!(&list[idx], W::Loop { .. });
+            let mut op = std::mem::replace(&mut list[idx], W::Empty);
+            crate::late_cleanup::for_each_list(&mut op, |body| {
+                rewrite(
+                    module,
+                    body,
+                    nested_loop,
+                    tier2,
+                    immediate_numbers,
+                    param_locals,
+                    used,
+                    used_split,
+                );
+            });
+            list[idx] = op;
         }
     }
 
-    let mut used = [false; 4];
+    let mut used = [false; 5];
+    let mut used_split = [false; 5];
+    let tier2 = crate::tier2::enabled();
     let immediate_numbers = crate::constant_numbers::immediate_integers();
-    for f in module.functions_mut() {
-        rewrite(&mut f.body.borrow_mut(), false, immediate_numbers, &mut used);
+    let fn_entries: Vec<(tarnik_ast::InstructionsListWrapped, BTreeSet<tarnik_ast::Name>)> = module
+        .functions()
+        .into_iter()
+        .map(|f| (f.body.clone(), collect_param_locals(f)))
+        .collect();
+    for (body_rc, param_locals) in fn_entries {
+        rewrite(
+            module,
+            &mut body_rc.borrow_mut(),
+            false,
+            tier2,
+            immediate_numbers,
+            &param_locals,
+            &mut used,
+            &mut used_split,
+        );
     }
-    for (arity, _) in used.into_iter().enumerate().filter(|(_, used)| *used) {
+    for (arity, _) in used.into_iter().enumerate().filter(|(_, u)| *u) {
         use tarnik_ast::WasmType as T;
         let names = ["$a0", "$a1", "$a2", "$a3"];
         let mut params = vec![("$func", T::Anyref), ("$this", T::Anyref)];
         params.extend(names[..arity].iter().map(|&name| (name, T::Anyref)));
-        let actuals = names[..arity].iter().map(|name| format!("local.get {name} ")).collect::<String>();
+        let actuals = names[..arity]
+            .iter()
+            .map(|name| format!("local.get {name} "))
+            .collect::<String>();
         let padding = "ref.null any ".repeat(4 - arity);
         let original = ORIGINAL[arity];
-        crate::ecmascript::raw(module, &LOCAL[arity][1..], &params, Some(T::Anyref),
+        crate::ecmascript::raw(
+            module,
+            &LOCAL[arity][1..],
+            &params,
+            Some(T::Anyref),
             &[("$f", T::r#ref("$Function")), ("$code", T::I32), ("$flags", T::I32)],
-            &format!("block $not_fn (result anyref)
+            &format!(
+                "block $not_fn (result anyref)
                 local.get $func br_on_cast_fail $not_fn anyref (ref $Function)
                 local.tee $f struct.get $Function $strict
                 global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
@@ -4570,7 +6069,62 @@ fn localize_callback_loops(module: &mut WatModule) {
                 local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
               end drop
               local.get $func local.get $this {actuals}return_call {original}",
-             mask = !(255 ^ PLAIN), flip_bits = 1 | AGNOSTIC));
+                mask = !(255 ^ PLAIN),
+                flip_bits = 1 | AGNOSTIC,
+            ),
+        );
+    }
+    for (arity, _) in used_split.into_iter().enumerate().filter(|(_, u)| *u) {
+        use tarnik_ast::WasmType as T;
+        let names = ["$a0", "$a1", "$a2", "$a3"];
+        let mut f = tarnik_ast::WatFunction::new(&LOCAL_SPLIT[arity][1..]);
+        f.add_param("$func", &T::Anyref);
+        f.add_param("$this", &T::Anyref);
+        for &name in &names[..arity] {
+            f.add_param(name, &T::Anyref);
+        }
+        f.results = vec![T::F64, T::Anyref];
+        f.add_local_exact("$f", T::r#ref("$Function"));
+        f.add_local_exact("$code", T::I32);
+        f.add_local_exact("$flags", T::I32);
+        f.add_local_exact("$res", T::Anyref);
+        let actuals = names[..arity]
+            .iter()
+            .map(|name| format!("local.get {name} "))
+            .collect::<String>();
+        let padding = "ref.null any ".repeat(4 - arity);
+        let original = ORIGINAL_SPLIT[arity];
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "block $not_fn (result anyref)
+               local.get $func br_on_cast_fail $not_fn anyref (ref $Function)
+               local.tee $f struct.get $Function $strict
+               global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
+               i32.xor local.tee $flags
+               i32.const {mask} i32.and
+               local.get $flags i32.const {flip_bits} i32.and i32.const 1 i32.eq
+               i32.or
+               if
+                 local.get $func local.get $this {actuals}return_call {original}
+               end
+               local.get $f struct.get $Function $scope
+               local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+               if (result anyref) local.get $f struct.get $Function $this else local.get $this end
+               {actuals}{padding}i32.const {arity} ref.null any
+               local.get $f struct.get $Function $func local.tee $code global.set $fs_scalar_code
+               local.get $code call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
+               local.set $res
+               block $boxed (result (ref $Number))
+                 local.get $res br_on_cast $boxed anyref (ref $Number)
+                 drop
+                 f64.const 0 i32.const 7300731 ref.i31 local.get $res local.get $res ref.is_null select (result anyref) return
+               end
+               struct.get $Number $value ref.null any return
+             end drop
+             local.get $func local.get $this {actuals}return_call {original}",
+            mask = !(255 ^ PLAIN),
+            flip_bits = 1 | AGNOSTIC,
+        ))));
+        module.add_function(f);
     }
 }
 
@@ -4811,21 +6365,20 @@ fn strictness_realm_check(agnostic: bool, miss: &str) -> Vec<W> {
     code
 }
 
-/// Compact 2-target polymorphic inline dispatch sharing one `(ref $Function)`
+/// Compact 2..=4-target polymorphic inline dispatch sharing one `(ref $Function)`
 /// cast, optional receiver guard, `$func` load (and realm/strictness guard when
-/// both targets share `agnostic`). Falls through to `generic` on miss.
-fn inline_poly2_target(
+/// all targets share `agnostic`). Falls through to `generic` on miss.
+fn inline_poly_target(
     operand: &[W],
     receiver: bool,
-    arm0: (W, bool, bool, Vec<W>),
-    arm1: (W, bool, bool, Vec<W>),
+    arms: Vec<(W, bool, bool, Vec<W>)>,
     generic: Vec<W>,
 ) -> W {
     use tarnik_ast::{Signature, WasmType as T};
+    debug_assert!((2..=MAX_POLY_TARGETS).contains(&arms.len()));
     let miss = INLINE_TARGET_MISS;
-    let (expected0, agnostic0, budget0, direct0) = arm0;
-    let (expected1, agnostic1, budget1, direct1) = arm1;
-    let shared_strict = agnostic0 == agnostic1;
+    let first_agnostic = arms[0].1;
+    let shared_strict = arms.iter().all(|(_, agnostic, _, _)| *agnostic == first_agnostic);
     let mut checks = operand.to_vec();
     checks.extend([W::ref_test(T::r#ref("$Function")), W::I32Eqz, W::BrIf(miss.into())]);
     checks.extend_from_slice(operand);
@@ -4841,9 +6394,9 @@ fn inline_poly2_target(
     }
     checks.extend([W::struct_get("$Function", "$func"), W::local_set(POLY_CODE)]);
     if shared_strict {
-        checks.extend(strictness_realm_check(agnostic0, miss));
+        checks.extend(strictness_realm_check(first_agnostic, miss));
     }
-    let build_branch = |expected: W, agnostic: bool, check_budget: bool, direct: Vec<W>| -> Vec<W> {
+    for (expected, agnostic, check_budget, direct) in arms {
         let mut arm = Vec::new();
         if !shared_strict {
             arm.extend(strictness_realm_check(agnostic, miss));
@@ -4853,10 +6406,8 @@ fn inline_poly2_target(
         }
         arm.extend(direct);
         arm.push(W::br("$fs_target_checked"));
-        vec![W::local_get(POLY_CODE), expected, W::I32Eq, W::r#if(arm, None)]
-    };
-    checks.extend(build_branch(expected0, agnostic0, budget0, direct0));
-    checks.extend(build_branch(expected1, agnostic1, budget1, direct1));
+        checks.extend([W::local_get(POLY_CODE), expected, W::I32Eq, W::r#if(arm, None)]);
+    }
     let mut body = vec![W::block(miss, Signature::default(), checks)];
     body.extend(generic);
     W::block("$fs_target_checked", Signature::default(), body)
@@ -5003,15 +6554,34 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
         *state.spec_inlined_total += 1;
         return (expected, agnostic, check_budget, arm);
     }
-    let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
-    let numeric_return = split && site.numeric.contains(scalar);
-    let numbers = site.number_slots.get(scalar).copied().filter(|slots| {
-        (0..4).all(|slot| slots & (1 << slot) == 0 || arguments.get(2 + slot).is_some_and(|operand| boxed(operand)))
+    let unboxed_args: [Option<UnboxedF64Arg>; 4] = std::array::from_fn(|slot| {
+        arguments.get(2 + slot).and_then(|op| unboxed_f64_operand(op))
     });
-    let mut direct = vec![
+    let argc_ok = |slots: u8| {
+        arguments
+            .get(6)
+            .and_then(|op| op.first())
+            .and_then(W::i32_identity)
+            .is_some_and(|argc| (0..4).all(|s| slots & (1 << s) == 0 || (s as i32) < argc))
+    };
+    let numeric_return = split && site.numeric.contains(scalar);
+    let numbers = site.number_slots.get(scalar).copied().filter(|&slots| {
+        argc_ok(slots) && (0..4).all(|slot| slots & (1 << slot) == 0 || unboxed_args[slot].is_some())
+    });
+    let mut direct = Vec::new();
+    if let Some(slots) = numbers {
+        for slot in 0..4 {
+            if slots & (1 << slot) != 0
+                && let Some(guard_kind) = unboxed_args[slot].as_ref().and_then(|u| u.guard.as_ref())
+            {
+                direct.extend(guard_kind.emit_miss_check(INLINE_TARGET_MISS));
+            }
+        }
+    }
+    direct.extend([
         W::local_get(DIRECT_CALLEE),
         W::struct_get("$Function", "$scope"),
-    ];
+    ]);
     if arrow_this {
         direct.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$this")]);
     } else {
@@ -5019,7 +6589,7 @@ fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, Strin
     }
     for (slot, operand) in arguments[2..].iter().enumerate() {
         if numbers.is_some_and(|slots| slot < 4 && slots & (1 << slot) != 0) {
-            direct.push(operand[0].clone());
+            direct.extend(unboxed_args[slot].as_ref().unwrap().expr.iter().cloned());
         } else {
             direct.extend(operand.iter().cloned());
         }

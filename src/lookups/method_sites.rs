@@ -202,7 +202,16 @@ fn runtime_method_body() -> String {
         .join(" ");
     let key_bit = inline_key_bit("$name");
     let object = format!("
-      local.tee $object struct.get $Object $value
+      local.tee $object struct.get $Object $key_filter local.tee $word
+      i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
+      if
+        local.get $word local.get $site i32.load offset=24 i32.eq
+        if
+          local.get $object struct.get $PropertyMap $values
+          local.get $site i32.load offset=28 array.get $PropertyValuesArray return
+        end
+      end
+      local.get $object struct.get $Object $value
       (block $plain (param anyref)
         local.tee $value ref.is_null br_if $plain
         local.get $value ref.test (ref $CollectionTable) br_if $plain
@@ -690,7 +699,16 @@ pub(crate) fn interpreter_read(fallback: &str) -> String {
          local.get $pc i32.const 0 i32.store offset=13 br $miss");
     format!("block $property_done block $miss
         (block $plain (result (ref $Object)) local.get $acc br_on_cast $plain anyref (ref $Object) drop br $miss)
-        local.tee $prop_object struct.get $Object $value
+        local.tee $prop_object struct.get $Object $key_filter local.tee $count
+        i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
+        if
+          local.get $count local.get $pc i32.load offset=29 i32.eq
+          if
+            local.get $prop_object struct.get $PropertyMap $values local.get $pc i32.load offset=33
+            array.get $PropertyValuesArray local.set $acc br $property_done
+          end
+        end
+        local.get $prop_object struct.get $Object $value
         (block $ordinary (param anyref)
           br_on_null $ordinary
           ref.test (ref $RegExpRecord) i32.eqz br_if $miss)

@@ -2129,20 +2129,18 @@ fn deliver_event_drain(
             .offscript_mut()
             .node_state_opt_mut()
             .and_then(|node| node.io.sockets.get(&id))
-            .map(|entry| (entry.bridge.runtime == runtime, entry.bridge.clone(), entry.realm));
-        let Some((same_runtime, bridge, realm)) = matched else {
+            .map(|entry| {
+                if entry.bridge.runtime == runtime {
+                    Some((entry.bridge.clone(), entry.realm, entry.callback.clone()))
+                } else {
+                    None
+                }
+            });
+        let Some(same_runtime) = matched else {
             return Ok(false);
         };
-        if same_runtime {
-            let callback = s
-                .data_mut()
-                .offscript_mut()
-                .node_state_opt_mut()
-                .and_then(|node| node.io.sockets.get(&id))
-                .unwrap()
-                .callback
-                .clone()
-                .to_rooted(&mut s);
+        if let Some((bridge, realm, callback_manual)) = same_runtime {
+            let callback = callback_manual.to_rooted(&mut s);
             let mut allocate = |data: &[u8]| -> wasmtime::Result<Rooted<ArrayRef>> {
                 wasmtime::ensure!(data.len() <= i32::MAX as usize, "TCP buffer too large");
                 s.data_mut().runtime_charge(data.len())?;

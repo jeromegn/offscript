@@ -145,7 +145,23 @@ fn enumerated_access(module: &mut WatModule, store: bool) {
                 block $plain (result (ref $Object))
                     local.get $target br_on_cast $plain anyref (ref $Object) drop br $slow
                 end
-                local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
+                local.tee $object struct.get $Object $key_filter
+                i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
+                if
+                    local.get $hint i32.const 63 i32.and local.tee $slot
+                    local.get $object struct.get $Object $size i32.lt_u
+                    if
+                        local.get $object struct.get $Object $shape ref.as_non_null local.tee $shape
+                        struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                        local.get $hint i32.const 6 i32.shr_u i32.eq
+                        if
+                            local.get $object struct.get $Object $values local.get $slot array.get $PropertyValuesArray return
+                        end
+                        local.get $object local.get $shape local.get $hint i32.const 6 i32.shr_u
+                        return_call $fs_read_enumerated_miss
+                    end
+                end
+                local.get $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
                 local.get $object struct.get $Object $shape br_on_null $slow local.set $shape
                 block $own_miss
                     local.get $hint i32.const 63 i32.and local.tee $slot
@@ -259,6 +275,12 @@ fn enumerated_add_body() -> String {
           end
           local.get $values local.get $size local.get $value array.set $PropertyValuesArray
           local.get $object local.get $child struct.set $Object $shape
+          local.get $object
+          local.get $child struct.get $PropertyShape $id i32.const 1 i32.add
+          i32.const 0
+          local.get $child struct.get $PropertyShape $attributes ref.is_null
+          select
+          struct.set $Object $key_filter
           local.get $object local.get $size i32.const 1 i32.add struct.set $Object $size
           local.get $identity i32.const 1073741824 i32.and if return_call $fs_watch_bump end
           return
@@ -456,6 +478,73 @@ fn flat_string_equality(module: &mut WatModule) {
         Some(T::I32), &locals, &body);
 }
 
+fn patch_raw_tokens(module: &mut WatModule, fn_name: &str, needle: &[&str], replacement: &str) -> bool {
+    if module.is_frozen(fn_name) {
+        return false;
+    }
+    let Some(function) = module.get_function_mut(fn_name) else {
+        return false;
+    };
+    fn rewrite_list(list: &mut [W], needle: &[&str], rep: &str) -> bool {
+        let mut changed = false;
+        for ins in list.iter_mut() {
+            if let W::Identifier(text) = ins {
+                let mut spans = Vec::new();
+                let mut idx = 0usize;
+                let bytes = text.as_bytes();
+                while idx < bytes.len() {
+                    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+                        idx += 1;
+                    }
+                    if idx >= bytes.len() {
+                        break;
+                    }
+                    let start = idx;
+                    while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+                        idx += 1;
+                    }
+                    spans.push((start, idx, &text[start..idx]));
+                }
+                if spans.len() >= needle.len() {
+                    let mut matches = Vec::new();
+                    let mut pos = 0usize;
+                    while pos + needle.len() <= spans.len() {
+                        if spans[pos..pos + needle.len()]
+                            .iter()
+                            .zip(needle.iter())
+                            .all(|((_, _, tok), &want)| *tok == want)
+                        {
+                            matches.push((spans[pos].0, spans[pos + needle.len() - 1].1));
+                            pos += needle.len();
+                        } else {
+                            pos += 1;
+                        }
+                    }
+                    if !matches.is_empty() {
+                        let mut out = String::with_capacity(text.len() + rep.len() * matches.len());
+                        let mut from = 0usize;
+                        for (m_start, m_end) in matches {
+                            out.push_str(&text[from..m_start]);
+                            out.push_str(rep);
+                            from = m_end;
+                        }
+                        out.push_str(&text[from..]);
+                        *text = out;
+                        changed = true;
+                    }
+                }
+            }
+            crate::late_cleanup::for_each_list(ins, |child| {
+                changed |= rewrite_list(child, needle, rep);
+            });
+        }
+        changed
+    }
+    let formatted = crate::allocator::flat_body(replacement);
+    let mut body = function.body.borrow_mut();
+    rewrite_list(&mut body, needle, &formatted)
+}
+
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // Constructors initialize the optional cache with a typed null Number.
     // Keep the established type ordering for both runtime and linked units.
@@ -543,10 +632,141 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         }
         global.init = init;
     }
+    // Keep constructor pre-allocated shape installations (`construction::install`)
+    // synchronized with `PropertyMap.key_filter = plain_compact_shape_word` in both
+    // whole-program modules and independently compiled units.
+    patch_raw_tokens(
+        module,
+        "fs_initial_shape",
+        &["local.get", "$map", "local.get", "$cached", "struct.set", "$PropertyMap", "$shape"],
+        "local.get $map local.get $cached struct.set $PropertyMap $shape
+         local.get $map
+         local.get $cached ref.as_non_null struct.get $PropertyShape $id local.tee $count i32.const 1 i32.add
+         i32.const 0
+         local.get $cached ref.as_non_null struct.get $PropertyShape $attributes ref.is_null
+         local.get $count i32.const 0 i32.gt_s i32.and
+         select
+         struct.set $PropertyMap $key_filter",
+    );
+    patch_raw_tokens(
+        module,
+        "fs_copy_except_slots",
+        &["local.get", "$target", "local.get", "$output", "struct.set", "$Object", "$shape"],
+        "local.get $target local.get $output struct.set $Object $shape
+         local.get $target
+         local.get $output struct.get $PropertyShape $id i32.const 1 i32.add
+         i32.const 0
+         local.get $output struct.get $PropertyShape $attributes ref.is_null
+         local.get $count i32.const 0 i32.gt_s i32.and
+         select
+         struct.set $Object $key_filter",
+    );
+    for copy_fn in ["fs_for_in_copy", "fs_shared_for_in_copy"] {
+        patch_raw_tokens(
+            module,
+            copy_fn,
+            &["local.get", "$target", "local.get", "$shape", "struct.set", "$Object", "$shape"],
+            "local.get $target local.get $shape struct.set $Object $shape
+             local.get $target
+             local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+             i32.const 0
+             local.get $shape struct.get $PropertyShape $attributes ref.is_null
+             select
+             struct.set $Object $key_filter",
+        );
+    }
+    patch_raw_tokens(
+        module,
+        "fs_define_bulk_data",
+        &["local.get", "$o", "local.get", "$shape", "struct.set", "$Object", "$shape"],
+        "local.get $o local.get $shape struct.set $Object $shape
+         local.get $o
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+         i32.const 0
+         local.get $shape struct.get $PropertyShape $attributes ref.is_null
+         local.get $size i32.const 0 i32.gt_s i32.and
+         select
+         struct.set $Object $key_filter",
+    );
     // A separately compiled unit links the runtime's rewritten function.
     if module.is_frozen("fs_primitive_string_length") {
         return Ok(());
     }
+    // Keep runtime shape-transition helpers (`lookups::install_site_paths` /
+    // `install_whole_site_paths`) synchronized with `PropertyMap.key_filter`
+    // and upgrade runtime `fs_read_named_property_at` / `set_property_value_at`
+    // with the 1-load `$Object.$key_filter` own-data fast path.
+    for add_helper in ["fs_set_property_add_at", "fs_set_property_add_general", "set_property_value_at"] {
+        patch_raw_tokens(
+            module,
+            add_helper,
+            &["local.get", "$map", "local.get", "$next", "struct.set", "$PropertyMap", "$shape"],
+            "local.get $map local.get $next struct.set $PropertyMap $shape
+             local.get $map
+             local.get $next struct.get $PropertyShape $id i32.const 1 i32.add
+             i32.const 0
+             local.get $map struct.get $PropertyMap $value ref.is_null
+             select
+             struct.set $PropertyMap $key_filter",
+        );
+    }
+    patch_raw_tokens(
+        module,
+        "fs_compact_store",
+        &["local.get", "$map", "local.get", "$next", "struct.set", "$PropertyMap", "$shape"],
+        "local.get $map local.get $next struct.set $PropertyMap $shape
+         local.get $map
+         local.get $next struct.get $PropertyShape $id i32.const 1 i32.add
+         i32.const 0
+         local.get $map struct.get $PropertyMap $value ref.is_null
+         local.get $next struct.get $PropertyShape $attributes ref.is_null i32.and
+         select
+         struct.set $PropertyMap $key_filter",
+    );
+    patch_raw_tokens(
+        module,
+        "fs_read_compact_miss",
+        &["local.get", "$shape", "struct.get", "$PropertyShape", "$id", "i32.const", "1", "i32.add", "local.set", "$shape_word"],
+        "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+         local.get $object
+         local.get $shape_word
+         i32.const 0
+         local.get $object struct.get $Object $value ref.is_null
+         local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.and
+         local.get $shape_word i32.const 1 i32.gt_s i32.and
+         select
+         struct.set $Object $key_filter",
+    );
+    patch_raw_tokens(
+        module,
+        "fs_read_named_property_at",
+        &["local.tee", "$object", "struct.get", "$Object", "$value", "ref.is_null", "i32.eqz", "br_if", "$miss"],
+        "local.tee $object struct.get $Object $key_filter local.tee $shape_word
+         i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
+         if
+           local.get $shape_word local.get $site i32.load offset=24 i32.eq
+           if
+             local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
+             array.get $PropertyValuesArray return
+           end
+         end
+         local.get $object struct.get $Object $value ref.is_null i32.eqz br_if $miss",
+    );
+    patch_raw_tokens(
+        module,
+        "set_property_value_at",
+        &["local.tee", "$object", "struct.get", "$Object", "$value", "ref.is_null", "i32.eqz", "br_if", "$miss"],
+        "local.tee $object struct.get $Object $key_filter local.tee $shape_word
+         i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
+         if
+           local.get $shape_word local.get $site i32.load offset=24 i32.eq
+           if
+             local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
+             local.get $value array.set $PropertyValuesArray return
+           end
+         end
+         local.get $object struct.get $Object $value ref.is_null i32.eqz br_if $miss",
+    );
     // A Number and an i31 have distinct Wasm reference types, including with
     // immediate Numbers enabled. Reuse the existing optional length field for
     // decoded compact keys. Its reference is private to the immutable string.

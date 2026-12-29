@@ -2163,6 +2163,12 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     module.add_function(flip);
     let frontend = frontend();
     module.get_function_mut("fs_call_scalar").unwrap().replace(frontend);
+    if module.get_function("fs_call_scalar_split").is_some()
+        && module.get_function("fs_element_other").is_some()
+    {
+        let split = split_frontend();
+        module.get_function_mut("fs_call_scalar_split").unwrap().replace(split);
+    }
     module.add_function(frontend_named("fs_call_scalar_this", false));
     module.add_function(call_entry());
     if module.get_function("BoundFunction_scalar_invoke").is_some() {
@@ -2877,6 +2883,73 @@ fn reentry_cold() -> WatFunction {
 /// cast tests the callee, and no path keeps a frame of its own.
 fn frontend() -> WatFunction {
     frontend_named("fs_call_scalar", true)
+}
+
+/// Direct numeric-consumer scalar call frontend (`fs_call_scalar_split`):
+/// dispatches same-realm `PLAIN` JS closures straight through
+/// `$fs_scalar_code_table` and unboxes `(ref $Number)` inline in one frame,
+/// avoiding an extra `$fs_call_scalar` call frame.
+fn split_frontend() -> WatFunction {
+    let mut function = WatFunction::new("fs_call_scalar_split");
+    function.add_param("$func", &T::Anyref);
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.results = vec![T::F64, T::Anyref];
+    function.add_local_exact("$function", T::r#ref("$Function"));
+    function.add_local_exact("$strict", T::I32);
+    function.add_local_exact("$code", T::I32);
+    function.add_local_exact("$result", T::Anyref);
+    let plain = crate::call_protocol::PLAIN;
+    let mask = !(0xff ^ plain);
+    let flip_bits = 1 | AGNOSTIC;
+    let arguments = "local.get $fs_scalar_arg0 local.get $fs_scalar_arg1 \
+                     local.get $fs_scalar_arg2 local.get $fs_scalar_arg3 \
+                     local.get $fs_scalar_count local.get $meta";
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $fs_call_not_function (result anyref)
+           local.get $func
+           br_on_cast_fail $fs_call_not_function anyref (ref $Function)
+           local.set $function
+           local.get $this ref.is_null
+           local.get $function struct.get $Function $builtin i32.const 0 i32.lt_s
+           i32.or
+           if
+             local.get $function struct.get $Function $this local.set $this
+           end
+           local.get $function struct.get $Function $strict
+           global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {plain} i32.or
+           i32.xor local.tee $strict
+           i32.const {mask} i32.and
+           if
+             local.get $function local.get $this {arguments}
+             call $fs_call_scalar_explicit local.set $result
+           else
+             local.get $strict i32.const {flip_bits} i32.and i32.const 1 i32.eq
+             if
+               local.get $function local.get $this {arguments}
+               global.get {FLIP} call_ref {FLIP_TYPE} local.set $result
+             else
+               local.get $function struct.get $Function $scope
+               local.get $this {arguments}
+               local.get $function struct.get $Function $func local.tee $code
+               global.set {CODE}
+               local.get $code call_indirect {TABLE} (type {SIGNATURE})
+               local.set $result
+             end
+           end
+           block $boxed (result (ref $Number))
+             local.get $result br_on_cast $boxed anyref (ref $Number)
+             drop
+             f64.const 0 i32.const 7300731 ref.i31 local.get $result local.get $result ref.is_null select (result anyref) return
+           end
+           struct.get $Number $value ref.null any return
+         end
+         drop
+         global.get {THROW} call_ref {THROW_TYPE}
+         drop unreachable"
+    ))));
+    function
 }
 
 /// `missing`: whether a missing receiver (null) is the function's own, as in
