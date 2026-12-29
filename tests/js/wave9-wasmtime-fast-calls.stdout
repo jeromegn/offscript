@@ -1,0 +1,5 @@
+poly-scalar: 77492512 1056
+wide-dispatch: 12965200 1382100 144
+tail-chains: 67900 62507 trap,trap,trap
+call-apply-bind: 3202000
+dynamic-tier-swap: 201000 386000

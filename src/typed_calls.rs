@@ -51,17 +51,15 @@ fn signature_params() -> Vec<(Option<tarnik_ast::Name>, T)> {
 }
 
 fn code_is_index(module: &WatModule) -> bool {
-    module.types.iter().any(|definition| {
-        let types: Vec<_> = match definition {
-            TypeDefinition::Type(name, ty) => vec![(name, ty)],
-            TypeDefinition::Rec(types) => types.iter().map(|(n, t)| (n, t)).collect(),
-        };
-        types.into_iter().any(|(name, ty)| {
-            name == "$Function"
-                && matches!(ty, T::Struct(fields) if fields.iter().any(|field| {
-                    field.name.as_deref() == Some("func") && field.ty == T::I32
-                }))
-        })
+    let is_indexed_fn = |name: &tarnik_ast::Name, ty: &T| {
+        name == "$Function"
+            && matches!(ty, T::Struct(fields) if fields.iter().any(|field| {
+                field.name.as_deref() == Some("func") && field.ty == T::I32
+            }))
+    };
+    module.types.iter().any(|definition| match definition {
+        TypeDefinition::Type(name, ty) => is_indexed_fn(name, ty),
+        TypeDefinition::Rec(types) => types.iter().any(|(name, ty)| is_indexed_fn(name, ty)),
     })
 }
 
@@ -165,7 +163,8 @@ pub(crate) fn install(
         if !any_call(&function.body.borrow()) {
             continue;
         }
-        let body = inline(&function.body.borrow(), flags);
+        let mut site = 0;
+        let body = inline(&function.body.borrow(), flags, &mut site);
         function.set_body(body);
         for (name, ty) in temporaries() {
             function.add_local_exact(name, ty);
@@ -215,9 +214,8 @@ fn temporaries() -> Vec<(String, T)> {
         (temporary("receiver"), T::Anyref),
         (temporary("result_number"), T::F64),
         (temporary("result"), T::Anyref),
-        (temporary("done"), T::I32),
+        (temporary("code"), T::I32),
         (temporary("required"), T::I32),
-        (temporary("ok"), T::I32),
     ];
     for index in 0..TYPED_SLOTS {
         locals.push((temporary(&format!("f{index}")), T::F64));
@@ -230,14 +228,19 @@ fn temporaries() -> Vec<(String, T)> {
 /// (in reverse), so both paths can use them; the result is left on the
 /// stack as the call's was: a value, or with `tagged` the tagged pair.
 /// `mask` marks the slots known to hold tagged Numbers.
-fn dispatch(tagged: bool, mask: u8, flags: usize) -> Vec<W> {
+fn dispatch(tagged: bool, mask: u8, flags: usize, site: usize) -> Vec<W> {
     let get = |name: &str| W::local_get(temporary(name));
     let set = |name: &str| W::local_set(temporary(name));
+    let done_label = format!("$fs_typed_done_{site}");
+    let slow_label = format!("$fs_typed_slow_{site}");
+    let cast_label = format!("$fs_typed_cast_{site}");
+
     let mut code = vec![set("meta"), set("count")];
     for index in (0..TYPED_SLOTS).rev() {
         code.extend([set(&format!("r{index}")), set(&format!("f{index}"))]);
     }
-    code.extend([set("this"), set("func"), W::i32_const(0), set("done")]);
+    code.extend([set("this"), set("func")]);
+
     // As the protocol does for a strict callee: an arrow function's `this`
     // is the one it captured.
     let mut direct = vec![
@@ -266,8 +269,7 @@ fn dispatch(tagged: bool, mask: u8, flags: usize) -> Vec<W> {
     direct.extend([
         get("count"),
         get("meta"),
-        get("function"),
-        W::struct_get("$Function", "$func"),
+        get("code"),
         W::CallIndirect {
             table: TABLE.into(),
             signature: SIGNATURE.into(),
@@ -283,63 +285,74 @@ fn dispatch(tagged: bool, mask: u8, flags: usize) -> Vec<W> {
     } else {
         direct.push(set("result"));
     }
-    direct.extend([W::i32_const(1), set("done")]);
+    direct.push(W::br(&done_label));
+
     // The typed entry runs when every slot it requires holds a Number,
     // tagged or boxed (it reads either). Slots known to be tagged need no
-    // test, and the slots are not rewritten: values the call reads after
-    // it stay as they were.
-    // 0 or 1, so that it combines with other tests by `i32.and`.
-    let required = |index: usize| {
-        vec![
-            get("required"),
-            W::i32_const(index as i32),
-            W::I32ShrU,
-            W::i32_const(1),
-            W::I32And,
-        ]
-    };
+    // test, and the first failing required slot branches straight to the
+    // ordinary fallback path.
     let is = |index: usize, ty: &str| vec![get(&format!("r{index}")), W::ref_test(T::r#ref(ty))];
     let mut tests = Vec::new();
     for index in (0..TYPED_SLOTS).filter(|i| mask & (1 << i) == 0) {
         let mut number = is(index, crate::addition_pairs::NUMBER_TAG_TYPE);
         number.extend(is(index, "$Number"));
-        number.extend([W::I32Or, W::I32Eqz]);
-        number.push(W::r#if(vec![W::i32_const(0), set("ok")], None));
-        tests.extend(required(index));
-        tests.push(W::r#if(number, None));
+        number.extend([W::I32Or, W::I32Eqz, W::br_if(&slow_label)]);
+        tests.extend([
+            get("required"),
+            W::i32_const(1 << index),
+            W::I32And,
+            W::r#if(number, None),
+        ]);
     }
-    // Only a callee requiring a slot not known to be tagged needs them.
-    let mut check = vec![
-        W::i32_const(1),
-        set("ok"),
-        get("required"),
-        W::i32_const(!i32::from(mask)),
-        W::I32And,
-        W::r#if(tests, None),
-    ];
-    check.extend([get("ok"), W::r#if(direct, None)]);
-    code.extend([
+
+    let mut cast_body = vec![
         get("func"),
-        W::ref_test(T::r#ref("$Function")),
-        W::r#if(
-            vec![
-                get("func"),
-                W::ref_cast(T::r#ref("$Function")),
-                W::local_tee(temporary("function")),
-                W::struct_get("$Function", "$func"),
-                W::I32Load8U(Some(format!("offset={flags}").into())),
-                W::local_tee(temporary("required")),
-                W::r#if(check, None),
-            ],
-            None,
-        ),
-    ]);
+        W::Identifier(format!(
+            "br_on_cast_fail {cast_label} anyref (ref $Function)"
+        )),
+        W::local_tee(temporary("function")),
+        W::struct_get("$Function", "$func"),
+        W::local_tee(temporary("code")),
+        W::I32Load8U(Some(format!("offset={flags}").into())),
+        W::local_tee(temporary("required")),
+        W::I32Eqz,
+        W::br_if(&slow_label),
+    ];
+    if !tests.is_empty() {
+        cast_body.extend([
+            get("required"),
+            W::i32_const(i32::from(!mask)),
+            W::I32And,
+            W::r#if(tests, None),
+        ]);
+    }
+    cast_body.extend(direct);
+
+    let slow_block = W::block(
+        &slow_label,
+        Signature::default(),
+        vec![
+            W::block(
+                &cast_label,
+                Signature {
+                    params: Vec::new(),
+                    result: Some(T::Anyref),
+                },
+                cast_body,
+            ),
+            W::Drop,
+        ],
+    );
+
     let mut ordinary = crate::numeric_locals::ordinary_call(get);
     ordinary.push(set("result"));
     if tagged {
         ordinary.extend([W::F64Const(0.0), set("result_number")]);
     }
-    code.extend([get("done"), W::I32Eqz, W::r#if(ordinary, None)]);
+
+    let mut done_body = vec![slow_block];
+    done_body.extend(ordinary);
+    code.push(W::block(&done_label, Signature::default(), done_body));
     if tagged {
         code.push(get("result_number"));
     }
@@ -347,17 +360,16 @@ fn dispatch(tagged: bool, mask: u8, flags: usize) -> Vec<W> {
     code
 }
 
-fn inline(list: &[W], flags: usize) -> Vec<W> {
+fn inline(list: &[W], flags: usize, site: &mut usize) -> Vec<W> {
     use std::{cell::RefCell, rc::Rc};
-    let wrap = |list: &tarnik_ast::InstructionsListWrapped| {
-        Rc::new(RefCell::new(inline(&list.borrow(), flags)))
-    };
     let mut out = Vec::with_capacity(list.len());
     for w in list {
         match w {
             W::Call(name) if is_typed_call(name) => {
                 let (tagged, mask) = parse_typed_call(name).unwrap();
-                out.extend(dispatch(tagged, mask, flags));
+                let current_site = *site;
+                *site += 1;
+                out.extend(dispatch(tagged, mask, flags, current_site));
             }
             W::Block {
                 label,
@@ -366,31 +378,49 @@ fn inline(list: &[W], flags: usize) -> Vec<W> {
             } => out.push(W::Block {
                 label: label.clone(),
                 signature: signature.clone(),
-                instructions: wrap(instructions),
+                instructions: Rc::new(RefCell::new(inline(&instructions.borrow(), flags, site))),
             }),
             W::Loop {
                 label,
                 instructions,
             } => out.push(W::Loop {
                 label: label.clone(),
-                instructions: wrap(instructions),
+                instructions: Rc::new(RefCell::new(inline(&instructions.borrow(), flags, site))),
             }),
-            W::If { then, r#else } => out.push(W::If {
-                then: wrap(then),
-                r#else: r#else.as_ref().map(wrap),
-            }),
+            W::If { then, r#else } => {
+                let then_list = Rc::new(RefCell::new(inline(&then.borrow(), flags, site)));
+                let else_list = r#else
+                    .as_ref()
+                    .map(|e| Rc::new(RefCell::new(inline(&e.borrow(), flags, site))));
+                out.push(W::If {
+                    then: then_list,
+                    r#else: else_list,
+                });
+            }
             W::Try {
                 try_block,
                 catches,
                 catch_all,
-            } => out.push(W::Try {
-                try_block: wrap(try_block),
-                catches: catches
+            } => {
+                let try_list = Rc::new(RefCell::new(inline(&try_block.borrow(), flags, site)));
+                let catch_lists = catches
                     .iter()
-                    .map(|(tag, c)| (tag.clone(), wrap(c)))
-                    .collect(),
-                catch_all: catch_all.as_ref().map(wrap),
-            }),
+                    .map(|(tag, c)| {
+                        (
+                            tag.clone(),
+                            Rc::new(RefCell::new(inline(&c.borrow(), flags, site))),
+                        )
+                    })
+                    .collect();
+                let catch_all_list = catch_all
+                    .as_ref()
+                    .map(|c| Rc::new(RefCell::new(inline(&c.borrow(), flags, site))));
+                out.push(W::Try {
+                    try_block: try_list,
+                    catches: catch_lists,
+                    catch_all: catch_all_list,
+                });
+            }
             other => out.push(other.clone()),
         }
     }

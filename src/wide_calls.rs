@@ -41,12 +41,6 @@ fn slots_of(f: &mut WatFunction, width: usize) {
     f.add_param(COUNT, &T::I32);
     f.add_param("$meta", &T::Anyref);
 }
-fn values() -> Vec<W> {
-    (0..WIDTH)
-        .map(|i| W::local_get(arg(i)))
-        .chain([W::local_get(COUNT), W::local_get("$meta")])
-        .collect()
-}
 fn table_function(name: &str) -> WatFunction {
     let mut f = WatFunction::new(name.trim_start_matches('$'));
     f.add_param("$scope", &T::r#ref("$Scope"));
@@ -307,10 +301,7 @@ pub(crate) fn lower(
             W::local_get(COUNT),
             W::local_get("$meta"),
             code,
-            W::CallIndirect {
-                table: TABLE.into(),
-                signature: SIG.into(),
-            },
+            W::Identifier(format!("return_call_indirect {TABLE} (type {SIG})")),
         ]);
         small.set_body(body);
         module
@@ -339,11 +330,13 @@ pub(crate) fn lower(
             W::local_get("$buffer"),
             W::ref_cast(T::r#ref("$JSArgs")),
             W::local_get("$meta"),
-            W::global_get("$fs_scalar_code"),
-            W::CallIndirect {
-                table: "$fs_js_code_table".into(),
-                signature: "$JSFunc".into(),
-            },
+            // Nothing remains after dispatching to the vector body; keep
+            // `global.get $fs_scalar_code` paired with `return_call_indirect`
+            // so `call_adapters` sees the code channel already published.
+            W::Identifier(
+                "global.get $fs_scalar_code return_call_indirect $fs_js_code_table (type $JSFunc)"
+                    .into(),
+            ),
         ]);
         fallback.set_body(body);
         module.add_function(fallback);
@@ -354,10 +347,9 @@ pub(crate) fn lower(
             W::local_get(COUNT),
             W::local_get("$meta"),
             W::global_get("$fs_scalar_code"),
-            W::CallIndirect {
-                table: "$fs_scalar_code_table".into(),
-                signature: "$fs_scalar_signature".into(),
-            },
+            W::Identifier(
+                "return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)".into(),
+            ),
         ]);
         narrow.set_body(body);
         module.add_function(narrow);
@@ -546,5 +538,33 @@ mod tests {
         wide.extend([W::ref_null_any(), W::i32_const(7), W::ref_null_any(), W::call(FRONTEND)]);
         assert_eq!(*instructions.borrow(), wide);
         assert_eq!(list[expected.len() + 1..], nine[..]);
+    }
+
+    #[test]
+    fn wide_adapters_use_tail_return_call_indirect() {
+        let artifact = crate::compile_javascript(
+            "function w(a,b,c,d,e,f){return (a|0)+(f|0);} \
+             function n(a,b){return (a|0)+(b|0);} \
+             print(w(1,2,3,4,5,6) + w(1,2) + n(1,2,3,4,5,6));",
+        )
+        .unwrap();
+        assert!(
+            artifact
+                .wat
+                .contains("return_call_indirect $fs_wide_code_table (type $fs_wide_signature)"),
+            "expected fs_wide_entry_* to tail-dispatch via return_call_indirect"
+        );
+        assert!(
+            artifact
+                .wat
+                .contains("return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)"),
+            "expected fs_wide_narrow to tail-dispatch via return_call_indirect"
+        );
+        assert!(
+            artifact
+                .wat
+                .contains("return_call_indirect $fs_js_code_table (type $JSFunc)"),
+            "expected fs_wide_fallback to tail-dispatch via return_call_indirect"
+        );
     }
 }

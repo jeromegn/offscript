@@ -343,33 +343,38 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     }
     let code_type = T::r#ref(SIGNATURE);
     let mut field_count = 0;
-    for definition in &mut module.types {
-        let types: Vec<_> = match definition {
-            TypeDefinition::Type(name, ty) => vec![(name, ty)],
-            TypeDefinition::Rec(types) => types.iter_mut().map(|(n, t)| (n, t)).collect(),
-        };
-        for (name, ty) in types {
-            if name.as_str() == "$Function" {
-                let T::Struct(fields) = ty else {
-                    bail!("Function is not a struct")
-                };
-                for field in fields {
-                    if field.name.as_deref() == Some("func") {
-                        ensure!(
-                            field.ty == code_type,
-                            "Function code representation changed"
-                        );
-                        field.ty = T::I32;
-                        field_count += 1;
-                    } else {
-                        ensure!(
-                            !contains_code_reference(&field.ty),
-                            "extra Function code field"
-                        );
-                    }
+    let mut check_type = |name: &Name, ty: &mut T| -> Result<()> {
+        if name.as_str() == "$Function" {
+            let T::Struct(fields) = ty else {
+                bail!("Function is not a struct")
+            };
+            for field in fields {
+                if field.name.as_deref() == Some("func") {
+                    ensure!(
+                        field.ty == code_type,
+                        "Function code representation changed"
+                    );
+                    field.ty = T::I32;
+                    field_count += 1;
+                } else {
+                    ensure!(
+                        !contains_code_reference(&field.ty),
+                        "extra Function code field"
+                    );
                 }
-            } else {
-                ensure!(!contains_code_reference(ty), "extra JS code-reference type");
+            }
+        } else {
+            ensure!(!contains_code_reference(ty), "extra JS code-reference type");
+        }
+        Ok(())
+    };
+    for definition in &mut module.types {
+        match definition {
+            TypeDefinition::Type(name, ty) => check_type(name, ty)?,
+            TypeDefinition::Rec(types) => {
+                for (name, ty) in types {
+                    check_type(name, ty)?;
+                }
             }
         }
     }
