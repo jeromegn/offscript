@@ -385,6 +385,16 @@ async fn run_native_heap_maintenance(hub: Arc<Hub>, delay: Duration) {
     }
 }
 
+#[repr(align(128))]
+struct PaddedAtomicUsize(AtomicUsize);
+impl std::ops::Deref for PaddedAtomicUsize {
+    type Target = AtomicUsize;
+    #[inline]
+    fn deref(&self) -> &AtomicUsize {
+        &self.0
+    }
+}
+
 struct Hub {
     shards: Vec<Shard>,
     tls: Option<super::ServerTls>,
@@ -395,14 +405,14 @@ struct Hub {
     native_idle_trim_ns: AtomicU64,
     native_idle_trim_max_ns: AtomicU64,
     timeout: Duration,
-    // Admission: requests in flight, bounded by max_requests. Nothing waits
-    // for admission, so a counter replaces a semaphore and its waiter lock.
-    in_flight: AtomicUsize,
     max_requests: usize,
     metrics: bool,
     diagnostic_permits: Option<u32>,
     memory_details: Option<Arc<Semaphore>>,
     stopping: AtomicBool,
+    // Admission: requests in flight, bounded by max_requests. Padded onto its
+    // own cache line so multi-worker RMWs never bounce read-only Hub fields.
+    in_flight: PaddedAtomicUsize,
 }
 /// All admission permits at once, for the idle-only diagnostic GC.
 struct AdmissionGuard<'a>(&'a Hub, usize);
@@ -1573,15 +1583,20 @@ async fn handle(
                 _ => return Ok(text_reply(400, b"Body read failed")),
             }
         };
-        let (reply, outcome) = oneshot::channel();
-        local.jobs.borrow_mut().push(Job {
-            id,
-            parts,
-            body,
-            reply,
-        });
-        local.jobs_ready.notify_one();
-        Ok(match outcome.await {
+        let outcome = if hub.in_flight.load(Ordering::Relaxed) == 1 && local.jobs.borrow().is_empty() {
+            Ok(local.dispatch_complete_job(id, &parts, &body))
+        } else {
+            let (reply, outcome) = oneshot::channel();
+            local.jobs.borrow_mut().push(Job {
+                id,
+                parts,
+                body,
+                reply,
+            });
+            local.jobs_ready.notify_one();
+            outcome.await
+        };
+        Ok(match outcome {
             Ok(Outcome::Complete(response)) => complete_reply(response, permit),
             Ok(Outcome::Pending(pending)) => wait(pending, permit).await,
             Ok(Outcome::Failed) => {
@@ -1631,18 +1646,23 @@ async fn run_jobs(local: Rc<Local>) {
     }
 }
 impl Local {
-    fn run_job(self: &Rc<Self>, job: Job) {
+    fn dispatch_complete_job(
+        self: &Rc<Self>,
+        id: u32,
+        parts: &hyper::http::request::Parts,
+        body: &Bytes,
+    ) -> Outcome {
         let head = RequestHead {
             encrypted: self.hub.tls.is_some(),
-            method: job.parts.method.as_str(),
-            uri: &job.parts.uri,
-            headers: &job.parts.headers,
+            method: parts.method.as_str(),
+            uri: &parts.uri,
+            headers: &parts.headers,
         };
-        let key = (self.index, job.id);
-        let outcome = match self.dispatch_request(job.id, &head, &job.body, true) {
+        let key = (self.index, id);
+        match self.dispatch_request(id, &head, body, true) {
             Ok(Dispatched::Complete(response)) => Outcome::Complete(response),
             Ok(Dispatched::Commands(commands)) => {
-                let pending = self.register(job.id);
+                let pending = self.register(id);
                 self.hub.commands(self.index, commands);
                 Outcome::Pending(pending)
             }
@@ -1651,11 +1671,14 @@ impl Local {
                 // lost with the trap): answer directly, then let it clear state.
                 self.shard().stats.errors.fetch_add(1, Ordering::Relaxed);
                 self.hub
-                    .event(key, Packet::new(7, job.id, 0, json!({}), vec![]));
+                    .event(key, Packet::new(7, id, 0, json!({}), vec![]));
                 self.log_dispatch_failure(&error);
                 Outcome::Failed
             }
-        };
+        }
+    }
+    fn run_job(self: &Rc<Self>, job: Job) {
+        let outcome = self.dispatch_complete_job(job.id, &job.parts, &job.body);
         // A disconnected request's outcome drops here; a pending one cancels.
         let _ = job.reply.send(outcome);
     }
@@ -2058,12 +2081,12 @@ async fn start_inner(config: ServerConfig, startup: Startup) -> Result<Server> {
         native_idle_trim_ns: AtomicU64::new(0),
         native_idle_trim_max_ns: AtomicU64::new(0),
         timeout: config.timeout,
-        in_flight: AtomicUsize::new(0),
         max_requests: config.max_requests,
         metrics: config.metrics_endpoint,
         diagnostic_permits,
         memory_details: config.memory_details.then(|| Arc::new(Semaphore::new(1))),
         stopping: AtomicBool::new(false),
+        in_flight: PaddedAtomicUsize(AtomicUsize::new(0)),
     });
     // Wasmtime's call hook runs on every guest entry, exit and host call;
     // only reports read the count it maintains.

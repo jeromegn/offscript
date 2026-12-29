@@ -292,7 +292,8 @@ enum Transport {
 pub(super) struct Servers {
     transport: Transport,
     listening: BTreeMap<u64, Listener>,
-    pending: BTreeMap<u32, Pending>,
+    active_listener: u64,
+    pending: PendingTable,
     // Connections whose Socket the guest may hold, by Link ID.
     open: BTreeMap<u64, (TcpId, Arc<Link>)>,
     // Wake all connections once on shutdown. Each close re-enters the driver.
@@ -305,12 +306,214 @@ pub(super) struct Servers {
     // Bounded 1-entry cache for the current second's formatted Date header
     // value, avoiding per-response HeaderValue allocation on op 48.
     cached_date: Option<CachedDate>,
+    // Bounded 2-entry cache for pre-parsed HTTP response heads (op 48 / op 50),
+    // skipping per-response CRLF parsing, HeaderMap alloc, and SipHash on hit.
+    reply_heads: Option<Box<[Option<CachedReplyHead>; 2]>>,
+    reply_head_next: u8,
 }
 struct CachedDate {
     bytes: [u8; 32],
     len: u8,
     value: hyper::header::HeaderValue,
 }
+struct CachedReplyHead {
+    raw: [u8; 256],
+    raw_len: u16,
+    status: hyper::StatusCode,
+    headers: hyper::HeaderMap,
+    length: RepresentationLength,
+}
+
+enum TakeHead {
+    Missing,
+    AlreadySent,
+    Taken(Pending),
+}
+
+// Direct-indexed 256-slot table with 4x64-bit occupancy mask for O(1) zero-alloc
+// request ticket insert/lookup/retire and bitmask-driven polling in `progress`,
+// with a BTreeMap overflow fallback if two concurrent tickets collide mod 256.
+pub(super) struct PendingTable {
+    slots: Box<[Option<(u32, Pending)>; 256]>,
+    mask: [u64; 4],
+    overflow: BTreeMap<u32, Pending>,
+    len: usize,
+}
+impl Default for PendingTable {
+    fn default() -> Self {
+        Self {
+            slots: Box::new(std::array::from_fn(|_| None)),
+            mask: [0; 4],
+            overflow: BTreeMap::new(),
+            len: 0,
+        }
+    }
+}
+impl PendingTable {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+    #[inline]
+    pub(super) fn get_mut(&mut self, rid: &u32) -> Option<&mut Pending> {
+        let idx = (*rid as usize) & 255;
+        if let Some((k, v)) = &mut self.slots[idx]
+            && *k == *rid
+        {
+            return Some(v);
+        }
+        if !self.overflow.is_empty() {
+            return self.overflow.get_mut(rid);
+        }
+        None
+    }
+    #[inline]
+    fn remove(&mut self, rid: &u32) -> Option<Pending> {
+        let idx = (*rid as usize) & 255;
+        if self.slots[idx].as_ref().is_some_and(|(k, _)| *k == *rid) {
+            let (_, v) = self.slots[idx].take().unwrap();
+            self.mask[idx >> 6] &= !(1u64 << (idx & 63));
+            self.len -= 1;
+            return Some(v);
+        }
+        if !self.overflow.is_empty()
+            && let Some(v) = self.overflow.remove(rid)
+        {
+            self.len -= 1;
+            return Some(v);
+        }
+        None
+    }
+    #[inline]
+    fn take_head(&mut self, rid: u32) -> TakeHead {
+        let idx = (rid as usize) & 255;
+        if let Some((k, v)) = &self.slots[idx]
+            && *k == rid
+        {
+            if !matches!(v.reply, Output::Head(_)) {
+                return TakeHead::AlreadySent;
+            }
+            let (_, v) = self.slots[idx].take().unwrap();
+            self.mask[idx >> 6] &= !(1u64 << (idx & 63));
+            self.len -= 1;
+            return TakeHead::Taken(v);
+        }
+        if !self.overflow.is_empty() {
+            let std::collections::btree_map::Entry::Occupied(entry) = self.overflow.entry(rid)
+            else {
+                return TakeHead::Missing;
+            };
+            if !matches!(entry.get().reply, Output::Head(_)) {
+                return TakeHead::AlreadySent;
+            }
+            self.len -= 1;
+            return TakeHead::Taken(entry.remove());
+        }
+        TakeHead::Missing
+    }
+    #[inline]
+    fn insert_next(&mut self, rid: &mut u32, value: Pending) {
+        let mut value = Some(value);
+        loop {
+            *rid = if *rid >= i32::MAX as u32 { 1 } else { *rid + 1 };
+            let idx = (*rid as usize) & 255;
+            if self.slots[idx].is_none() {
+                self.slots[idx] = Some((*rid, value.take().unwrap()));
+                self.mask[idx >> 6] |= 1u64 << (idx & 63);
+                self.len += 1;
+                return;
+            }
+            if self.slots[idx].as_ref().unwrap().0 != *rid && !self.overflow.contains_key(rid) {
+                self.overflow.insert(*rid, value.take().unwrap());
+                self.len += 1;
+                return;
+            }
+        }
+    }
+    fn any_for_listener(&self, id: TcpId) -> bool {
+        for (word_idx, &word) in self.mask.iter().enumerate() {
+            let mut w = word;
+            while w != 0 {
+                let b = w.trailing_zeros() as usize;
+                w &= w - 1;
+                if let Some((_, p)) = &self.slots[(word_idx << 6) | b]
+                    && p.listener == id
+                {
+                    return true;
+                }
+            }
+        }
+        !self.overflow.is_empty() && self.overflow.values().any(|p| p.listener == id)
+    }
+}
+
+thread_local! {
+    static META_POOL: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static REPLY_SLAB: std::cell::RefCell<bytes::BytesMut> =
+        std::cell::RefCell::new(bytes::BytesMut::with_capacity(8192));
+}
+
+#[inline]
+fn take_meta_buf(min_cap: usize) -> Vec<u8> {
+    if min_cap <= 4096
+        && let Some(mut buf) = META_POOL.with(|pool| pool.borrow_mut().pop())
+    {
+        buf.clear();
+        if buf.capacity() < min_cap {
+            buf.reserve(min_cap - buf.len());
+        }
+        return buf;
+    }
+    Vec::with_capacity(min_cap)
+}
+
+#[inline]
+fn recycle_meta_buf(mut buf: Vec<u8>) {
+    let cap = buf.capacity();
+    if (64..=4096).contains(&cap) {
+        buf.clear();
+        META_POOL.with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < 16 {
+                pool.push(buf);
+            }
+        });
+    }
+}
+
+#[inline]
+fn copy_guest_bytes_pooled<T: Host>(
+    caller: &mut Caller<'_, T>,
+    storage: Option<Rooted<AnyRef>>,
+    offset: i32,
+    length: i32,
+    max_len: usize,
+) -> wasmtime::Result<Bytes> {
+    with_guest_bytes(caller, storage, offset, length, max_len, |slice| {
+        if slice.is_empty() {
+            return Bytes::new();
+        }
+        if slice.len() <= 2048 {
+            return REPLY_SLAB.with(|cell| {
+                let mut slab = cell.borrow_mut();
+                if slab.capacity() - slab.len() < slice.len() {
+                    let _ = slab.try_reclaim(8192);
+                    if slab.capacity() - slab.len() < slice.len() {
+                        *slab = bytes::BytesMut::with_capacity(8192);
+                    }
+                }
+                slab.extend_from_slice(slice);
+                slab.split_to(slice.len()).freeze()
+            });
+        }
+        Bytes::copy_from_slice(slice)
+    })
+}
+
 struct SimpleMeta {
     rid: u32,
     listener: TcpId,
@@ -349,9 +552,13 @@ impl Servers {
     // close() stops accepts immediately. Keep the guest callback rooted while
     // a request already dispatched to this listener can still be canceled, or
     // the end of one of its connections has to be reported.
+    #[inline]
     fn can_release(&self, id: TcpId) -> bool {
+        if self.active_listener == id.raw() {
+            return false;
+        }
         !self.listening.contains_key(&id.raw())
-            && !self.pending.values().any(|p| p.listener == id)
+            && !self.pending.any_for_listener(id)
             && !self.open.values().any(|(listener, _)| *listener == id)
     }
 }
@@ -506,6 +713,7 @@ pub(super) fn listen<T: Host>(
     io.sockets.insert(id, entry);
     let servers = io.listeners.as_mut().unwrap();
     servers.flushing = false;
+    servers.active_listener = id.raw();
     servers.listening.insert(
         id.raw(),
         Listener {
@@ -533,7 +741,7 @@ struct ReplyHeaders(hyper::http::response::Builder, RepresentationLength);
 // The transport owns framing. A single decimal length may describe the
 // representation omitted from a HEAD response. Keep it out of the header
 // map until we have checked the original request and response body.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum RepresentationLength {
     #[default]
     Absent,
@@ -888,6 +1096,98 @@ fn start_stream_reply<T: Host>(
     fail_i31(caller, "EINVAL", "Invalid HTTP response headers")
 }
 
+enum ParsedHead {
+    Cached(usize),
+    Builder(u16, ReplyHeaders),
+}
+
+fn try_lookup_or_cache_reply_head(
+    bytes: &[u8],
+    cached_date: &mut Option<CachedDate>,
+    reply_heads: &mut Option<Box<[Option<CachedReplyHead>; 2]>>,
+    next_slot: &mut u8,
+) -> wasmtime::Result<ParsedHead> {
+    if bytes.len() <= 256 {
+        if let Some(slots) = reply_heads.as_ref() {
+            if slots[0]
+                .as_ref()
+                .is_some_and(|e| e.raw_len as usize == bytes.len() && &e.raw[..bytes.len()] == bytes)
+            {
+                return Ok(ParsedHead::Cached(0));
+            }
+            if slots[1]
+                .as_ref()
+                .is_some_and(|e| e.raw_len as usize == bytes.len() && &e.raw[..bytes.len()] == bytes)
+            {
+                return Ok(ParsedHead::Cached(1));
+            }
+        }
+        let (status, ReplyHeaders(builder, length)) = head_block_cached(bytes, cached_date)?;
+        if (200..600).contains(&status) && builder.headers_ref().is_some() {
+            let (parts, ()) = builder.status(status).body(())?.into_parts();
+            let slots = reply_heads.get_or_insert_with(|| Box::new([None, None]));
+            let idx = (*next_slot & 1) as usize;
+            *next_slot = (*next_slot + 1) & 1;
+            let mut raw = [0u8; 256];
+            raw[..bytes.len()].copy_from_slice(bytes);
+            slots[idx] = Some(CachedReplyHead {
+                raw,
+                raw_len: bytes.len() as u16,
+                status: parts.status,
+                headers: parts.headers,
+                length,
+            });
+            return Ok(ParsedHead::Cached(idx));
+        }
+        return Ok(ParsedHead::Builder(status, ReplyHeaders(builder, length)));
+    }
+    let (status, headers) = head_block_cached(bytes, cached_date)?;
+    Ok(ParsedHead::Builder(status, headers))
+}
+
+fn start_stream_reply_cached<T: Host>(
+    caller: &mut Caller<'_, T>,
+    rid: u32,
+    head_idx: usize,
+) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
+    let Some(servers) = io.listeners.as_mut() else {
+        return fail_i31(caller, "EACCES", "Listener unavailable");
+    };
+    let (status, mut headers) = {
+        let entry = servers.reply_heads.as_ref().unwrap()[head_idx]
+            .as_ref()
+            .unwrap();
+        (entry.status, entry.headers.clone())
+    };
+    let Some(request) = servers.pending.get_mut(&rid) else {
+        return fail_i31(caller, "EPIPE", "HTTP response closed");
+    };
+    if !matches!(request.reply, Output::Head(_)) {
+        return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
+    }
+    if request.upgrade.is_some() {
+        let guest = std::mem::take(&mut headers);
+        headers.insert(
+            hyper::header::CONNECTION,
+            hyper::header::HeaderValue::from_static("close"),
+        );
+        headers.extend(guest);
+    }
+    let (stream, body) = Stream::open(request.timeout);
+    let Output::Head(tx) = std::mem::replace(&mut request.reply, Output::Stream(stream)) else {
+        unreachable!()
+    };
+    request.upgrade = None;
+    let mut res = Response::new(body);
+    *res.status_mut() = status;
+    *res.headers_mut() = headers;
+    if tx.send(res).is_err() {
+        return fail_i31(caller, "EPIPE", "HTTP response closed");
+    }
+    Ok(None)
+}
+
 /// Zero-JSON streaming header commit (`op == 50`) using `res._header` and `cached_date`.
 pub(super) fn reply_stream_head<T: Host>(
     caller: &mut Caller<'_, T>,
@@ -896,7 +1196,7 @@ pub(super) fn reply_stream_head<T: Host>(
     off: i32,
     len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
-    let (enabled, mut cached_date) = match caller
+    let (enabled, mut cached_date, mut reply_heads, mut next_slot) = match caller
         .data_mut()
         .offscript_mut()
         .node_state_mut()
@@ -904,26 +1204,50 @@ pub(super) fn reply_stream_head<T: Host>(
         .listeners
         .as_mut()
     {
-        Some(servers) => (true, servers.cached_date.take()),
-        None => (false, None),
+        Some(servers) => (
+            true,
+            servers.cached_date.take(),
+            servers.reply_heads.take(),
+            servers.reply_head_next,
+        ),
+        None => (false, None, None, 0),
     };
     let decoded = with_guest_bytes(caller, data, off, len, MAX_META_BYTES, |bytes| {
-        enabled.then(|| head_block_cached(bytes, &mut cached_date))
+        enabled.then(|| {
+            try_lookup_or_cache_reply_head(
+                bytes,
+                &mut cached_date,
+                &mut reply_heads,
+                &mut next_slot,
+            )
+        })
     })?;
     let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
     let (Some(head), Some(servers)) = (decoded, io.listeners.as_mut()) else {
         return fail_i31(caller, "EACCES", "Listener unavailable");
     };
     servers.cached_date = cached_date;
-    let Ok((status, ReplyHeaders(builder, _))) = head else {
-        if let Some(Pending { listener, .. }) = servers.retire(rid)
-            && servers.can_release(listener)
-        {
-            io.sockets.remove(&listener);
+    servers.reply_heads = reply_heads;
+    servers.reply_head_next = next_slot;
+    match head {
+        Ok(ParsedHead::Cached(idx)) => start_stream_reply_cached(caller, rid, idx),
+        Ok(ParsedHead::Builder(status, ReplyHeaders(builder, _))) => {
+            start_stream_reply(caller, rid, status, builder)
         }
-        return fail_i31(caller, "EINVAL", "Invalid HTTP response headers");
-    };
-    start_stream_reply(caller, rid, status, builder)
+        Err(_) => {
+            if let Some(Pending { listener, .. }) = servers.retire(rid)
+                && servers.can_release(listener)
+            {
+                io.sockets.remove(&listener);
+            }
+            fail_i31(caller, "EINVAL", "Invalid HTTP response headers")
+        }
+    }
+}
+
+enum DecodedReply {
+    Cached(u32, usize),
+    Builder(u32, u16, ReplyHeaders),
 }
 
 pub(super) fn reply<T: Host>(
@@ -934,7 +1258,7 @@ pub(super) fn reply<T: Host>(
     off: i32,
     len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
-    let (enabled, mut cached_date) = match caller
+    let (enabled, mut cached_date, mut reply_heads, mut next_slot) = match caller
         .data_mut()
         .offscript_mut()
         .node_state_mut()
@@ -942,22 +1266,44 @@ pub(super) fn reply<T: Host>(
         .listeners
         .as_mut()
     {
-        Some(servers) => (true, if op == 48 { servers.cached_date.take() } else { None }),
-        None => (false, None),
+        Some(servers) => {
+            if op == 48 {
+                (
+                    true,
+                    servers.cached_date.take(),
+                    servers.reply_heads.take(),
+                    servers.reply_head_next,
+                )
+            } else {
+                (true, None, None, 0)
+            }
+        }
+        None => (false, None, None, 0),
     };
     // Operations 46 and 48 use a fresh, zero-offset header packet and transmit
     // the ticket in the otherwise unused offset. The ordinary HTTP host
     // adds Date unless the application supplied one.
     let offset = if matches!(op, 46 | 48) { 0 } else { start };
     let decoded = with_guest_bytes(caller, meta, offset, size, MAX_META_BYTES, |bytes| {
-        enabled.then(|| -> wasmtime::Result<(u32, u16, ReplyHeaders)> {
+        enabled.then(|| -> wasmtime::Result<DecodedReply> {
             if op == 46 {
-                Ok((start as u32, 200, simple_headers(bytes)?))
+                Ok(DecodedReply::Builder(start as u32, 200, simple_headers(bytes)?))
             } else if op == 48 {
-                let (status, headers) = head_block_cached(bytes, &mut cached_date)?;
-                Ok((start as u32, status, headers))
+                match try_lookup_or_cache_reply_head(
+                    bytes,
+                    &mut cached_date,
+                    &mut reply_heads,
+                    &mut next_slot,
+                )? {
+                    ParsedHead::Cached(idx) => Ok(DecodedReply::Cached(start as u32, idx)),
+                    ParsedHead::Builder(status, headers) => {
+                        Ok(DecodedReply::Builder(start as u32, status, headers))
+                    }
+                }
             } else {
-                Ok(serde_json::from_slice(bytes)?)
+                let (rid, status, headers): (u32, u16, ReplyHeaders) =
+                    serde_json::from_slice(bytes)?;
+                Ok(DecodedReply::Builder(rid, status, headers))
             }
         })
     })?;
@@ -967,58 +1313,122 @@ pub(super) fn reply<T: Host>(
     };
     if op == 48 {
         servers.cached_date = cached_date;
+        servers.reply_heads = reply_heads;
+        servers.reply_head_next = next_slot;
     }
-    let (rid, status, ReplyHeaders(builder, length)) = head?;
-    if op == 35 {
-        return start_stream_reply(caller, rid, status, builder);
-    }
-    // Single-shot reply (op 31, 46, 48): remove directly in one BTreeMap
-    // lookup when still in Output::Head, avoiding get_mut + remove.
-    let std::collections::btree_map::Entry::Occupied(entry) = servers.pending.entry(rid) else {
-        return fail_i31(caller, "EPIPE", "HTTP response closed");
-    };
-    if !matches!(entry.get().reply, Output::Head(_)) {
-        return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
-    }
-    let Pending {
-        listener,
-        head_request,
-        reply: Output::Head(tx),
-        upgrade,
-        ..
-    } = entry.remove()
-    else {
-        unreachable!()
-    };
-    if servers.can_release(listener) {
-        io.sockets.remove(&listener);
-    }
-    let mut builder = builder.status(status);
-    if upgrade.is_some()
-        && let Some(fields) = builder.headers_mut()
-    {
-        let guest = std::mem::take(fields);
-        fields.insert(
-            hyper::header::CONNECTION,
-            hyper::header::HeaderValue::from_static("close"),
-        );
-        fields.extend(guest);
-    }
-    if !tx.is_closed() && (200..600).contains(&status) && builder.headers_ref().is_some() {
-        let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
-        // Hyper writes this field as given and sends no body after it. A
-        // 204 or 205 has no representation. If the guest passed a body
-        // anyway, Hyper knows its length.
-        if head_request
-            && bytes.is_empty()
-            && !matches!(status, 204 | 205)
-            && let RepresentationLength::Valid(length) = length
-        {
-            builder = builder.header(hyper::header::CONTENT_LENGTH, length);
+    match head? {
+        DecodedReply::Cached(rid, head_idx) => {
+            let Pending {
+                listener,
+                head_request,
+                reply: Output::Head(tx),
+                upgrade,
+                ..
+            } = (match servers.pending.take_head(rid) {
+                TakeHead::Missing => return fail_i31(caller, "EPIPE", "HTTP response closed"),
+                TakeHead::AlreadySent => {
+                    return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
+                }
+                TakeHead::Taken(p) => p,
+            })
+            else {
+                unreachable!()
+            };
+            if servers.can_release(listener) {
+                io.sockets.remove(&listener);
+            }
+            if !tx.is_closed() {
+                let bytes = copy_guest_bytes_pooled(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+                let (status, mut headers, length) = {
+                    let servers = caller
+                        .data_mut()
+                        .offscript_mut()
+                        .node_state_mut()
+                        .io
+                        .listeners
+                        .as_ref()
+                        .unwrap();
+                    let entry = servers.reply_heads.as_ref().unwrap()[head_idx]
+                        .as_ref()
+                        .unwrap();
+                    (entry.status, entry.headers.clone(), entry.length)
+                };
+                if upgrade.is_some() {
+                    let guest = std::mem::take(&mut headers);
+                    headers.insert(
+                        hyper::header::CONNECTION,
+                        hyper::header::HeaderValue::from_static("close"),
+                    );
+                    headers.extend(guest);
+                }
+                if head_request
+                    && bytes.is_empty()
+                    && !matches!(status.as_u16(), 204 | 205)
+                    && let RepresentationLength::Valid(n) = length
+                {
+                    headers.insert(
+                        hyper::header::CONTENT_LENGTH,
+                        hyper::header::HeaderValue::from(n),
+                    );
+                }
+                let mut res = Response::new(ReplyBody::full(bytes));
+                *res.status_mut() = status;
+                *res.headers_mut() = headers;
+                let _ = tx.send(res);
+            }
+            Ok(None)
         }
-        let _ = tx.send(builder.body(ReplyBody::full(Bytes::from(bytes)))?);
+        DecodedReply::Builder(rid, status, ReplyHeaders(builder, length)) => {
+            if op == 35 {
+                return start_stream_reply(caller, rid, status, builder);
+            }
+            let Pending {
+                listener,
+                head_request,
+                reply: Output::Head(tx),
+                upgrade,
+                ..
+            } = (match servers.pending.take_head(rid) {
+                TakeHead::Missing => return fail_i31(caller, "EPIPE", "HTTP response closed"),
+                TakeHead::AlreadySent => {
+                    return fail_i31(caller, "EINVAL", "Already sent HTTP headers");
+                }
+                TakeHead::Taken(p) => p,
+            })
+            else {
+                unreachable!()
+            };
+            if servers.can_release(listener) {
+                io.sockets.remove(&listener);
+            }
+            let mut builder = builder.status(status);
+            if upgrade.is_some()
+                && let Some(fields) = builder.headers_mut()
+            {
+                let guest = std::mem::take(fields);
+                fields.insert(
+                    hyper::header::CONNECTION,
+                    hyper::header::HeaderValue::from_static("close"),
+                );
+                fields.extend(guest);
+            }
+            if !tx.is_closed() && (200..600).contains(&status) && builder.headers_ref().is_some() {
+                let bytes = copy_guest_bytes_pooled(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+                // Hyper writes this field as given and sends no body after it. A
+                // 204 or 205 has no representation. If the guest passed a body
+                // anyway, Hyper knows its length.
+                if head_request
+                    && bytes.is_empty()
+                    && !matches!(status, 204 | 205)
+                    && let RepresentationLength::Valid(length) = length
+                {
+                    builder = builder.header(hyper::header::CONTENT_LENGTH, length);
+                }
+                let _ = tx.send(builder.body(ReplyBody::full(bytes))?);
+            }
+            Ok(None)
+        }
     }
-    Ok(None)
 }
 
 /// Fast zero-JSON control path for integer request tickets (ops 34, 36, 37, 38, 39).
@@ -1031,7 +1441,7 @@ pub(super) fn control_rid<T: Host>(
     len: i32,
 ) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
     if op == 36 {
-        let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+        let bytes = copy_guest_bytes_pooled(caller, data, off, len, MAX_DELIVER_CHUNK)?;
         let chunk_len = bytes.len();
         let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
         if let Some(Pending {
@@ -1065,7 +1475,7 @@ pub(super) fn control_rid<T: Host>(
             let prev_frames = stream.window.queued_frames.fetch_add(1, Ordering::SeqCst);
             // A closed receiver also closes the credit channel, waking the
             // driver to notify JS. Never block the Store on network progress.
-            if stream.frames.try_send(StreamFrame::Data(Bytes::from(bytes))).is_err() {
+            if stream.frames.try_send(StreamFrame::Data(bytes)).is_err() {
                 stream.window.queued_bytes.fetch_sub(chunk_len, Ordering::SeqCst);
                 stream.window.queued_frames.fetch_sub(1, Ordering::SeqCst);
                 return fail_i31(caller, "EPIPE", "HTTP response closed");
@@ -1089,7 +1499,7 @@ pub(super) fn control_rid<T: Host>(
         return fail_i31(caller, "EPIPE", "HTTP response closed");
     }
     if op == 39 {
-        let bytes = read_guest_bytes(caller, data, off, len, MAX_DELIVER_CHUNK)?;
+        let bytes = copy_guest_bytes_pooled(caller, data, off, len, MAX_DELIVER_CHUNK)?;
         let io = &mut caller.data_mut().offscript_mut().node_state_mut().io;
         let Some(servers) = io.listeners.as_mut() else {
             return fail_i31(caller, "EACCES", "Listener unavailable");
@@ -1102,7 +1512,7 @@ pub(super) fn control_rid<T: Host>(
                 let frame = if bytes.is_empty() {
                     StreamFrame::Eof
                 } else {
-                    StreamFrame::Final(Bytes::from(bytes))
+                    StreamFrame::Final(bytes)
                 };
                 let _ = stream.frames.try_send(frame);
             }
@@ -1164,7 +1574,9 @@ pub(super) fn control<T: Host>(
                 return fail_i31(caller, "EPIPE", "HTTP request metadata unavailable");
             };
             servers.announce(meta.listener, meta.link.as_ref());
-            return alloc_guest_bytes(caller, &meta.bytes);
+            let out = alloc_guest_bytes(caller, &meta.bytes);
+            recycle_meta_buf(meta.bytes);
+            return out;
         }
         30 => {
             let id: u64 = serde_json::from_slice(meta)?;
@@ -1177,8 +1589,13 @@ pub(super) fn control<T: Host>(
         }
         32 => {
             let id: u64 = serde_json::from_slice(meta)?;
-            if servers.listening.remove(&id).is_some() && servers.can_release(TcpId(id)) {
-                io.sockets.remove(&TcpId(id));
+            if servers.listening.remove(&id).is_some() {
+                if servers.active_listener == id {
+                    servers.active_listener = servers.listening.keys().next().copied().unwrap_or(0);
+                }
+                if servers.can_release(TcpId(id)) {
+                    io.sockets.remove(&TcpId(id));
+                }
             }
         }
         33 => {
@@ -1256,6 +1673,10 @@ fn format_ip(ip: std::net::IpAddr, buf: &mut [u8; 45]) -> usize {
     match ip {
         std::net::IpAddr::V4(v4) => {
             let octets = v4.octets();
+            if octets == [127, 0, 0, 1] {
+                buf[..9].copy_from_slice(b"127.0.0.1");
+                return 9;
+            }
             let mut at = 0;
             for (i, &octet) in octets.iter().enumerate() {
                 if i != 0 {
@@ -1286,6 +1707,138 @@ fn format_ip(ip: std::net::IpAddr, buf: &mut [u8; 45]) -> usize {
     }
 }
 
+/// 1-based token IDs (`1..=32`) for the 32 standard lowercase HTTP header names,
+/// matching `STD_HEADER_NAMES` in `src/ecmascript/node_http_open.rs`.
+#[inline]
+fn std_header_name_id(key: &str) -> u8 {
+    match key.len() {
+        2 => {
+            if key == "te" {
+                29
+            } else {
+                0
+            }
+        }
+        3 => {
+            if key == "via" {
+                31
+            } else {
+                0
+            }
+        }
+        4 => match key {
+            "host" => 1,
+            "vary" => 30,
+            _ => 0,
+        },
+        5 => {
+            if key == "range" {
+                28
+            } else {
+                0
+            }
+        }
+        6 => match key {
+            "accept" => 4,
+            "cookie" => 9,
+            "origin" => 12,
+            "pragma" => 27,
+            "expect" => 32,
+            _ => 0,
+        },
+        7 => match key {
+            "referer" => 13,
+            "upgrade" => 17,
+            _ => 0,
+        },
+        9 => {
+            if key == "x-real-ip" {
+                22
+            } else {
+                0
+            }
+        }
+        10 => match key {
+            "connection" => 2,
+            "user-agent" => 3,
+            "set-cookie" => 18,
+            _ => 0,
+        },
+        12 => {
+            if key == "content-type" {
+                7
+            } else {
+                0
+            }
+        }
+        13 => match key {
+            "authorization" => 10,
+            "cache-control" => 11,
+            "if-none-match" => 14,
+            _ => 0,
+        },
+        14 => match key {
+            "content-length" => 8,
+            "sec-fetch-site" => 24,
+            "sec-fetch-mode" => 25,
+            "sec-fetch-dest" => 26,
+            _ => 0,
+        },
+        15 => match key {
+            "accept-encoding" => 5,
+            "accept-language" => 6,
+            "x-forwarded-for" => 19,
+            _ => 0,
+        },
+        16 => match key {
+            "x-forwarded-host" => 21,
+            "x-requested-with" => 23,
+            _ => 0,
+        },
+        17 => match key {
+            "if-modified-since" => 15,
+            "transfer-encoding" => 16,
+            "x-forwarded-proto" => 20,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// 1-based token IDs (`1..=16`) for common HTTP header values, matching
+/// `STD_HEADER_VALS` in `src/ecmascript/node_http_open.rs`.
+#[inline]
+fn std_header_val_id(val: &[u8]) -> u8 {
+    match val.len() {
+        0 => 1,
+        1 => match val[0] {
+            b'0' => 12,
+            b'1' => 13,
+            _ => 0,
+        },
+        3 if val == b"*/*" => 4,
+        5 if val == b"close" => 3,
+        7 if val == b"chunked" => 14,
+        9 => match val {
+            b"text/html" => 8,
+            b"localhost" => 15,
+            _ => 0,
+        },
+        10 => match val {
+            b"keep-alive" => 2,
+            b"text/plain" => 7,
+            _ => 0,
+        },
+        11 if val == b"same-origin" => 16,
+        13 if val == b"gzip, deflate" => 11,
+        16 if val == b"application/json" => 5,
+        17 if val == b"gzip, deflate, br" => 10,
+        31 if val == b"application/json; charset=utf-8" => 6,
+        33 if val == b"application/x-www-form-urlencoded" => 9,
+        _ => 0,
+    }
+}
+
 /// Binary wire format (leading byte `0x01`) for plain ASCII origin-form
 /// HTTP/1.1 requests with connections enabled. Eliminates host `serde_json`
 /// serialization and guest `$fs_json_parse` on every request.
@@ -1300,7 +1853,9 @@ fn format_ip(ip: std::net::IpAddr, buf: &mut [u8; 45]) -> usize {
 /// `[16]`: peer IP byte length (`u8`)
 /// `[17]`: custom method byte length (`u8`, 0 when method_code != 0)
 /// Followed by: `method_bytes`, `ip_bytes`, `url_bytes`, and `header_count`
-/// pairs of `(key_len: u16, key_bytes, val_len: u16, val_bytes)`.
+/// header pairs encoded either as compact 2-byte tag `0x8000 | (val_id << 8) | name_id`
+/// (followed by `val_len: u16, val_bytes` only when `val_id == 0`) or literal
+/// `(key_len: u16, key_bytes, val_len: u16, val_bytes)`.
 #[allow(clippy::result_large_err)]
 fn encode_binary_request(
     peer: SocketAddr,
@@ -1322,26 +1877,42 @@ fn encode_binary_request(
     if header_count > u16::MAX as usize {
         return Err(error(431));
     }
-    let mut total = 18 + method_bytes.len() + ip_len + url.len();
+    let prefix_len = 18 + method_bytes.len() + ip_len + url.len();
+    let mut logical_total = prefix_len;
+    let mut wire_total = prefix_len;
     for (key, value) in &parts.headers {
         let Ok(val) = value.to_str() else {
             return Err(error(400));
         };
-        let klen = key.as_str().len();
+        let kstr = key.as_str();
+        let klen = kstr.len();
         let vlen = val.len();
-        if klen > u16::MAX as usize || vlen > u16::MAX as usize {
+        if klen >= 0x8000 || vlen > u16::MAX as usize {
             return Err(error(431));
         }
-        total += 4 + klen + vlen;
+        logical_total += 4 + klen + vlen;
+        let nid = std_header_name_id(kstr);
+        if nid != 0 {
+            if std_header_val_id(val.as_bytes()) != 0 {
+                wire_total += 2;
+            } else {
+                wire_total += 4 + vlen;
+            }
+        } else {
+            wire_total += 4 + klen + vlen;
+        }
     }
     let extra = if add_host { 4 + 4 + 9 } else { 0 };
-    total += extra;
+    logical_total += extra;
+    if add_host {
+        wire_total += 2;
+    }
     // Exclude connection ID (8 bytes) and synthetic host from client metadata limit.
-    if total - 8 > MAX_META_BYTES + extra {
+    if logical_total - 8 > MAX_META_BYTES + extra {
         return Err(error(431));
     }
-    let large = total > REUSED_HEAD;
-    let mut meta = Vec::with_capacity(total);
+    let large = logical_total > REUSED_HEAD;
+    let mut meta = take_meta_buf(wire_total);
     let flags = code | (u8::from(has_input) << 3) | (u8::from(peer.is_ipv6()) << 4);
     meta.push(BINARY_REQUEST_TAG);
     meta.push(flags);
@@ -1355,20 +1926,30 @@ fn encode_binary_request(
     meta.extend_from_slice(&ip_buf[..ip_len]);
     meta.extend_from_slice(url.as_bytes());
     for (key, value) in &parts.headers {
-        let k = key.as_str().as_bytes();
+        let kstr = key.as_str();
         let v = value.as_bytes();
-        meta.extend_from_slice(&(k.len() as u16).to_le_bytes());
-        meta.extend_from_slice(k);
-        meta.extend_from_slice(&(v.len() as u16).to_le_bytes());
-        meta.extend_from_slice(v);
+        let nid = std_header_name_id(kstr);
+        if nid != 0 {
+            let vid = std_header_val_id(v);
+            let tag = 0x8000u16 | (u16::from(vid) << 8) | u16::from(nid);
+            meta.extend_from_slice(&tag.to_le_bytes());
+            if vid == 0 {
+                meta.extend_from_slice(&(v.len() as u16).to_le_bytes());
+                meta.extend_from_slice(v);
+            }
+        } else {
+            let k = kstr.as_bytes();
+            meta.extend_from_slice(&(k.len() as u16).to_le_bytes());
+            meta.extend_from_slice(k);
+            meta.extend_from_slice(&(v.len() as u16).to_le_bytes());
+            meta.extend_from_slice(v);
+        }
     }
     if add_host {
-        meta.extend_from_slice(&4u16.to_le_bytes());
-        meta.extend_from_slice(b"host");
-        meta.extend_from_slice(&9u16.to_le_bytes());
-        meta.extend_from_slice(b"localhost");
+        let tag = 0x8000u16 | (15u16 << 8) | 1u16;
+        meta.extend_from_slice(&tag.to_le_bytes());
     }
-    debug_assert_eq!(meta.len(), total);
+    debug_assert_eq!(meta.len(), wire_total);
     Ok((meta, large))
 }
 
@@ -1477,8 +2058,50 @@ fn request(
     }
 }
 
+#[inline]
+fn fast_valid_host(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 255 {
+        return false;
+    }
+    let (host, port) = match memchr::memchr(b':', bytes) {
+        Some(at) => (&bytes[..at], Some(&bytes[at + 1..])),
+        None => (bytes, None),
+    };
+    if host.is_empty()
+        || !host
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    if let Some(p) = port {
+        if p.is_empty() || p.len() > 5 {
+            return false;
+        }
+        let mut n = 0u32;
+        for &b in p {
+            if !b.is_ascii_digit() {
+                return false;
+            }
+            n = n * 10 + u32::from(b - b'0');
+        }
+        if n == 0 || n > u32::from(u16::MAX) {
+            return false;
+        }
+    }
+    true
+}
+
 fn valid_host(headers: &hyper::HeaderMap) -> bool {
-    let authority = host_or_default(headers);
+    let Some(raw) = headers.get(hyper::header::HOST) else {
+        return true;
+    };
+    let Ok(authority) = raw.to_str() else {
+        return true;
+    };
+    if fast_valid_host(authority.as_bytes()) {
+        return true;
+    }
     !authority.contains('@') && authority.parse::<hyper::http::uri::Authority>().is_ok()
 }
 
@@ -1790,16 +2413,54 @@ impl Pending {
 
 // Register for wakeups directly on the existing pending exchanges. A cursor
 // keeps a continuously ready request or upgraded socket from starving peers.
-async fn progress(pending: &mut BTreeMap<u32, Pending>, after: u32) -> (u32, TcpId, Progress) {
-    use std::ops::Bound::{Excluded, Unbounded};
+async fn progress(pending: &mut PendingTable, after: u32) -> (u32, TcpId, Progress) {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
     std::future::poll_fn(|cx| {
-        for range in [
-            (Excluded(after), Unbounded),
-            (Unbounded, std::ops::Bound::Included(after)),
-        ] {
-            for (&rid, request) in pending.range_mut(range) {
-                if let Poll::Ready(event) = request.poll(cx) {
-                    return Poll::Ready((rid, request.listener, event));
+        let start_slot = ((after as usize).wrapping_add(1)) & 255;
+        let start_word = start_slot >> 6;
+        let start_bit = start_slot & 63;
+
+        let mut w = pending.mask[start_word] & (!0u64 << start_bit);
+        while w != 0 {
+            let b = w.trailing_zeros() as usize;
+            w &= w - 1;
+            if let Some((rid, request)) = &mut pending.slots[(start_word << 6) | b]
+                && let Poll::Ready(event) = request.poll(cx)
+            {
+                return Poll::Ready((*rid, request.listener, event));
+            }
+        }
+        for step in 1..4 {
+            let word_idx = (start_word + step) & 3;
+            let mut w = pending.mask[word_idx];
+            while w != 0 {
+                let b = w.trailing_zeros() as usize;
+                w &= w - 1;
+                if let Some((rid, request)) = &mut pending.slots[(word_idx << 6) | b]
+                    && let Poll::Ready(event) = request.poll(cx)
+                {
+                    return Poll::Ready((*rid, request.listener, event));
+                }
+            }
+        }
+        if start_bit > 0 {
+            let mut w = pending.mask[start_word] & ((1u64 << start_bit) - 1);
+            while w != 0 {
+                let b = w.trailing_zeros() as usize;
+                w &= w - 1;
+                if let Some((rid, request)) = &mut pending.slots[(start_word << 6) | b]
+                    && let Poll::Ready(event) = request.poll(cx)
+                {
+                    return Poll::Ready((*rid, request.listener, event));
+                }
+            }
+        }
+        if !pending.overflow.is_empty() {
+            for range in [(Excluded(after), Unbounded), (Unbounded, Included(after))] {
+                for (&rid, request) in pending.overflow.range_mut(range) {
+                    if let Poll::Ready(event) = request.poll(cx) {
+                        return Poll::Ready((rid, request.listener, event));
+                    }
                 }
             }
         }
@@ -1946,12 +2607,15 @@ impl BetweenTurnGc {
     }
 }
 
+type CachedListenerEntry = (TcpId, Arc<TcpBridge>, RealmId, OwnedRooted<AnyRef>);
+
 pub(crate) struct Driver {
     #[cfg(not(offscript_compact))]
     between_turn_gc: Option<BetweenTurnGc>,
     runtime: Instance,
     drain: TypedFunc<(), ()>,
     deliver_drain: Option<TypedFunc<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>>,
+    cached_listener: Option<CachedListenerEntry>,
     #[cfg(not(offscript_compact))]
     atomics_waiters: Option<wasmtime::Global>,
     rx: mpsc::Receiver<Event>,
@@ -2016,6 +2680,7 @@ pub(crate) fn captured(
             runtime,
             drain,
             deliver_drain,
+            cached_listener: None,
             atomics_waiters,
             rx,
             ended,
@@ -2050,6 +2715,7 @@ pub(crate) fn drive(store: &mut Store<Cli>, runtime: &Instance) -> wasmtime::Res
         runtime: *runtime,
         drain,
         deliver_drain,
+        cached_listener: None,
         #[cfg(not(offscript_compact))]
         atomics_waiters,
         rx,
@@ -2115,6 +2781,7 @@ fn deliver_event_drain(
     runtime: Instance,
     drain: &TypedFunc<(), ()>,
     deliver_drain: &Option<TypedFunc<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>>,
+    cached_listener: &mut Option<CachedListenerEntry>,
     id: TcpId,
     event: i32,
     meta: Option<&[u8]>,
@@ -2124,6 +2791,71 @@ fn deliver_event_drain(
     if let Some(fused) = deliver_drain {
         let mut scope = RootScope::new(&mut *store);
         let mut s = scope.as_context_mut();
+        if remove_before {
+            *cached_listener = None;
+        }
+        let active_match = !remove_before
+            && s.data_mut()
+                .offscript_mut()
+                .node_state_opt_mut()
+                .and_then(|n| n.io.listeners.as_ref())
+                .is_some_and(|srv| srv.active_listener == id.raw());
+        if active_match
+            && cached_listener
+                .as_ref()
+                .is_none_or(|(cached_id, _, _, _)| *cached_id != id)
+        {
+            *cached_listener = s
+                .data_mut()
+                .offscript_mut()
+                .node_state_opt_mut()
+                .and_then(|node| node.io.sockets.get(&id))
+                .and_then(|entry| {
+                    (entry.bridge.runtime == runtime).then(|| {
+                        (
+                            id,
+                            entry.bridge.clone(),
+                            entry.realm,
+                            entry.callback.clone(),
+                        )
+                    })
+                });
+        }
+        if active_match
+            && let Some((_, bridge, realm, callback_manual)) = cached_listener.as_ref()
+        {
+            let realm = *realm;
+            let bytes_ty = bridge.bytes.clone();
+            let callback = callback_manual.to_rooted(&mut s);
+            let mut allocate = |data: &[u8]| -> wasmtime::Result<Rooted<ArrayRef>> {
+                wasmtime::ensure!(data.len() <= i32::MAX as usize, "TCP buffer too large");
+                s.data_mut().runtime_charge(data.len())?;
+                ArrayRef::new_from_i8_slice(&mut s, &bytes_ty, data)
+            };
+            let meta_arr = meta.map(&mut allocate).transpose()?;
+            let bytes_arr = bytes.map(&mut allocate).transpose()?;
+            if let Err(err) = fused.call(
+                &mut s,
+                (
+                    callback,
+                    event,
+                    meta_arr.map(Into::into),
+                    bytes_arr.map(Into::into),
+                ),
+            ) {
+                *cached_listener = None;
+                let removed = s
+                    .data_mut()
+                    .offscript_mut()
+                    .node_state_opt_mut()
+                    .and_then(|node| node.io.sockets.remove(&id));
+                if removed.is_some() {
+                    s.data_mut().tcp_destroy(realm, id);
+                }
+                return Err(err);
+            }
+            return Ok(true);
+        }
         let matched = s
             .data_mut()
             .offscript_mut()
@@ -2162,6 +2894,7 @@ fn deliver_event_drain(
                     bytes_arr.map(Into::into),
                 ),
             ) {
+                *cached_listener = None;
                 let removed = s
                     .data_mut()
                     .offscript_mut()
@@ -2190,6 +2923,7 @@ fn deliver_ended(
     runtime: Instance,
     drain: &TypedFunc<(), ()>,
     deliver_drain: &Option<TypedFunc<(Rooted<AnyRef>, i32, OptAny, OptAny), ()>>,
+    cached_listener: &mut Option<CachedListenerEntry>,
     id: u64,
 ) -> wasmtime::Result<()> {
     let state = servers(store);
@@ -2207,6 +2941,7 @@ fn deliver_ended(
         runtime,
         drain,
         deliver_drain,
+        cached_listener,
         listener,
         0,
         Some(&digits[..len]),
@@ -2235,6 +2970,7 @@ impl Driver {
             runtime,
             drain,
             deliver_drain,
+            cached_listener,
             #[cfg(not(offscript_compact))]
             atomics_waiters,
             rx,
@@ -2342,6 +3078,7 @@ impl Driver {
                 state.flushing = true;
             }
             if state.pending.is_empty() && done && !closing {
+                *cached_listener = None;
                 if state.listening.is_empty() {
                     // Release queued senders, then let Hyper flush replies
                     // already handed back by callbacks that called close().
@@ -2370,7 +3107,7 @@ impl Driver {
                         begin_turn(store);
                         #[cfg(not(offscript_compact))]
                         sync_poll_gate(&mut *store, atomics_waiters, true)?;
-                        deliver_ended(store, *runtime, drain, deliver_drain, id)?;
+                        deliver_ended(store, *runtime, drain, deliver_drain, cached_listener, id)?;
                         continue;
                     }
                     event = rx.recv() => event,
@@ -2398,7 +3135,7 @@ impl Driver {
                         begin_turn(store);
                         #[cfg(not(offscript_compact))]
                         sync_poll_gate(&mut *store, atomics_waiters, true)?;
-                        if !deliver_event_drain(&mut *store, *runtime, drain, deliver_drain, listener, code, meta, body.as_deref(), retire)? {
+                        if !deliver_event_drain(&mut *store, *runtime, drain, deliver_drain, cached_listener, listener, code, meta, body.as_deref(), retire)? {
                             servers(store).retire(ticket);
                         }
                         continue;
@@ -2428,7 +3165,7 @@ impl Driver {
                         begin_turn(store);
                         #[cfg(not(offscript_compact))]
                         sync_poll_gate(&mut *store, atomics_waiters, true)?;
-                        deliver_ended(store, *runtime, drain, deliver_drain, id)?;
+                        deliver_ended(store, *runtime, drain, deliver_drain, cached_listener, id)?;
                         continue;
                     }
                     event = rx.recv() => event,
@@ -2437,11 +3174,13 @@ impl Driver {
                 }
             };
             let Some(event) = event else {
+                *cached_listener = None;
                 #[cfg(not(offscript_compact))]
                 sync_poll_gate(&mut *store, atomics_waiters, false)?;
                 return Ok(());
             };
             if event.tx.is_closed() || !state.listening.contains_key(&event.listener.raw()) {
+                recycle_meta_buf(event.meta);
                 continue;
             }
             // The guest destroyed this connection's socket while a pipelined
@@ -2451,6 +3190,7 @@ impl Driver {
                 .as_ref()
                 .is_some_and(|link| link.state() == LINK_DESTROYED)
             {
+                recycle_meta_buf(event.meta);
                 let _ = event.tx.send(error(503));
                 continue;
             }
@@ -2463,6 +3203,7 @@ impl Driver {
                 0
             };
             if state.pending.len() - exempt >= *max_requests {
+                recycle_meta_buf(event.meta);
                 let _ = event.tx.send(error(503));
                 continue;
             }
@@ -2472,21 +3213,17 @@ impl Driver {
             #[cfg(not(offscript_compact))]
             crate::dynamic::poll_node_tier_up(&mut *store)
                 .map_err(|e| wasmtime::format_err!("{e:#}"))?;
-            let pending = &mut servers(store).pending;
-            loop {
-                *rid = if *rid >= i32::MAX as u32 { 1 } else { *rid + 1 };
-                if let std::collections::btree_map::Entry::Vacant(slot) = pending.entry(*rid) {
-                    slot.insert(Pending {
-                        listener: event.listener,
-                        head_request: event.head_request,
-                        reply: Output::Head(event.tx),
-                        input: event.input,
-                        upgrade: event.upgrade,
-                        timeout: event.timeout,
-                    });
-                    break;
-                }
-            }
+            servers(store).pending.insert_next(
+                rid,
+                Pending {
+                    listener: event.listener,
+                    head_request: event.head_request,
+                    reply: Output::Head(event.tx),
+                    input: event.input,
+                    upgrade: event.upgrade,
+                    timeout: event.timeout,
+                },
+            );
             #[cfg(not(offscript_compact))]
             sync_poll_gate(&mut *store, atomics_waiters, true)?;
             let delivered = if let Some(target) = event.simple {
@@ -2504,28 +3241,34 @@ impl Driver {
                     *runtime,
                     drain,
                     deliver_drain,
+                    cached_listener,
                     event.listener,
                     *rid as i32,
                     Some(target.as_bytes()),
                     event.head_request.then_some(&[]),
                     false,
                 );
-                servers(store).simple_meta = None;
+                if let Some(sm) = servers(store).simple_meta.take() {
+                    recycle_meta_buf(sm.bytes);
+                }
                 result?
             } else {
                 servers(store).announce(event.listener, event.link.as_ref());
                 let first = (!event.body.is_empty()).then_some(event.body.as_ref());
-                deliver_event_drain(
+                let res = deliver_event_drain(
                     &mut *store,
                     *runtime,
                     drain,
                     deliver_drain,
+                    cached_listener,
                     event.listener,
                     *rid as i32,
                     Some(&event.meta),
                     first,
                     false,
-                )?
+                );
+                recycle_meta_buf(event.meta);
+                res?
             };
             if !delivered {
                 servers(store).retire(*rid);

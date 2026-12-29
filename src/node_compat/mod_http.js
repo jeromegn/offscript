@@ -588,6 +588,8 @@ const kHeadersDistinct = Symbol('kHeadersDistinct');
 const kTrailers = Symbol('kTrailers');
 const kTrailersCount = Symbol('kTrailersCount');
 const kTrailersDistinct = Symbol('kTrailersDistinct');
+const openPacket = __es.node_http_open;
+const decodePacket = __es.node_http_decode;
 
 // 3-arg scalar fast path for IncomingMessage.prototype.headers.
 function collectIncomingHeaders(msg, dest, count) {
@@ -773,8 +775,15 @@ class _IncomingMessageMethods {
   get headers() {
     let headers = this[kHeaders];
     if (headers) return headers;
-    this[kHeaders] = headers = {};
     const count = this[kHeadersCount];
+    if (count > 0 && count <= 16 && openPacket !== undefined && intact && intact(httpHooks.token)) {
+      const fast = openPacket(undefined, this, count, IncomingMessageProto);
+      if (fast !== undefined) {
+        this[kHeaders] = fast;
+        return fast;
+      }
+    }
+    this[kHeaders] = headers = {};
     if (count && !collectIncomingHeaders(this, headers, count)) {
       return this[kHeaders];
     }
@@ -1022,6 +1031,12 @@ function initOutgoing(msg) {
   msg[kResFlags] = 0;
 }
 
+// Bounded 2-slot immutable outgoing header pair cache for repeated
+// res.setHeader(name, value) calls with identical short primitive strings.
+let outHdrName0 = null, outHdrVal0 = null, outHdrKey0 = '', outHdrPair0 = null;
+let outHdrName1 = null, outHdrVal1 = null, outHdrKey1 = '', outHdrPair1 = null;
+let outHdrTurn = 0;
+
 function OutgoingMessage() {
   if (!(this instanceof OutgoingMessage)) return new OutgoingMessage();
   Writable.call(this, httpOutgoing);
@@ -1057,22 +1072,47 @@ class _OutgoingMessageMethods {
 
   setHeader(name, value) {
     if (this._header || (this[kResFlags] & O_TURN_BUFFER)) throw ERR_HTTP_HEADERS_SENT('set');
-    let key;
+    let key, pair;
     if (typeof name === 'string' && name.length !== 0 && typeof value === 'string' &&
         headerName && invalidHeaderChar && intact && intact(stringHooks.token)) {
-      key = headerName(name);
-      if (key === undefined) throw ERR_INVALID_HTTP_TOKEN('Header name', name);
-      if (invalidHeaderChar(value)) throw ERR_INVALID_CHAR('header content', name);
+      if (name === outHdrName0 && value === outHdrVal0) {
+        key = outHdrKey0;
+        pair = outHdrPair0;
+      } else if (name === outHdrName1 && value === outHdrVal1) {
+        key = outHdrKey1;
+        pair = outHdrPair1;
+      } else {
+        key = headerName(name);
+        if (key === undefined) throw ERR_INVALID_HTTP_TOKEN('Header name', name);
+        if (invalidHeaderChar(value)) throw ERR_INVALID_CHAR('header content', name);
+        pair = [name, value];
+        if (name.length <= 64 && value.length <= 128) {
+          if (outHdrTurn === 0) {
+            outHdrName0 = name; outHdrVal0 = value; outHdrKey0 = key; outHdrPair0 = pair;
+            outHdrTurn = 1;
+          } else {
+            outHdrName1 = name; outHdrVal1 = value; outHdrKey1 = key; outHdrPair1 = pair;
+            outHdrTurn = 0;
+          }
+        }
+      }
       if (key === 'transfer-encoding') this[kResFlags] |= O_HAS_TE;
     } else {
       key = validateOutgoingHeader(name, value);
       if (key === undefined) key = asciiLower(name);
       if (key === 'transfer-encoding') this[kResFlags] |= O_HAS_TE;
       if (typeof value !== 'string') this[kResFlags] |= O_COMPLEX_HEADERS;
+      pair = [name, value];
     }
     let headers = this[kOutHeaders];
-    if (headers === null) headers = this[kOutHeaders] = { __proto__: null };
-    headers[key] = [name, value];
+    if (headers === null) {
+      if (key === 'content-type') {
+        this[kOutHeaders] = { __proto__: null, 'content-type': pair };
+        return this;
+      }
+      headers = this[kOutHeaders] = { __proto__: null };
+    }
+    headers[key] = pair;
     return this;
   }
 
@@ -1120,7 +1160,7 @@ class _OutgoingMessageMethods {
       const list = ArrayIsArray(prev) ? prev.slice() : [prev];
       if (ArrayIsArray(value)) for (let i = 0; i < value.length; i++) list.push(value[i]);
       else list.push(value);
-      existing[1] = list;
+      headers[key] = [existing[0], list];
     }
     return this;
   }
@@ -3421,13 +3461,6 @@ function buildExchange(values, pending, address, live) {
   req[kExchange] = res[kExchange] = exchange;
   return exchange;
 }
-
-// Opening an exchange checks many hooks and writes about a hundred fields.
-// __es.node_http_open does both in one step from a plan made here: it copies
-// a template exchange and has no effect unless it returns the copy. A later
-// request on a connection links the live socket (src/ecmascript/node_http_open.rs).
-const openPacket = __es.node_http_open;
-const decodePacket = __es.node_http_decode;
 
 // Pin what the ordinary constructors read, and let the engine find the
 // markers. Application code can run after dispatchListener() checked the hooks
