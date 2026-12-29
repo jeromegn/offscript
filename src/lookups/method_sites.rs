@@ -192,6 +192,7 @@ pub(super) fn runtime_method_entry_with_mega(
     if mega_ic {
         f.add_local_exact("$mega_table", T::r#ref("$MegamorphicTable"));
         f.add_local_exact("$mega_proto", T::r#ref("$Object"));
+        f.add_local_exact("$mega_slot", T::I32);
     }
     f.add_instruction(W::Identifier(crate::allocator::flat_body(
         &runtime_method_body(mega_ic, call_getter),
@@ -217,7 +218,9 @@ pub(super) fn megamorphic_index(shape_word: &str, name: &str) -> String {
     )
 }
 
-/// Frameless probe of `$fs_megamorphic_table` (`[shape_word, name, tag_or_proto_shape, slot]`).
+/// Frameless probe of `$fs_megamorphic_table` (`[key_word, name, tag_or_proto_shape, slot]`).
+/// For empty compact receivers (`shape_word == 1 && object.$size == 0`), `key_word` is
+/// `-proto_shape_word` (`<= -2`) so zero-field instances of distinct prototypes do not collide.
 /// Handles:
 /// - `tag == 0`: own plain/unattributed data slot -> `object.$values[slot]`
 /// - `tag > 1` (`proto_shape_word`): depth-1 compact prototype data/method slot
@@ -238,13 +241,30 @@ pub(super) fn megamorphic_probe(
     slot_local: &str,
     call_getter: &str,
 ) -> String {
-    let index = megamorphic_index(shape_word, name);
+    let index = megamorphic_index(tag_local, name);
     format!(
         "(block $mega_miss
+           global.get $fs_megamorphic_table br_on_null $mega_miss local.set {table_local}
            local.get {name} i32.const 0 i32.le_s br_if $mega_miss
-           global.get $fs_megamorphic_table br_on_null $mega_miss local.tee {table_local}
+           local.get {shape_word} local.tee {tag_local} i32.const 1 i32.eq
+           if
+             local.get {object} struct.get $PropertyMap $size br_if $mega_miss
+             (block $mega_ep (result (ref $Object))
+               local.get {object} struct.get $Object $own_prototype
+               br_on_cast $mega_ep anyref (ref $Object) drop br $mega_miss)
+             local.tee {proto_local} struct.get $Object $key_filter local.tee {slot_local}
+             i32.const 1 i32.le_s
+             if
+               local.get {proto_local} struct.get $Object $value ref.is_null i32.eqz br_if $mega_miss
+               local.get {proto_local} struct.get $PropertyMap $shape br_on_null $mega_miss
+               struct.get $PropertyShape $id i32.const 1 i32.add local.tee {slot_local}
+               i32.const 1 i32.le_s br_if $mega_miss
+             end
+             i32.const 0 local.get {slot_local} i32.sub local.set {tag_local}
+           end
+           local.get {table_local}
            {index} local.tee {idx_local}
-           array.get $MegamorphicTable local.get {shape_word} i32.ne br_if $mega_miss
+           array.get $MegamorphicTable local.get {tag_local} i32.ne br_if $mega_miss
            local.get {table_local} local.get {idx_local} i32.const 1 i32.add
            array.get $MegamorphicTable local.get {name} i32.ne br_if $mega_miss
            local.get {table_local} local.get {idx_local} i32.const 2 i32.add
@@ -326,7 +346,7 @@ fn runtime_method_body(mega_ic: bool, call_getter: &str) -> String {
             "$mega_proto",
             "$plan",
             "$hint",
-            "$word",
+            "$mega_slot",
             call_getter,
         );
         format!(

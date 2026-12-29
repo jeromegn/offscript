@@ -3570,7 +3570,7 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
         let idx_expr = method_sites::megamorphic_index("$shape_word", "$name");
         pop.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "local.get $name i32.const 0 i32.le_s
-             local.get $shape_word i32.const 0 i32.le_s i32.or
+             local.get $shape_word i32.const 1 i32.add i32.const 3 i32.lt_u i32.or
              if return end
              (block $have_table (result (ref $MegamorphicTable))
                global.get $fs_megamorphic_table br_on_non_null $have_table
@@ -3728,7 +3728,12 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
                end
              end
            end
-           local.get $shape_word local.get $name local.get $proto_word local.get $site i32.load offset=4
+           i32.const 0 local.get $proto_word i32.sub
+           local.get $shape_word
+           local.get $shape_word i32.const 1 i32.eq
+           local.get $object struct.get $PropertyMap $size i32.eqz i32.and
+           select
+           local.get $name local.get $proto_word local.get $site i32.load offset=4
            call $fs_megamorphic_populate)
          local.get $found return",
     )?;
@@ -3835,13 +3840,24 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
                  local.get $val br_on_cast $proto_acc anyref (ref $AccessorMethod)
                  drop
                  local.get $was_warm i32.eqz br_if $general
-                 local.get $shape_word local.get $name local.get $proto_word local.get $slot
+                 i32.const 0 local.get $proto_word i32.sub
+                 local.get $shape_word
+                 local.get $shape_word i32.const 1 i32.eq
+                 local.get $object struct.get $PropertyMap $size i32.eqz i32.and
+                 select
+                 local.get $name local.get $proto_word local.get $slot
                  call $fs_megamorphic_populate
-                 br $general)
+                 local.get $shape_word i32.const 1 i32.ne br_if $general
+                 local.get $val return)
                local.set $acc
                local.get $was_warm
                if
-                 local.get $shape_word local.get $name
+                 i32.const 0 local.get $proto_word i32.sub
+                 local.get $shape_word
+                 local.get $shape_word i32.const 1 i32.eq
+                 local.get $object struct.get $PropertyMap $size i32.eqz i32.and
+                 select
+                 local.get $name
                  i32.const 0 local.get $proto_word i32.const 2 i32.add i32.sub
                  local.get $slot call $fs_megamorphic_populate
                end
@@ -4109,11 +4125,21 @@ fn install_megamorphic_cache(module: &mut WatModule, units: bool) -> Result<()> 
                            (block $dyn_p_acc (result (ref $AccessorMethod))
                              local.get $val br_on_cast $dyn_p_acc anyref (ref $AccessorMethod)
                              drop
-                             local.get $shape_word local.get $key_offset local.get $proto_word local.get $i
+                             i32.const 0 local.get $proto_word i32.sub
+                             local.get $shape_word
+                             local.get $shape_word i32.const 1 i32.eq
+                             local.get $object struct.get $PropertyMap $size i32.eqz i32.and
+                             select
+                             local.get $key_offset local.get $proto_word local.get $i
                              call $fs_megamorphic_populate
                              local.get $val return)
                            local.set $acc
-                           local.get $shape_word local.get $key_offset
+                           i32.const 0 local.get $proto_word i32.sub
+                           local.get $shape_word
+                           local.get $shape_word i32.const 1 i32.eq
+                           local.get $object struct.get $PropertyMap $size i32.eqz i32.and
+                           select
+                           local.get $key_offset
                            i32.const 0 local.get $proto_word i32.const 2 i32.add i32.sub
                            local.get $i call $fs_megamorphic_populate
                            local.get $acc struct.get $AccessorMethod $get
