@@ -411,7 +411,44 @@ function testUnboxedNumericChains() {
   console.log("unboxed-numeric: ok");
 }
 
+function testRecentCacheAndReplaceOnce() {
+  // 2-way 256-slot fs_rx_recent collision & short-rope stability + replace_once fast paths
+  const dotRe = /(?:^|\/)(?:\.|%2e)/i;
+  const foldRe = /[A-Z]+|[^\0-\x7F]/g;
+  const specialRe = /^[\s\0]*(blob:|data:|javascript:|vbscript:)(.*)/i;
+  const protoHostRe = /^[\s\0]*([\w+.-]{2,}:)?\/\/([^/@]+@)?(.*)/;
+  const parsePathRe = /([^#?]*)(\?[^#]*)?(#.*)?/;
+  const parseQueryRe = /([^=]+)=?(.*)/;
+  const noQRe = /^[^?]*/;
+  const multiSlashRe = /\/{2,}/g;
+  const trailSlashRe = /\/$/;
+  const leadSlashRe = /^\/+/;
+
+  for (let i = 0; i < 64; i++) {
+    const ropeUrl = "/api/" + "greet" + "?name=Robin";
+    assert(specialRe.exec(ropeUrl) === null, "specialRe miss");
+    assert(protoHostRe.exec(ropeUrl) === null, "protoHostRe miss");
+    const pp = parsePathRe.exec(ropeUrl);
+    assert(pp[1] === "/api/greet" && pp[2] === "?name=Robin", "parsePathRe");
+    const pq = parseQueryRe.exec("name=Robin");
+    assert(pq[1] === "name" && pq[2] === "Robin", "parseQueryRe");
+    const trimmed = "/api/greet".replace(leadSlashRe, "");
+    assert(trimmed === "api/greet", "leadSlashRe");
+    const ropePath = "/" + trimmed;
+    assert(dotRe.test(ropePath) === false, "dotRe rope");
+    assert(ropePath.replace(foldRe, (c) => c.toLowerCase()) === "/api/greet", "foldRe");
+    assert(ropePath.replace(trailSlashRe, "") === "/api/greet", "trailSlashRe miss");
+    assert((ropePath + "/").replace(trailSlashRe, "") === "/api/greet", "trailSlashRe hit");
+    const collapsed = (ropePath + "//x?y=1").replace(noQRe, (pn, off, full) => {
+      assert(off === 0 && full === "/api/greet//x?y=1", "replaceOnce cb args");
+      return pn.replace(multiSlashRe, "/");
+    });
+    assert(collapsed === "/api/greet/x?y=1", "collapsed=" + collapsed);
+  }
+}
+
 testNegatedClasses();
 testSequencesAndAlternations();
+testRecentCacheAndReplaceOnce();
 testPolymorphicCalls();
 testUnboxedNumericChains();

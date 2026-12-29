@@ -26850,24 +26850,21 @@ pub fn generate_module() -> WatModule {
         // consecutive misses at this slot, including collisions. A negative
         // tag counts calls until the slot can be filled again. Return -1
         // to try filling on a miss, -2 to skip both reading and writing.
-        fn fs_rx_recent(record: RegExpRecord, text: anyref, mode: i32, need_captures: i32) -> i32 {
-            let raw: anyref = fs_rx_recent_result;
-            if ref_test!(raw, null) { return -1; }
-            let id: i64 = record.handle;
-            if id == 0 as i64 { return -1; }
-            let is_str: i32 = ref_test!(text, String);
-            let text_len: i32 = 0;
-            if is_str { text_len = (text as String).length; }
-            else if ref_test!(text, StaticString) { text_len = (text as StaticString).length; }
-            else { return -1; }
-            let slot: i32 = ((id as i32) ^ (text_len * 17)) & 63;
+        // Organized as 128 2-way set-associative sets (256 entries, indices
+        // 0..255; entries[2304..2306] hold scratch 0-group pure-Wasm bounds).
+        fn fs_rx_recent_way(
+            entries: I32Array,
+            slot: i32,
+            id: i64,
+            mode: i32,
+            is_str: i32,
+            text: anyref,
+            need_captures: i32,
+            groups: i32,
+        ) -> i32 {
             let base: i32 = slot * 9;
-            let entries: I32Array = raw as I32Array;
             let tag: i32 = entries[base];
-            if tag < 0 {
-                entries[base] = tag + 1;
-                return -2;
-            }
+            if tag < 0 { return -1; }
             if ((tag & 255) >> 1) != mode { return -1; }
             if (fs_rx_recent_id as I64Array)[slot] != id { return -1; }
             let held_any: anyref = (fs_rx_recent_text as AnyrefArray)[slot];
@@ -26876,7 +26873,9 @@ pub fn generate_module() -> WatModule {
                 let input: String = text as String;
                 let held: String = held_any as String;
                 if !(input == held) {
-                    if input.length != held.length || !ref_test!(input.data, StringBytes) { return -1; }
+                    if input.length != held.length { return -1; }
+                    if ref_test!(input.data, StringRope) { fs_string_flat(input); }
+                    if !ref_test!(input.data, StringBytes) { return -1; }
                     if fs_string_equals(input, held) == 0 { return -1; }
                 }
             } else {
@@ -26898,7 +26897,7 @@ pub fn generate_module() -> WatModule {
             // The engine's offset buffer grows but never shrinks. The
             // original match reserved at least this many capture pairs.
             fs_regex_captures_recent_base = -1;
-            let count: i32 = (record.groups + 1) * 2;
+            let count: i32 = (groups + 1) * 2;
             let dest: i32 = fs_regex_engine_captures();
             let i: i32 = 0;
             while i < count {
@@ -26909,8 +26908,37 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
+        fn fs_rx_recent(record: RegExpRecord, text: anyref, mode: i32, need_captures: i32) -> i32 {
+            let raw: anyref = fs_rx_recent_result;
+            if ref_test!(raw, null) { return -1; }
+            let id: i64 = record.handle;
+            if id <= (0 as i64) { return -1; }
+            let is_str: i32 = ref_test!(text, String);
+            let text_len: i32 = 0;
+            if is_str { text_len = (text as String).length; }
+            else if ref_test!(text, StaticString) { text_len = (text as StaticString).length; }
+            else { return -1; }
+            if text_len > 64 { return -2; }
+            let id_lo: i32 = id as i32;
+            let h: i32 = (id_lo ^ (id_lo >> 10)) * 73 + text_len * 17 + mode * 29;
+            let slot0: i32 = ((h ^ (h >> 7)) & 127) << 1;
+            let entries: I32Array = raw as I32Array;
+            let groups: i32 = record.groups;
+            let hit0: i32 = fs_rx_recent_way(entries, slot0, id, mode, is_str, text, need_captures, groups);
+            if hit0 >= 0 { return hit0; }
+            let slot1: i32 = slot0 + 1;
+            let hit1: i32 = fs_rx_recent_way(entries, slot1, id, mode, is_str, text, need_captures, groups);
+            if hit1 >= 0 { return hit1; }
+            let tag0: i32 = entries[slot0 * 9];
+            let tag1: i32 = entries[slot1 * 9];
+            if tag0 < 0 { entries[slot0 * 9] = tag0 + 1; }
+            if tag1 < 0 { entries[slot1 * 9] = tag1 + 1; }
+            if tag0 < 0 && tag1 < 0 { return -2; }
+            return -1;
+        }
+
         fn fs_rx_remember(record: RegExpRecord, text: anyref, mode: i32, found: i32) {
-            if found > 1 || found < 0 || record.groups > 3 { return; }
+            if found > 1 || found < 0 || record.groups > 3 || record.handle <= (0 as i64) { return; }
             let text_len: i32 = 0;
             if ref_test!(text, String) {
                 let input: String = text as String;
@@ -26926,22 +26954,46 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             if ref_test!(fs_rx_recent_id, null) {
-                let subjects: AnyrefArray = [null; 64];
-                let ids: I64Array = [0 as i64; 64];
-                let entries: I32Array = [0; 576];
+                let subjects: AnyrefArray = [null; 256];
+                let ids: I64Array = [0 as i64; 256];
+                let entries: I32Array = [0; 2306];
                 fs_rx_recent_text = subjects;
                 fs_rx_recent_id = ids;
                 fs_rx_recent_result = entries;
             }
-            let slot: i32 = ((record.handle as i32) ^ (text_len * 17)) & 63;
+            let id_lo: i32 = record.handle as i32;
+            let h: i32 = (id_lo ^ (id_lo >> 10)) * 73 + text_len * 17 + mode * 29;
+            let slot0: i32 = ((h ^ (h >> 7)) & 127) << 1;
+            let slot1: i32 = slot0 + 1;
             let id_array: I64Array = fs_rx_recent_id as I64Array;
             let texts: AnyrefArray = fs_rx_recent_text as AnyrefArray;
             let offsets: I32Array = fs_rx_recent_result as I32Array;
+            let tag0: i32 = offsets[slot0 * 9];
+            let tag1: i32 = offsets[slot1 * 9];
+            let id0: i64 = id_array[slot0];
+            let id1: i64 = id_array[slot1];
+            let slot: i32 = -1;
+            if id0 == record.handle {
+                if tag0 >= 0 { slot = slot0; }
+            } else if id1 == record.handle {
+                if tag1 >= 0 { slot = slot1; }
+            } else if id0 == (0 as i64) && tag0 >= 0 {
+                slot = slot0;
+            } else if id1 == (0 as i64) && tag1 >= 0 {
+                slot = slot1;
+            } else if tag0 >= 0 && tag1 >= 0 {
+                if (tag1 >> 8) > (tag0 >> 8) { slot = slot1; }
+                else if (tag0 >> 8) > (tag1 >> 8) { slot = slot0; }
+                else { slot = slot0 + (id_lo & 1); }
+            } else if tag0 >= 0 {
+                slot = slot0;
+            } else if tag1 >= 0 {
+                slot = slot1;
+            }
+            if slot < 0 { return; }
             let base: i32 = slot * 9;
             let streak: i32 = 0;
-            // Recompilation on an engine miss may have changed the slot.
-            if offsets[base] < 0 { return; }
-            if id_array[slot] != 0 as i64 {
+            if id_array[slot] != (0 as i64) {
                 streak = (offsets[base] >> 8) + 1;
                 if streak >= 4 {
                     texts[slot] = null;
@@ -27435,25 +27487,37 @@ pub fn generate_module() -> WatModule {
                 // Read every capture before the function runs: it may match
                 // other expressions.
                 let groups: i32 = record.groups;
-                let values: AnyrefArray = [null; groups + 1];
-                let index: i32 = 0;
-                while index <= groups {
-                    values[index] = fs_regex_capture_value(text, size, index);
-                    index += 1;
+                if groups == 0 && !ref_test!(record.names, AnyrefArray) {
+                    let matched_sub: anyref = fs_indexed_slice(text, start, end, size);
+                    let start_num: anyref = null;
+                    if start == 0 {
+                        if ref_test!(fs_regex_zero, null) { fs_regex_zero = new_number(0.0); }
+                        start_num = fs_regex_zero;
+                    } else {
+                        start_num = new_number(start as f64);
+                    }
+                    piece = fs_regex_to_string(fs_call_callback3(replace_value, null, matched_sub, start_num, text));
+                } else {
+                    let values: AnyrefArray = [null; groups + 1];
+                    let index: i32 = 0;
+                    while index <= groups {
+                        values[index] = fs_regex_capture_value(text, size, index);
+                        index += 1;
+                    }
+                    let named: anyref = fs_regex_groups_object(record, values);
+                    let extra: i32 = 3;
+                    if !ref_test!(named, null) { extra = 4; }
+                    let call_arguments: JSArgs = [null; groups + extra];
+                    index = 0;
+                    while index <= groups {
+                        call_arguments[index] = values[index];
+                        index += 1;
+                    }
+                    call_arguments[groups + 1] = new_number(start as f64);
+                    call_arguments[groups + 2] = text;
+                    if !ref_test!(named, null) { call_arguments[groups + 3] = named; }
+                    piece = fs_regex_to_string(call_function(replace_value, null, call_arguments, null));
                 }
-                let named: anyref = fs_regex_groups_object(record, values);
-                let extra: i32 = 3;
-                if !ref_test!(named, null) { extra = 4; }
-                let call_arguments: JSArgs = [null; groups + extra];
-                index = 0;
-                while index <= groups {
-                    call_arguments[index] = values[index];
-                    index += 1;
-                }
-                call_arguments[groups + 1] = new_number(start as f64);
-                call_arguments[groups + 2] = text;
-                if !ref_test!(named, null) { call_arguments[groups + 3] = named; }
-                piece = fs_regex_to_string(call_function(replace_value, null, call_arguments, null));
             }
             return fs_regexp_splice(text, size, start, end, piece);
         }

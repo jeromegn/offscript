@@ -1716,9 +1716,10 @@ const kSink = Symbol('kSink');
 function httpPacketFinishNT(res) {
   const state = res._writableState;
   const flags = state[kWritableState];
-  if ((flags & W_ON_FINISHED) === 0 && res._eventsCount === 1 &&
+  const ev = res._events;
+  if ((flags & W_ON_FINISHED) === 0 && ev !== undefined &&
       res.emit === eventEmit && !res[kCapture]) {
-    const fin = res._events.finish;
+    const fin = ev.finish;
     if (fin === resOnFinish) {
       state.pendingcb--;
       state[kWritableState] = flags | W_HTTP_FINISHED;
