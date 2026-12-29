@@ -128,8 +128,15 @@ struct XmCaller {
 pub(super) struct Callers {
     by_base: std::collections::HashMap<u32, Vec<Caller>>,
     xm_by_base: std::collections::HashMap<u32, Vec<XmCaller>>,
+    /// Active cross-module callers with already-bound `(slot, local_id)` cells
+    /// targeting `target_base`, rebound in place when `target_base` consolidates
+    /// so `$fs_external_code_xm_*` matches remapped `$Function.$code` closures
+    /// without pinning superseded Tier-1 / Wave-1 instances.
+    xm_bound_by_base: std::collections::HashMap<u32, Vec<XmCaller>>,
     units: usize,
     targets: usize,
+    xm_bound_units: usize,
+    xm_bound_targets: usize,
     /// Totals for `OFFSCRIPT_TIER_STATS`.
     installed: usize,
     bound: usize,
@@ -167,6 +174,23 @@ impl Callers {
             });
             !callers.is_empty()
         });
+        let (b_units, b_targets) = (&mut self.xm_bound_units, &mut self.xm_bound_targets);
+        self.xm_bound_by_base.retain(|target_base, callers| {
+            if dead.contains(target_base) {
+                *b_units -= callers.len();
+                *b_targets -= callers.iter().map(|c| c.waiting.len()).sum::<usize>();
+                return false;
+            }
+            callers.retain(|caller| {
+                let keep = !dead.contains(&caller.caller_base);
+                if !keep {
+                    *b_units -= 1;
+                    *b_targets -= caller.waiting.len();
+                }
+                keep
+            });
+            !callers.is_empty()
+        });
     }
 
     pub(super) fn release(&mut self, gone: &[wasmtime::Instance]) {
@@ -189,6 +213,18 @@ impl Callers {
                 if !keep {
                     *units -= 1;
                     *targets -= caller.waiting.len();
+                }
+                keep
+            });
+            !callers.is_empty()
+        });
+        let (b_units, b_targets) = (&mut self.xm_bound_units, &mut self.xm_bound_targets);
+        self.xm_bound_by_base.retain(|_, callers| {
+            callers.retain(|caller| {
+                let keep = !gone.contains(&caller.instance);
+                if !keep {
+                    *b_units -= 1;
+                    *b_targets -= caller.waiting.len();
                 }
                 keep
             });
@@ -218,6 +254,26 @@ impl Callers {
         self.xm_by_base.entry(target_base).or_default().push(XmCaller { caller_base, instance, waiting });
     }
 
+    fn add_xm_bound(&mut self, target_base: u32, caller_base: u32, instance: wasmtime::Instance, bound: Vec<(i32, u32)>) {
+        if bound.is_empty() { return; }
+        let list = self.xm_bound_by_base.entry(target_base).or_default();
+        if let Some(existing) = list.iter_mut().find(|c| c.instance == instance) {
+            for item in bound {
+                if !existing.waiting.contains(&item) && self.xm_bound_targets < TARGETS {
+                    existing.waiting.push(item);
+                    self.xm_bound_targets += 1;
+                }
+            }
+            return;
+        }
+        if self.xm_bound_units >= UNITS || bound.len() > TARGETS.saturating_sub(self.xm_bound_targets) {
+            return;
+        }
+        self.xm_bound_units += 1;
+        self.xm_bound_targets += bound.len();
+        list.push(XmCaller { caller_base, instance, waiting: bound });
+    }
+
     /// Stop waiting for targets that are installed now. Returns the units to
     /// link again and, for diagnostics only, the published targets.
     fn take_installed(&mut self, data: &[u8], directory: usize, base: u32) -> (Vec<wasmtime::Instance>, Vec<u32>) {
@@ -241,8 +297,8 @@ impl Callers {
     }
 
     /// Stop waiting for cross-module targets in `base` that are installed now.
-    /// Returns `(caller_instance, ready_(slot, local_id)s)` to bind via `offscript.xm.bind`.
-    fn take_xm_installed(&mut self, data: &[u8], directory: usize, base: u32) -> Vec<(wasmtime::Instance, Vec<(i32, u32)>)> {
+    /// Returns `(caller_base, caller_instance, ready_(slot, local_id)s)` to bind via `offscript.xm.bind`.
+    fn take_xm_installed(&mut self, data: &[u8], directory: usize, base: u32) -> Vec<(u32, wasmtime::Instance, Vec<(i32, u32)>)> {
         let mut ready = Vec::new();
         let Some(callers) = self.xm_by_base.get_mut(&base) else { return ready };
         callers.retain_mut(|caller| {
@@ -253,7 +309,7 @@ impl Callers {
                 if !wait { done.push((slot, local_id)); }
                 wait
             });
-            if !done.is_empty() { ready.push((caller.instance, done)); }
+            if !done.is_empty() { ready.push((caller.caller_base, caller.instance, done)); }
             self.targets -= before - caller.waiting.len();
             let keep = !caller.waiting.is_empty();
             if !keep { self.units -= 1; }
@@ -386,14 +442,22 @@ pub(super) fn installed<T: crate::embedding::Host>(
     }
     let mut xm_found = 0usize;
     let mut xm_bound = 0usize;
-    for (instance, slots) in &xm_ready {
+    let mut newly_bound: Vec<(u32, wasmtime::Instance, Vec<(i32, u32)>)> = Vec::new();
+    for (caller_base, instance, slots) in &xm_ready {
         let bind = instance.get_typed_func::<(i32, i32), i32>(&mut *store, "offscript.xm.bind")
             .map_err(|e| anyhow::anyhow!("bind late cross-module calls: {e:#}"))?;
+        let mut ok_slots = Vec::new();
         for &(slot, local_id) in slots {
             xm_found += 1;
             let code = bind.call(&mut *store, (slot, (base + local_id) as i32))
                 .map_err(|e| anyhow::anyhow!("bind late cross-module slot {slot}: {e:#}"))?;
-            if code >= 0 { xm_bound += 1; }
+            if code >= 0 {
+                xm_bound += 1;
+                ok_slots.push((slot, local_id));
+            }
+        }
+        if !ok_slots.is_empty() {
+            newly_bound.push((*caller_base, *instance, ok_slots));
         }
     }
     {
@@ -401,6 +465,9 @@ pub(super) fn installed<T: crate::embedding::Host>(
         callers.installed += found.len();
         callers.xm_late_installed += xm_found;
         callers.xm_late_bound += xm_bound;
+        for (caller_base, instance, ok_slots) in newly_bound {
+            callers.add_xm_bound(base, caller_base, instance, ok_slots);
+        }
     }
     if tier_stats() {
         // A published body without a plain scalar entry leaves -1.
@@ -446,7 +513,7 @@ pub(super) fn bind_cross_module<T: crate::embedding::Host>(
         let local_id = (packed as u32) & 0x3fff_ffff;
         entries.push((slot, (id0 as u64, id1 as u32), local_id));
     }
-    let mut immediate: Vec<(i32, i32)> = Vec::new();
+    let mut immediate: Vec<(u32, i32, u32, i32)> = Vec::new();
     let mut deferred: std::collections::BTreeMap<u32, Vec<(i32, u32)>> = std::collections::BTreeMap::new();
     {
         let (data, host) = memory.data_and_store_mut(&mut *store);
@@ -487,7 +554,7 @@ pub(super) fn bind_cross_module<T: crate::embedding::Host>(
                     deferred.entry(other_base).or_default().push((slot, local_id));
                 }
             } else {
-                immediate.push((slot, global_id));
+                immediate.push((other_base, slot, local_id, global_id));
             }
         }
         if !deferred.is_empty() {
@@ -529,10 +596,21 @@ pub(super) fn bind_cross_module<T: crate::embedding::Host>(
         }
     }
     let mut bound_now = 0usize;
-    for &(slot, global_id) in &immediate {
+    let mut bound_by_base: std::collections::BTreeMap<u32, Vec<(i32, u32)>> = std::collections::BTreeMap::new();
+    for &(other_base, slot, local_id, global_id) in &immediate {
         let code = bind_fn.call(&mut *store, (slot, global_id))
             .map_err(|e| anyhow::anyhow!("xm bind({slot}, {global_id}): {e:#}"))?;
-        if code >= 0 { bound_now += 1; }
+        if code >= 0 {
+            bound_now += 1;
+            bound_by_base.entry(other_base).or_default().push((slot, local_id));
+        }
+    }
+    if !bound_by_base.is_empty() {
+        if let Some(bg) = store.data_mut().offscript_mut().dynamic.as_mut().unwrap().background.as_mut() {
+            for (other_base, slots) in bound_by_base {
+                bg.late.add_xm_bound(other_base, caller_base, unit, slots);
+            }
+        }
     }
     if tier_stats() {
         let deferred_count: usize = deferred.values().map(Vec::len).sum();
@@ -544,6 +622,37 @@ pub(super) fn bind_cross_module<T: crate::embedding::Host>(
             "total_xm_immediate_bound": callers.xm_immediate_bound, "accelerated": callers.accelerated,
             "waiting_units": callers.units, "waiting_targets": callers.targets,
         }));
+    }
+    Ok(())
+}
+
+/// Rebind active cross-module callers' `$fs_external_code_xm_*` globals after
+/// `base` installs a consolidated Tier-2 unit so every caller tracks the new
+/// `$Function.$code` index without keeping superseded instances alive.
+pub(super) fn rebind_xm_after_consolidation<T: crate::embedding::Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>,
+    base: u32,
+    exclude: Option<wasmtime::Instance>,
+) -> Result<()> {
+    let targets: Vec<(wasmtime::Instance, Vec<(i32, u32)>)> = {
+        let Some(state) = store.data().offscript().dynamic.as_ref() else { return Ok(()) };
+        let Some(bg) = state.background.as_ref() else { return Ok(()) };
+        let Some(list) = bg.late.xm_bound_by_base.get(&base) else { return Ok(()) };
+        list.iter()
+            .filter(|c| Some(c.instance) != exclude)
+            .map(|c| (c.instance, c.waiting.clone()))
+            .collect()
+    };
+    for (instance, slots) in targets {
+        let Ok(bind) = instance.get_typed_func::<(i32, i32), i32>(&mut *store, "offscript.xm.bind") else {
+            continue;
+        };
+        for (slot, local_id) in slots {
+            let Some(global_id) = base.checked_add(local_id).and_then(|id| i32::try_from(id).ok()) else {
+                continue;
+            };
+            let _ = bind.call(&mut *store, (slot, global_id));
+        }
     }
     Ok(())
 }

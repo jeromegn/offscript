@@ -356,7 +356,7 @@ const MAX_CONSOLIDATE_NAMESPACES: usize = 128;
 const MAX_CONSOLIDATIONS_PER_BASE: u8 = 2;
 const MAX_SINGLE_UNIT_TIER2_PER_STORE: u8 = 32;
 const MAX_CONSOLIDATE_FUNCTIONS_PER_BASE: usize = 512;
-const MAX_RETIRED_UNITS: usize = 128;
+const MAX_RETIRED_UNITS: usize = 256;
 
 pub(crate) fn consolidate_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -390,7 +390,6 @@ struct RetiredUnit {
     base: u32,
     instance: wasmtime::Instance,
     code: std::ops::Range<u32>,
-    redirected_codes: Vec<u32>,
 }
 
 struct BaseConsolidation {
@@ -1468,7 +1467,7 @@ const HARVESTED_GETTER_DEP_TAG: u32 = 0x8000_0080;
 const HARVESTED_PROTO_DATA_DEP_TAG: u32 = 0x8000_00c0;
 const HARVESTED_ABSENT_DEP_TAG: u32 = 0x8000_0100;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum HarvestedDepKind {
     OwnData,
     Getter,
@@ -1707,47 +1706,53 @@ fn decode_harvested_shape_dep(
     Some((dep_kind, shape_word, slot, key_offset, &payload[8..]))
 }
 
-/// Verify that every baked `(dep_kind, shape_word, slot, key_offset)` in a
-/// consolidated Tier-2 unit matches an actual `PropertyShape` in the target
-/// Store's `fs_property_shape_hints` table.
-fn validate_harvested_shapes<T: crate::embedding::Host>(
+/// Evaluate a batch of `(dep_kind, shape_word, slot, key_offset)` checks in a
+/// single pass over the target Store's `fs_property_shape_hints` table,
+/// returning the subset of checks that match live `PropertyShape`s.
+fn valid_harvested_shape_set<T: crate::embedding::Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>,
     runtime: wasmtime::Instance,
     checks: &[(HarvestedDepKind, i32, u32, u32)],
-) -> Result<bool> {
+) -> Result<std::collections::HashSet<(HarvestedDepKind, i32, u32, u32)>> {
+    let mut valid = std::collections::HashSet::new();
     if checks.is_empty() {
-        return Ok(true);
+        return Ok(valid);
     }
-    let mut needed: std::collections::HashMap<i32, Vec<(HarvestedDepKind, u32, i32)>> =
+    let mut needed: std::collections::HashMap<i32, Vec<(HarvestedDepKind, u32, u32, i32)>> =
         std::collections::HashMap::new();
     for &(dep_kind, shape_word, slot, key_offset) in checks {
-        let Ok(expected_key) = i32::try_from(key_offset) else { return Ok(false) };
+        let Ok(expected_key) = i32::try_from(key_offset) else { continue };
         if expected_key <= 0 || slot >= 64 {
-            return Ok(false);
+            continue;
         }
         if dep_kind == HarvestedDepKind::Absent && shape_word == 1 {
             // Root empty shape (`id == 0`) always has 0 own keys.
+            valid.insert((dep_kind, shape_word, slot, key_offset));
             continue;
         }
         if shape_word <= 1 {
-            return Ok(false);
+            continue;
         }
-        needed.entry(shape_word).or_default().push((dep_kind, slot, expected_key));
+        let list = needed.entry(shape_word).or_default();
+        let entry = (dep_kind, slot, key_offset, expected_key);
+        if !list.contains(&entry) {
+            list.push(entry);
+        }
     }
     if needed.is_empty() {
-        return Ok(true);
+        return Ok(valid);
     }
     let mut outer = wasmtime::RootScope::new(&mut *store);
     let Some(hints_any) = runtime
-        .get_global(&mut outer, "global/fs_property_shape_hints")
+        .get_cached_global(&mut outer, export_key!("global/fs_property_shape_hints"))
         .and_then(|g| g.get(&mut outer).any_ref().flatten().copied())
     else {
-        return Ok(false);
+        return Ok(valid);
     };
     let hints = hints_any.unwrap_array(&outer).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let len = hints.len(&outer).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     if len == 0 {
-        return Ok(false);
+        return Ok(valid);
     }
     const SHAPE_KEYS_FIELD: usize = 2;
     const SHAPE_COUNT_FIELD: usize = 3;
@@ -1765,7 +1770,8 @@ fn validate_harvested_shapes<T: crate::embedding::Host>(
                 .field(&mut scope, SHAPE_ID_FIELD)
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?
                 .unwrap_i32();
-            let Some(reqs) = needed.remove(&(id.saturating_add(1))) else { continue };
+            let shape_word = id.saturating_add(1);
+            let Some(reqs) = needed.remove(&shape_word) else { continue };
             let attrs_any = shape
                 .field(&mut scope, SHAPE_ATTRS_FIELD)
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?
@@ -1788,92 +1794,115 @@ fn validate_harvested_shapes<T: crate::embedding::Host>(
                 .flatten()
                 .copied()
             else {
-                return Ok(false);
+                if needed.is_empty() {
+                    return Ok(valid);
+                }
+                continue;
             };
             let keys = keys_any.unwrap_array(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
             let keys_len = keys.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            for (dep_kind, slot, expected_key) in reqs {
-                match dep_kind {
+            let attrs_len = match &attrs_arr {
+                Some(a) => a.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?,
+                None => 0,
+            };
+            for (dep_kind, slot, key_offset, expected_key) in reqs {
+                let ok = match dep_kind {
                     HarvestedDepKind::Absent => {
                         let upper = count.min(keys_len);
+                        let mut absent = true;
                         for k_idx in 0..upper {
                             let k = keys
                                 .get(&mut scope, k_idx)
                                 .map_err(|e| anyhow::anyhow!("{e:#}"))?
                                 .unwrap_i32();
                             if k == expected_key {
-                                return Ok(false);
+                                absent = false;
+                                break;
                             }
                         }
+                        absent
                     }
                     HarvestedDepKind::OwnData => {
                         if attrs_arr.is_some() || slot >= count || slot >= keys_len {
-                            return Ok(false);
-                        }
-                        let actual_key = keys
-                            .get(&mut scope, slot)
-                            .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                            .unwrap_i32();
-                        if actual_key != expected_key {
-                            return Ok(false);
+                            false
+                        } else {
+                            keys.get(&mut scope, slot)
+                                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                                .unwrap_i32()
+                                == expected_key
                         }
                     }
                     HarvestedDepKind::ProtoData => {
                         if slot >= count || slot >= keys_len {
-                            return Ok(false);
-                        }
-                        let actual_key = keys
-                            .get(&mut scope, slot)
-                            .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                            .unwrap_i32();
-                        if actual_key != expected_key {
-                            return Ok(false);
-                        }
-                        if let Some(attrs) = &attrs_arr {
-                            if slot >= attrs.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))? {
-                                return Ok(false);
-                            }
-                            let flags = attrs
+                            false
+                        } else {
+                            let key_ok = keys
                                 .get(&mut scope, slot)
                                 .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                                .unwrap_i32();
-                            if (flags & 24) != 0 {
-                                return Ok(false);
+                                .unwrap_i32()
+                                == expected_key;
+                            if !key_ok {
+                                false
+                            } else if let Some(attrs) = &attrs_arr {
+                                slot < attrs_len
+                                    && (attrs
+                                        .get(&mut scope, slot)
+                                        .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                                        .unwrap_i32()
+                                        & 24)
+                                        == 0
+                            } else {
+                                true
                             }
                         }
                     }
                     HarvestedDepKind::Getter => {
                         if slot >= count || slot >= keys_len {
-                            return Ok(false);
-                        }
-                        let actual_key = keys
-                            .get(&mut scope, slot)
-                            .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                            .unwrap_i32();
-                        if actual_key != expected_key {
-                            return Ok(false);
-                        }
-                        let Some(attrs) = &attrs_arr else { return Ok(false) };
-                        if slot >= attrs.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))? {
-                            return Ok(false);
-                        }
-                        let flags = attrs
-                            .get(&mut scope, slot)
-                            .map_err(|e| anyhow::anyhow!("{e:#}"))?
-                            .unwrap_i32();
-                        if (flags & 24) == 0 {
-                            return Ok(false);
+                            false
+                        } else if let Some(attrs) = &attrs_arr {
+                            slot < attrs_len
+                                && keys
+                                    .get(&mut scope, slot)
+                                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                                    .unwrap_i32()
+                                    == expected_key
+                                && (attrs
+                                    .get(&mut scope, slot)
+                                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                                    .unwrap_i32()
+                                    & 24)
+                                    != 0
+                        } else {
+                            false
                         }
                     }
+                };
+                if ok {
+                    valid.insert((dep_kind, shape_word, slot, key_offset));
                 }
             }
             if needed.is_empty() {
-                return Ok(true);
+                return Ok(valid);
             }
         }
         base = chunk_end;
     }
-    Ok(needed.is_empty())
+    Ok(valid)
+}
+
+/// Verify that every baked `(dep_kind, shape_word, slot, key_offset)` in a
+/// consolidated Tier-2 unit matches an actual `PropertyShape` in the target
+/// Store's `fs_property_shape_hints` table.
+fn validate_harvested_shapes<T: crate::embedding::Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>,
+    runtime: wasmtime::Instance,
+    checks: &[(HarvestedDepKind, i32, u32, u32)],
+) -> Result<bool> {
+    if checks.is_empty() {
+        return Ok(true);
+    }
+    let valid = valid_harvested_shape_set(store, runtime, checks)?;
+    Ok(checks.iter().all(|c| valid.contains(c)))
 }
 
 /// `OFFSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
@@ -2933,23 +2962,42 @@ fn take_requests<T: crate::embedding::Host>(
     }
     // The memory/Host borrows above end before these Store-thread queries.
     // Validate any harvested Tier-2 shape specializations against the live
-    // Store's `fs_property_shape_hints` so attributed own-data shapes (whose
-    // `$key_filter` is 0) or unindexed shapes are pruned before compilation.
-    for request in &mut requests {
-        if request.harvested_ics.is_empty() {
-            continue;
-        }
-        for sites in request.harvested_ics.values_mut() {
-            sites.retain(|_, own| {
-                let mut checks = Vec::with_capacity(2);
-                for c in harvested_own_dep_checks(*own).into_iter().flatten() {
-                    checks.push(c);
+    // Store's `fs_property_shape_hints` in ONE single batched pass across all
+    // requests (avoiding O(sites * table_len) reflection scans on the worker).
+    {
+        let mut all_checks = Vec::new();
+        for request in &requests {
+            for sites in request.harvested_ics.values() {
+                for own in sites.values() {
+                    for c in harvested_own_dep_checks(*own).into_iter().flatten() {
+                        all_checks.push(c);
+                    }
                 }
-                !checks.is_empty()
-                    && validate_harvested_shapes(&mut store, runtime, &checks).unwrap_or(false)
-            });
+            }
         }
-        request.harvested_ics.retain(|_, sites| !sites.is_empty());
+        if !all_checks.is_empty() {
+            let valid = valid_harvested_shape_set(&mut store, runtime, &all_checks)
+                .unwrap_or_default();
+            for request in &mut requests {
+                if request.harvested_ics.is_empty() {
+                    continue;
+                }
+                for sites in request.harvested_ics.values_mut() {
+                    sites.retain(|_, own| {
+                        let checks = harvested_own_dep_checks(*own);
+                        let mut any = false;
+                        for c in checks.into_iter().flatten() {
+                            any = true;
+                            if !valid.contains(&c) {
+                                return false;
+                            }
+                        }
+                        any
+                    });
+                }
+                request.harvested_ics.retain(|_, sites| !sites.is_empty());
+            }
+        }
     }
     // Resolve the already-published scalar proof once per distinct installed
     // target, never per JS call. Nothing rooted is attached to a request.
@@ -3184,111 +3232,17 @@ fn read_lazy_bodies<T: crate::embedding::Host>(
     Ok(out)
 }
 
-/// Update `$fs_lazy_bodies` entries for `entries` (`(local_id, code, flags)`).
-fn write_lazy_bodies<T: crate::embedding::Host>(
-    store: &mut wasmtime::StoreContextMut<'_, T>,
-    runtime: wasmtime::Instance,
-    base: u32,
-    entries: &[(u32, u32, u32)],
-) -> Result<()> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let mut scope = wasmtime::RootScope::new(&mut *store);
-    let Some(directory) = runtime
-        .get_cached_global(&mut scope, export_key!("global/fs_lazy_bodies"))
-        .and_then(|g| g.get(&mut scope).any_ref().flatten().copied())
-    else {
-        return Ok(());
-    };
-    let directory = directory.unwrap_array(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    let dir_len = directory.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    for &(id, code, flags) in entries {
-        let Some(global_id) = base.checked_add(id) else { continue };
-        let page_idx = global_id >> 6;
-        if page_idx >= dir_len { continue; }
-        let page_val = directory.get(&mut scope, page_idx).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let Some(page_any) = page_val.any_ref().flatten().copied() else { continue };
-        let page = page_any.unwrap_array(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let slot = global_id & 63;
-        if slot >= page.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))? { continue; }
-        let raw = (((flags as u64) << 32) | (code as u64)) + 1;
-        page.set(&mut scope, slot, wasmtime::Val::I64(raw as i64))
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    }
-    Ok(())
-}
-
-/// Find local function IDs in `program` targeted by active compiled units'
-/// cross-module link tables (`offscript.xm.{count,meta}`).
-fn collect_xm_pinned_local_ids<T: crate::embedding::Host>(
-    store: &mut wasmtime::StoreContextMut<'_, T>,
-    program: &crate::lazy::Program,
-    exclude_unit: Option<wasmtime::Instance>,
-) -> std::collections::HashSet<u32> {
-    let mut pinned = std::collections::HashSet::new();
-    if program.scripts.is_empty() {
-        return pinned;
-    }
-    let callers: Vec<wasmtime::Instance> = {
-        let Some(state) = store.data().offscript().dynamic.as_ref() else { return pinned };
-        let retired: Vec<wasmtime::Instance> = state
-            .background
-            .as_ref()
-            .map(|q| q.retired_units.iter().map(|u| u.instance).collect())
-            .unwrap_or_default();
-        state
-            .script_instances
-            .iter()
-            .map(|(inst, _, _)| *inst)
-            .filter(|inst| Some(*inst) != exclude_unit && !retired.contains(inst))
-            .collect()
-    };
-    for inst in callers {
-        let Ok(count_fn) = inst.get_typed_func::<(), i32>(&mut *store, "offscript.xm.count") else {
-            continue;
-        };
-        let Ok(count) = count_fn.call(&mut *store, ()) else { continue };
-        if count <= 0 {
-            continue;
-        }
-        let Ok(meta_fn) = inst.get_typed_func::<i32, (i64, i32, i32)>(&mut *store, "offscript.xm.meta") else {
-            continue;
-        };
-        for slot in 0..count {
-            let Ok((id0, id1, packed)) = meta_fn.call(&mut *store, slot) else { continue };
-            if packed < 0 {
-                continue;
-            }
-            let local_id = (packed as u32) & 0x3fff_ffff;
-            let identity = (id0 as u64, id1 as u32);
-            if program.function(local_id as usize).is_some_and(|f| {
-                program
-                    .scripts
-                    .get(f.candidate.script as usize)
-                    .is_some_and(|sc| sc.identity == identity)
-            }) {
-                pinned.insert(local_id);
-            }
-        }
-    }
-    pinned
-}
-
 /// Rewrite live `$Function` objects from superseded fragment code indices to the
 /// consolidated super-unit's indices (keeping protocol/leaf/binding marks exact)
 /// and copy `CODE_TABLES[new_code]` into `CODE_TABLES[old_code]` when the ABI
-/// contract matches. Cross-module targeted functions in `preserve_codes` whose
-/// `CODE_TABLES` entries all redirect cleanly keep `old_code` in place so
-/// existing `$fs_external_code_xm_*` direct-call/inline guards stay 100% warm.
+/// contract matches. Returns `(remapped_closures, copied_table_slots)`.
 fn remap_consolidated_closures<T: crate::embedding::Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>,
     runtime: wasmtime::Instance,
     remap: &std::collections::HashMap<u32, (u32, u32, u32)>,
-    preserve_codes: &std::collections::HashSet<u32>,
-) -> Result<(usize, usize, std::collections::HashSet<u32>)> {
+) -> Result<(usize, usize)> {
     if remap.is_empty() {
-        return Ok((0, 0, Default::default()));
+        return Ok((0, 0));
     }
     let mut copied_tables = 0usize;
     let contract_mask = !crate::call_protocol::BINDING_BITS;
@@ -3296,23 +3250,16 @@ fn remap_consolidated_closures<T: crate::embedding::Host>(
         .iter()
         .filter_map(|&key| runtime.get_cached_table(&mut *store, key))
         .collect();
-    let mut redirected = std::collections::HashSet::new();
     for (&old_code, &(new_code, old_flags, new_flags)) in remap {
         if (old_flags as i32 & contract_mask) != (new_flags as i32 & contract_mask) {
             continue;
         }
-        let mut ok_all = !tables.is_empty();
         for table in &tables {
             if let Some(val) = table.get(&mut *store, u64::from(new_code))
                 && table.set(&mut *store, u64::from(old_code), val).is_ok()
             {
                 copied_tables += 1;
-            } else {
-                ok_all = false;
             }
-        }
-        if ok_all && preserve_codes.contains(&old_code) {
-            redirected.insert(old_code);
         }
     }
     let mut remapped_closures = 0usize;
@@ -3339,10 +3286,8 @@ fn remap_consolidated_closures<T: crate::embedding::Host>(
                     .map_err(|e| anyhow::anyhow!("{e:#}"))?
                     .unwrap_i32() as u32;
                 let Some(&(new_code, _old_flags, new_flags)) = remap.get(&old_code) else { continue };
-                if !redirected.contains(&old_code) {
-                    func.set_field(&mut scope, FUNCTION_CODE_FIELD, wasmtime::Val::I32(new_code as i32))
-                        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-                }
+                func.set_field(&mut scope, FUNCTION_CODE_FIELD, wasmtime::Val::I32(new_code as i32))
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
                 let old_strict = func.field(&mut scope, 7)
                     .map_err(|e| anyhow::anyhow!("{e:#}"))?
                     .unwrap_i32();
@@ -3371,7 +3316,7 @@ fn remap_consolidated_closures<T: crate::embedding::Host>(
             }
         }
     }
-    Ok((remapped_closures, copied_tables, redirected))
+    Ok((remapped_closures, copied_tables))
 }
 
 /// Release superseded fragmented instances once between guest turns and no live
@@ -3424,11 +3369,7 @@ fn drain_retired_units<T: crate::embedding::Host>(
         queue.retired_units.retain(|u| active.iter().any(|(inst, _, _)| *inst == u.instance));
         let mut out = Vec::new();
         for unit in &queue.retired_units {
-            if live
-                .range(unit.code.clone())
-                .all(|c| unit.redirected_codes.binary_search(c).is_ok())
-                && !out.contains(&unit.instance)
-            {
+            if live.range(unit.code.clone()).next().is_none() && !out.contains(&unit.instance) {
                 out.push(unit.instance);
             }
         }
@@ -3747,61 +3688,24 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             "since_open_ms": opened_at.map_or(0., |at| at.elapsed().as_secs_f64() * 1e3), "cached": compiled.cached,
         }));
     }
-    let (remapped_codes, remapped_closures, copied_tables, redirected_old_codes) = if is_consolidate && !old_bodies.is_empty() {
-        let (consolidate_program, just_linked_unit) = {
-            let state = store.data().offscript().dynamic.as_ref().unwrap();
-            let prog = state
-                .background
-                .as_ref()
-                .and_then(|q| q.pending.iter().find(|p| p.ticket == compiled.ticket))
-                .map(|p| p.program.clone());
-            let linked = state
-                .script_instances
-                .last()
-                .filter(|(inst, _, _)| wasmtime::Module::same(inst.module(&store), &compiled.module))
-                .map(|(inst, _, _)| *inst);
-            (prog, linked)
-        };
-        let xm_pinned_ids = match &consolidate_program {
-            Some(prog) => collect_xm_pinned_local_ids(&mut store, prog, just_linked_unit),
-            None => Default::default(),
-        };
+    let (remapped_codes, remapped_closures, copied_tables) = if is_consolidate && !old_bodies.is_empty() {
         let new_bodies = read_lazy_bodies(&mut store, runtime, base, &consolidate_ids)?;
         let new_map: std::collections::HashMap<u32, (u32, u32)> = new_bodies
             .into_iter()
             .map(|(id, code, flags)| (id, (code, flags)))
             .collect();
         let mut remap = std::collections::HashMap::new();
-        let mut preserve_codes = std::collections::HashSet::new();
-        let mut code_to_id = std::collections::HashMap::new();
         for (id, old_code, old_flags) in old_bodies {
             if let Some(&(new_code, new_flags)) = new_map.get(&id)
                 && old_code != new_code
             {
                 remap.insert(old_code, (new_code, old_flags, new_flags));
-                if xm_pinned_ids.contains(&id) {
-                    preserve_codes.insert(old_code);
-                    code_to_id.insert(old_code, (id, new_flags));
-                }
             }
         }
-        let (closures, tables, redirected) =
-            remap_consolidated_closures(&mut store, runtime, &remap, &preserve_codes)?;
-        if !redirected.is_empty() {
-            let restore: Vec<(u32, u32, u32)> = redirected
-                .iter()
-                .filter_map(|&old_code| {
-                    let &(id, new_flags) = code_to_id.get(&old_code)?;
-                    Some((id, old_code, new_flags))
-                })
-                .collect();
-            write_lazy_bodies(&mut store, runtime, base, &restore)?;
-        }
-        let mut sorted_redirected: Vec<u32> = redirected.into_iter().collect();
-        sorted_redirected.sort_unstable();
-        (remap.len(), closures, tables, sorted_redirected)
+        let (closures, tables) = remap_consolidated_closures(&mut store, runtime, &remap)?;
+        (remap.len(), closures, tables)
     } else {
-        (0, 0, 0, Vec::new())
+        (0, 0, 0)
     };
     let state = store.data_mut().offscript_mut().dynamic.as_mut().unwrap();
     let store_id = state.id;
@@ -3881,6 +3785,9 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     if let Some(unit) = unit {
         late::bind_cross_module(&mut store, memory, directory, base, unit)?;
     }
+    if is_consolidate {
+        late::rebind_xm_after_consolidation(&mut store, base, unit)?;
+    }
     // Update per-base consolidation records, schedule quiet consolidation in Node
     // managed mode, and retire superseded fragmented instances between turns.
     let mut superseded_count = 0usize;
@@ -3907,16 +3814,10 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                         if covered {
                             superseded_count += 1;
                             if queue.retired_units.len() < MAX_RETIRED_UNITS {
-                                let frag_redirected: Vec<u32> = redirected_old_codes
-                                    .iter()
-                                    .copied()
-                                    .filter(|c| frag.code.contains(c))
-                                    .collect();
                                 queue.retired_units.push(RetiredUnit {
                                     base,
                                     instance: frag.instance,
                                     code: frag.code,
-                                    redirected_codes: frag_redirected,
                                 });
                             }
                         } else {

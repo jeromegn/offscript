@@ -6028,6 +6028,7 @@ fn emit_xm_exports(module: &mut WatModule, xm_targets: &[crate::call_feedback::C
     bind_fn.add_param("$slot", &T::I32);
     bind_fn.add_param("$global_id", &T::I32);
     bind_fn.add_result(T::I32);
+    bind_fn.add_local_exact("$resolved", T::I32);
     for (slot, xm) in xm_targets.iter().enumerate() {
         let global = format!("$fs_external_code_xm_{slot}");
         let lookup = if xm.construct { "$fs_lazy_construct_scalar_code" } else { "$fs_lazy_scalar_code" };
@@ -6036,12 +6037,13 @@ fn emit_xm_exports(module: &mut WatModule, xm_targets: &[crate::call_feedback::C
             W::i32_const(slot as i32),
             W::I32Eq,
             W::r#if(vec![
-                W::global_get(&global),
+                W::local_get("$global_id"),
+                W::call(lookup),
+                W::local_tee("$resolved"),
                 W::i32_const(0),
-                W::I32LtS,
+                W::I32GeS,
                 W::r#if(vec![
-                    W::local_get("$global_id"),
-                    W::call(lookup),
+                    W::local_get("$resolved"),
                     W::global_set(&global),
                 ], None),
                 W::global_get(&global),
