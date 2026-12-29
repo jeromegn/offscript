@@ -1796,7 +1796,7 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
             crate::intrinsics::localize_function_calls(module, code_entries, has_scalar_this);
             crate::intrinsics::lower_array_callback_loops_unit(module, code_entries, base);
         });
-        if whole_script || feedback.is_none() {
+        if !whole_script && feedback.is_none() {
             crate::spec_inline::inline_committed_direct_sites(
                 module,
                 None,

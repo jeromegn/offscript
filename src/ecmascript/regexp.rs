@@ -894,7 +894,7 @@ pub(crate) fn install(module: &mut WatModule) {
              local.get $bits i32.const 36 i32.and i32.const 36 i32.eq if ref.null any return end
              local.get $record struct.get $RegExpRecord $source local.tee $src
              call $fs_regex_string_length local.tee $len
-             i32.const 1 i32.lt_s if ref.null any return end
+             i32.const 1 i32.lt_s local.get $len i32.const 256 i32.gt_s i32.or if ref.null any return end
              local.get $bits i32.const 96 i32.and i32.eqz i32.eqz i32.const 1 i32.shl
              local.get $bits i32.const 4 i32.and i32.or local.set $mode
              i32.const 3 array.new_default $I64Array local.set $out

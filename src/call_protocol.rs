@@ -127,7 +127,7 @@ const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
 
 /// Dispatchers whose indirect calls reach only marked callees (others go
 /// through `fs_call_explicit`, which sets the globals).
-const DISPATCHERS: [&str; 14] = [
+const DISPATCHERS: [&str; 20] = [
     "call_function",
     "fs_call_scalar",
     "fs_call_scalar0",
@@ -135,6 +135,12 @@ const DISPATCHERS: [&str; 14] = [
     "fs_call_scalar2",
     "fs_call_scalar3",
     "fs_call_scalar4",
+    "fs_call_scalar_split",
+    "fs_call_scalar0_split",
+    "fs_call_scalar1_split",
+    "fs_call_scalar2_split",
+    "fs_call_scalar3_split",
+    "fs_call_scalar4_split",
     "fs_call_wide",
     "fs_call_wide8",
     "fs_call_scalar_this",
@@ -150,6 +156,7 @@ const DISPATCHERS: [&str; 14] = [
 fn is_dispatcher(name: &str) -> bool {
     DISPATCHERS.contains(&name)
         || name.starts_with(crate::call_arguments::REENTRY)
+        || name.starts_with("fs_unit_callback")
         || name.starts_with("fs_unit_fn_call_")
         || name.starts_with("fs_fused_fn_call_")
         || name.starts_with("fs_whole_fn_call_")
@@ -3863,8 +3870,8 @@ fn direct_calls(
                     let split = call == crate::numeric_returns::CALL;
                     let inlined_in_place = |(code, scalar): &(i32, String)| *code >= 0 && leaf_codes.contains(code)
                         && scalar != name.as_str()
-                        && rewriter.module().get_function(scalar).and_then(|callee| crate::spec_inline::try_inline(
-                            rewriter.module(), callee, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites)).is_some();
+                        && rewriter.module().get_function(scalar).and_then(|callee| crate::spec_inline::try_inline_mode(
+                            rewriter.module(), callee, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites, !whole_script)).is_some();
                     if eligible && poly_sites < poly_limit && collection_intrinsic(call).is_none()
                         && let Some(pair) = &feedback_pair
                         && (!in_loop || split || pair.iter().all(|(target, _)| inlined_in_place(target)))
@@ -4005,13 +4012,23 @@ fn direct_calls(
                         // Only name-based method hints without a proven creation
                         // kind, and observed targets that read their receiver,
                         // need the lexical-this check.
+                        let keep_frame = whole_script && use_feedback && graph.can_throw(scalar);
                         let is_leaf = *code >= 0 && leaf_codes.contains(code);
                         let spec_inlined = (all_duplicable && is_leaf && !protocol && !construct && !arrow_this && scalar != name.as_str()
                             && (in_loop || caller_insns <= crate::spec_inline::NON_LOOP_CALLER_INSNS || crate::spec_inline::large_caller(caller_insns)
                                 || use_feedback && crate::spec_inline::chain::enabled()))
                             .then(|| {
                                 let callee_fn = rewriter.module().get_function(scalar)?;
-                                crate::spec_inline::try_inline(rewriter.module(), callee_fn, &arguments, split, caller_insns, caller_insns.saturating_sub(caller_start), inlined_sites)
+                                crate::spec_inline::try_inline_mode(
+                                    rewriter.module(),
+                                    callee_fn,
+                                    &arguments,
+                                    split,
+                                    caller_insns,
+                                    caller_insns.saturating_sub(caller_start),
+                                    inlined_sites,
+                                    !whole_script,
+                                )
                             })
                             .flatten();
                         if let Some(inlined) = spec_inlined {
@@ -4084,7 +4101,6 @@ fn direct_calls(
                         // operands once in exact left-to-right order before the guard and
                         // upgrade eligible numeric-returning inner direct calls to forward
                         // unboxed `f64` directly without allocating `$Number`.
-                        let keep_frame = whole_script && use_feedback && graph.can_throw(scalar);
                         let argc_ok = |args: &[&[W]], slots: u8| {
                             args.get(6)
                                 .and_then(|op| op.first())
@@ -4192,13 +4208,20 @@ fn direct_calls(
                                 eff_args.get(2 + slot).and_then(|op| unboxed_f64_operand(op))
                             }
                         });
-                        let numbers = outer_slots.filter(|&slots| {
+                        let candidate_numbers = outer_slots.filter(|&slots| {
                             argc_ok(&eff_args, slots)
                                 && (0..4).all(|slot| slots & (1 << slot) == 0 || unboxed_args[slot].is_some())
                         });
-                        let needs_arg_guard = numbers.is_some_and(|slots| {
+                        let raw_needs_arg_guard = candidate_numbers.is_some_and(|slots| {
                             (0..4).any(|slot| slots & (1 << slot) != 0 && unboxed_args[slot].as_ref().is_some_and(|u| u.guard.is_some()))
                         });
+                        let numbers = candidate_numbers.filter(|_| {
+                            !synthetic_number_slots.contains_key(scalar)
+                                || (in_loop && !use_feedback)
+                                || !raw_needs_arg_guard
+                                || chained_locals.iter().any(Option::is_some)
+                        });
+                        let needs_arg_guard = numbers.is_some() && raw_needs_arg_guard;
                         let guard = if protocol {
                             construct_guard = true;
                             "$fs_local_construct_target"
@@ -7720,11 +7743,19 @@ mod tests {
                     }
                 }
                 // The unit's own copy of the guard (`localize_budget`), named
-                // in its name section.
+                // in its name section, or an inline `spec_inline` guard inside
+                // `fs_scalar_body_inheritedCaller` falling back to
+                // `call $fs_scalar_body_inheritedTarget`.
                 let local = LOCAL_TARGET.as_bytes();
                 guarded |= compiled.unit.wasm.windows(local.len()).any(|bytes| bytes == local);
                 let agnostic = b"fs_local_direct_agnostic_target";
                 guarded |= compiled.unit.wasm.windows(agnostic.len()).any(|bytes| bytes == agnostic);
+                if !guarded {
+                    let wat = wasmprinter::print_bytes(&compiled.unit.wasm)?;
+                    guarded |= wat.split("\n  (func ").any(|body|
+                        body.lines().next().is_some_and(|n| n.contains("fs_scalar_body_inheritedCaller"))
+                            && body.contains("call $fs_scalar_body_inheritedTarget"));
+                }
                 assert_eq!(guarded, scalar, "the same-batch scalar proof must reach emitted Wasm");
                 Ok(())
             }).unwrap();

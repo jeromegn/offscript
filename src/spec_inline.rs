@@ -2890,8 +2890,27 @@ pub(crate) fn try_inline(
     grown: usize,
     site_id: usize,
 ) -> Option<Inlined> {
-    try_inline_inner(module, callee, arguments, split, caller_insns, grown, site_id, false)
-        .map(|(inl, _)| inl)
+    try_inline_mode(module, callee, arguments, split, caller_insns, grown, site_id, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_inline_mode(
+    module: &WatModule,
+    callee: &WatFunction,
+    arguments: &[&[W]],
+    split: bool,
+    caller_insns: usize,
+    grown: usize,
+    site_id: usize,
+    allow_committed: bool,
+) -> Option<Inlined> {
+    if allow_committed {
+        try_inline_inner(module, callee, arguments, split, caller_insns, grown, site_id, false)
+            .map(|(inl, _)| inl)
+    } else {
+        try_inline_speculative(module, callee, arguments, split, caller_insns, grown, site_id, false)
+            .map(|(inl, _)| inl)
+    }
 }
 
 thread_local! {
@@ -5098,7 +5117,7 @@ fn try_inline_committed_with_locals(
     inline_depth: usize,
     in_loop: bool,
 ) -> Option<Inlined> {
-    if !committed_inline_enabled() || inline_depth > 1 {
+    if !committed_inline_enabled() || crate::tier2::enabled() || inline_depth > 1 {
         return None;
     }
     if inline_depth == 0 {
@@ -5586,7 +5605,7 @@ pub(crate) fn inline_committed_direct_sites(
     temp_bodies: &std::collections::HashSet<String>,
     allow_guarded_sites: bool,
 ) -> usize {
-    if !enabled() {
+    if !committed_inline_enabled() || crate::tier2::enabled() {
         return 0;
     }
     let is_user_fn = |name: &str| -> bool {

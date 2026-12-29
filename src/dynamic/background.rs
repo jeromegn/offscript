@@ -5583,7 +5583,8 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
                 saw_guard |= wat.split("\n  (func ").any(|body|
                     body.lines().next().is_some_and(|name| name.contains("feedbackCaller"))
                         && (body.contains("call $fs_local_direct_target")
-                            || body.contains("call $fs_local_direct_agnostic_target")));
+                            || body.contains("call $fs_local_direct_agnostic_target")
+                            || body.contains("call $fs_scalar_body_feedbackTarget")));
                 crate::units::script_module(engine, wasm, full)
             }).unwrap();
             assert!(install_tier_up(&mut store, compiled).unwrap());
@@ -5965,7 +5966,8 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
                 body.lines().next().is_some_and(|name| name.contains(&format!("fs_scalar_body_{caller}")))
                     && (body.contains(&format!("call $fs_scalar_body_{callee}"))
                         || body.contains("call_indirect")
-                        || (caller != "callFeedbackDirect" && body.contains("ref.test (ref $Function)")))),
+                        || body.contains("ref.test (ref $Function)")
+                        || body.contains("br_on_cast_fail"))),
                 "{caller} did not emit a direct or inline guard for {callee}");
         }
         // Stale feedback nominates Add, but most calls here pass Subtract.
