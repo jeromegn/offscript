@@ -1839,6 +1839,11 @@ pub(crate) fn fn_call_lowering_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_FN_CALL_LOWERING").is_none_or(|v| v != "0"))
 }
 
+pub(crate) fn array_hof_inline_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OFFSCRIPT_ARRAY_HOF_INLINE").is_none_or(|v| v != "0"))
+}
+
 const UNIT_FN_CALL_SLOT_GLOBAL: &str = "$fs_unit_fn_call_slot";
 const WHOLE_FN_CALL_SLOT_GLOBAL: &str = "$fs_whole_fn_call_slot";
 
@@ -1866,6 +1871,7 @@ pub(crate) fn lower_function_calls_whole(
     entries: &[tarnik_ast::Name],
     program: Option<&std::collections::BTreeSet<String>>,
 ) {
+    lower_array_callback_loops_whole(module, entries, program);
     let find = |name: &str| entries.iter().position(|e| e == name).and_then(|i| i32::try_from(i).ok());
     let Some(fn_call_code) = find("$Function_call") else { return };
     let has_own_code = find("$Object_hasOwnProperty");
@@ -2578,6 +2584,1342 @@ fn lower_function_calls(
                      {fallback}"
                 ),
             );
+        }
+    }
+}
+
+pub(crate) fn lower_array_callback_loops_unit(
+    module: &mut WatModule,
+    entries: &crate::function_tables::RuntimeEntries,
+    base: usize,
+) {
+    let builtins = [
+        ("forEach", 0u8, entries.get("$Array_forEach")),
+        ("map", 1u8, entries.get("$Array_map")),
+        ("filter", 2u8, entries.get("$Array_filter")),
+        ("some", 3u8, entries.get("$Array_some")),
+        ("every", 4u8, entries.get("$Array_every")),
+        ("find", 5u8, entries.get("$Array_find")),
+    ];
+    let unit_entries: Vec<String> = module
+        .function_tables
+        .get(&tarnik_ast::Name::from("$fs_js_code_table"))
+        .map(|t| t.functions.iter().map(|n| n.to_string()).collect())
+        .unwrap_or_default();
+    lower_array_callback_loops(module, &builtins, None, base, &unit_entries);
+}
+
+pub(crate) fn lower_array_callback_loops_whole(
+    module: &mut WatModule,
+    entries: &[tarnik_ast::Name],
+    program: Option<&std::collections::BTreeSet<String>>,
+) {
+    let find = |name: &str| {
+        entries
+            .iter()
+            .position(|e| e == name)
+            .and_then(|i| i32::try_from(i).ok())
+    };
+    let builtins = [
+        ("forEach", 0u8, find("$Array_forEach")),
+        ("map", 1u8, find("$Array_map")),
+        ("filter", 2u8, find("$Array_filter")),
+        ("some", 3u8, find("$Array_some")),
+        ("every", 4u8, find("$Array_every")),
+        ("find", 5u8, find("$Array_find")),
+    ];
+    let all_entries: Vec<String> = entries.iter().map(|n| n.to_string()).collect();
+    lower_array_callback_loops(module, &builtins, program, 0, &all_entries);
+    crate::spec_inline::inline_committed_direct_sites(
+        module,
+        program,
+        &Default::default(),
+        true,
+    );
+}
+
+/// Guarded 1-arg (`thisArg === undefined`) `Array.prototype.{forEach,map,filter,some,every,find}`
+/// inline loop lowering:
+/// - Validates `%Array.prototype.<method>%` code + realm, dense `$Array` receiver
+///   (`sparse_tail == 0`), default species (`map`/`filter`), and `$fs_call_budget > 0`.
+/// - When the callback is a `PLAIN` inline arrow or function expression (`$new_function`),
+///   sinks closure allocation to the cold `$miss` fallback, skips boxing `new_number(k)`
+///   when `index` (`arg1`) is unread, and emits a direct `call $fs_scalar_body_<cb>` inside
+///   the loop so `spec_inline::inline_committed_direct_sites` inlines the callback body
+///   straight into the dense `$AnyrefArray` loop with zero calls per element.
+/// - Also supports variable callbacks (`arr.map(fn)`) by hoisting the `PLAIN` + realm +
+///   strictness check out of the loop and dispatching via `$fs_scalar_code_table`.
+fn lower_array_callback_loops(
+    module: &mut WatModule,
+    builtins: &[(&str, u8, Option<i32>); 6],
+    program: Option<&std::collections::BTreeSet<String>>,
+    base: usize,
+    table_entries: &[String],
+) {
+    use tarnik_ast::{Name, Nullable, Signature};
+
+    if !array_hof_inline_enabled()
+        || module.get_function("fs_call_scalar").is_none()
+        || module.get_function("fs_read_method_at").is_none()
+        || module.get_function("fs_array_species_is_default").is_none()
+        || module.get_function("fs_numbers_callback_pass").is_none()
+        || module.get_function("fs_array_present_element").is_none()
+        || module.get_function("fs_array_element_value").is_none()
+        || module.get_function("create_array").is_none()
+        || module.get_function("fs_create_array_data_property").is_none()
+        || !module.globals.contains_key("$fs_realm_tag")
+        || !module.globals.contains_key("$global_strict_mode")
+        || !module.globals.contains_key("$fs_call_budget")
+    {
+        return;
+    }
+
+    // (name_offset, mode, builtin_code, scalar_body_name)
+    let mut active_methods: Vec<(i32, u8, i32, String)> = Vec::new();
+    for &(name, mode, opt_code) in builtins {
+        let Some(code) = opt_code else { continue };
+        let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        if let Some(off) = module.data_offset_of(&bytes).and_then(|o| i32::try_from(o).ok())
+            && off > 0
+        {
+            active_methods.push((off, mode, code, format!("$fs_scalar_body_Array_{name}")));
+        }
+    }
+    if active_methods.is_empty() {
+        return;
+    }
+
+    let box_number = if module.get_function("fs_box_number").is_some() {
+        "$fs_box_number"
+    } else if module.get_function("new_number").is_some() {
+        "$new_number"
+    } else {
+        return;
+    };
+    let cast_bool = if module.get_function("fs_local_cast_ref_to_i32_bool").is_some() {
+        "$fs_local_cast_ref_to_i32_bool"
+    } else if module.get_function("cast_ref_to_i32_bool").is_some() {
+        "$cast_ref_to_i32_bool"
+    } else {
+        return;
+    };
+    let has_scalar_table = module
+        .function_tables
+        .contains_key(&Name::from("$fs_scalar_code_table"))
+        && module.get_type_by_name("$fs_scalar_signature").is_some();
+    let has_scalar_code_global = module.globals.contains_key("$fs_scalar_code");
+
+    let param0_non_null = |fn_name: &str| -> bool {
+        module.get_function(fn_name).is_some_and(|f| {
+            matches!(
+                f.params.first(),
+                Some((_, T::Ref(_, Nullable::False)))
+            )
+        })
+    };
+    let numbers_pass_non_null = param0_non_null("fs_numbers_callback_pass");
+    let present_elem_non_null = param0_non_null("fs_array_present_element");
+    let elem_value_non_null = param0_non_null("fs_array_element_value");
+    let create_prop_non_null = param0_non_null("fs_create_array_data_property");
+    let create_array_returns_any = module
+        .get_function("create_array")
+        .is_some_and(|f| f.results.as_slice() == [T::Anyref]);
+
+    fn site_len_at(list: &[W], at: usize) -> Option<usize> {
+        if let Some([W::GlobalGet(n), W::I32Const(_), W::I32Add]) = list.get(at..at + 3)
+            && n.starts_with("$fs_unit_data_")
+        {
+            return Some(3);
+        }
+        match list.get(at)? {
+            W::I32Const(_) => Some(1),
+            W::GlobalGet(n) if n.starts_with("$fs_unit_data_") => Some(1),
+            _ => None,
+        }
+    }
+
+    fn is_arg_temp(name: &str) -> bool {
+        name.strip_prefix("$arg").is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with('-')
+                || rest.starts_with('_')
+                || rest.bytes().all(|b| b.is_ascii_digit())
+        })
+    }
+
+    fn count_local_mentions(list: &[W], gets: &mut std::collections::HashMap<Name, usize>, sets: &mut std::collections::HashMap<Name, usize>) {
+        for w in list {
+            match w {
+                W::LocalGet(l) => *gets.entry(l.clone()).or_default() += 1,
+                W::LocalSet(l) => *sets.entry(l.clone()).or_default() += 1,
+                W::LocalTee(l) => {
+                    *gets.entry(l.clone()).or_default() += 1;
+                    *sets.entry(l.clone()).or_default() += 1;
+                }
+                W::Identifier(raw) => {
+                    for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                        if tok.starts_with('$') {
+                            *gets.entry(tok.into()).or_default() += 2;
+                            *sets.entry(tok.into()).or_default() += 2;
+                        }
+                    }
+                }
+                _ => {
+                    crate::late_cleanup::for_each_list(w, |child| {
+                        count_local_mentions(child, gets, sets);
+                    });
+                }
+            }
+        }
+    }
+
+    fn body_touches_param(callee: &WatFunction, param_idx: usize) -> bool {
+        let Some(pname) = callee.params.get(param_idx).and_then(|(n, _)| n.as_ref()) else {
+            return true;
+        };
+        fn check(list: &[W], pname: &Name) -> bool {
+            for w in list {
+                match w {
+                    W::LocalGet(l) | W::LocalSet(l) | W::LocalTee(l) if l == pname => return true,
+                    W::Identifier(s) if s.contains(pname.as_str()) => return true,
+                    _ => {
+                        let mut found = false;
+                        crate::late_cleanup::for_each_list(w, |child| {
+                            if !found && check(child, pname) {
+                                found = true;
+                            }
+                        });
+                        if found {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        callee.body.try_borrow().map_or(true, |b| check(&b, pname))
+    }
+
+    struct InlineClosure {
+        scope_op: W,
+        this_op: W,
+        scalar_body: String,
+        strict_bit: i32,
+        agnostic: bool,
+        uses_index: bool,
+        uses_array: bool,
+    }
+
+    fn parse_inline_closure(
+        cb_ops: &[W],
+        module: &WatModule,
+        base: usize,
+        table_entries: &[String],
+        recv_name: &str,
+        callee_name: &str,
+    ) -> Option<InlineClosure> {
+        if cb_ops.len() < 7 {
+            return None;
+        }
+        let scope_op = match &cb_ops[0] {
+            W::LocalGet(l) if l.as_str() != recv_name && l.as_str() != callee_name => {
+                cb_ops[0].clone()
+            }
+            W::GlobalGet(g) if g == "$global_scope" => cb_ops[0].clone(),
+            _ => return None,
+        };
+        let entry_name = if let Some(code) = cb_ops[1].i32_identity() {
+            let idx = usize::try_from(code).ok()?.checked_sub(base)?;
+            table_entries.get(idx)?.as_str()
+        } else if let W::GlobalGet(g) = &cb_ops[1]
+            && let Some(off_str) = g.strip_prefix("$fs_unit_code_")
+            && let Ok(code) = off_str.parse::<usize>()
+        {
+            let idx = code.checked_sub(base)?;
+            table_entries.get(idx)?.as_str()
+        } else {
+            return None;
+        };
+        if !matches!(cb_ops[2], W::RefNull(_))
+            || !matches!(&cb_ops[3], W::Call(c) if c == "$new_function")
+        {
+            return None;
+        }
+        let W::I32Const(flags) = cb_ops[4] else {
+            return None;
+        };
+        if flags & crate::call_protocol::PLAIN == 0 {
+            return None;
+        }
+
+        let mut pos = 5usize;
+        if let Some(slen) = site_len_at(cb_ops, pos)
+            && matches!(cb_ops.get(pos + slen), Some(W::Call(c)) if c == "$fs_function_with_site")
+        {
+            pos += slen + 1;
+        } else if matches!(
+            cb_ops.get(pos..pos + 3),
+            Some([W::Call(ws), W::I32Const(_), W::Call(wl)])
+                if ws == "$fs_function_with_strict" && wl == "$fs_function_with_length"
+        ) {
+            pos += 3;
+        } else {
+            return None;
+        }
+
+        let mut this_op = W::ref_null_any();
+        while pos < cb_ops.len() {
+            if matches!(
+                cb_ops.get(pos..pos + 2),
+                Some([W::RefNull(_), W::Call(h)]) if h == "$fs_set_function_home_object"
+            ) {
+                pos += 2;
+            } else if matches!(
+                cb_ops.get(pos),
+                Some(W::Call(nc)) if nc == "$fs_nonconstructible_without_prototype"
+            ) {
+                pos += 1;
+            } else if let Some([t_arg, W::Call(bt)]) = cb_ops.get(pos..pos + 2)
+                && bt == "$bind_this"
+                && matches!(
+                    t_arg,
+                    W::LocalGet(l) if l.as_str() != callee_name
+                )
+            {
+                this_op = t_arg.clone();
+                pos += 2;
+            } else if matches!(
+                cb_ops.get(pos..pos + 4),
+                Some([_, W::I32Const(_), W::Call(nss), W::Call(ln)])
+                    if nss == "$new_static_string" && ln == "$fs_literal_name"
+            ) {
+                pos += 4;
+            } else if matches!(
+                cb_ops.get(pos..pos + 2),
+                Some([W::GlobalGet(_), W::Call(ln)]) if ln == "$fs_literal_name"
+            ) {
+                pos += 2;
+            } else {
+                return None;
+            }
+        }
+
+        let scalar_body = format!("fs_scalar_body_{}", entry_name.trim_start_matches('$'));
+        let callee_fn = module.get_function(&scalar_body)?;
+        if callee_fn.params.len() != 8 || callee_fn.results.as_slice() != [T::Anyref] {
+            return None;
+        }
+        let uses_index = body_touches_param(callee_fn, 3);
+        let uses_array = body_touches_param(callee_fn, 4);
+        Some(InlineClosure {
+            scope_op,
+            this_op,
+            scalar_body,
+            strict_bit: flags & 1,
+            agnostic: (flags & crate::call_protocol::AGNOSTIC) != 0,
+            uses_index,
+            uses_array,
+        })
+    }
+
+    fn is_pure_cb_expr(ops: &[W], recv: &str, callee: &str, module: &WatModule) -> bool {
+        if ops.is_empty() {
+            return false;
+        }
+        match ops {
+            [W::LocalGet(l)] => l.as_str() != callee && l.as_str() != recv,
+            [W::GlobalGet(g)] => module.globals.get(g.as_str()).is_some_and(|glob| !glob.mutable),
+            _ => false,
+        }
+    }
+
+    #[derive(Default)]
+    struct HofLocals {
+        depths_used: [bool; 2],
+        needs_res: [bool; 2],
+        needs_sel: [bool; 2],
+        needs_kf: [bool; 2],
+        needs_dyn_cb: [bool; 2],
+    }
+
+    impl HofLocals {
+        fn install(&self, func: &mut WatFunction) {
+            for d in 0..2 {
+                if !self.depths_used[d] {
+                    continue;
+                }
+                func.add_local_exact(&format!("$fs_hof_arr_{d}"), T::ref_null("$Array"));
+                func.add_local_exact(&format!("$fs_hof_fn_{d}"), T::ref_null("$Function"));
+                func.add_local_exact(&format!("$fs_hof_elem_{d}"), T::Anyref);
+                func.add_local_exact(&format!("$fs_hof_out_{d}"), T::Anyref);
+                func.add_local_exact(&format!("$fs_hof_ret_{d}"), T::Anyref);
+                func.add_local_exact(&format!("$fs_hof_k_{d}"), T::I32);
+                func.add_local_exact(&format!("$fs_hof_len_{d}"), T::I32);
+                func.add_local_exact(&format!("$fs_hof_pres_{d}"), T::I32);
+                if self.needs_res[d] {
+                    func.add_local_exact(&format!("$fs_hof_res_{d}"), T::ref_null("$Array"));
+                }
+                if self.needs_sel[d] {
+                    func.add_local_exact(&format!("$fs_hof_sel_{d}"), T::I32);
+                }
+                if self.needs_kf[d] {
+                    func.add_local_exact(&format!("$fs_hof_kf_{d}"), T::F64);
+                }
+                if self.needs_dyn_cb[d] {
+                    func.add_local_exact(&format!("$fs_hof_cb_{d}"), T::Anyref);
+                    func.add_local_exact(&format!("$fs_hof_this_{d}"), T::Anyref);
+                    func.add_local_exact(&format!("$fs_hof_code_{d}"), T::I32);
+                    func.add_local_exact(&format!("$fs_hof_flags_{d}"), T::I32);
+                }
+            }
+        }
+    }
+
+    enum CallbackKind {
+        Closure {
+            closure: InlineClosure,
+            raw_closure_ops: Vec<W>,
+        },
+        Dynamic {
+            cb_ops: Vec<W>,
+        },
+    }
+
+    struct EmitParams<'a> {
+        active_methods: &'a [(i32, u8, i32, String)],
+        module: &'a WatModule,
+        base: usize,
+        table_entries: &'a [String],
+        box_number: &'static str,
+        cast_bool: &'static str,
+        has_scalar_table: bool,
+        has_scalar_code_global: bool,
+        numbers_pass_non_null: bool,
+        present_elem_non_null: bool,
+        elem_value_non_null: bool,
+        create_prop_non_null: bool,
+        create_array_returns_any: bool,
+    }
+
+    impl EmitParams<'_> {
+        #[allow(clippy::too_many_arguments)]
+        fn emit_hof_site(
+            &self,
+            site_id: usize,
+            d: usize,
+            mode: u8,
+            method_code: i32,
+            recv: &Name,
+            callee: &Name,
+            cb_kind: CallbackKind,
+            hof_locals: &mut HofLocals,
+        ) -> Vec<W> {
+            hof_locals.depths_used[d] = true;
+            if mode == 1 || mode == 2 {
+                hof_locals.needs_res[d] = true;
+            }
+            if mode == 2 {
+                hof_locals.needs_sel[d] = true;
+            }
+
+            let l_arr = format!("$fs_hof_arr_{d}");
+            let l_fn = format!("$fs_hof_fn_{d}");
+            let l_elem = format!("$fs_hof_elem_{d}");
+            let l_out = format!("$fs_hof_out_{d}");
+            let l_ret = format!("$fs_hof_ret_{d}");
+            let l_k = format!("$fs_hof_k_{d}");
+            let l_len = format!("$fs_hof_len_{d}");
+            let l_pres = format!("$fs_hof_pres_{d}");
+            let l_res = format!("$fs_hof_res_{d}");
+            let l_sel = format!("$fs_hof_sel_{d}");
+            let l_kf = format!("$fs_hof_kf_{d}");
+            let l_cb = format!("$fs_hof_cb_{d}");
+            let l_this = format!("$fs_hof_this_{d}");
+            let l_code = format!("$fs_hof_code_{d}");
+            let l_flags = format!("$fs_hof_flags_{d}");
+
+            let lbl_done = format!("$fs_hof_done_{site_id}");
+            let lbl_miss = format!("$fs_hof_miss_{site_id}");
+            let lbl_early = format!("$fs_hof_early_{site_id}");
+            let lbl_break = format!("$fs_hof_break_{site_id}");
+            let lbl_loop = format!("$fs_hof_loop_{site_id}");
+
+            let mut pre = Vec::new();
+            if let CallbackKind::Dynamic { cb_ops } = &cb_kind {
+                hof_locals.needs_dyn_cb[d] = true;
+                hof_locals.needs_kf[d] = true;
+                pre.extend(cb_ops.iter().cloned());
+                pre.push(W::local_set(&l_cb));
+            } else if let CallbackKind::Closure { closure, .. } = &cb_kind
+                && closure.uses_index
+            {
+                hof_locals.needs_kf[d] = true;
+            }
+
+            let mut fast = Vec::new();
+            // 1. Validate `$callee` is `%Array.prototype.<method>%` in the running realm.
+            fast.extend([
+                W::local_get(callee),
+                W::ref_test(T::r#ref("$Function")),
+                W::I32Eqz,
+                W::br_if(&lbl_miss),
+                W::local_get(callee),
+                W::ref_cast(T::r#ref("$Function")),
+                W::local_tee(&l_fn),
+                W::struct_get("$Function", "$func"),
+                W::I32Const(method_code),
+                W::I32Ne,
+                W::br_if(&lbl_miss),
+                W::local_get(&l_fn),
+                W::struct_get("$Function", "$strict"),
+                W::global_get("$fs_realm_tag"),
+                W::I32Xor,
+                W::I32Const(-256),
+                W::I32And,
+                W::br_if(&lbl_miss),
+            ]);
+
+            // 2. Validate callback & call budget before committing.
+            match &cb_kind {
+                CallbackKind::Closure { closure, .. } => {
+                    fast.extend([
+                        W::RefNull(T::ref_null("$Function")),
+                        W::local_set(&l_fn),
+                    ]);
+                    if !closure.agnostic {
+                        fast.extend([
+                            W::global_get("$global_strict_mode"),
+                            W::I32Const(closure.strict_bit),
+                            W::I32Ne,
+                            W::br_if(&lbl_miss),
+                        ]);
+                    }
+                    fast.extend([
+                        W::global_get("$fs_call_budget"),
+                        W::I32Const(0),
+                        W::I32LeS,
+                        W::br_if(&lbl_miss),
+                    ]);
+                }
+                CallbackKind::Dynamic { .. } => {
+                    let plain = crate::call_protocol::PLAIN;
+                    let agnostic = crate::call_protocol::AGNOSTIC;
+                    fast.extend([
+                        W::local_get(&l_cb),
+                        W::ref_test(T::r#ref("$Function")),
+                        W::I32Eqz,
+                        W::br_if(&lbl_miss),
+                        W::local_get(&l_cb),
+                        W::ref_cast(T::r#ref("$Function")),
+                        W::local_tee(&l_fn),
+                        W::struct_get("$Function", "$strict"),
+                        W::global_get("$fs_realm_tag"),
+                        W::I32Xor,
+                        W::local_tee(&l_flags),
+                        W::I32Const(!(255 ^ plain)),
+                        W::I32And,
+                        W::I32Const(plain),
+                        W::I32Ne,
+                        W::br_if(&lbl_miss),
+                        W::local_get(&l_flags),
+                        W::global_get("$global_strict_mode"),
+                        W::I32Xor,
+                        W::I32Const(1 | agnostic),
+                        W::I32And,
+                        W::I32Const(1),
+                        W::I32Eq,
+                        W::br_if(&lbl_miss),
+                        W::global_get("$fs_call_budget"),
+                        W::I32Const(0),
+                        W::I32LeS,
+                        W::br_if(&lbl_miss),
+                    ]);
+                }
+            }
+
+            // 3. Validate receiver `$recv` is a dense `$Array` (`sparse_tail == 0`) with default species.
+            fast.extend([
+                W::local_get(recv),
+                W::ref_test(T::r#ref("$Array")),
+                W::I32Eqz,
+                W::br_if(&lbl_miss),
+                W::local_get(recv),
+                W::ref_cast(T::r#ref("$Array")),
+                W::local_tee(&l_arr),
+                W::struct_get("$Array", "$sparse_tail"),
+                W::br_if(&lbl_miss),
+                W::local_get(&l_arr),
+                W::struct_get("$Array", "$length"),
+                W::local_set(&l_len),
+            ]);
+            if mode == 1 {
+                fast.extend([
+                    W::local_get(&l_len),
+                    W::I32Const(16384),
+                    W::I32GtU,
+                    W::br_if(&lbl_miss),
+                ]);
+            }
+            if mode == 1 || mode == 2 {
+                fast.extend([
+                    W::local_get(recv),
+                    W::call("$fs_array_species_is_default"),
+                    W::I32Eqz,
+                    W::br_if(&lbl_miss),
+                ]);
+            }
+
+            // 4. Committed point: prepare numeric backing, dynamic callback fields, and result array.
+            let mut num_pass_call = vec![W::local_get(&l_arr)];
+            if self.numbers_pass_non_null {
+                num_pass_call.push(W::RefAsNonNull);
+            }
+            num_pass_call.push(W::call("$fs_numbers_callback_pass"));
+            fast.extend([
+                W::local_get(&l_arr),
+                W::struct_get("$Array", "$numbers"),
+                W::ref_test(T::NullRef),
+                W::I32Eqz,
+                W::r#if(num_pass_call, None),
+            ]);
+
+            if matches!(cb_kind, CallbackKind::Dynamic { .. }) {
+                fast.extend([
+                    W::local_get(&l_fn),
+                    W::struct_get("$Function", "$func"),
+                    W::local_set(&l_code),
+                    W::local_get(&l_fn),
+                    W::struct_get("$Function", "$builtin"),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::r#if(
+                        vec![
+                            W::local_get(&l_fn),
+                            W::struct_get("$Function", "$this"),
+                            W::local_set(&l_this),
+                        ],
+                        Some(vec![W::ref_null_any(), W::local_set(&l_this)]),
+                    ),
+                ]);
+            }
+
+            if mode == 1 {
+                fast.extend([W::local_get(&l_len), W::call("$create_array")]);
+                if self.create_array_returns_any {
+                    fast.push(W::ref_cast(T::ref_null("$Array")));
+                }
+                fast.push(W::local_set(&l_res));
+            } else if mode == 2 {
+                fast.extend([W::I32Const(0), W::call("$create_array")]);
+                if self.create_array_returns_any {
+                    fast.push(W::ref_cast(T::ref_null("$Array")));
+                }
+                fast.extend([
+                    W::local_set(&l_res),
+                    W::I32Const(0),
+                    W::local_set(&l_sel),
+                ]);
+            }
+            fast.extend([W::I32Const(0), W::local_set(&l_k)]);
+
+            // 5. Build `<slow_fetch>` for holes / numeric `$F64Array` / shortened `$length`.
+            let slow_fetch: Vec<W> = if mode == 5 {
+                let mut v = vec![W::local_get(&l_arr)];
+                if self.elem_value_non_null {
+                    v.push(W::RefAsNonNull);
+                }
+                v.extend([
+                    W::local_get(&l_k),
+                    W::call("$fs_array_element_value"),
+                    W::local_set(&l_elem),
+                    W::I32Const(1),
+                    W::local_set(&l_pres),
+                ]);
+                v
+            } else {
+                let mut v = vec![W::local_get(&l_arr)];
+                if self.present_elem_non_null {
+                    v.push(W::RefAsNonNull);
+                }
+                v.extend([
+                    W::local_get(&l_k),
+                    W::call("$fs_array_present_element"),
+                    W::local_tee(&l_elem),
+                    W::ref_test(T::r#ref("i31")),
+                    W::r#if(
+                        vec![
+                            W::local_get(&l_elem),
+                            W::ref_cast(T::r#ref("i31")),
+                            W::I31GetU,
+                            W::I32Const(3),
+                            W::I32Ne,
+                            W::local_set(&l_pres),
+                        ],
+                        Some(vec![W::I32Const(1), W::local_set(&l_pres)]),
+                    ),
+                ]);
+                v
+            };
+
+            let mut when_present = Vec::new();
+            match &cb_kind {
+                CallbackKind::Closure { closure, .. } => {
+                    if closure.uses_index {
+                        when_present.extend([
+                            W::local_get(&l_k),
+                            W::F64ConvertI32S,
+                            W::local_set(&l_kf),
+                        ]);
+                    }
+                    when_present.push(closure.scope_op.clone());
+                    when_present.push(closure.this_op.clone());
+                    when_present.push(W::local_get(&l_elem));
+                    if closure.uses_index {
+                        when_present.extend([W::local_get(&l_kf), W::call(self.box_number)]);
+                    } else {
+                        when_present.push(W::ref_null_any());
+                    }
+                    if closure.uses_array {
+                        when_present.push(W::local_get(recv));
+                    } else {
+                        when_present.push(W::ref_null_any());
+                    }
+                    when_present.extend([
+                        W::ref_null_any(),
+                        W::I32Const(3),
+                        W::ref_null_any(),
+                        W::call(format!("${}", closure.scalar_body)),
+                        W::local_set(&l_out),
+                    ]);
+                }
+                CallbackKind::Dynamic { .. } => {
+                    when_present.extend([
+                        W::local_get(&l_k),
+                        W::F64ConvertI32S,
+                        W::local_set(&l_kf),
+                        W::local_get(&l_fn),
+                        W::struct_get("$Function", "$scope"),
+                        W::local_get(&l_this),
+                        W::local_get(&l_elem),
+                        W::local_get(&l_kf),
+                        W::call(self.box_number),
+                        W::local_get(recv),
+                        W::ref_null_any(),
+                        W::I32Const(3),
+                        W::ref_null_any(),
+                    ]);
+                    if self.has_scalar_code_global {
+                        when_present.extend([
+                            W::local_get(&l_code),
+                            W::global_set("$fs_scalar_code"),
+                        ]);
+                    }
+                    when_present.extend([
+                        W::local_get(&l_code),
+                        W::CallIndirect {
+                            table: "$fs_scalar_code_table".into(),
+                            signature: "$fs_scalar_signature".into(),
+                        },
+                        W::local_set(&l_out),
+                    ]);
+                }
+            }
+
+            match mode {
+                0 => {}
+                1 => {
+                    when_present.extend([
+                        W::local_get(&l_res),
+                        W::struct_get("$Array", "$array"),
+                        W::local_get(&l_k),
+                        W::local_get(&l_out),
+                        W::array_set("$AnyrefArray"),
+                    ]);
+                }
+                2 => {
+                    let mut push_sel = vec![W::local_get(&l_res)];
+                    if self.create_prop_non_null {
+                        push_sel.push(W::RefAsNonNull);
+                    }
+                    push_sel.extend([
+                        W::local_get(&l_sel),
+                        W::local_get(&l_elem),
+                        W::call("$fs_create_array_data_property"),
+                        W::local_get(&l_sel),
+                        W::I32Const(1),
+                        W::I32Add,
+                        W::local_set(&l_sel),
+                    ]);
+                    when_present.extend([
+                        W::local_get(&l_out),
+                        W::call(self.cast_bool),
+                        W::r#if(push_sel, None),
+                    ]);
+                }
+                3 => {
+                    when_present.extend([
+                        W::local_get(&l_out),
+                        W::call(self.cast_bool),
+                        W::r#if(
+                            vec![
+                                W::I32Const(1),
+                                W::RefI31,
+                                W::local_set(&l_ret),
+                                W::br(&lbl_early),
+                            ],
+                            None,
+                        ),
+                    ]);
+                }
+                4 => {
+                    when_present.extend([
+                        W::local_get(&l_out),
+                        W::call(self.cast_bool),
+                        W::I32Eqz,
+                        W::r#if(
+                            vec![
+                                W::I32Const(0),
+                                W::RefI31,
+                                W::local_set(&l_ret),
+                                W::br(&lbl_early),
+                            ],
+                            None,
+                        ),
+                    ]);
+                }
+                5 => {
+                    when_present.extend([
+                        W::local_get(&l_out),
+                        W::call(self.cast_bool),
+                        W::r#if(
+                            vec![
+                                W::local_get(&l_elem),
+                                W::local_set(&l_ret),
+                                W::br(&lbl_early),
+                            ],
+                            None,
+                        ),
+                    ]);
+                }
+                _ => unreachable!(),
+            }
+
+            let loop_body = vec![
+                W::local_get(&l_k),
+                W::local_get(&l_len),
+                W::I32GeS,
+                W::br_if(&lbl_break),
+                W::local_get(&l_k),
+                W::local_get(&l_arr),
+                W::struct_get("$Array", "$length"),
+                W::I32LtS,
+                W::local_get(&l_arr),
+                W::struct_get("$Array", "$numbers"),
+                W::ref_test(T::NullRef),
+                W::I32And,
+                W::r#if(
+                    vec![
+                        W::local_get(&l_arr),
+                        W::struct_get("$Array", "$array"),
+                        W::local_get(&l_k),
+                        W::array_get("$AnyrefArray"),
+                        W::local_tee(&l_elem),
+                        W::ref_test(T::r#ref("i31")),
+                        W::r#if(
+                            vec![
+                                W::local_get(&l_elem),
+                                W::ref_cast(T::r#ref("i31")),
+                                W::I31GetU,
+                                W::I32Const(3),
+                                W::I32Eq,
+                                W::r#if(
+                                    slow_fetch.clone(),
+                                    Some(vec![W::I32Const(1), W::local_set(&l_pres)]),
+                                ),
+                            ],
+                            Some(vec![W::I32Const(1), W::local_set(&l_pres)]),
+                        ),
+                    ],
+                    Some(slow_fetch),
+                ),
+                W::local_get(&l_pres),
+                W::r#if(when_present, None),
+                W::local_get(&l_k),
+                W::I32Const(1),
+                W::I32Add,
+                W::local_set(&l_k),
+                W::br(&lbl_loop),
+            ];
+
+            let mut early_body = vec![W::block(
+                &lbl_break,
+                Signature::default(),
+                vec![W::r#loop(&lbl_loop, loop_body)],
+            )];
+            match mode {
+                0 | 5 => early_body.extend([W::ref_null_any(), W::local_set(&l_ret)]),
+                1 | 2 => early_body.extend([W::local_get(&l_res), W::local_set(&l_ret)]),
+                3 => early_body.extend([W::I32Const(0), W::RefI31, W::local_set(&l_ret)]),
+                4 => early_body.extend([W::I32Const(1), W::RefI31, W::local_set(&l_ret)]),
+                _ => unreachable!(),
+            }
+            fast.push(W::block(&lbl_early, Signature::default(), early_body));
+
+            // 6. Release all temporary GC roots before leaving the fast path.
+            fast.extend([
+                W::RefNull(T::ref_null("$Array")),
+                W::local_set(&l_arr),
+                W::ref_null_any(),
+                W::local_set(&l_elem),
+                W::ref_null_any(),
+                W::local_set(&l_out),
+            ]);
+            if mode == 1 || mode == 2 {
+                fast.extend([W::RefNull(T::ref_null("$Array")), W::local_set(&l_res)]);
+            }
+            if matches!(cb_kind, CallbackKind::Dynamic { .. }) {
+                fast.extend([
+                    W::RefNull(T::ref_null("$Function")),
+                    W::local_set(&l_fn),
+                    W::ref_null_any(),
+                    W::local_set(&l_this),
+                    W::ref_null_any(),
+                    W::local_set(&l_cb),
+                ]);
+            }
+            fast.push(W::br(&lbl_done));
+
+            // 7. Cold `$miss` fallback: constructs closure on demand if sunk, then invokes `$fs_call_scalar`.
+            let mut done_body = vec![W::block(&lbl_miss, Signature::default(), fast)];
+            done_body.extend([
+                W::RefNull(T::ref_null("$Function")),
+                W::local_set(&l_fn),
+                W::RefNull(T::ref_null("$Array")),
+                W::local_set(&l_arr),
+                W::local_get(callee),
+                W::local_get(recv),
+            ]);
+            match &cb_kind {
+                CallbackKind::Closure { raw_closure_ops, .. } => {
+                    done_body.extend(raw_closure_ops.iter().cloned());
+                }
+                CallbackKind::Dynamic { .. } => {
+                    done_body.push(W::local_get(&l_cb));
+                }
+            }
+            done_body.extend([
+                W::ref_null_any(),
+                W::ref_null_any(),
+                W::ref_null_any(),
+                W::I32Const(1),
+                W::ref_null_any(),
+                W::call("$fs_call_scalar"),
+                W::local_set(&l_ret),
+            ]);
+            if matches!(cb_kind, CallbackKind::Dynamic { .. }) {
+                done_body.extend([W::ref_null_any(), W::local_set(&l_cb)]);
+            }
+
+            pre.push(W::block(&lbl_done, Signature::default(), done_body));
+            pre.extend([
+                W::local_get(&l_ret),
+                W::ref_null_any(),
+                W::local_set(&l_ret),
+            ]);
+            pre
+        }
+
+        fn match_native_direct_array_call(
+            &self,
+            list: &[W],
+            at: usize,
+            callee: &Name,
+            recv: &Name,
+            arg_tmp: &Name,
+            expected_scalar: &str,
+        ) -> Option<usize> {
+            if at + 1 < list.len()
+                && let W::Block { label, instructions, .. } = &list[at]
+                && label == crate::spec_inline::DONE_LABEL
+                && matches!(&list[at + 1], W::LocalGet(dr) if dr == crate::call_protocol::DIRECT_RESULT)
+            {
+                let outer = instructions.borrow();
+                if let Some(W::Block { label: miss_lbl, instructions: inner_rc, .. }) = outer.first()
+                    && miss_lbl == crate::call_protocol::INLINE_TARGET_MISS
+                {
+                    let inner = inner_rc.borrow();
+                    if inner.first() == Some(&W::LocalGet(callee.clone()))
+                        && inner.windows(9).any(|win| {
+                            matches!(
+                                win,
+                                [
+                                    W::LocalGet(r),
+                                    W::LocalGet(a),
+                                    W::RefNull(_),
+                                    W::RefNull(_),
+                                    W::RefNull(_),
+                                    W::I32Const(1),
+                                    W::RefNull(_),
+                                    W::Call(sc),
+                                    W::LocalSet(dr),
+                                ] if r == recv && a == arg_tmp && sc == expected_scalar && dr == crate::call_protocol::DIRECT_RESULT
+                            )
+                        })
+                    {
+                        return Some(at + 1);
+                    }
+                }
+            }
+            if at + 6 < list.len()
+                && list[at] == W::LocalGet(callee.clone())
+                && matches!(&list[at + 3], W::LocalTee(dc) if dc == crate::call_protocol::DIRECT_CALLEE)
+                && matches!(&list[at + 4], W::RefTest(T::NullRef))
+                && let W::If { r#else: Some(direct_rc), .. } = &list[at + 5]
+                && matches!(&list[at + 6], W::LocalGet(dr) if dr == crate::call_protocol::DIRECT_RESULT)
+            {
+                let direct = direct_rc.borrow();
+                if direct.windows(9).any(|win| {
+                    matches!(
+                        win,
+                        [
+                            W::LocalGet(r),
+                            W::LocalGet(a),
+                            W::RefNull(_),
+                            W::RefNull(_),
+                            W::RefNull(_),
+                            W::I32Const(1),
+                            W::RefNull(_),
+                            W::Call(sc),
+                            W::LocalSet(dr),
+                        ] if r == recv && a == arg_tmp && sc == expected_scalar && dr == crate::call_protocol::DIRECT_RESULT
+                    )
+                }) {
+                    return Some(at + 6);
+                }
+            }
+            None
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn rewrite_list(
+            &self,
+            list: &mut Vec<W>,
+            hof_depth: usize,
+            anyref_locals: &std::collections::HashSet<Name>,
+            gets: &std::collections::HashMap<Name, usize>,
+            sets: &std::collections::HashMap<Name, usize>,
+            site_counter: &mut usize,
+            hof_locals: &mut HofLocals,
+        ) {
+            if hof_depth >= 2 {
+                return;
+            }
+            let mut p = 0usize;
+            while p < list.len() {
+                if *site_counter < 6
+                    && p + 6 < list.len()
+                    && let W::LocalTee(recv) | W::LocalGet(recv) = &list[p]
+                    && anyref_locals.contains(recv)
+                    && let Some(name_off) = list[p + 1].data_identity()
+                    && let Some(&(_, mode, method_code, ref expected_scalar)) = self
+                        .active_methods
+                        .iter()
+                        .find(|(off, ..)| *off == name_off)
+                    && let Some(site_len) = site_len_at(list, p + 2)
+                    && p + 3 + site_len < list.len()
+                    && matches!(&list[p + 2 + site_len], W::Call(m) if m == "$fs_read_method_at")
+                    && let W::LocalSet(callee) = &list[p + 3 + site_len]
+                    && callee != recv
+                    && callee.starts_with("$callee")
+                {
+                    let after_set = p + 4 + site_len;
+                    let callee_gets = gets.get(callee).copied().unwrap_or(0);
+                    let callee_sets = sets.get(callee).copied().unwrap_or(0);
+
+                    let mut matched: Option<(usize, CallbackKind)> = None;
+
+                    if callee_gets == 1 && callee_sets == 1 {
+                        let scan_end = (after_set + 36).min(list.len());
+                        if after_set + 9 <= scan_end
+                            && list[after_set] == W::LocalGet(callee.clone())
+                            && list[after_set + 1] == W::LocalGet(recv.clone())
+                        {
+                            for q in (after_set + 8)..scan_end {
+                                if matches!(&list[q], W::Call(c) if c == "$fs_call_scalar")
+                                    && list[q - 1] == W::ref_null_any()
+                                    && list[q - 2] == W::I32Const(1)
+                                    && list[q - 5..q - 2].iter().all(|w| *w == W::ref_null_any())
+                                {
+                                    let cb_slice = &list[after_set + 2..q - 5];
+                                    if let Some(closure) = parse_inline_closure(
+                                        cb_slice,
+                                        self.module,
+                                        self.base,
+                                        self.table_entries,
+                                        recv.as_str(),
+                                        callee.as_str(),
+                                    ) {
+                                        matched = Some((
+                                            q,
+                                            CallbackKind::Closure {
+                                                closure,
+                                                raw_closure_ops: cb_slice.to_vec(),
+                                            },
+                                        ));
+                                    } else if self.has_scalar_table
+                                        && is_pure_cb_expr(
+                                            cb_slice,
+                                            recv.as_str(),
+                                            callee.as_str(),
+                                            self.module,
+                                        )
+                                    {
+                                        matched = Some((
+                                            q,
+                                            CallbackKind::Dynamic {
+                                                cb_ops: cb_slice.to_vec(),
+                                            },
+                                        ));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if matched.is_none() {
+                            for set_pos in (after_set + 1)..scan_end.saturating_sub(8) {
+                                if let W::LocalSet(arg_tmp) = &list[set_pos]
+                                    && is_arg_temp(arg_tmp.as_str())
+                                    && arg_tmp != recv
+                                    && arg_tmp != callee
+                                    && gets.get(arg_tmp).copied() == Some(1)
+                                    && sets.get(arg_tmp).copied() == Some(1)
+                                    && set_pos + 9 < list.len()
+                                    && list[set_pos + 1] == W::LocalGet(callee.clone())
+                                    && list[set_pos + 2] == W::LocalGet(recv.clone())
+                                    && list[set_pos + 3] == W::LocalGet(arg_tmp.clone())
+                                    && list[set_pos + 4..set_pos + 7]
+                                        .iter()
+                                        .all(|w| *w == W::ref_null_any())
+                                    && list[set_pos + 7] == W::I32Const(1)
+                                    && list[set_pos + 8] == W::ref_null_any()
+                                    && matches!(&list[set_pos + 9], W::Call(c) if c == "$fs_call_scalar")
+                                {
+                                    let cb_slice = &list[after_set..set_pos];
+                                    if let Some(closure) = parse_inline_closure(
+                                        cb_slice,
+                                        self.module,
+                                        self.base,
+                                        self.table_entries,
+                                        recv.as_str(),
+                                        callee.as_str(),
+                                    ) {
+                                        matched = Some((
+                                            set_pos + 9,
+                                            CallbackKind::Closure {
+                                                closure,
+                                                raw_closure_ops: cb_slice.to_vec(),
+                                            },
+                                        ));
+                                    } else if self.has_scalar_table
+                                        && is_pure_cb_expr(
+                                            cb_slice,
+                                            recv.as_str(),
+                                            callee.as_str(),
+                                            self.module,
+                                        )
+                                    {
+                                        matched = Some((
+                                            set_pos + 9,
+                                            CallbackKind::Dynamic {
+                                                cb_ops: cb_slice.to_vec(),
+                                            },
+                                        ));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if matched.is_none() && callee_sets == 1 {
+                        let scan_end = (after_set + 28).min(list.len());
+                        for set_pos in (after_set + 1)..scan_end {
+                            if let W::LocalSet(arg_tmp) = &list[set_pos]
+                                && is_arg_temp(arg_tmp.as_str())
+                                && arg_tmp != recv
+                                && arg_tmp != callee
+                                && sets.get(arg_tmp).copied() == Some(1)
+                                && gets.get(arg_tmp).copied() == Some(2)
+                                && let Some(end_idx) = self.match_native_direct_array_call(
+                                    list,
+                                    set_pos + 1,
+                                    callee,
+                                    recv,
+                                    arg_tmp,
+                                    expected_scalar.as_str(),
+                                )
+                            {
+                                let cb_slice = &list[after_set..set_pos];
+                                if let Some(closure) = parse_inline_closure(
+                                    cb_slice,
+                                    self.module,
+                                    self.base,
+                                    self.table_entries,
+                                    recv.as_str(),
+                                    callee.as_str(),
+                                ) {
+                                    matched = Some((
+                                        end_idx,
+                                        CallbackKind::Closure {
+                                            closure,
+                                            raw_closure_ops: cb_slice.to_vec(),
+                                        },
+                                    ));
+                                } else if self.has_scalar_table
+                                    && is_pure_cb_expr(
+                                        cb_slice,
+                                        recv.as_str(),
+                                        callee.as_str(),
+                                        self.module,
+                                    )
+                                {
+                                    matched = Some((
+                                        end_idx,
+                                        CallbackKind::Dynamic {
+                                            cb_ops: cb_slice.to_vec(),
+                                        },
+                                    ));
+                                }
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some((end_idx, cb_kind)) = matched {
+                        let recv_clone = recv.clone();
+                        let callee_clone = callee.clone();
+                        let sid = *site_counter;
+                        *site_counter += 1;
+                        let rep = self.emit_hof_site(
+                            sid,
+                            hof_depth,
+                            mode,
+                            method_code,
+                            &recv_clone,
+                            &callee_clone,
+                            cb_kind,
+                            hof_locals,
+                        );
+                        let rep_len = rep.len();
+                        list.splice(after_set..=end_idx, rep);
+                        p = after_set + rep_len;
+                        continue;
+                    }
+                }
+
+                crate::late_cleanup::for_each_list(&mut list[p], |child| {
+                    self.rewrite_list(
+                        child,
+                        hof_depth,
+                        anyref_locals,
+                        gets,
+                        sets,
+                        site_counter,
+                        hof_locals,
+                    );
+                });
+                p += 1;
+            }
+        }
+    }
+
+    let emit_params = EmitParams {
+        active_methods: &active_methods,
+        module,
+        base,
+        table_entries,
+        box_number,
+        cast_bool,
+        has_scalar_table,
+        has_scalar_code_global,
+        numbers_pass_non_null,
+        present_elem_non_null,
+        elem_value_non_null,
+        create_prop_non_null,
+        create_array_returns_any,
+    };
+
+    let candidate_names: Vec<String> = module
+        .own_function_values()
+        .filter(|f| {
+            let fname = f.name.as_str();
+            if module.is_frozen(fname) {
+                return false;
+            }
+            if let Some(prog) = program {
+                if !prog.contains(fname)
+                    && !prog.contains(crate::call_protocol::program_function(fname))
+                    && !crate::late_cleanup::is_program_function(fname, program)
+                {
+                    return false;
+                }
+            } else if fname != "init"
+                && !fname.starts_with("fs_scalar_body_")
+                && !fname.starts_with("fs_async_")
+            {
+                return false;
+            }
+            let body = f.body.borrow();
+            !body.is_empty() && crate::global_records::instruction_count(&body) < 10_000
+        })
+        .map(|f| f.name.to_string())
+        .collect();
+
+    let mut pending_updates: Vec<(String, Vec<W>, HofLocals)> = Vec::new();
+    for fname in candidate_names {
+        let Some(func) = module.get_function(&fname) else {
+            continue;
+        };
+        let mut anyref_locals = std::collections::HashSet::new();
+        for (pname, pty) in &func.params {
+            if *pty == T::Anyref
+                && let Some(n) = pname
+            {
+                anyref_locals.insert(n.clone());
+            }
+        }
+        for (lname, lty) in &func.locals {
+            if *lty == T::Anyref {
+                anyref_locals.insert(lname.clone());
+            }
+        }
+        let mut gets = std::collections::HashMap::new();
+        let mut sets = std::collections::HashMap::new();
+        {
+            let body = func.body.borrow();
+            count_local_mentions(&body, &mut gets, &mut sets);
+        }
+        let mut body_clone = tarnik_ast::deep_clone_instructions(&func.body.borrow());
+        let mut site_counter = 0usize;
+        let mut hof_locals = HofLocals::default();
+        emit_params.rewrite_list(
+            &mut body_clone,
+            0,
+            &anyref_locals,
+            &gets,
+            &sets,
+            &mut site_counter,
+            &mut hof_locals,
+        );
+        if site_counter != 0 {
+            pending_updates.push((fname, body_clone, hof_locals));
+        }
+    }
+
+    for (fname, new_body, hof_locals) in pending_updates {
+        if let Some(func) = module.get_function_mut(&fname) {
+            func.set_body(new_body);
+            hof_locals.install(func);
         }
     }
 }

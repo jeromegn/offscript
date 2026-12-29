@@ -2163,6 +2163,14 @@ fn cleanup(
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
     crate::class_self::run(module);
+    if !module.is_frozen("new_number") {
+        crate::spec_inline::inline_committed_direct_sites(
+            module,
+            program,
+            &Default::default(),
+            true,
+        );
+    }
     for function in module.functions_mut() {
         if is_program_function(&function.name, program) {
             stats.boolean_tests += unbox_logical_booleans(function);
@@ -2170,6 +2178,7 @@ fn cleanup(
         }
     }
     crate::object_cse::sroa::run(module, program);
+    crate::spec_inline::strip_dead_inl_bails(module, false);
     // A unit sees the runtime's functions without bodies; a whole module
     // has them, and keeps a marker that is not empty.
     let removable: Vec<&str> = MARKERS

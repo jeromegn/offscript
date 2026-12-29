@@ -1792,7 +1792,18 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         let code_entries = runtime.code_entries()?;
         let has_scalar_this = runtime.manifest.functions.get("$fs_call_scalar_this").is_some()
             && runtime.manifest.globals.get("$fs_scalar_code").is_some();
-        time("function call lowering", || crate::intrinsics::localize_function_calls(module, code_entries, has_scalar_this));
+        time("function call lowering", || {
+            crate::intrinsics::localize_function_calls(module, code_entries, has_scalar_this);
+            crate::intrinsics::lower_array_callback_loops_unit(module, code_entries, base);
+        });
+        if whole_script || feedback.is_none() {
+            crate::spec_inline::inline_committed_direct_sites(
+                module,
+                None,
+                &Default::default(),
+                true,
+            );
+        }
     }
     crate::wasm_import_entries::scalar_bridges(module);
     Ok(stats)
@@ -5766,14 +5777,34 @@ fn compile_lazy_bodies_with_xm(runtime: &Runtime, request: &crate::lazy::LazyReq
         .filter(|(id, _)| clones.binary_search(id).is_err() && program.function(**id as usize).is_some_and(|f| matches!(f.candidate.kind,
             jawsm::lazy::LazyKind::Declaration | jawsm::lazy::LazyKind::Expression | jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor)))
         .map(|(_, name)| name.clone()).collect());
-    let stats = time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, table_length,
-        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false, false,
-        profiles.map(|p| p.0).filter(|plans| !plans.is_empty()).map(|plans| crate::speculative::Batch { plans, bodies: &bodies, namespace })))?;
+    let clone_scalars: HashSet<String> = clones
+        .iter()
+        .map(|id| format!("fs_scalar_body_{}", bodies[id]))
+        .collect();
+    let stats = time("lazy tables and call protocol", || {
+        crate::spec_inline::with_excluded_committed_callees(&clone_scalars, || {
+            lower_tables_with_feedback(&mut module, runtime, table_length,
+                (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false, false,
+                profiles.map(|p| p.0).filter(|plans| !plans.is_empty()).map(|plans| crate::speculative::Batch { plans, bodies: &bodies, namespace }))
+        })
+    })?;
     if crate::call_feedback::stats() {
         stats.log_calls("batch", program.scripts.iter().map(|script| &*script.text));
     }
     if !xm_compiled.is_empty() {
         crate::spec_inline::inline_cross_module_sites(&mut module, clones.len(), &xm_compiled);
+    }
+    {
+        let mut temp_scalars = clone_scalars;
+        for (_, wat) in &xm_compiled {
+            let bare = wat.trim_start_matches('$');
+            temp_scalars.insert(format!("fs_scalar_body_{bare}"));
+            temp_scalars.insert(format!("fs_numeric_body_{bare}"));
+        }
+        crate::spec_inline::inline_committed_direct_sites(&mut module, None, &temp_scalars, true);
+        if !temp_scalars.is_empty() {
+            crate::spec_inline::strip_dead_inl_bails(&mut module, true);
+        }
     }
     if !clones.is_empty() || !xm_compiled.is_empty() {
         let mut temp_names: Vec<String> = clones.iter().map(|id| bodies[id].clone()).collect();
@@ -6593,6 +6624,9 @@ pub(crate) fn optimization_tag() -> &'static str {
         if !crate::tier0::read_feedback::enabled() { tag.push_str("-nrf"); }
         if !crate::lookups::method_pair::enabled() { tag.push_str("-nmp"); }
         if !crate::spec_inline::xm_inline_enabled() { tag.push_str("-nxmi"); }
+        if !crate::spec_inline::committed_inline_enabled() { tag.push_str("-nci"); }
+        if !crate::intrinsics::array_hof_inline_enabled() { tag.push_str("-nahi"); }
+        if !crate::object_cse::sroa::sink_enabled() { tag.push_str("-nss"); }
         tag.push_str(crate::lookups::hot_reads::cache_tag());
         tag
     })
