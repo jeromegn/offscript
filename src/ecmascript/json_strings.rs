@@ -36,9 +36,16 @@ pub(crate) fn install(module: &mut WatModule) {
         Some(T::r#ref("$String")),
         &[
             ("$text", T::r#ref("$String")),
+            ("$lit", T::r#ref("$StaticString")),
+            ("$data", T::Anyref),
+            ("$src_bytes", T::r#ref("$StringBytes")),
+            ("$out_bytes", T::r#ref("$StringBytes")),
             ("$out", T::Anyref),
             ("$kind", T::I32),
             ("$length", T::I32),
+            ("$from", T::I32),
+            ("$end", T::I32),
+            ("$next", T::I32),
             ("$i", T::I32),
             ("$n", T::I32),
             ("$c", T::I32),
@@ -49,10 +56,101 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$esc", T::I32),
         ],
         r#"
+        block $not_lit (result anyref)
+            local.get $value br_on_cast_fail $not_lit anyref (ref $StaticString) local.tee $lit
+            struct.get $StaticString $length local.tee $length
+            i32.const 357913940 i32.gt_u if unreachable end
+            local.get $lit struct.get $StaticString $offset local.tee $from
+            local.get $length call $fs_json_scan_static_ascii local.get $length i32.eq
+            if
+                local.get $length i32.const 2 i32.add array.new_default $StringBytes local.tee $out_bytes
+                i32.const 0 i32.const 34 array.set $StringBytes
+                local.get $length if
+                    local.get $out_bytes i32.const 1 local.get $from local.get $length
+                    call $fs_string_narrow_from_memory
+                end
+                local.get $out_bytes local.get $length i32.const 1 i32.add i32.const 34 array.set $StringBytes
+                local.get $out_bytes local.get $length i32.const 2 i32.add i32.const 1 return_call $fs_string_wrap
+            end
+            local.get $lit
+        end drop
         local.get $value call $ToString local.tee $text struct.get $String $length local.set $length
         local.get $length i32.const 357913940 i32.gt_u if unreachable end
+        local.get $text call $fs_string_flat local.set $data
+        block $not_bytes (result anyref)
+            local.get $data br_on_cast_fail $not_bytes anyref (ref $StringBytes) local.set $src_bytes
+            local.get $text struct.get $String $info i32.const 536870911 i32.and local.tee $from
+            local.get $length i32.add local.set $end
+            local.get $from local.set $i
+            i32.const 1 local.set $n
+            block $m_done loop $m_loop
+                local.get $src_bytes local.get $i local.get $end call $fs_json_scan_bytes local.set $next
+                local.get $n local.get $next local.get $i i32.sub i32.add local.set $n
+                local.get $next local.get $end i32.ge_u br_if $m_done
+                local.get $src_bytes local.get $next array.get_u $StringBytes local.set $c
+                i32.const 2 local.set $width
+                local.get $c i32.const 32 i32.lt_u if
+                    i32.const 6 local.set $width
+                    local.get $c i32.const 8 i32.sub i32.const 5 i32.le_u if
+                        local.get $c i32.const 11 i32.ne if i32.const 2 local.set $width end
+                    end
+                end
+                local.get $n local.get $width i32.add local.set $n
+                local.get $next i32.const 1 i32.add local.tee $i local.get $end i32.lt_u br_if $m_loop
+            end end
+            local.get $n i32.const 1 i32.add array.new_default $StringBytes local.tee $out_bytes
+            i32.const 0 i32.const 34 array.set $StringBytes
+            local.get $n local.get $length i32.const 1 i32.add i32.eq
+            if
+                local.get $length if
+                    local.get $out_bytes i32.const 1 local.get $src_bytes local.get $from local.get $length
+                    array.copy $StringBytes $StringBytes
+                end
+                local.get $out_bytes local.get $n i32.const 34 array.set $StringBytes
+                local.get $out_bytes local.get $n i32.const 1 i32.add
+                local.get $text call $fs_text_kind i32.eqz return_call $fs_string_wrap
+            end
+            local.get $from local.set $i
+            i32.const 1 local.set $n
+            block $w_done loop $w_loop
+                local.get $src_bytes local.get $i local.get $end call $fs_json_scan_bytes local.tee $next
+                local.get $i i32.sub local.tee $width
+                if
+                    local.get $out_bytes local.get $n local.get $src_bytes local.get $i local.get $width
+                    array.copy $StringBytes $StringBytes
+                    local.get $n local.get $width i32.add local.set $n
+                end
+                local.get $next local.get $end i32.ge_u br_if $w_done
+                local.get $src_bytes local.get $next array.get_u $StringBytes local.tee $c
+                local.set $esc
+                local.get $out_bytes local.get $n i32.const 92 array.set $StringBytes
+                i32.const 2 local.set $width
+                local.get $c i32.const 32 i32.lt_u if
+                    i32.const 6 local.set $width
+                    local.get $c i32.const 8 i32.eq if i32.const 2 local.set $width i32.const 98 local.set $esc end
+                    local.get $c i32.const 9 i32.eq if i32.const 2 local.set $width i32.const 116 local.set $esc end
+                    local.get $c i32.const 10 i32.eq if i32.const 2 local.set $width i32.const 110 local.set $esc end
+                    local.get $c i32.const 12 i32.eq if i32.const 2 local.set $width i32.const 102 local.set $esc end
+                    local.get $c i32.const 13 i32.eq if i32.const 2 local.set $width i32.const 114 local.set $esc end
+                end
+                local.get $width i32.const 2 i32.eq if
+                    local.get $out_bytes local.get $n i32.const 1 i32.add local.get $esc array.set $StringBytes
+                else
+                    local.get $out_bytes local.get $n i32.const 1 i32.add i32.const 117 array.set $StringBytes
+                    local.get $out_bytes local.get $n i32.const 2 i32.add i32.const 48 array.set $StringBytes
+                    local.get $out_bytes local.get $n i32.const 3 i32.add i32.const 48 array.set $StringBytes
+                    local.get $out_bytes local.get $n i32.const 4 i32.add local.get $c i32.const 4 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit array.set $StringBytes
+                    local.get $out_bytes local.get $n i32.const 5 i32.add local.get $c i32.const 15 i32.and call $fs_http_json_digit array.set $StringBytes
+                end
+                local.get $n local.get $width i32.add local.set $n
+                local.get $next i32.const 1 i32.add local.tee $i local.get $end i32.lt_u br_if $w_loop
+            end end
+            local.get $out_bytes local.get $n i32.const 34 array.set $StringBytes
+            local.get $out_bytes local.get $n i32.const 1 i32.add
+            local.get $text call $fs_text_kind i32.eqz return_call $fs_string_wrap
+        end drop
         local.get $text call $fs_json_plain if local.get $text call $fs_json_quote_plain return end
-        local.get $text call $fs_text_kind local.set $kind
+        i32.const 2 local.set $kind
         loop $pass_loop
             i32.const 0 local.set $i i32.const 1 local.set $n
             local.get $pass if local.get $out i32.const 0 i32.const 34 call $fs_units_set end

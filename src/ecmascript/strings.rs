@@ -38,6 +38,162 @@ fn tail_call_returns(instructions: &mut Vec<W>, targets: &[&str]) {
     }
 }
 
+fn inline_is_freq(var: &str, tag: &str) -> String {
+    format!(
+        "(block $freq_{tag} (result i32)
+            local.get {var} i32.const 32 i32.sub local.tee $w0 i32.const 32 i32.lt_u
+            if i32.const 268476421 i32.const 1 local.get $w0 i32.shl i32.and br $freq_{tag} end
+            local.get {var} i32.const 95 i32.sub local.tee $w0 i32.const 32 i32.lt_u
+            if i32.const 3769413 i32.const 1 local.get $w0 i32.shl i32.and br $freq_{tag} end
+            i32.const 0)"
+    )
+}
+
+/// Zero-spill adjacent-pair scan over `$bytes[$at ..= $end]` (`$first, $second < 256`).
+/// Uses `fs_units_index_of_u8` (lowered inline by Wasmtime to native AVX2 `memchr`
+/// whenever `len >= 16`) with immediate neighbor check + 4-byte cluster check,
+/// and a branch-minimal 0.5-load/byte 2-stride Horspool tail for `< 16` bytes.
+/// `$use_sec` selects `second`-byte anchoring when `first` is frequent and `second` is not.
+/// On hit, sets `$at` to the matching absolute index and branches to `hit_label`.
+fn bytes_pair_scan(tag: &str, hit_label: &str) -> String {
+    format!(
+        r#"
+        block $miss_{tag}
+            local.get $end local.get $at i32.sub i32.const 16 i32.ge_s
+            if
+                local.get $use_sec
+                if
+                    local.get $at i32.const 1 i32.add local.set $cur
+                    local.get $end i32.const 1 i32.add local.set $limit
+                    block $sec_tail_{tag}
+                        loop $sec_loop_{tag}
+                            local.get $limit local.get $cur i32.sub i32.const 16 i32.lt_s br_if $sec_tail_{tag}
+                            local.get $bytes local.get $second local.get $cur local.get $limit
+                            call $fs_units_index_of_u8 local.tee $cur
+                            i32.const 0 i32.lt_s br_if $miss_{tag}
+                            local.get $bytes local.get $cur i32.const 1 i32.sub array.get_u $StringBytes
+                            local.get $first i32.eq
+                            if
+                                local.get $cur i32.const 1 i32.sub local.set $at
+                                br {hit_label}
+                            end
+                            local.get $cur i32.const 5 i32.add local.tee $stop
+                            local.get $limit i32.gt_s
+                            if local.get $limit local.set $stop end
+                            local.get $cur i32.const 1 i32.add local.set $cur
+                            block $sec_cl_done_{tag}
+                                loop $sec_cl_{tag}
+                                    local.get $cur local.get $stop i32.ge_s br_if $sec_cl_done_{tag}
+                                    local.get $bytes local.get $cur array.get_u $StringBytes local.get $second i32.eq
+                                    if
+                                        local.get $bytes local.get $cur i32.const 1 i32.sub array.get_u $StringBytes
+                                        local.get $first i32.eq
+                                        if
+                                            local.get $cur i32.const 1 i32.sub local.set $at
+                                            br {hit_label}
+                                        end
+                                    end
+                                    local.get $cur i32.const 1 i32.add local.set $cur
+                                    br $sec_cl_{tag}
+                                end
+                            end
+                            br $sec_loop_{tag}
+                        end
+                    end
+                    local.get $cur i32.const 1 i32.sub local.set $at
+                else
+                    local.get $end i32.const 1 i32.sub local.set $limit
+                    block $fst_tail_{tag}
+                        loop $fst_loop_{tag}
+                            local.get $end local.get $at i32.sub i32.const 16 i32.lt_s br_if $fst_tail_{tag}
+                            local.get $bytes local.get $first local.get $at local.get $end
+                            call $fs_units_index_of_u8 local.tee $at
+                            i32.const 0 i32.lt_s br_if $miss_{tag}
+                            local.get $bytes local.get $at i32.const 1 i32.add array.get_u $StringBytes
+                            local.get $second i32.eq br_if {hit_label}
+                            local.get $at i32.const 1 i32.add local.tee $at
+                            i32.const 4 i32.add local.tee $stop
+                            local.get $limit i32.gt_s
+                            if local.get $limit local.set $stop end
+                            block $fst_cl_done_{tag}
+                                loop $fst_cl_{tag}
+                                    local.get $at local.get $stop i32.ge_s br_if $fst_cl_done_{tag}
+                                    local.get $bytes local.get $at i32.const 1 i32.add array.get_u $StringBytes local.tee $middle
+                                    local.get $second i32.eq
+                                    if
+                                        local.get $bytes local.get $at array.get_u $StringBytes local.get $first i32.eq
+                                        br_if {hit_label}
+                                    end
+                                    local.get $middle local.get $first i32.eq
+                                    if
+                                        local.get $bytes local.get $at i32.const 2 i32.add array.get_u $StringBytes
+                                        local.get $second i32.eq
+                                        if
+                                            local.get $at i32.const 1 i32.add local.set $at
+                                            br {hit_label}
+                                        end
+                                    end
+                                    local.get $at i32.const 2 i32.add local.set $at
+                                    br $fst_cl_{tag}
+                                end
+                            end
+                            br $fst_loop_{tag}
+                        end
+                    end
+                end
+            end
+            local.get $end i32.const 1 i32.sub local.set $stop
+            block $p2_done_{tag}
+                loop $p2_{tag}
+                    local.get $at local.get $stop i32.ge_s br_if $p2_done_{tag}
+                    local.get $bytes local.get $at i32.const 1 i32.add array.get_u $StringBytes local.tee $middle
+                    local.get $second i32.eq
+                    if
+                        local.get $bytes local.get $at array.get_u $StringBytes local.get $first i32.eq
+                        br_if {hit_label}
+                    end
+                    local.get $middle local.get $first i32.eq
+                    if
+                        local.get $bytes local.get $at i32.const 2 i32.add array.get_u $StringBytes
+                        local.get $second i32.eq
+                        if
+                            local.get $at i32.const 1 i32.add local.set $at
+                            br {hit_label}
+                        end
+                    end
+                    local.get $at i32.const 2 i32.add local.set $at
+                    br $p2_{tag}
+                end
+            end
+            local.get $at local.get $end i32.lt_s
+            if
+                local.get $bytes local.get $at array.get_u $StringBytes local.get $first i32.eq
+                if
+                    local.get $bytes local.get $at i32.const 1 i32.add array.get_u $StringBytes
+                    local.get $second i32.eq br_if {hit_label}
+                end
+            end
+        end
+        "#
+    )
+}
+
+fn compute_use_sec(tag: &str) -> String {
+    let f1 = inline_is_freq("$first", &format!("{tag}_1"));
+    let f2 = inline_is_freq("$second", &format!("{tag}_2"));
+    format!(
+        "i32.const 0 local.set $use_sec
+         local.get $end local.get $at i32.sub i32.const 16 i32.ge_s
+         if
+             local.get $first local.get $second i32.ne
+             if
+                 {f1}
+                 if {f2} i32.eqz local.set $use_sec end
+             end
+         end"
+    )
+}
+
 pub(crate) fn install(module: &mut WatModule) {
     // Turn `call $call_function; return` / `call $fs_learn_getter; return` in
     // `fs_call_getter` into tail calls so `call_arguments::reentry_calls`
@@ -50,9 +206,502 @@ pub(crate) fn install(module: &mut WatModule) {
             &["$call_function", "$fs_learn_getter"],
         );
     }
+    // Compact zero-spill 4x-unrolled scalar loop + 1x tail for `fs_units_index_of_u8`:
+    // Wasmtime lowers `call $fs_units_index_of_u8` inline to native AVX2 `memchr`
+    // for `end - start >= 16` and inlines this Wasm body directly for `< 16` bytes.
+    if tarnik_ast::keep_body("fs_units_index_of_u8")
+        && !module.is_frozen("fs_units_index_of_u8")
+        && let Some(function) = module.get_function_mut("fs_units_index_of_u8")
+    {
+        function.locals.clear();
+        function.add_local_exact("$length", T::I32);
+        function.add_local_exact("$i", T::I32);
+        function.add_local_exact("$stop", T::I32);
+        function.add_local_exact("$stop4", T::I32);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            local.get $units array.len local.set $length
+            local.get $code i32.const 255 i32.gt_u if i32.const -1 return end
+            local.get $start i32.const 0 local.get $start i32.const 0 i32.gt_s select local.set $i
+            local.get $end local.get $length local.get $end local.get $length i32.lt_s select local.tee $stop
+            i32.const 3 i32.sub local.set $stop4
+            block $u4_done
+                loop $u4
+                    local.get $i local.get $stop4 i32.ge_s br_if $u4_done
+                    local.get $units local.get $i array.get_u $StringBytes local.get $code i32.eq
+                    if local.get $i return end
+                    local.get $units local.get $i i32.const 1 i32.add array.get_u $StringBytes local.get $code i32.eq
+                    if local.get $i i32.const 1 i32.add return end
+                    local.get $units local.get $i i32.const 2 i32.add array.get_u $StringBytes local.get $code i32.eq
+                    if local.get $i i32.const 2 i32.add return end
+                    local.get $units local.get $i i32.const 3 i32.add array.get_u $StringBytes local.get $code i32.eq
+                    if local.get $i i32.const 3 i32.add return end
+                    local.get $i i32.const 4 i32.add local.set $i
+                    br $u4
+                end
+            end
+            block $u1_done
+                loop $u1
+                    local.get $i local.get $stop i32.ge_s br_if $u1_done
+                    local.get $units local.get $i array.get_u $StringBytes local.get $code i32.eq
+                    if local.get $i return end
+                    local.get $i i32.const 1 i32.add local.set $i
+                    br $u1
+                end
+            end
+            i32.const -1
+            "#,
+        )));
+    }
+    // 16-byte `i16x8` SIMD single-unit scan over StaticString linear memory +
+    // direct `$StringBytes` dispatch without `fs_string_flat` on flat strings.
+    if tarnik_ast::keep_body("fs_text_scan")
+        && !module.is_frozen("fs_text_scan")
+        && let Some(function) = module.get_function_mut("fs_text_scan")
+    {
+        function.locals.clear();
+        function.add_local_exact("$i", T::I32);
+        function.add_local_exact("$ptr", T::I32);
+        function.add_local_exact("$mask", T::I32);
+        function.add_local_exact("$from", T::I32);
+        function.add_local_exact("$found", T::I32);
+        function.add_local_exact("$lit", T::r#ref("$StaticString"));
+        function.add_local_exact("$str", T::r#ref("$String"));
+        function.add_local_exact("$data", T::Anyref);
+        function.add_local_exact("$bytes", T::r#ref("$StringBytes"));
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            local.get $start local.get $last i32.gt_s if i32.const -1 return end
+            block $not_static (result anyref)
+                local.get $text br_on_cast_fail $not_static anyref (ref $StaticString) local.tee $lit
+                struct.get $StaticString $offset
+                local.get $start local.tee $i i32.const 1 i32.shl i32.add local.set $ptr
+                block $st_tail
+                    loop $st_wide
+                        local.get $last local.get $i i32.sub i32.const 7 i32.lt_s br_if $st_tail
+                        local.get $ptr v128.load align=1
+                        local.get $code i16x8.splat i16x8.eq i16x8.bitmask local.tee $mask
+                        if
+                            local.get $i local.get $mask i32.ctz i32.add return
+                        end
+                        local.get $i i32.const 8 i32.add local.set $i
+                        local.get $ptr i32.const 16 i32.add local.set $ptr
+                        br $st_wide
+                    end
+                end
+                block $st_done
+                    loop $st_scalar
+                        local.get $i local.get $last i32.gt_s br_if $st_done
+                        local.get $ptr i32.load16_u align=1 local.get $code i32.eq
+                        if local.get $i return end
+                        local.get $i i32.const 1 i32.add local.set $i
+                        local.get $ptr i32.const 2 i32.add local.set $ptr
+                        br $st_scalar
+                    end
+                end
+                i32.const -1 return
+            end
+            ref.cast (ref $String) local.tee $str
+            struct.get $String $data local.set $data
+            block $not_flat_bytes (result anyref)
+                local.get $data br_on_cast_fail $not_flat_bytes anyref (ref $StringBytes) local.set $bytes
+                local.get $code i32.const 256 i32.ge_u if i32.const -1 return end
+                local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $from
+                local.get $bytes local.get $code
+                local.get $from local.get $start i32.add
+                local.get $from local.get $last i32.add i32.const 1 i32.add
+                call $fs_units_index_of_u8 local.tee $found
+                i32.const 0 i32.lt_s if i32.const -1 return end
+                local.get $found local.get $from i32.sub return
+            end
+            ref.test (ref $StringRope)
+            if
+                local.get $str call $fs_string_flat local.set $data
+            end
+            local.get $str struct.get $String $info i32.const 536870911 i32.and local.set $from
+            block $not_bytes (result anyref)
+                local.get $data br_on_cast_fail $not_bytes anyref (ref $StringBytes) local.set $bytes
+                local.get $code i32.const 256 i32.ge_u if i32.const -1 return end
+                local.get $bytes local.get $code
+                local.get $from local.get $start i32.add
+                local.get $from local.get $last i32.add i32.const 1 i32.add
+                call $fs_units_index_of_u8 local.tee $found
+                i32.const 0 i32.lt_s if i32.const -1 return end
+                local.get $found local.get $from i32.sub return
+            end
+            ref.cast (ref $StringChars) local.get $code
+            local.get $from local.get $start i32.add
+            local.get $from local.get $last i32.add i32.const 1 i32.add
+            call $fs_units_index_of_u16 local.tee $found
+            i32.const 0 i32.lt_s if i32.const -1 return end
+            local.get $found local.get $from i32.sub
+            "#,
+        )));
+    }
+    // Fast `fs_text_scan_pair`: direct `$StringBytes` check (avoiding `fs_string_flat`
+    // on flat strings), `>= 16`-byte native AVX2 `fs_units_index_of_u8` anchoring with
+    // immediate neighbor verification + 4-byte cluster check, and zero-spill 2-stride
+    // Horspool tail for `< 16` bytes.
+    if tarnik_ast::keep_body("fs_text_scan_pair")
+        && !module.is_frozen("fs_text_scan_pair")
+        && let Some(function) = module.get_function_mut("fs_text_scan_pair")
+    {
+        let use_sec = compute_use_sec("tp");
+        let scan = bytes_pair_scan("tp", "$hit_pair");
+        function.locals.clear();
+        function.add_local_exact("$str", T::r#ref("$String"));
+        function.add_local_exact("$data", T::Anyref);
+        function.add_local_exact("$bytes", T::r#ref("$StringBytes"));
+        function.add_local_exact("$chars", T::r#ref("$StringChars"));
+        function.add_local_exact("$from", T::I32);
+        function.add_local_exact("$at", T::I32);
+        function.add_local_exact("$end", T::I32);
+        function.add_local_exact("$cur", T::I32);
+        function.add_local_exact("$limit", T::I32);
+        function.add_local_exact("$stop", T::I32);
+        function.add_local_exact("$middle", T::I32);
+        function.add_local_exact("$w0", T::I32);
+        function.add_local_exact("$use_sec", T::I32);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            r#"
+            local.get $start local.get $last i32.gt_s if i32.const -1 return end
+            block $not_static (result anyref)
+                local.get $text br_on_cast_fail $not_static anyref (ref $StaticString)
+                struct.get $StaticString $offset
+                local.get $first local.get $second local.get $start local.get $last
+                return_call $fs_static_scan_pair
+            end
+            ref.cast (ref $String) local.tee $str
+            struct.get $String $data local.tee $data
+            ref.test (ref $StringRope)
+            if
+                local.get $str call $fs_string_flat local.set $data
+            end
+            local.get $str struct.get $String $info i32.const 536870911 i32.and local.tee $from
+            local.get $start i32.add local.set $at
+            local.get $from local.get $last i32.add i32.const 1 i32.add local.set $end
+            block $not_bytes (result anyref)
+                local.get $data br_on_cast_fail $not_bytes anyref (ref $StringBytes) local.set $bytes
+                local.get $first local.get $second i32.or i32.const 256 i32.ge_u
+                if i32.const -1 return end
+                {use_sec}
+                block $hit_pair
+                    {scan}
+                    i32.const -1 return
+                end
+                local.get $at local.get $from i32.sub return
+            end
+            ref.cast (ref $StringChars) local.set $chars
+            block $c_done
+                loop $c_outer
+                    local.get $at local.get $end i32.ge_s br_if $c_done
+                    local.get $end local.get $at i32.sub i32.const 16 i32.ge_s
+                    if
+                        local.get $chars local.get $first local.get $at local.get $end
+                        call $fs_units_index_of_u16 local.tee $at
+                        i32.const 0 i32.lt_s if i32.const -1 return end
+                        local.get $chars local.get $at i32.const 1 i32.add array.get_u $StringChars
+                        local.get $second i32.eq
+                        if local.get $at local.get $from i32.sub return end
+                        local.get $at i32.const 1 i32.add local.set $at
+                    end
+                    local.get $at i32.const 16 i32.add local.tee $stop
+                    local.get $end i32.gt_s
+                    if local.get $end local.set $stop end
+                    block $c_win_done
+                        loop $c_win
+                            local.get $at local.get $stop i32.ge_s br_if $c_win_done
+                            local.get $chars local.get $at i32.const 1 i32.add array.get_u $StringChars local.tee $middle
+                            local.get $second i32.eq
+                            if
+                                local.get $chars local.get $at array.get_u $StringChars local.get $first i32.eq
+                                if local.get $at local.get $from i32.sub return end
+                            end
+                            local.get $middle local.get $first i32.eq
+                            if
+                                local.get $at i32.const 1 i32.add local.get $end i32.lt_s
+                                if
+                                    local.get $chars local.get $at i32.const 2 i32.add array.get_u $StringChars
+                                    local.get $second i32.eq
+                                    if local.get $at i32.const 1 i32.add local.get $from i32.sub return end
+                                end
+                            end
+                            local.get $at i32.const 2 i32.add local.set $at
+                            br $c_win
+                        end
+                    end
+                    br $c_outer
+                end
+            end
+            i32.const -1
+            "#
+        ))));
+    }
+    // Single-dispatch `fs_string_index_of` fast path for flat `$StringBytes`
+    // haystacks (and `$StaticString` haystacks) against `$StaticString` or
+    // flat `$StringBytes` needles: eliminates 8-9 redundant type casts and
+    // helper calls (`fs_regex_string_length` x2, `fs_regex_string_code` x2,
+    // `fs_string_flat`, `fs_is_freq_byte` x2, `fs_string_contains_at`) and
+    // combines native AVX2 `fs_units_index_of_u8` (`>= 16` bytes) with a
+    // zero-spill 2-stride Horspool `< 16`-byte tail.
+    if tarnik_ast::keep_body("fs_string_index_of")
+        && !module.is_frozen("fs_string_index_of")
+        && let Some(function) = module.get_function_mut("fs_string_index_of")
+    {
+        let lit_use_sec = compute_use_sec("io_lit");
+        let lit_scan = bytes_pair_scan("io_lit", "$lit_pair_hit");
+        let dyn_use_sec = compute_use_sec("io_dyn");
+        let dyn_scan = bytes_pair_scan("io_dyn", "$dyn_pair_hit");
+        function.locals.clear();
+        function.add_local_exact("$tstr", T::r#ref("$String"));
+        function.add_local_exact("$sstr", T::r#ref("$String"));
+        function.add_local_exact("$tlit", T::r#ref("$StaticString"));
+        function.add_local_exact("$slit", T::r#ref("$StaticString"));
+        function.add_local_exact("$bytes", T::r#ref("$StringBytes"));
+        function.add_local_exact("$sbytes", T::r#ref("$StringBytes"));
+        function.add_local_exact("$tlen", T::I32);
+        function.add_local_exact("$slen", T::I32);
+        function.add_local_exact("$from", T::I32);
+        function.add_local_exact("$sfrom", T::I32);
+        function.add_local_exact("$at", T::I32);
+        function.add_local_exact("$end", T::I32);
+        function.add_local_exact("$last", T::I32);
+        function.add_local_exact("$first", T::I32);
+        function.add_local_exact("$second", T::I32);
+        function.add_local_exact("$tail_u", T::I32);
+        function.add_local_exact("$j", T::I32);
+        function.add_local_exact("$cur", T::I32);
+        function.add_local_exact("$limit", T::I32);
+        function.add_local_exact("$stop", T::I32);
+        function.add_local_exact("$middle", T::I32);
+        function.add_local_exact("$w0", T::I32);
+        function.add_local_exact("$use_sec", T::I32);
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            r#"
+            block $general
+                block $not_tstr (result anyref)
+                    local.get $text br_on_cast_fail $not_tstr anyref (ref $String) local.tee $tstr
+                    struct.get $String $data
+                    block $not_tbytes (param anyref) (result (ref $StringBytes))
+                        br_on_cast $not_tbytes anyref (ref $StringBytes) drop br $general
+                    end
+                    local.set $bytes
+                    local.get $tstr struct.get $String $length local.set $tlen
+                    local.get $tstr struct.get $String $info i32.const 536870911 i32.and local.set $from
+                    block $not_slit (result anyref)
+                        local.get $search br_on_cast_fail $not_slit anyref (ref $StaticString) local.tee $slit
+                        struct.get $StaticString $length local.tee $slen
+                        local.get $tlen local.get $start i32.sub i32.gt_s if i32.const -1 return end
+                        local.get $slen i32.eqz if local.get $start return end
+                        local.get $slit struct.get $StaticString $offset local.tee $sfrom
+                        i32.load16_u align=1 local.set $first
+                        local.get $slen i32.const 1 i32.eq
+                        if
+                            local.get $first i32.const 256 i32.ge_u if i32.const -1 return end
+                            local.get $bytes local.get $first
+                            local.get $from local.get $start i32.add
+                            local.get $from local.get $tlen i32.add
+                            call $fs_units_index_of_u8 local.tee $at
+                            i32.const 0 i32.lt_s if i32.const -1 return end
+                            local.get $at local.get $from i32.sub return
+                        end
+                        local.get $sfrom i32.load16_u offset=2 align=1 local.set $second
+                        local.get $first local.get $second i32.or i32.const 256 i32.ge_u
+                        if i32.const -1 return end
+                        local.get $tlen local.get $slen i32.sub local.set $last
+                        local.get $from local.get $start i32.add local.set $at
+                        local.get $from local.get $last i32.add i32.const 1 i32.add local.set $end
+                        {lit_use_sec}
+                        local.get $slen i32.const 2 i32.eq
+                        if
+                            block $lit_pair_hit
+                                {lit_scan}
+                                i32.const -1 return
+                            end
+                            local.get $at local.get $from i32.sub return
+                        end
+                        local.get $sfrom local.get $slen i32.const 1 i32.sub i32.const 1 i32.shl i32.add
+                        i32.load16_u align=1 local.tee $tail_u
+                        i32.const 256 i32.ge_u if i32.const -1 return end
+                        block $lit_done
+                            loop $lit_loop
+                                local.get $at local.get $end i32.ge_s br_if $lit_done
+                                block $lit_pair_hit
+                                    {lit_scan}
+                                    i32.const -1 return
+                                end
+                                block $lit_next
+                                    local.get $bytes local.get $at local.get $slen i32.add i32.const 1 i32.sub
+                                    array.get_u $StringBytes
+                                    local.get $tail_u i32.ne br_if $lit_next
+                                    i32.const 2 local.set $j
+                                    block $lit_matched
+                                        loop $lit_cmp
+                                            local.get $j local.get $slen i32.const 1 i32.sub i32.ge_u br_if $lit_matched
+                                            local.get $bytes local.get $at local.get $j i32.add array.get_u $StringBytes
+                                            local.get $sfrom local.get $j i32.const 1 i32.shl i32.add i32.load16_u align=1
+                                            i32.ne br_if $lit_next
+                                            local.get $j i32.const 1 i32.add local.set $j
+                                            br $lit_cmp
+                                        end
+                                    end
+                                    local.get $at local.get $from i32.sub return
+                                end
+                                local.get $at i32.const 1 i32.add local.set $at
+                                br $lit_loop
+                            end
+                        end
+                        i32.const -1 return
+                    end
+                    block $not_sstr (param anyref) (result (ref $String))
+                        br_on_cast $not_sstr anyref (ref $String) drop br $general
+                    end
+                    local.tee $sstr struct.get $String $data
+                    block $not_sbytes (param anyref) (result (ref $StringBytes))
+                        br_on_cast $not_sbytes anyref (ref $StringBytes) drop br $general
+                    end
+                    local.set $sbytes
+                    local.get $sstr struct.get $String $length local.tee $slen
+                    local.get $tlen local.get $start i32.sub i32.gt_s if i32.const -1 return end
+                    local.get $slen i32.eqz if local.get $start return end
+                    local.get $sstr struct.get $String $info i32.const 536870911 i32.and local.set $sfrom
+                    local.get $sbytes local.get $sfrom array.get_u $StringBytes local.set $first
+                    local.get $slen i32.const 1 i32.eq
+                    if
+                        local.get $bytes local.get $first
+                        local.get $from local.get $start i32.add
+                        local.get $from local.get $tlen i32.add
+                        call $fs_units_index_of_u8 local.tee $at
+                        i32.const 0 i32.lt_s if i32.const -1 return end
+                        local.get $at local.get $from i32.sub return
+                    end
+                    local.get $sbytes local.get $sfrom i32.const 1 i32.add array.get_u $StringBytes local.set $second
+                    local.get $tlen local.get $slen i32.sub local.set $last
+                    local.get $from local.get $start i32.add local.set $at
+                    local.get $from local.get $last i32.add i32.const 1 i32.add local.set $end
+                    {dyn_use_sec}
+                    local.get $slen i32.const 2 i32.eq
+                    if
+                        block $dyn_pair_hit
+                            {dyn_scan}
+                            i32.const -1 return
+                        end
+                        local.get $at local.get $from i32.sub return
+                    end
+                    local.get $sbytes local.get $sfrom local.get $slen i32.add i32.const 1 i32.sub
+                    array.get_u $StringBytes local.set $tail_u
+                    block $dyn_done
+                        loop $dyn_loop
+                            local.get $at local.get $end i32.ge_s br_if $dyn_done
+                            block $dyn_pair_hit
+                                {dyn_scan}
+                                i32.const -1 return
+                            end
+                            block $dyn_next
+                                local.get $bytes local.get $at local.get $slen i32.add i32.const 1 i32.sub
+                                array.get_u $StringBytes
+                                local.get $tail_u i32.ne br_if $dyn_next
+                                i32.const 2 local.set $j
+                                block $dyn_matched
+                                    loop $dyn_cmp
+                                        local.get $j local.get $slen i32.const 1 i32.sub i32.ge_u br_if $dyn_matched
+                                        local.get $bytes local.get $at local.get $j i32.add array.get_u $StringBytes
+                                        local.get $sbytes local.get $sfrom local.get $j i32.add array.get_u $StringBytes
+                                        i32.ne br_if $dyn_next
+                                        local.get $j i32.const 1 i32.add local.set $j
+                                        br $dyn_cmp
+                                    end
+                                end
+                                local.get $at local.get $from i32.sub return
+                            end
+                            local.get $at i32.const 1 i32.add local.set $at
+                            br $dyn_loop
+                        end
+                    end
+                    i32.const -1 return
+                end
+                block $not_tlit (param anyref) (result (ref $StaticString))
+                    br_on_cast $not_tlit anyref (ref $StaticString) drop br $general
+                end
+                local.tee $tlit struct.get $StaticString $length local.set $tlen
+                block $is_slit2 (result (ref $StaticString))
+                    local.get $search br_on_cast $is_slit2 anyref (ref $StaticString) drop br $general
+                end
+                local.tee $slit
+                struct.get $StaticString $length local.tee $slen
+                local.get $tlen local.get $start i32.sub i32.gt_s if i32.const -1 return end
+                local.get $slen i32.eqz if local.get $start return end
+                local.get $slit struct.get $StaticString $offset local.tee $sfrom
+                i32.load16_u align=1 local.set $first
+                local.get $tlen local.get $slen i32.sub local.set $last
+                local.get $slen i32.const 1 i32.eq
+                if
+                    local.get $tlit local.get $first local.get $start local.get $last
+                    return_call $fs_text_scan
+                end
+                local.get $sfrom i32.load16_u offset=2 align=1 local.set $second
+                local.get $tlit struct.get $StaticString $offset local.set $from
+                local.get $slen i32.const 2 i32.eq
+                if
+                    local.get $from local.get $first local.get $second local.get $start local.get $last
+                    return_call $fs_static_scan_pair
+                end
+                local.get $start local.set $at
+                block $ss_done
+                    loop $ss_loop
+                        local.get $at local.get $last i32.gt_s br_if $ss_done
+                        local.get $from local.get $first local.get $second local.get $at local.get $last
+                        call $fs_static_scan_pair local.tee $at
+                        i32.const 0 i32.lt_s if i32.const -1 return end
+                        local.get $from local.get $at i32.const 2 i32.add i32.const 1 i32.shl i32.add
+                        local.get $sfrom i32.const 4 i32.add
+                        local.get $slen i32.const 2 i32.sub
+                        call $fs_memory_equals
+                        if local.get $at return end
+                        local.get $at i32.const 1 i32.add local.set $at
+                        br $ss_loop
+                    end
+                end
+                i32.const -1 return
+            end
+            local.get $text call $fs_regex_string_length local.set $tlen
+            local.get $search call $fs_regex_string_length local.tee $slen
+            local.get $tlen local.get $start i32.sub i32.gt_s if i32.const -1 return end
+            local.get $slen i32.eqz if local.get $start return end
+            local.get $tlen local.get $slen i32.sub local.set $last
+            local.get $search i32.const 0 call $fs_regex_string_code local.set $first
+            local.get $slen i32.const 1 i32.eq
+            if
+                local.get $text local.get $first local.get $start local.get $last
+                return_call $fs_text_scan
+            end
+            local.get $search i32.const 1 call $fs_regex_string_code local.set $second
+            local.get $start local.set $at
+            block $gen_done
+                loop $gen_loop
+                    local.get $at local.get $last i32.gt_s br_if $gen_done
+                    local.get $text local.get $first local.get $second local.get $at local.get $last
+                    call $fs_text_scan_pair local.tee $at
+                    i32.const 0 i32.lt_s if i32.const -1 return end
+                    local.get $text local.get $search local.get $at local.get $slen i32.const 2
+                    call $fs_string_contains_at
+                    if local.get $at return end
+                    local.get $at i32.const 1 i32.add local.set $at
+                    br $gen_loop
+                end
+            end
+            i32.const -1
+            "#
+        ))));
+    }
     // 16-byte `i16x8` SIMD pair scan over UTF-16 StaticString linear memory
     // (8 candidate pairs per iteration, zero `v128` locals) with scalar tail.
-    if !module.is_frozen("fs_static_scan_pair")
+    if tarnik_ast::keep_body("fs_static_scan_pair")
+        && !module.is_frozen("fs_static_scan_pair")
         && let Some(function) = module.get_function_mut("fs_static_scan_pair")
     {
         function.locals.clear();
@@ -99,7 +748,8 @@ pub(crate) fn install(module: &mut WatModule) {
     // 8-unit `v128` `i16x8` SIMD JSON ASCII scan over UTF-16 StaticString linear
     // memory (zero `v128` locals): stops at the first unit < 32, >= 128, '"' (34),
     // or '\' (92), returning its UTF-16 index (or `$length` if all plain ASCII).
-    if !module.is_frozen("fs_json_scan_static_ascii")
+    if tarnik_ast::keep_body("fs_json_scan_static_ascii")
+        && !module.is_frozen("fs_json_scan_static_ascii")
         && let Some(function) = module.get_function_mut("fs_json_scan_static_ascii")
     {
         function.locals.clear();
@@ -152,7 +802,8 @@ pub(crate) fn install(module: &mut WatModule) {
     // 8-byte `i64` SWAR JSON escape scanner over flat `$StringBytes`: stops at
     // the first byte < 32, '"' (34), or '\' (92), preserving all Latin-1 bytes
     // (128..=255) without false positives.
-    if !module.is_frozen("fs_json_scan_bytes")
+    if tarnik_ast::keep_body("fs_json_scan_bytes")
+        && !module.is_frozen("fs_json_scan_bytes")
         && let Some(function) = module.get_function_mut("fs_json_scan_bytes")
     {
         function.locals.clear();
@@ -616,13 +1267,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$start", T::I32),
         ],
         Some(T::I32),
-        &[
-            ("$length", T::I32),
-            ("$size", T::I32),
-            ("$last", T::I32),
-            ("$j", T::I32),
-            ("$first", T::I32),
-        ],
+        &[("$length", T::I32), ("$size", T::I32)],
         r#"
         local.get $text call $fs_http_string_length local.set $length
         local.get $search call $fs_http_string_length local.set $size
@@ -631,25 +1276,7 @@ pub(crate) fn install(module: &mut WatModule) {
         local.get $size i32.eqz if local.get $start return end
         local.get $size local.get $length local.get $start i32.sub i32.gt_u
         if i32.const -1 return end
-        local.get $length local.get $size i32.sub local.set $last
-        local.get $search i32.const 0 call $fs_http_string_code local.set $first
-        block $done loop $positions
-            local.get $start local.get $last i32.gt_u br_if $done
-            block $mismatch
-                local.get $text local.get $start call $fs_http_string_code
-                local.get $first i32.ne br_if $mismatch
-                i32.const 1 local.set $j
-                block $matched loop $compare
-                    local.get $j local.get $size i32.ge_u br_if $matched
-                    local.get $text local.get $start local.get $j i32.add call $fs_http_string_code
-                    local.get $search local.get $j call $fs_http_string_code i32.ne br_if $mismatch
-                    local.get $j i32.const 1 i32.add local.set $j br $compare
-                end end
-                local.get $start return
-            end
-            local.get $start i32.const 1 i32.add local.set $start br $positions
-        end end
-        i32.const -1
+        local.get $text local.get $search local.get $start return_call $fs_string_index_of
     "#,
     );
     // Preserve literal strings, and perform observable conversions in spec
