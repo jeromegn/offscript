@@ -363,11 +363,20 @@ pub(crate) fn consolidate_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("OFFSCRIPT_TIER_CONSOLIDATE").as_deref() != Ok("0"))
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_SINGLE_UNIT_TIER2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn single_unit_tier2_enabled() -> bool {
+    #[cfg(test)]
+    if TEST_SINGLE_UNIT_TIER2.with(std::cell::Cell::get) {
+        return consolidate_enabled();
+    }
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         consolidate_enabled()
-            && std::env::var("OFFSCRIPT_SINGLE_UNIT_TIER2").as_deref() != Ok("0")
+            && std::env::var("OFFSCRIPT_SINGLE_UNIT_TIER2").as_deref() == Ok("1")
     })
 }
 
@@ -8481,6 +8490,14 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
     #[test]
     fn wave10a_single_unit_hot_module_tier2_promotion_and_getter_proto_ic_harvesting() {
         use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_SINGLE_UNIT_TIER2.with(|c| c.set(false));
+            }
+        }
+        TEST_SINGLE_UNIT_TIER2.with(|c| c.set(true));
+        let _reset = Reset;
         if !crate::dynamic::tiered_modules()
             || !consolidate_enabled()
             || !single_unit_tier2_enabled()
