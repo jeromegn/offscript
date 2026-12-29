@@ -1710,19 +1710,35 @@ class ClientRequest extends OutgoingMessage {
 const kSink = Symbol('kSink');
 
 // Fast 1-arg Tick-1 'finish' handler for endInOneStep responses without an
-// end(..., cb) callback. Skips EventEmitter.prototype.emit('finish') when
-// resOnFinish is the sole listener.
+// end(..., cb) callback. Skips EventEmitter.prototype.emit('finish') and
+// listener array cloning when resOnFinish is sole or paired with one handler
+// (such as Nitro/Nuxt GracefulShutdown's `[resOnFinish, fn]`).
 function httpPacketFinishNT(res) {
   const state = res._writableState;
   const flags = state[kWritableState];
   if ((flags & W_ON_FINISHED) === 0 && res._eventsCount === 1 &&
-      res.emit === eventEmit && res._events.finish === resOnFinish) {
-    state.pendingcb--;
-    state[kWritableState] = flags | W_HTTP_FINISHED;
-    const socket = res[kSocket];
-    if (socket && socket[kConnection] && res.socket === socket) res.socket = null;
-    nextTick(resFinishNT, res);
-    return;
+      res.emit === eventEmit && !res[kCapture]) {
+    const fin = res._events.finish;
+    if (fin === resOnFinish) {
+      state.pendingcb--;
+      state[kWritableState] = flags | W_HTTP_FINISHED;
+      const socket = res[kSocket];
+      if (socket && socket[kConnection] && res.socket === socket) res.socket = null;
+      nextTick(resFinishNT, res);
+      return;
+    }
+    if (ArrayIsArray(fin) && fin.length === 2 && fin[0] === resOnFinish) {
+      const second = fin[1];
+      if (typeof second === 'function') {
+        state.pendingcb--;
+        state[kWritableState] = flags | W_HTTP_FINISHED;
+        const socket = res[kSocket];
+        if (socket && socket[kConnection] && res.socket === socket) res.socket = null;
+        nextTick(resFinishNT, res);
+        call0(second, res);
+        return;
+      }
+    }
   }
   finishHttpGeneral(res, state);
 }

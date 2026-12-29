@@ -500,9 +500,10 @@ fn candidate_at(
                 return None;
             }
             let harvested = harvested_cells.and_then(|map| map.get(&cell_addr).copied());
-            // Small bodies keep unit-local helpers unless a Tier-2 consolidation
-            // harvested a zero-memory-load constant-shape specialization for this cell.
-            if is_local && harvested.is_none() {
+            // Small bodies keep Cranelift-inlined unit-local 4-way adaptive PIC helpers
+            // outside loops; only hot loop sites with harvested Tier-2 constant shapes
+            // expand inline to eliminate linear-memory loads on the loop fast path.
+            if is_local && !(in_loop && harvested.is_some()) {
                 return None;
             }
             let recv_at = name_at.checked_sub(1)?;
@@ -538,7 +539,7 @@ fn candidate_at(
             let site_at = call.checked_sub(1)?;
             let cell_addr = list[site_at].data_identity()?;
             let harvested = harvested_cells.and_then(|map| map.get(&cell_addr).copied());
-            if is_local && harvested.is_none() {
+            if is_local && !(in_loop && harvested.is_some()) {
                 return None;
             }
             let vals = store_val_ops(list, site_at)?;
@@ -643,11 +644,10 @@ fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool) -> Vec<W> {
     let invalidate_shape_on_miss;
     let is_read = cand.kind.is_read_like();
     let const_own = cand.harvested;
-    let const_bimorphic = const_own.and_then(|h| h.shape2.map(|s2| (h, s2)));
     // Inline bimorphic 2nd-shape check for hot loop read sites and record-style
     // receivers accessed `>= 4` times so bimodal helpers keep `$fs_cic_shape` live.
     let bimorphic = is_read && (cand.in_loop || multi_recv) && const_own.is_none();
-    let needs_shape_local = bimorphic || const_bimorphic.is_some();
+    let needs_shape_local = bimorphic || const_own.is_some();
     let read_slot_check = format!(
         "local.tee {SITE} i32.load offset=24 i32.eq
          (block $fs_cic_slot (param i32) (result i32)
@@ -660,34 +660,52 @@ fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool) -> Vec<W> {
            end
            br {MISS})"
     );
-    let const_bi_check = const_bimorphic.map(|(h, (shape2, slot2))| {
-        format!(
-            "i32.const {s1} i32.eq
-             (block $fs_cic_slot (param i32) (result i32)
-               if i32.const {sl1} br $fs_cic_slot end
-               local.get {SHAPE} i32.const {s2} i32.eq
-               if i32.const {sl2} br $fs_cic_slot end
-               br {MISS})",
+    let emit_const_slot_check = |h: HarvestedOwn, range_check_kf: bool| -> W {
+        let mut slot_block = vec![raw(&format!(
+            "local.get {SHAPE} i32.const {s1} i32.eq
+             if i32.const {sl1} br $fs_cic_slot end",
             s1 = h.shape1,
             sl1 = h.slot1,
-            s2 = shape2,
-            sl2 = slot2,
+        ))];
+        if let Some((s2, sl2)) = h.shape2 {
+            slot_block.push(raw(&format!(
+                "local.get {SHAPE} i32.const {s2} i32.eq
+                 if i32.const {sl2} br $fs_cic_slot end",
+            )));
+        }
+        // Multi-route adaptive fallback: if a new route exercises this site after
+        // Tier-2 consolidation with a different compact shape, match the live
+        // 32-byte IC cell (`offset=24` -> `offset=28`) inline without calling out
+        // or invalidating `$fs_cic_shape` across downstream `ReuseShape` sites.
+        if range_check_kf {
+            slot_block.push(raw(&format!(
+                "local.get {SHAPE} i32.const 1 i32.sub i32.const 1073741823 i32.ge_u br_if {MISS}"
+            )));
+        }
+        slot_block.push(W::local_get(SHAPE));
+        slot_block.push(cand.cell_op.clone());
+        slot_block.push(raw(&format!(
+            "local.tee {SITE} i32.load offset=24 i32.eq
+             if local.get {SITE} i32.load offset=28 br $fs_cic_slot end
+             br {MISS}"
+        )));
+        W::block(
+            "$fs_cic_slot",
+            Signature { params: Vec::new(), result: Some(T::I32) },
+            slot_block,
         )
-    });
-    // Push the flat `$Object.$key_filter` header load onto the stack:
-    // - When `const_own.is_some()`, `s1`/`s2` are compile-time constants in `1..=61439`,
-    //   so `0`, `< 0`, and `>= 0x4000_0000` automatically miss with zero range checks!
+    };
+    // Push the flat `$Object.$key_filter` header load:
+    // - When `const_own.is_some()`, store `key_filter` into `SHAPE` with zero
+    //   range checks on the primary `s1`/`s2` constant hit path; the range check
+    //   runs only if `s1`/`s2` miss before probing the adaptive cell fallback.
     // - Otherwise, `(kf - 1) >=u 0x3fff_ffff` rejects `0` (empty/exotic/attributed)
     //   and all dictionaries (`>= 0x4000_0000` or `< 0`) in one unsigned compare,
     //   guaranteeing any `ReuseShape` site downstream only sees valid compact words.
     let load_flat_shape_word = |save_shape: bool| -> String {
         let keep = save_shape || needs_shape_local;
         if const_own.is_some() {
-            if keep {
-                format!("struct.get $Object $key_filter local.tee {SHAPE}")
-            } else {
-                "struct.get $Object $key_filter".to_string()
-            }
+            format!("struct.get $Object $key_filter local.set {SHAPE}")
         } else {
             let scratch = if keep { SHAPE } else { SITE };
             format!(
@@ -700,17 +718,9 @@ fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool) -> Vec<W> {
     match mode {
         EmitMode::ReuseShape => {
             invalidate_shape_on_miss = true;
-            if let Some(check) = &const_bi_check {
+            if let Some(h) = const_own {
                 hit.push(W::local_get(VALUES));
-                hit.push(W::local_get(SHAPE));
-                hit.push(raw(check));
-            } else if let Some(h) = const_own {
-                hit.push(raw(&format!(
-                    "local.get {SHAPE} i32.const {s1} i32.ne br_if {MISS}
-                     local.get {VALUES} i32.const {sl1}",
-                    s1 = h.shape1,
-                    sl1 = h.slot1,
-                )));
+                hit.push(emit_const_slot_check(h, false));
             } else if bimorphic {
                 hit.push(W::local_get(VALUES));
                 hit.push(W::local_get(SHAPE));
@@ -734,19 +744,12 @@ fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool) -> Vec<W> {
                 "local.get {po} br_on_null {MISS}
                  local.tee {OBJ} {load_kf}"
             )));
-            if let Some(check) = &const_bi_check {
+            if let Some(h) = const_own {
+                hit.push(emit_const_slot_check(h, true));
                 hit.push(raw(&format!(
-                    "{check} local.set {SITE}
+                    "local.set {SITE}
                      local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
                      local.get {SITE}"
-                )));
-            } else if let Some(h) = const_own {
-                hit.push(raw(&format!(
-                    "i32.const {s1} i32.ne br_if {MISS}
-                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                     i32.const {sl1}",
-                    s1 = h.shape1,
-                    sl1 = h.slot1,
                 )));
             } else {
                 hit.push(cand.cell_op.clone());
@@ -783,19 +786,12 @@ fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool) -> Vec<W> {
                  local.get {OBJ} {load_kf}",
                 src = cand.orig_recv,
             )));
-            if let Some(check) = &const_bi_check {
+            if let Some(h) = const_own {
+                hit.push(emit_const_slot_check(h, true));
                 hit.push(raw(&format!(
-                    "{check} local.set {SITE}
+                    "local.set {SITE}
                      local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
                      local.get {SITE}"
-                )));
-            } else if let Some(h) = const_own {
-                hit.push(raw(&format!(
-                    "i32.const {s1} i32.ne br_if {MISS}
-                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                     i32.const {sl1}",
-                    s1 = h.shape1,
-                    sl1 = h.slot1,
                 )));
             } else {
                 hit.push(cand.cell_op.clone());
@@ -825,19 +821,12 @@ fn emit_site(cand: &Candidate, mode: EmitMode, multi_recv: bool) -> Vec<W> {
                  local.tee {OBJ} {load_kf}",
                 src = cand.orig_recv,
             )));
-            if let Some(check) = &const_bi_check {
+            if let Some(h) = const_own {
+                hit.push(emit_const_slot_check(h, true));
                 hit.push(raw(&format!(
-                    "{check} local.set {SITE}
+                    "local.set {SITE}
                      local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
                      local.get {SITE}"
-                )));
-            } else if let Some(h) = const_own {
-                hit.push(raw(&format!(
-                    "i32.const {s1} i32.ne br_if {MISS}
-                     local.get {OBJ} struct.get $PropertyMap $values{tee_vals}
-                     i32.const {sl1}",
-                    s1 = h.shape1,
-                    sl1 = h.slot1,
                 )));
             } else {
                 hit.push(cand.cell_op.clone());
@@ -951,7 +940,7 @@ impl Rewriter<'_> {
                         && cand.prefix.is_none();
                     let save_shape = po_slot.is_some();
                     if (cand.kind.is_read_like() && (cand.in_loop || multi_recv) && cand.harvested.is_none())
-                        || cand.harvested.is_some_and(|h| h.shape2.is_some())
+                        || cand.harvested.is_some()
                     {
                         self.used_shape = true;
                     }
@@ -1524,7 +1513,7 @@ pub(crate) fn run_sites(
             .enumerate()
             .filter_map(|(idx, s)| {
                 let n = recv_counts.get(&s.receiver).copied().unwrap_or(0);
-                let eligible = if s.in_loop || s.harvested {
+                let eligible = if s.in_loop {
                     s.branch_depth <= 2
                 } else {
                     (n >= 2 && s.branch_depth <= 1) || (n >= 4 && s.branch_depth <= 2)
@@ -1802,7 +1791,19 @@ mod tests {
         let h_bi = harvest_own_cell(&cell_bi).unwrap();
         assert_eq!(h_bi, HarvestedOwn { shape1: 42, slot1: 3, shape2: Some((77, 5)), key_offset: 0 });
 
-        let mut body = vec![W::local_get("$a"), W::I32Const(10), W::I32Const(32), W::call(super::super::LOCAL_READ), W::Drop];
+        // Small-body non-loop unit-local calls stay compact Cranelift-inlined PIC helpers.
+        let mut small_non_loop = vec![
+            W::local_get("$a"), W::I32Const(10), W::I32Const(32), W::call(super::super::LOCAL_READ), W::Drop,
+            W::local_get("$a"), W::I32Const(20), W::I32Const(64), W::call(super::super::LOCAL_READ), W::Drop,
+        ];
+        let mut m_small = module(std::mem::take(&mut small_non_loop));
+        let harvested = BTreeMap::from([(32, h_mono), (64, h_bi), (96, h_mono)]);
+        assert_eq!(run_sites(&mut m_small, Some(&harvested)), Stats::default());
+
+        // Eligible multi-access / loop sites bake zero-memory-load constant-shape
+        // checks first (`i32.const 42` / `i32.const 77`), followed by the adaptive
+        // live cell fallback (`offset=24` -> `offset=28`) for post-consolidation routes.
+        let mut body = vec![W::local_get("$a"), W::I32Const(10), W::I32Const(32), W::call(READ_AT), W::Drop];
         body.extend([W::local_get("$a"), W::I32Const(20), W::I32Const(64), W::call(READ_AT), W::Drop]);
         body.extend([
             W::local_get("$a"),
@@ -1810,17 +1811,18 @@ mod tests {
             W::I32Const(1),
             W::RefI31,
             W::I32Const(96),
-            W::call(super::super::LOCAL_STORE),
+            W::call(STORE_AT),
         ]);
         let mut m = module(body);
-        let harvested = BTreeMap::from([(32, h_mono), (64, h_bi), (96, h_mono)]);
         let stats = run_sites(&mut m, Some(&harvested));
         assert_eq!(stats.const_specialized, 3);
         assert_eq!(stats.stores, 1);
         let text = m.get_function("fs_scalar_body_f-1").unwrap().to_string();
-        assert!(!text.contains("i32.load"), "harvested constant-shape IC must emit zero linear-memory loads:\n{text}");
         assert!(!text.contains("$PropertyShape"), "flat key_filter IC must not chase $PropertyShape:\n{text}");
-        assert!(text.contains("i32.const 42") && text.contains("i32.const 77"), "{text}");
+        let pos_c42 = text.find("i32.const 42").expect("missing constant shape 42");
+        let pos_c77 = text.find("i32.const 77").expect("missing constant shape 77");
+        let pos_adaptive = text.find("offset=24").expect("missing multi-route adaptive fallback");
+        assert!(pos_c42 < pos_adaptive && pos_c77 < text.rfind("offset=24").unwrap(), "{text}");
     }
 
     #[test]

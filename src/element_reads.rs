@@ -439,6 +439,7 @@ pub(crate) fn property_split_at() -> WatFunction {
     function.results = vec![T::F64, T::Anyref];
     function.add_local_exact("$object", T::r#ref("$Object"));
     function.add_local_exact("$value", T::Anyref);
+    function.add_local_exact("$kf", T::I32);
     function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "block $miss
            block $object_case (result (ref $Object))
@@ -446,10 +447,9 @@ pub(crate) fn property_split_at() -> WatFunction {
              br_on_cast $object_case anyref (ref $Object)
              drop br $miss
            end
-           local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-           local.get $object struct.get $PropertyMap $shape br_on_null $miss
-           struct.get $PropertyShape $id i32.const 1 i32.add
-           local.get $site i32.load offset=24 i32.ne br_if $miss
+           local.tee $object struct.get $Object $key_filter local.tee $kf
+           i32.const 1 i32.sub i32.const 1073741823 i32.ge_u br_if $miss
+           local.get $kf local.get $site i32.load offset=24 i32.ne br_if $miss
            local.get $object struct.get $PropertyMap $values
            local.get $site i32.load offset=28 array.get $PropertyValuesArray
            {value} return

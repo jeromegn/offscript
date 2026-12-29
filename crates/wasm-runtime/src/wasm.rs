@@ -16679,14 +16679,15 @@ pub fn generate_module() -> WatModule {
             // A result object must be distinct on each call. Compact own
             // properties avoid materializing descriptors in the common case.
             if fs_compact_properties_enabled && !ref_test!(fs_iterator_result_shape, null) {
+                let iter_shape: PropertyShape = fs_iterator_result_shape as PropertyShape;
                 let values: PropertyValuesArray = [value, new_boolean(done)];
                 return Object {
-                    key_filter: fs_plain_shape_word(fs_iterator_result_shape),
+                    key_filter: iter_shape.id + 1,
                     entries: fs_empty_property_entries,
                     size: 2,
                     interner: null,
                     identity: 0,
-                    shape: fs_iterator_result_shape,
+                    shape: iter_shape,
                     values: values,
                     own_prototype: global_object_prototype,
                     value: null,
@@ -38707,8 +38708,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_object_with_literal_values(values: PropertyValuesArray, shape: PropertyShape, count: i32) -> Object {
+            let kf: i32 = 0;
+            if shape.id > 0 && ref_test!(shape.attributes, null) { kf = shape.id + 1; }
             return Object {
-                key_filter: fs_plain_shape_word(shape), entries: fs_empty_property_entries, size: count,
+                key_filter: kf, entries: fs_empty_property_entries, size: count,
                 interner: null, identity: 0, shape: shape, values: values,
                 own_prototype: global_object_prototype, value: null,
             };
@@ -38716,8 +38719,10 @@ pub fn generate_module() -> WatModule {
 
         fn fs_object_with_site_shape(values: PropertyValuesArray, shape: PropertyShape, count: i32) -> Object {
             if shape.id >= 0 {
+                let kf: i32 = 0;
+                if shape.id > 0 && ref_test!(shape.attributes, null) { kf = shape.id + 1; }
                 return Object {
-                    key_filter: fs_plain_shape_word(shape), entries: fs_empty_property_entries, size: count,
+                    key_filter: kf, entries: fs_empty_property_entries, size: count,
                     interner: null, identity: 0, shape: shape, values: values,
                     own_prototype: global_object_prototype, value: null,
                 };
@@ -44404,7 +44409,7 @@ pub fn generate_module() -> WatModule {
         // receivers must be handled by the caller before entering here.
         fn fs_read_compact_property_miss(object: Object, shape: PropertyShape, name: i32, site: i32) -> anyref {
             let map: PropertyMap = object;
-            map.key_filter = fs_map_compact_word(map, shape);
+            if map.key_filter == 0 { map.key_filter = fs_map_compact_word(map, shape); }
             let target: anyref = object;
             if !fs_lookup_cache_enabled || name <= 0 { return fs_read_named_property_slow(target, name); }
             let shape_word: i32 = shape.id + 1;
@@ -48477,7 +48482,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_set_compact_miss(object: Object, shape: PropertyShape, name: i32, value: anyref, site: i32) {
             let map: PropertyMap = object;
-            map.key_filter = fs_map_compact_word(map, shape);
+            if map.key_filter == 0 { map.key_filter = fs_map_compact_word(map, shape); }
             let target: anyref = object;
             if !fs_lookup_cache_enabled || ref_test!(value, AccessorMethod) {
                 set_property_value(target, name, value);
@@ -57220,9 +57225,12 @@ pub fn generate_module() -> WatModule {
                 array_copy(PropertyValuesArray, PropertyValuesArray, grown, size, values, 0, count);
                 object.values = grown;
             }
-            object.shape = final_shape;
-            object.key_filter = fs_plain_shape_word(final_shape);
-            object.size = (final_shape as PropertyShape).count & 127;
+            let fs: PropertyShape = final_shape as PropertyShape;
+            object.shape = fs;
+            let kf: i32 = 0;
+            if fs.id > 0 && ref_test!(fs.attributes, null) { kf = fs.id + 1; }
+            object.key_filter = kf;
+            object.size = fs.count & 127;
             return 1;
         }
 
@@ -57240,7 +57248,8 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(first, Object) { return 0; }
             if ((first as Object).identity & (FS_MAP_WATCHED | FS_MAP_ID_MASK)) != prototype { return 0; }
             let size: i32 = object.size;
-            let final_count: i32 = (final_shape as PropertyShape).count & 127;
+            let fs: PropertyShape = final_shape as PropertyShape;
+            let final_count: i32 = fs.count & 127;
             let target_values: PropertyValuesArray = object.values;
             if final_count > len!(target_values) {
                 target_values = [null; final_count];
@@ -57254,8 +57263,10 @@ pub fn generate_module() -> WatModule {
                 target_values[positions[index]] = values[index];
                 index += 1;
             }
-            object.shape = final_shape;
-            object.key_filter = fs_plain_shape_word(final_shape);
+            object.shape = fs;
+            let kf: i32 = 0;
+            if fs.id > 0 && ref_test!(fs.attributes, null) { kf = fs.id + 1; }
+            object.key_filter = kf;
             object.size = final_count;
             return 1;
         }

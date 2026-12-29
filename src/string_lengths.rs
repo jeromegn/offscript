@@ -637,7 +637,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // whole-program modules and independently compiled units.
     patch_raw_tokens(
         module,
-        "fs_initial_shape",
+        "fs_initial_fields",
         &["local.get", "$map", "local.get", "$cached", "struct.set", "$PropertyMap", "$shape"],
         "local.get $map local.get $cached struct.set $PropertyMap $shape
          local.get $map
@@ -648,54 +648,12 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          select
          struct.set $PropertyMap $key_filter",
     );
-    patch_raw_tokens(
-        module,
-        "fs_copy_except_slots",
-        &["local.get", "$target", "local.get", "$output", "struct.set", "$Object", "$shape"],
-        "local.get $target local.get $output struct.set $Object $shape
-         local.get $target
-         local.get $output struct.get $PropertyShape $id i32.const 1 i32.add
-         i32.const 0
-         local.get $output struct.get $PropertyShape $attributes ref.is_null
-         local.get $count i32.const 0 i32.gt_s i32.and
-         select
-         struct.set $Object $key_filter",
-    );
-    for copy_fn in ["fs_for_in_copy", "fs_shared_for_in_copy"] {
-        patch_raw_tokens(
-            module,
-            copy_fn,
-            &["local.get", "$target", "local.get", "$shape", "struct.set", "$Object", "$shape"],
-            "local.get $target local.get $shape struct.set $Object $shape
-             local.get $target
-             local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-             i32.const 0
-             local.get $shape struct.get $PropertyShape $attributes ref.is_null
-             select
-             struct.set $Object $key_filter",
-        );
-    }
-    patch_raw_tokens(
-        module,
-        "fs_define_bulk_data",
-        &["local.get", "$o", "local.get", "$shape", "struct.set", "$Object", "$shape"],
-        "local.get $o local.get $shape struct.set $Object $shape
-         local.get $o
-         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-         i32.const 0
-         local.get $shape struct.get $PropertyShape $attributes ref.is_null
-         local.get $size i32.const 0 i32.gt_s i32.and
-         select
-         struct.set $Object $key_filter",
-    );
     // A separately compiled unit links the runtime's rewritten function.
     if module.is_frozen("fs_primitive_string_length") {
         return Ok(());
     }
     // Keep runtime shape-transition helpers (`lookups::install_site_paths` /
-    // `install_whole_site_paths`) synchronized with `PropertyMap.key_filter`
-    // and upgrade runtime `fs_read_named_property_at` / `set_property_value_at`
-    // with the 1-load `$Object.$key_filter` own-data fast path.
+    // `install_whole_site_paths`) synchronized with `PropertyMap.key_filter`.
     for add_helper in ["fs_set_property_add_at", "fs_set_property_add_general", "set_property_value_at"] {
         patch_raw_tokens(
             module,
@@ -728,44 +686,17 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         "fs_read_compact_miss",
         &["local.get", "$shape", "struct.get", "$PropertyShape", "$id", "i32.const", "1", "i32.add", "local.set", "$shape_word"],
         "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
-         local.get $object
-         local.get $shape_word
-         i32.const 0
-         local.get $object struct.get $Object $value ref.is_null
-         local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.and
-         local.get $shape_word i32.const 1 i32.gt_s i32.and
-         select
-         struct.set $Object $key_filter",
-    );
-    patch_raw_tokens(
-        module,
-        "fs_read_named_property_at",
-        &["local.tee", "$object", "struct.get", "$Object", "$value", "ref.is_null", "i32.eqz", "br_if", "$miss"],
-        "local.tee $object struct.get $Object $key_filter local.tee $shape_word
-         i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
+         local.get $object struct.get $Object $key_filter i32.eqz
          if
-           local.get $shape_word local.get $site i32.load offset=24 i32.eq
-           if
-             local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
-             array.get $PropertyValuesArray return
-           end
-         end
-         local.get $object struct.get $Object $value ref.is_null i32.eqz br_if $miss",
-    );
-    patch_raw_tokens(
-        module,
-        "set_property_value_at",
-        &["local.tee", "$object", "struct.get", "$Object", "$value", "ref.is_null", "i32.eqz", "br_if", "$miss"],
-        "local.tee $object struct.get $Object $key_filter local.tee $shape_word
-         i32.const 1 i32.sub i32.const 1073741823 i32.lt_u
-         if
-           local.get $shape_word local.get $site i32.load offset=24 i32.eq
-           if
-             local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
-             local.get $value array.set $PropertyValuesArray return
-           end
-         end
-         local.get $object struct.get $Object $value ref.is_null i32.eqz br_if $miss",
+           local.get $object
+           local.get $shape_word
+           i32.const 0
+           local.get $object struct.get $Object $value ref.is_null
+           local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.and
+           local.get $shape_word i32.const 1 i32.gt_s i32.and
+           select
+           struct.set $Object $key_filter
+         end",
     );
     // A Number and an i31 have distinct Wasm reference types, including with
     // immediate Numbers enabled. Reuse the existing optional length field for

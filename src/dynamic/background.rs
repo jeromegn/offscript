@@ -7867,15 +7867,23 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
                 let saw_const_ic = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let flag = saw_const_ic.clone();
                 let check_harvested = !request.harvested_ics.is_empty();
+                let expected_consts: Vec<String> = request
+                    .harvested_ics
+                    .values()
+                    .flat_map(|m| m.values())
+                    .map(|h| format!("i32.const {}", h.shape1))
+                    .collect();
                 let result = request
                     .compile_on_worker(&engine, None, move |eng, wasm, full| {
-                        if check_harvested {
+                        if !expected_consts.is_empty() {
                             let wat = wasmprinter::print_bytes(wasm)?;
                             for body in wat.split("\n  (func ") {
                                 let header = body.lines().next().unwrap_or("");
+                                let adaptive_pos = body.find("offset=24").unwrap_or(usize::MAX);
                                 if header.contains("fragAccumulate")
-                                    && !body.contains("offset=24")
-                                    && !body.contains("offset=28")
+                                    && expected_consts
+                                        .iter()
+                                        .any(|w| body.find(w.as_str()).is_some_and(|p| p < adaptive_pos))
                                 {
                                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
@@ -7992,7 +8000,14 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         assert!(install_tier_up(&mut store1, cons1_compiled).unwrap());
         turn(
             &mut store1,
-            "sink.count = 0; if (fragAccumulate(bimodal, sink) !== 14 || fragBonus(sink, 3) !== 43 || sink.last !== 43) throw new Error('w1 post');",
+            "
+            sink.count = 0;
+            if (fragAccumulate(bimodal, sink) !== 14 || fragBonus(sink, 3) !== 43 || sink.last !== 43) throw new Error('w1 post');
+            const postRoute = [{ route2: true, kind: 18, weight: 9 }, { route2: true, kind: 4, weight: 6 }];
+            for (let r = 0; r < 10; r++) {
+                if (fragAccumulate(postRoute, sink) !== 17) throw new Error('w1 multi-route post');
+            }
+            ",
         );
 
         // Worker 2: shares `.tier` directory with deterministic identical shapes.

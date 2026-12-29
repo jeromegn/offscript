@@ -436,6 +436,13 @@ block $miss
   end
   local.get $target local.get $values struct.set $Object $values
   local.get $target local.get $output struct.set $Object $shape
+  local.get $target
+  local.get $output struct.get $PropertyShape $id i32.const 1 i32.add
+  i32.const 0
+  local.get $output struct.get $PropertyShape $attributes ref.is_null
+  local.get $count i32.const 0 i32.gt_s i32.and
+  select
+  struct.set $Object $key_filter
   local.get $target local.get $count struct.set $Object $size
   local.get $slots return
 end
@@ -497,6 +504,13 @@ block $miss
     local.get $target local.get $source struct.get $Object $values i32.const 0 array.get $PropertyValuesArray
     ref.null any array.new_fixed $PropertyValuesArray 2 struct.set $Object $values
     local.get $target local.get $shape struct.set $Object $shape
+    local.get $target
+    local.get $id i32.const 1 i32.add
+    i32.const 0
+    local.get $shape struct.get $PropertyShape $attributes ref.is_null
+    local.get $id i32.const 0 i32.gt_s i32.and
+    select
+    struct.set $Object $key_filter
     local.get $target i32.const 1 struct.set $Object $size
   else
     local.get $target local.get $shape local.get $source call $fs_adopt_compact_shape i32.eqz br_if $miss
