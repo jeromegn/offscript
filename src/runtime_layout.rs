@@ -8,10 +8,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
-use wasmtime::{Engine, Module, OffscriptTrainer};
+use wasmtime::{Engine, Module, OffscriptHotCalls, OffscriptTrainer};
 
 mod fetch;
 mod node;
@@ -394,10 +394,6 @@ fn log_layout_stats(
     }
 }
 
-/// Build-time only. Capture one runtime at a time, falling back to the
-/// ordinary second compilation for larger runtimes and unsupported ISAs.
-const RECORDING_BYTES: usize = 64 << 20;
-
 pub(crate) fn train_with_options(
     engine: &Engine,
     profile: Profile,
@@ -418,101 +414,187 @@ pub(crate) fn train_with_options(
         None
     };
 
-    let trainer =
+    let mut trainer =
         OffscriptTrainer::for_precompilation(engine).map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    let counted = trainer.engine();
-    if !counted.offscript_supports_block_counters() {
+    if !trainer.engine().offscript_supports_block_counters() {
         eprintln!("Runtime layout training unavailable on this target");
         return Ok(None);
     }
-    let (measured, recording) = trainer
-        .compile(wasm, RECORDING_BYTES)
-        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    run_on_guest_thread(counted, profile, || exercise(&measured, target.options))?;
+    let training = Training {
+        profile,
+        target,
+        wasm,
+        exercise,
+        overlay,
+        stats_mode,
+    };
 
-    if let Some(overlay) = overlay {
-        let base_counts = snapshot_counts(&measured)?;
-        run_on_guest_thread(counted, profile, || {
-            node::exercise_overlay(&measured, target.options, &overlay)
+    // First find the calls worth inlining. That changes the graphs of the
+    // functions, so count again with those calls inlined.
+    let mut hot_calls = None;
+    if std::env::var("OFFSCRIPT_PRECOMPILE_INLINE").as_deref() != Ok("0") {
+        let mut counted = training.count(&trainer)?;
+        // The application decides, if there is one.
+        if let Some(app) = &counted.app_hot {
+            counted.counts.retain(|(index, ..)| app.contains(index));
+        }
+        let counts = counted.counts;
+        let mut builder = training.guided(engine, counts)?;
+        builder.offscript_collect_calls();
+        builder
+            .compile_module_serialized()
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let calls = builder.offscript_take_calls();
+        dbg_calls("before", wasm, &calls);
+        let calls = OffscriptHotCalls::new(calls);
+        trainer.inline_hot_calls(calls.clone());
+        hot_calls = Some(calls);
+    }
+
+    let counted = training.count(&trainer)?;
+    counted.log(&training);
+    let mut builder = training.guided(engine, counted.counts)?;
+    if let Some(functions) = counted.app_hot {
+        builder.offscript_leading_functions(functions);
+    }
+    if let Some(calls) = &hot_calls {
+        builder.offscript_inline_hot_calls(calls);
+    }
+    if std::env::var_os("DBG_CALLS").is_some() { builder.offscript_collect_calls(); }
+    let native = builder
+        .compile_module_serialized()
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    dbg_calls("after", wasm, &builder.offscript_take_calls());
+    let overlay = counted.merged.map_or(String::new(), |merged| {
+        format!(
+            " (overlay: {} app-hot, {} base-preserved)",
+            merged.overlay_hot_funcs, merged.preserved_base_hot_funcs
+        )
+    });
+    eprintln!(
+        "Trained {profile:?} {} runtime layout on {} hot functions and {} inlined calls{overlay}",
+        target.describe(),
+        counted.hot_functions,
+        hot_calls.map_or(0, |calls| calls.len()),
+    );
+    Ok(Some(native))
+}
+
+fn dbg_calls(tag: &str, wasm: &[u8], calls: &[(u32, u32, u64)]) {
+    let Ok(path) = std::env::var("DBG_CALLS") else { return };
+    use std::io::Write;
+    let names = wasm_function_names(wasm);
+    let mut f = std::fs::File::create(format!("{path}.{tag}")).unwrap();
+    for (a, b, w) in calls {
+        writeln!(f, "{w} {} {}", names.get(a).map_or("?", |s| s), names.get(b).map_or("?", |s| s)).unwrap();
+    }
+}
+
+/// One runtime to train, and what to run on it.
+struct Training<'a> {
+    profile: Profile,
+    target: RuntimeTarget,
+    wasm: &'a [u8],
+    exercise: Workload,
+    overlay: Option<node::OverlayConfig>,
+    stats_mode: StatsMode,
+}
+
+/// What a training run counted.
+struct Counted {
+    counts: FunctionCounts,
+    merged: Option<OverlayMergeStats>,
+    /// The functions whose counts are the application's.
+    app_hot: Option<BTreeSet<u32>>,
+    hot_functions: usize,
+    functions: usize,
+    blocks: usize,
+}
+
+impl Counted {
+    fn log(&self, training: &Training<'_>) {
+        log_layout_stats(
+            training.stats_mode,
+            training.profile,
+            training.target,
+            training.wasm,
+            &self.counts,
+            Some(self.functions),
+            Some(self.blocks),
+            self.merged,
+        );
+    }
+}
+
+impl Training<'_> {
+    /// Compile the runtime with counters and run the workload on it.
+    fn count(&self, trainer: &OffscriptTrainer) -> Result<Counted> {
+        let options = self.target.options;
+        let (measured, _) = trainer
+            .compile(self.wasm, 0)
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        run_on_guest_thread(trainer.engine(), self.profile, || {
+            (self.exercise)(&measured, options)
         })?;
-        let after_counts = snapshot_counts(&measured)?;
-        let (merged, merge_stats) = merge_overlay_counts(&base_counts, &after_counts)?;
-        let hot_functions = summarize_counts(&merged).hot_funcs;
+        let base = snapshot_counts(&measured)?;
+        let functions = base.len();
+        let blocks = base.iter().map(|(_, _, blocks)| blocks.len()).sum();
+        let mut app_hot = None;
+        let (counts, merged) = if let Some(overlay) = &self.overlay {
+            // What starting the application added counts as part of the base:
+            // its requests decide wherever they ran often enough.
+            let mut base = Vec::new();
+            run_on_guest_thread(trainer.engine(), self.profile, || {
+                node::exercise_overlay(&measured, options, overlay, || {
+                    base = snapshot_counts(&measured)?;
+                    Ok(())
+                })
+            })?;
+            let after = snapshot_counts(&measured)?;
+            let (counts, merged) = merge_overlay_counts(&base, &after)?;
+            app_hot = Some(
+                base.iter()
+                    .zip(&after)
+                    .filter(|(base, after)| {
+                        let mut both = base.2.iter().zip(&after.2);
+                        both.any(|(&base, &after)| after.saturating_sub(base) >= HOT_BLOCK_THRESHOLD)
+                    })
+                    .map(|(base, _)| base.0)
+                    .collect(),
+            );
+            (counts, Some(merged))
+        } else {
+            (base, None)
+        };
+        let hot_functions = summarize_counts(&counts).hot_funcs;
         ensure!(
             hot_functions >= 500,
             "only {hot_functions} functions ran often enough"
         );
-        let total_funcs = base_counts.len();
-        let total_blocks: usize = base_counts.iter().map(|(_, _, b)| b.len()).sum();
-        log_layout_stats(
-            stats_mode,
-            profile,
-            target,
-            wasm,
-            &merged,
-            Some(total_funcs),
-            Some(total_blocks),
-            Some(merge_stats),
-        );
-        // Release the measured module and recording before compiling with the
-        // merged app-guided counts.
-        drop(recording);
-        drop(measured);
-        let mut builder = wasmtime::CodeBuilder::new(engine);
-        builder
-            .wasm_binary(wasm, None)
-            .and_then(|builder| builder.offscript_seed_layout(merged))
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let native = builder
-            .compile_module_serialized()
-            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        eprintln!(
-            "Trained {profile:?} {} runtime layout on {hot_functions} hot functions (overlay: {} app-hot, {} base-preserved)",
-            target.describe(),
-            merge_stats.overlay_hot_funcs,
-            merge_stats.preserved_base_hot_funcs,
-        );
-        return Ok(Some(native));
+        Ok(Counted {
+            counts,
+            merged,
+            app_hot,
+            hot_functions,
+            functions,
+            blocks,
+        })
     }
 
-    let functions = if stats_mode != StatsMode::Off {
-        let snapshot = snapshot_counts(&measured)?;
-        let hot = summarize_counts(&snapshot).hot_funcs;
-        log_layout_stats(stats_mode, profile, target, wasm, &snapshot, None, None, None);
-        hot
-    } else {
-        let namespace = measured.offscript_wasm_namespace();
-        measured
-            .offscript_block_counters()
-            .context("the shared runtime has no block counters")?
-            .functions()
-            .filter(|function| {
-                function.key.0 == namespace
-                    && function.counts().any(|count| count >= HOT_BLOCK_THRESHOLD)
-            })
-            .count()
-    };
-    ensure!(
-        functions >= 500,
-        "only {functions} functions ran often enough"
-    );
-    let native = if let Some(recording) = recording {
-        recording.precompile_layout(measured)
-    } else {
+    /// A compilation for `engine` that `counts` guide.
+    fn guided<'e>(
+        &'e self,
+        engine: &'e Engine,
+        counts: FunctionCounts,
+    ) -> Result<wasmtime::CodeBuilder<'e>> {
         let mut builder = wasmtime::CodeBuilder::new(engine);
         builder
-            .wasm_binary(wasm, None)
-            .and_then(|builder| builder.offscript_block_layout(&measured))
+            .wasm_binary(self.wasm, None)
+            .and_then(|builder| builder.offscript_seed_layout(counts))
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        drop(measured);
-        builder.compile_module_serialized()
+        builder.offscript_guide_codegen();
+        Ok(builder)
     }
-    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-    eprintln!(
-        "Trained {profile:?} {} runtime layout on {functions} hot functions",
-        target.describe()
-    );
-    Ok(Some(native))
 }
 
 #[cfg(test)]

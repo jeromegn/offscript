@@ -34,6 +34,9 @@ const PATH: &str = "/app/server.mjs";
 const ROUNDS: usize = 50;
 /// Default round count for opt-in application overlay training.
 const DEFAULT_OVERLAY_ROUNDS: usize = 40;
+/// Rounds before those that count. Starting a framework runs as much code as
+/// thousands of requests, and other code.
+const OVERLAY_WARMUP: usize = 10;
 /// What the guest is told about its connection. Nothing listens there.
 const ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000);
 const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50000);
@@ -197,6 +200,7 @@ pub(super) fn exercise_overlay(
     runtime: &Module,
     options: crate::JavascriptOptions,
     config: &OverlayConfig,
+    warm: impl FnMut() -> Result<()>,
 ) -> Result<()> {
     let entry = config
         .entry
@@ -209,7 +213,7 @@ pub(super) fn exercise_overlay(
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(serve_overlay(&program, config))
+        .block_on(serve_overlay(&program, config, warm))
 }
 
 /// Requests are the only thing that moves the guest's clock: one millisecond
@@ -322,7 +326,11 @@ async fn send(
     Ok(answer)
 }
 
-async fn serve_overlay(program: &NodeServerProgram, config: &OverlayConfig) -> Result<()> {
+async fn serve_overlay(
+    program: &NodeServerProgram,
+    config: &OverlayConfig,
+    warm: impl FnMut() -> Result<()>,
+) -> Result<()> {
     let (mut store, runtime, gc_target) = program.instantiate(ADDRESS, None, false)?;
     let (client, mut driver) = native(http_server::captured(
         &mut store, runtime, 1, 256, gc_target,
@@ -342,7 +350,7 @@ async fn serve_overlay(program: &NodeServerProgram, config: &OverlayConfig) -> R
     let (sender, requests) = hyper::client::conn::http1::handshake(TokioIo::new(far)).await?;
     tokio::select! {
         biased;
-        result = replay_overlay(sender, config) => return result,
+        result = replay_overlay(sender, config, warm) => return result,
         result = driver.run(&mut store) => native(result)?,
         result = connection => result?,
         result = requests => result?,
@@ -354,8 +362,12 @@ async fn serve_overlay(program: &NodeServerProgram, config: &OverlayConfig) -> R
 async fn replay_overlay(
     mut sender: SendRequest<Full<Bytes>>,
     config: &OverlayConfig,
+    mut warm: impl FnMut() -> Result<()>,
 ) -> Result<()> {
-    for _round in 0..config.rounds {
+    for round in 0..OVERLAY_WARMUP + config.rounds {
+        if round == OVERLAY_WARMUP {
+            warm()?;
+        }
         for step in &config.steps {
             for _ in 0..8 {
                 tokio::task::yield_now().await;
