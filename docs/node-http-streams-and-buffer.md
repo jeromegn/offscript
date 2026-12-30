@@ -27,6 +27,14 @@ Streams, `Buffer`, and built-in prototype guards in Node compatibility mode.
   polls them only after their own waker ran. A connection has one timer, which is
   armed again only when it fires too early. Nuxt JSON, one worker: -1.8%
   instructions, -4.9% cycles, +3.9% requests per second.
+- **Connections run with the driver:** they used to be tasks behind it, so each
+  batch of requests they read woke it through the runtime, which polls `epoll`
+  first. The future that drives the guest now polls the connections itself,
+  before it takes their requests and after it has replied (`Peers` in
+  `src/http/server/node.rs`). Nuxt JSON, one worker: -2.9% cycles, +3.5%
+  requests per second. Replies still leave together after the last request of
+  a batch. Sending each one at once was slower (-9%): it wakes the peer for
+  each, and the code for requests and that for sockets evict each other.
 
 ## Low-allocation Web Streams & Fetch
 

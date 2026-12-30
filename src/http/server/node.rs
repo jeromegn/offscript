@@ -5,7 +5,10 @@ use super::{
     *,
 };
 use crate::node_compat::http_server::{self, Client, Link, PeerTls, ReplyBody, Replying};
-use tokio::{sync::watch, task::JoinSet};
+use tokio::{
+    sync::watch,
+    task::{JoinSet, LocalSet},
+};
 
 struct Worker {
     index: usize,
@@ -227,6 +230,44 @@ async fn connection(
     let _ = tokio::time::timeout(limit, conn).await;
 }
 
+/// The tasks of a worker's connections, polled together with the driver.
+///
+/// In the worker's own `LocalSet` they would run after it: a request that
+/// arrives there wakes the driver through the runtime, which first asks the
+/// kernel for more events. That is an `epoll_wait` for each batch of requests.
+#[derive(Default)]
+struct Peers(RefCell<LocalSet>);
+
+impl Peers {
+    fn spawn(&self, set: &mut JoinSet<()>, connection: impl Future<Output = ()> + 'static) {
+        set.spawn_local_on(connection, &self.0.borrow());
+    }
+
+    fn poll(&self, cx: &mut TaskContext<'_>) {
+        let _ = Pin::new(&mut *self.0.borrow_mut()).poll(cx);
+    }
+
+    /// Poll the connections, then `driver` with the requests they read, then
+    /// the connections again to write its replies.
+    async fn serve<T>(&self, driver: impl Future<Output = T>) -> T {
+        let mut driver = std::pin::pin!(driver);
+        std::future::poll_fn(|cx| {
+            self.poll(cx);
+            let done = driver.as_mut().poll(cx);
+            if done.is_pending() {
+                self.poll(cx);
+            }
+            done
+        })
+        .await
+    }
+
+    /// Run the connections without a driver until `done`.
+    async fn finish<T>(self, done: impl Future<Output = T>) -> T {
+        self.0.into_inner().run_until(done).await
+    }
+}
+
 pub(super) async fn run(
     program: Arc<crate::NodeServerProgram>,
     hub: Arc<Hub>,
@@ -316,6 +357,7 @@ async fn serve(
     let shard = worker.shard();
     let memory = &shard.memory;
     let mut connections = JoinSet::new();
+    let peers = Peers::default();
     let (shutdown, _) = watch::channel(());
     loop {
         memory
@@ -343,9 +385,7 @@ async fn serve(
                 Some(WorkerMessage::Connection(stream, slot)) => {
                     let worker = worker.clone();
                     let closed = shutdown.subscribe();
-                    connections.spawn_local(async move {
-                        connection(worker, stream, slot, closed).await;
-                    });
+                    peers.spawn(&mut connections, connection(worker, stream, slot, closed));
                 }
                 Some(WorkerMessage::IdleMaintenance(barrier)) => {
                     memory.idle_check_pending.store(false, Ordering::Relaxed);
@@ -369,14 +409,14 @@ async fn serve(
                 Some(WorkerMessage::Stop) | None => return Ok(()),
                 Some(_) => unreachable!("Fetch-only HTTP event"),
             },
-            result = driver.run(&mut store) => {
+            result = peers.serve(driver.run(&mut store)) => {
                 // A handler may call server.close() before Hyper has polled
                 // its final reply. Flush that reply without waiting on idle peers.
                 drop(shutdown);
                 drop(driver);
                 drop(store);
                 let flush = worker.hub.timeout.min(Duration::from_secs(1));
-                let _ = tokio::time::timeout(flush, connections.join_all()).await;
+                let _ = peers.finish(tokio::time::timeout(flush, connections.join_all())).await;
                 return result;
             }
         }
