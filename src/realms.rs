@@ -47,6 +47,7 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_jobs",
     "$fs_first_a", "$fs_first_b", "$fs_first_c", "$fs_first_owner",
     "$fs_node_immediate",
+    "$fs_node_batch",
     // Script VM timer ownership travels with the agent-wide job queue.
     "$fs_script_timer_turn",
     // Passed to an await continuation before its call switches realms.

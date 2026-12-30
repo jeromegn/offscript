@@ -20381,6 +20381,8 @@ pub fn generate_module() -> WatModule {
         // The rest of a running setImmediate batch, one callback a call. Each
         // is a task of its own, but no other task runs before the batch ends.
         fn fs_immediate_poll() -> i32 { return 0; }
+        // The start of a setImmediate batch queued without a host timer.
+        fn fs_batch_poll() -> i32 { return 0; }
         fn fs_weak_job_checkpoint() { }
         fn fs_rejection_checkpoint() { }
         fn fs_host_promise_rejected(promise: Object) { }
@@ -20404,6 +20406,7 @@ pub fn generate_module() -> WatModule {
                     if fs_immediate_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     fs_rejection_checkpoint();
                     if fs_task_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
+                    if fs_batch_poll() { ticked = fs_tick_poll(); turns = 0; continue; }
                     // Each timer is one task, followed by a full checkpoint.
                     // Bit 30 defers host polling during HTTP I/O turns while the
                     // host event loop knows no waiter is ready or due yet.
@@ -20735,6 +20738,31 @@ pub fn generate_module() -> WatModule {
         fn fs_node_set_immediate(callback: anyref) -> anyref {
             fs_node_immediate = callback;
             return null;
+        }
+        // The start of a setImmediate batch that no timer can precede: it runs
+        // where the drain would otherwise ask the host for a due timer, and
+        // needs no host timer of its own.
+        static mut fs_node_batch: anyref = null;
+        // Batches started this way since the host last delivered an event.
+        static mut fs_node_batches: i32 = 0;
+        fn fs_node_batch_run() -> i32 {
+            let callback: anyref = fs_node_batch;
+            if ref_test!(callback, null) { return 0; }
+            fs_node_batch = null;
+            fs_job_owner_set(null);
+            fs_weak_job_checkpoint();
+            fs_microtask_run(callback);
+            return 1;
+        }
+        // -1 when queued, or the delay of the timer the caller must use: 0
+        // while the host has waiters that may be due before this batch, and 1
+        // when batches that keep starting others must let host I/O progress.
+        fn fs_node_batch_start(callback: anyref) -> i32 {
+            if fs_atomics_waiters > 0 && fs_atomics_waiters < 1073741824 { return 0; }
+            if fs_node_batches == 64 { fs_node_batches = 0; return 1; }
+            fs_node_batches += 1;
+            fs_node_batch = callback;
+            return -1;
         }
         // Host text (0: environment JSON, 1: working directory), or null.
         // The host returns length << 2 | (two-byte units) | (ASCII) << 1 and
@@ -21068,6 +21096,7 @@ pub fn generate_module() -> WatModule {
         // Fused single-crossing HTTP/TCP turn: deliver socket event and drain
         // microtasks, nextTicks, and immediates before returning to the host.
         fn fs_node_tcp_deliver_drain(callback: anyref, event: i32, meta: anyref, bytes: anyref) {
+            fs_node_batches = 0;
             fs_node_tcp_deliver(callback, event, meta, bytes);
             fs_promise_drain();
         }

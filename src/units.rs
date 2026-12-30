@@ -722,6 +722,7 @@ const INSTALL_BODIES: &[&str] = &[
     // routes the job owner hooks to the AsyncLocalStorage frame.
     "fs_tick_poll",
     "fs_immediate_poll",
+    "fs_batch_poll",
     "fs_job_owner_get",
     "fs_job_owner_set",
 ];

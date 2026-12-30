@@ -1,9 +1,9 @@
 //! Opt-in Node.js compatibility layer (`JavascriptOptions::node_compat`).
 //!
 //! Script runtimes only. When disabled, `configure` removes every `fs_node_`
-//! native, global and `offscript:node` import, and `fs_tick_poll` and
-//! `fs_immediate_poll` keep their constant-zero bodies. When enabled, the
-//! prelude (`PRELUDE_SOURCE`) installs `Buffer`, `process`, `setImmediate`,
+//! native, global and `offscript:node` import, and `fs_tick_poll`,
+//! `fs_immediate_poll` and `fs_batch_poll` keep their constant-zero bodies. When
+//! enabled, the prelude (`PRELUDE_SOURCE`) installs `Buffer`, `process`, `setImmediate`,
 //! `clearImmediate` and `global`, and `node:` built-in modules resolve to the
 //! embedded sources below before the host's module loader is asked.
 //!
@@ -25,6 +25,9 @@
 //!   listener on an ordinary emitter; false leaves the call to JavaScript.
 //! - `node_set_immediate(fn)`: the drain calls `fn()` once, as a task, when no
 //!   tick or job is left and before any other task or rejection report.
+//! - `node_start_immediates(fn)`: the drain calls `fn()` once, as a task, where
+//!   it would otherwise ask the host for a due timer. The result is -1, or the
+//!   delay of the timer the caller must use instead.
 //! - `node_last_error()`: the message of the last failed zlib/crypto host
 //!   call (taken once), or null.
 //! - `node_zlib_*` (zlib_host.rs) and `node_crypto_bind`/`node_crypto_call`
@@ -403,8 +406,8 @@ const PREFIX: &str = "fs_node_";
 /// Keep or remove the `fs_node_` natives (vendor/jawsm/src/wasm.rs). Disabled
 /// removes them with their imports and globals; enabled routes the drain's
 /// `fs_tick_poll` hook to the nextTick queue (`fs_node_tick_run`),
-/// `fs_immediate_poll` to its setImmediate batch, and the job owner hooks to
-/// the AsyncLocalStorage frame.
+/// `fs_immediate_poll` and `fs_batch_poll` to its setImmediate batches, and the
+/// job owner hooks to the AsyncLocalStorage frame.
 #[cfg(not(offscript_compact))]
 pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> anyhow::Result<()> {
     if !enabled {
@@ -433,6 +436,10 @@ pub(crate) fn configure(module: &mut tarnik_ast::WatModule, enabled: bool) -> an
         .get_function_mut("fs_immediate_poll")
         .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_immediate_poll"))?
         .set_body(vec![tarnik_ast::WatInstruction::call(immediate_fn)]);
+    module
+        .get_function_mut("fs_batch_poll")
+        .ok_or_else(|| anyhow::anyhow!("runtime lacks fs_batch_poll"))?
+        .set_body(vec![tarnik_ast::WatInstruction::call("$fs_node_batch_run")]);
     if module.get_function("fs_node_owner_get").is_some() {
         use tarnik_ast::WatInstruction as W;
         let get = module

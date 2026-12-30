@@ -3502,6 +3502,7 @@ fn node_ticks_and_event_tables_behave_as_in_node() {
     for (script, stdout) in [
         (include_str!("js/wave11-next-tick.js"), include_str!("js/wave11-next-tick.node.stdout")),
         (include_str!("js/wave11-event-tables.js"), include_str!("js/wave11-event-tables.node.stdout")),
+        (include_str!("js/wave12-immediate-batches.js"), include_str!("js/wave12-immediate-batches.node.stdout")),
     ] {
         fs::write(dir.0.join("test.js"), script).unwrap();
         assert_eq!(success(dir.call(&["run", "--node", "test.js"])), stdout);

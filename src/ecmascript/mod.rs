@@ -420,6 +420,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ("node_events_add", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_events_add call $new_boolean"),
         ("node_events_remove", vec![T::Anyref; 3], "local.get $a0 local.get $a1 local.get $a2 call $fs_node_events_remove call $new_boolean"),
         ("node_set_immediate", vec![T::Anyref], "local.get $a0 call $fs_node_set_immediate"),
+        ("node_start_immediates", vec![T::Anyref], "local.get $a0 call $fs_node_batch_start f64.convert_i32_s call $new_number"),
         // The message of the last failed node:zlib/node:crypto host call.
         ("node_last_error", vec![], "i32.const 2 call $fs_node_text"),
         ("node_zlib_bind", vec![T::Anyref], "local.get $a0 call $fs_node_zlib_bind"),

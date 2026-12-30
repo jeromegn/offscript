@@ -1,5 +1,5 @@
 // Node.js compatibility: `timers`, `timers/promises`, and Node-shaped global timers.
-// Each Timeout owns at most one runtime timer at a time; Immediates share one.
+// Each Timeout owns at most one runtime timer at a time; Immediates share at most one.
 (function () {
   'use strict';
   const core = __es.node_core;
@@ -19,6 +19,9 @@
   // Runs a function once every tick and job is done, before other tasks.
   const setNextImmediate = typeof __es.node_set_immediate === 'function' ? __es.node_set_immediate
     : (callback) => rawSetTimeout(callback, 0);
+  // Queues the start of a batch. The result is -1, or the delay of the runtime
+  // timer that must start it instead, because another timer may be due first.
+  const startImmediates = typeof __es.node_start_immediates === 'function' ? __es.node_start_immediates : null;
   // Optional host hook: whether a runtime timer keeps the event loop alive.
   const timerRefHook = typeof __es.node_timer_ref === 'function' ? __es.node_timer_ref : null;
   // AsyncLocalStorage frame hooks (mod_async_hooks.js). A Timeout or
@@ -247,8 +250,8 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Immediates: one bounded dense Array ring buffer started by a single runtime
-  // timer per batch. Immediates queued while a batch runs land past `immBatchLen`
+  // Immediates: one bounded dense Array ring buffer. The microtask drain starts
+  // each batch, or a runtime timer when another one may be due. Immediates queued while a batch runs land past `immBatchLen`
   // and wait for the next batch, as in Node, without mutating `_idleNext` /
   // `_idlePrev` properties on `Immediate` instances.
   const IMM_INIT_CAP = 64;
@@ -292,7 +295,8 @@
       immTotalLen++;
       if (!immScheduled) {
         immScheduled = true;
-        rawSetTimeout(processImmediates, 0);
+        const delay = startImmediates !== null ? startImmediates(processImmediates) : 0;
+        if (delay >= 0) rawSetTimeout(processImmediates, delay);
       }
     }
 
