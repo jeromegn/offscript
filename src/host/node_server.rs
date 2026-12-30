@@ -226,10 +226,11 @@ fn write_trained_cache(_name: &str, _bytes: &[u8]) {}
 ///
 /// A full collection stops the worker for time proportional to everything it
 /// retains, so a server wants few of them. Between two of them the nursery's
-/// survivors fill old space. The collector also compacts after 64 minor
-/// collections if any host sentinel was promoted, or after only 16 once old
-/// space has less room than four nurseries. More bytes per minor collection
-/// and room for all 64 therefore both spread full collections out.
+/// survivors fill old space. The collector also compacts what was promoted
+/// after 64 minor collections if any host sentinel was, or after only 16 once
+/// old space has less room than four nurseries, and every few of these
+/// collections is a full one. More bytes per minor collection and room for all
+/// 64 therefore both spread full collections out.
 #[derive(Debug, PartialEq, Eq)]
 struct RetainedHeapTuning {
     utilization_percent: u8,
