@@ -75,7 +75,10 @@ and shattered into dozens of tiny `.tier` units.
     super-unit.
   - Every worker plans the same chunks from the same batches. Chunks do not
     depend on a worker's own call counts, because workers share `.tier` files by
-    their contents: with different chunks each worker compiles its own.
+    their contents: with different chunks each worker compiles its own. Workers
+    whose batches differ a little take the chunks of the first one
+    ([the same functions in large units](promoted-code.md#the-same-functions-in-large-units)).
+  - A second consolidation only merges the units installed since the first.
 - **Namespaces with one unit** are recompiled the same way with the property
   shapes their sites have seen, after 16 Node turns and 6 idle ones. Only units
   with enough warm sites qualify (3 for at least 10 functions, 6 for 3 to 9, never

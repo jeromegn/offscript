@@ -359,6 +359,9 @@ const MAX_SINGLE_UNIT_TIER2_PER_STORE: u8 = 32;
 const MAX_DEFAULT_SINGLE_UNIT_TIER2_PER_STORE: u8 = 4;
 const MAX_CONSOLIDATE_FUNCTIONS_PER_BASE: usize = 512;
 const MAX_RETIRED_UNITS: usize = 256;
+/// From this many functions on, a first unit follows another worker's even if
+/// that has some which are cold here. Smaller ones compile fast.
+const SHARED_UNIT: usize = 8;
 
 pub(crate) fn consolidate_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -463,9 +466,23 @@ struct BaseConsolidation {
 impl BaseConsolidation {
     fn needs_multi_consolidation(&self) -> bool {
         self.dirty
-            && self.fragments.len() >= 2
+            && self.loose().take(2).count() == 2
             && self.batches.len() >= 2
             && self.consolidations < MAX_CONSOLIDATIONS_PER_BASE
+    }
+
+    /// The units that no consolidation covers yet. A second wave combines only
+    /// those: compiling the first one's chunks again takes seconds and seldom
+    /// improves them.
+    fn loose(&self) -> impl Iterator<Item = &InstalledFragment> {
+        self.fragments.iter().filter(|fragment| !fragment.is_consolidated)
+    }
+
+    /// The sorted batches that the next wave combines.
+    fn wave(&self) -> Vec<u32> {
+        let done: std::collections::HashSet<u32> = self.fragments.iter().filter(|fragment| fragment.is_consolidated)
+            .flat_map(|fragment| fragment.batches.iter().copied()).collect();
+        self.batches.iter().copied().filter(|batch| !done.contains(batch)).collect()
     }
 
     fn needs_single_unit_tier2(&self) -> bool {
@@ -708,6 +725,20 @@ impl Queue {
         }
     }
 
+    /// Drop the demand for `batches` that no compiler has taken: they are
+    /// being installed with others.
+    fn forget_waiting(&mut self, base: u32, batches: &[u32]) {
+        for other in self.pending.iter_mut().filter(|p| p.base == base && !p.dispatched && p.origin != Origin::Consolidate) {
+            let (program, bytes) = (&other.program, &mut other.bytes);
+            other.batches.retain(|batch| {
+                let taken = batches.contains(batch);
+                if taken { *bytes = bytes.saturating_sub(source_bytes(program, *batch)); }
+                !taken
+            });
+        }
+        self.pending.retain(|p| !p.batches.is_empty());
+    }
+
     /// Whether every member of `group` can still join one ticket here. None
     /// is installed or cancelled, and for a live claim none is on a ticket
     /// that already left or gave up waiting.
@@ -866,11 +897,12 @@ impl Queue {
         if self.pending.iter().any(|p| p.base == base && p.origin == Origin::Consolidate && p.dispatched) {
             return;
         }
-        let bytes: usize = entry.batches.iter().map(|&b| source_bytes(&entry.program, b)).sum();
+        let batches = entry.wave();
+        let bytes: usize = batches.iter().map(|&b| source_bytes(&entry.program, b)).sum();
         if let Some(existing) = self.pending.iter_mut()
             .find(|p| p.base == base && p.origin == Origin::Consolidate && !p.dispatched)
         {
-            existing.batches = entry.batches.clone();
+            existing.batches = batches;
             existing.bytes = bytes;
             existing.opened = opened;
             existing.opened_turn = opened_turn;
@@ -883,7 +915,7 @@ impl Queue {
             ticket: TierUpTicket { store: store_id, serial: self.serial },
             program: entry.program.clone(),
             base,
-            batches: entry.batches.clone(),
+            batches,
             group: None,
             opened_turn,
             dispatched: false,
@@ -994,15 +1026,25 @@ impl Queue {
     }
 
     /// Split any ready, undispatched consolidation ticket exceeding one super-unit
-    /// chunk budget into balanced chunks right before dispatch.
-    fn split_ready_consolidations(&mut self) {
+    /// chunk budget into balanced chunks right before dispatch. The workers of
+    /// one server cut a linked module alike, even if some of them have not
+    /// promoted all of the functions in a chunk.
+    fn split_ready_consolidations(&mut self, data: &[u8], directory: usize) {
         let window = Window::get();
         let mut at = 0;
         while at < self.pending.len() {
             let p = &self.pending[at];
             if p.origin == Origin::Consolidate && !p.dispatched && window.ready(p, self) {
-                let chunks = plan_consolidation_chunks(&p.program, &p.batches);
-                if chunks.len() > 1 {
+                let cut = |batches: &[u32]| plan_consolidation_chunks(&p.program, batches);
+                let shared = self.plans.as_ref().zip(shared_namespace(&p.program, p.base, true));
+                let chunks = match shared {
+                    Some((plans, namespace)) => plans.chunks.plan(namespace, &p.batches, |batch| {
+                        p.program.batch(batch as usize).is_some_and(|ids| p.program.batch_full_tier(batch)
+                            && ids.iter().all(|id| !cancelled(data, directory, p.base, id)))
+                    }, cut),
+                    None => cut(&p.batches),
+                };
+                if chunks.len() > 1 || chunks[0] != p.batches {
                     let program = p.program.clone();
                     let store = p.ticket.store;
                     let base = p.base;
@@ -2156,7 +2198,8 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     // namespace's disk index on the request thread just to find a duplicate.
     let queue = caller.data().offscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
     let duplicate = queue.pending.iter()
-        .position(|pending| pending.origin != Origin::Consolidate && pending.base == base && pending.batches.contains(&batch));
+        .position(|pending| (pending.origin != Origin::Consolidate || pending.dispatched)
+            && pending.base == base && pending.batches.contains(&batch));
     let bytes: usize = if duplicate.is_some() { 0 } else { source_bytes(program, batch) };
     let floor = node_heat_floor(bytes);
     if threshold < floor && queue.node_demand
@@ -2482,6 +2525,44 @@ fn unclaimed(queue: &Queue, pending: &Pending, batches: &[u32]) -> bool {
         && other.batches.iter().any(|batch| batches.contains(batch)))
 }
 
+/// How the workers of a server name a linked module in what they share.
+fn shared_namespace(program: &crate::lazy::Program, base: u32, consolidated: bool) -> Option<crate::units::tier_up_cache::Namespace> {
+    program.scripts.first().filter(|script| script.module)
+        .map(|script| crate::units::tier_up_cache::Namespace { source: script.identity, base, consolidated })
+}
+
+/// Compile the same functions as another worker did when most of those that
+/// `pending` holds are the same. Returns what is left of them, for a ticket of
+/// its own.
+fn follow_sibling(queue: &mut Queue, at: usize, data: &[u8], directory: usize) -> Option<Vec<u32>> {
+    let pending = &queue.pending[at];
+    if pending.origin != Origin::Demand || pending.batches.len() < SHARED_UNIT || pending.group.is_some()
+        || pending.cached || pending.cache_rejected { return None; }
+    let namespace = shared_namespace(&pending.program, pending.base, false)?;
+    let mut own = pending.batches.clone();
+    own.sort_unstable();
+    let batches = queue.plans.as_ref()?.chunks.join(namespace, &own, |batch| {
+        pending.program.batch(batch as usize).is_some_and(|ids| {
+            pending.program.batch_full_tier(batch) == pending.program.batch_full_tier(own[0])
+                && interpreted(data, directory, pending.base, &ids.iter().collect::<Vec<_>>()).unwrap_or(false)
+        }) && unclaimed(queue, pending, &[batch])
+    });
+    let pending = &mut queue.pending[at];
+    let Some(batches) = batches else {
+        pending.batches = own;
+        return None;
+    };
+    own.retain(|batch| batches.binary_search(batch).is_err());
+    pending.batches = batches;
+    (!own.is_empty()).then_some(own)
+}
+
+/// Whether a function failed to compile here and stays interpreted.
+fn cancelled(data: &[u8], directory: usize, base: u32, id: u32) -> bool {
+    read_u32(data, directory + (base + id) as usize * 4)
+        .is_ok_and(|record| record != 0 && read_u32(data, record as usize + 12).is_ok_and(|threshold| threshold == u32::MAX))
+}
+
 /// Whether all are still interpreted: none installed or cancelled.
 fn interpreted(data: &[u8], directory: usize, base: u32, ids: &[u32]) -> Result<bool> {
     for id in ids {
@@ -2599,7 +2680,7 @@ fn take_requests<T: crate::embedding::Host>(
     queue.apply_late_plans();
     queue.coalesce_expired_groups(finish);
     queue.retire_unwarmed_single_unit_promotions(data);
-    queue.split_ready_consolidations();
+    queue.split_ready_consolidations(data, directory);
     // Construct once. On a Node listener this counts pending batches.
     let mut ready: Vec<_> = {
         let ready = dispatchable(queue, finish);
@@ -2623,6 +2704,31 @@ fn take_requests<T: crate::embedding::Host>(
     if queue.http_promotions.is_some() {
         let added = http::expand_demand(queue, &state.lazy_scripts, data, directory, &ready[..ready.len().min(limit)], cache_modules)?;
         if started.is_some() { queue.totals.requests += added as u64; }
+    }
+    for &at in ready.iter().take(limit) {
+        if let Some(rest) = follow_sibling(queue, at, data, directory) {
+            queue.serial += 1;
+            let pending = &queue.pending[at];
+            let split = Pending {
+                origin: Origin::Demand,
+                heat: pending.heat,
+                ticket: TierUpTicket { store: pending.ticket.store, serial: queue.serial },
+                program: pending.program.clone(),
+                base: pending.base,
+                bytes: rest.iter().map(|&batch| source_bytes(&pending.program, batch)).sum(),
+                batches: rest,
+                group: None,
+                opened_turn: pending.opened_turn,
+                dispatched: false,
+                opened: pending.opened,
+                opened_at: pending.opened_at,
+                cached: false,
+                cache_rejected: false,
+                expired: false,
+                late: Vec::new(),
+            };
+            queue.pending.push(split);
+        }
     }
     let queue_caches = &queue.caches;
     for &at in ready.iter().take(limit) {
@@ -2653,7 +2759,7 @@ fn take_requests<T: crate::embedding::Host>(
         // Module policy is pinned at link time and can also be withdrawn
         // by the host before dispatch. Generated code is never a module hit.
         let module = pending.program.scripts.first().is_some_and(|s| s.module);
-        let (mut call_feedback, xm_targets) = if let Some((history, hash)) = history.zip(source_hash) {
+        let (mut call_feedback, mut xm_targets) = if let Some((history, hash)) = history.zip(source_hash) {
             let mut capture = crate::call_feedback::script::Capture::new(history.tracked_script_calls(hash));
             let batch = crate::call_feedback::snapshot_with_script(data, directory, pending.base, &pending.program, &ids, &mut capture);
             history.merge_script_calls(hash, capture.finish());
@@ -2755,12 +2861,23 @@ fn take_requests<T: crate::embedding::Host>(
         let live_origin = matches!(pending.origin, Origin::Demand | Origin::Consolidate);
         // The calls of small callees in other units, so that this unit can
         // inline through them.
-        let clones = if module && live_origin && queue.manual.is_none() && index.is_none()
+        let mut clones = if module && live_origin && queue.manual.is_none() && index.is_none()
             && pending.program.tiered && pending.program.batch_full_tier(pending.batches[0])
             && state.options.optimize_call_arguments && crate::spec_inline::chain::enabled()
         {
             crate::spec_inline::chain::extend(data, directory, pending.base, &pending.program, &ids, &mut call_feedback)
         } else { Vec::new() };
+        // Compile a chunk for the calls that the first worker to ask for it
+        // has seen, unless they differ much from those here.
+        let consolidates = pending.origin == Origin::Consolidate;
+        if worker_cache && live_origin && !pending.cache_rejected && !pending.cached
+            && (consolidates || pending.batches.len() >= SHARED_UNIT)
+            && let Some((plans, namespace)) = queue.plans.as_ref().zip(shared_namespace(&pending.program, pending.base, consolidates))
+        {
+            let own = crate::units::tier_up_cache::Calls { sites: call_feedback, targets: xm_targets, clones };
+            let calls = Arc::unwrap_or_clone(plans.chunks.calls(namespace, &pending.batches, own));
+            (call_feedback, xm_targets, clones) = (calls.sites, calls.targets, calls.clones);
+        }
         let xm_inlines = if !xm_targets.is_empty()
             && module
             && queue.manual.is_none()
@@ -3832,18 +3949,25 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         if late::enabled() && module { whole_profile = Some(whole.profile); }
         // A member that got hot since the request has its code now.
         let batches = whole.group.batches;
-        for other in queue.pending.iter_mut().filter(|p| p.base == base && !p.dispatched && p.origin != Origin::Consolidate) {
-            let (program, bytes) = (&other.program, &mut other.bytes);
-            other.batches.retain(|batch| {
-                let taken = batches.contains(batch);
-                if taken { *bytes = bytes.saturating_sub(source_bytes(program, *batch)); }
-                !taken
-            });
-        }
-        queue.pending.retain(|p| !p.batches.is_empty());
+        queue.forget_waiting(base, &batches);
         pending.batches = batches;
     }
-    if !is_consolidate {
+    if is_consolidate {
+        // Another worker's chunk can hold functions that were not promoted
+        // here, or that wait for a compiler since the request.
+        let installed = queue.consolidate.get(&base).map_or(&[][..], |entry| &entry.batches);
+        let fresh: Vec<_> = pending.batches.iter().copied().filter(|batch| installed.binary_search(batch).is_err()).collect();
+        if !fresh.is_empty() {
+            queue.forget_waiting(base, &fresh);
+            queue.close(base, &pending.program, &fresh);
+            if let Some(entry) = queue.consolidate.get_mut(&base) {
+                entry.batches.extend(fresh);
+                entry.batches.sort_unstable();
+            }
+        }
+    } else {
+        // Another worker's unit can hold functions that wait here.
+        queue.forget_waiting(base, &pending.batches);
         queue.close(base, &pending.program, &pending.batches);
     }
     let memory = runtime
@@ -8062,20 +8186,25 @@ function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nf
         );
         super::super::assert_script_retirement_invariants(&mut store).unwrap();
 
-        // Drain the newly heated closure (`c`); because it arrived as a late
-        // fragment, a second quiet window absorbs it into the super-unit.
+        // The newly heated closure (`c`) is one late fragment, which stays as
+        // it is. With a second one, a quiet window combines those two, and the
+        // super-unit is not compiled again.
         assert!(finish_tier_up(&mut store).unwrap() >= 1);
-        for _ in 0..CONSOLIDATE_IDLE_TURNS + 4 {
-            poll_node_tier_up(&mut store).unwrap();
-        }
-        assert_eq!(finish_tier_up(&mut store).unwrap(), 1);
-        assert_eq!(merged_super_units.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let mut quiet = |store: &mut wasmtime::Store<crate::host::Host>| {
+            for _ in 0..CONSOLIDATE_IDLE_TURNS + 4 {
+                poll_node_tier_up(store).unwrap();
+            }
+            finish_tier_up(store).unwrap()
+        };
+        assert_eq!(quiet(&mut store), 0);
+        turn(&mut store, "setBias(20); setBias(20);");
+        assert!(finish_tier_up(&mut store).unwrap() >= 1);
+        assert_eq!(quiet(&mut store), 1);
+        assert_eq!(merged_super_units.load(std::sync::atomic::Ordering::Relaxed), 1);
         // Once all promoted fragments are consolidated, further idle turns do not re-consolidate.
-        for _ in 0..CONSOLIDATE_IDLE_TURNS + 4 {
-            poll_node_tier_up(&mut store).unwrap();
-        }
-        assert_eq!(finish_tier_up(&mut store).unwrap(), 0);
-        assert_eq!(merged_super_units.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(quiet(&mut store), 0);
+        turn(&mut store, "print(c(1) + ' ' + top({x: 3}));");
+        assert!(store.data().stdout.ends_with(b"16 55\n"));
     }
 
     #[cfg(feature = "http")]

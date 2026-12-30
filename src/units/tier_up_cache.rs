@@ -29,6 +29,7 @@
 //! program lists at most `INDEX_ENTRIES` batches; a record is at most
 //! `RECORD_LIMIT` bytes. Manual checkpoints optionally retain native modules
 //! and records in a bounded TierUpHistory shared by the host's Stores.
+mod chunks;
 mod history;
 mod groups;
 mod linked;
@@ -40,6 +41,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use super::{FileStore, Variant};
+pub(crate) use chunks::{Calls, Namespace};
 pub(crate) use groups::{BatchPlans, GroupSource, Observations};
 use sha2::{Digest, Sha256};
 

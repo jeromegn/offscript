@@ -197,6 +197,114 @@ fn module_flights_share_only_same_engine_and_release_waiters() {
 
 /// B's waiting batch holds a unit that A has just started, and one function
 /// more. B splits it, joins A's compile, and compiles only the new function.
+/// Two workers warm up on slightly different requests, so each has a function
+/// or two that the other has not. The second still compiles the first one's
+/// units, before and after consolidation, with the functions that it has not
+/// promoted, and then runs those like any other.
+#[cfg(all(test, feature = "http"))]
+#[test]
+fn workers_with_other_hot_functions_share_large_units() {
+    use crate::units::tier_up_cache::TEST_STORE;
+    type Store = wasmtime::Store<crate::host::Host>;
+    if !consolidate_enabled() || !crate::dynamic::tiered_modules() || !crate::units::module_cache::enabled()
+        || !crate::units::tier_up_cache::enabled() || Window::get().functions < 24
+        || Window::get().bytes < 4096 { return; }
+    // f0 to f23 add their number, and `sum` calls some of them.
+    let source: String = (0..24).map(|n| format!("export function f{n}(x) {{ return x + {n}; }} globalThis.f{n} = f{n};\n"))
+        .chain([(0..24).fold("globalThis.sum = function sum(x) { let s = 0;".to_owned(), |s, n| s + &format!(" if (x > {n}) s += f{n}(x);")) + " return s; };\n"])
+        .collect();
+    // The module loader outlives this function.
+    let sources: &'static [_] = vec![("shared-units.mjs", &*source.leak())].leak();
+    let directory = super::tests::cache_directory("node-shared-units");
+    let shared = Arc::new(super::BatchPlans::default());
+    let launch = || {
+        let mut store = super::http::tests::modules_with_threshold(64, sources, true, 20);
+        crate::dynamic::configure_node_tiering(&mut store);
+        let queue = store.data_mut().embedded.dynamic.as_mut().unwrap().background.as_mut().unwrap();
+        queue.plans = Some(shared.clone());
+        queue.http_promotions = None;
+        store
+    };
+    let heat = |store: &mut Store, functions: &[usize]| for n in functions {
+        super::tests::turn(store, &format!("for (let i = 0; i < 40; i++) if (f{n}(i) !== i + {n}) throw new Error('f{n}');"));
+    };
+    // Every ticket that leaves now: its functions and whether its code was stored.
+    let serve = |store: &mut Store| -> Vec<(Vec<u32>, bool)> {
+        let engine = store.engine().clone();
+        let mut served = Vec::new();
+        for _ in 0..4 {
+            for mut request in take_tier_up_requests(store).unwrap() {
+                let compiled = crate::units::on_compiler_thread(|| {
+                    TEST_STORE.with(|slot| *slot.borrow_mut() = Some((directory.clone(), "esm".into())));
+                    request.prepare_worker_cache(&engine).expect("a record to share");
+                    let result = request.compile_on_worker(&engine, None, crate::units::script_module);
+                    TEST_STORE.with(|slot| *slot.borrow_mut() = None);
+                    result
+                }).unwrap();
+                served.push((request.batches.clone(), compiled.cached));
+                assert!(install_tier_up(store, compiled).unwrap());
+            }
+        }
+        served
+    };
+    let consolidate = |store: &mut Store| {
+        let state = store.data_mut().embedded.dynamic.as_mut().unwrap();
+        let store_id = state.id;
+        let queue = state.background.as_mut().unwrap();
+        queue.crossings += CONSOLIDATE_CROSSINGS * 2;
+        queue.enqueue_quiet_crossing_consolidations(store_id);
+        queue.node_idle_turns = CONSOLIDATE_IDLE_TURNS;
+    };
+    let check = |store: &mut Store| {
+        super::tests::turn(store, "for (let i = 0; i < 24; i++) if (globalThis['f' + i](1) !== i + 1) throw new Error('f' + i); print(sum(24));");
+        assert_eq!(std::mem::take(&mut store.data_mut().stdout), format!("{}\n", (0..24).map(|n| n + 24).sum::<usize>()).as_bytes());
+    };
+
+    let mut a = launch();
+    heat(&mut a, &(0..16).collect::<Vec<_>>());
+    let first = serve(&mut a);
+    assert_eq!((first.len(), first[0].0.len(), first[0].1), (1, 16, false));
+    heat(&mut a, &[16, 17]);
+    let second = serve(&mut a);
+    assert_eq!((second.len(), second[0].0.len()), (1, 2));
+    check(&mut a);
+
+    // B has not promoted f2, but has f20.
+    let mut b = launch();
+    heat(&mut b, &(0..16).filter(|&n| n != 2).chain([20]).collect::<Vec<_>>());
+    let served = serve(&mut b);
+    assert_eq!(served.len(), 2);
+    assert_eq!(served[0], (first[0].0.clone(), true), "A's unit, with f2");
+    assert_eq!((served[1].0.len(), served[1].1), (1, false), "f20 alone");
+    check(&mut b);
+    heat(&mut b, &[2]);
+    assert!(serve(&mut b).is_empty(), "f2 has its code");
+
+    consolidate(&mut a);
+    let whole = serve(&mut a);
+    assert_eq!((whole.len(), whole[0].0.len(), whole[0].1), (1, 18, false));
+    check(&mut a);
+    // 16 of B's functions are in A's unit of 18, and f20 is not.
+    consolidate(&mut b);
+    let follows = serve(&mut b);
+    assert_eq!(follows, [(whole[0].0.clone(), true)], "A's unit, with f16 and f17");
+    check(&mut b);
+    heat(&mut b, &[16, 17]);
+    assert!(serve(&mut b).is_empty(), "they have their code");
+
+    // One loose unit is not worth another wave. The second one that comes is
+    // combined with it, without the functions that already were.
+    consolidate(&mut b);
+    assert!(serve(&mut b).is_empty());
+    heat(&mut b, &[21]);
+    assert_eq!(serve(&mut b).len(), 1);
+    consolidate(&mut b);
+    let delta = serve(&mut b);
+    assert_eq!((delta.len(), delta[0].0.len()), (1, 2), "f20 and f21");
+    check(&mut b);
+    assert!(b.data().embedded.dynamic.as_ref().unwrap().background.as_ref().unwrap().pending.is_empty());
+}
+
 #[cfg(all(test, feature = "http"))]
 #[test]
 fn live_stores_split_a_waiting_batch_and_share_the_claimed_unit() {

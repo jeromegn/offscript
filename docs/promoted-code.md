@@ -80,9 +80,35 @@ range in brackets.
 The runs vary because the order in which the workers become hot does.
 
 One worker has no siblings, and its throughput and instruction counts do not
-change. Workers still compile overlapping units when they consolidate at
-different times, because each one takes the functions that are hot by then.
-`OFFSCRIPT_LIVE_GROUPS=0` also turns off the sharing of hints.
+change. `OFFSCRIPT_LIVE_GROUPS=0` also turns off the sharing of hints.
+
+### The same functions in large units
+
+Two workers can only share a unit that holds the same functions. The plans of
+the first section arrange that for the small units of the first requests. Larger
+ones differed nearly always: each worker takes the functions that are hot by the
+time it compiles, and those of two workers are seldom exactly the same.
+
+A server now remembers which functions its workers put into large units, at most
+256 sets of them, and only as function numbers.
+
+- **Consolidated units.** A worker cuts its functions as a sibling did if it has
+  at least 7 in 8 of the functions of that sibling's unit. It then also installs
+  the few others, which it may not have promoted yet. Functions that no sibling
+  has form units of their own, unless they are less than 1 in 8 of all: those
+  stay in their first units.
+- **First units** with 8 functions or more follow a sibling's unit if that has at
+  least 7 in 8 of their functions and no function that is already installed,
+  waiting in a compiler or known to fail. The rest go into a unit of their own.
+- **Call targets.** Like the other hints, the recorded callees of a sibling's
+  unit replace a worker's own if 7 in 8 call sites agree. A call checks its
+  target before it uses a recorded one.
+- **A second consolidation** of a module only combines what the first one did
+  not cover. It used to compile the large units again, too.
+
+A worker that follows a sibling compiles nothing if the sibling is done, and
+waits for it otherwise. It checks and links the unit like any other.
+
 
 ## Shared address bases
 

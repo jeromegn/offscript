@@ -136,6 +136,7 @@ pub(crate) struct LiveGroups {
 pub(crate) struct BatchPlans {
     groups: Mutex<std::collections::HashMap<String, Weak<LiveGroups>>>,
     observations: Mutex<std::collections::HashMap<String, Arc<Observations>>>,
+    pub(crate) chunks: super::chunks::SharedChunks,
 }
 
 /// The hints that a unit was compiled with. Its code checks each of them.
